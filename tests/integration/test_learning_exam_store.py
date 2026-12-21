@@ -287,3 +287,51 @@ async def test_time_bound_writes_and_settlement_recheck_slots_under_session_lock
         with pytest.raises(LearningConflict):
             await store.save_attempt(ME, slot)
     assert await store.attempts(ME, late.id) == []
+
+
+async def test_coach_review_rescores_only_the_same_open_answer(
+    stores: tuple[object, object, ExamStore],
+) -> None:
+    store, book_id = await _book(stores)
+    q = await store.save_question(
+        ME,
+        Question(
+            uid(20),
+            book_id,
+            0,
+            None,
+            "short",
+            {"q": "?", "points": [{"label": "IO", "rubric": ["IO"]}]},
+            {},
+            status="approved",
+        ),
+        NOW,
+    )
+    session = await store.save_session(
+        ME, ExamSession(uid(21), "chapter", (q.id,), book_id, {"allow_hints": True}), NOW
+    )
+    answer = {"text": "读盘少"}
+    first = await store.save_attempt(
+        ME, Attempt(uid(22), session.id, q.id, 0, answer, 1, created_at=NOW)
+    )
+    assert await store.get_attempt(ME, first.id) == first
+    with pytest.raises(LearningNotFound):
+        await store.get_attempt(THEM, first.id)
+    with pytest.raises(LearningConflict):
+        await store.review_attempt(THEM, first.id, answer, 1.0, 1.0, {"by": "x"})
+    with pytest.raises(LearningConflict):
+        await store.review_attempt(ME, first.id, {"text": "别的"}, 1.0, 1.0, {"by": "x"})
+    reviewed = await store.review_attempt(ME, first.id, answer, 0.5, 0.5, {"by": "教练"})
+    assert (reviewed.part, reviewed.score, reviewed.review) == (0.5, 0.5, {"by": "教练"})
+    again = await store.save_attempt(
+        ME, replace(reviewed, tries=2, response={"text": "新"}, part=0, score=0, review=None)
+    )
+    assert again.review is None
+    await store.save_session(
+        ME,
+        replace(session, state="finished", score=0.0, report={}, finished_at=NOW),
+        NOW,
+        expected=1,
+    )
+    with pytest.raises(LearningConflict):
+        await store.review_attempt(ME, first.id, {"text": "新"}, 1.0, 1.0, {"by": "x"})

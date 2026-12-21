@@ -62,7 +62,7 @@ async def learning_known(
         or chat.archived_at is not None
         or bot.id not in chat.bot_ids
         or not (
-            (chat.kind == "project" and chat.scope_id == hub)
+            (chat.kind in ("project", "quick") and chat.scope_id == hub)
             or (
                 chat.kind == "direct" and chat.scope_id == bot.scope_id and chat.bot_ids == [bot.id]
             )

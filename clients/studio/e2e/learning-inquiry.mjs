@@ -1,4 +1,4 @@
-// The packaged reader must not persist a question or dispatch a rewrite implicitly.
+// Reader questions open a quick thread with the chosen bot (0007 §4.2); rewrites stay explicit.
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
@@ -16,7 +16,7 @@ try {
   const section={id:'sec',chapter_id:chapter.id,idx:0,title:'小节',version:2,revision:2,review:'pending',
     read_at:null,blocks:[original,{t:'sum',text:'小结'}]}
   const bots=['study-coach','writer','reviewer','research-partner'].map(slug=>({
-    id:slug,slug,name:slug,status:'active',runtime:{kind:'native'},
+    id:slug,slug,name:slug,status:'active',runtime:{kind:slug==='study-coach'?'acp':'native'},
     projects:[slug==='research-partner'?'research':'learning/project:hub'],
   }))
   const session={user_id:'owner',csrf_token:'fixture'}
@@ -33,21 +33,39 @@ try {
   }
   const files={'/':'index.html','/studio/app.css':'app.css','/studio/app.js':'app.js'}
   const ask='/v1/learning/ask',rewrite='/v1/duties/tasks'
-  let pending,fail=false
+  const uid=n=>'00000000-0000-4000-8000-'+n.toString(16).padStart(12,'0')
+  let pending,fail=false,serial=0
+  const threads=new Map()  // conversation id -> {bot, messages}
+  const reply=(thread,question)=>{
+    const q={id:uid(++serial),author_kind:'user',author_id:'owner',status:'complete',content:[{type:'text',text:question}]}
+    thread.messages.push(q,{id:uid(++serial),author_kind:'bot',author_id:thread.bot,status:'complete',
+      content:[{type:'text',text:question+raw}]})
+    return q.id
+  }
   await page.route('**/*',async route=>{
     const req=route.request(),{origin,pathname:path}=new URL(req.url())
     if (origin!=='https://mantle.invalid') return route.abort()
     if (files[path]) return route.fulfill({body:readFileSync(new URL('../dist/'+files[path],import.meta.url)),
       contentType:path==='/'?'text/html; charset=utf-8':path.endsWith('css')?'text/css':'application/javascript'})
     if (path==='/studio/boot.js') return route.fulfill({body:'',contentType:'application/javascript'})
+    const conv=path.match(/^\/v1\/conversations\/([^/]+)\/(messages|keep)$/)
+    if (conv && req.method()==='GET') return route.fulfill({json:threads.get(conv[1])?.messages??[]})
     if (req.method()==='GET'||path==='/v1/workspaces/bootstrap') return route.fulfill({json:data[path]??[]})
     const body=req.postDataJSON()
     writes.push({path,body,csrf:req.headers()['x-csrf-token']})
     if (path===ask) {
       if (pending) await pending
       if (fail) return route.fulfill({status:409,json:{}})
-      return route.fulfill({json:{answer:body.question+raw,bot_id:body.bot_id,source_title:'摘录',source_quote:'先求差'}})
+      const id=uid(++serial), thread={bot:body.bot_id,messages:[]}
+      threads.set(id,thread)
+      return route.fulfill({json:{conversation_id:id,message_id:reply(thread,body.question),bot_id:body.bot_id,
+        source_title:'摘录',source_quote:'先求差'}})
     }
+    if (conv && conv[2]==='messages') {
+      const id=reply(threads.get(conv[1]),body.content[0].text)
+      return route.fulfill({status:201,json:{id}})
+    }
+    if (conv) return route.fulfill({json:{id:conv[1],kind:'project'}})
     if (path===rewrite) {
       edits.push({id:'new',section_id:'sec',section_revision:2,block_idx:0,original,edited:'归一化总是提高 10.5% 的准确率',source:'bot',
         state:'pending',reason:'换一种说法',auto:false})
@@ -75,20 +93,26 @@ try {
   assert.equal(await pop.locator('img').count(),0)
   assert.deepEqual(writes[0],{path:ask,csrf:'fixture',body:{book_id:'book',bot_id:'study-coach',
     expected_revision:2,anchor:{chapter_id:'ch',section_id:'sec',block_idx:0,sid:'s_aa',offset:0,quote:original.s[0].text},
-    question:'为什么',history:[]}})
+    question:'为什么'}})
+  // A follow-up goes into the same quick thread.
   await send('还有呢')
   await pop.locator('.ansa').nth(1).waitFor()
-  assert.deepEqual(writes[1].body.history,[{question:'为什么',answer:'为什么'+raw}])
+  const thread=[...threads.keys()][0]
+  assert.deepEqual(writes[1],{path:'/v1/conversations/'+thread+'/messages',csrf:'fixture',
+    body:{content:[{type:'text',text:'还有呢'}]}})
+  await act('keep')
+  await pop.getByText('已转存为会话').waitFor()
+  assert.equal(writes[2].path,'/v1/conversations/'+thread+'/keep')
   await pop.locator('select').selectOption('reviewer')
   assert.equal(await pop.locator('.ansa').count(),0)
   await send('依据')
   await pop.locator('.ansa').waitFor()
-  assert.equal(writes[2].body.bot_id,'reviewer')
-  assert.deepEqual(writes[2].body.history,[])
+  assert.equal(writes[3].path,ask)
+  assert.equal(writes[3].body.bot_id,'reviewer')
   await act('mark')
   assert.equal(await page.locator('[data-mform] textarea').inputValue(),'依据'+raw)
   await page.locator('[data-mact=cancel]').click()
-  assert.equal(writes.length,3)
+  assert.equal(writes.length,4)
   await tool('ask')
   let release
   pending=new Promise(resolve=>{release=resolve})
@@ -105,11 +129,8 @@ try {
   fail=false
   await input.press('Enter')
   await pop.locator('.ansa').waitFor()
-  assert.deepEqual(writes.at(-1).body.history,[])
-  await act('chat')
-  assert.match(await page.locator('#ask').inputValue(),/保留输入/)
-  assert.equal(writes.length,6)
-  assert.ok(writes.every(w=>w.path===ask))
+  assert.equal(writes.at(-1).path,ask)
+  assert.equal(writes.length,7)
   await tool('ai')
   assert.equal(await pop.locator('[name=bot]').inputValue(),'writer')
   await pop.locator('[name=method]').selectOption('5')
@@ -127,7 +148,7 @@ try {
   await reloaded
   assert.equal(await pop.count(),0)
   assert.equal(await page.locator('[data-live-book]').count(),0)
-  assert.equal(writes.length,7)
+  assert.equal(writes.length,8)
   assert.deepEqual(errors,[])
-  console.log('Learning reader inline questions, isolated follow-up, drafts and targeted rewrite passed')
+  console.log('Learning reader quick-thread questions, follow-up, keep, drafts and targeted rewrite passed')
 } finally { await browser.close() }

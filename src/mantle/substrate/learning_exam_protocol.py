@@ -88,6 +88,8 @@ class Attempt:
     part: float = 0.0
     score: float = 0.0
     created_at: datetime | None = None
+    # The learning coach's grading of a short answer (learning.grade), when it has run.
+    review: JsonObject | None = None
 
     @property
     def submitted(self) -> int:
@@ -184,6 +186,20 @@ class ExamStore(Protocol):
     ) -> ExamSession: ...
 
     async def attempts(self, ctx: TenantContext, session_id: UUID) -> list[Attempt]: ...
+
+    async def get_attempt(self, ctx: TenantContext, attempt_id: UUID) -> Attempt: ...
+
+    async def review_attempt(
+        self,
+        ctx: TenantContext,
+        attempt_id: UUID,
+        response: JsonValue,
+        part: float,
+        score: float,
+        review: JsonObject,
+    ) -> Attempt:
+        """Re-score the same, still-open answer with the coach's grading."""
+        ...
 
     async def save_attempt(
         self, ctx: TenantContext, attempt: Attempt, *, clock: Callable[[], datetime] | None = None

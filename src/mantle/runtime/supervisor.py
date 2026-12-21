@@ -969,7 +969,10 @@ class Supervisor:
                     "trust": message.trust_for(ctx.user_id),
                 },
                 message.text[:20000],
-                scope_id=conversation.scope_id if conversation.kind == "project" else None,
+                scope_id=conversation.scope_id
+                if conversation.kind == "project"
+                or (conversation.kind == "quick" and "/project:" in conversation.scope_id)
+                else None,
                 conversation_id=conversation.id,
             )
             if work is None:

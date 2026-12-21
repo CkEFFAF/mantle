@@ -12,12 +12,14 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .conversations_protocol import (
+    QUICK_IDLE,
     SUMMARY_BATCH_SIZE,
     Conversation,
     ConversationArchived,
     ConversationChanges,
     ConversationConflict,
     ConversationDraft,
+    ConversationKind,
     ConversationNotFound,
     Message,
     MessageDraft,
@@ -27,9 +29,12 @@ from .conversations_protocol import (
     SummaryTarget,
     conversation_event,
     message_event,
+    quick_job,
+    quick_step,
     summary_event,
 )
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
+from .jobs_protocol import JobDraft
 from .protocol import UnitOfWork
 
 type Ownership = Callable[[TenantContext, UUID], bool]
@@ -49,6 +54,7 @@ class InMemoryConversationStore:
         self._routed: set[UUID] = set()
         self._summaries: dict[UUID, tuple[UUID, Summary]] = {}
         self._summary_revisions: dict[UUID, int] = {}
+        self.jobs: list[JobDraft] = []
 
     @asynccontextmanager
     async def _work(
@@ -69,8 +75,11 @@ class InMemoryConversationStore:
     ) -> Conversation:
         bots = list(dict.fromkeys(draft.bot_ids))
         root = f"user:{ctx.user_id}"
-        kind_matches = (draft.kind == "direct" and draft.scope_id == root) or (
-            draft.kind == "project" and draft.scope_id.rsplit("/", 1)[-1].startswith("project:")
+        is_project = draft.scope_id.rsplit("/", 1)[-1].startswith("project:")
+        kind_matches = (
+            (draft.kind == "direct" and draft.scope_id == root)
+            or (draft.kind == "project" and is_project)
+            or (draft.kind == "quick" and (draft.scope_id == root or is_project))
         )
         if (
             not kind_matches
@@ -85,7 +94,42 @@ class InMemoryConversationStore:
         await self._events.append(
             ctx, conversation_event(ctx, conversation, "conversation.created")
         )
+        if conversation.kind == "quick":
+            self.jobs.append(quick_job(ctx, conversation.id, now + QUICK_IDLE))
         return conversation
+
+    async def keep(self, ctx: TenantContext, conversation_id: UUID, now: datetime) -> Conversation:
+        current = self._mine(ctx, conversation_id)
+        if current is None or current.kind != "quick" or current.archived_at is not None:
+            raise ConversationNotFound
+        kind: ConversationKind = "project" if "/project:" in current.scope_id else "direct"
+        kept = replace(current, kind=kind, version=current.version + 1, updated_at=now)
+        self._conversations[conversation_id] = (ctx.user_id, kept)
+        await self._events.append(ctx, conversation_event(ctx, kept, "conversation.updated"))
+        return kept
+
+    async def expire_quick(
+        self, ctx: TenantContext, conversation_id: UUID, now: datetime
+    ) -> datetime | None:
+        current = self._mine(ctx, conversation_id)
+        if current is None or current.kind != "quick":
+            return None
+        action, again = quick_step(
+            current.archived_at, current.last_message_at, current.created_at, now
+        )
+        if action == "archive":
+            archived = replace(
+                current, archived_at=now, version=current.version + 1, updated_at=now
+            )
+            self._conversations[conversation_id] = (ctx.user_id, archived)
+        elif action == "purge":
+            for key, (owner, message) in list(self._messages.items()):
+                if owner == ctx.user_id and message.conversation_id == conversation_id:
+                    self._messages[key] = (
+                        owner,
+                        replace(message, content=[], text="", status="redacted", edited_at=now),
+                    )
+        return again
 
     async def list_conversations(
         self,
@@ -100,6 +144,7 @@ class InMemoryConversationStore:
             c
             for owner, c in self._conversations.values()
             if owner == ctx.user_id
+            and c.kind != "quick"
             and (c.archived_at is not None) == archived
             and (
                 scope_patterns is None

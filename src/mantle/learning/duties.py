@@ -125,6 +125,34 @@ class _Voice(_Shape):
     beats: list[JsonValue] = Field(min_length=1, max_length=40)
 
 
+class _Ring(_Shape):
+    """One link of the cause chain or one rubric point, judged against the learner's words."""
+
+    idx: int = Field(ge=0, le=39)
+    covered: bool
+    quote: str = Field(default="", max_length=300)
+    why: str = Field(default="", max_length=200)
+
+
+class _FeynmanCheck(_Shape):
+    feynman_id: _Id
+    attempt: int = Field(ge=0, le=199)
+    rings: list[_Ring] = Field(max_length=40)
+
+
+class _Grade(_Shape):
+    attempt_id: _Id
+    points: list[_Ring] = Field(min_length=1, max_length=40)
+    feedback: str = Field(default="", max_length=600)
+
+
+class _Interview(_Shape):
+    interview_id: _Id
+    turn: int = Field(ge=0, le=39)
+    covered: list[int] = Field(max_length=40)
+    follow_up: str = Field(default="", max_length=300)
+
+
 @dataclass(frozen=True, slots=True)
 class DutySpec:
     subject_key: str
@@ -186,6 +214,29 @@ DUTIES = {
         "根据反馈提出针对本节一个块的改写建议。指定 block_idx 时只改所给块，原样返回其编号。"
         "保留原意与出处，段落每句一行，列表每项一行。",
         ("learning.chapter", "learning.edit.suggest"),
+    ),
+    # 0007 §2 / 0009 LS-3-3, LS-5-8, LS-5-9: the learning coach judges explanations and
+    # answers; the keyword rules stay as the immediate first pass and the offline fallback.
+    "learning.feynman.check": DutySpec(
+        "feynman_id",
+        _FeynmanCheck,
+        "逐环判断学习者的讲解是否讲到因果链的每一环。讲到的环给出学习者原话（必须逐字摘自讲解），"
+        "没讲到的写一句缺了什么。只评价，不改写讲解。",
+        (),
+    ),
+    "learning.grade": DutySpec(
+        "attempt_id",
+        _Grade,
+        "按评分要点逐条判断这道简答或案例题的作答。覆盖的要点给出作答原话（逐字摘自作答），"
+        "最后用一两句话给出反馈。不泄露未作答部分的标准答案。",
+        (),
+    ),
+    "learning.interview": DutySpec(
+        "interview_id",
+        _Interview,
+        "你是面试官。根据学习者最新的回答，列出因果链里已讲到的环（covered 用环的编号，含之前讲到的）。"
+        "还有没讲到的环时，用 follow_up 追问一个最关键的缺口（一句话，不给答案）；都讲到了就留空。",
+        (),
     ),
     "learning.voice": DutySpec(
         "section_id",
@@ -295,6 +346,9 @@ def validate_output(duty: str, subject: JsonObject, data: JsonObject, output: Js
             if data.get(key) != value:
                 raise InvalidLearning("subject")
         for field in (
+            "feynman_id",
+            "attempt_id",
+            "interview_id",
             "book_id",
             "chapter_idx",
             "chapter_id",
@@ -362,6 +416,24 @@ def validate_output(duty: str, subject: JsonObject, data: JsonObject, output: Js
             limits = {"p": 300, "sum": 120, "note": 200, "ans30": 300, "list": 4000}
             if len(draft.edited) > limits.get(str(block["t"]), 0):
                 raise InvalidLearning("edited")
+        elif isinstance(draft, _FeynmanCheck | _Grade):
+            text = str(data.get("text", ""))
+            rings = draft.rings if isinstance(draft, _FeynmanCheck) else draft.points
+            expected = int(str(data.get("rings", 0)))
+            if sorted(r.idx for r in rings) != list(range(expected)):
+                raise InvalidLearning("rings")
+            if any(r.covered and (not r.quote.strip() or r.quote not in text) for r in rings):
+                raise InvalidLearning("quote")
+            if isinstance(draft, _FeynmanCheck) and draft.attempt != data.get("attempt"):
+                raise InvalidLearning("attempt")
+        elif isinstance(draft, _Interview):
+            expected = int(str(data.get("rings", 0)))
+            if (
+                draft.turn != data.get("turn")
+                or len(set(draft.covered)) != len(draft.covered)
+                or any(not 0 <= i < expected for i in draft.covered)
+            ):
+                raise InvalidLearning("covered")
         elif isinstance(draft, _Voice):
             check_beats(draft.beats)
             for beat in draft.beats:

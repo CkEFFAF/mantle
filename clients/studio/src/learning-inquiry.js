@@ -48,10 +48,11 @@ function placeReaderPop(p) {
   const list=b.querySelector('.ansb');
   if (list) list.scrollTop=list.scrollHeight;
 }
+// 0007 §4.2 / §7.1: the question opens a quick thread with the chosen bot, whatever it runs on.
 function readerResponders() {
   const domain=LIVE.scope.learning;
   return ['study-coach','research-partner','reviewer'].map(slug=>LIVE.bots.find(b=>
-    b.slug===slug && dutyBot(b.id) && b.status==='active' && b.runtime?.kind==='native' &&
+    b.slug===slug && dutyBot(b.id) && b.status==='active' &&
     domain && b.projects?.some(x=>x===domain || x.startsWith(domain+'/')))).filter(Boolean);
 }
 function openReaderQuestion(r,k,j,element,chosen) {
@@ -70,30 +71,45 @@ function renderReaderQuestion(p) {
   const {box,bot,bots,busy,history}=p, off=busy||!bot?'disabled':'';
   box.innerHTML=`<div class="ansh"><span>问</span><select aria-label="回答者" class="ansbot" style="max-width:42%" ${off}>
     ${bots.map(b=>`<option value="${esc(b.id)}" ${bot===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}</select>
-    <span class="small muted" style="flex:1">只在这里回答，不写进对话</span>${readerPopExit}</div>
+    <span class="small muted" style="flex:1">${p.thread?'临时对话 · 7 天无活动后清理':'临时对话，可转存'}</span>${readerPopExit}</div>
     <blockquote class="ansq" style="overflow:auto;max-height:88px;flex-shrink:0">${esc(p.quote)}</blockquote>
     <div class="ansb" aria-live="polite">${history.map(t=>`<div class="mine" style="align-self:flex-end">${esc(t.question)}</div>
       <div class="ansa"><p style="white-space:pre-wrap">${esc(t.answer)}</p></div>`).join('')}
     ${p.source?`<div class="small muted">${esc(p.source)}</div>`:''}
     ${busy?'<div class="muted"><span class="dotpulse"></span> 正在回答…</div>':''}
-    ${!bot?'<span>学习工作面暂无可用的原生学习教练、研究伙伴或审校 Bot。</span>':''}
+    ${!bot?'<span>学习工作面暂无可用的学习教练、研究伙伴或审校 Bot。</span>':''}
     ${p.error?`<span role="alert">${esc(p.error)}</span>`:''}</div>
     <form class="ansf"><input class="field" style="min-width:0" maxlength="1000" autocomplete="off" aria-label="问题" placeholder="${history.length?'追问…':'这里是什么意思？'}" ${off}>
     <button class="send" type="submit" aria-label="提问" ${off}>${ic('up',15,2)}</button></form>
     ${history.length&&!busy?`<div class="ansact"><button class="btn sm2" data-qact="mark">存为批注</button>
-    <button class="btn sm2" data-qact="note">存为笔记</button><button class="btn sm2" data-qact="chat">发到对话…</button></div>`:''}`;
+    <button class="btn sm2" data-qact="note">存为笔记</button>${p.kept?'<span class="small muted">已转存为会话</span>':
+    '<button class="btn sm2" data-qact="keep">转存为会话</button>'}</div>`:''}`;
   const input=box.querySelector('input');
   input.value=p.draft;
   input.oninput=()=>{p.draft=input.value};
   box.querySelector('select').onchange=e=>{
     if (busy) return;
-    p.bot=e.target.value; p.history=[]; p.source=p.error='';
+    p.bot=e.target.value; p.history=[]; p.source=p.error=''; p.thread=null; p.kept=false;
     renderReaderQuestion(p);
   };
   box.querySelector('form').onsubmit=e=>{e.preventDefault();void submitQuestion(p)};
   placeReaderPop(p);
   if (!off) input.focus({preventScroll:true});
   else box.querySelector('[data-qact="close"]').focus({preventScroll:true});
+}
+// Wait for the bot's reply in the quick thread: the newest finished assistant message after ours.
+async function awaitReaderReply(p,after) {
+  const until=Date.now()+180000;
+  while (Date.now()<until) {
+    await new Promise(ok=>setTimeout(ok,1500));
+    if (!currentReaderPop(p)) return null;
+    const rows=await API.get('/v1/conversations/'+p.thread+'/messages?limit=50');
+    if (!Array.isArray(rows)) throw Error();
+    const mine=rows.findIndex(m=>m.id===after);
+    const reply=mine<0?null:rows.slice(mine+1).find(m=>m.author_kind==='bot' && m.author_id===p.bot);
+    if (reply && reply.status!=='streaming' && reply.status!=='pending') return textOf(reply);
+  }
+  throw Object.assign(Error(),{status:504});
 }
 async function submitQuestion(p) {
   const question=p.draft.trim();
@@ -102,27 +118,48 @@ async function submitQuestion(p) {
   try {
     await learningOwner(p.r.owner);
     if (!currentReaderPop(p)) return;
-    const res=await API.post('/v1/learning/ask',{book_id:p.r.book.id, bot_id:p.bot,
-      anchor:p.anchor,expected_revision:p.s.revision,question,history:p.history.slice(-3)});
-    if (!currentReaderPop(p)) return;
+    let sent;
+    if (!p.thread) {
+      const res=await API.post('/v1/learning/ask',{book_id:p.r.book.id, bot_id:p.bot,
+        anchor:p.anchor,expected_revision:p.s.revision,question});
+      if (!currentReaderPop(p)) return;
+      if (res.bot_id!==p.bot || !researchId(res.conversation_id) || !researchId(res.message_id) ||
+          typeof res.source_quote!=='string' || typeof res.source_title!=='string') throw Error();
+      p.thread=res.conversation_id; sent=res.message_id;
+      p.source=res.source_quote?'出处 · '+res.source_title+'「'+res.source_quote+'」':'';
+    } else {
+      const msg=await API.post('/v1/conversations/'+p.thread+'/messages',{content:[{type:'text',text:question}]});
+      if (!researchId(msg?.id)) throw Error();
+      sent=msg.id;
+    }
+    p.draft='';
+    const answer=await awaitReaderReply(p,sent);
+    if (answer===null || !currentReaderPop(p)) return;
     await learningOwner(p.r.owner);
     if (!currentReaderPop(p)) return;
-    if (res.bot_id!==p.bot || typeof res.answer!=='string' || !res.answer.trim() ||
-        Array.from(res.answer).length>2000 || typeof res.source_quote!=='string' ||
-        typeof res.source_title!=='string') throw Error();
-    p.history.push({question,answer:res.answer});
-    p.source=res.source_quote?'出处 · '+res.source_title+'「'+res.source_quote+'」':'';
-    p.draft='';
+    p.history.push({question,answer});
   } catch (e) {
     if (!currentReaderPop(p)) return;
     if ([401,403,404].includes(e.status)) { closeReaderPop(); return readerFailure(p.r) }
     p.error=e.status===409?'正文或回答者已变化，请重新打开。':e.status===429?
-      '已达到提问频率或用量限制，请稍后重试。':'没有收到回答，请核对后重试。';
+      '已达到提问频率或用量限制，请稍后重试。':e.status===504?'回答还没到，可稍后在转存的会话里查看。':'没有收到回答，请核对后重试。';
   }
   p.busy=false;
   if (currentReaderPop(p)) renderReaderQuestion(p);
 }
+async function keepReaderThread(p) {
+  if (!p.thread || p.kept) return;
+  p.busy=true; renderReaderQuestion(p);
+  try {
+    const kept=await API.post('/v1/conversations/'+p.thread+'/keep',{});
+    if (kept?.id!==p.thread) throw Error();
+    p.kept=true; toast('已转存为会话');
+  } catch { toast('没能转存，可能已过期') }
+  p.busy=false;
+  if (currentReaderPop(p)) renderReaderQuestion(p);
+}
 function transferReaderAnswer(p,action) {
+  if (action==='keep') return void keepReaderThread(p);
   const turn=p.history.at(-1);
   if (!turn) return;
   const text=turn.question+'\n'+turn.answer, r=p.r;

@@ -21,6 +21,7 @@ from mantle.substrate.learning_practice import PostgresPracticeStore
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 
 from ..authentication import BrowserPrincipal, identity_database
+from .duties import coach_task
 
 router = APIRouter(prefix="/v1/learning", tags=["learning"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -93,6 +94,8 @@ class ProgressReply(_Body):
     hints_used: int
     final: bool
     score: float
+    # The learning coach's grading of a short answer: points with quotes and feedback.
+    review: JsonObject | None = None
 
 
 class SessionReply(_Body):
@@ -132,6 +135,8 @@ class ResultReply(_Body):
     feedback: str
     hints_used: int
     reveal: JsonObject | None
+    # The learning coach grades short answers after the keyword pass (0009 LS-3-3).
+    review_task_id: UUID | None = None
 
 
 class HintReply(_Body):
@@ -181,6 +186,7 @@ def _session(
                     hints_used=attempt.hints_used if attempt else 0,
                     final=attempt.final if attempt else False,
                     score=attempt.score if attempt and (attempt.final or remaining != 0) else 0.0,
+                    review=attempt.review if attempt else None,
                 )
             )
     return SessionReply(
@@ -344,14 +350,16 @@ async def get_session(
 async def answer(
     session_id: UUID,
     body: AnswerBody,
+    request: Request,
     principal: BrowserPrincipal,
     service: Service,
     response: Response,
 ) -> ResultReply:
     response.headers["Cache-Control"] = "no-store"
+    ctx = principal.tenant()
     try:
         done = await service.answer(
-            principal.tenant(),
+            ctx,
             session_id,
             body.question_id,
             body.response,
@@ -362,6 +370,11 @@ async def answer(
         )
     except _HANDLED as error:
         _fail(error)
+    task = (
+        await coach_task(request, ctx, "learning.grade", done.attempt_id)
+        if done.coach_gradable and done.attempt_id is not None
+        else None
+    )
     return ResultReply(
         part=done.part,
         score=done.score,
@@ -370,6 +383,7 @@ async def answer(
         feedback=done.feedback,
         hints_used=done.hints_used,
         reveal=done.reveal,
+        review_task_id=task,
     )
 
 

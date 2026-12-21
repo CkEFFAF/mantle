@@ -159,8 +159,9 @@ function runCard(m) {
     <div class="qhints">${part.hints.map(h=>`<div class="qhint">${ic('bulb',14)}${esc(h)}</div>`).join('')}</div>
     ${done?`<div class="qres ${result?.correct?'ok':'bad'}"><b>${result?esc(result.feedback):'已提交'} · ${examPct(progress.score)}</b>
       ${result?.reveal?quizRevealHtml(q,result.reveal):''}
+      ${examReviewHtml(part)}
       ${readableChapterForExam(m,q.chapter_idx)?examBtn('read','回到原文章节',q.chapter_idx,'link small'):''}</div>`:
-      progress.tries?`<p class="small badc">${esc(result?.feedback||'已作答一次')}，还可再试一次</p>`:''}
+      progress.tries?`<p class="small badc">${esc(result?.feedback||'已作答一次')}，还可再试一次</p>${examReviewHtml(part)}`:''}
     <div class="qfoot">${done?next:`${hint?examBtn('hint','提示 '+progress.hints_used+'/'+q.hint_count,'','btn sm2',off || progress.hints_used>=q.hint_count):''}
       ${examBtn('give','看答案 · 记 0 分','','btn sm2',off)}${examBtn('answer','提交','','btn primary sm2',off)}`}</div></div></div>`;
 }
@@ -354,8 +355,45 @@ async function examStep(m,act) {
     if (typeof reply.final!=='boolean'||!Number.isFinite(reply.score)||reply.score<0||reply.score>1||
         (!reply.final && (reply.reveal || give || a.tries>=1)) || reply.hints_used!==a.hints_used) throw Error();
     a.tries++; a.final=reply.final; a.score=reply.score;
-    part.result=reply;
+    part.result=reply; part.review=null;
+    // 0009 LS-3-3: the learning coach grades short answers after the keyword pass.
+    part.coachPending=readerId(reply.review_task_id);
+    if (part.coachPending) void awaitExamReview(m,s,part);
   }
+}
+async function awaitExamReview(m,s,part) {
+  const until=Date.now()+180000, tries=part.progress.tries;
+  while (Date.now()<until) {
+    await new Promise(ok=>setTimeout(ok,2500));
+    if (!examCurrent(m) || m.run!==s || !part.coachPending || part.progress.tries!==tries) return;
+    try {
+      const now=await API.get(realExamsUrl+'/'+s.id);
+      if (now?.id!==s.id) return;
+      const slot=now.progress?.find(a=>a.question_id===part.root.id && a.sub_idx===part.idx);
+      if (!slot) return;
+      if (slot.review && typeof slot.review==='object') {
+        if (!Number.isFinite(slot.score)) return;
+        part.review=slot.review; part.progress.score=slot.score;
+        part.progress.final=slot.final;
+        part.coachPending=false;
+        if (examCurrent(m) && m.run===s) paintLiveExam(m);
+        return;
+      }
+      if (now.state!=='running') break;
+    } catch { break }
+  }
+  part.coachPending=false;
+  if (examCurrent(m) && m.run===s) paintLiveExam(m);
+}
+function examReviewHtml(part) {
+  if (part.coachPending) return '<p role="status" class="small muted">关键词初判 · 学习教练复核中，交卷前会更新得分…</p>';
+  const r=part.review;
+  if (!r) return '';
+  const pts=Array.isArray(r.points)?r.points:[];
+  return `<div class="small" style="margin-top:6px"><b>学习教练复核 · ${examPct(part.progress.score)}</b>
+    ${r.feedback?`<p style="white-space:pre-wrap;margin:4px 0">${esc(r.feedback)}</p>`:''}
+    <ul style="margin:4px 0;padding-left:18px">${pts.map(p=>`<li>${esc(p?.label||'')} · ${p?.covered?
+      '讲到了「'+esc(p.quote||'')+'」':'没讲到'+(p?.why?'：'+esc(p.why):'')}</li>`).join('')}</ul></div>`;
 }
 async function examWrite(m,act,value) {
   const id=m.run?.id, path=realExamsUrl+'/'+id;

@@ -5,6 +5,9 @@ from dataclasses import replace
 from datetime import datetime
 from uuid import UUID
 
+from pydantic import JsonValue
+
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .learning_exam_protocol import (
@@ -144,6 +147,32 @@ class InMemoryExamStore:
             for (owner, sid, _, _), a in self._attempts.items()
             if owner == ctx.user_id and sid == session_id
         ]
+
+    async def get_attempt(self, ctx: TenantContext, attempt_id: UUID) -> Attempt:
+        for (owner, *_), a in self._attempts.items():
+            if owner == ctx.user_id and a.id == attempt_id:
+                return a
+        raise LearningNotFound
+
+    async def review_attempt(
+        self,
+        ctx: TenantContext,
+        attempt_id: UUID,
+        response: JsonValue,
+        part: float,
+        score: float,
+        review: JsonObject,
+    ) -> Attempt:
+        for key, a in self._attempts.items():
+            if key[0] != ctx.user_id or a.id != attempt_id:
+                continue
+            session = self._sessions.get((ctx.user_id, a.session_id))
+            if a.response != response or a.gave_up or session is None or session.state != "running":
+                break
+            updated = replace(a, part=part, score=score, review=dict(review))
+            self._attempts[key] = updated
+            return updated
+        raise LearningConflict(0)
 
     async def save_attempt(
         self, ctx: TenantContext, attempt: Attempt, *, clock: Callable[[], datetime] | None = None

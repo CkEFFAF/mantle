@@ -5,18 +5,21 @@ function newDrill(p,mode,node) {
   return p.practice[mode]={node,focus:p.node,draft:'',broken:[],queued:new Set()};
 }
 function drillResult(d) {
-  const {item,covered,checked}=d;
+  const {item,checked}=d, coach=d.coach;
+  const covered=coach?.covered || d.covered;
   if (!covered) return '';
   const all=covered.length===item.chain.length, lines=checked.split(/[。！？\n]/).filter(Boolean);
+  const ring=i=>coach?.rings?.find(r=>r?.idx===i);
   return `<div class="kres"><div class="krs"><b class="${all?'okc':'badc'}">${covered.length}/${item.chain.length}</b>
     <span>${all?'因果链完整。':'上次讲解有断口，补上遗漏的环节再检查。'}</span></div>
-    <ol class="kchain">${item.chain.map((ring,i)=>{
-      const hit=covered.includes(i);
-      // Display a quote from the checked text, never use it to grade.
-      const quote=hit && (lines.find(line=>ring.keys.some(key=>line.toLowerCase().includes(key.toLowerCase()))) || checked);
-      return `<li class="${hit?'ok':'miss'}"><span>${esc(ring.text)}${hit?
-        `<small class="kq2">你写的：「${esc(quote)}」</small>`:''}</span>${hit?'':'<em>讲解里缺了这一环</em>'}</li>`;
-    }).join('')}</ol></div>`;
+    <ol class="kchain">${item.chain.map((link,i)=>{
+      const hit=covered.includes(i), judged=ring(i);
+      // The coach quotes the learner verbatim; the keyword pass only points at a sentence.
+      const quote=hit && (judged?.quote || lines.find(line=>link.keys.some(key=>line.toLowerCase().includes(key.toLowerCase()))) || checked);
+      return `<li class="${hit?'ok':'miss'}"><span>${esc(link.text)}${hit?
+        `<small class="kq2">你写的：「${esc(quote)}」</small>`:''}</span>${hit?'':`<em>${esc(judged?.why || '讲解里缺了这一环')}</em>`}</li>`;
+    }).join('')}</ol>
+    <p class="small muted">${coach?'学习教练已逐环检查。':d.coachPending?'关键词初判 · 学习教练正在逐环检查…':'关键词初判，请自己核对。'}</p></div>`;
 }
 function drillTurns(item) {
   const n=item.turns.filter(t=>t.follow_up).length;
@@ -68,7 +71,8 @@ function livePracticeHtml(p,mode) {
     ${busy?'<p role="status" class="small muted">正在同步…</p>':''}
     ${d.error?`<p role="alert" class="small badc">${esc(d.error)}</p>`:''}
     ${f && item?drillResult(d):''}${drillExtras(p,d)}
-    <p class="small muted">${f && item?.note?esc(item.note):'关键词辅助检查，请自己核对。'}</p></div>`;
+    ${!f && d.coachPending?'<p role="status" class="small muted">学习教练在想下一个追问…</p>':''}
+    <p class="small muted">${f && item?.note?esc(item.note):d.coachPending?'':'学习教练追问；没有教练时按关键词规则追问。'}</p></div>`;
 }
 function drillCoverage(indices,rings) {
   return Array.isArray(indices) && new Set(indices).size===indices.length &&
@@ -90,6 +94,8 @@ function drillReply(p,d,f,act,text,reply) {
         reply.complete!==(reply.covered.length===chain.length))) throw Error();
     d.checked=old?text:null;
     d.covered=old?reply.covered:null;
+    d.coach=null;
+    d.coachPending=!!(old && readerId(reply.review_task_id));
     d.broken=chain.filter((ring,i)=>old && !d.covered.includes(i) &&
       p.graph.nodes.some(n=>n.id===ring.node_id)).map(r=>r.node_id);
   } else {
@@ -107,7 +113,9 @@ function drillReply(p,d,f,act,text,reply) {
       if (rings!==old.rings || old.covered.some(i=>!covered.includes(i)) ||
           old.turns.some((t,i)=>JSON.stringify(t)!==JSON.stringify(turns[i])) ||
           (hint ? finished || added.length!==1 || !added[0].hint || covered.length!==old.covered.length :
-            added[0]?.a!==text || added.length!==(finished?1:2) || (!finished && !added[1].follow_up))) throw Error();
+            added[0]?.a!==text || (readerId(item.coach_task_id) ? finished || added.length!==1 :
+              added.length!==(finished?1:2) || (!finished && !added[1].follow_up)))) throw Error();
+      d.coachPending=!hint && readerId(item.coach_task_id);
       if (!hint) d.draft='';
     }
     d.broken=finished && Array.isArray(item.gaps)?item.gaps.filter(readerId):[];
@@ -164,8 +172,41 @@ async function submitDrill(p,mode,d,act,panel) {
     }
     if (practiceActive(p,mode)) paintPractice(p);
   }
+  if (saved && act==='answer' && alive() && d.coachPending) void awaitCoach(p,mode,d,panel);
   if (saved && act==='answer' && alive()) await reloadPractice(p);
   else if (f && practiceActive(p,mode)) refreshPracticeGraph(p);
+}
+// The learning coach answers through its duty task; re-read until its judgment lands.
+async function awaitCoach(p,mode,d,panel) {
+  const f=mode==='feynman', item=d.item, until=Date.now()+180000;
+  const alive=()=>panel?.isConnected && practiceActive(p,mode) && p.practice[mode]===d && d.item?.id===item.id;
+  while (Date.now()<until) {
+    await new Promise(ok=>setTimeout(ok,2000));
+    if (!alive() || !d.coachPending) return;
+    try {
+      if (f) {
+        const now=await API.get('/v1/learning/feynman?node='+encodeURIComponent(d.node));
+        const c=now?.last_check;
+        if (now?.id!==item.id || now.attempts!==item.attempts || !c) continue;
+        if (!drillCoverage(c.covered,item.chain.length) || !Array.isArray(c.rings)) throw Error();
+        d.coach=c;
+      } else {
+        const now=await API.get('/v1/learning/interviews/'+item.id);
+        if (now?.id!==item.id || now.version===item.version) continue;
+        if (!Array.isArray(now.turns) || now.turns.length<item.turns.length ||
+            !drillCoverage(now.covered,now.rings)) throw Error();
+        d.item=now;
+        d.broken=now.finished && Array.isArray(now.gaps)?now.gaps.filter(readerId):[];
+      }
+      d.coachPending=false;
+      if (alive()) paintPractice(p);
+      return;
+    } catch { break }
+  }
+  if (!alive()) return;
+  d.coachPending=false;
+  d.error=f?'学习教练暂时没有回复，先以关键词初判为准。':'学习教练暂时没有追问，可以接着补充回答。';
+  paintPractice(p);
 }
 async function useDrillResult({p,mode,d},btn) {
   const panel=btn.closest('[data-study-mode]'), id=btn.dataset.gap;

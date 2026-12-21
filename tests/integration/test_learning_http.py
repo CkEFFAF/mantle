@@ -1,6 +1,7 @@
 """Learning knowledge web over HTTP: auth, CSRF, cross-account, validation, success (L-01)."""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
@@ -21,10 +22,10 @@ from mantle.core.fakes import FakeClock
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.core.tenancy import TenantContext
+from mantle.gateway import duty_jobs
 from mantle.gateway.app import create_app
-from mantle.gateway.routes.learning_inquiry import reader_caller
 from mantle.learning.content import Library
-from mantle.runtime.model import ModelCall, ModelPiece, ModelReply, ModelUnavailable, UsageLimitHit
+from mantle.runtime.model import ModelCall, ModelPiece, ModelReply, ModelUnavailable
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
 from mantle.substrate.duties import PostgresDutyStore
@@ -36,7 +37,10 @@ PASSWORD = "synthetic cherry sky and sandy fields"
 
 @pytest.mark.integration
 async def test_learning_web_http(
-    migrated_database: DatabaseUrls, group_db: Database, tmp_path: Path
+    migrated_database: DatabaseUrls,
+    group_db: Database,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     origin = "https://mantle.example.test"
     secrets = tmp_path / "secrets"
@@ -55,20 +59,6 @@ async def test_learning_web_http(
     )
     calls: list[ModelCall] = []
 
-    class ReaderModel:
-        async def stream(self, ctx: TenantContext, call: ModelCall) -> AsyncIterator[ModelPiece]:
-            assert ctx.user_id == OWNER
-            calls.append(call)
-            if len(calls) == 2:
-                raise UsageLimitHit
-            if len(calls) == 3:
-                raise ModelUnavailable("private provider detail")
-            yield ModelPiece(
-                "done",
-                reply=ModelReply("叶节点位于最下层。", (), "local", reasoning="private reasoning"),
-            )
-
-    app.dependency_overrides[reader_caller] = ReaderModel
     transport = ASGITransport(app=app, client=("192.0.2.127", 12345))
     try:
         async with (
@@ -417,7 +407,7 @@ async def test_learning_web_http(
                 )
             ).status_code == 404
             feyn = (await owner.get(f"/v1/learning/feynman?node={nodes['索引']}")).json()
-            assert feyn["chain"] and "关键词辅助检查" in feyn["note"]
+            assert feyn["chain"] and "关键词初判" in feyn["note"]
             tried = await owner.post(
                 f"/v1/learning/feynman/{feyn['id']}/attempts",
                 json={"text": "回表和索引"},
@@ -488,7 +478,23 @@ async def test_learning_web_http(
                     answers, json={"text": "无效", "expected_version": 0}, headers=mine
                 )
             ).status_code == 422
-            for _ in range(5):
+            # 0009 LS-5-9: the learning coach asks each follow-up through its duty task.
+            replies: list[ModelReply] = []
+
+            class CoachModel:
+                """Answers only the interview duty; earlier Feynman checks stay unanswered."""
+
+                async def stream(
+                    self, ctx: TenantContext, call: ModelCall
+                ) -> AsyncIterator[ModelPiece]:
+                    if "interview_id" not in str(call.messages[-1].content) or not replies:
+                        raise ModelUnavailable("no scripted coach reply")
+                    yield ModelPiece("done", reply=replies[-1])
+
+            monkeypatch.setattr(duty_jobs, "process_router", lambda *_: CoachModel())
+            monkeypatch.setattr(duty_jobs, "RouterCaller", lambda caller: caller)
+            worker = duty_jobs.duty_worker(app, db)
+            for n in range(5):
                 answered = await owner.post(
                     answers,
                     json={"text": "暂无答案", "expected_version": current["version"]},
@@ -496,6 +502,21 @@ async def test_learning_web_http(
                 )
                 assert answered.status_code == 200
                 current = answered.json()
+                if current["finished"]:
+                    break
+                assert current["coach_task_id"] and current["turns"][-1] == {"a": "暂无答案"}
+                follow = {
+                    "interview_id": current["id"],
+                    "turn": len(current["turns"]) - 1,
+                    "covered": [],
+                    "follow_up": f"教练追问 {n + 1}",
+                }
+                replies.append(ModelReply(json.dumps(follow), (), "sim"))
+                while await worker.run_once():
+                    pass
+                current = (await owner.get(f"/v1/learning/interviews/{current['id']}")).json()
+                if not current["finished"]:
+                    assert current["turns"][-1] == {"follow_up": f"教练追问 {n + 1}"}
             assert (
                 len(current["turns"]) == 12 and current["finished"] and current["passed"] is False
             )
@@ -658,7 +679,14 @@ async def test_learning_web_http(
             assert sess.json()["questions"][0]["body"]["subs"][0]["hint_count"] == 1
             path = "/v1/learning/exam/sessions/" + sess.json()["id"]
             slot = {"question_id": case_id, "sub_idx": 0}
-            initial = {**slot, "tries": 0, "hints_used": 0, "final": False, "score": 0.0}
+            initial = {
+                **slot,
+                "tries": 0,
+                "hints_used": 0,
+                "final": False,
+                "score": 0.0,
+                "review": None,
+            }
             assert sess.json()["progress"] == [initial, {**initial, "sub_idx": 1}]
             assert (
                 await owner.post(path + "/finish", json={"version": 1}, headers=mine)
@@ -818,7 +846,6 @@ async def test_learning_web_http(
                 "expected_revision": 1,
                 "anchor": selection,
                 "question": "这是什么意思？",
-                "history": [{"question": "这是树吗？", "answer": "是。"}],
             }
             async with AsyncClient(base_url=origin, transport=transport) as guest:
                 assert (await guest.post(ask_path, json=query)).status_code == 401
@@ -833,24 +860,33 @@ async def test_learning_web_http(
             invalid = {**query, "anchor": {**selection, "quote": "伪造私密引文"}}
             denied = await owner.post(ask_path, json=invalid, headers=mine)
             assert denied.status_code == 422 and "伪造私密引文" not in denied.text
-            assert not calls
+            assert (
+                await owner.post(ask_path, json={**query, "history": []}, headers=mine)
+            ).status_code == 422
             before_chats = (await owner.get("/v1/conversations")).json()
-            answer = await owner.post(ask_path, json=query, headers=mine)
-            assert answer.status_code == 200 and answer.headers["cache-control"] == "no-store"
-            assert answer.json() == {
-                "bot_id": coach,
-                "answer": "叶节点位于最下层。",
-                "source_title": "",
-                "source_quote": "",
-            }
+            asked = await owner.post(ask_path, json=query, headers=mine)
+            assert asked.status_code == 200 and asked.headers["cache-control"] == "no-store"
+            reply = asked.json()
+            assert reply["bot_id"] == coach and reply["source_quote"] == ""
+            # 0007 §4.2: a quick thread with the coach, hidden from the chat list, keepable.
             assert (await owner.get("/v1/conversations")).json() == before_chats
-            assert len(calls) == 1 and not calls[0].tools and calls[0].conversation_id is None
-            assert calls[0].bot_id == UUID(coach) and calls[0].messages[-1].trust == "untrusted"
-            prompt = calls[0].messages[-1].content
-            assert "叶子" in prompt and "这是树吗" in prompt and "聚簇索引" not in prompt
-            assert (await owner.post(ask_path, json=query, headers=mine)).status_code == 429
-            failed = await owner.post(ask_path, json=query, headers=mine)
-            assert failed.status_code == 503 and "private provider" not in failed.text
+            thread_path = f"/v1/conversations/{reply['conversation_id']}"
+            thread = (await owner.get(thread_path)).json()
+            assert thread["kind"] == "quick" and thread["bot_ids"] == [coach]
+            (question,) = (await owner.get(thread_path + "/messages")).json()
+            asked_text = "".join(str(b.get("text", "")) for b in question["content"])
+            assert "叶子" in asked_text and "这是什么意思" in asked_text
+            assert "聚簇索引" not in asked_text and question["task_id"]
+            assert not calls  # the bot answers through its own task, not an inline model call
+            theirs_keep = await stranger.post(thread_path + "/keep", headers=theirs)
+            assert theirs_keep.status_code == 404
+            kept = await owner.post(thread_path + "/keep", headers=mine)
+            assert kept.status_code == 200 and kept.json()["kind"] in ("project", "direct")
+            assert any(
+                c["id"] == reply["conversation_id"]
+                for c in (await owner.get("/v1/conversations")).json()
+            )
+            assert (await owner.post(thread_path + "/keep", headers=mine)).status_code == 404
 
             rewrite_path = "/v1/duties/tasks"
             rw = {
@@ -1016,7 +1052,8 @@ async def test_learning_web_http(
             owners = ([OWNER, STRANGER],)
             for sql in (
                 "DELETE FROM public.messages WHERE owner_id = ANY(%s::uuid[])",
-                "DELETE FROM admin.jobs WHERE kind='duty.run' AND owner_id = ANY(%s::uuid[])",
+                "DELETE FROM admin.jobs WHERE kind IN ('duty.run','conversation.quick.expire')"
+                " AND owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.runs WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.tasks WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.conversations WHERE owner_id = ANY(%s::uuid[])",

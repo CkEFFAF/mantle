@@ -333,6 +333,8 @@ TENANT_CONVERSATION_QUERIES = {
         "redact",
         "mark_answered",
         "search",
+        "keep",
+        "expire_quick",
     )
 }
 # The fake/PostgreSQL cases for these methods live in test_trigger_store.py.
@@ -783,6 +785,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "save_session",
                 "attempts",
                 "save_attempt",
+                "get_attempt",
+                "review_attempt",
             )
         }
         | {"PostgresAutomationOverviewStore.overview"}  # test_automation_overview_store.py

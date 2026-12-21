@@ -26,6 +26,8 @@ from mantle.substrate.learning_content_protocol import MAX_BLOCKS
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import MemoryDraft
+from mantle.substrate.workspaces import PostgresWorkspaceStore
+from mantle.substrate.workspaces_protocol import bot_workspace_domains
 
 from ..authentication import BrowserPrincipal, identity_database
 from ..learning_duties import LearningDuties
@@ -214,6 +216,36 @@ async def submit_learning(
         api = await services(request)
         await _rewrite_quota(request, api, ctx, duty)
         return (await api.submit(ctx, duty, target, bot, {})).id
+
+
+COACH = "study-coach"
+
+
+async def coach_task(request: Request, ctx: TenantContext, duty: str, target: UUID) -> UUID | None:
+    """Hand a learner's answer to the learning coach's duty (0009 LS-3-3, LS-5-8, LS-5-9).
+
+    The assigned bot does it; with no assignment the active learning coach takes the duty.
+    Returns None when nobody can (the keyword result then stands), never raising for that.
+    """
+    api = await services(request)
+    try:
+        current = (await api.tasks.assignments(ctx)).get(duty)
+        bot = await api.bots.get(ctx, current) if current else None
+        if bot is None:
+            domains = PostgresWorkspaceStore(api.db)
+            for candidate in await api.bots.list_bots(ctx):
+                if (
+                    candidate.slug == COACH
+                    and candidate.status == "active"
+                    and "learning" in await bot_workspace_domains(domains, ctx, candidate)
+                ):
+                    bot = candidate
+                    break
+        if bot is None or bot.status != "active":
+            return None
+        return (await api.submit(ctx, duty, target, bot, {})).id
+    except (DutyNotFound, DutyConflict, LearningNotFound, LearningConflict, InvalidLearning):
+        return None
 
 
 @router.get("", openapi_extra=_META)

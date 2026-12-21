@@ -52,7 +52,13 @@ async def hand_to_bot(
             await conversations.post(
                 ctx,
                 MessageDraft(
-                    message_id, conversation.id, "user", ctx.user_id, "user", [], text[:4000]
+                    message_id,
+                    conversation.id,
+                    "user",
+                    ctx.user_id,
+                    "user",
+                    [{"type": "text", "text": text[:4000]}],
+                    text[:4000],
                 ),
                 now,
                 work=work,
@@ -71,7 +77,10 @@ async def hand_to_bot(
                         "trust": "internal",
                     },
                     brief[:20000],
-                    scope_id=conversation.scope_id if conversation.kind == "project" else None,
+                    scope_id=conversation.scope_id
+                    if conversation.kind == "project"
+                    or (conversation.kind == "quick" and "/project:" in conversation.scope_id)
+                    else None,
                     conversation_id=conversation.id,
                 ),
                 now,

@@ -1,4 +1,4 @@
-"""Read-only learning Q&A: ownership, minimum context, late responses."""
+"""Learning questions: ownership, the verified passage and the quick-thread request (0007 §4.2)."""
 
 import json
 from dataclasses import replace
@@ -10,9 +10,9 @@ import pytest
 from mantle.core.fakes import FakeClock
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.learning.inquiry import Inquiry, Passage, ResponderUnavailable
+from mantle.learning.inquiry import Inquiry, Passage, ResponderUnavailable, question_text
 from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
-from mantle.substrate.bots_protocol import Bot, BotChanges, BotDraft
+from mantle.substrate.bots_protocol import BotChanges, BotDraft
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.learning_content_fakes import InMemoryContentStore
 from mantle.substrate.learning_content_protocol import Book, Chapter, Section
@@ -92,32 +92,39 @@ async def setup_inquiry() -> Inquiry:
         NOW,
     )
     visuals = InMemoryVisualStore({(ME.user_id, SPACE)})
-
-    async def complete(ctx: TenantContext, bot: Bot, payload: str) -> str:
-        assert bot.id == COACH and ctx == ME
-        assert "不要发送全文" not in payload and "主键" not in payload
-        return str(json.loads(payload)["selection"])
-
-    return Inquiry(content, web, visuals, bots, complete)
+    return Inquiry(content, web, visuals, bots)
 
 
-async def test_verified_source_and_revocation_during_generation() -> None:
+async def test_verified_source_and_membership() -> None:
     service = await setup_inquiry()
-    passage, answer = await service.ask(ME, BOOK, COACH, ANCHOR, 1, "解释一下", [])
-    assert passage == Passage("索引", "参考书", "索引是一种数据结构。") and answer == "索引"
+    bot, passage = await service.prepare(ME, BOOK, COACH, ANCHOR, 1)
+    assert passage == Passage("索引", "参考书", "索引是一种数据结构。") and bot.id == COACH
+    message, brief = question_text(passage, "解释一下")
+    assert message == "关于「索引」：解释一下"
+    data = json.loads(brief)
+    assert data["source_quote"] == "索引是一种数据结构。"
+    # Only the selection and its cited sentence, never the rest of the source or section.
+    assert "不要发送全文" not in brief and "主键" not in brief
     with pytest.raises(LearningNotFound):
-        await service.ask(ME, UUID(int=90), COACH, ANCHOR, 1, "解释", [])
+        await service.prepare(ME, UUID(int=90), COACH, ANCHOR, 1)
     with pytest.raises(LearningConflict):
-        await service.ask(ME, BOOK, COACH, ANCHOR, 2, "解释", [])
+        await service.prepare(ME, BOOK, COACH, ANCHOR, 2)
     with pytest.raises(InvalidLearning):
-        await service.ask(ME, BOOK, COACH, {**ANCHOR, "section_id": "invalid"}, 1, "解释", [])
-
-    async def revoke(ctx: TenantContext, bot: Bot, payload: str) -> str:
-        await service.bots.update(ctx, bot.id, BotChanges(projects=()), bot.version, NOW)
-        return "late reply"
-
+        await service.prepare(ME, BOOK, COACH, {**ANCHOR, "section_id": "invalid"}, 1)
     with pytest.raises(LearningNotFound):
-        await replace(service, answer=revoke).ask(ME, BOOK, COACH, ANCHOR, 1, "解释", [])
+        await service.prepare(TenantContext(UUID(int=102)), BOOK, COACH, ANCHOR, 1)
+    await service.bots.update(ME, COACH, BotChanges(projects=()), 1, NOW)
+    with pytest.raises(LearningNotFound):
+        await service.prepare(ME, BOOK, COACH, ANCHOR, 1)
+
+
+async def test_local_agent_coach_may_answer() -> None:
+    # 0007 §7.1: a dedicated bot may run on a local agent; the quick thread uses its executor.
+    service = await setup_inquiry()
+    acp = {"kind": "acp", "device_id": str(UUID(int=50)), "agent": "claude", "cwd": "/w"}
+    await service.bots.update(ME, COACH, BotChanges(runtime=acp), 1, NOW)
+    bot, _ = await service.prepare(ME, BOOK, COACH, ANCHOR, 1)
+    assert bot.runtime["kind"] == "acp"
 
 
 async def test_only_the_selected_approved_figure_and_active_coach() -> None:
@@ -145,12 +152,12 @@ async def test_only_the_selected_approved_figure_and_active_coach() -> None:
         NOW,
     )
     with pytest.raises(LearningNotFound):
-        await service.ask(ME, BOOK, COACH, anchor, 1, "解释", [])
+        await service.prepare(ME, BOOK, COACH, anchor, 1)
     await service.visuals.save_visual(ME, replace(candidate, status="approved"), NOW, expected=1)
-    _, answer = await service.ask(ME, BOOK, COACH, anchor, 1, "解释", [])
-    assert answer == "B+ 树 · 第 2 步\n叶子节点"
+    _, passage = await service.prepare(ME, BOOK, COACH, anchor, 1)
+    assert passage.text == "B+ 树 · 第 2 步\n叶子节点"
     with pytest.raises(InvalidLearning):
-        await service.ask(ME, BOOK, COACH, {**anchor, "step": 2}, 1, "解释", [])
+        await service.prepare(ME, BOOK, COACH, {**anchor, "step": 2}, 1)
     await service.bots.update(ME, COACH, BotChanges(status="paused"), 1, NOW)
     with pytest.raises(ResponderUnavailable):
-        await service.ask(ME, BOOK, COACH, anchor, 1, "解释", [])
+        await service.prepare(ME, BOOK, COACH, anchor, 1)

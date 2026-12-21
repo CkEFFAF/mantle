@@ -435,8 +435,13 @@ class Practice:
         *,
         hint: bool = False,
         expected_version: int | None = None,
+        coach: bool = False,
     ) -> Interview:
-        """Record an answer; follow up on the first ring not covered yet (≤ 4 times), or finish."""
+        """Record an answer; follow up on the first ring not covered yet (≤ 4 times), or finish.
+
+        With ``coach`` the follow-up is left to the learning coach unless the keyword pass
+        already finds every ring.
+        """
         item = await self.store.get_interview(ctx, interview_id)
         if item.finished_at is not None or (
             expected_version is not None and expected_version != item.version
@@ -460,14 +465,39 @@ class Practice:
             )
         done |= set(covered(text, item.chain))
         turns.append({"a": text[:4000]})
+        if len(turns) > MAX_INTERVIEW_TURNS:
+            raise LearningConflict(item.version)
+        if coach and len(done) < len(item.chain):
+            # 0009 LS-5-9: the learning coach decides the next follow-up (learning.interview).
+            return await self.store.save_interview(
+                ctx,
+                replace(item, turns=tuple(turns), covered=tuple(sorted(done))),
+                self._now(),
+                expected=item.version,
+            )
+        return await self._next_turn(ctx, item, turns, done, None, expected=item.version)
+
+    async def _next_turn(
+        self,
+        ctx: TenantContext,
+        item: Interview,
+        turns: list[JsonObject],
+        done: set[int],
+        follow_up: str | None,
+        *,
+        expected: int,
+    ) -> Interview:
+        """Follow up on a gap (the coach's question, else the first missing ring) or finish."""
         missing = [i for i in range(len(item.chain)) if i not in done]
         follow_ups = sum(1 for t in turns if "follow_up" in t)
         finished = not missing or follow_ups >= MAX_FOLLOW_UPS
         if not finished:
-            gap = item.chain[missing[0]]
-            keys = gap.get("keys") or []
-            topic = str(keys[0]) if isinstance(keys, list) and keys else "这一步"
-            turns.append({"follow_up": f"你还没讲到「{topic}」：它在这里起什么作用？"})
+            if not follow_up:
+                gap = item.chain[missing[0]]
+                keys = gap.get("keys") or []
+                topic = str(keys[0]) if isinstance(keys, list) and keys else "这一步"
+                follow_up = f"你还没讲到「{topic}」：它在这里起什么作用？"
+            turns.append({"follow_up": follow_up})
         # Older sessions may already have taken more than two hints.
         if len(turns) > MAX_INTERVIEW_TURNS:
             raise LearningConflict(item.version)
@@ -482,7 +512,7 @@ class Practice:
                 finished_at=self._now() if finished else None,
             ),
             self._now(),
-            expected=item.version,
+            expected=expected,
         )
         if finished and passed:
             await self.store.add_evidence(
@@ -492,6 +522,71 @@ class Practice:
                     item.node_id,
                     "interview_pass",
                     {"interview_id": str(item.id)},
+                    self._now(),
+                ),
+            )
+        return saved
+
+    async def coach_turn(
+        self,
+        ctx: TenantContext,
+        interview_id: UUID,
+        turn: int,
+        answer: str,
+        rings: list[int],
+        follow_up: str,
+    ) -> Interview:
+        """Apply the coach's judgment of the answer at ``turn`` (learning.interview)."""
+        item = await self.store.get_interview(ctx, interview_id)
+        turns = list(item.turns)
+        if (
+            item.finished_at is not None
+            or len(turns) != turn + 1
+            or turns[-1].get("a") != answer
+            or any(not 0 <= i < len(item.chain) for i in rings)
+        ):
+            raise LearningConflict(item.version)
+        done = set(item.covered) | set(rings)
+        return await self._next_turn(
+            ctx, item, turns, done, follow_up.strip()[:300] or None, expected=item.version
+        )
+
+    async def keyword_turn(self, ctx: TenantContext, interview_id: UUID) -> Interview:
+        """The fallback when no coach can take the turn: the keyword follow-up."""
+        item = await self.store.get_interview(ctx, interview_id)
+        turns = list(item.turns)
+        if item.finished_at is not None or not turns or "a" not in turns[-1]:
+            raise LearningConflict(item.version)
+        return await self._next_turn(
+            ctx, item, turns, set(item.covered), None, expected=item.version
+        )
+
+    async def coach_check(
+        self, ctx: TenantContext, feynman_id: UUID, attempt: int, text: str, rings: list[JsonObject]
+    ) -> Feynman:
+        """Record the coach's ring-by-ring check of one Feynman attempt (learning.feynman.check)."""
+        item = await self.store.get_feynman(ctx, feynman_id)
+        if attempt >= len(item.attempts) or item.attempts[attempt].get("text") != text:
+            raise LearningConflict(item.version)
+        hit = sorted(int(str(r["idx"])) for r in rings if r.get("covered"))
+        attempts = list(item.attempts)
+        attempts[attempt] = {
+            **attempts[attempt],
+            "checked": {"covered": list[JsonValue](hit), "rings": list[JsonValue](rings)},
+        }
+        saved = await self.store.save_feynman(
+            ctx, replace(item, attempts=tuple(attempts)), self._now(), expected=item.version
+        )
+        keyword = attempts[attempt].get("covered")
+        already = isinstance(keyword, list) and len(keyword) == len(item.chain)
+        if item.chain and len(hit) == len(item.chain) and not already:
+            await self.store.add_evidence(
+                ctx,
+                Evidence(
+                    self._ids(),
+                    item.node_id,
+                    "feynman_pass",
+                    {"feynman_id": str(item.id), "by": "coach"},
                     self._now(),
                 ),
             )

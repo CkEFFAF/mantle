@@ -34,6 +34,13 @@ from mantle.substrate.workspaces import PostgresWorkspaceStore
 from mantle.substrate.workspaces_protocol import WorkspaceStore, bot_workspace_domains
 
 
+def _rings(chain: tuple[JsonObject, ...]) -> list[JsonValue]:
+    return [
+        {"idx": i, "text": str(ring.get("text", ""))[:300], "keys": ring.get("keys") or []}
+        for i, ring in enumerate(chain)
+    ]
+
+
 @dataclass
 class LearningDrafts:
     library: Library
@@ -65,6 +72,38 @@ class LearningDrafts:
         key = UUID(str(subject[spec.subject_key]))
         web = self.library.web
         content = self.library.content
+        practice = self.exams.practice.store
+        if duty == "learning.feynman.check":
+            feynman = await practice.get_feynman(ctx, key)
+            if not feynman.attempts:
+                raise LearningConflict(feynman.version)
+            snapshot.update(
+                question=feynman.question,
+                chain=_rings(feynman.chain),
+                rings=len(feynman.chain),
+                attempt=len(feynman.attempts) - 1,
+                text=str(feynman.attempts[-1].get("text", "")),
+            )
+            return snapshot
+        if duty == "learning.interview":
+            interview = await practice.get_interview(ctx, key)
+            turns = interview.turns
+            if interview.finished_at is not None or not turns or "a" not in turns[-1]:
+                raise LearningConflict(interview.version)
+            snapshot.update(
+                question=interview.question,
+                chain=_rings(interview.chain),
+                rings=len(interview.chain),
+                covered=list[JsonValue](interview.covered),
+                turns=list[JsonValue](deepcopy(turns)),
+                turn=len(turns) - 1,
+                text=str(turns[-1]["a"]),
+            )
+            return snapshot
+        if duty == "learning.grade":
+            review = await self.exams.review_input(ctx, key)
+            snapshot.update(review)
+            return snapshot
         if duty == "learning.extract":
             source = await web.get_source(ctx, key)
             snapshot["sources"] = [
@@ -251,6 +290,28 @@ class LearningDrafts:
                 reason=str(output.get("reason", "")),
             )
             draft_id = edit.id
+        elif duty == "learning.feynman.check":
+            await self.exams.practice.coach_check(
+                ctx,
+                key,
+                int(str(output["attempt"])),
+                str(current["text"]),
+                cast(list[JsonObject], output["rings"]),
+            )
+            draft_id = key
+        elif duty == "learning.interview":
+            await self.exams.practice.coach_turn(
+                ctx,
+                key,
+                int(str(output["turn"])),
+                str(current["text"]),
+                cast(list[int], output["covered"]),
+                str(output.get("follow_up", "")),
+            )
+            draft_id = key
+        elif duty == "learning.grade":
+            await self.exams.apply_review(ctx, key, current, output, author)
+            draft_id = key
         elif duty == "learning.visual":
             visual = await self.visuals.propose(
                 ctx,

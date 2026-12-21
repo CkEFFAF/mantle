@@ -3,7 +3,7 @@
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Literal, Protocol
 from uuid import UUID
 
@@ -15,9 +15,43 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import TrustLevel, content_trust, known_origin, recorded_origin
 
 from .events_protocol import ActorVia, EventActor, EventDraft
+from .jobs_protocol import JobDraft
 from .protocol import Owner, UnitOfWork
 
-type ConversationKind = Literal["direct", "project", "group"]
+type ConversationKind = Literal["direct", "project", "group", "quick"]
+
+# 0007 §4.2: a quick thread ("问一句") is hidden from conversation lists, archived after 7 days
+# without activity and redacted 30 days later, unless kept (turned into a normal chat).
+QUICK_EXPIRE = "conversation.quick.expire"
+QUICK_IDLE = timedelta(days=7)
+QUICK_TOMBSTONE = timedelta(days=30)
+
+
+def quick_job(ctx: TenantContext, conversation_id: UUID, at: datetime) -> JobDraft:
+    return JobDraft(
+        "background",
+        QUICK_EXPIRE,
+        at,
+        f"{QUICK_EXPIRE}:{conversation_id}:{at.isoformat()}",
+        ctx.user_id,
+        {"conversation_id": str(conversation_id)},
+    )
+
+
+def quick_step(
+    archived_at: datetime | None,
+    last_message_at: datetime | None,
+    created_at: datetime,
+    now: datetime,
+) -> tuple[Literal["archive", "purge"] | None, datetime | None]:
+    """What the expiry job does now, and when to look again (None: nothing left to do)."""
+    if archived_at is None:
+        due = (last_message_at or created_at) + QUICK_IDLE
+        return ("archive", now + QUICK_TOMBSTONE) if now >= due else (None, due)
+    due = archived_at + QUICK_TOMBSTONE
+    return ("purge", None) if now >= due else (None, due)
+
+
 type AuthorKind = Literal["user", "bot", "system"]
 type MessageRole = Literal["user", "assistant", "tool", "system"]
 type MessageStatus = Literal["streaming", "complete", "failed", "redacted"]
@@ -378,6 +412,16 @@ class ConversationStore(Protocol):
     async def get(
         self, ctx: TenantContext, conversation_id: UUID, *, work: UnitOfWork | None = None
     ) -> Conversation | None: ...
+
+    async def keep(self, ctx: TenantContext, conversation_id: UUID, now: datetime) -> Conversation:
+        """Turn a live quick thread into a normal chat (project chat in a project scope)."""
+        ...
+
+    async def expire_quick(
+        self, ctx: TenantContext, conversation_id: UUID, now: datetime
+    ) -> datetime | None:
+        """Archive or redact an idle quick thread; returns when to check again."""
+        ...
 
     async def update(
         self,

@@ -12,6 +12,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .conversations_protocol import (
+    QUICK_IDLE,
     SUMMARY_BATCH_SIZE,
     Conversation,
     ConversationArchived,
@@ -27,11 +28,14 @@ from .conversations_protocol import (
     SummaryTarget,
     conversation_event,
     message_event,
+    quick_job,
+    quick_step,
     summary_event,
 )
 from .database import Connection, Database, DatabaseUnitOfWork
 from .events import PostgresEventLog
 from .inbox_delivery import schedule_notice
+from .jobs import PostgresJobQueue
 from .protocol import UnitOfWork
 from .registry import tenant_query
 
@@ -94,7 +98,8 @@ _CREATE = f"""
       id, owner_kind, owner_id, kind, scope_id, title, bot_ids, created_at, updated_at
     ) SELECT $1, 'user'::public.owner_kind, $2, $3, id, $5, $6, $7, $7 FROM public.scopes
       WHERE id = $4 AND owner_kind = 'user' AND owner_id = $2 AND status = 'active'
-        AND (($3 = 'direct' AND kind = 'user') OR ($3 = 'project' AND kind = 'project'))
+        AND (($3 = 'direct' AND kind = 'user') OR ($3 = 'project' AND kind = 'project')
+             OR ($3 = 'quick' AND kind IN ('user', 'project')))
     RETURNING {_CONVERSATION}
 """
 _LIST = f"""
@@ -104,7 +109,7 @@ _LIST = f"""
       SELECT pg_catalog.unnest($4::text[]), false
     )
     SELECT {_CONVERSATION} FROM public.conversations
-    WHERE (archived_at IS NOT NULL) = $1
+    WHERE (archived_at IS NOT NULL) = $1 AND kind <> 'quick'
       AND ($3::text[] IS NULL OR (
         SELECT COALESCE(pg_catalog.bool_and(allowed), false) FROM grants
         WHERE (pg_catalog.right(pattern, 3) = '/**' AND (
@@ -124,6 +129,27 @@ _UPDATE = f"""
       version = version + 1, updated_at = $6
     WHERE id = $1 AND version = $2 AND NOT (provenance ? 'import_job_id')
     RETURNING {_CONVERSATION}
+"""
+_KEEP = f"""
+    UPDATE public.conversations SET
+      kind = CASE WHEN pg_catalog.strpos(scope_id, '/project:') > 0 THEN 'project' ELSE 'direct' END,
+      version = version + 1, updated_at = $2
+    WHERE id = $1 AND kind = 'quick' AND archived_at IS NULL
+    RETURNING {_CONVERSATION}
+"""
+_QUICK_STATE = """
+    SELECT archived_at, last_message_at, created_at FROM public.conversations
+    WHERE id = $1 AND kind = 'quick' FOR NO KEY UPDATE
+"""
+_QUICK_ARCHIVE = f"""
+    UPDATE public.conversations SET archived_at = $2, summary_revision = summary_revision + 1,
+      version = version + 1, updated_at = $2
+    WHERE id = $1 AND kind = 'quick' AND archived_at IS NULL
+    RETURNING {_CONVERSATION}
+"""
+_QUICK_PURGE = """
+    UPDATE public.messages SET content = '[]', text = '', status = 'redacted', edited_at = $2
+    WHERE conversation_id = $1 AND status <> 'redacted'
 """
 _ACTIVE = """
     SELECT scope_id, archived_at FROM public.conversations WHERE id = $1 FOR UPDATE
@@ -316,7 +342,48 @@ class PostgresConversationStore:
             await self._events.append(
                 ctx, conversation_event(ctx, conversation, "conversation.created"), uow=unit
             )
+            if conversation.kind == "quick":
+                await PostgresJobQueue(self._database).enqueue(
+                    quick_job(ctx, conversation.id, now + QUICK_IDLE), now, work=unit
+                )
             return conversation
+
+    @tenant_query
+    async def keep(self, ctx: TenantContext, conversation_id: UUID, now: datetime) -> Conversation:
+        async with self._database.unit_of_work(ctx, None) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            row = await conn.fetchrow(_KEEP, conversation_id, now)
+            if row is None:
+                raise ConversationNotFound
+            conversation = _conversation(row)
+            await self._events.append(
+                ctx, conversation_event(ctx, conversation, "conversation.updated"), uow=unit
+            )
+            return conversation
+
+    @tenant_query
+    async def expire_quick(
+        self, ctx: TenantContext, conversation_id: UUID, now: datetime
+    ) -> datetime | None:
+        async with self._database.unit_of_work(ctx, None) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            state = await conn.fetchrow(_QUICK_STATE, conversation_id)
+            if state is None:  # kept, or gone
+                return None
+            action, again = quick_step(
+                state["archived_at"], state["last_message_at"], state["created_at"], now
+            )
+            if action == "archive":
+                row = await conn.fetchrow(_QUICK_ARCHIVE, conversation_id, now)
+                if row is not None:
+                    await self._events.append(
+                        ctx,
+                        conversation_event(ctx, _conversation(row), "conversation.updated"),
+                        uow=unit,
+                    )
+            elif action == "purge":
+                await conn.execute(_QUICK_PURGE, conversation_id, now)
+            return again
 
     @tenant_query
     async def list_conversations(

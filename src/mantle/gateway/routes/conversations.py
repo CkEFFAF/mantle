@@ -122,9 +122,10 @@ class SummaryRequestReply(BaseModel):
 class CreateConversation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["direct", "project"] = "direct"
+    kind: Literal["direct", "project", "quick"] = "direct"
     scope_id: ScopeId | None = None
-    """A project's scope for project channels; direct chats live in the user root."""
+    """A project's scope for project channels; direct chats live in the user root. A quick
+    thread (0007 §4.2) lives in either; it is hidden from lists and expires unless kept."""
     title: Title | None = None
     bot_ids: list[UUID] = Field(default_factory=list, max_length=20)
 
@@ -265,10 +266,14 @@ async def create_conversation(
     body: CreateConversation, principal: BrowserPrincipal, stores: Stores
 ) -> ConversationReply:
     tenant = principal.tenant()
-    if (body.kind == "project") != (body.scope_id is not None):
+    if body.kind != "quick" and (body.kind == "project") != (body.scope_id is not None):
         _invalid("Project channels name their project scope; direct chats do not")
     scope = body.scope_id or f"user:{tenant.user_id}"
-    if body.kind == "project" and not scope.rsplit("/", 1)[-1].startswith("project:"):
+    if (
+        body.kind != "direct"
+        and body.scope_id
+        and not scope.rsplit("/", 1)[-1].startswith("project:")
+    ):
         _invalid("A project channel needs a project scope")
     draft = ConversationDraft(stores.ids(), body.kind, scope, body.title, tuple(body.bot_ids))
     try:
@@ -276,6 +281,18 @@ async def create_conversation(
     except ConversationNotFound:
         _not_found()
     return conversation_reply(conversation)
+
+
+@router.post("/v1/conversations/{conversation_id}/keep", openapi_extra=_READ, responses=_ERRORS)
+async def keep_conversation(
+    conversation_id: UUID, principal: BrowserPrincipal, stores: Stores
+) -> ConversationReply:
+    """Keep a quick thread as a normal chat, with its messages (0007 §4.2)."""
+    try:
+        kept = await stores.store.keep(principal.tenant(), conversation_id, stores.clock.now())
+    except ConversationNotFound:
+        _not_found()
+    return conversation_reply(kept)
 
 
 @router.get("/v1/conversations/{conversation_id}", openapi_extra=_READ, responses=_ERRORS)

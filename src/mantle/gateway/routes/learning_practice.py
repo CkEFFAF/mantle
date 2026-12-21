@@ -22,6 +22,7 @@ from mantle.substrate.learning_practice_protocol import Feynman, Interview
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 
 from ..authentication import BrowserPrincipal, identity_database
+from .duties import coach_task
 
 router = APIRouter(prefix="/v1/learning", tags=["learning"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -77,7 +78,9 @@ class FeynmanReply(_Body):
     chain: list[JsonObject]
     attempts: int
     version: int
-    note: str = "关键词辅助检查：讲到了概念不等于讲对了，请自己核对。"
+    note: str = "关键词初判：讲到了概念不等于讲对了；学习教练会逐环检查。"
+    # The learning coach's ring-by-ring check of the latest attempt, once it has run.
+    last_check: JsonObject | None = None
 
 
 class VersionedBody(_Body):
@@ -92,6 +95,8 @@ class ExplainReply(_Body):
     feynman: FeynmanReply
     covered: list[int]
     complete: bool
+    # The learning coach's ring-by-ring check, when one runs (shown on the attempt as "checked").
+    review_task_id: UUID | None = None
 
 
 class InterviewReply(_Body):
@@ -106,6 +111,8 @@ class InterviewReply(_Body):
     passed: bool | None
     finished: bool
     version: int
+    # Set while the learning coach is preparing the follow-up for the latest answer.
+    coach_task_id: UUID | None = None
 
 
 class StartBody(_Body):
@@ -133,10 +140,16 @@ def _feynman(f: Feynman) -> FeynmanReply:
         chain=list(f.chain),
         attempts=len(f.attempts),
         version=f.version,
+        last_check=_check(f.attempts[-1]) if f.attempts else None,
     )
 
 
-def _interview(i: Interview) -> InterviewReply:
+def _check(attempt: JsonObject) -> JsonObject | None:
+    checked = attempt.get("checked")
+    return checked if isinstance(checked, dict) else None
+
+
+def _interview(i: Interview, *, coach_task: UUID | None = None) -> InterviewReply:
     summary, gaps = interview_recap(i)
     return InterviewReply(
         summary=summary,
@@ -150,6 +163,7 @@ def _interview(i: Interview) -> InterviewReply:
         passed=i.passed,
         finished=i.finished_at is not None,
         version=i.version,
+        coach_task_id=coach_task,
     )
 
 
@@ -264,21 +278,26 @@ async def get_feynman(
 async def explain(
     feynman_id: UUID,
     body: ExplainBody,
+    request: Request,
     response: Response,
     principal: BrowserPrincipal,
     service: Service,
 ) -> ExplainReply:
     response.headers["Cache-Control"] = "no-store"
+    ctx = principal.tenant()
     try:
         saved, hit = await service.explain(
-            principal.tenant(), feynman_id, body.text, expected_version=body.expected_version
+            ctx, feynman_id, body.text, expected_version=body.expected_version
         )
     except _HANDLED as error:
         _fail(error)
+    # 0009 LS-5-8: the keyword pass answers at once; the learning coach checks each ring.
+    task = await coach_task(request, ctx, "learning.feynman.check", feynman_id)
     return ExplainReply(
         feynman=_feynman(saved),
         covered=hit,
         complete=bool(saved.chain) and len(hit) == len(saved.chain),
+        review_task_id=task,
     )
 
 
@@ -292,20 +311,43 @@ async def start_interview(
         _fail(error)
 
 
+@router.get("/interviews/{interview_id}", openapi_extra=_READ, responses=_ERRORS)
+async def get_interview(
+    interview_id: UUID, response: Response, principal: BrowserPrincipal, service: Service
+) -> InterviewReply:
+    """Re-read an interview while the learning coach prepares the follow-up."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return _interview(await service.store.get_interview(principal.tenant(), interview_id))
+    except _HANDLED as error:
+        _fail(error)
+
+
 @router.post("/interviews/{interview_id}/answers", openapi_extra=_WRITE, responses=_ERRORS)
 async def answer(
-    interview_id: UUID, body: AnswerBody, principal: BrowserPrincipal, service: Service
+    interview_id: UUID,
+    body: AnswerBody,
+    request: Request,
+    principal: BrowserPrincipal,
+    service: Service,
 ) -> InterviewReply:
+    ctx = principal.tenant()
     try:
-        return _interview(
-            await service.answer(
-                principal.tenant(),
-                interview_id,
-                body.text,
-                hint=body.hint,
-                expected_version=body.expected_version,
-            )
+        saved = await service.answer(
+            ctx,
+            interview_id,
+            body.text,
+            hint=body.hint,
+            expected_version=body.expected_version,
+            coach=not body.hint,
         )
+        if body.hint or saved.finished_at is not None or "a" not in saved.turns[-1]:
+            return _interview(saved)
+        # 0009 LS-5-9: the learning coach asks the follow-up; without one, the keyword rule.
+        task = await coach_task(request, ctx, "learning.interview", interview_id)
+        if task is None:
+            return _interview(await service.keyword_turn(ctx, interview_id))
+        return _interview(saved, coach_task=task)
     except _HANDLED as error:
         _fail(error)
 

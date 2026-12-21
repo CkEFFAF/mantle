@@ -7,7 +7,9 @@ from typing import Any
 from uuid import UUID
 
 import asyncpg
+from pydantic import JsonValue
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .database import Database
@@ -63,7 +65,10 @@ _S_SET = (
     " WHERE owner_id=$1 AND id=$2 AND version=$7 AND state='running' RETURNING " + _S
 )
 _S_VERSION = "SELECT version FROM public.learn_sessions WHERE owner_id=$1 AND id=$2"
-_A = "id,session_id,question_id,sub_idx,response,tries,hints_used,gave_up,part,score,created_at"
+_A = (
+    "id,session_id,question_id,sub_idx,response,tries,hints_used,gave_up,part,score,created_at,"
+    "review"
+)
 _A_LIST = (
     "SELECT " + _A + " FROM public.learn_attempts WHERE owner_id=$1 AND session_id=$2 LIMIT 200"
 )
@@ -79,7 +84,15 @@ _A_SET = (
     " WHERE owner_id=$1 AND id=$3 AND $4=ANY(question_ids))"
     " ON CONFLICT (owner_id,session_id,question_id,sub_idx) DO UPDATE SET response=EXCLUDED.response,"
     "tries=EXCLUDED.tries,hints_used=EXCLUDED.hints_used,gave_up=EXCLUDED.gave_up,part=EXCLUDED.part,"
-    "score=EXCLUDED.score RETURNING " + _A
+    "score=EXCLUDED.score,review=NULL RETURNING " + _A
+)
+_A_BY_ID = "SELECT " + _A + " FROM public.learn_attempts WHERE owner_id=$1 AND id=$2"
+# The coach's grading applies only to the same answer while the session still runs.
+_A_REVIEW = (
+    "UPDATE public.learn_attempts a SET part=$4,score=$5,review=$6"
+    " WHERE a.owner_id=$1 AND a.id=$2 AND a.response IS NOT DISTINCT FROM $3 AND NOT a.gave_up"
+    " AND EXISTS (SELECT 1 FROM public.learn_sessions s WHERE s.owner_id=a.owner_id"
+    " AND s.id=a.session_id AND s.state='running') RETURNING " + _A
 )
 
 
@@ -133,6 +146,7 @@ def _attempt(r: asyncpg.Record) -> Attempt:
         round(float(r["part"]), 4),
         round(float(r["score"]), 4),
         r["created_at"],
+        _json(r["review"]),
     )
 
 
@@ -283,6 +297,38 @@ class PostgresExamStore:
             if await conn.fetchrow(_S_GET, ctx.user_id, session_id) is None:
                 raise LearningNotFound
             return [_attempt(r) for r in await conn.fetch(_A_LIST, ctx.user_id, session_id)]
+
+    @tenant_query
+    async def get_attempt(self, ctx: TenantContext, attempt_id: UUID) -> Attempt:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_A_BY_ID, ctx.user_id, attempt_id)
+        if row is None:
+            raise LearningNotFound
+        return _attempt(row)
+
+    @tenant_query
+    async def review_attempt(
+        self,
+        ctx: TenantContext,
+        attempt_id: UUID,
+        response: JsonValue,
+        part: float,
+        score: float,
+        review: JsonObject,
+    ) -> Attempt:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(
+                _A_REVIEW,
+                ctx.user_id,
+                attempt_id,
+                response,
+                part,
+                score,
+                review,
+            )
+        if row is None:
+            raise LearningConflict(0)
+        return _attempt(row)
 
     @tenant_query
     async def save_attempt(

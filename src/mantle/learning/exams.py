@@ -35,6 +35,19 @@ from .grading import TYPES, check_question, grade, score
 from .practice import Practice, Rating, angles_of, schedule
 
 
+def _short_target(question: Question, sub_idx: int) -> JsonObject | None:
+    """The short-answer body to grade: the question itself or a short sub-question of a case."""
+    if question.type == "short":
+        return dict(question.body)
+    if question.type == "case":
+        subs = question.body.get("subs")
+        if isinstance(subs, list) and 0 <= sub_idx < len(subs):
+            sub = subs[sub_idx]
+            if isinstance(sub, dict) and sub.get("type") == "short":
+                return sub
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class Result:
     part: float
@@ -44,6 +57,9 @@ class Result:
     feedback: str
     hints_used: int
     reveal: JsonObject | None
+    attempt_id: UUID | None = None
+    # A short answer the learning coach can grade (learning.grade, 0009 LS-3-3).
+    coach_gradable: bool = False
 
 
 _PUBLIC_FIELDS = {
@@ -382,10 +398,11 @@ class Exams:
         correct = part >= 1
         final = correct or give_up or tries >= 2
         points_score = score(part, hints_used, gave_up=give_up)
+        attempt_id = current.id if current else self._ids()
         await self.store.save_attempt(
             ctx,
             Attempt(
-                current.id if current else self._ids(),
+                attempt_id,
                 session_id,
                 question_id,
                 sub_idx,
@@ -406,7 +423,71 @@ class Exams:
                 reveal["outcomes"] = question.body["outcomes"]
             if points is not None:
                 reveal["points"] = list[JsonValue](points)
-        return Result(round(part, 4), points_score, correct, final, feedback, hints_used, reveal)
+        return Result(
+            round(part, 4),
+            points_score,
+            correct,
+            final,
+            feedback,
+            hints_used,
+            reveal,
+            attempt_id=attempt_id,
+            coach_gradable=not give_up and _short_target(question, sub_idx) is not None,
+        )
+
+    async def review_input(self, ctx: TenantContext, attempt_id: UUID) -> JsonObject:
+        """What the coach sees to grade one short answer: the prompt, points and the answer."""
+        attempt = await self.store.get_attempt(ctx, attempt_id)
+        session = await self.store.get_session(ctx, attempt.session_id)
+        question = await self.store.get_question(ctx, attempt.question_id)
+        target = _short_target(question, attempt.sub_idx)
+        if session.state != "running" or target is None or attempt.gave_up:
+            raise LearningConflict(session.version)
+        response = attempt.response
+        if question.type == "case":
+            response = response.get("response") if isinstance(response, dict) else None
+        text = str(response.get("text", "")) if isinstance(response, dict) else ""
+        rubric = target.get("points")
+        points = [
+            {"idx": i, "label": str(p.get("label", "")), "rubric": p.get("rubric", [])}
+            for i, p in enumerate(rubric if isinstance(rubric, list) else [])
+            if isinstance(p, dict)
+        ]
+        return {
+            "prompt": str(target.get("q", ""))[:2000],
+            "points": list[JsonValue](points),
+            "rings": len(points),
+            "text": text[:4000],
+            "response": attempt.response,
+        }
+
+    async def apply_review(
+        self, ctx: TenantContext, attempt_id: UUID, data: JsonObject, output: JsonObject, by: str
+    ) -> Attempt:
+        attempt = await self.store.get_attempt(ctx, attempt_id)
+        points = output.get("points")
+        labels = data.get("points")
+        if not isinstance(points, list) or not isinstance(labels, list) or not labels:
+            raise InvalidLearning("points")
+        names = {int(str(p["idx"])): str(p["label"]) for p in labels if isinstance(p, dict)}
+        judged = [
+            {**p, "label": names.get(int(str(p["idx"])), "")} for p in points if isinstance(p, dict)
+        ]
+        hits = sum(1 for p in judged if p.get("covered"))
+        part = round(hits / len(labels), 4)
+        review: JsonObject = {
+            "points": list[JsonValue](judged),
+            "feedback": str(output.get("feedback", ""))[:600],
+            "by": by[:80],
+        }
+        return await self.store.review_attempt(
+            ctx,
+            attempt_id,
+            data.get("response"),
+            part,
+            score(part, attempt.hints_used),
+            review,
+        )
 
     async def finish(self, ctx: TenantContext, session_id: UUID, expected: int) -> ExamSession:
         session = await self.store.get_session(ctx, session_id)

@@ -8,7 +8,7 @@ const studio=fileURLToPath(new URL('../',import.meta.url))
 const checks=[
   'research','research-queue','research-library','research-baseline','duties','learning-reader','learning-review',
   'learning-player','learning-visuals','learning-notes','learning-marks','learning-edits','learning-inquiry',
-  'learning-due','learning-practice','learning-quiz','learning-exam','learning-overview','learning-site','learning-research',
+  'learning-due','learning-practice','learning-coach','learning-quiz','learning-exam','learning-overview','learning-site','learning-research',
   'research-auto','research-stops','research-notices','research-audit','research-knowledge',
   'research-permissions','research-record-edit','research-subscription','research-tabs',
   'research-evaluations','research-resources','research-gpu','research-reminders','workspaces','automation','memory-access','memory-audit','connectors',

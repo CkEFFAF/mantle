@@ -161,24 +161,15 @@ async def test_acp_revocation_drops_an_in_flight_automatic_research_read() -> No
     assert refreshed and not any(name.startswith("mantle.research.") for name in refreshed.tools)
 
 
-async def test_question_rechecks_workspace_while_waiting_for_a_reply() -> None:
+async def test_question_requires_the_learning_workspace() -> None:
     service = await inquiry.setup_inquiry()
     user, bot = inquiry.ME, inquiry.COACH
     store = service.workspaces = await _store(user, bot, "daily")
-
-    async def revoke(*args: object) -> str:
-        await _change(store, user, "learning")
-        return "late"
-
-    caller = service.answer = AsyncMock(side_effect=revoke)
-    args = (user, inquiry.BOOK, bot, inquiry.ANCHOR, 1, "解释", [])
+    args = (user, inquiry.BOOK, bot, inquiry.ANCHOR, 1)
     with pytest.raises(LearningNotFound):
-        await service.ask(*args)
-    caller.assert_not_awaited()
+        await service.prepare(*args)
     await _change(store, user, "learning", bot)
-    with pytest.raises(LearningNotFound):
-        await service.ask(*args)
-    caller.assert_awaited_once()
+    assert (await service.prepare(*args))[0].id == bot
 
 
 async def test_rewrite_selection_rechecks_workspace_before_persisting() -> None:

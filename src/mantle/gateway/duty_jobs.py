@@ -115,7 +115,15 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                 return False
             await conversations.post(
                 ctx,
-                MessageDraft(message_id, chat.id, "user", ctx.user_id, "user", [], message),
+                MessageDraft(
+                    message_id,
+                    chat.id,
+                    "user",
+                    ctx.user_id,
+                    "user",
+                    [{"type": "text", "text": message}],
+                    message,
+                ),
                 now,
                 work=work,
             )
