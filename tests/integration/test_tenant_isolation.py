@@ -917,6 +917,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "bump_revision",
                 "mark_read",
                 "reads",
+                "onboarding",
             )
         }
         | {  # test_duty_store.py, test_diagnosis_store.py, test_duty_execution.py
@@ -952,7 +953,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             for op in ("skills", "get", "save", "delete", "bindings", "set_bindings", "resolved")
         }
         | {  # test_reminder_store.py
-            f"PostgresReminderStore.{op}" for op in ("propose", "reminders", "decide", "wake")
+            f"PostgresReminderStore.{op}"
+            for op in ("propose", "schedule", "reminders", "decide", "wake")
         }
         | {  # test_research_candidates_store.py
             f"PostgresCandidateStore.{op}" for op in ("propose", "candidates", "get", "decide")

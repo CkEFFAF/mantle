@@ -1,4 +1,10 @@
-"""Owner-confirmed, single-project follow-ups. Only the original Bot can propose one."""
+"""Reminders a project bot sets for itself (m32 §0.4).
+
+A native bot uses the ``bot.remind`` tool inside its leased chat task; a local agent uses
+``python -m mantle_sdk reminder set`` with the chat and bot from its environment. Either way the
+reminder is scheduled at once and wakes the bot in that chat at the due time. The owner reads and
+cancels them. The old advice-only duty (``INSTRUCTION`` below) only serves pre-0089 tasks.
+"""
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -44,12 +50,13 @@ class Summary:
     id: UUID
     scope_id: str
     bot_id: UUID
-    run_id: UUID
+    run_id: UUID | None
     due_at: datetime
     created_at: datetime
     status: ReminderStatus
     version: int
     task_id: UUID | None
+    origin: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +80,7 @@ def _public(row: Reminder, scope: str, *, browser: bool = False) -> Detail | Sum
         row.status,
         row.version,
         row.task_id,
+        row.origin,
     )
     if browser:
         return Detail(*fields, row.note, row.context_refs, row.task_status, row.advice)
@@ -95,20 +103,14 @@ class Reminders:
     clock: Clock
     ids: IdSource
 
-    async def propose(
+    def _draft(
         self,
-        ctx: TenantContext,
         scope: str,
         bot_id: UUID,
-        bot_version: int,
-        run_id: UUID,
-        lease_epoch: int,
+        run_id: UUID | None,
+        conversation_id: UUID | None,
         args: JsonObject,
-        *,
-        work: UnitOfWork | None = None,
-    ) -> Summary:
-        """The project, Bot, run and lease come from the runtime, never from tool input."""
-        _scope(ctx, scope)
+    ) -> Reminder:
         now = self.clock.now()
         at, after, note, refs = (
             args.get("at"),
@@ -117,7 +119,8 @@ class Reminders:
             args.get("context_refs", []),
         )
         if (
-            args.keys() - {"at", "after", "note", "context_refs"}
+            conversation_id is None
+            or args.keys() - {"at", "after", "note", "context_refs"}
             or ("at" in args) == ("after" in args)
             or not isinstance(note, str)
             or not isinstance(refs, list)
@@ -137,9 +140,54 @@ class Reminders:
             keys = tuple(UUID(str(key)) for key in refs)
         except (ValueError, OverflowError):
             raise DutyConflict from None
-        reminder = Reminder(self.ids(), scope, bot_id, run_id, due, note, keys, now, after=after)
+        return Reminder(
+            self.ids(),
+            scope,
+            bot_id,
+            run_id,
+            due,
+            note,
+            keys,
+            now,
+            after=after,
+            conversation_id=conversation_id,
+            origin="tool" if run_id is not None else "sdk",
+        )
+
+    async def propose(
+        self,
+        ctx: TenantContext,
+        scope: str,
+        bot_id: UUID,
+        bot_version: int,
+        run_id: UUID,
+        lease_epoch: int,
+        args: JsonObject,
+        *,
+        conversation_id: UUID | None = None,
+        work: UnitOfWork | None = None,
+    ) -> Summary:
+        """Native tool: project, bot, run, lease and chat come from the runtime, never the input."""
+        _scope(ctx, scope)
+        reminder = self._draft(scope, bot_id, run_id, conversation_id, args)
         saved = await self.store.propose(
             ctx, reminder, lease_epoch=lease_epoch, bot_version=bot_version, work=work
+        )
+        return _public(saved, scope)
+
+    async def schedule(
+        self,
+        principal: Principal,
+        scope: str,
+        bot_id: UUID,
+        conversation_id: UUID,
+        args: JsonObject,
+    ) -> Summary:
+        """A local agent through the SDK. The store checks the bot is in this project and chat."""
+        ctx = principal.tenant()
+        _scope(ctx, scope)
+        saved = await self.store.schedule(
+            ctx, self._draft(scope, bot_id, None, conversation_id, args)
         )
         return _public(saved, scope)
 

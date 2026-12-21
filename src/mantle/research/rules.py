@@ -20,6 +20,7 @@ from mantle.substrate.research_protocol import ResearchNotFound, ResearchStore, 
 from mantle.substrate.research_rules_protocol import (
     BotRead,
     InvalidRule,
+    OnboardingDoc,
     ResearchDoc,
     RuleStore,
     StopRule,
@@ -191,6 +192,26 @@ class Rules:
                     "read_at": read.read_at.isoformat() if read else None,
                 }
             )
+        return out
+
+    async def onboarding(
+        self, ctx: TenantContext, bot_id: UUID, scope_id: str, run_id: UUID | None = None
+    ) -> list[tuple[OnboardingDoc, bool]]:
+        """The project's onboarding documents for one of its bots, marked as read (§4.14).
+
+        Each item carries whether the bot had not read this revision before (``True`` = new or
+        changed since its last read), so callers can point out what changed.
+        """
+        await self._require_member(ctx, bot_id, scope_id)
+        reads = {r.doc_id: r.revision_read for r in await self.store.reads(ctx, bot_id)}
+        out = []
+        for item in await self.store.onboarding(ctx, scope_id):
+            fresh = reads.get(item.doc.id, 0) < item.doc.revision
+            if fresh:
+                await self.store.mark_read(
+                    ctx, BotRead(bot_id, item.doc.id, item.doc.revision, self._now(), run_id)
+                )
+            out.append((item, fresh))
         return out
 
     async def mark_read(

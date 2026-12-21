@@ -16,6 +16,8 @@ from mantle.research import reminders
 from mantle.runtime.duties import DutyRunner, Plan
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_protocol import Bot
+from mantle.substrate.conversations import PostgresConversationStore
+from mantle.substrate.conversations_protocol import MessageDraft
 from mantle.substrate.database import Database
 from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.duties_protocol import (
@@ -31,9 +33,18 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job, JobDraft
 from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.reminders import PostgresReminderStore
-from mantle.substrate.reminders_protocol import REMIND, REMINDER_TOKENS, REMINDER_WAKE
+from mantle.substrate.reminders_protocol import (
+    REMIND,
+    REMINDER_TOKENS,
+    REMINDER_WAKE,
+    Reminder,
+    wake_text,
+)
 from mantle.substrate.research_audit import research_actor
+from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.tasks_protocol import TaskDraft, TaskNotFound
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from .learning_duties import LearningDuties
@@ -54,19 +65,74 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
 
         return await run_acp(app, database, clock, ctx, bot, task, prompt)
 
+    conversations = PostgresConversationStore(database, events)
+    tasks = PostgresTaskStore(database, events)
+
     @worker.job_handler(REMINDER_WAKE)
     async def wake(job: Job) -> None:
         if job.owner_id is None:
             raise ValueError("Reminder requires an owner")
         ctx = background_principal(job.owner_id).tenant()
+
+        async def deliver(row: Reminder, work: UnitOfWork | None) -> bool:
+            # m32 §0.4: wake the bot in the chat the reminder came from, as a normal task with
+            # its usual tools, so it can continue (and set the next reminder).
+            if row.conversation_id is None or row.task_id is None:
+                return False
+            chat = await conversations.get(ctx, row.conversation_id, work=work)
+            if (
+                chat is None
+                or chat.archived_at is not None
+                or chat.scope_id != row.scope_id
+                or row.bot_id not in chat.bot_ids
+            ):
+                return False
+            message, brief = wake_text(row)
+            message_id, now = ids(), clock.now()
+            try:
+                # The task first: if the bot cannot take it, nothing has been written yet.
+                await tasks.create(
+                    ctx,
+                    TaskDraft(
+                        row.task_id,
+                        row.bot_id,
+                        f"自提醒：{row.note}"[:200],
+                        {
+                            "kind": "user",
+                            "id": str(ctx.user_id),
+                            "message_id": str(message_id),
+                            "source": "research.reminder",
+                            "trust": "internal",
+                        },
+                        brief[:20000],
+                        scope_id=chat.scope_id,
+                        conversation_id=chat.id,
+                    ),
+                    now,
+                    work=work,
+                )
+            except TaskNotFound:
+                return False
+            await conversations.post(
+                ctx,
+                MessageDraft(message_id, chat.id, "user", ctx.user_id, "user", [], message),
+                now,
+                work=work,
+            )
+            await conversations.assign_task(ctx, message_id, row.task_id, work=work)
+            return True
+
         try:
             with research_actor(clock, "system"):
                 await PostgresReminderStore(database, events).wake(
-                    ctx, UUID(job.payload["reminder_id"]), ids(), clock.now()
+                    ctx, UUID(job.payload["reminder_id"]), ids(), clock.now(), deliver
                 )
         except DutyNotFound:
             # The owner, Bot or project was removed while this job was scheduled.
             return
+        signal = getattr(app.state, "supervision_run_wake", None)
+        if signal is not None:
+            signal.set()
 
     @worker.job_handler(DUTY_RUN)
     async def run(job: Job) -> None:

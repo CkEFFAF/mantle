@@ -80,6 +80,8 @@ class CompileRequest:
     exclude_ids: frozenset[UUID] = frozenset()
     profile: tuple[ContextPiece, ...] = ()
     pins: tuple[ContextPiece, ...] = ()
+    # Research project manual and state for project bots (m32 §4.14), kept in the stable block.
+    onboarding: tuple[ContextPiece, ...] = ()
     candidates: tuple[ContextPiece, ...] = ()
     earlier: tuple[ContextPiece, ...] = ()
     recent: tuple[ContextPiece, ...] = ()

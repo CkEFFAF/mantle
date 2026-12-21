@@ -1,24 +1,24 @@
 """In-memory counterpart of the project reminder store."""
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from mantle.core.tenancy import TenantContext
 
 from .duties_fakes import InMemoryDutyStore
-from .duties_protocol import DutyBudgetExceeded, DutyConflict, DutyNotFound, check_project
+from .duties_protocol import DutyConflict, DutyNotFound, check_project
 from .jobs_protocol import JobDraft
 from .protocol import UnitOfWork
 from .reminders_protocol import (
     REMIND,
-    REMINDER_TOKENS,
+    WAKE_LIMIT,
+    Deliver,
     Reminder,
     ReminderDecision,
     decide_reminder,
     fingerprint,
     reminder_job,
-    reminder_task,
 )
 
 
@@ -31,7 +31,21 @@ class InMemoryReminderStore:
         self.granted: set[tuple[UUID, str, UUID]] = set()
         self._live: dict[tuple[UUID, UUID], tuple[str, UUID, int, int, datetime | None]] = {}
         self._rows: dict[tuple[UUID, UUID], Reminder] = {}
-        self._keys: dict[tuple[UUID, UUID, str], UUID] = {}
+        self._keys: dict[tuple[UUID, UUID | None, str], UUID] = {}
+        # (owner, chat) -> (project, bots) for live project chats.
+        self.chats: dict[tuple[UUID, UUID], tuple[str, set[UUID]]] = {}
+        self.sdk_bots: set[tuple[UUID, str, UUID]] = set()
+
+    def chat(self, ctx: TenantContext, chat_id: UUID, scope_id: str, *bots: UUID) -> None:
+        self.chats[ctx.user_id, chat_id] = (scope_id, set(bots))
+
+    def member(
+        self, ctx: TenantContext, scope_id: str, bot_id: UUID, bot_scope: str | None = None
+    ) -> None:
+        """An active project bot without the native tool (a local agent using the SDK)."""
+        key = (ctx.user_id, scope_id, bot_id)
+        self.bots[key] = bot_scope or f"user:{ctx.user_id}/agent:researcher"
+        self.sdk_bots.add(key)
 
     def activate(
         self,
@@ -58,7 +72,8 @@ class InMemoryReminderStore:
 
     def _allowed(self, ctx: TenantContext, row: Reminder) -> str | None:
         key = (ctx.user_id, row.scope_id, row.bot_id)
-        if key not in self.granted or any(
+        member = key in self.granted or (row.origin == "sdk" and key in self.sdk_bots)
+        if not member or any(
             self.refs.get((ctx.user_id, ref)) != row.scope_id for ref in row.context_refs
         ):
             return None
@@ -67,6 +82,8 @@ class InMemoryReminderStore:
     async def _detail(self, ctx: TenantContext, row: Reminder) -> Reminder:
         if row.task_id is None:
             return row
+        if row.origin == "sdk" or row.conversation_id is not None:
+            return replace(row, task_status="queued")
         task = await self.duties.get(ctx, row.task_id)
         if (
             task.duty != REMIND
@@ -89,17 +106,37 @@ class InMemoryReminderStore:
         bot_version: int,
         work: UnitOfWork | None = None,
     ) -> Reminder:
-        key = (ctx.user_id, draft.run_id, fingerprint(ctx, draft))
+        if draft.origin != "tool" or draft.run_id is None:
+            raise DutyConflict
+        key = fingerprint(ctx, draft)
         live = self._live.get((ctx.user_id, draft.run_id))
         if (
-            not self._allowed(ctx, draft)
-            or live is None
+            live is None
             or live[:4] != (draft.scope_id, draft.bot_id, lease_epoch, bot_version)
             or (live[4] is not None and live[4] <= draft.created_at)
         ):
             raise DutyNotFound
+        return self._insert(ctx, draft, key)
+
+    async def schedule(
+        self, ctx: TenantContext, draft: Reminder, *, work: UnitOfWork | None = None
+    ) -> Reminder:
+        if draft.origin != "sdk":
+            raise DutyConflict
+        return self._insert(ctx, draft, fingerprint(ctx, draft))
+
+    def _chat_ok(self, ctx: TenantContext, row: Reminder) -> bool:
+        if row.conversation_id is None:
+            return False
+        chat = self.chats.get((ctx.user_id, row.conversation_id))
+        return chat is not None and chat[0] == row.scope_id and row.bot_id in chat[1]
+
+    def _insert(self, ctx: TenantContext, draft: Reminder, fp: str) -> Reminder:
+        if not self._allowed(ctx, draft) or not self._chat_ok(ctx, draft):
+            raise DutyNotFound
+        key = (ctx.user_id, draft.run_id, fp if draft.run_id else f"{draft.bot_id}:{fp}")
         if key in self._keys:
-            return await self._detail(ctx, self._rows[ctx.user_id, self._keys[key]])
+            return self._rows[ctx.user_id, self._keys[key]]
         if (
             sum(
                 1
@@ -121,6 +158,7 @@ class InMemoryReminderStore:
         self._keys[key] = draft.id
         row = replace(draft, after=None)
         self._rows[ctx.user_id, row.id] = row
+        self.jobs.append(reminder_job(ctx, row))
         return row
 
     async def reminders(self, ctx: TenantContext, scope: str, bot_id: UUID) -> list[Reminder]:
@@ -158,29 +196,36 @@ class InMemoryReminderStore:
         if row is None or row.scope_id != scope:
             raise DutyNotFound
         updated = decide_reminder(row, decision, expected, now)
-        if decision == "confirm":
-            if not self._allowed(ctx, row):
-                raise DutyNotFound
-            self.jobs.append(reminder_job(ctx, updated))
         self._rows[ctx.user_id, reminder_id] = updated
         return updated
 
     async def wake(
-        self, ctx: TenantContext, reminder_id: UUID, task_id: UUID, now: datetime
+        self,
+        ctx: TenantContext,
+        reminder_id: UUID,
+        task_id: UUID,
+        now: datetime,
+        deliver: Deliver | None = None,
     ) -> None:
         row = self._rows.get((ctx.user_id, reminder_id))
         if row is None:
             raise DutyNotFound
         if row.status != "scheduled" or now < row.due_at:
             return
-        scope = self._allowed(ctx, row)
         result = replace(row, version=row.version + 1, status="failed")
-        if scope is not None:
-            try:
-                self.duties._reserve(ctx, row.scope_id, now, REMINDER_TOKENS)
-            except DutyBudgetExceeded:
+        if row.conversation_id is not None and deliver is not None and self._allowed(ctx, row):
+            since = now - timedelta(hours=24)
+            recent = sum(
+                1
+                for (owner, _), other in self._rows.items()
+                if owner == ctx.user_id
+                and other.scope_id == row.scope_id
+                and other.status == "dispatched"
+                and other.dispatched_at is not None
+                and other.dispatched_at > since
+            )
+            if recent >= WAKE_LIMIT:
                 result = replace(result, status="budget_exceeded")
-            else:
-                self.duties._insert(ctx, reminder_task(row, task_id, scope, now))
-                result = replace(result, status="dispatched", task_id=task_id)
+            elif await deliver(replace(row, task_id=task_id), None):
+                result = replace(result, status="dispatched", task_id=task_id, dispatched_at=now)
         self._rows[ctx.user_id, row.id] = result

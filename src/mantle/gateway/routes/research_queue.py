@@ -587,8 +587,8 @@ async def report_back(
     exit_code: int | None = None,
 ) -> None:
     """Continue in the chat that submitted the run (m32 §4.18): post the outcome and hand the bot
-    the record digest so it can draft an analysis for the owner. Best effort: the
-    queue state is already recorded, so a missing chat or bot only skips the report."""
+    the record digest so it can analyse the result and continue by the project manual.
+    Best effort: the queue state is already recorded, so a missing chat or bot only skips it."""
     import logging
 
     from .daily_tasks import hand_to_bot
@@ -626,7 +626,7 @@ async def report_back(
         text = (
             f"【实验结果自动回报】{idea.slug} / {variant.slug}：{outcome}（{run}）。\n"
             f"请读取实验记录（python -m mantle_sdk record show {idea.id} --variant {variant.id}），"
-            "只读分析本次变化，给出原因和下一步建议草稿，等待用户确认。不要写入记录或提交新实验。"
+            "分析这次变化的原因，把分析写入 record notes，再按项目手册决定下一步。"
         )
         await hand_to_bot(
             request,

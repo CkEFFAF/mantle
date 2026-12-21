@@ -11,7 +11,7 @@
     record show|config|derive|inherit|template|set-template|notes|attach|board|freeze|discuss
     codebase scan|show|excerpt|summary|export   (scan and export read local files only)
     capture check|init|backfill   (rules in .mantle/capture.toml; check and init are offline)
-    audit list    candidate list|show    reminder list    lookup ideas|idea|variant|search|backlinks
+    audit list    candidate list|show    reminder set|list    docs onboarding    lookup ideas|idea|variant|search|backlinks
 
 ``MANTLE_URL``, ``MANTLE_TOKEN`` and ``MANTLE_SCOPE`` configure the server and project. Output is
 JSON so scripts and schedulers can use it.
@@ -44,6 +44,7 @@ GROUPS = (
     "audit",
     "candidate",
     "reminder",
+    "docs",
     "lookup",
     "report",
     "draft",
@@ -60,6 +61,28 @@ def _environment(values: list[str]) -> dict[str, str]:
             raise SystemExit("mantle: expected --env key=value")
         result[name] = value
     return result
+
+
+def _duration(raw: str) -> int:
+    """``90``, ``90s``, ``30m``, ``2h`` or ``1d`` as whole seconds."""
+    units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+    text = raw.strip().lower()
+    scale = units.get(text[-1:], 0)
+    number = text[:-1] if scale else text
+    if not number.isdigit():
+        raise argparse.ArgumentTypeError("use e.g. 90s, 30m, 2h or 1d")
+    return int(number) * (scale or 1)
+
+
+def _onboarding_text(docs: list[dict[str, Any]]) -> str:
+    if not docs:
+        return "这个项目还没有给 Bot 的入门文档或手册。\n"
+    parts = []
+    for doc in docs:
+        mark = "（有更新）" if doc["changed"] else ""
+        body = doc["text"] if doc["text"] else (doc["summary"] or "（没有可读的正文）")
+        parts.append(f"# {doc['code']} {doc['title']}{mark} · 第 {doc['revision']} 版\n\n{body}\n")
+    return "\n".join(parts)
 
 
 def _kv(values: list[str]) -> dict[str, Any]:
@@ -322,9 +345,26 @@ def _parser() -> argparse.ArgumentParser:
     candidate.add_parser("show").add_argument("candidate_id")
 
     reminder = g.add_parser(
-        "reminder", description="Read self-reminder summaries for one project bot."
+        "reminder", description="Set a reminder for this bot, or list one bot's reminders."
     ).add_subparsers(dest="action", required=True)
+    remind = reminder.add_parser(
+        "set", help="wake this bot in its chat later (uses MANTLE_BOT_ID / MANTLE_CONVERSATION_ID)"
+    )
+    remind.add_argument("note")
+    when = remind.add_mutually_exclusive_group(required=True)
+    when.add_argument("--after", type=_duration, help="e.g. 90s, 30m, 2h, 1d")
+    when.add_argument("--at", help="ISO time with offset, e.g. 2026-12-21T09:00:00+08:00")
+    remind.add_argument("--run", action="append", default=[], help="related run id (repeatable)")
     reminder.add_parser("list").add_argument("--bot", required=True, help="Bot UUID")
+
+    docs = g.add_parser(
+        "docs", description="Project manual and onboarding docs for this bot (m32 §4.14)."
+    ).add_subparsers(dest="action", required=True)
+    onboarding = docs.add_parser(
+        "onboarding", help="read the project's rules for bots (uses MANTLE_BOT_ID); marks them read"
+    )
+    onboarding.add_argument("--bot", help="Bot UUID (default: MANTLE_BOT_ID)")
+    onboarding.add_argument("--json", action="store_true", help="print JSON instead of text")
 
     audit = (
         g.add_parser("audit")
@@ -651,7 +691,11 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
         if a == "list":
             return client.candidates(status=args.status)
         return client.candidate(args.candidate_id)
+    if g == "docs":
+        return client.onboarding(bot_id=args.bot)
     if g == "reminder":
+        if a == "set":
+            return client.set_reminder(args.note, after=args.after, at=args.at, runs=args.run)
         return client.reminders(args.bot)
     if g == "audit":
         return client.actions(actor=args.actor, cursor=args.cursor, limit=args.limit)
@@ -875,6 +919,9 @@ def main(argv: list[str]) -> int:
             print("mantle: Invalid weekly report response", file=sys.stderr)
             return 1
         sys.stdout.write(result["body"])
+        return 0
+    if args.group == "docs" and not args.json and isinstance(result, list):
+        sys.stdout.write(_onboarding_text(result))
         return 0
     if args.group == "export" and args.text:
         for warning in result["warnings"]:

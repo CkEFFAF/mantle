@@ -1,6 +1,7 @@
-/* Settings → Research → Bot. Use the selected project's actual roster and the
- * existing automation tab. Neither a UI badge nor a saved grant schedules a job. */
-const reminderLabels = {pending:'待确认',scheduled:'已安排',cancelled:'已取消',dispatched:'已派发',
+/* Settings → Research → Bot. Bots set their own reminders (m32 §0.4): native bots with the
+ * bot.remind tool, local agents with `mantle_sdk reminder set`. They wake the bot in its chat.
+ * The owner reads and cancels here. */
+const reminderLabels = {pending:'待确认（旧）',scheduled:'已安排',cancelled:'已取消',dispatched:'已唤醒',
   budget_exceeded:'唤醒预算不足',failed:'唤醒失败'};
 const reminderPath = '/v1/research/reminders';
 const reminderRefresh = '<button class="btn sm2" data-reminder-refresh>刷新</button>';
@@ -28,9 +29,7 @@ function projectBotDetail(b,tab,project) {
   } else if (tab==='perm') {
     const labels = b.tools.map(t=>researchProposals.get(t)?.label).filter(Boolean);
     body = srow('科研提案','实际调用还需通过权限检查。可在 Bot 管理中调整。',esc(labels.join('、') || '无'));
-  } else if (reminderNative(b)) {
-    body = '<div data-live-reminders>正在读取自提醒…</div>';
-  } else body = '<p class="muted">仅内置模型 Bot 支持科研自提醒。</p>';
+  } else body = '<div data-live-reminders>正在读取自提醒…</div>';
   return heading+`<div class="mtb" style="overflow-wrap:anywhere">${body}</div>`;
 }
 
@@ -39,13 +38,13 @@ function reminderRows(rows,scope,bot) {
   const items = new Map();
   for (const r of rows) {
     if (!researchId(r?.id) || items.has(r.id) || r.scope_id!==scope || r.bot_id!==bot ||
-        !researchId(r.run_id) || !Number.isSafeInteger(r.version) || r.version<1 ||
+        (r.run_id!==null && !researchId(r.run_id)) || !Number.isSafeInteger(r.version) || r.version<1 ||
         typeof r.status!=='string' || !Object.hasOwn(reminderLabels,r.status) ||
         typeof r.due_at!=='string' || !Number.isFinite(Date.parse(r.due_at)) ||
         typeof r.note!=='string' || !r.note.trim() || !Array.isArray(r.context_refs) ||
         !r.context_refs.every(researchId) || (r.advice!==null && typeof r.advice!=='string') ||
         (r.status==='dispatched' ? !researchId(r.task_id) ||
-          (r.task_status!==null && !['queued','running','waiting','failed','cancelled','done'].includes(r.task_status)) :
+          (r.task_status!==null && typeof r.task_status!=='string') :
           r.task_id!==null || r.task_status!==null) ||
         (r.advice!==null && r.task_status!=='done')) throw new Error();
     items.set(r.id,r);
@@ -54,15 +53,13 @@ function reminderRows(rows,scope,bot) {
 }
 function reminderBody(items,bot,history) {
   const rows = [...items.values()].filter(r=>!history || r.status==='dispatched');
-  const allow = bot.status==='active' && bot.tools.includes('bot.remind');
   const title = history?'自提醒 · 运行记录':'自提醒';
-  const help = history?'':allow?'确认后，到点唤醒一次，只提供建议。':'当前无法安排提醒，请检查 Bot 状态和自提醒权限。';
+  const help = history?'':bot.status==='active'?'Bot 自己设的提醒，到点在原会话叫醒它继续；可随时取消。':'Bot 未启用，到点的提醒不会唤醒。';
   return `<b>${title}</b><span class="small muted">${help}</span>`+
     (rows.length?`<ul class="mlog">${rows.map(r=>{
       const pending = r.status==='pending', expired = pending && Date.parse(r.due_at)<=Date.now();
-      const label = expired?'已过期':r.task_status?DUTY_STATE[r.task_status]:reminderLabels[r.status];
-      const buttons = (allow && pending && !expired?`<button class="btn primary sm2" data-reminder-choice="confirm">确认</button>`:'')+
-        (pending || r.status==='scheduled'?`<button class="btn sm2" data-reminder-choice="cancel">取消</button>`:'');
+      const label = expired?'已过期':reminderLabels[r.status];
+      const buttons = pending || r.status==='scheduled'?`<button class="btn sm2" data-reminder-choice="cancel">取消</button>`:'';
       return `<li data-reminder-id="${r.id}"><span class="small muted num">${new Date(r.due_at).toLocaleString('zh-CN',{hour12:false})}</span>
         <span class="pill2">${label}</span><div style="flex:1;min-width:170px">
         <div style="white-space:pre-wrap">${esc(r.note)}</div>
@@ -121,17 +118,16 @@ async function liveProjectBots(message='') {
       if (!action || button.disabled || !current()) return;
       const row=items.get(action.closest('[data-reminder-id]').dataset.reminderId);
       const decision=action.dataset.reminderChoice;
-      if (!row || !['confirm','cancel'].includes(decision)) return;
-      if (decision==='confirm' && !confirm('确认在当前项目唤醒此 Bot 一次？计入本项目唤醒预算，最多 5,000 token。Bot 只提供建议。')) return;
+      if (!row || decision!=='cancel') return;
       if (!current()) return;
       for (const b of panel.querySelectorAll('[data-reminder-refresh],[data-reminder-choice]')) b.disabled=true;
       let notice='';
       try {
         const saved=await API.post(reminderPath+'/'+row.id+'/decision',{scope,decision,version:row.version});
         if (saved.id!==row.id || saved.scope_id!==scope || saved.bot_id!==bot ||
-            saved.version!==row.version+1 || saved.status!==(decision==='confirm'?'scheduled':'cancelled')) throw new Error();
+            saved.version!==row.version+1 || saved.status!=='cancelled') throw new Error();
       } catch (err) {
-        notice=err.status===409?'提醒已变化或过期，请核对最新状态。':'未能确认操作结果，请核对最新状态。';
+        notice=err.status===409?'提醒已变化（可能已唤醒），请核对最新状态。':'未能确认操作结果，请核对最新状态。';
       }
       automationRefresh();
       if (current()) void liveProjectBots(notice);

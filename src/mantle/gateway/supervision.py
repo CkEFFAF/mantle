@@ -75,6 +75,12 @@ from mantle.substrate.memory_protocol import Embedding
 from mantle.substrate.memory_spaces import PostgresMemorySpaceStore
 from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.refs import PostgresRefStore
+from mantle.substrate.research import PostgresResearchStore
+from mantle.substrate.research_code import PostgresCodeCardStore
+from mantle.substrate.research_lookup import PostgresResearchLookup
+from mantle.substrate.research_queue import PostgresQueueStore
+from mantle.substrate.research_rules import PostgresRuleStore
+from mantle.substrate.research_rules_protocol import BotRead, RuleNotFound
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.skills import PostgresSkillStore
 from mantle.substrate.tasks import PostgresSupervisionWork, PostgresTaskStore
@@ -102,6 +108,7 @@ from .model_router import RouterCaller, process_router, query_embedding
 from .quarantine import allowed_preload, isolate_selected, isolated_reader
 from .readiness import DatabaseProvider
 from .report_jobs import ReportWake, follow_reports
+from .research_context import ResearchSources
 from .research_tools import project_tools
 from .routes.daily import build_inbox
 from .routes.learning import bot_callables as learning_callables
@@ -379,6 +386,30 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         except (TemplateNotFound, ValueError):
             return ""
 
+    research_rules = PostgresRuleStore(database, events)
+
+    async def record_reads(
+        ctx: TenantContext, bot_id: UUID, run_id: UUID, pieces: tuple[ContextPiece, ...]
+    ) -> None:
+        """m32 §4.14: remember which onboarding revision went into this run's context."""
+        docs: dict[UUID, int] = {}
+        for piece in pieces:
+            kind, _, rest = piece.source.partition(":")
+            doc, _, number = rest.partition(":")
+            if kind == "research.doc" and number.isdigit():
+                docs[UUID(doc)] = int(number)
+        if not docs:
+            return
+        seen = {r.doc_id: r.revision_read for r in await research_rules.reads(ctx, bot_id)}
+        for doc_id, read in docs.items():
+            if seen.get(doc_id, 0) < read:
+                try:
+                    await research_rules.mark_read(
+                        ctx, BotRead(bot_id, doc_id, read, clock.now(), run_id)
+                    )
+                except RuleNotFound:
+                    continue
+
     compilation = ContextCompilation(
         source=context_source,
         conversations=conversations,
@@ -390,6 +421,13 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         learning=PostgresLearningStore(database),
         grants=grants,
         clock=clock,
+        research=ResearchSources(
+            research_rules,
+            PostgresResearchLookup(database),
+            PostgresQueueStore(database),
+            PostgresResearchStore(database),
+            PostgresCodeCardStore(database),
+        ),
     )
     traces = PostgresContextTraceStore(database)
 
@@ -527,6 +565,13 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         )
         if not await traces.save(ctx, handle.run, trace):
             raise RunPromptUnavailable
+        placed = {item.id for item in result.included}
+        await record_reads(
+            ctx,
+            handle.bot.id,
+            handle.run.id,
+            tuple(piece for piece in prepared.onboarding if piece.id in placed),
+        )
         included = {
             item.id for item in result.included if item.kind not in ("message", "pin", "plugin")
         }

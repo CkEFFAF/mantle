@@ -63,7 +63,8 @@ _EVIDENCE: JsonObject = {
 _DATA: JsonObject = {"type": "object", "minProperties": 1}
 _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
     REMIND: (
-        "Propose one read-only follow-up by this Bot in this project within 30 days. "
+        "Set a reminder for yourself in this project chat, at most 30 days ahead (m32 §0.4). "
+        "At the due time you are woken here with the note and continue with your usual tools. "
         "Supply exactly one of at (ISO timestamp with offset) or after (whole seconds). "
         "context_refs contains only research run UUIDs in this project. Never include secrets.",
         _object(
@@ -79,6 +80,11 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
     "research.variant": ("Read a variant.", _object(id=_ID)),
     "research.search": ("Search this project's research archive.", _object(q=_text(200))),
     "research.backlinks": ("Read backlinks to an archive entry.", _object(id=_ID)),
+    "research.codebase": (
+        "Read this project's base codebase cards: overview, frameworks, datasets, models and "
+        "losses (names and structure; read code excerpts with the SDK on a device).",
+        _object(),
+    ),
     "research.idea.create": (
         "Suggest an idea.",
         _object(

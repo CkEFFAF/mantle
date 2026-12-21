@@ -12,6 +12,7 @@ from uuid import UUID
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import TrustLevel
 
 from .protocol import UnitOfWork
 from .research_protocol import IDEA_SLUG, VARIANT_SLUG
@@ -59,6 +60,20 @@ class ResearchDoc:
     summary: str = ""
     version: int = 1
     revised_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OnboardingDoc:
+    """An onboarding document with its library title and current text (m32 §4.14).
+
+    ``text`` is the extracted plain text of the entry's current version, or None when there is
+    none to read (encrypted, binary, folder); readers then fall back to ``doc.summary``.
+    """
+
+    doc: ResearchDoc
+    title: str = field(repr=False)
+    text: str | None = field(repr=False)
+    trust: TrustLevel = "untrusted"
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,3 +194,7 @@ class RuleStore(Protocol):
     async def mark_read(self, ctx: TenantContext, read: BotRead) -> BotRead: ...
 
     async def reads(self, ctx: TenantContext, bot_id: UUID) -> list[BotRead]: ...
+
+    async def onboarding(self, ctx: TenantContext, scope_id: str) -> list[OnboardingDoc]:
+        """Up to 20 ``bot_onboarding`` documents of the project, in priority order."""
+        ...

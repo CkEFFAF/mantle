@@ -1,4 +1,4 @@
-"""Shared PostgreSQL/fake contracts for private, budgeted project wakeups."""
+"""Shared PostgreSQL/fake contracts for bot-set reminders and their single wake-up (0080, 0089)."""
 
 import asyncio
 from collections.abc import AsyncIterator
@@ -20,43 +20,63 @@ from test_task_store import task_db as task_db
 
 from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
+from mantle.substrate.conversations import PostgresConversationStore
+from mantle.substrate.conversations_protocol import ConversationDraft
 from mantle.substrate.database import Database
-from mantle.substrate.duties import PostgresDutyStore
-from mantle.substrate.duties_fakes import InMemoryDutyStore
-from mantle.substrate.duties_protocol import (
-    DIAGNOSE,
-    DutyBudgetExceeded,
-    DutyConflict,
-    DutyNotFound,
-    DutyStore,
-    DutyTask,
-)
+from mantle.substrate.duties_protocol import DutyConflict, DutyNotFound
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import EventLog
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.experiments_protocol import ExperimentDraft
+from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.reminders import PostgresReminderStore
 from mantle.substrate.reminders_fakes import InMemoryReminderStore
-from mantle.substrate.reminders_protocol import REMIND, Reminder, ReminderStore, reminder_task
+from mantle.substrate.reminders_protocol import WAKE_LIMIT, Reminder, ReminderStore
 from mantle.substrate.research import PostgresResearchStore
-from mantle.substrate.research_events import PostgresEventStore
-from mantle.substrate.research_events_protocol import Event
 from mantle.substrate.research_protocol import Idea, Variant
 from mantle.substrate.research_runs import PostgresRunInfoStore
 from mantle.substrate.research_runs_protocol import RunInfo
+from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.tasks_protocol import TaskDraft
 
 DUE = NOW + timedelta(hours=2)
 REF, OTHER, ID, TASK, LEASE = (uid(i) for i in range(810, 815))
-DRAFT = Reminder(ID, PROJECT, BOT, RUN, DUE, "Check the held-out result", (REF,), NOW)
-EVENT = Event(uid(815), PROJECT, "exp.run.custom", "sdk")
+CHAT, ELSEWHERE = uid(816), uid(817)
+DRAFT = Reminder(
+    ID, PROJECT, BOT, RUN, DUE, "Check the held-out result", (REF,), NOW, conversation_id=CHAT
+)
+SDK = replace(DRAFT, id=uid(818), run_id=None, origin="sdk", note="From the local agent")
 THEIRS = f"user:{BOB.user_id}/project:vision"
 
 
 @dataclass
 class World:
     reminders: ReminderStore
-    duties: DutyStore
     db: Database | None = None
+
+
+class Mailbox:
+    """Stands in for the worker's chat delivery: creates the bot's task in the same unit."""
+
+    def __init__(self, db: Database | None = None, accept: bool = True) -> None:
+        self.db = db
+        self.accept = accept
+        self.sent: list[Reminder] = []
+
+    async def __call__(self, row: Reminder, work: UnitOfWork | None) -> bool:
+        if not self.accept:
+            return False
+        if self.db is not None:
+            assert row.task_id is not None
+            tasks = PostgresTaskStore(self.db, PostgresEventLog(self.db, FakeClock(NOW)))
+            await tasks.create(
+                ALICE,
+                TaskDraft(row.task_id, row.bot_id, "wake", {"kind": "user"}, scope_id=PROJECT),
+                NOW,
+                work=work,
+            )
+        self.sent.append(row)
+        return True
 
 
 @pytest.fixture
@@ -66,6 +86,13 @@ async def reminder_db(
     try:
         async with candidate_db.tenant_transaction(ALICE) as conn:
             await conn.execute("UPDATE public.bots SET tools=ARRAY['bot.remind'] WHERE id=$1", BOT)
+        chats = PostgresConversationStore(
+            candidate_db, PostgresEventLog(candidate_db, FakeClock(NOW))
+        )
+        await chats.create(ALICE, ConversationDraft(CHAT, "project", PROJECT, None, (BOT,)), NOW)
+        await chats.create(
+            ALICE, ConversationDraft(ELSEWHERE, "project", NESTED, None, (BOT,)), NOW
+        )
         archive = PostgresResearchStore(candidate_db)
         for i, (project, ref) in enumerate(((PROJECT, REF), (NESTED, OTHER))):
             idea, variant = uid(820 + i), uid(825 + i)
@@ -75,15 +102,14 @@ async def reminder_db(
                 ALICE, ExperimentDraft(ref, "vision", "run", {}, ()), NOW
             )
             await PostgresRunInfoStore(candidate_db).save(ALICE, RunInfo(ref, variant), NOW)
-        await PostgresEventStore(candidate_db).add(ALICE, EVENT, NOW)
         yield candidate_db
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             for statement in (
                 "DELETE FROM admin.jobs WHERE owner_id=%s AND kind IN ('duty.run','bot.reminder.wake')",
-                "DELETE FROM public.research_events WHERE owner_id=%s",
                 "DELETE FROM public.experiments WHERE owner_id=%s",
                 "DELETE FROM public.research_ideas WHERE owner_id=%s",
+                "DELETE FROM public.conversations WHERE owner_id=%s",
             ):
                 conn.execute(statement, (ALICE.user_id,))
 
@@ -92,26 +118,21 @@ async def reminder_db(
 def world(request: pytest.FixtureRequest) -> World:
     if request.param == "postgres":
         db = request.getfixturevalue("reminder_db")
-        return World(PostgresReminderStore(db), PostgresDutyStore(db), db)
-    duties = InMemoryDutyStore({ALICE.user_id: {BOT}})
-    duties.events[ALICE.user_id, EVENT.id] = EVENT
-    store = InMemoryReminderStore(duties)
+        return World(PostgresReminderStore(db), db)
+    store = InMemoryReminderStore()
     store.activate(ALICE, PROJECT, BOT, RUN, 0, 1, EXPIRES)
+    store.chat(ALICE, CHAT, PROJECT, BOT)
+    store.chat(ALICE, ELSEWHERE, NESTED, BOT)
     store.refs[ALICE.user_id, REF] = PROJECT
     store.refs[ALICE.user_id, OTHER] = NESTED
-    return World(store, duties)
+    return World(store)
 
 
 async def propose(store: ReminderStore, draft: Reminder = DRAFT) -> Reminder:
     return await store.propose(ALICE, draft, lease_epoch=0, bot_version=1)
 
 
-async def schedule(store: ReminderStore, draft: Reminder = DRAFT) -> Reminder:
-    row = await propose(store, draft)
-    return await store.decide(ALICE, row.scope_id, row.id, "confirm", 1, NOW)
-
-
-async def test_owner_lease_project_and_reference_fencing(world: World) -> None:
+async def test_owner_lease_project_chat_and_reference_fencing(world: World) -> None:
     store = world.reminders
     for draft in (
         replace(DRAFT, scope_id=NESTED),
@@ -120,6 +141,8 @@ async def test_owner_lease_project_and_reference_fencing(world: World) -> None:
         replace(DRAFT, context_refs=(REF, OTHER)),
         replace(DRAFT, context_refs=(uid(899),)),
         replace(DRAFT, created_at=EXPIRES),
+        replace(DRAFT, conversation_id=ELSEWHERE),
+        replace(DRAFT, conversation_id=uid(899)),
     ):
         with pytest.raises(DutyNotFound):
             await propose(store, draft)
@@ -127,22 +150,49 @@ async def test_owner_lease_project_and_reference_fencing(world: World) -> None:
         with pytest.raises(DutyNotFound):
             await store.propose(ALICE, DRAFT, lease_epoch=epoch, bot_version=version)
     assert not await store.reminders(ALICE, PROJECT, BOT)
-    assert await schedule(store) == replace(DRAFT, status="scheduled", version=2)
+    # Scheduled at once: no owner confirmation (m32 §0.4).
+    assert await propose(store) == DRAFT
     with pytest.raises(DutyNotFound):
         await store.propose(BOB, replace(DRAFT, scope_id=THEIRS), lease_epoch=0, bot_version=1)
+    with pytest.raises(DutyNotFound):
+        await store.schedule(BOB, replace(SDK, scope_id=THEIRS))
     for scope in (THEIRS, PROJECT):
         with pytest.raises(DutyNotFound):
             await store.reminders(BOB, scope, BOT)
         with pytest.raises(DutyNotFound):
-            await store.decide(BOB, scope, ID, "cancel", 2, NOW)
+            await store.decide(BOB, scope, ID, "cancel", 1, NOW)
     with pytest.raises(DutyNotFound):
-        await store.decide(ALICE, NESTED, ID, "cancel", 2, NOW)
+        await store.decide(ALICE, NESTED, ID, "cancel", 1, NOW)
     with pytest.raises(DutyNotFound):
-        await store.wake(BOB, ID, TASK, DUE)
+        await store.wake(BOB, ID, TASK, DUE, Mailbox(world.db))
     assert (await store.reminders(ALICE, PROJECT, BOT))[0].status == "scheduled"
 
 
-async def test_invalid_candidates_and_direct_duty_creation_are_rejected(world: World) -> None:
+async def test_local_agent_reminder_without_a_run(world: World) -> None:
+    store = world.reminders
+    if isinstance(store, InMemoryReminderStore):
+        store.member(ALICE, PROJECT, BOT)
+    with pytest.raises(DutyConflict):
+        await propose(store, SDK)
+    with pytest.raises(DutyConflict):
+        await store.schedule(ALICE, DRAFT)
+    for draft in (replace(SDK, conversation_id=ELSEWHERE), replace(SDK, bot_id=uid(899))):
+        with pytest.raises(DutyNotFound):
+            await store.schedule(ALICE, draft)
+    made = await store.schedule(ALICE, SDK)
+    assert made == SDK
+    # A retry within the same minute is the same reminder.
+    again = replace(SDK, id=uid(819), created_at=NOW + timedelta(seconds=5))
+    assert await store.schedule(ALICE, again) == SDK
+    mailbox = Mailbox(world.db)
+    await store.wake(ALICE, SDK.id, TASK, SDK.due_at, mailbox)
+    (sent,) = mailbox.sent
+    assert sent.task_id == TASK and sent.conversation_id == CHAT and sent.run_id is None
+    (row,) = await store.reminders(ALICE, PROJECT, BOT)
+    assert (row.status, row.task_id, row.dispatched_at) == ("dispatched", TASK, SDK.due_at)
+
+
+async def test_invalid_drafts_are_rejected(world: World) -> None:
     for draft in (
         replace(DRAFT, context_refs=(REF, REF)),
         replace(DRAFT, context_refs=tuple(uid(i) for i in range(9))),
@@ -151,85 +201,65 @@ async def test_invalid_candidates_and_direct_duty_creation_are_rejected(world: W
         replace(DRAFT, note=" "),
         replace(DRAFT, note="x" * 601),
         replace(DRAFT, note="🧪" * 451),
-        replace(DRAFT, status="scheduled"),
+        replace(DRAFT, status="pending"),
         replace(DRAFT, task_id=TASK),
         replace(DRAFT, after=3),
         replace(DRAFT, advice="forged"),
+        replace(DRAFT, conversation_id=None),
+        replace(DRAFT, version=2),
     ):
         with pytest.raises(DutyConflict):
             await propose(world.reminders, draft)
-    with pytest.raises(DutyConflict):
-        await world.duties.assign(ALICE, REMIND, BOT, NOW)
-    with pytest.raises(DutyConflict):
-        await world.duties.create(ALICE, reminder_task(DRAFT, TASK, "private", DUE))
     assert not await world.reminders.reminders(ALICE, PROJECT, BOT)
 
 
-async def test_replayed_relative_deadline_cas_and_cancellation(world: World) -> None:
+async def test_replayed_relative_deadline_and_cancellation(world: World) -> None:
     store = world.reminders
     first = replace(DRAFT, after=7200)
     assert await propose(store, first) == DRAFT
     tick = timedelta(seconds=1)
     replay = replace(first, id=uid(877), created_at=NOW + tick, due_at=DUE + tick)
     assert await propose(store, replay) == DRAFT
-    with pytest.raises(DutyConflict):
-        await store.decide(ALICE, PROJECT, ID, "confirm", 1, DUE)
     decisions = await asyncio.gather(
-        *(store.decide(ALICE, PROJECT, ID, "confirm", 1, NOW) for _ in range(2)),
+        *(store.decide(ALICE, PROJECT, ID, "cancel", 1, NOW) for _ in range(2)),
         return_exceptions=True,
     )
     assert sum(isinstance(x, DutyConflict) for x in decisions) == 1
-    with pytest.raises(DutyConflict):
-        await store.decide(ALICE, PROJECT, ID, "cancel", 1, NOW)
-    cancelled = await store.decide(ALICE, PROJECT, ID, "cancel", 2, NOW)
-    assert (cancelled.status, cancelled.version) == ("cancelled", 3)
+    (cancelled,) = await store.reminders(ALICE, PROJECT, BOT)
+    assert (cancelled.status, cancelled.version) == ("cancelled", 2)
     assert await propose(store, replay) == cancelled
-    await store.wake(ALICE, ID, TASK, DUE)
-    with pytest.raises(DutyNotFound):
-        await world.duties.get(ALICE, TASK)
-    pending = await propose(store, replace(DRAFT, id=uid(878), note="pending"))
-    disposed = await store.decide(ALICE, PROJECT, pending.id, "cancel", 1, NOW)
-    assert (disposed.status, disposed.version) == ("cancelled", 2)
+    mailbox = Mailbox(world.db)
+    await store.wake(ALICE, ID, TASK, DUE, mailbox)
+    assert not mailbox.sent
 
 
-async def test_single_dispatch_bound_task_and_private_advice(world: World) -> None:
+async def test_single_wake_at_the_due_time(world: World) -> None:
     store = world.reminders
     await propose(store)
-    await store.wake(ALICE, ID, TASK, DUE)
-    row = await store.decide(ALICE, PROJECT, ID, "confirm", 1, NOW)
-    await store.wake(ALICE, ID, TASK, NOW)
-    assert await store.reminders(ALICE, PROJECT, BOT) == [row]
+    mailbox = Mailbox(world.db)
+    await store.wake(ALICE, ID, TASK, NOW, mailbox)
+    assert not mailbox.sent
     ids = (TASK, uid(879))
-    await asyncio.gather(*(store.wake(ALICE, ID, key, DUE) for key in ids))
-    [sent] = await store.reminders(ALICE, PROJECT, BOT)
-    assert (sent.status, sent.version, sent.task_status) == ("dispatched", 3, "queued")
-    assert sent.task_id is not None and sent.task_id in ids
-    for key in ids:
-        if key != sent.task_id:
-            with pytest.raises(DutyNotFound):
-                await world.duties.get(ALICE, key)
-    task = await world.duties.get(ALICE, sent.task_id)
-    assert task == reminder_task(row, sent.task_id, f"user:{ALICE.user_id}/agent:researcher", DUE)
+    await asyncio.gather(*(store.wake(ALICE, ID, key, DUE, mailbox) for key in ids))
+    (sent,) = mailbox.sent
+    [row] = await store.reminders(ALICE, PROJECT, BOT)
+    assert (row.status, row.version, row.task_id) == ("dispatched", 2, sent.task_id)
+    assert sent.task_id in ids
     with pytest.raises(DutyConflict):
-        await store.decide(ALICE, PROJECT, ID, "cancel", 3, DUE)
-    await world.duties.claim(ALICE, task.id, LEASE, DUE)
-    await world.duties.finish(ALICE, task.id, LEASE, "done", {"advice": "check the plot"}, DUE)
-    assert await store.reminders(ALICE, PROJECT, BOT) == [
-        replace(sent, task_status="done", advice="check the plot")
-    ]
-    assert not await world.duties.diagnoses(ALICE, PROJECT)
+        await store.decide(ALICE, PROJECT, ID, "cancel", 2, DUE)
 
 
-@pytest.mark.parametrize("revoke", ["tool", "reference"])
-async def test_wake_rechecks_grants_and_run_links(world: World, revoke: str) -> None:
+@pytest.mark.parametrize("revoke", ["tool", "reference", "chat", "no-deliver"])
+async def test_wake_rechecks_grants_links_and_chat(world: World, revoke: str) -> None:
     store = world.reminders
-    await schedule(store)
+    await propose(store)
+    mailbox = Mailbox(world.db, accept=revoke != "chat")
     if isinstance(store, InMemoryReminderStore):
         if revoke == "tool":
             store.granted.clear()
-        else:
+        elif revoke == "reference":
             store.refs.clear()
-    else:
+    elif revoke in ("tool", "reference"):
         assert world.db
         async with world.db.tenant_transaction(ALICE) as conn:
             if revoke == "tool":
@@ -238,81 +268,49 @@ async def test_wake_rechecks_grants_and_run_links(world: World, revoke: str) -> 
                 await conn.execute(
                     "UPDATE public.research_runs SET variant_id=NULL WHERE experiment_id=$1", REF
                 )
-    await store.wake(ALICE, ID, TASK, DUE)
-    assert (await store.reminders(ALICE, PROJECT, BOT))[0].status == "failed"
-    with pytest.raises(DutyNotFound):
-        await world.duties.get(ALICE, TASK)
+    await store.wake(ALICE, ID, TASK, DUE, None if revoke == "no-deliver" else mailbox)
+    (row,) = await store.reminders(ALICE, PROJECT, BOT)
+    assert row.status == "failed" and row.task_id is None and not mailbox.sent
 
 
-async def test_reminders_and_diagnoses_compete_for_last_project_slot(world: World) -> None:
+async def test_rolling_wake_budget(world: World) -> None:
     store = world.reminders
-    await world.duties.assign(ALICE, DIAGNOSE, BOT, NOW)
-    for i in range(10):
-        row = await schedule(store, replace(DRAFT, id=uid(900 + i), note=f"check result {i}"))
-        if i < 9:
-            await store.wake(ALICE, row.id, uid(920 + i), DUE)
-    diagnostic = DutyTask(
-        uid(940),
-        BOT,
-        DIAGNOSE,
-        {"project": PROJECT, "event_id": str(EVENT.id), "run_id": None, "fingerprint": None},
-        {"reserved_tokens": 5000},
-        DUE,
-    )
-    wake, diagnosis = await asyncio.gather(
-        store.wake(ALICE, uid(909), uid(929), DUE),
-        world.duties.create(ALICE, diagnostic),
-        return_exceptions=True,
-    )
-    assert wake is None
-    rows = await store.reminders(ALICE, PROJECT, BOT)
-    if isinstance(diagnosis, DutyBudgetExceeded):
-        assert all(r.status == "dispatched" for r in rows)
-    else:
-        assert diagnosis == diagnostic
-        assert sum(r.status == "budget_exceeded" for r in rows) == 1
-    assert (
-        sum(r.status == "dispatched" for r in rows)
-        + len(await world.duties.diagnoses(ALICE, PROJECT))
-        == 10
-    )
-    # A later reminder at exactly the rolling window boundary sees a fresh allowance.
-    later = await schedule(store, replace(DRAFT, id=uid(950), due_at=DUE + timedelta(days=1)))
-    await store.wake(ALICE, later.id, uid(951), later.due_at)
-    assert (await world.duties.get(ALICE, uid(951))).bot_id == BOT
+    mailbox = Mailbox(world.db)
+    for i in range(WAKE_LIMIT + 1):
+        draft = replace(DRAFT, id=uid(2000 + i), note=f"check {i}", context_refs=(), due_at=DUE)
+        await propose(store, draft)
+        await store.wake(ALICE, draft.id, uid(3000 + i), DUE, mailbox)
+    assert len(mailbox.sent) == WAKE_LIMIT
+    rows = {r.id: r for r in await store.reminders(ALICE, PROJECT, BOT)}
+    assert rows[uid(2000 + WAKE_LIMIT)].status == "budget_exceeded"
+    # A day later the allowance is fresh.
+    later = replace(DRAFT, id=uid(2999), context_refs=(), due_at=DUE + timedelta(days=1))
+    await propose(store, later)
+    await store.wake(ALICE, later.id, uid(3999), later.due_at, mailbox)
+    assert mailbox.sent[-1].id == later.id
 
 
-async def test_project_admission_bound_replay_and_expired_proposals(world: World) -> None:
+async def test_active_cap_per_bot(world: World) -> None:
     store = world.reminders
 
     def draft(i: int) -> Reminder:
-        return replace(DRAFT, id=uid(1100 + i), note=f"proposal {i}", context_refs=())
+        return replace(DRAFT, id=uid(1100 + i), note=f"reminder {i}", context_refs=())
 
-    expiring = replace(draft(0), due_at=NOW + timedelta(seconds=1))
-    await propose(store, expiring)
-    for i in range(1, 99):
+    for i in range(99):
         await propose(store, draft(i))
     results = await asyncio.gather(
-        propose(store, draft(99)),
-        propose(store, draft(100)),
-        return_exceptions=True,
+        propose(store, draft(99)), propose(store, draft(100)), return_exceptions=True
     )
     assert sum(isinstance(x, DutyConflict) for x in results) == 1
     assert await propose(store, draft(1)) == draft(1)
-    with pytest.raises(DutyConflict):
-        await propose(store, draft(101))
-    await propose(store, replace(draft(101), created_at=expiring.due_at))
-    rows = await store.reminders(ALICE, PROJECT, BOT)
-    assert len(rows) == 100 and expiring not in rows
     await store.decide(ALICE, PROJECT, draft(1).id, "cancel", 1, NOW)
-    await schedule(store, replace(draft(102), created_at=expiring.due_at))
+    await propose(store, draft(101))
     rows = await store.reminders(ALICE, PROJECT, BOT)
     assert len(rows) == 100 and rows[0].status == "scheduled"
-    assert all(row.status != "cancelled" for row in rows)
 
 
 @pytest.mark.integration
-async def test_outbox_failure_rolls_back_candidate_queue_task_and_completion(
+async def test_outbox_failure_rolls_back_reminder_job_and_wake(
     reminder_db: Database,
     migrated_database: DatabaseUrls,
 ) -> None:
@@ -322,13 +320,12 @@ async def test_outbox_failure_rolls_back_candidate_queue_task_and_completion(
     clock = FakeClock(SystemClock().now())
     log = PostgresEventLog(reminder_db, clock)
     store = PostgresReminderStore(reminder_db, log)
-    duties = PostgresDutyStore(reminder_db, log)
 
     def jobs() -> list[tuple[object, ...]]:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             return conn.execute(
                 """SELECT kind,payload,run_after FROM admin.jobs
-                   WHERE owner_id=%s AND kind IN ('bot.reminder.wake','duty.run') ORDER BY id""",
+                   WHERE owner_id=%s AND kind='bot.reminder.wake' ORDER BY id""",
                 (ALICE.user_id,),
             ).fetchall()
 
@@ -338,34 +335,20 @@ async def test_outbox_failure_rolls_back_candidate_queue_task_and_completion(
         async with reminder_db.unit_of_work(ALICE) as unit:
             await store.propose(ALICE, DRAFT, lease_epoch=0, bot_version=1, work=unit)
             raise RuntimeError("abort")
-    assert not await store.reminders(ALICE, PROJECT, BOT)
+    assert not await store.reminders(ALICE, PROJECT, BOT) and not jobs()
     await propose(store)
+    assert jobs() == [("bot.reminder.wake", {"reminder_id": str(ID)}, DUE)]
+    mailbox = Mailbox(reminder_db)
     with pytest.raises(RuntimeError, match="outbox unavailable"):
-        await broken.decide(ALICE, PROJECT, ID, "confirm", 1, NOW)
-    assert not jobs()
-    scheduled = await store.decide(ALICE, PROJECT, ID, "confirm", 1, NOW)
-    with pytest.raises(RuntimeError, match="outbox unavailable"):
-        await broken.wake(ALICE, ID, TASK, DUE)
-    assert await store.reminders(ALICE, PROJECT, BOT) == [scheduled]
-    with pytest.raises(DutyNotFound):
-        await duties.get(ALICE, TASK)
-    scheduled_job = ("bot.reminder.wake", {"reminder_id": str(ID)}, DUE)
-    assert jobs() == [scheduled_job]
-    await store.wake(ALICE, ID, TASK, DUE)
-    assert jobs() == [scheduled_job, ("duty.run", {"task_id": str(TASK)}, DUE)]
-    await duties.claim(ALICE, TASK, LEASE, DUE)
-    with pytest.raises(RuntimeError, match="outbox unavailable"):
-        await PostgresDutyStore(reminder_db, unavailable).finish(
-            ALICE, TASK, LEASE, "done", {"advice": "private"}, DUE
-        )
-    assert (await duties.get(ALICE, TASK)).status == "running"
-    await duties.finish(ALICE, TASK, LEASE, "failed", None, DUE)
+        await broken.wake(ALICE, ID, TASK, DUE, mailbox)
+    assert (await store.reminders(ALICE, PROJECT, BOT))[0].status == "scheduled"
+    await store.wake(ALICE, ID, TASK, DUE, Mailbox(reminder_db, accept=False))
     changes = [
         e.payload
         for e in await log.list(ALICE, scope_id=PROJECT)
         if e.type == "research.reminder.changed"
     ]
-    assert changes == [{"id": str(ID)}] * 4
+    assert changes == [{"id": str(ID)}] * 2
     async with reminder_db.tenant_transaction(BOB) as conn:
         assert not await conn.fetch("SELECT id FROM public.bot_reminders WHERE id=$1", ID)
         assert not await conn.fetch(
@@ -400,3 +383,39 @@ def test_upgrade_and_downgrade_reminder_tables(
               SELECT to_regclass('public.bot_reminders'),to_regclass('public.bot_reminder_refs'),
                   to_regclass('public.tasks_research_budget_idx')
             """).fetchone() == (None, None, None)
+
+
+@pytest.mark.integration
+def test_upgrade_and_downgrade_bot_set_reminders(
+    database_urls: DatabaseUrls,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = Config(str(ROOT / "alembic.ini"))
+    with isolated_database(database_urls) as db:
+        monkeypatch.setenv("MANTLE_MIGRATION_DATABASE_URL", db.owner)
+        command.upgrade(config, "0089")
+        with psycopg.connect(db.admin) as conn:
+            columns = conn.execute("""
+                SELECT column_name,is_nullable FROM information_schema.columns
+                WHERE table_schema='public' AND table_name='bot_reminders'
+                  AND column_name IN ('run_id','conversation_id','origin','dispatched_at')
+                ORDER BY column_name
+            """).fetchall()
+            assert columns == [
+                ("conversation_id", "YES"),
+                ("dispatched_at", "YES"),
+                ("origin", "NO"),
+                ("run_id", "YES"),
+            ]
+            assert conn.execute(
+                "SELECT column_default FROM information_schema.columns "
+                "WHERE table_name='bot_reminders' AND column_name='status'"
+            ).fetchone() == ("'scheduled'::text",)
+        command.downgrade(config, "0088")
+        with psycopg.connect(db.admin) as conn:
+            assert conn.execute("""
+                SELECT count(*) FROM information_schema.columns
+                WHERE table_schema='public' AND table_name='bot_reminders'
+                  AND column_name IN ('conversation_id','origin','dispatched_at')
+            """).fetchone() == (0,)
+        command.upgrade(config, "0089")

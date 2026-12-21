@@ -108,3 +108,21 @@ async def test_revision_debounce_and_bot_read_isolation(rules: RuleStore) -> Non
         replace(doc, revision=2, revised_at=later)
     ]
     assert await rules.reads(ME, BOT) == [read]
+
+
+async def test_onboarding_lists_only_flagged_docs_of_the_owner(rules: RuleStore) -> None:
+    # The fixture entry is a folder: no readable text, so readers fall back to the summary.
+    if isinstance(rules, InMemoryRuleStore):
+        rules.texts[ME.user_id, ENTRY] = ("Notes", None, "untrusted")
+    plain = await rules.save_doc(ME, ResearchDoc(uid(60), SCOPE, ENTRY, "D-01", "domain"), NOW)
+    second = ResearchDoc(uid(61), SCOPE, ENTRY, "M-02", "manual", True, 5, summary="3 seeds")
+    first = ResearchDoc(uid(62), SCOPE, ENTRY, "M-01", "manual", True, 1, summary="naming")
+    for doc in (second, first):
+        await rules.save_doc(ME, doc, NOW)
+    items = await rules.onboarding(ME, SCOPE)
+    assert [i.doc.code for i in items] == ["M-01", "M-02"]
+    assert plain.id not in {i.doc.id for i in items}
+    assert all(i.title == "Notes" and i.text is None for i in items)
+    assert items[1].doc.summary == "3 seeds"
+    assert await rules.onboarding(THEM, SCOPE) == []
+    assert await rules.onboarding(ME, SCOPE + "-other") == []

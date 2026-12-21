@@ -1,4 +1,5 @@
-"""Browser-only decisions and private text. SDK readers get scheduling metadata."""
+"""Bot-set reminders (m32 §0.4). Local agents schedule through the SDK; only the owner's
+browser reads the private text and cancels. SDK readers get scheduling metadata."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -9,6 +10,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.core.protocol import JsonObject
 from mantle.research.reminders import Detail, Reminders, Summary
 from mantle.substrate.duties_protocol import DutyConflict, DutyNotFound
 from mantle.substrate.events import PostgresEventLog
@@ -16,7 +18,7 @@ from mantle.substrate.reminders import PostgresReminderStore
 from mantle.substrate.reminders_protocol import ReminderDecision
 
 from ..authentication import BrowserPrincipal, identity_database
-from .research import SdkReader
+from .research import SdkReader, SdkWriter
 from .research_boards import Scope
 
 router = APIRouter(
@@ -31,6 +33,19 @@ class Decision(BaseModel):
     scope: str = Field(min_length=1, max_length=1024)
     decision: ReminderDecision
     version: int = Field(strict=True, ge=1, le=2147483647)
+
+
+class NewReminder(BaseModel):
+    """What a local agent sends: the chat and bot come from its MANTLE_* environment."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    scope: str = Field(min_length=1, max_length=1024)
+    bot_id: UUID
+    conversation_id: UUID
+    note: str = Field(min_length=1, max_length=600)
+    at: str | None = Field(default=None, max_length=40)
+    after: int | None = Field(default=None, strict=True, ge=1, le=2592000)
+    context_refs: list[UUID] = Field(default_factory=list, max_length=8)
 
 
 @contextmanager
@@ -65,6 +80,23 @@ async def list_reminders(
 ) -> list[Detail | Summary]:
     with _errors(response):
         return await service.reminders(principal, scope, bot_id)
+
+
+@router.post("/reminders", status_code=201, openapi_extra={"x-mantle-idempotent": False})
+async def set_reminder(
+    body: NewReminder, principal: SdkWriter, service: Service, response: Response
+) -> Summary:
+    args: JsonObject = {"note": body.note}
+    if body.at is not None:
+        args["at"] = body.at
+    if body.after is not None:
+        args["after"] = body.after
+    if body.context_refs:
+        args["context_refs"] = [str(ref) for ref in body.context_refs]
+    with _errors(response):
+        return await service.schedule(
+            principal, body.scope, body.bot_id, body.conversation_id, args
+        )
 
 
 @router.post("/reminders/{reminder_id}/decision", openapi_extra={"x-mantle-idempotent": False})

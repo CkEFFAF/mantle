@@ -243,21 +243,32 @@ a draft. It never executes a tool, stops a run or grants approval for an evaluat
 
 ## Bot self-reminders
 
-With `experiments.read` and a project in `MANTLE_SCOPE`, read up to 100
-reminder summaries for a single Bot. Each summary includes the due time,
-status and, after dispatch, the ID of the one-time task.
+A bot sets reminders for itself and is woken in its project chat when they are due (m32 §0.4,
+§4.22). A local agent in a research chat has `MANTLE_BOT_ID` and `MANTLE_CONVERSATION_ID` set:
 
 ```sh
+python -m mantle_sdk reminder set --after 2h "看 v3 的结果" --run "$RUN_ID"
+python -m mantle_sdk reminder set --at 2026-12-21T09:00:00+08:00 "汇总三个 seed"
 python -m mantle_sdk reminder list --bot "$BOT_ID"
 ```
 
 ```python
+client.set_reminder("看 v3 的结果", after=7200, runs=[run_id])
 for item in client.reminders(bot_id):
-    print(item["due_at"], item["status"], item["task_id"])
+    print(item["due_at"], item["status"], item["origin"])
 ```
 
-Review the note, referenced runs and any advice in the Bot's automation tab
-in Studio. Only the owner in a browser can confirm or cancel a reminder.
+Summaries carry no note text. The owner reads the notes and cancels reminders in Studio.
+
+## Project manual for bots
+
+```sh
+python -m mantle_sdk docs onboarding        # text; --json for the raw list
+```
+
+Prints the project's onboarding documents (the manual the owner writes for bots) in priority
+order and records them as read for `MANTLE_BOT_ID`; documents new or changed since the last read
+are marked.
 
 ## Project audit
 

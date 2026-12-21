@@ -10,6 +10,7 @@ from .protocol import UnitOfWork
 from .research_rules_protocol import (
     BotRead,
     InvalidRule,
+    OnboardingDoc,
     ResearchDoc,
     RuleConflict,
     RuleNotFound,
@@ -23,6 +24,8 @@ class InMemoryRuleStore:
         self._rules: dict[tuple[UUID, UUID], StopRule] = {}
         self._docs: dict[tuple[UUID, UUID], ResearchDoc] = {}
         self._reads: dict[tuple[UUID, UUID, UUID], BotRead] = {}
+        # (owner, entry) -> (title, extracted text or None, trust)
+        self.texts: dict[tuple[UUID, UUID], tuple[str, str | None, str]] = {}
         self.entries: set[tuple[UUID, UUID]] = set()
         self.bots: set[tuple[UUID, UUID]] = set()
 
@@ -145,6 +148,28 @@ class InMemoryRuleStore:
             raise RuleNotFound
         self._reads[(ctx.user_id, read.bot_id, read.doc_id)] = read
         return read
+
+    async def onboarding(self, ctx: TenantContext, scope_id: str) -> list[OnboardingDoc]:
+        docs = sorted(
+            (
+                d
+                for (o, _), d in self._docs.items()
+                if o == ctx.user_id and d.scope_id == scope_id and d.bot_onboarding
+            ),
+            key=lambda d: (d.priority, d.code),
+        )[:20]
+        out = []
+        for d in docs:
+            title, text, trust = self.texts.get((ctx.user_id, d.entry_id), ("", None, "untrusted"))
+            out.append(
+                OnboardingDoc(
+                    d,
+                    title,
+                    text[:20000] if text is not None else None,
+                    "trusted" if trust == "trusted" else "untrusted",
+                )
+            )
+        return out
 
     async def reads(self, ctx: TenantContext, bot_id: UUID) -> list[BotRead]:
         return [r for (o, b, _), r in self._reads.items() if o == ctx.user_id and b == bot_id]

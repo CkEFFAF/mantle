@@ -91,7 +91,7 @@ async def test_finished_run_is_handed_back_to_the_bot(monkeypatch: pytest.Monkey
     assert f"record show {UUID(int=1)} --variant {UUID(int=2)}" in call["text"]
     assert call["brief"] == f"digest {UUID(int=1)} {UUID(int=2)}"
     assert call["source"] == "research.run.report"
-    assert "等待用户确认" in call["text"] and "不要写入记录" in call["text"]
+    assert "record notes" in call["text"] and "按项目手册决定下一步" in call["text"]
 
 
 async def test_start_failure_and_missing_origin(monkeypatch: pytest.MonkeyPatch) -> None:

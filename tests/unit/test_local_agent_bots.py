@@ -827,8 +827,9 @@ async def test_research_chat_tells_the_agent_its_project_and_how_to_use_the_sdk(
     prompt = str(first["prompt"])
     assert prompt.startswith("[Mantle 科研项目上下文]")
     assert "queue submit" in prompt and "Implement edge pooling" in prompt
-    assert "只读" in prompt and "等待用户确认" in prompt
-    assert "不要自行写入记录" in prompt and "git commit" not in prompt
+    # m32 §0.4: the bot drives the loop by the project manual, not by drafts.
+    assert "git commit" in prompt and "docs onboarding" in prompt
+    assert "reminder set" in prompt and "项目手册" in prompt
     await world.say("Also try a second seed")
     second = world.device.prompts[-1]
     assert second["session_id"] == "sess-1"

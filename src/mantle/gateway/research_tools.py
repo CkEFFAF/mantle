@@ -3,7 +3,9 @@
 from uuid import UUID
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.tenancy import TenantContext
 from mantle.research.boards import Definition, Spec
+from mantle.research.records import card_lines
 from mantle.research.reminders import Reminders
 from mantle.runtime.research_policy import RESEARCH_WRITES, offered_research_tools
 from mantle.runtime.research_tools import build_research_tools
@@ -14,9 +16,12 @@ from mantle.substrate.duties_protocol import DutyNotFound
 from mantle.substrate.events_protocol import EventLog
 from mantle.substrate.reminders import PostgresReminderStore
 from mantle.substrate.reminders_protocol import REMIND
+from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_audit import research_actor
 from mantle.substrate.research_candidates import PostgresCandidateStore, require_research_run
 from mantle.substrate.research_candidates_protocol import Candidate, CandidateNotFound
+from mantle.substrate.research_code import PostgresCodeCardStore
+from mantle.substrate.research_code_protocol import CodeCardNotFound
 from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_lookup_protocol import ResearchEntry
 from mantle.substrate.research_proposals import validate_proposal
@@ -52,6 +57,18 @@ def project_tools(
     lookup = PostgresResearchLookup(database)
     candidates = PostgresCandidateStore(database, events)
     reminders = Reminders(PostgresReminderStore(database, events), clock, ids)
+
+    archive = PostgresResearchStore(database)
+    cards = PostgresCodeCardStore(database)
+
+    async def _codebase(ctx: TenantContext, scope: str) -> str:
+        lines: list[str] = []
+        for repo in (await archive.repos(ctx, scope))[:3]:
+            try:
+                lines += card_lines(repo.name, await cards.get(ctx, repo.id))
+            except CodeCardNotFound:
+                continue
+        return "\n".join(lines).strip() or "No codebase card in this project yet."
 
     async def check_live(call: ToolContext, scope: str, unit: DatabaseUnitOfWork) -> None:
         ctx = call.tenant
@@ -104,10 +121,12 @@ def project_tools(
                             call.run.id,
                             call.run.lease_epoch,
                             args,
+                            conversation_id=call.task.conversation_id,
                             work=unit,
                         )
                     result = (
-                        f"Reminder candidate {reminder.id} ({reminder.status}). No action executed."
+                        f"Reminder {reminder.id} {reminder.status} for "
+                        f"{reminder.due_at.isoformat()}. You will be woken in this chat then."
                     )
                 elif name in RESEARCH_WRITES:
                     await validate_proposal(
@@ -125,6 +144,8 @@ def project_tools(
                             work=unit,
                         )
                     result = f"Candidate {saved.id} ({saved.status}). No research action executed."
+                elif name == "research.codebase":
+                    result = await _codebase(ctx, scope)
                 else:
                     rows = await lookup.lookup(
                         ctx,

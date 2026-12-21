@@ -9,6 +9,7 @@ import asyncpg
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import content_trust
 
 from .protocol import UnitOfWork
 from .registry import tenant_query
@@ -17,6 +18,7 @@ from .research_changes import ResearchChanges
 from .research_rules_protocol import (
     BotRead,
     InvalidRule,
+    OnboardingDoc,
     ResearchDoc,
     RuleConflict,
     RuleNotFound,
@@ -69,6 +71,21 @@ _D_BUMP = (
     " WHERE owner_id=$1 AND entry_id=$2 AND revised_at<=$4 RETURNING " + _D
 )
 
+# Onboarding documents with their current extracted text; documents without readable text
+# (folder, binary, encrypted) still come back so readers can use the summary.
+_D_ONBOARDING = """
+    SELECT d.id,d.scope_id,d.entry_id,d.code,d.kind,d.bot_onboarding,d.priority,d.revision,
+        d.summary,d.version,d.revised_at,i.name AS title,i.trust,i.provenance,
+        CASE WHEN b.encrypted IS FALSE AND b.refcount>0 THEN left(b.extracted_text,20000) END AS text
+    FROM public.research_docs d
+    JOIN public.library_items i ON i.owner_id=d.owner_id AND i.id=d.entry_id AND i.deleted_at IS NULL
+    LEFT JOIN public.file_versions v
+        ON v.owner_id=i.owner_id AND v.item_id=i.id AND v.id=i.current_version_id
+    LEFT JOIN public.blobs b ON b.owner_id=v.owner_id AND b.sha256=v.blob_sha256
+    WHERE d.owner_id=$1 AND d.scope_id=$2 AND d.bot_onboarding
+    ORDER BY d.priority, d.code LIMIT 20
+"""
+
 _B = "bot_id,doc_id,revision_read,read_at,run_id"
 _B_PUT = (
     "INSERT INTO public.research_bot_reads(owner_kind,owner_id,bot_id,doc_id,revision_read,read_at,run_id)"
@@ -112,6 +129,14 @@ def _doc(r: asyncpg.Record) -> ResearchDoc:
         r["version"],
         r["revised_at"],
     )
+
+
+def _onboarding(r: asyncpg.Record, reader: UUID) -> OnboardingDoc:
+    provenance = r["provenance"]
+    if isinstance(provenance, str):
+        provenance = json.loads(provenance)
+    trust = content_trust(r["trust"], provenance or {}, reader=reader)
+    return OnboardingDoc(_doc(r), r["title"], r["text"], trust)
 
 
 def _read(r: asyncpg.Record) -> BotRead:
@@ -318,6 +343,12 @@ class PostgresRuleStore(ResearchChanges):
                 after=row["revision_read"],
             )
         return _read(row)
+
+    @tenant_query
+    async def onboarding(self, ctx: TenantContext, scope_id: str) -> list[OnboardingDoc]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_D_ONBOARDING, ctx.user_id, scope_id)
+        return [_onboarding(r, ctx.user_id) for r in rows]
 
     @tenant_query
     async def reads(self, ctx: TenantContext, bot_id: UUID) -> list[BotRead]:

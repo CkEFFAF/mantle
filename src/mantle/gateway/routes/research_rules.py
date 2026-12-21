@@ -278,6 +278,46 @@ async def update_doc(
         _fail(error)
 
 
+class OnboardingReply(_Body):
+    doc_id: UUID
+    code: str
+    kind: str
+    title: str
+    revision: int
+    changed: bool
+    text: str | None
+    summary: str
+
+
+@router.get("/onboarding", responses=_ERRORS)
+async def onboarding(
+    principal: SdkReader, service: Service, scope: Scope, bot_id: UUID, response: Response
+) -> list[OnboardingReply]:
+    """The project manual and onboarding docs for a bot (m32 §0.4, §4.14), marked as read.
+
+    Local agents read this at the start of a project chat (`mantle_sdk docs onboarding`).
+    """
+    check_scope_owner(principal, scope)
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        items = await service.onboarding(principal.tenant(), bot_id, scope)
+    except _HANDLED as error:
+        _fail(error)
+    return [
+        OnboardingReply(
+            doc_id=item.doc.id,
+            code=item.doc.code,
+            kind=item.doc.kind,
+            title=item.title,
+            revision=item.doc.revision,
+            changed=changed,
+            text=item.text,
+            summary=item.doc.summary,
+        )
+        for item, changed in items
+    ]
+
+
 @router.get("/bots/{bot_id}/knowledge", responses=_ERRORS)
 async def bot_knowledge(
     bot_id: UUID, principal: BrowserPrincipal, service: Service, scope: Scope

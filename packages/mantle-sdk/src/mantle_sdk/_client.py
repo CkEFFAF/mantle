@@ -10,7 +10,7 @@ Standard library only. Errors raise ``MantleError`` (or a subclass) with the HTT
 """
 
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -156,7 +156,18 @@ def _check_action(row: Any, scope: str, actor: str | None) -> None:
 
 
 _REMINDER_FIELDS = frozenset(
-    {"id", "scope_id", "bot_id", "run_id", "created_at", "due_at", "status", "version", "task_id"}
+    {
+        "id",
+        "scope_id",
+        "bot_id",
+        "run_id",
+        "created_at",
+        "due_at",
+        "status",
+        "version",
+        "task_id",
+        "origin",
+    }
 )
 _REMINDER_STATES = ("pending", "scheduled", "cancelled", "dispatched", "budget_exceeded", "failed")
 
@@ -170,10 +181,13 @@ def _check_reminder(row: dict[str, Any], scope: str, bot_id: str) -> None:
         or (row["task_id"] is not None) != (row["status"] == "dispatched")
         or type(row["version"]) is not int
         or row["version"] < 1
+        or row["origin"] not in ("tool", "sdk")
+        or (row["run_id"] is None) != (row["origin"] == "sdk")
     ):
         raise MantleError("Invalid reminder summary")
-    for field in ("id", "run_id"):
-        _research_id(row[field])
+    _research_id(row["id"])
+    if row["run_id"] is not None:
+        _research_id(row["run_id"])
     if row["task_id"] is not None:
         _research_id(row["task_id"])
     for field in ("created_at", "due_at"):
@@ -747,8 +761,75 @@ class Client:
             return self._read_archive("research.backlinks", scope, id=entry_id)
         return self._read_archive("research.backlinks", scope, id=entry_id, kind=kind)
 
+    def onboarding(
+        self, *, bot_id: str | None = None, scope: str | None = None
+    ) -> list[dict[str, Any]]:
+        """The project's manual and onboarding docs for this bot, in priority order, and mark
+        them read (m32 §4.14). Items with ``changed`` are new or revised since the last read."""
+        bot = bot_id or os.environ.get("MANTLE_BOT_ID")
+        if not bot:
+            raise MantleError("Set MANTLE_BOT_ID (or pass bot_id=)")
+        project = self._scope(scope)
+        rows = self._objects(
+            "GET", "/v1/research/onboarding" + _q(scope=project, bot_id=_research_id(bot))
+        )
+        if len(rows) > 20:
+            raise MantleError("Invalid onboarding list")
+        for row in rows:
+            if (
+                not isinstance(row.get("code"), str)
+                or not isinstance(row.get("title"), str)
+                or not isinstance(row.get("summary"), str)
+                or not (row.get("text") is None or isinstance(row.get("text"), str))
+                or type(row.get("revision")) is not int
+                or type(row.get("changed")) is not bool
+            ):
+                raise MantleError("Invalid onboarding document")
+        return rows
+
+    def set_reminder(
+        self,
+        note: str,
+        *,
+        after: int | None = None,
+        at: str | None = None,
+        runs: Sequence[str] = (),
+        bot_id: str | None = None,
+        conversation_id: str | None = None,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        """Set a reminder for this bot (m32 §0.4). At the due time Mantle posts a wake-up into the
+        chat and gives the bot a task there, so it continues. ``after`` is seconds, ``at`` an ISO
+        time with offset (exactly one). The chat and bot default to ``MANTLE_CONVERSATION_ID`` /
+        ``MANTLE_BOT_ID``, which Mantle sets for local agents in a research chat."""
+        if (after is None) == (at is None):
+            raise MantleError("Give exactly one of after= or at=")
+        if not isinstance(note, str) or not note.strip() or len(note) > 600:
+            raise MantleError("The note must be 1–600 characters")
+        bot = bot_id or os.environ.get("MANTLE_BOT_ID")
+        chat = conversation_id or os.environ.get("MANTLE_CONVERSATION_ID")
+        if not bot or not chat:
+            raise MantleError("Set MANTLE_BOT_ID and MANTLE_CONVERSATION_ID (or pass them)")
+        project, key = self._scope(scope), _research_id(bot)
+        body: dict[str, Any] = {
+            "scope": project,
+            "bot_id": key,
+            "conversation_id": _research_id(chat),
+            "note": note,
+            "context_refs": [_research_id(run) for run in runs],
+        }
+        if after is not None:
+            if type(after) is not int or not 1 <= after <= 2592000:
+                raise MantleError("after= must be 1 s to 30 days")
+            body["after"] = after
+        else:
+            body["at"] = at
+        row = self._object("POST", "/v1/research/reminders", body)
+        _check_reminder(row, project, key)
+        return row
+
     def reminders(self, bot_id: str, *, scope: str | None = None) -> list[dict[str, Any]]:
-        """List up to 100 self-reminder summaries. Only the owner can decide in Studio."""
+        """List up to 100 self-reminder summaries. Only the owner can cancel, in Studio."""
         project, key = self._scope(scope), _research_id(bot_id)
         query = _q(scope=project, bot_id=key)
         rows = self._objects("GET", "/v1/research/reminders" + query)

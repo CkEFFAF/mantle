@@ -39,6 +39,7 @@ EXAMPLES: dict[str, JsonObject] = {
     "research.variant": {"id": ID},
     "research.search": {"q": "sketch"},
     "research.backlinks": {"id": ID},
+    "research.codebase": {},
     "bot.remind": {"after": 60, "note": "核对实验进度", "context_refs": [ID]},
     "research.idea.create": {"slug": "a-1", "title": "sample"},
     "research.variant.derive": {
@@ -244,7 +245,8 @@ async def test_fail_closed_when_ungranted_external_wrong_class_or_no_invocation(
     assert set(EXAMPLES).isdisjoint(AGENT_TOOLS)
     assert not ToolRegistry(list(world.tools.values())).for_bot(ctx.bot)
     unnamed = replace(ctx, bot=replace(ctx.bot, tools=[]))
-    assert world.offered(unnamed) == RESEARCH_READS
+    # Dedicated research projects come with the reads and self-reminders (m32 §0.4).
+    assert world.offered(unnamed) == RESEARCH_READS | {"bot.remind"}
     legacy = f"{ROOT}/project:demo"
     old = replace(
         unnamed,

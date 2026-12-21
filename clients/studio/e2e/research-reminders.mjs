@@ -1,4 +1,4 @@
-// Run the built Studio offline. Reminders stay bound to a real project and native Bot.
+// Run the built Studio offline. Bots set their own reminders (m32 §4.22); the owner only cancels.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -22,10 +22,11 @@ const fixtures={
 }
 const candidate={id:id(10),scope_id:hub,bot_id:active.id,run_id:id(11),created_at:'2026-12-21T00:00:00Z',
   due_at:'2026-12-21T01:00:00Z',note:'复查曲线 <img src=x>',context_refs:[id(12)],
-  status:'pending',version:1,task_id:null,task_status:null,advice:null}
-const done={...candidate,id:id(13),version:3,task_id:id(14),status:'dispatched',task_status:'done',advice:'复查建议 <script>unsafe()</script>'}
-const items=[candidate,done,{...candidate,id:id(15),due_at:'2026-12-21T00:01:00Z'},
-  {...candidate,id:id(16),status:'budget_exceeded',version:3}]
+  status:'scheduled',version:1,task_id:null,task_status:null,advice:null,origin:'tool'}
+const done={...candidate,id:id(13),version:2,task_id:id(14),status:'dispatched',task_status:'done',advice:'复查建议 <script>unsafe()</script>'}
+const items=[candidate,done,{...candidate,id:id(15),status:'pending',due_at:'2026-12-21T00:01:00Z'},
+  {...candidate,id:id(16),status:'budget_exceeded',version:2},
+  {...candidate,id:id(17),bot_id:local.id,run_id:null,origin:'sdk',note:'本地代理的提醒'}]
 const origin='https://mantle.invalid', path='/v1/research/reminders'
 const files=new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css']])
 const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true})
@@ -59,7 +60,7 @@ try {
       if (mode==='foreign') return reply([{...candidate,scope_id:other,note:'跨项目记录'}])
       if (mode==='wrong') return reply([{...candidate,bot_id:hidden.id,note:'其他 Bot 记录'}])
       if (mode==='late') await new Promise(resolve=>{release=resolve})
-      return reply(url.searchParams.get('scope')===hub?items:[])
+      return reply(url.searchParams.get('scope')===hub?items.filter(i=>i.bot_id===url.searchParams.get('bot_id')):[])
     }
     if (req.method()==='POST' && p===path+'/'+candidate.id+'/decision') {
       const data=req.postDataJSON()
@@ -67,7 +68,7 @@ try {
       if (req.headers()['x-csrf-token']!=='fixture') errors.push('missing CSRF')
       if (mode==='stale') return reply({error:{code:'version_conflict'}},409)
       candidate.version++
-      candidate.status=data.decision==='confirm'?'scheduled':'cancelled'
+      candidate.status='cancelled'
       const {note,context_refs,task_status,advice,...receipt}=candidate
       return reply(receipt)
     }
@@ -86,11 +87,11 @@ try {
   await automation.click()
   await row(10).waitFor()
   assert.deepEqual(reads,[{scope:hub,bot_id:active.id}])
-  assert.match(await row(10).innerText(),/待确认/)
+  assert.match(await row(10).innerText(),/已安排/)
   assert.ok((await row(10).innerText()).includes(id(12)))
   assert.match(await row(13).innerText(),/建议（待核验）/)
   assert.match(await row(15).innerText(),/已过期/)
-  assert.equal(await row(15).locator('[data-reminder-choice=confirm]').count(),0)
+  assert.equal(await list.locator('[data-reminder-choice=confirm]').count(),0)
   assert.match(await row(16).innerText(),/唤醒预算不足/)
   assert.equal(await list.locator('img,script').count(),0)
   // Events contain only an ID. One fresh scoped GET supplies the actual state.
@@ -101,26 +102,15 @@ try {
   await send({ch,op:'subscribed',seq:'0.0'},{...update,ch:'research:'+other},update,update)
   await row(13).getByText(/根据复核结果/).waitFor()
   assert.equal(reads.length,2)
-  const confirm=row(10).getByRole('button',{name:'确认',exact:true})
   const cancel=row(10).getByRole('button',{name:'取消',exact:true})
-  let message=''
-  page.once('dialog',d=>{message=d.message();return d.dismiss()})
-  await confirm.click()
-  assert.match(message,/唤醒一次|唤醒此 Bot 一次/)
-  assert.match(message,/5,000 token/)
-  assert.equal(writes.length,0)
-  page.once('dialog',d=>d.accept())
-  await confirm.click()
-  await row(10).getByText('已安排').waitFor()
-  assert.deepEqual(writes,[{scope:hub,decision:'confirm',version:1}])
   mode='stale'
   await cancel.click()
   await list.getByText(/提醒已变化/).waitFor()
-  assert.deepEqual(writes[1],{scope:hub,decision:'cancel',version:2})
+  assert.deepEqual(writes[0],{scope:hub,decision:'cancel',version:1})
   mode='ok'
   await cancel.click()
   await row(10).getByText('已取消').waitFor()
-  assert.deepEqual(writes[2],{scope:hub,decision:'cancel',version:2})
+  assert.deepEqual(writes[1],{scope:hub,decision:'cancel',version:1})
   assert.equal(await cancel.count(),0)
   for (mode of ['foreign','wrong']) {
     await refresh.click()
@@ -133,12 +123,14 @@ try {
   await refresh.click()
   await request
   await settings.locator('[data-act=botBack]').click()
+  mode='ok'
   await list.locator('[data-b="'+local.id+'"]').click()
   await automation.click()
-  await list.getByText(/仅内置模型/).waitFor()
+  await list.getByText(/本地代理的提醒/).waitFor()
   const reply=page.waitForResponse(r=>new URL(r.url()).pathname===path)
   release()
   await reply
+  assert.doesNotMatch(await list.innerText(),/复查曲线/)
   await settings.locator('[data-act=mClose]').click()
   mode='ok'
   await page.locator('[data-research-project]').selectOption(other)
@@ -151,8 +143,8 @@ try {
   await list.getByText('暂无记录').waitFor()
   assert.doesNotMatch(await list.innerText(),/复查曲线/)
   assert.deepEqual(reads.at(-1),{scope:other,bot_id:active.id})
-  assert.ok(reads.every(r=>r.bot_id===active.id))
-  assert.equal(writes.length,3)
+  assert.ok(reads.every(r=>[active.id,local.id].includes(r.bot_id)))
+  assert.equal(writes.length,2)
   assert.deepEqual(errors,[])
   console.log('Studio research Bot self-reminder checks passed')
 } finally { await browser.close() }

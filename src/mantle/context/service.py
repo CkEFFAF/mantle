@@ -23,6 +23,7 @@ from .scoring import mmr, rank_candidates
 
 _PROFILE_TOKENS = 800
 _PIN_TOKENS = 1500
+_ONBOARDING_TOKENS = 4000
 _RECALL_TOKENS = 1800
 _MEMORY_LIMIT = 15
 _EPISODE_LIMIT = 3
@@ -134,6 +135,7 @@ class ContextCompiler:
                 ),
             ),
             (_PIN_TOKENS, request.pins),
+            (_ONBOARDING_TOKENS, request.onboarding),
         )
         for section_budget, pieces in sections:
             for piece in pieces:

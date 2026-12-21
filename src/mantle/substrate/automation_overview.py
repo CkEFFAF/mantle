@@ -49,8 +49,7 @@ _OVERVIEW = """
         FROM members m JOIN public.bot_reminders r ON r.owner_id=$1 AND r.bot_id=m.bot_id
         CROSS JOIN target w
         LEFT JOIN public.tasks task ON task.owner_id=r.owner_id AND task.id=r.task_id
-          AND task.kind='duty' AND task.duty='bot.remind' AND task.bot_id=r.bot_id
-          AND task.subject->>'project'=r.scope_id AND task.subject->>'reminder_id'=r.id::text
+          AND task.bot_id=r.bot_id
         WHERE r.status IN ('scheduled','dispatched','failed','budget_exceeded')
           AND (w.id IS NULL OR starts_with(r.scope_id,w.scope_id||'/project:'))
     ), rules AS (

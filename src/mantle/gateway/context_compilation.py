@@ -26,6 +26,7 @@ from mantle.substrate.workspaces_protocol import WorkspaceStore
 
 from .context_recall import pending_sensitive
 from .learning_context import learning_known
+from .research_context import ResearchSources, research_pieces
 
 _RECENT_MESSAGES = 32
 CONTEXT_OUTPUT_TOKENS = 1024
@@ -84,6 +85,7 @@ class ContextCompilation:
         workspaces: WorkspaceStore | None = None,
         learning: LearningStore | None = None,
         grants: MemoryGrantStore | None = None,
+        research: ResearchSources | None = None,
     ) -> None:
         self._source = source
         self._conversations = conversations
@@ -95,6 +97,7 @@ class ContextCompilation:
         self._workspaces = workspaces
         self._learning = learning
         self._grants = grants
+        self._research = research
 
     async def prepare(
         self,
@@ -194,8 +197,12 @@ class ContextCompilation:
                 now,
                 run_id=run_id,
             )
+        onboarding: tuple[ContextPiece, ...] = ()
+        if self._research is not None and conversation is not None:
+            onboarding = await research_pieces(self._research, ctx, bot, conversation, now)
         return CompileRequest(
             boundary=boundary,
+            onboarding=onboarding,
             now=now,
             instructions=instructions,
             query=query,
