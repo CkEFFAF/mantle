@@ -239,6 +239,22 @@ async def test_bot_http_journey(
             renewed = await login(owner, OWNER)
             removed = await owner.patch(path, json=revoke, headers=renewed)
             assert removed.status_code == 200 and removed.json()["tools"] == cleared.json()["tools"]
+            opt_in = {"version": removed.json()["version"], "propose_shared": True}
+            fresh = await login(owner, OWNER, step_up=False)
+            assert (await owner.patch(path, json=opt_in, headers=fresh)).status_code == 401
+            assert (
+                await stranger.patch(path, json=opt_in, headers=stranger_headers)
+            ).status_code == 404
+            fresh = await login(owner, OWNER)
+            granted = await owner.patch(path, json=opt_in, headers=fresh)
+            assert granted.status_code == 200
+            assert granted.json()["tools"] == [*removed.json()["tools"], "memory.propose_shared"]
+            revoked = await owner.patch(
+                path,
+                json={"version": granted.json()["version"], "propose_shared": False},
+                headers=fresh,
+            )
+            assert revoked.status_code == 200 and revoked.json()["tools"] == cleared.json()["tools"]
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)

@@ -3,13 +3,14 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, replace
 from datetime import timedelta
 from uuid import UUID
 
 from fastapi import FastAPI, Request
+from pydantic import JsonValue
 
 from mantle.auth.principal import background_principal
 from mantle.context.protocol import CompileRequest, ContextBudgetExceeded, KnowledgeBoundary
@@ -37,13 +38,14 @@ from mantle.runtime.devices import build_device_tools
 from mantle.runtime.experiment_tools import build_experiment_tools
 from mantle.runtime.external import ExternalRuntime, RuntimeSelector
 from mantle.runtime.learning_tools import build_learning_tools
+from mantle.runtime.memory_defaults import verify_memory
 from mantle.runtime.model import Message, ToolDef
 from mantle.runtime.permissions import PermissionEngine
 from mantle.runtime.skill_tools import SkillRuntime
 from mantle.runtime.supervisor import Supervisor, conversation_history, model_message
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tool_permissions import ToolPermissions
-from mantle.runtime.tools import ToolContext, ToolError, ToolRegistry
+from mantle.runtime.tools import ToolContext, ToolError, ToolRegistry, ToolResult
 from mantle.substrate.actions import device_action
 from mantle.substrate.actions_protocol import ActionUnavailable
 from mantle.substrate.agents import PostgresAgentStore
@@ -60,6 +62,7 @@ from mantle.substrate.device_access_protocol import APPLY_APPROVAL, EXPIRE_APPRO
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import StreamEvent
 from mantle.substrate.experiments import PostgresExperimentStore
+from mantle.substrate.groups import PostgresGroupStore
 from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job, JobDraft
@@ -69,6 +72,7 @@ from mantle.substrate.library_protocol import Blob, Missing
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_grants import PostgresMemoryGrantStore
 from mantle.substrate.memory_protocol import Embedding
+from mantle.substrate.memory_spaces import PostgresMemorySpaceStore
 from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.refs import PostgresRefStore
 from mantle.substrate.scopes import PostgresScopeStore
@@ -105,6 +109,8 @@ from .routes.learning_content import content_callables
 from .routes.learning_exams import question_writer
 from .routes.learning_marks import edit_suggester
 from .routes.learning_visuals import visual_writer
+from .shared_memory import proposal_tool
+from .shared_memory_read import SharedMemoryReads
 from .skills import BUILTINS
 from .wake import PrepareWake
 
@@ -173,12 +179,20 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
 
     context_source = PostgresContextSource(database)
     grants = PostgresMemoryGrantStore(database, clock, ids)
+    shared_memory = SharedMemoryReads(
+        PostgresMemorySpaceStore(database, clock, ids),
+        PostgresGroupStore(database, events),
+        PostgresScopeStore(database, events),
+        memory_settings,
+        clock,
+    )
     recall_service = ContextRecall(
         context_source,
         bot_store,
         clock,
         None if app.state.embedder is None else embed_query,
         grants=grants,
+        shared_memory=shared_memory,
     )
     context_recall = recall_service if app.state.local_background_models else None
 
@@ -206,20 +220,48 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         done = await daily_inbox.submit(ctx, draft)
         return done.outcome, done.capture.id if done.capture else None
 
+    core = build_core_tools(
+        memory=memory,
+        records=records,
+        refs=refs,
+        tasks=tasks,
+        clock=clock,
+        ids=ids,
+        embed_query=None if app.state.embedder is None else embed_query,
+        context_recall=context_recall,
+        sensitive_recall=recall_service.legacy_pending,
+        workspaces=memory_settings,
+    )
+    if context_recall is None:
+        legacy = next(tool for tool in core if tool.name == "memory.recall")
+
+        async def recall(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+            if args.get("scope") is not None or await shared_memory.bind(call) is None:
+                return await legacy.handler(call, args)
+            result = await recall_service(call, args)
+            await verify_memory(memory_settings, call, args, write=False)
+            return result
+
+        core = [replace(tool, handler=recall) if tool is legacy else tool for tool in core]
+
     registry = ToolRegistry(
         [
-            *build_core_tools(
-                memory=memory,
-                records=records,
-                refs=refs,
-                tasks=tasks,
-                clock=clock,
-                ids=ids,
-                embed_query=None if app.state.embedder is None else embed_query,
-                context_recall=context_recall,
-                sensitive_recall=recall_service.legacy_pending,
-                workspaces=memory_settings,
+            *(
+                [
+                    proposal_tool(
+                        database,
+                        clock,
+                        ids,
+                        PostgresGroupStore(database, events),
+                        memory,
+                        bot_store,
+                        tasks,
+                    )
+                ]
+                if permissions is not None
+                else []
             ),
+            *core,
             *build_device_tools(
                 bridge=devices,
                 access=access,
@@ -446,6 +488,19 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 query_trust=trust,
                 query_source=source,
                 include_learning=any(t.name == "learning.explain_from_known" for t in tools),
+            )
+            assembled = await shared_memory.preload(
+                assembled,
+                ToolContext(
+                    ctx,
+                    allowed_bot,
+                    task,
+                    handle.run,
+                    trust=trust,
+                    tainted_by=handle.skill_note.references if handle.skill_note else (),
+                ),
+                context_source,
+                embedding,
             )
             assembled = replace(assembled, wake=handle.wake)
             if permissions is None:

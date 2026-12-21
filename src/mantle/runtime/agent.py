@@ -319,6 +319,8 @@ class AgentRuntime:
         if not isinstance(args, dict):
             return ToolResult("The arguments must be a JSON object.", ok=False)
         if problem := check_arguments(tool.parameters, args):
+            if tool.name == "memory.propose_shared":
+                return ToolResult("Invalid shared memory arguments.", ok=False)
             if is_research_tool(tool.name):
                 return ToolResult("Invalid research arguments.", ok=False)
             if tool.name.startswith("skill."):
@@ -695,7 +697,11 @@ class AgentRuntime:
                     {
                         "id": ref.id,
                         "arguments": "{}"
-                        if (is_research_tool(ref.name) or ref.name.startswith("skill."))
+                        if (
+                            is_research_tool(ref.name)
+                            or ref.name.startswith("skill.")
+                            or ref.name == "memory.propose_shared"
+                        )
                         else ref.arguments,
                     },
                     trust,
@@ -721,7 +727,11 @@ class AgentRuntime:
                 if (
                     summaries_only
                     or private_result
-                    or (is_research_tool(ref.name) or ref.name.startswith("skill."))
+                    or (
+                        is_research_tool(ref.name)
+                        or ref.name.startswith("skill.")
+                        or ref.name == "memory.propose_shared"
+                    )
                 ):
                     outcome = "completed" if result.ok else "failed"
                 else:
@@ -761,6 +771,7 @@ class AgentRuntime:
                     if (
                         private_result
                         or is_research_tool(ref.name)
+                        or ref.name == "memory.propose_shared"
                         or ref.name.startswith("skill.")
                     )
                     else content,

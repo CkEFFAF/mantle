@@ -208,6 +208,7 @@ class UpdateBot(BaseModel):
     runtime: Runtime | None = None
     executor: Executor | None = None
     skills: list[Mount] | None = Field(default=None, max_length=MAX_SKILLS)
+    propose_shared: bool | None = Field(default=None, strict=True)
     research_tools: list[str] | None = Field(
         default=None, max_length=len(RESEARCH_READS) + len(RESEARCH_WRITES)
     )
@@ -503,14 +504,19 @@ async def update_bot(
     if current is None:
         _not_found()
     tools = None
-    if body.research_tools is not None:
+    if body.research_tools is not None or body.propose_shared is not None:
         await require_step_up(request, principal)
+    if body.research_tools is not None:
         grants = set(body.research_tools)
         known = RESEARCH_READS | RESEARCH_WRITES.keys()
         if not grants <= known or len(grants) != len(body.research_tools):
             _invalid("Unknown or duplicate research tool")
         # This surface can never grant arbitrary tools or revoke unrelated capabilities.
         tools = (*(name for name in current.tools if name not in known), *sorted(grants))
+    if body.propose_shared is not None:
+        current_tools = current.tools if tools is None else tools
+        others = tuple(name for name in current_tools if name != "memory.propose_shared")
+        tools = (*others, "memory.propose_shared") if body.propose_shared else others
     projects = None if body.projects is None else list(dict.fromkeys(body.projects))
     if projects is not None:
         await _check_projects(found, tenant, projects)

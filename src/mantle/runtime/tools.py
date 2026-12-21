@@ -26,6 +26,7 @@ from .research_policy import (
     research_category,
     research_project,
 )
+from .shared_memory_policy import PROPOSE_SHARED, proposal_target
 
 type ActionClass = Literal[
     "read",
@@ -317,6 +318,13 @@ class ToolRegistry:
                 else frozenset()
             )
         wanted = set(bot.tools) | ALWAYS_AVAILABLE
+        if PROPOSE_SHARED in wanted and (
+            not permissions
+            or context is None
+            or context.bot != bot
+            or proposal_target(context) is None
+        ):
+            wanted.remove(PROPOSE_SHARED)
         if "experiments" in bot.sidebar:
             wanted |= EXPERIMENT_ANALYSIS
         wanted.update(name for name in WORKSPACE_TOOLS if name.partition(".")[0] in domains)

@@ -27,6 +27,7 @@ from .model import CallRef
 from .permissions import ActionRequest, PermissionEngine
 from .research_policy import RESEARCH_WRITES, is_research_tool, research_category
 from .research_tools import validate_research
+from .shared_memory_policy import PROPOSE_SHARED, shared_project
 from .tools import Tool, ToolContext, ToolError, ToolResult
 
 _CLASSES: dict[str, ActionClass] = {
@@ -313,7 +314,13 @@ class ToolPermissions:
                 raise ToolError("Unsupported action class")
             scope = call.task.scope_id or call.bot.scope_id
         summary_parts = [tool.name]
-        if tool.name in ("records.query", "memory.recall"):
+        if tool.name == PROPOSE_SHARED:
+            project = shared_project(call)
+            if project is None:
+                raise ToolError("No authorized group project")
+            scope = project
+            summary_parts.append(scope)
+        elif tool.name in ("records.query", "memory.recall"):
             requested = args.get("scope" if tool.name == "memory.recall" else "project")
             personal = f"user:{call.tenant.user_id}"
             if requested is None:

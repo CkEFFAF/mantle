@@ -69,7 +69,7 @@
 
 ### 2.3 记忆敏感度、可读范围与共享空间
 
-原定 0078 已被实验记录占用。W-06 实际迁移为 0085，L-13 复用该读权限并在 0086 同步学习知识点。以下 `shared_from`、共享空间规则、提议和分享谱系属于 W-07，§2.4 审计属于 W-08，均需顺延。
+原定 0078 已被实验记录占用。W-06 实际迁移为 0085，L-13 复用该读权限并在 0086 同步学习知识点。W-07 实际迁移 0088 增加 `shared_from`、共享空间规则、提议、分享谱系和群组召回策略。§2.4 的 W-08 审计另行顺延。
 
 **`memory_items` 增加列**：
 
@@ -81,7 +81,9 @@
 
 **`memory_space_rules`**（属主为群组：`owner_kind='group'`，`owner_id = group_id`）：`group_id`、`submit`（`direct|self_confirm|admin_approval`，成员 Bot 的提议如何进入）、`admin_kinds text[]`（无论 `submit` 如何都需管理员审批的种类，默认 `{decision}`）、`forbidden_sensitivity text[]`（默认 `{sensitive}`，不能进入本空间）、`redact bool`（分享时去掉对话原文与来源消息，默认 `true`）、`reader_policy`（`members_bots|members_only`）、`version`。主键 `(owner_id, group_id)`。只有群组 `owner` 角色可修改。
 
-**`memory_proposals`**（属主为群组）：`id`、`owner_*`、`group_id`、`proposer jsonb`（`{user_id, bot_id?}`）、`text`（≤500，已脱敏）、`kind`、`source_memory_id`（提议者个人记忆 id，仅提议者可解析，群组成员看到的是 `null`）、`state`（`pending|approved|rejected|withdrawn|expired`）、`decided_by`、`decided_at`、`reason`（≤200）、`result_memory_id`（批准后共享空间里的新记忆）、`created_at`。索引 `(owner_id, state, created_at desc)`。
+**`memory_proposal_sources`** 归个人所有。以复合外键关联提议及本人原记忆或 Bot，保存提交时原记忆的版本。应用角色只能写入指定列，审批函数只核对关联，只有提议者能通过受限函数解析自己的来源编号。
+
+**`memory_proposals`**（属主为群组）：`id`、`owner_*`、`group_id`、`user_id`、`source_kind`、`text`（≤500）、`kind`、`rules_version`、`approval`、`state`（`pending|approved|rejected|withdrawn|expired`）、`decided_by`、`decided_at`、`reason`（≤200）、`result_memory_id`（批准后共享空间里的新记忆）、`created_at`。索引 `(owner_id, state, created_at desc)`。
 
 ### 2.4 0079 记忆访问审计
 
@@ -113,9 +115,11 @@
 | `POST /v1/connectors/{id}/test` | 连通性测试（`list_tools`），不调用任何工具 |
 | `GET /v1/connectors/oauth/start?connector=`、`GET /v1/connectors/oauth/callback` | OAuth（PKCE，`state` 绑定会话，10 分钟） |
 | `PATCH /v1/memory/{id}` | 已有端点，新增可改 `sensitivity`、`readers` |
-| `POST /v1/memory/{id}/share` | 体：`{group_id, redact?: true}`；按空间规则直接进入或生成提议 |
+| `POST /v1/memory/{id}/share` | 提交 `group_id`，可传 `redact`，默认为真。按空间规则发布或待审批 |
 | `GET /v1/memory/spaces` | 我所在群组的共享空间：规则、条数、待审批数 |
 | `GET/PUT /v1/memory/spaces/{group_id}/rules` | 规则；PUT 需群组 `owner` |
+| `POST /v1/tasks` | 浏览器创建独立任务可传 `shared_project_id`，任务仍归本人所有 |
+| `POST /v1/memory/spaces/{group_id}/proposals` | 手动提议只收 `kind` 和 `text`，身份从浏览器会话取得 |
 | `GET /v1/memory/spaces/{group_id}/proposals?state=` | 提议列表（管理员看全部，成员看自己的） |
 | `POST /v1/memory/proposals/{id}/{approve\|reject\|withdraw}` | 审批或撤回 |
 | `GET /v1/memory/audit?actor=&op=&memory_id=&from=&to=&space=` | 审计；个人看自己的记忆，群组 `owner` 看共享空间的；游标分页 |
@@ -207,12 +211,22 @@
 
 1. **分享**（用户从个人记忆分享到群组）：检查 `forbidden_sensitivity`；`redact = true` 时只复制记忆文本（并去掉其中出现的人名、联系方式等按规则可识别的片段），不复制来源消息；在群组作用域创建新记忆（`tier` 保持，`trust` 为 `internal`），写 `share` 谱系与审计。
 2. **提议**（成员的 Bot 调用 `memory.propose_shared`，或成员手动提议）：按 `submit` 与 `admin_kinds`：
-   - `direct` 且种类不在 `admin_kinds`：直接创建；
+   - `direct` 且种类不在 `admin_kinds` 时用户可直接发布，Bot 提议至少需要本人确认。
    - `self_confirm`：给提议者本人一次确认，确认后创建；
    - `admin_approval` 或种类在 `admin_kinds`：进入 `memory_proposals` 等群组 `owner` 审批。
 3. 冲突：新共享记忆与成员个人记忆冲突时，按 m14 的 `memory_questions` 询问该成员，不自动覆盖个人记忆。
 4. 退出群组：成员已分享的记忆留在群组（属主是群组）；`shared_from.user_id` 置空。
 5. 提议 30 天未处理设为 `expired`。
+
+#### W-07 实现边界（0088）
+
+- 共享接口仅接受浏览器会话，写请求校验 CSRF。跨租户和已离开群组的请求返回 404。只有现任 `owner` 和 `editor` 能分享或提议。管理员可查看全部提议，普通成员只看本人的提议，原记忆编号对其他人一律隐藏。默认规则为管理员审批、只限成员阅读、开启脱敏、禁止敏感记忆，默认要求管理员批准 `decision`。仅群组所有者能按版本更改规则，过期版本返回 409。
+- 手动和 Bot 提议始终脱敏。分享个人记忆时，只有用户明确关闭且群组规则允许才保留姓名或联系方式。始终清除能识别的凭据。只复制有效正文，不复制摘要、原对话或原出处。禁止敏感记忆和学习投影 `knowledge`，规则不能放宽此限制。识别仅覆盖本地规则，提交前仍须检查正文。
+- 0028 的任务与作用域受同属主复合外键保护，不能将个人任务的 `scope_id` 绑定到群组。仅在浏览器新建独立任务时，可以显式传入 `shared_project_id`。服务端验证当前成员、活动项目和原生 Bot 分配，将项目标识写进不可变的 `created_by`，不与个人作用域、父任务或设备任务组合。任务描述、进度和工具参数都不能指定共享目标。省略该字段的请求和旧幂等键保持兼容。读取只投影当前群组的查看者权限，提交另行核实写成员资格。
+- 使用 Bot 更新接口的 `propose_shared` 布尔开关单独授权，变更需二次验证。仅原生 Bot 运行时在启用权限引擎且通过 `memory.write` 检查后可提议。目标来自本次任务已绑定的 `group:<uuid>/project:<slug>`。模型只能给出种类和文本。拒绝不可信输入、受污染运行和外部代理。提交事务内复核当前 Bot、任务、租约与写成员资格。即使规则为直接发布，Bot 提议也须人确认，避免工具替人决定共享内容。
+- 规则、来源或提交者资格有变化时，旧提议不能发布。审批与新副本、谱系和事件同事务，重复决定返回 409。个人分享直接发布时记 `share`，手动直接发布记 `propose`，批准发布记 `approve`。拒绝和撤回没有结果记忆，保留提议状态和决定事件，不伪造记忆谱系。到期时列表和审批均重新检查 30 天时限。退出群组时撤下待处理提议并解除个人来源绑定，已发布副本仍归群组。
+- 通用 HTTP、MCP 和 Bot 的 `memory.remember` 不能绕过共享规则直接写群组或其子项目。已有群组记忆仍可读、可按权限撤回。通用谱系撤销只恢复本人记忆，禁止用旧快照重新发布群组内容。读权限按当前成员和 `reader_policy` 检查。只有 `members_bots` 允许符合条件的成员 Bot 读取。原生 Bot 在已分配的当前群组项目中，仅为记忆读取附加精确群组根，沿用读取权限和工作面限制，不扩展其他项目和工具范围。
+- §4.5 第 3 项的自动冲突询问待定。现有 m14 询问必须关联有效情节，共享副本没有该成员的个人情节，且未定义跨成员冲突判据。保持两份内容独立，不扫描其他成员的私有记忆，不生成虚假情节。完整访问审计和 Studio 共享页随 W-08 和 W-09 跟进。
 
 ### 4.6 审计
 
@@ -271,7 +285,7 @@
 | W-04 | 连接器（0077）：HTTP、OAuth、工具发现、动作类别映射、权限引擎接入 | W-01 |
 | W-05 | 设备侧 stdio 连接器 | W-04、M6-02 |
 | W-06 | 记忆敏感度与可读 Bot（0085）、编译器过滤与敏感批准 | — |
-| W-07 | 共享空间规则、分享与提议（编号顺延） | W-06 |
+| W-07 | 共享空间规则、分享与提议（0088，跨成员冲突询问待定） | W-06 |
 | W-08 | 记忆访问审计（编号顺延）、审计查询与导出 | W-06 |
 | W-09 | 前端：设置按工作面、Bot 卡片与详情、连接器、记忆五个页签 | W-01–W-08 |
 
