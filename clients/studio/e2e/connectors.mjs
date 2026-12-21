@@ -95,6 +95,16 @@ try {
     }
     if ((method==='DELETE'?Number(url.searchParams.get('version')):body?.version)!==current.version)
       routeErrors.push('stale connector request');
+    if (method==='PATCH' && Object.hasOwn(body,'secret')) {
+      if (body.auth_kind!=='bearer' || body.secret!==fakeSecret+'-replacement') routeErrors.push('invalid credential rotation');
+      current.auth_kind='bearer';
+      current.tool_policy={[tool.name]:disabled};
+      current.status='disabled';
+      current.checked_at=null;
+      current.version++;
+      writes.push({method,pathname,version:body.version,auth_kind:body.auth_kind});
+      return reply(current);
+    }
     writes.push({method,pathname,body,version:url.searchParams.get('version')});
     if (action==='test') return reply({status:'ok',checked_at:statusAt,tool_count:2});
     if (action==='refresh') {
@@ -203,6 +213,18 @@ try {
   await panel.getByRole('button',{name:'确认删除'}).click();
   await panel.getByText('连接器已删除。').waitFor();
   assert.equal(writes.at(-1).version,'2');
+  await panel.getByRole('button',{name:'学习目录',exact:true}).click();
+  await panel.getByText('配置令牌',{exact:true}).click();
+  await panel.getByLabel('新 Bearer 令牌').fill(fakeSecret+'-replacement');
+  await panel.getByRole('button',{name:'保存新令牌'}).click();
+  await panel.getByText('令牌已更新。请刷新工具目录，再确认策略。',{exact:true}).waitFor();
+  assert.deepEqual(writes.at(-1),{method:'PATCH',pathname:base+'/'+second,version:1,auth_kind:'bearer'});
+  assert.equal(await panel.getByRole('button',{name:'确认策略'}).isDisabled(),true);
+  await panel.getByText('更换令牌',{exact:true}).click();
+  assert.equal(await panel.getByLabel('新 Bearer 令牌').inputValue(),'');
+  assert.ok(!await page.evaluate(secret=>document.documentElement.innerHTML.includes(secret) ||
+    Object.values(localStorage).some(value=>value.includes(secret)) ||
+    Object.values(sessionStorage).some(value=>value.includes(secret)),fakeSecret));
   assert.deepEqual(routeErrors,[]);
   assert.deepEqual(pageErrors,[]);
   assert.equal(assetReads,1);

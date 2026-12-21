@@ -57,7 +57,7 @@ export function mount(root,{ws,active,API,spaces,esc,ic,mgH,sgroup,srow}) {
       srow('名称','',`<input class="field" name="name" aria-label="名称" maxlength="40" required>`)+
       srow('HTTPS 地址','填写服务器地址和路径',`<input class="field" name="url" aria-label="HTTPS 地址" type="url" maxlength="3072" required>`)+
       srow('认证','',`<select class="field" name="auth" aria-label="认证"><option value="none">无认证</option><option value="bearer">Bearer</option></select>`)+
-      srow('Bearer 令牌','仅提交给 Mantle 服务端',`<input class="field" name="secret" aria-label="Bearer 令牌" type="password"
+      srow('Bearer 令牌','由 Mantle 向此地址认证',`<input class="field" name="secret" aria-label="Bearer 令牌" type="password"
         autocomplete="new-password" maxlength="8192" disabled>`)+
       srow('工作面','',workspaceOptions(workspaceId?[workspaceId]:[]))+
       srow('','',`${button('取消','close')} <button class="btn sm2 primary" ${busy?'disabled':''}>添加并发现工具</button>`))}</form>`;
@@ -89,6 +89,14 @@ export function mount(root,{ws,active,API,spaces,esc,ic,mgH,sgroup,srow}) {
     const remove=confirmDelete?button('确认删除','remove','danger')+' '+button('取消删除','cancel-delete'):button('删除','ask-delete','danger');
     return sgroup(esc(detail.name),
       srow('HTTPS 地址','',`<span class="small" style="overflow-wrap:anywhere;min-width:0">${esc(detail.url)}</span>`)+
+      srow('认证',detail.auth_kind==='bearer'?'Bearer · 已配置':'无认证',
+        `<details><summary class="small">${detail.auth_kind==='bearer'?'更换令牌':'配置令牌'}</summary>
+          <form data-connector-form="credential" autocomplete="off">
+            <p class="small muted">更新后所有工具停用，请刷新目录并重新确认策略。</p>
+            <input class="field" type="password" name="secret" aria-label="新 Bearer 令牌"
+              autocomplete="new-password" maxlength="8192" required>
+            <button class="btn sm2" ${busy?'disabled':''}>保存新令牌</button>
+          </form></details>`)+
       srow('检查','',`${button('刷新工具目录','refresh')} ${button('测试连通性','test')}`)+
       srow('范围','',`<form data-connector-form="workspaces">${workspaceOptions(detail.workspaces)}
         <button class="btn sm2" ${busy?'disabled':''}>保存工作面</button></form>`)+
@@ -202,7 +210,21 @@ export function mount(root,{ws,active,API,spaces,esc,ic,mgH,sgroup,srow}) {
     }
     if (!detail) return;
     const current=detail, version=current.version;
-    if (kind==='workspaces') {
+    if (kind==='credential') {
+      const field=form.elements.secret;
+      const body={version,auth_kind:'bearer',secret:field.value};
+      field.value='';
+      void run(async()=>{
+        try {
+          const updated=await API.patch(path(current.id),body);
+          if (!active()) return;
+          detail=replace(updated,current.id);
+          notice='令牌已更新。请刷新工具目录，再确认策略。';
+        } finally {
+          delete body.secret;
+        }
+      });
+    } else if (kind==='workspaces') {
       const workspaces=workspacesFrom(form);
       void run(async()=>{
         const updated=await API.patch(path(current.id),{version,workspaces});
