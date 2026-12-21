@@ -49,6 +49,7 @@ def main() -> None:
         "workspaces.js",
         "automation.js",
         "connector-loader.js",
+        "channel-loader.js",
         "memory-loader.js",
         "account-loader.js",
         "bot-editor-loader.js",
@@ -103,7 +104,12 @@ def main() -> None:
     access = (ROOT / "src/memory-access.js").read_text(encoding="utf-8")
     access += "\n" + (ROOT / "src/memory-spaces.js").read_text(encoding="utf-8")
     access += "\n" + (ROOT / "src/memory-governance.js").read_text(encoding="utf-8")
+    session = (ROOT / "src/settings-session.js").read_text(encoding="utf-8")
+    access += "\n" + session
     (DIST / "memory-access.js").write_text(access, encoding="utf-8", newline="\n")
+    channels = (ROOT / "src/channels.js").read_text(encoding="utf-8") + "\n" + session
+    (DIST / "channels.js").write_text(channels, encoding="utf-8", newline="\n")
+    live = live.replace("__CHANNEL_TAG__", tag(channels))
     connectors = (ROOT / "src/connectors.js").read_text(encoding="utf-8")
     (DIST / "connectors.js").write_text(connectors, encoding="utf-8", newline="\n")
     pairing = (ROOT / "src/device-pairing.js").read_text(encoding="utf-8")

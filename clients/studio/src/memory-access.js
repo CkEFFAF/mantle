@@ -3,7 +3,7 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
   let rows=[], grants=[], selected=null, cursor=null, tab='browse', seq=0, busy=false;
   let spaces=[], group=null, sharedId=null, preview=null, creating=false, stopped=false;
   const active=()=>!stopped && mounted();
-  const session=memorySession(API,uid,active,()=>{
+  const session=settingsSession(API,uid,active,()=>{
     stopped=true;
     root.textContent='登录账号已变化，请重新打开设置。';
   });

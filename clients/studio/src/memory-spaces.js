@@ -20,43 +20,6 @@ function checkedSpaces(data) {
   return data;
 }
 
-// The session cookie can change in another tab without remounting Studio.
-// Check identity after receiving data and before every mutation, including step-up retries.
-function memorySession(API,uid,active,invalidate) {
-  async function verify() {
-    if (!active()) throw Error();
-    const s=await API.get('/v1/auth/session');
-    if (!active()) throw Error();
-    if (!s || s.user_id!==uid || s.mfa_pending || !s.csrf_token) {
-      invalidate();
-      throw Error();
-    }
-  }
-  return {
-    verify,
-    async read(paths,optional=[]) {
-      const responses=await Promise.all([
-        ...paths.map(path=>API.get(path)),
-        ...optional.map(path=>API.get(path).catch(()=>null)),
-      ]);
-      await verify();
-      return responses;
-    },
-    async get(path) {
-      const response=await API.get(path);
-      await verify();
-      return response;
-    },
-    async write(method,path,body,current) {
-      await verify();
-      if (!current()) throw Error();
-      const response=await API.req(method,path,body);
-      await verify();
-      return response;
-    },
-  };
-}
-
 function sharedMemoryUI({uid,esc,ic,MKIND,TIER,btn,options}) {
   function picker(list,id) {
     if (list===null) return '<p class="small muted">共享空间暂时不可用，请刷新重试。</p>';

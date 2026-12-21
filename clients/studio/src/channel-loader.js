@@ -1,0 +1,19 @@
+const originalChannels=SEC.channels;
+SEC.channels=()=>{
+  if (!LIVE.on) return originalChannels();
+  const ws=S.mg.ws,uid=LIVE.uid,workspace=ws==='all'?null:LIVE.spaces?.[ws];
+  queueMicrotask(async()=>{
+    const root=document.querySelector('#mgmt [data-notification-channels]');
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready='1';
+    const active=()=>root.isConnected && LIVE.uid===uid && S.mg.s==='channels' && S.mg.ws===ws;
+    try {
+      if (ws!=='all' && !workspace?.id) throw Error();
+      const {mount}=await import('/studio/channels.js?v=__CHANNEL_TAG__');
+      if (active()) mount(root,{active,uid,workspace,API,esc,ic,mgH,stepUp,reloadWorkspaces});
+    } catch {
+      if (active()) root.textContent='通道设置暂不可用，请重新打开。';
+    }
+  });
+  return '<div data-notification-channels><p class="small muted" role="status">正在读取通道…</p></div>';
+};
