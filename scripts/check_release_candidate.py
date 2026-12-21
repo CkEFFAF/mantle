@@ -17,7 +17,7 @@ from collections import Counter, deque
 from email.parser import BytesParser
 from html.parser import HTMLParser
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, cast
 from urllib.parse import urlsplit
 
@@ -31,19 +31,15 @@ from packaging.version import Version
 ROOT = Path(__file__).resolve().parents[1]
 ROLE_FILE = "mantle/core/roles.py"
 WIRE_FILE = "mantle_protocol/_errors.py"
-RELEASE_FILES = {
-    "mantle/gateway/app.py": "src/mantle/gateway/app.py",
-    "mantle/gateway/routes/research_reminders.py": "src/mantle/gateway/routes/research_reminders.py",
-    "mantle/gateway/routes/research_rules.py": "src/mantle/gateway/routes/research_rules.py",
-    "mantle/learning/visual_checker.py": "src/mantle/learning/visual_checker.py",
-    "mantle/learning/check.js": "packages/mantle-visuals/src/check.js",
-    "mantle/learning/visuals.js": "packages/mantle-visuals/src/visuals.js",
-    "mantle/learning/visual_skill.md": "packages/mantle-visuals/skill/SKILL.md",
-    ROLE_FILE: f"src/{ROLE_FILE}",
-}
-PROTOCOL_FILES = {
-    f"mantle_protocol/{name}": f"packages/mantle-protocol/src/mantle_protocol/{name}"
-    for name in ("__init__.py", "_codec.py", "_errors.py")
+GATEWAY_REQUIRED = {
+    ROLE_FILE,
+    "mantle/gateway/app.py",
+    "mantle/gateway/routes/research_reminders.py",
+    "mantle/gateway/routes/research_rules.py",
+    "mantle/learning/visual_checker.py",
+    "mantle/learning/check.js",
+    "mantle/learning/visuals.js",
+    "mantle/learning/visual_skill.md",
 }
 ASSET = re.compile(r"[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\.(?:js|css|html|svg|woff2?)")
 LOCAL_URL = re.compile(r"""['"`](/studio/[^'"\s`<>{}]+)['"`]""")
@@ -61,6 +57,7 @@ def run(
     # The checks have no dependency on user configuration, tokens or a running service.
     env = {key: os.environ[key] for key in ("PATH", "SystemRoot") if key in os.environ}
     env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["GIT_NO_LAZY_FETCH"] = "1"
     try:
         return subprocess.run(
             command,
@@ -129,11 +126,88 @@ def project(path: Path) -> dict[str, Any]:
     return dict(tomllib.loads(path.read_text(encoding="utf-8"))["project"])
 
 
+def committed_files(root: Path, commit: str, paths: list[str]) -> dict[str, bytes]:
+    """Read the actual blobs so ignored files and checkout settings cannot alter the inventory."""
+    entries = run(
+        ["git", "ls-tree", "-r", "-z", commit, "--", *paths],
+        root,
+        reason="Could not enumerate committed wheel sources.",
+    ).stdout
+    objects: dict[str, bytes] = {}
+    for entry in entries.split(b"\0"):
+        if not entry:
+            continue
+        info, encoded_path = entry.split(b"\t", 1)
+        mode, kind, oid = info.split()
+        if kind != b"blob" or mode not in (b"100644", b"100755"):
+            raise CandidateError("Wheel sources must be regular committed files.")
+        objects[encoded_path.decode("utf-8")] = oid
+    content = run(
+        ["git", "cat-file", "--batch"],
+        root,
+        data=b"\n".join(objects.values()) + b"\n",
+        reason="Could not read committed wheel sources.",
+    ).stdout
+    with BytesIO(content) as stream:
+        files: dict[str, bytes] = {}
+        for path, oid in objects.items():
+            actual, kind, raw_length = stream.readline().split()
+            if actual != oid or kind != b"blob" or not raw_length.isdigit():
+                raise CandidateError("Invalid committed wheel source.")
+            length = int(raw_length)
+            files[path] = stream.read(length)
+            if len(files[path]) != length or stream.read(1) != b"\n":
+                raise CandidateError("Incomplete committed wheel source.")
+        if stream.read(1):
+            raise CandidateError("Unexpected committed wheel source.")
+    return files
+
+
+def wheel_sources(root: Path, commit: str, project_dir: str) -> dict[str, bytes]:
+    """Mirror the declared Hatch package roots and explicit data inclusions."""
+    folder = PurePosixPath(project_dir)
+    config = tomllib.loads((root / folder / "pyproject.toml").read_text(encoding="utf-8"))
+    target = config["tool"]["hatch"]["build"]["targets"]["wheel"]
+    package_roots = [folder / package for package in target["packages"]]
+    inclusions = {
+        (folder / source).as_posix(): member
+        for source, member in target.get("force-include", {}).items()
+    }
+    sources = committed_files(
+        root, commit, [package.as_posix() for package in package_roots] + list(inclusions)
+    )
+    if not inclusions.keys() <= sources.keys():
+        raise CandidateError("Missing committed wheel data.")
+    members = {member: sources[source] for source, member in inclusions.items()}
+    for package in package_roots:
+        package_files = {
+            PurePosixPath(source).relative_to(package.parent).as_posix(): content
+            for source, content in sources.items()
+            if PurePosixPath(source).is_relative_to(package)
+        }
+        if not package_files or package_files.keys() & members.keys():
+            raise CandidateError("Missing or conflicting committed wheel package sources.")
+        members.update(package_files)
+    return members
+
+
+def matches_source(payload: bytes, source: bytes) -> bool:
+    if payload == source:
+        return True
+    # Windows checkouts can contain CRLF for an otherwise identical UTF-8 text file.
+    if b"\0" in source:
+        return False
+    try:
+        source.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return text_bytes(payload) == text_bytes(source)
+
+
 def verify_wheel(
     path: Path,
-    root: Path,
     expected: dict[str, Any],
-    files: dict[str, str],
+    files: dict[str, bytes],
     *,
     values: dict[str, tuple[str, str | int]] | None = None,
     protocol_version: str | None = None,
@@ -157,8 +231,18 @@ def verify_wheel(
                     f"Expected one metadata directory in the {distribution} wheel."
                 )
             folder = metadata[0].removesuffix("/METADATA")
-            if not {folder + "/WHEEL", folder + "/RECORD"} <= names.keys():
+            if folder != f"{name.replace('-', '_')}-{expected_version}.dist-info":
+                raise CandidateError(f"Unexpected wheel metadata directory for {distribution}.")
+            generated = {f"{folder}/{file}" for file in ("METADATA", "WHEEL", "RECORD")}
+            scripts = expected.get("scripts")
+            if scripts:
+                generated.add(f"{folder}/entry_points.txt")
+            if not generated <= names.keys():
                 raise CandidateError(f"Missing wheel installation metadata for {distribution}.")
+            if files.keys() - names.keys():
+                raise CandidateError(f"Invalid or incomplete {distribution} wheel.")
+            if names.keys() - files.keys() - generated:
+                raise CandidateError(f"Unexpected package contents in the {distribution} wheel.")
             format_info = BytesParser().parsebytes(wheel.read(folder + "/WHEEL"))
             if format_info.get("Wheel-Version") != "1.0" or set(format_info.get_all("Tag", [])) != {
                 str(tag) for tag in tags
@@ -184,22 +268,23 @@ def verify_wheel(
                     raise CandidateError(
                         "The gateway wheel does not require the candidate protocol."
                     )
+            if scripts:
                 entries = configparser.ConfigParser(interpolation=None)
                 entries.read_string(wheel.read(folder + "/entry_points.txt").decode("utf-8"))
-                if dict(entries["console_scripts"]) != expected["scripts"]:
+                if dict(entries["console_scripts"]) != scripts or entries.sections() != [
+                    "console_scripts"
+                ]:
                     raise CandidateError(
-                        "The gateway wheel console scripts differ from the checkout."
+                        f"The {distribution} wheel console scripts differ from the checkout."
                     )
             for member, source in files.items():
-                if text_bytes(wheel.read(member)) != text_bytes((root / source).read_bytes()):
+                if not matches_source(wheel.read(member), source):
                     raise CandidateError(f"The packaged {member} differs from the checkout.")
             for member, (key, wanted) in (values or {}).items():
                 if constant(wheel.read(member), key) != wanted:
                     raise CandidateError(f"The packaged {key} differs from the candidate.")
             if sdk:
                 # Child Python imports only the source-checked SDK, with no site packages.
-                if {name for name in names if name.startswith("mantle_sdk/")} != files.keys():
-                    raise CandidateError("Unexpected package contents in the SDK wheel.")
                 verify_sdk_commands(archive_bytes)
     except CandidateError:
         raise
@@ -363,15 +448,14 @@ def collect(
     verify_checkout(root, commit)
     revision = migration_head(root)
     protocol = project(root / "packages/mantle-protocol/pyproject.toml")
-    wire = constant((root / PROTOCOL_FILES[WIRE_FILE]).read_bytes(), "VERSION")
+    gateway_files = wheel_sources(root, commit, ".")
+    if not GATEWAY_REQUIRED <= gateway_files.keys():
+        raise CandidateError("The checkout is missing required gateway modules or data.")
+    protocol_files = wheel_sources(root, commit, "packages/mantle-protocol")
+    wire = constant(protocol_files[WIRE_FILE], "VERSION")
     if type(wire) is not int or wire < 1:
         raise CandidateError("Invalid checkout device protocol version.")
-    sdk_root = root / "packages/mantle-sdk/src/mantle_sdk"
-    sdk_files = {
-        path.relative_to(sdk_root.parent).as_posix(): path.relative_to(root).as_posix()
-        for path in sdk_root.rglob("*")
-        if path.is_file() and (path.suffix == ".py" or path.name == "py.typed")
-    }
+    sdk_files = wheel_sources(root, commit, "packages/mantle-sdk")
     if (
         not {"mantle_sdk/__main__.py", "mantle_sdk/_cli.py", "mantle_sdk/_client.py"}
         <= sdk_files.keys()
@@ -380,22 +464,19 @@ def collect(
     wheels = {
         "mantle": verify_wheel(
             gateway_path,
-            root,
             project(root / "pyproject.toml"),
-            RELEASE_FILES,
+            gateway_files,
             values={ROLE_FILE: ("SCHEMA_HEAD", revision)},
             protocol_version=protocol["version"],
         ),
         "mantle-protocol": verify_wheel(
             protocol_path,
-            root,
             protocol,
-            PROTOCOL_FILES,
+            protocol_files,
             values={WIRE_FILE: ("VERSION", wire)},
         ),
         "mantle-sdk": verify_wheel(
             sdk_path,
-            root,
             project(root / "packages/mantle-sdk/pyproject.toml"),
             sdk_files,
             sdk=True,

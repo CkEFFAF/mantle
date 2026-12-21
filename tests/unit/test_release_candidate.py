@@ -10,6 +10,28 @@ from scripts import check_release_candidate as candidate
 
 COMMIT = "a" * 40
 SDK_ROOT = Path("packages/mantle-sdk/src")
+SDK_DATA = "mantle_sdk/resources/sample.dat"
+SDK_DATA_SOURCE = (SDK_ROOT / SDK_DATA).as_posix()
+GATEWAY_FILES = {
+    member: f"src/{member}"
+    for member in (
+        candidate.ROLE_FILE,
+        "mantle/gateway/app.py",
+        "mantle/gateway/routes/research_reminders.py",
+        "mantle/gateway/routes/research_rules.py",
+        "mantle/learning/visual_checker.py",
+        "mantle/learning/visual_worker.mjs",
+        "mantle/runtime/connector_permissions.py",
+    )
+} | {
+    "mantle/learning/visual_skill.md": "packages/mantle-visuals/skill/SKILL.md",
+    "mantle/learning/check.js": "packages/mantle-visuals/src/check.js",
+    "mantle/learning/visuals.js": "packages/mantle-visuals/src/visuals.js",
+}
+PROTOCOL_FILES = {
+    f"mantle_protocol/{name}": f"packages/mantle-protocol/src/mantle_protocol/{name}"
+    for name in ("__init__.py", "_codec.py", "_errors.py", "_frames.py", "py.typed")
+}
 
 
 @dataclass
@@ -59,8 +81,8 @@ def build_wheel(path: Path, root: Path, project: str, files: dict[str, str]) -> 
 def sdk_files(root: Path) -> dict[str, str]:
     return {
         path.relative_to(root / SDK_ROOT).as_posix(): path.relative_to(root).as_posix()
-        for path in (root / SDK_ROOT / "mantle_sdk").iterdir()
-        if path.is_file()
+        for path in (root / SDK_ROOT / "mantle_sdk").rglob("*")
+        if path.is_file() and (path.suffix == ".py" or path.name == "py.typed")
     }
 
 
@@ -102,8 +124,8 @@ def artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sample:
         "packages/mantle-sdk/pyproject.toml",
         "packages/mantle-protocol/pyproject.toml",
         "clients/studio/bundle-budget.mjs",
-        *candidate.RELEASE_FILES.values(),
-        *candidate.PROTOCOL_FILES.values(),
+        *GATEWAY_FILES.values(),
+        *PROTOCOL_FILES.values(),
         *sdk_files(candidate.ROOT).values(),
     ):
         write(root / file, (candidate.ROOT / file).read_bytes())
@@ -113,6 +135,8 @@ def artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sample:
     )
     write(root / "src/mantle/core/roles.py", b'SCHEMA_HEAD = "0001"\n')
     write(root / "uv.lock", b"version = 1\n")
+    sdk_members = sdk_files(root) | {SDK_DATA: SDK_DATA_SOURCE}
+    write(root / SDK_DATA_SOURCE, b"\x00binary\r\n")
     paths = {
         src: output / f"{spec['name'].replace('-', '_')}-{spec['version']}-py3-none-any.whl"
         for src in (
@@ -123,19 +147,38 @@ def artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sample:
         if (spec := candidate.project(root / src))
     }
     gateway, protocol, sdk = paths.values()
-    build_wheel(gateway, root, "pyproject.toml", candidate.RELEASE_FILES)
-    build_wheel(protocol, root, "packages/mantle-protocol/pyproject.toml", candidate.PROTOCOL_FILES)
-    build_wheel(sdk, root, "packages/mantle-sdk/pyproject.toml", sdk_files(root))
+    build_wheel(gateway, root, "pyproject.toml", GATEWAY_FILES)
+    build_wheel(protocol, root, "packages/mantle-protocol/pyproject.toml", PROTOCOL_FILES)
+    build_wheel(sdk, root, "packages/mantle-sdk/pyproject.toml", sdk_members)
     dist = output / "studio"
     add_studio(dist)
 
     real = candidate.run
+
+    tracked = set(GATEWAY_FILES.values()) | set(PROTOCOL_FILES.values()) | set(sdk_members.values())
+    blobs: dict[bytes, bytes] = {}
 
     def commands(command, cwd, **kwargs):
         if command[:2] == ["git", "rev-parse"]:
             return CompletedProcess(command, 0, (COMMIT + "\n").encode(), b"")
         if command[:2] == ["git", "status"]:
             return CompletedProcess(command, 0, b"", b"")
+        if command[:2] == ["git", "ls-tree"]:
+            entries = []
+            for path in sorted(tracked):
+                if not any(path == scope or path.startswith(scope + "/") for scope in command[6:]):
+                    continue
+                blob = (cwd / path).read_bytes()
+                oid = candidate.digest(blob)["sha256"].encode("ascii")
+                blobs[oid] = blob
+                entries.append(b"100644 blob " + oid + b"\t" + path.encode("utf-8") + b"\0")
+            return CompletedProcess(command, 0, b"".join(entries), b"")
+        if command[:2] == ["git", "cat-file"]:
+            entries = []
+            for oid in kwargs["data"].splitlines():
+                blob = blobs[oid]
+                entries.append(oid + f" blob {len(blob)}\n".encode("ascii") + blob + b"\n")
+            return CompletedProcess(command, 0, b"".join(entries), b"")
         return real(command, cwd, **kwargs)
 
     monkeypatch.setattr(candidate, "run", commands)
@@ -193,7 +236,7 @@ def test_multiple_migration_heads_fail(artifacts: Sample) -> None:
     ],
 )
 def test_old_or_incomplete_wheels_fail(artifacts: Sample, problem: str, expected: str) -> None:
-    files = dict(candidate.RELEASE_FILES)
+    files = dict(GATEWAY_FILES)
     project = "pyproject.toml"
     if problem == "schema":
         write(artifacts.root / files[candidate.ROLE_FILE], b'SCHEMA_HEAD = "0093"\n')
@@ -217,12 +260,47 @@ def test_old_or_incomplete_wheels_fail(artifacts: Sample, problem: str, expected
             artifacts.sdk,
             artifacts.root,
             "packages/mantle-sdk/pyproject.toml",
-            sdk_files(artifacts.root),
+            sdk_files(artifacts.root) | {SDK_DATA: SDK_DATA_SOURCE},
         )
         with pytest.raises(candidate.CandidateError, match=expected):
             artifacts.check()
         return
     build_wheel(artifacts.gateway, artifacts.root, project, files)
+    with pytest.raises(candidate.CandidateError, match=expected):
+        artifacts.check()
+
+
+@pytest.mark.parametrize(
+    "wheel_name, member, change, expected",
+    [
+        ("gateway", "mantle/runtime/connector_permissions.py", None, "incomplete mantle wheel"),
+        (
+            "gateway",
+            "mantle/runtime/connector_permissions.py",
+            b"# stale authorization module\n",
+            "connector_permissions.py differs",
+        ),
+        ("gateway", "mantle/runtime/legacy.py", b"pass\n", "Unexpected package contents"),
+        ("protocol", "mantle_protocol/_frames.py", b"# stale frames\n", "_frames.py differs"),
+        ("protocol", "mantle_protocol/py.typed", None, "incomplete mantle-protocol wheel"),
+        ("sdk", SDK_DATA, b"\x00binary\n", "sample.dat differs"),
+        ("sdk", SDK_DATA, None, "incomplete mantle-sdk wheel"),
+        ("sdk", "extra.pth", b"import legacy\n", "Unexpected package contents"),
+    ],
+)
+def test_all_committed_wheel_members_are_checked(
+    artifacts: Sample, wheel_name: str, member: str, change: bytes | None, expected: str
+) -> None:
+    wheel = getattr(artifacts, wheel_name)
+    with ZipFile(wheel) as archive:
+        files = {name: archive.read(name) for name in archive.namelist()}
+    if change is None:
+        del files[member]
+    else:
+        files[member] = change
+    with ZipFile(wheel, "w", compression=ZIP_DEFLATED) as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
     with pytest.raises(candidate.CandidateError, match=expected):
         artifacts.check()
 
