@@ -17,7 +17,8 @@ _C = "repo_id,commit,card,excerpts,summary,summary_by,scanned_at,version,updated
 _GET = "SELECT " + _C + " FROM public.research_code_cards WHERE owner_id=$1 AND repo_id=$2"
 _NEW = (
     "INSERT INTO public.research_code_cards(owner_kind,owner_id,repo_id,commit,card,excerpts,summary,summary_by,scanned_at,updated_at)"
-    " VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING " + _C
+    " VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9)"
+    " ON CONFLICT (owner_id,owner_kind,repo_id) DO NOTHING RETURNING " + _C
 )
 _SET = (
     "UPDATE public.research_code_cards SET commit=$3,card=$4,excerpts=$5,summary=$6,summary_by=$7,scanned_at=$8,"
@@ -74,18 +75,14 @@ class PostgresCodeCardStore:
             if expected is None:
                 try:
                     row = await conn.fetchrow(_NEW, ctx.user_id, card.repo_id, *values, now)
-                except asyncpg.UniqueViolationError:
-                    raise CodeCardConflict(
-                        int(await conn.fetchval(_VER, ctx.user_id, card.repo_id) or 0)
-                    ) from None
                 except asyncpg.ForeignKeyViolationError:
                     raise CodeCardNotFound from None
             else:
                 row = await conn.fetchrow(_SET, ctx.user_id, card.repo_id, *values, now, expected)
-                if row is None:
-                    current = await conn.fetchval(_VER, ctx.user_id, card.repo_id)
-                    if current is None:
-                        raise CodeCardNotFound
-                    raise CodeCardConflict(int(current))
-        assert row is not None
+            # A duplicate insert must leave the transaction usable for the version read.
+            if row is None:
+                current = await conn.fetchval(_VER, ctx.user_id, card.repo_id)
+                if current is None:
+                    raise CodeCardNotFound
+                raise CodeCardConflict(int(current))
         return _card(row)

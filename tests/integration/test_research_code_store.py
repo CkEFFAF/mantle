@@ -1,4 +1,4 @@
-"""Codebase card store contract (0079): one card per owned repository, versioned."""
+"""Codebase card store contract (0084): one card per owned repository, versioned."""
 
 from collections.abc import AsyncIterator
 from dataclasses import replace
@@ -68,8 +68,9 @@ async def test_card_is_versioned_and_owner_only(store: CodeCardStore) -> None:
     assert saved.card == CARD
     assert dict(saved.excerpts) == EXCERPTS
     assert await store.get(ME, REPO) == saved
-    with pytest.raises(CodeCardConflict):
+    with pytest.raises(CodeCardConflict) as duplicate:
         await store.save(ME, card, NOW)
+    assert duplicate.value.current == 1
     with pytest.raises(CodeCardConflict):
         await store.save(ME, card, LATER, expected=7)
     summarised = await store.save(
@@ -79,6 +80,10 @@ async def test_card_is_versioned_and_owner_only(store: CodeCardStore) -> None:
         expected=1,
     )
     assert summarised.version == 2
+    with pytest.raises(CodeCardConflict) as after_update:
+        await store.save(ME, card, LATER)
+    assert after_update.value.current == 2
+    assert await store.get(ME, REPO) == summarised
     assert summarised.summary == "ResNet on tail split"
     with pytest.raises(CodeCardNotFound):
         await store.get(THEM, REPO)
