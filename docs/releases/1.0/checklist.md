@@ -6,6 +6,8 @@
 
 ## 2026-12-21 的发布决定
 
+- [x] [Windows 与 Linux 功能预验收](acceptance.md#windows-与-linux-功能预验收)已完成双端安装、登记、重连和实际登录冒烟。独立实例供所有者亲测。
+- [ ] 所有者完成功能检查，另核对 Linux GPU、macOS、三平台连续在线。Octopus 历史迁移按所有者要求暂停，保留未验收状态。
 - [x] [安装包联调与面试追问](acceptance.md#0094-安装包联调与面试追问)已记录首次失败、原包全量重跑和 `3da1f7d` 双执行者回归。最终候选须包含该回归。
 - [x] 同一提交 `5bce572` 的[后端检查](https://github.com/CkEFFAF/mantle/actions/runs/50782790624)与[浏览器检查](https://github.com/CkEFFAF/mantle/actions/runs/50782800293)通过。此项仅记录开发候选。
 - [x] 0094 的[开发提交与文件清单](evidence/5bce572.json)已登记，源码与三份 wheel 逐文件核对并在独立环境安装。没有正式签名。

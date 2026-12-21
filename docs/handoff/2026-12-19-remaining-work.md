@@ -10,6 +10,8 @@
 >   - 费曼检查、面试追问、简答评分交给学习教练的职能 `learning.feynman.check`、`learning.interview`、`learning.grade`（0007 §2、0009 LS-3-3 / LS-5-8 / LS-5-9）。关键词规则保留为即时初判和无教练时的兜底；教练结果到达后替换初判（费曼记在该次讲解的 `checked`，面试由教练给出追问，简答在交卷前改写得分，`learn_attempts.review`）。未分配时自动由学习工作面里启用的 `study-coach` 承担。
 > 规则：需求有疑问时以所有者原话（m32 §0、0007、0011）为准；收紧 Bot 能力属于需求变更，先问所有者，不要以「保守」为由改掉已定的方向。
 
+> **2026-12-21 双端预验收**　Windows 笔记本和 Linux x86_64 云主机已接独立 0094 测试环境，正式站保持原版。验收期间不导入 Octopus，按所有者要求暂停迁移。用户将亲自检查功能。两端重连和短时在线已核实，三平台 24 小时及 Linux GPU 验收保留。参见[验收记录](../releases/1.0/acceptance.md#windows-与-linux-功能预验收)。
+
 本文件是 `studio/prototype-live` 分支（原始交接提交 `02cfc8c`，最新进度见下文）的交接说明：哪些已经做完、怎么做的、偏离了规格的地方、还剩什么、每一项的设计与验收要求。接手者先读 `AGENTS.md`，再读本文件，然后按 §5 的顺序开发。
 
 > **0094 开发候选（2026-12-21）** `studio/prototype-live` 已推送 `5bce572`。下一迁移 0095。按所有者决定，验收完整前保持线上 studio-0059 / 0056，不合并 main、不发正式标签。离线重建了网关、协议、SDK 和 Studio，详见 [1.0 验收记录](../releases/1.0/acceptance.md)与[未签名清单](../releases/1.0/evidence/5bce572.json)。
