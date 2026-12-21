@@ -76,3 +76,9 @@ def test_cli_helpers_resolve_commits_and_line_ranges(monkeypatch: pytest.MonkeyP
     monkeypatch.chdir("/")
     with pytest.raises(sdk.MantleError):
         cli._commit("definitely-not-a-revision")
+
+
+@pytest.mark.parametrize("option", ["--variant-id", "--variant"])
+def test_record_show_accepts_the_report_command(option: str) -> None:
+    args = cli._parser().parse_args(["record", "show", str(UUID(int=1)), option, VARIANT])
+    assert args.variant_id == VARIANT

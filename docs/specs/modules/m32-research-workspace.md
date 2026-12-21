@@ -792,10 +792,10 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
 
 所有者在项目会话里吩咐设备上的本地 Agent Bot（Claude Code、Codex 等）实现想法，GPU 设备执行，结果回到同一会话，由 Bot 分析后继续迭代。凭据沿用设备上配置的 `MANTLE_URL` / `MANTLE_TOKEN`，本节不增加新的凭据机制。普通 ACP 只从设备继承 Mantle 的 SDK 地址与令牌，当前科研任务的四个标识由设备校验后注入。数据库、测试环境变量及上次运行的标识不传给子进程。职能执行不继承任何 `MANTLE_` 变量，沿用其专用 MCP 授权。
 
-- **上下文**：本地 Agent 在科研项目会话中运行时，服务端在 `agent.run` 参数里附 `research {scope, conversation_id, bot_id, task_id}`。设备校验后设成 Agent 进程的环境变量 `MANTLE_SCOPE`、`MANTLE_CONVERSATION_ID`、`MANTLE_BOT_ID`、`MANTLE_TASK_ID`，格式不对就忽略。新会话的提示词前附科研流程说明：读记录和代码库卡片、实现并推送、派生变体、写依据与预期、关联代码、提交队列。继续中的会话不再重复。职能任务不带这部分。
+- **上下文**：本地 Agent 在科研项目会话中运行时，服务端在 `agent.run` 参数里附 `research {scope, conversation_id, bot_id, task_id}`。设备校验后设成 Agent 进程的环境变量 `MANTLE_SCOPE`、`MANTLE_CONVERSATION_ID`、`MANTLE_BOT_ID`、`MANTLE_TASK_ID`，格式不对就忽略。新会话提示 Bot 只读实验记录和代码库卡片，提供待确认的方案与命令草稿。按所有者的科研约束，变体登记、记录变更、推送和队列提交均由用户确认后执行确定性的 SDK 或 CLI 操作。继续中的会话不再重复。职能任务不带这部分。
 - **登记**：`python -m mantle_sdk variant code-refs <变体> --repo <名称|UUID> --commit HEAD --path … [--lines a-b] [--role impl|config|data]`，同一文件加提交号的引用会被替换。对应 SDK `variant_code_ref`。
 - **提交**：`queue submit` 从环境变量读取会话和 Bot，作为 `reply_to` 发送，也可以显式传入。服务端把它存进队列项的 `submitted_by`。多卡任务用 `--gpus N`，可以用 `--device` 指定设备。不指定设备时，由服务端在允许的设备里挑空闲 GPU，并设置 `CUDA_VISIBLE_DEVICES`。
-- **回报**：运行结束（worker 上报 finished）或没能启动（failed）时，如果队列项带来源会话，服务端以所有者名义往该会话发一条「实验结果自动回报」，内容有结束原因、说明和读取记录的命令，并给该 Bot 建任务，附实验记录摘要（谱系、依据、分级对比、代码库卡片）。会话已归档或 Bot 已不在会话中时跳过。回报失败不影响队列状态。
+- **回报**：运行结束（worker 上报 finished）或没能启动（failed）时，如果队列项带来源会话，服务端以所有者名义往该会话发一条「实验结果自动回报」，内容有结束原因、说明和读取记录的命令，并给该 Bot 建任务，附实验记录摘要（谱系、依据、分级对比、代码库卡片）。回报前按讨论接口复核项目与全部参与者。会话已归档、项目不匹配、目标 Bot 停用或成员失去项目权限时跳过。敏感失败说明不进入对话。只请求分析和建议草稿，用户确认前不继续写入或提交。此处限制 Mantle 的自动指令，设备原有 SDK 凭据的操作权限仍须由设备所有者单独管理。回报失败不影响队列状态。
 
 - **多设备代码同步**：`queue submit … --repo <名称> --commit HEAD --workdir <仓库内相对路径>` 把提交号写进队列项的 `resources.code`。同名仓库可以在多台设备上各登记一次（各自的本机路径）。已登记的情况下，固定了提交的任务只派给登记过该仓库的设备；一台都没登记时不做限制。领取时下发 `MANTLE_CODE_REPO / MANTLE_CODE_COMMIT / MANTLE_CODE_PATH`。worker 在本机仓库检查这个提交，缺了就 `git fetch`，再在 `<仓库>/.mantle/runs/<队列项>` 建独立工作区运行，不动设备上原来的检出。输出留在工作区里。仓库没登记本机路径时，可以用 `queue worker --repo 名称=路径`。准备失败（提交不存在、路径不对）时上报「没能启动」并说明原因，同时回报给来源会话。多卡由 `--gpus N` 申请，服务端只分配同一设备上的空闲卡，并设置 `CUDA_VISIBLE_DEVICES`。
 

@@ -79,7 +79,7 @@ def _record_parser(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="action", required=True)
     show = actions.add_parser("show", help="Read an experiment record")
     show.add_argument("idea_id")
-    show.add_argument("--variant-id")
+    show.add_argument("--variant-id", "--variant")
     actions.add_parser("config", help="Read effective config and origins").add_argument(
         "variant_id"
     )

@@ -6,6 +6,7 @@ from uuid import UUID
 import pytest
 
 from mantle.gateway.routes import daily_tasks, research_queue, research_records
+from mantle.substrate.research_protocol import ResearchNotFound
 from mantle.substrate.research_queue_protocol import QueueItem
 from tests.unit.test_research_routes import Gateway
 from tests.unit.test_research_routes import api as api
@@ -47,6 +48,10 @@ def _patch(monkeypatch: pytest.MonkeyPatch, end_reason: str = "finished") -> lis
             return SimpleNamespace(end_reason=end_reason, end_note="loss 发散")
 
     class Recs:
+        async def check_discussion(self, ctx, record, bot, chat):  # noqa: ANN001
+            if ctx != ME or record is not idea or bot != BOT or chat != CHAT:
+                raise ResearchNotFound
+
         async def digest(self, ctx, iid, vid):  # noqa: ANN001
             return f"digest {iid} {vid}"
 
@@ -86,6 +91,7 @@ async def test_finished_run_is_handed_back_to_the_bot(monkeypatch: pytest.Monkey
     assert f"record show {UUID(int=1)} --variant {UUID(int=2)}" in call["text"]
     assert call["brief"] == f"digest {UUID(int=1)} {UUID(int=2)}"
     assert call["source"] == "research.run.report"
+    assert "等待用户确认" in call["text"] and "不要写入记录" in call["text"]
 
 
 async def test_start_failure_and_missing_origin(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -96,3 +102,20 @@ async def test_start_failure_and_missing_origin(monkeypatch: pytest.MonkeyPatch)
     assert "没能启动：CUDA OOM" in sent[-1]["text"]
     await research_queue.report_back(request, ME, _item(kind="user"), None, exit_code=1)  # type: ignore[arg-type]
     assert len(sent) == 1
+
+
+async def test_only_current_project_members_receive_sanitized_reports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _patch(monkeypatch)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(research_clock=None)))
+    for chat, bot in ((UUID(int=900), BOT), (CHAT, UUID(int=901))):
+        invalid = _item(conversation_id=str(chat), bot_id=str(bot))
+        await research_queue.report_back(request, ME, invalid, "failed")  # type: ignore[arg-type]
+    assert not sent
+    valid = _item(conversation_id=str(CHAT), bot_id=str(BOT))
+    await research_queue.report_back(
+        request, ME, valid, "Authorization: Bearer invalid-fixture-value"
+    )  # type: ignore[arg-type]
+    assert len(sent) == 1
+    assert "invalid-fixture-value" not in repr(sent)

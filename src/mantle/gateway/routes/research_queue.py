@@ -21,6 +21,7 @@ from mantle.research.queue import Queues
 from mantle.research.runs import Runs
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.research import PostgresResearchStore
+from mantle.substrate.research_lookup_protocol import safe_text
 from mantle.substrate.research_protocol import (
     InvalidResearch,
     ResearchConflict,
@@ -586,7 +587,7 @@ async def report_back(
     exit_code: int | None = None,
 ) -> None:
     """Continue in the chat that submitted the run (m32 §4.18): post the outcome and hand the bot
-    the record digest so it can analyse the result and decide the next step. Best effort: the
+    the record digest so it can draft an analysis for the owner. Best effort: the
     queue state is already recorded, so a missing chat or bot only skips the report."""
     import logging
 
@@ -616,12 +617,16 @@ async def report_back(
         if outcome is None:
             outcome = f"进程退出（退出码 {exit_code}）"
         service = await records(request)
+        # The SDK supplies the reply identifiers. Recheck the current project and
+        # every participant before copying any experiment data into the chat.
+        await service.check_discussion(ctx, idea, bot_id, conversation_id)
+        outcome = safe_text(outcome)[:400] or "请在实验记录中查看结果"
         brief = await service.digest(ctx, idea.id, variant.id)
         run = f"运行 {item.run_id}" if item.run_id else "未创建运行"
         text = (
             f"【实验结果自动回报】{idea.slug} / {variant.slug}：{outcome}（{run}）。\n"
             f"请读取实验记录（python -m mantle_sdk record show {idea.id} --variant {variant.id}），"
-            "分析这次变化的原因，把分析写入 record notes，再按项目手册决定下一步。"
+            "只读分析本次变化，给出原因和下一步建议草稿，等待用户确认。不要写入记录或提交新实验。"
         )
         await hand_to_bot(
             request,
