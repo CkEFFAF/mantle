@@ -15,6 +15,7 @@ from mantle.models.routing import PROFILES
 from mantle.substrate.automation_overview import PostgresAutomationOverviewStore
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.channels import PostgresChannelStore
+from mantle.substrate.connectors import PostgresConnectorStore
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.conversations_protocol import ConversationNotFound
 from mantle.substrate.database import Database
@@ -299,7 +300,14 @@ async def effective_settings(
             item = next((r for r in rows if workspace in (r.key, str(r.id))), None)
             if item is None:
                 raise NotFound
-        resolved = await _settings(db, events).effective(ctx, PostgresInboxStore(db, events), item)
+        resolved = await _settings(db, events).effective(
+            ctx,
+            PostgresInboxStore(db, events),
+            item,
+            connectors=PostgresConnectorStore(
+                db, events, request.app.state.credential_cipher, request.app.state.workspace_ids
+            ),
+        )
     return EffectiveReply(
         workspace=item.id if item else None,
         version=item.version if item else None,

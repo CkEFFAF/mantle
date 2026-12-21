@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, Valida
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.channels_protocol import ChannelStore
+from mantle.substrate.connectors_protocol import ConnectorStore
 from mantle.substrate.inbox_protocol import InboxStore, QuietHours
 from mantle.substrate.routing_protocol import RoutingStore
 from mantle.substrate.scopes_protocol import ScopeStore, can_read, can_write, user_root
@@ -103,6 +104,8 @@ class WorkspaceSettings:
         ctx: TenantContext,
         inbox: InboxStore,
         workspace: Workspace | None = None,
+        *,
+        connectors: ConnectorStore | None = None,
     ) -> dict[str, ResolvedSetting]:
         """Return safe display values. A missing reference never widens an explicit selection."""
         root = user_root(ctx.user_id)
@@ -136,6 +139,12 @@ class WorkspaceSettings:
         }
         if workspace is None:
             return result
+        if connectors is not None:
+            assigned = await connectors.assigned(ctx, workspace.id)
+            if assigned:
+                result["connectors.enabled"] = ResolvedSetting(
+                    value=[str(key) for key in assigned], source="workspace"
+                )
         for key, value in workspace.settings.items():
             if key not in result or key == "connectors.enabled":
                 continue

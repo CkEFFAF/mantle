@@ -386,6 +386,26 @@ class _EndedResearchRun(_ResearchPayload):
     ]
 
 
+class _ConnectorEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    connector_id: UUID
+    version: int = Field(ge=1, strict=True)
+    operation: Literal["created", "updated", "refreshed", "deleted"]
+
+
+class _ConnectorToolChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    connector_id: UUID
+    version: int = Field(ge=1, strict=True)
+    operation: Literal["tools_changed"]
+    change_id: UUID
+    added: int = Field(ge=0, le=200, strict=True)
+    removed: int = Field(ge=0, le=200, strict=True)
+    changed: int = Field(ge=0, le=200, strict=True)
+
+
 class _QueueChange(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
@@ -394,6 +414,8 @@ class _QueueChange(BaseModel):
 
 _EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
     {
+        "connector.changed": _ConnectorEvent,
+        "connector.tools_changed": _ConnectorToolChange,
         "user.registered": _UserPayload,
         "user.verified": _UserPayload,
         "user.approved": _UserPayload,

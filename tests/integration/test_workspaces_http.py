@@ -1,6 +1,9 @@
 """Workspace provisioning over HTTP (0007 §3)."""
 
 import asyncio
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
@@ -20,6 +23,7 @@ from mantle.core.fakes import FakeClock
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.core.tenancy import TenantContext
+from mantle.fabric.connector_discovery import DiscoveryRequest, DiscoveryResponse
 from mantle.gateway.app import create_app
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
@@ -136,6 +140,9 @@ async def test_workspace_bootstrap_http(
             for space in spaces:
                 reply = await stranger.get(f"/v1/conversations/{space['group_id']}")
                 assert reply.status_code == 404
+            remote = _Catalog()
+            app.state.connector_transport = remote
+            await _check_connectors(owner, stranger, headers, other_headers, spaces, remote)
             await _check_workspace_configuration(
                 owner, stranger, headers, other_headers, spaces, origin, transport
             )
@@ -143,6 +150,7 @@ async def test_workspace_bootstrap_http(
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)
+            conn.execute("DELETE FROM public.connectors WHERE owner_id = ANY(%s::uuid[])", owners)
             conn.execute("DELETE FROM public.triggers WHERE owner_id = ANY(%s::uuid[])", owners)
             conn.execute(
                 "DELETE FROM public.conversations WHERE owner_id = ANY(%s::uuid[])", owners
@@ -154,6 +162,108 @@ async def test_workspace_bootstrap_http(
                 " AND kind IN ('agent', 'project', 'domain')",
                 owners,
             )
+
+
+class _Catalog:
+    """Only the external MCP transport is fake. All HTTP and database checks stay active."""
+
+    def __init__(self) -> None:
+        self.changed = False
+        self.calls = 0
+
+    @asynccontextmanager
+    async def request(self, req: DiscoveryRequest) -> AsyncIterator[DiscoveryResponse]:
+        self.calls += 1
+        assert req.headers.get("Authorization") == "Bearer synthetic-connector-fixture"
+        msg = json.loads(req.body)
+        if msg["method"] == "initialize":
+            result = {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fixture", "version": "1"},
+            }
+        elif msg["method"] == "tools/list":
+            schema = {"type": "object", "properties": {"page": {"type": "integer"}}}
+            if self.changed:
+                schema["required"] = ["page"]
+            result = {"tools": [{"name": "list_files", "inputSchema": schema}]}
+        else:
+            assert msg["method"] == "notifications/initialized"
+            result = {}
+
+        async def body() -> AsyncIterator[bytes]:
+            if "id" in msg:
+                yield json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}).encode()
+
+        yield DiscoveryResponse(
+            200 if "id" in msg else 202, (("content-type", "application/json"),), body()
+        )
+
+
+async def _check_connectors(
+    owner: AsyncClient,
+    stranger: AsyncClient,
+    headers: dict[str, str],
+    other_headers: dict[str, str],
+    spaces: list[dict[str, object]],
+    remote: _Catalog,
+) -> None:
+    path = "/v1/connectors"
+    learning = next(w["id"] for w in spaces if w["key"] == "learning")
+    payload = {
+        "name": "Fixture",
+        "url": "https://api.example.org/mcp",
+        "auth_kind": "bearer",
+        "secret": "synthetic-connector-fixture",
+        "workspaces": [learning],
+    }
+    assert (await owner.post(path, json=payload)).status_code == 403
+    assert (await stranger.post(path, json=payload, headers=other_headers)).status_code == 404
+    assert remote.calls == 0
+    result = await owner.post(path, json=payload, headers=headers)
+    assert result.status_code == 201, result.text
+    assert "synthetic-connector-fixture" not in result.text and "secret" not in result.json()
+    row = result.json()
+    resource = f"{path}/{row['id']}"
+    assert not row["tool_policy"]["list_files"]["enabled"]
+    assert (await stranger.get(resource)).status_code == 404
+    assert (await stranger.get(path)).json()["items"] == []
+
+    async def assigned(key: str) -> dict[str, object]:
+        answer = await owner.get("/v1/settings/effective", params={"workspace": key})
+        assert answer.status_code == 200
+        return answer.json()["settings"]["connectors.enabled"]
+
+    assert await assigned("learning") == {
+        "value": [row["id"]],
+        "source": "workspace",
+        "available": True,
+    }
+    assert (await assigned("daily"))["value"] == []
+    review = {
+        "name": "list_files",
+        "input_schema_hash": row["tools"][0]["input_schema_hash"],
+        "policy": {"enabled": True, "action_class": "read", "decision": "ask"},
+    }
+    change = {"version": row["version"], "tool_reviews": [review]}
+    assert (await owner.patch(resource, headers=headers, json=change)).status_code == 422
+    saved = await owner.patch(
+        resource, headers=headers, json={**change, "acknowledge_changes": True}
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["tool_policy"]["list_files"]["enabled"]
+    remote.changed = True
+    updated = await owner.post(
+        resource + "/refresh", headers=headers, json={"version": saved.json()["version"]}
+    )
+    assert updated.status_code == 200, updated.text
+    assert not updated.json()["tool_policy"]["list_files"]["enabled"]
+    changes = (await owner.get(resource + "/changes")).json()
+    assert changes[0]["changed"] == ["list_files"]
+    assert (
+        await owner.delete(resource, headers=headers, params={"version": updated.json()["version"]})
+    ).status_code == 204
+    assert (await assigned("learning"))["value"] == []
 
 
 async def _check_overview(owner, stranger, spaces, db, headers):

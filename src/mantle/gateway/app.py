@@ -45,6 +45,7 @@ from .routes import (
     bots,
     channels,
     comments,
+    connectors,
     context,
     continuity,
     conversations,
@@ -391,6 +392,7 @@ def create_app(
                 app.include_router(workflows.router)
             conversations.install(app, clock=clock, ids=next_id)
             workspaces.install(app, clock=clock, ids=next_id)
+            connectors.configure(app, clock, next_id)
             daily.install(app, clock=clock, ids=next_id, public_url=config.public_url)
             learning.install(app, clock=clock, ids=next_id)
             app.include_router(duties.router)

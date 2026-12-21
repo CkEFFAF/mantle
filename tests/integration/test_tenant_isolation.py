@@ -32,6 +32,7 @@ from mantle.substrate.calendar_feeds import PostgresFeedStore
 from mantle.substrate.captures import PostgresCaptureStore
 from mantle.substrate.channels import PostgresChannelStore
 from mantle.substrate.collections import PostgresCollectionStore
+from mantle.substrate.connectors import PostgresConnectorStore
 from mantle.substrate.context_source import PostgresContextSource
 from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.continuity import PostgresContinuityStore
@@ -520,6 +521,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         for cls in scope_classes
         | {
             PostgresEventLog,
+            PostgresConnectorStore,
             PostgresTokenStore,
             PostgresDeviceRegistry,
             PostgresPathStore,
@@ -633,6 +635,20 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_GROUP_QUERIES
         | TENANT_SCOPE_QUERIES
         | TENANT_RECORD_QUERIES
+        | {  # test_connector_store.py
+            f"PostgresConnectorStore.{name}"
+            for name in (
+                "list",
+                "assigned",
+                "get",
+                "create",
+                "update",
+                "refresh",
+                "changes",
+                "delete",
+                "credential",
+            )
+        }
         | TENANT_MEMORY_QUERIES
         | {  # test_memory_grants_store.py
             "PostgresMemorySpaceStore.spaces",

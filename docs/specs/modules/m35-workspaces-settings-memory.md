@@ -43,7 +43,7 @@
 
 ## 2. 数据模型
 
-全部遵守 AGENTS.md §4（`owner_*`、RLS、`protect_owner`、`GRANT`、以 `owner_id` 开头的索引、复合外键、`@tenant_query` 与跨租户用例、`version` 与 `if_version`）。路线图 §6 原预留的迁移 0076–0079 已被占用。W-01 实际使用 0083，W-02 复用工作面设置。W-06 使用 0085，W-07 使用 0088，W-08 使用 0089。原编号只作历史引用。
+全部遵守 AGENTS.md §4（`owner_*`、RLS、`protect_owner`、`GRANT`、以 `owner_id` 开头的索引、复合外键、`@tenant_query` 与跨租户用例、`version` 与 `if_version`）。路线图 §6 原预留的迁移 0076–0079 已被占用。W-01 实际使用 0083，W-02 复用工作面设置。W-06 使用 0085，W-07 使用 0088，W-08 使用 0089，W-04 使用 0090。原编号只作历史引用。
 
 ### 2.1 工作面（实际迁移 0083，原预留 0076）
 
@@ -61,7 +61,9 @@
 - 群聊只匹配当前 hub 下成员相同的活动会话。成员变化时保留旧群和历史，另开匹配的会话；空成员停用默认群聊。Studio 切换时按账号及工作面标识保存选择，刷新成员并在发送前复核收件人。自定义面默认空白布局，复用面板注册表。
 - 成员身份、主工作面和界面选择均不授予项目访问权。自动附加的工具取持久成员和本人项目域的交集，未初始化账号沿用本人项目域。显式授权仍按 m08 检查。学习问答、改写、科研只读工具保留原角色、项目及指派限制，执行时复核成员。历史任务和同账号其他数据不因切换而隐藏。
 
-### 2.2 0077 连接器
+### 2.2 0090 连接器（原定 0077）
+
+0090 落地以下模型的 HTTPS 子集，支持无认证和 Bearer。工作面 ID 列表由 `connector_workspaces` 关联表存储，便于用两个同属主复合外键同时校验工作面与连接器，任一删除时自动解除关联。工具变更表按连接器、属主、变更 ID 定位。三表均启用租户 RLS 和属主防篡改。数据库不接受尚未支持的传输或认证类型。
 
 **`connectors`**：`id`、`owner_*`、`name`（≤40）、`transport`（`http|device_stdio`）、`url`（`http` 时，必须 `https://`，可配置允许 `http://` 的内网地址仅限实例管理员开启）、`device_id`（`device_stdio` 时，复合外键）、`command_ref`（设备上已登记的 MCP 服务器名，≤64；服务端不保存命令行）、`auth_kind`（`none|bearer|oauth`）、`secret bytea`、`secret_kid`（令牌或 OAuth 刷新令牌，AES-GCM，`data_key`）、`tools jsonb`（发现的工具清单快照：名称、说明摘要 ≤200、输入 Schema 哈希）、`tool_policy jsonb`（每个工具：`{enabled, action_class, decision?: allow|ask|deny}`，§4.3）、`workspaces uuid[]`（启用的工作面，空 = 不启用）、`status`（`ok|auth_required|unreachable|disabled`）、`checked_at`、`version`、时间戳。唯一 `(owner_id, name)`。
 
@@ -111,6 +113,7 @@
 | `GET /v1/settings/effective?workspace=` | 解析后的设置与每个键的来源（`workspace|user|instance`） |
 | `GET /v1/automation/overview?workspace=` | 按 Bot 聚合触发器：`schedule|remind|event` 计数、下次触发、最近结果、失败连续数；含例程（m34）与研究自动规则（m32 0069） |
 | `GET/POST /v1/connectors`、`GET/PATCH/DELETE /v1/connectors/{id}` | 连接器；`secret` 只写不读 |
+| `GET /v1/connectors/{id}/changes` | 目录变更及确认状态，只读本人连接器 |
 | `POST /v1/connectors/{id}/refresh` | 重新发现工具，生成 `connector_tool_changes` |
 | `POST /v1/connectors/{id}/test` | 连通性测试（`list_tools`），不调用任何工具 |
 | `GET /v1/connectors/oauth/start?connector=`、`GET /v1/connectors/oauth/callback` | OAuth（PKCE，`state` 绑定会话，10 分钟） |
@@ -165,7 +168,7 @@
 
 #### W-02 实现约定
 
-- GET /v1/settings/effective 只接受本人浏览器会话，无参数返回全局，workspace 可为本人工作面键或 UUID。返回 workspace、version 和 settings。每个键带 value、source（workspace / user / instance）和 available。通道只列本人已验证且启用的 ID，无地址、认证值或绑定详情。已失效的引用标作不可用，保留覆盖来源，便于用户清除。连接器在 W-04 前只读空列表。账号已有 chat 档案、通知偏好或通道即标个人来源，其余沿用现行实例行为，未设写入目标和预算显示 null。
+- GET /v1/settings/effective 只接受本人浏览器会话，无参数返回全局，workspace 可为本人工作面键或 UUID。返回 workspace、version 和 settings。每个键带 value、source（workspace / user / instance）和 available。通道只列本人已验证且启用的 ID，无地址、认证值或绑定详情。已失效的引用标作不可用，保留覆盖来源，便于用户清除。连接器从同一属主的工作面关联表只读解析，返回按 UUID 排序的关联 ID，不返回 URL、令牌或目录。失联和停用不删除绑定，绑定本身不授予执行权。账号已有 chat 档案、通知偏好或通道即标个人来源，其余沿用现行实例行为，未设写入目标和预算显示 null。
 - Studio 沿用「概览与默认」的模型与记忆、通知与消耗两组设置行。只提交变动的键。重置单项用 null，空通道列表表示仅收件箱，预算 0 立即停止自动触发。已配置进阶范围在未改动时原样保留。
 - 精确匹配本人工作面的域或下属项目，且 Bot 必须在该工作面。无上下文、本人根或 Bot 自己的 agent 路径使用主工作面。其他项目、陌生域、群组、其他 Bot 的 agent 路径都不借用主工作面。工作面隐藏只影响导航。原生 Bot 单独指定的执行器档案优先，未指定时预览、窗口预算与实际调用使用同一个工作面默认档案。ACP 和本地回退保留原有行为。自定义路由只接受本人已创建的档案名。
 - 记忆写入设置需指向本人或可写群组的活跃作用域。Bot 隐式写入仍限本人下原本可写的范围，群组、个人根以及超出授权的路径拒绝隐式写。工具审批前绑定目标，恢复和执行前复核。未覆盖召回范围时沿用 m02；覆盖后默认召回和编译取原授权与指定子树的交集，另保留个人根本身。固定引用、用户手动访问、显式范围和历史不扩权。反馈与自动蒸馏的原始归属不变。
@@ -189,6 +192,14 @@
 4. 工具清单变化（新增、删除、输入 Schema 变化）时生成 `connector_tool_changes`：变化的工具自动停用，通知用户确认。
 5. `device_stdio` 连接器经设备连接调用（m10 设备侧 MCP 的反向用法），服务器不执行任何外部命令；设备离线时调用失败。
 6. 令牌与 OAuth 刷新令牌只加密存储；日志、事件、错误不含 URL 查询串与认证头。
+
+#### 0090 接入范围
+
+- 配置仅允许本人浏览器会话，写请求校验 CSRF。跨用户读写或引用工作面返回 404，创建前先核对工作面归属。仅接受公网 HTTPS 443，禁止重定向、用户信息、查询参数、片段和代理。凭据只通过专用字段提供。禁止在 URL 路径放凭据。路径会向所有者显示。验证每个 DNS 答案后固定连接到首个合格地址，TLS 仍按原始主机名验证，不提供实例级内网例外。
+- 添加时运行初始化与分页发现，失败不保存。目录最多 200 个工具、快照最多 64 KiB，发现响应累计最多 512 KiB。发现时不解析远程 Schema 引用，名称和说明回显 Bearer 或会话 ID 时拒绝整个目录。刷新失败保留上次快照并写失败状态，测试连接只返回状态、时间、数量，不执行工具。
+- 修改、测试和刷新时提交当前 `version`，删除时用同名查询参数。版本过期返回 409。地址不可修改，避免旧令牌误发往另一个端点。密文认证数据绑定连接器 ID、属主和不可变地址。替换凭据会清除原有工具授权，须刷新后重新确认。
+- 启用时必须提交 `acknowledge_changes=true` 和 `tool_reviews`，逐项匹配名称、输入 Schema 哈希与所选动作类别。新增和输入变化的工具停用，移除的工具删除原有策略。仅对输入未变的同名工具保留策略。同事务写入 `connector.changed`、`connector.tools_changed`，事件只带标识符、版本、操作和数量。工具说明始终视为不可信文字。
+- 本次仅开放发现、复核及关联。OAuth、Bot 调用权限链与审批、设备 stdio、向收件箱投递目录变更提醒仍待接入。已有事件可查，未配置的执行通道一律不可调用。
 
 ### 4.4 记忆敏感度与可读范围
 
@@ -289,7 +300,7 @@
 | W-01 | 工作面与工作面 Bot（实际迁移 0083）、回填、`/v1/workspaces` | — |
 | W-02 | 设置解析 `/v1/settings/effective` 与各模块读取工作面覆盖（路由、通知、记忆默认范围、自动化暂停、预算） | W-01 |
 | W-03 | 自动化总览 `/v1/automation/overview`（触发器、例程、研究自动规则） | W-01、D-07、R-17（缺失时对应部分为空） |
-| W-04 | 连接器（0077）：HTTP、OAuth、工具发现、动作类别映射、权限引擎接入 | W-01 |
+| W-04 | 连接器（0090）：HTTP、OAuth、工具发现、动作类别映射、权限引擎接入 | W-01 |
 | W-05 | 设备侧 stdio 连接器 | W-04、M6-02 |
 | W-06 | 记忆敏感度与可读 Bot（0085）、编译器过滤与敏感批准 | — |
 | W-07 | 共享空间规则、分享与提议（0088，跨成员冲突询问待定） | W-06 |

@@ -11,8 +11,34 @@ from mantle.substrate.protocol import Owner
 _REFERENCE = "019be5b9-704a-781e-8430-30a86548d3dc"
 
 
+def test_connector_events_carry_only_identifiers_and_counts() -> None:
+    event: dict[str, JsonValue] = {"connector_id": _REFERENCE, "operation": "created", "version": 1}
+    assert validate_event_payload("connector.changed", event) == event
+    updated: dict[str, JsonValue] = {
+        **event,
+        "operation": "tools_changed",
+        "change_id": _REFERENCE,
+        "added": 2,
+        "removed": 0,
+        "changed": 1,
+    }
+    assert validate_event_payload("connector.tools_changed", updated) == updated
+    for field in ("body", "secret", "authorization"):
+        assert (
+            validate_event_payload("connector.tools_changed", {**updated, field: "private"})
+            == updated
+        )
+    for field in ("endpoint", "tool_parameters", "description", "url"):
+        with pytest.raises(EventValidationError):
+            validate_event_payload("connector.tools_changed", {**updated, field: "untrusted"})
+    with pytest.raises(EventValidationError):
+        validate_event_payload("connector.tools_changed", {**updated, "changed": 201})
+
+
 def test_m26_event_types_have_closed_json_schemas() -> None:
     assert set(EVENT_SCHEMAS) == {
+        "connector.changed",
+        "connector.tools_changed",
         "user.registered",
         "user.verified",
         "user.approved",
