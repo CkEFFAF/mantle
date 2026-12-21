@@ -259,6 +259,10 @@ for item in client.reminders(bot_id):
 ```
 
 Summaries carry no note text. The owner reads the notes and cancels reminders in Studio.
+For an agent limited to a project, give its SDK token `experiments.read` and
+`experiments.write` on that project's exact scope. The manual, records, codebase cards,
+variant changes, queue submission and reminders use that project grant. An existing exact
+personal-root research grant continues to cover the owner's research projects.
 
 ## Project manual for bots
 
