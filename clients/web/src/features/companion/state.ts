@@ -61,14 +61,14 @@ export function readPreferences(key: string): Preferences {
 export function useCompanion(user: string) {
   const key = 'mantle:companion:v1:' + user
   const [prefs, set] = useState(() => readPreferences(key))
-  const [target, panel] = useState<{ bot?: string; destination?: Destination }>()
+  const [target, panel] = useState<{ bot?: string; destination?: Destination; draft?: string }>()
   useEffect(() => {
     try { localStorage.setItem(key, JSON.stringify(prefs)) } catch { /* Preferences can stay in memory. */ }
   }, [key, prefs])
   function update(changes: Partial<Preferences>) { set(current => ({ ...current, ...changes })) }
-  function open(bot?: string, destination?: Destination) {
+  function open(bot?: string, destination?: Destination, draft?: string) {
     if (prefs.hidden) update({ hidden: false })
-    panel({ bot, destination })
+    panel({ bot, destination, draft })
   }
   function close() { panel(undefined) }
   function toggle() { close(); update({ hidden: !prefs.hidden }) }

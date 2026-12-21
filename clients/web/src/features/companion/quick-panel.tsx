@@ -71,6 +71,8 @@ export function QuickPanel({ id, title, dismiss, reset, target, scope, tasks, la
   const [tab, switchTab] = useState<'now' | 'notifications' | 'shortcuts'>(() =>
     destination === 'notifications' || destination === 'shortcuts' ? destination : 'now')
   const [stack, navigate] = useState<Screen[]>(() => {
+    const draft = companion.target?.draft
+    if (target && draft) return [{ name: 'home' }, { name: 'chat', id: target, text: draft, private: true }]
     const first = target ? { name: 'bot' as const, id: target } : shortcutScreen(destination)
     return first ? [{ name: 'home' }, first] : [{ name: 'home' }]
   })

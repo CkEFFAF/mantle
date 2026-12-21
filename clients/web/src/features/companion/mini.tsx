@@ -13,13 +13,16 @@ import { botsQuery } from '../workbench/queries'
 import { Note } from './quick-actions'
 import { QuickChat } from './quick-chat'
 import { Notices, Pending } from './quick-feed'
+import { useStudyAction } from './shortcuts'
+import type { useCompanion } from './state'
 import styles from './mini.module.css'
 
 export type MiniKind = 'ask' | 'resources' | 'approvals' | 'notifications' | 'shortcuts' | 'note'
+type OpenFull = ReturnType<typeof useCompanion>['open']
 
 // Prototype 小窗: a small, single-purpose window beside the bubble arc. The full assistant stays one click away.
-export function MiniWindow({ kind, close, anchor, scope }: {
-  kind: MiniKind; close: () => void; scope?: string
+export function MiniWindow({ kind, close, openFull, anchor, scope }: {
+  kind: MiniKind; close: () => void; openFull: OpenFull; scope?: string
   anchor: { left: number; top: number; width: number; height: number }
 }) {
   const zh = useTranslation().i18n.language.startsWith('zh')
@@ -48,9 +51,9 @@ export function MiniWindow({ kind, close, anchor, scope }: {
     <div className={styles.body}>
       {kind === 'ask' && <AskMini scope={scope} />}
       {kind === 'resources' && <ProviderCards compact />}
-      {kind === 'approvals' && <ApprovalsMini />}
+      {kind === 'approvals' && <ApprovalsMini openFull={openFull} />}
       {kind === 'notifications' && <NoticesMini close={close} />}
-      {kind === 'shortcuts' && <ShortcutsMini close={close} />}
+      {kind === 'shortcuts' && <ShortcutsMini close={close} openFull={openFull} />}
       {kind === 'note' && <Note scope={scope} done={close} />}
     </div>
   </section>
@@ -80,14 +83,13 @@ function AskMini({ scope }: { scope?: string }) {
   </>
 }
 
-function ApprovalsMini() {
+function ApprovalsMini({ openFull }: { openFull: OpenFull }) {
   const zh = useTranslation().i18n.language.startsWith('zh')
   const enabled = !!useQuery(workspaceFeatures).data?.approvals
   const bots = useBots()
-  const { companion } = useWorkbench()
   if (!enabled) return <p className={styles.muted}>{zh ? '没有要你批的事。' : 'Nothing to approve.'}</p>
   return <>
-    <Pending members={bots.data ?? []} edit={bot => companion.open(bot)} />
+    <Pending members={bots.data ?? []} edit={(bot, draft) => openFull(bot, undefined, draft)} />
     <Link className={styles.more} to="/approvals">{zh ? '全部审批' : 'All approvals'}</Link>
   </>
 }
@@ -101,9 +103,10 @@ function NoticesMini({ close }: { close: () => void }) {
   </>
 }
 
-function ShortcutsMini({ close }: { close: () => void }) {
+function ShortcutsMini({ close, openFull }: { close: () => void; openFull: OpenFull }) {
   const zh = useTranslation().i18n.language.startsWith('zh')
-  const { openNew, search, companion } = useWorkbench()
+  const { openNew, search } = useWorkbench()
+  const study = useStudyAction()
   const tile = (key: string, icon: ReactNode, label: string, action: () => void) =>
     <button key={key} onClick={() => { close(); action() }}>{icon}<span>{label}</span></button>
   const link = (key: string, icon: ReactNode, label: string, search: Record<string, string>) =>
@@ -111,15 +114,15 @@ function ShortcutsMini({ close }: { close: () => void }) {
   return <>
     <div className={styles.quick}>
       {tile('chat', <MessageCirclePlus size={18} />, zh ? '新对话' : 'New chat', () => openNew())}
-      {tile('note', <NotebookPen size={18} />, zh ? '记一笔' : 'Note', () => companion.open(undefined, 'note'))}
+      {tile('note', <NotebookPen size={18} />, zh ? '记一笔' : 'Note', () => openFull(undefined, 'note'))}
       {link('paper', <BookOpen size={18} />, zh ? '读论文' : 'Papers', { space: 'research' })}
       {link('exp', <FlaskConical size={18} />, zh ? '实验看板' : 'Experiments', { space: 'research' })}
-      {link('learn', <Activity size={18} />, zh ? '今日复习' : 'Review', { space: 'learning' })}
+      {tile('learn', <Activity size={18} />, zh ? '今日复习' : 'Review', () => study.start('review'))}
       {link('daily', <CalendarDays size={18} />, zh ? '今天日程' : 'Today', { space: 'daily' })}
-      {tile('inbox', <Inbox size={18} />, zh ? '收件箱' : 'Inbox', () => companion.open(undefined, 'notifications'))}
+      {tile('inbox', <Inbox size={18} />, zh ? '收件箱' : 'Inbox', () => openFull(undefined, 'notifications'))}
       {tile('tools', <LayoutGrid size={18} />, zh ? '全部工具' : 'All tools', search)}
     </div>
-    <button className={styles.full} onClick={() => { close(); companion.open() }}><Maximize2 size={14} />{zh ? '打开完整助手' : 'Open full assistant'}</button>
+    <button className={styles.full} onClick={() => openFull()}><Maximize2 size={14} />{zh ? '打开完整助手' : 'Open full assistant'}</button>
     <p className={styles.muted}>{zh ? '记忆、设备、模型、资料库在「全部工具」里（Ctrl / ⌘ K）。' : 'Memory, devices, models and the library are in All tools (Ctrl / ⌘ K).'}</p>
   </>
 }

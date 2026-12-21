@@ -114,6 +114,11 @@ export default function Companion({ docked, minimal, scope }: { docked: boolean;
     welcome(false)
     move.button.current?.focus({ preventScroll: true })
   }
+  function openFromMini(...args: Parameters<typeof open>) {
+    setMini(undefined)
+    setRing(false)
+    open(...args)
+  }
   const size = duration ? 164 : 126
   const position = compact && minimal ? { width: size, height: 24, left: 104, bottom: 1 }
     : compact ? { width: size, height: 36,
@@ -169,6 +174,7 @@ export default function Companion({ docked, minimal, scope }: { docked: boolean;
         else { setRing(false); open(undefined, key) }
       }} />}
     {mini && !move.moving && !compact && <MiniWindow kind={mini} scope={scope ?? param} anchor={{ ...move.style, height: move.style.height ?? move.style.width }}
+      openFull={openFromMini}
       close={() => { setMini(undefined); move.button.current?.focus({ preventScroll: true }) }} />}
     {!move.moving && !compact && !ring && !mini && (target || (!hover && showHint)) && <div ref={move.floating} className={styles.float} onMouseEnter={hoverIn} onMouseLeave={hoverOut}>
       {target ? <Suspense fallback={<span className={styles.bubble} role="status">{t('loading')}</span>}>
