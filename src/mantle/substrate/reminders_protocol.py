@@ -3,7 +3,7 @@
 A bot schedules a reminder directly (native tool or local agent through the SDK). At the due time
 the server posts a wake-up into the chat the reminder came from and gives the bot a normal task
 there, so it continues with its usual tools. The owner can cancel any reminder. Rows created
-before 0089 may still be ``pending`` owner confirmation; they keep the old confirm path.
+before 0091 may still be ``pending`` owner confirmation; they keep the old confirm path.
 """
 
 from collections.abc import Awaitable, Callable
@@ -28,7 +28,7 @@ type ReminderOrigin = Literal["tool", "sdk"]
 type ReminderStatus = Literal[
     "pending", "scheduled", "cancelled", "dispatched", "budget_exceeded", "failed"
 ]
-# Bots schedule directly since 0089; the owner's only decision is to cancel.
+# Bots schedule directly since 0091; the owner's only decision is to cancel.
 type ReminderDecision = Literal["cancel"]
 
 

@@ -54,7 +54,7 @@
 3. **规矩在文档里**：实验手册（M-0x）写明规矩（例如「任何结论至少 3 个 seed，报均值 ± 标准差」），作为研究文档注入 Bot 上下文（§4.14）；
 4. **动作都确定**：Bot 做实验用的仍是 SDK / CLI / 工具（提交队列、派生变体、登记发现…），全部可审计、可撤销。
 
-**落地（2026-12-21 校正，迁移 0089）**：2026-12-21 的一轮实现把闭环改成了「只读 + 待确认草稿」、把自提醒改成「所有者逐条确认、到点只给建议」，与本节冲突，已按本节恢复：
+**落地（2026-12-21 校正，迁移 0091）**：2026-12-21 的一轮实现把闭环改成了「只读 + 待确认草稿」、把自提醒改成「所有者逐条确认、到点只给建议」，与本节冲突，已按本节恢复：
 - 本地 Agent Bot 在项目会话里按手册自己执行 SDK 操作，运行结束的回报要求它写分析并决定下一步（§4.18）；
 - Bot 自提醒由 Bot 直接设定、立即排期，到点在原会话以普通任务唤醒，带全部工具，可以再设下一次（§4.22）；
 - 入门文档与实验手册进入 Bot 上下文：原生 Bot 由编译器提供者 `research.onboarding` / `research.recent` 注入，本地 Agent 用 `python -m mantle_sdk docs onboarding` 读取；两者都记录阅读版本（§4.14）；
@@ -392,7 +392,7 @@
 - 编译器提供者 `research.onboarding`：会话作用域为研究项目且机器人属于该项目时，按 `priority` 取 `bot_onboarding=true` 的文档。预算不足时用 `summary`，并在追踪中注明「摘要」。提供者 `research.recent` 输出最近变体、运行中队列、开放问题（取代插件规格的 `experiments.recent`）。
 - 每次运行把实际放进上下文的文档与修订号写入 `research_bot_reads`。
 - 文档 `revision` > `revision_read` 即「需要重读」；「重读」把这些文档标记为下一次运行强制全文加载。
-- **实现（0089 同期）**：`research.onboarding` 只在研究域项目的未归档项目会话、且 Bot 是项目与会话成员、读权限为 allow 时生效；按 `priority, code` 取至多 20 份 `bot_onboarding` 文档，放在上下文稳定区（独立 4,000 token 预算）。正文不超过 6,000 字时全文放入，否则用 `summary` 并注明「摘要」，没有摘要时截断并注明。文档的信任级沿用资料库条目（所有者本人写的为可信）。`research.recent` 紧随其后，列想法与状态、队列中的项和基准代码库卡片（不可信）。实际进入上下文的文档按修订号写入 `research_bot_reads`（只在版本变化时写，避免每次运行都写审计）。本地 Agent 用 `GET /v1/research/onboarding?scope=&bot_id=`（`experiments.read`）/ `python -m mantle_sdk docs onboarding` 读取同一批文档，读取即记为已读，`changed` 标出新增或更新的文档。
+- **实现（0091 同期）**：`research.onboarding` 只在研究域项目的未归档项目会话、且 Bot 是项目与会话成员、读权限为 allow 时生效；按 `priority, code` 取至多 20 份 `bot_onboarding` 文档，放在上下文稳定区（独立 4,000 token 预算）。正文不超过 6,000 字时全文放入，否则用 `summary` 并注明「摘要」，没有摘要时截断并注明。文档的信任级沿用资料库条目（所有者本人写的为可信）。`research.recent` 紧随其后，列想法与状态、队列中的项和基准代码库卡片（不可信）。实际进入上下文的文档按修订号写入 `research_bot_reads`（只在版本变化时写，避免每次运行都写审计）。本地 Agent 用 `GET /v1/research/onboarding?scope=&bot_id=`（`experiments.read`）/ `python -m mantle_sdk docs onboarding` 读取同一批文档，读取即记为已读，`changed` 标出新增或更新的文档。
 
 ### 4.15 实验事件与确定性自动处理
 
@@ -871,12 +871,12 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
 - 仅在页面可见且使用资源窗、GPU 图钉或详情时每 10 秒读取。按两次 60 秒心跳的保守界限，丢弃 120 秒前、未来或无法校验的采样。空数据不当作有卡或空闲。资源窗可打开现有 GPU 标签，保持当前项目。
 - 小墨的 DeepSeek 峰谷和 OpenCode Go 配额来自 `GET /v1/usage/cards`，按账户时区和订阅分开显示。时段只反映配置，不推断折扣或最低价。顶栏展示首个有效时段和使用率最高的有效 5 小时窗口，悬停可核对账户。过期窗口不显示旧用量。可见时每分钟、切换边界及手动刷新时重新读取 Mantle 的数据，不主动向供应商请求刷新。
 
-### 4.22 Bot 自提醒（迁移 0080，0089 改为 Bot 直接设定）
+### 4.22 Bot 自提醒（迁移 0080，0091 改为 Bot 直接设定）
 
-按 §0.4，自提醒是 Bot 推进实验的手段，不需要所有者逐条确认。0080 的首版（所有者确认后才排期、到点只给待核验建议、不能再设提醒、仅原生 Bot）与 §0.4 冲突，0089 改为：
+按 §0.4，自提醒是 Bot 推进实验的手段，不需要所有者逐条确认。0080 的首版（所有者确认后才排期、到点只给待核验建议、不能再设提醒、仅原生 Bot）与 §0.4 冲突，0091 改为：
 
 - **设定**：原生 Bot 在项目会话任务中调用工具 `bot.remind(at | after, note, context_refs)`；研究域项目的 Bot 默认就有这个工具（和只读工具一样），其他项目需显式授权，实际调用仍按 Bot 的权限策略判定（`record.write`）。本地 Agent Bot 用 `python -m mantle_sdk reminder set --after 2h "看 v3 的结果" [--run <运行>]` 或 `--at <带时区时间>`，会话和 Bot 取自 `MANTLE_CONVERSATION_ID` / `MANTLE_BOT_ID`，对应 `POST /v1/research/reminders`（`experiments.write`）。服务端核对：Bot 启用且是项目成员，会话是该项目未归档的项目会话且 Bot 在其中，引用是同项目运行。提醒立即排期（`scheduled`），一次性作业与提醒同事务写入。
 - **限制**：`note` 1–600 字符，最晚 30 天后；每个 Bot 每个项目在途提醒至多 100 条；原生 Bot 的相同提案在同一运行内幂等，SDK 的相同提醒在同一分钟内幂等。
 - **唤醒**：到点在同一事务里复核 Bot、项目、工具与引用，再按项目滚动 24 小时至多 48 次唤醒（超出标 `budget_exceeded`）。通过后先给 Bot 建一个普通任务（附「你之前写给自己的提醒」和相关运行），再以所有者名义在原会话发一条服务端生成的「自提醒到期」消息（不含提醒正文），任务关联这条消息。Bot 因此带着全部工具继续，并可以再设下一次提醒。会话已归档或 Bot 已不在会话中时标 `failed`，不建任务。模型花费按工作面与 Bot 的现有预算约束。
 - **查看与取消**：`GET /v1/research/reminders?scope=&bot_id=`；所有者浏览器可读正文、引用和任务状态，SDK 只读排期摘要（含 `origin`：`tool` / `sdk`）。所有者在「设置 → 科研 → Bot → 自动化」随时取消 `scheduled`（`POST /reminders/{id}/decision`，`decision` 只接受 `cancel`）。0080 遗留的 `pending` 行仍可取消。
-- **迁移 0089**：`run_id` 改为可空（SDK 来源没有原生运行），增加 `conversation_id`（复合外键到会话）、`origin`、`dispatched_at`，状态默认 `scheduled`，去掉状态与版本号的绑定约束。降级前需取消所有新式排期提醒，降级会删除 0089 之后创建的提醒。
+- **迁移 0091**：`run_id` 改为可空（SDK 来源没有原生运行），增加 `conversation_id`（复合外键到会话）、`origin`、`dispatched_at`，状态默认 `scheduled`，去掉状态与版本号的绑定约束。降级前需取消所有新式排期提醒，降级会删除 0089 之后创建的提醒。

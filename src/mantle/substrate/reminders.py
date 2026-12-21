@@ -1,4 +1,4 @@
-"""Bot-set project reminders and their one-shot wake-up in the bot's chat (0080, 0089)."""
+"""Bot-set project reminders and their one-shot wake-up in the bot's chat (0080, 0091)."""
 
 from dataclasses import replace
 from datetime import datetime, timedelta

@@ -3,7 +3,7 @@
 A native bot uses the ``bot.remind`` tool inside its leased chat task; a local agent uses
 ``python -m mantle_sdk reminder set`` with the chat and bot from its environment. Either way the
 reminder is scheduled at once and wakes the bot in that chat at the due time. The owner reads and
-cancels them. The old advice-only duty (``INSTRUCTION`` below) only serves pre-0089 tasks.
+cancels them. The old advice-only duty (``INSTRUCTION`` below) only serves pre-0091 tasks.
 """
 
 from dataclasses import dataclass, field

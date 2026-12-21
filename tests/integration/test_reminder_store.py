@@ -1,4 +1,4 @@
-"""Shared PostgreSQL/fake contracts for bot-set reminders and their single wake-up (0080, 0089)."""
+"""Shared PostgreSQL/fake contracts for bot-set reminders and their single wake-up (0080, 0091)."""
 
 import asyncio
 from collections.abc import AsyncIterator
@@ -393,7 +393,7 @@ def test_upgrade_and_downgrade_bot_set_reminders(
     config = Config(str(ROOT / "alembic.ini"))
     with isolated_database(database_urls) as db:
         monkeypatch.setenv("MANTLE_MIGRATION_DATABASE_URL", db.owner)
-        command.upgrade(config, "0089")
+        command.upgrade(config, "0091")
         with psycopg.connect(db.admin) as conn:
             columns = conn.execute("""
                 SELECT column_name,is_nullable FROM information_schema.columns
@@ -411,11 +411,11 @@ def test_upgrade_and_downgrade_bot_set_reminders(
                 "SELECT column_default FROM information_schema.columns "
                 "WHERE table_name='bot_reminders' AND column_name='status'"
             ).fetchone() == ("'scheduled'::text",)
-        command.downgrade(config, "0088")
+        command.downgrade(config, "0090")
         with psycopg.connect(db.admin) as conn:
             assert conn.execute("""
                 SELECT count(*) FROM information_schema.columns
                 WHERE table_schema='public' AND table_name='bot_reminders'
                   AND column_name IN ('conversation_id','origin','dispatched_at')
             """).fetchone() == (0,)
-        command.upgrade(config, "0089")
+        command.upgrade(config, "0091")
