@@ -13,6 +13,8 @@ node --input-type=module --check < "$ROOT/dist/connectors.js"
 node --input-type=module --check < "$ROOT/dist/device-pairing.js"
 node --input-type=module --check < "$ROOT/dist/account-devices.js"
 node --input-type=module --check < "$ROOT/dist/bot-editor.js"
+node --input-type=module --check < "$ROOT/dist/model-accounts.js"
+node --input-type=module --check < "$ROOT/dist/model-settings.js"
 for chunk in "$ROOT"/dist/learning-surface-*.js; do
   node --input-type=module --check < "$chunk"
 done
@@ -30,6 +32,7 @@ cp /var/www/mantle-studio.next/memory-access.js /var/www/mantle-studio.next/conn
 cp /var/www/mantle-studio.next/learning-surface-*.js /var/www/mantle-studio/
 cp /var/www/mantle-studio.next/device-pairing.js /var/www/mantle-studio.next/account-devices.js /var/www/mantle-studio/
 cp /var/www/mantle-studio.next/bot-editor.js /var/www/mantle-studio/
+cp /var/www/mantle-studio.next/model-accounts.js /var/www/mantle-studio.next/model-settings.js /var/www/mantle-studio/
 cp /var/www/mantle-studio.next/app.js /var/www/mantle-studio.next/app.css /var/www/mantle-studio.next/boot.js /var/www/mantle-studio/
 cp /var/www/mantle-studio.next/index.html /var/www/mantle-studio/.index.new
 mv /var/www/mantle-studio/.index.new /var/www/mantle-studio/index.html

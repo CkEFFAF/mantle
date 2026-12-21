@@ -52,6 +52,7 @@ def main() -> None:
         "memory-loader.js",
         "account-loader.js",
         "bot-editor-loader.js",
+        "model-settings-loader.js",
         "research-notices.js",
         "research-queue.js",
         "research-auto.js",
@@ -112,6 +113,12 @@ def main() -> None:
     editor = (ROOT / "src/bot-editor.js").read_text(encoding="utf-8")
     (DIST / "bot-editor.js").write_text(editor, encoding="utf-8", newline="\n")
     live = live.replace("__BOT_EDITOR_TAG__", tag(editor))
+    accounts = (ROOT / "src/model-accounts.js").read_text(encoding="utf-8")
+    models = (ROOT / "src/model-settings.js").read_text(encoding="utf-8")
+    models = models.replace("./model-accounts.js'", f"./model-accounts.js?v={tag(accounts)}'")
+    (DIST / "model-accounts.js").write_text(accounts, encoding="utf-8", newline="\n")
+    (DIST / "model-settings.js").write_text(models, encoding="utf-8", newline="\n")
+    live = live.replace("__MODEL_SETTINGS_TAG__", tag(models))
     js, learning_prototype = split_learning(js)
     live, learning_live = split_learning(live)
     if not learning_prototype or not learning_live:

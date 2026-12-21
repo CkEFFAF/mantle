@@ -1,0 +1,255 @@
+// Offline DOM tests. No remote providers, device connections or user accounts.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { setImmediate } from 'node:timers/promises';
+import { mountModels } from '../dist/model-settings.js';
+import { accountEdit, cloudUrl, simpleChat } from '../dist/model-accounts.js';
+
+const { JSDOM } = createRequire(new URL('../../web/package.json', import.meta.url))('jsdom');
+const dom = new JSDOM('<div class="mgbox"><main></main></div>', {url:'https://mantle.invalid/studio/'});
+const win = dom.window, doc = win.document;
+const q = selector => doc.querySelector(selector);
+const btn = action => q('[data-model="'+action+'"]');
+const input = name => q('.v6dr [name="'+name+'"]');
+const text = () => q('[data-result]')?.textContent || q('[data-model-note]')?.textContent || '';
+const id = n => '10000000-0000-4000-8000-' + String(n).padStart(12,'0');
+const owner = id(1);
+const live = {uid:owner, bots:[]};
+const session = {user_id:owner,csrf_token:'first-fixture'};
+const account = {id:id(2),label:'个人 <img>',kind:'user',adapter:'opencode_go',base_url:null,
+  masked_hint:'abc…last',status:'ok',version:4,allowed:{bots:[id(6)]}};
+const shared = {...account,id:id(3),label:'实例',kind:'instance',adapter:'deepseek'};
+const accounts = [account,shared];
+const model = {account_id:account.id,adapter:account.adapter,model:'sim/chat',info:{tools:true},enabled:true};
+const other = {...model,model:'sim/vision',info:{vision:true},enabled:true};
+const profiles = [{profile:'chat',version:8,bindings:[{account_id:account.id,model:model.model,conditions:{}}]}];
+const limit = {id:id(4),target:{account:account.id},period:'month',unit:'usd',amount:'15',
+  label:'测试限额',version:3,action:'warn',switch_profile:null,spent:'2'};
+const fixtures = {
+  '/v1/auth/session':session, '/v1/providers':accounts, '/v1/models':[model,other],
+  '/v1/usage/limits':[limit], '/v1/routing':profiles,
+  '/v1/usage/cards':[{kind:'opencode_go',account_id:account.id,windows:[{kind:'rolling_5h',percent_used:'33'}]}],
+  '/v1/devices':{items:[{id:id(7),name:'工位',status:'online'}, {id:id(8),name:'共享',shared_by:owner},
+    {id:id(9),name:'旧设备',revoked_at:'2026-01-01'}]},
+  ['/v1/devices/'+id(7)+'/inventory']:{data:{agents_models:{ollama:true}},excluded:[]},
+};
+const calls = [], writes = [];
+let verify = false, reject = 0, pauseSession, mismatched = false;
+win.HTMLElement.prototype.scrollIntoView = () => {};
+Object.assign(globalThis,{window:win, document:doc, confirm:()=>true});
+globalThis.fetch = async (path,opts) => {
+  if (opts.mode!=='same-origin' || opts.cache!=='no-store' || opts.credentials!=='same-origin' ||
+      opts.redirect!=='error' || !path.startsWith('/v1/')) mismatched = true;
+  calls.push(path);
+  if (!opts.method) {
+    if (pauseSession && path==='/v1/auth/session') return pauseSession;
+    return Response.json(fixtures[path.split('?')[0]] ?? []);
+  }
+  const body = opts.body && JSON.parse(opts.body);
+  const csrf = opts.headers['X-CSRF-Token'];
+  if (csrf !== session.csrf_token) mismatched = true;
+  writes.push({path,body,method:opts.method,csrf,key:opts.headers['Idempotency-Key']});
+  if (reject) return Response.json({error:{code:'do-not-echo'}},{status:reject});
+  if (path==='/v1/auth/step-up') {
+    verify = false;
+    session.csrf_token='after-fixture';
+    return new Response(null,{status:204});
+  }
+  if (verify) return Response.json({error:{code:'step_up_required'}},{status:401});
+  if (path==='/v1/providers') {
+    const saved={...account,id:id(5),adapter:body.adapter,label:body.label,base_url:body.base_url??null,version:1};
+    accounts.push(saved);
+    return Response.json(saved,{status:201});
+  }
+  if (path.endsWith('/test')) return Response.json({status:'ok',models:['sim/chat','listed','<img>']});
+  if (path==='/v1/models/'+account.id+'/sim%2Fchat') {
+    model.enabled=body.enabled;
+    return new Response(null,{status:204});
+  }
+  if (path==='/v1/routing/chat') {
+    Object.assign(profiles[0],body,{version:body.version+1});
+    return Response.json(profiles[0]);
+  }
+  if (path==='/v1/usage/limits/'+limit.id) {
+    Object.assign(limit,body,{version:body.version+1});
+    return Response.json(limit);
+  }
+  if (opts.method==='DELETE') {
+    accounts.splice(accounts.findIndex(a=>path.endsWith(a.id)),1);
+    return new Response(null,{status:204});
+  }
+  if (body.label) account.label=body.label;
+  if (body.base_url) account.base_url=body.base_url;
+  account.version++;
+  return Response.json(account);
+};
+const ctx = {root:q('main'),active:()=>true,owner,live,
+  esc:value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),
+  av:()=>'',ic:()=>'',mgH:(title,sub,action)=>action};
+const click = async action => { btn(action).click(); await setImmediate() };
+const open = (n=0) => q('[data-card="'+n+'"]').click();
+function type(name,value) {
+  const el=input(name);
+  el.value=value;
+  el.dispatchEvent(new win.Event('input',{bubbles:true}));
+}
+function change(el) { el.dispatchEvent(new win.Event('change',{bubbles:true})) }
+for (const unsafe of ['http://127.0.0.1','https://key@host.invalid','https://host.invalid/?api=x','https://host.invalid/#x',
+  'https://localhost:11434','https://127.0.0.1:11434','https://[::1]'])
+  assert.equal(cloudUrl(unsafe),'');
+assert.ok(!simpleChat({version:1,bindings:[{conditions:{avoid_peak:true}}]}));
+assert.ok(!simpleChat({version:1,bindings:[{},{}]}));
+assert.ok(accountEdit(shared,'X','','').error);
+let detach = mountModels(ctx);
+try {
+  await setImmediate();
+  assert.match(ctx.root.textContent,/滚动 5 小时 · 33%/);
+  assert.equal(q('img'),null);
+  open(1);
+  assert.equal(input('apiKey'),null);
+  assert.equal(btn('save'),null);
+  await click('cancel');
+  open();
+  assert.equal(input('apiKey').value,'');
+  type('label','新名称');
+  verify = true;
+  await click('save');
+  assert.equal(input('proof').disabled,false);
+  await click('factor');
+  reject=401;
+  type('proof','bad-fixture');
+  await click('save');
+  assert.match(text(),/验证未通过/);
+  assert.equal(input('proof').value,'');
+  reject=0;
+  type('proof','fixture-code');
+  await click('save');
+  assert.equal(q('.v6dr'),null);
+  assert.deepEqual(writes.at(-1).body,{version:4,label:'新名称'});
+  assert.equal(writes.at(-1).csrf,'after-fixture');
+  assert.equal(writes.at(-2).path,'/v1/auth/step-up');
+  assert.equal(q('[data-card="0"] b').textContent,'新名称');
+  open();
+  assert.equal(input('label').value,'新名称');
+  type('endpoint','https://example.invalid/v1');
+  const count=writes.length;
+  await click('save');
+  assert.equal(writes.length,count);
+  assert.match(text(),/重新输入/);
+  type('apiKey','dummy-fixture-credential');
+  await click('save');
+  assert.equal(writes.at(-2).body.base_url,'https://example.invalid/v1');
+  assert.equal(writes.at(-1).path,'/v1/providers/'+account.id+'/test');
+  assert.ok(!doc.body.innerHTML.includes('dummy-fixture-credential'));
+  open();
+  assert.equal(input('endpoint').value,'https://example.invalid/v1');
+  assert.equal(input('apiKey').value,'');
+  assert.match(q('.v6ms').textContent,/待管理员登记/);
+  assert.equal(q('.v6ms img'),null);
+  type('amount','25.00');
+  await click('save');
+  assert.equal(writes.at(-1).body.action,'warn');
+  assert.equal(writes.at(-1).body.unit,'usd');
+  assert.equal(writes.at(-1).body.version,3);
+  open();
+  assert.equal(input('amount').value,'25.00');
+  for (const status of [403,404,409,422,503]) {
+    reject=status;
+    type('label','草稿');
+    const previous=writes.length;
+    await click('save');
+    assert.equal(writes.length,previous+1);
+    assert.equal(input('label').value,'草稿');
+    assert.ok(text() && !text().includes('do-not-echo'));
+    assert.equal(btn('save').disabled,[403,404,409].includes(status));
+    await click('cancel');
+    open();
+  }
+  reject=0;
+  await click('cancel');
+  const select=q('[data-chat-default]');
+  select.value='1';
+  change(select);
+  await setImmediate();
+  assert.deepEqual(writes.at(-1).body,{version:8,bindings:[{account_id:account.id,model:other.model}]});
+  open();
+  q('[data-enable="0"]').click();
+  await setImmediate();
+  assert.equal(writes.at(-1).path,'/v1/models/'+account.id+'/sim%2Fchat');
+  assert.equal(q('[data-enable="0"]').checked,false);
+  reject=403;
+  q('[data-enable="0"]').click();
+  await setImmediate();
+  assert.equal(q('[data-enable="0"]').checked,false);
+  reject=0;
+  await click('cancel');
+  await click('add');
+  type('label','兼容服务');
+  type('endpoint','https://example.invalid/v1');
+  type('apiKey','dummy-fixture-credential');
+  btn('save').click();
+  btn('save').click();
+  await setImmediate();
+  const created=writes.filter(w=>w.path==='/v1/providers');
+  assert.equal(created.length,1);
+  assert.ok(created[0].key);
+  assert.equal(accounts.length,3);
+  open(2);
+  await click('revoke');
+  assert.equal(writes.at(-1).method,'DELETE');
+  assert.equal(accounts.length,2);
+  profiles[0].bindings[0].conditions={projects:['restricted']};
+  await click('refresh');
+  assert.ok(q('[data-chat-default]').disabled);
+  const snapshot=writes.length;
+  await click('local');
+  assert.equal(doc.querySelectorAll('[data-card]').length,1);
+  assert.ok(!calls.some(p=>p.includes(id(8)) || p.includes(id(9))));
+  open();
+  assert.match(q('.v6dr').textContent,/设备端配置/);
+  assert.equal(input('apiKey'),null);
+  assert.equal(btn('save'),null);
+  win.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Escape'}));
+  await click('cloud');
+  open();
+  type('label','不能发送');
+  session.user_id=id(66);
+  await click('save');
+  assert.equal(writes.length,snapshot);
+  assert.equal(q('.v6dr'),null);
+  assert.match(ctx.root.textContent,/登录状态/);
+  session.user_id=owner;
+  detach();
+  detach=mountModels(ctx);
+  await setImmediate();
+  verify=true;
+  open();
+  type('label','身份确认后再提交');
+  await click('save');
+  assert.equal(input('proof').disabled,false);
+  type('proof','not-sent');
+  session.user_id=id(66);
+  await click('save');
+  assert.equal(writes.length,snapshot+1);
+  assert.equal(q('.v6dr'),null);
+  session.user_id=owner;
+  verify=false;
+  detach();
+  detach=mountModels(ctx);
+  await setImmediate();
+  open();
+  type('apiKey','dummy-fixture-credential');
+  const password=input('apiKey');
+  let resume;
+  pauseSession=new Promise(resolve=>{resume=resolve});
+  btn('save').click();
+  detach();
+  resume(Response.json(session));
+  await setImmediate();
+  assert.equal(password.value,'');
+  assert.equal(writes.length,snapshot+1);
+  assert.equal(win.localStorage.length,0);
+  assert.equal(win.sessionStorage.length,0);
+  assert.equal(mismatched,false);
+  console.log('PASS Studio models · provider CRUD, step-up, key rotation, authorization, reload, local inventory, limits, routing, model switches');
+} finally { detach(); win.close() }

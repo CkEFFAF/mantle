@@ -3112,13 +3112,14 @@ SEC.admin=()=>mgH('用户与邀请','你是这个实例的管理员：管理用�
  <h3 class="mg3">内测邀请码</h3><div class="tablewrap"><table class="ptab"><thead><tr><th scope="col">邀请码</th><th scope="col">可用次数</th><th scope="col">过期</th><th scope="col">默认上限</th><th scope="col">用掉的</th></tr></thead><tbody>${(S.mg.inv||[['MNTL-7Q2K-****','2 / 5','12/31','¥30 · 5 GB','学弟 A、同学 B']]).map(r=>`<tr>${r.map((x,i)=>`<td class="small ${i===0?'num':''}">${x}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
  <p class="small muted">邀请码只显示一次完整内容，存的是哈希。实例设置（注册方式、默认上限、可用模型）在「模型」和这里配置。</p>`;
 function renderMgmt(){
+  modelSettings.detach?.();
   accountView.detachPairing?.();
   accountView.detachPairing = null;
   let d=document.getElementById('mgmt');
   if(!S.mg.s){d&&d.remove();return}
   if(!d){d=document.createElement('div');d.id='mgmt';d.className='mgwrap';document.body.appendChild(d)}
   const sc=d.querySelector('.mgmain')?.scrollTop||0;
-  d.innerHTML=mgShell(S.mg.s==='account'?liveAccountSection():SEC[S.mg.s]());
+  d.innerHTML=mgShell(S.mg.s==='account'?liveAccountSection():S.mg.s==='models'?liveModelsSection():SEC[S.mg.s]());
   const m=d.querySelector('.mgmain');
   if(m&&d.dataset.s===S.mg.s)m.scrollTop=sc;
   d.dataset.s=S.mg.s;

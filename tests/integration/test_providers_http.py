@@ -106,6 +106,25 @@ async def test_provider_check_sets_the_account_status(
             assert listed[0]["last_checked_at"] is not None
 
             assert (await stranger.post(check, headers=stranger_headers)).status_code == 404
+            path = f"/v1/providers/{account['id']}"
+            edit = {"version": listed[0]["version"], "label": "Updated simulator"}
+            assert (await owner.patch(path, json=edit)).status_code == 403
+            assert (
+                await stranger.patch(path, headers=stranger_headers, json=edit)
+            ).status_code == 404
+            assert (await stranger.get("/v1/providers")).json() == []
+            renamed = await owner.patch(path, headers=headers, json=edit)
+            assert renamed.status_code == 200
+            assert KEY not in renamed.text
+            assert (await owner.patch(path, headers=headers, json=edit)).status_code == 409
+            reread = (await owner.get("/v1/providers")).json()
+            assert reread == [renamed.json()]
+            assert reread[0]["label"] == edit["label"]
+            assert reread[0]["version"] == listed[0]["version"] + 1
+            for field in ("adapter", "base_url", "masked_hint", "allowed", "kind"):
+                assert reread[0][field] == listed[0][field]
+            assert (await owner.post(check, headers=headers)).json()["status"] == "ok"
+            listed = reread
 
             catalog_path = "/admin/v1/models/openai_compat/sim%2Fchat"
             flags = {"tools": True, "json": True}
@@ -119,6 +138,11 @@ async def test_provider_check_sets_the_account_status(
             model = next(row for row in models.json() if row["model"] == "sim/chat")
             assert model["info"]["tools"] is True and model["enabled"] is True
             model_path = f"/v1/models/{account['id']}/sim%2Fchat"
+            assert (await owner.patch(model_path, json={"enabled": False})).status_code == 403
+            foreign = await stranger.patch(
+                model_path, headers=stranger_headers, json={"enabled": False}
+            )
+            assert foreign.status_code == 404
             disabled = await owner.patch(model_path, json={"enabled": False}, headers=headers)
             assert disabled.status_code == 204, disabled.text
             models = await owner.get("/v1/models")
@@ -135,6 +159,22 @@ async def test_provider_check_sets_the_account_status(
             rejected = await owner.post(check, headers=headers)
             assert rejected.json() == {"status": "invalid", "models": []}
             assert (await owner.get("/v1/providers")).json()[0]["status"] == "invalid"
+            replacement = {
+                "version": changed.json()["version"],
+                "base_url": "https://sim/v1",
+                "credential": KEY,
+            }
+            rotated = await owner.patch(path, json=replacement, headers=headers)
+            assert rotated.status_code == 200
+            assert rotated.json()["status"] == "unchecked"
+            assert rotated.json()["base_url"] == replacement["base_url"]
+            assert (await owner.post(check, headers=headers)).json()["status"] == "ok"
+            latest = await owner.get("/v1/providers")
+            assert latest.json()[0]["status"] == "ok"
+            assert KEY not in latest.text and REJECTED_KEY not in latest.text
+            assert (await stranger.delete(path, headers=stranger_headers)).status_code == 404
+            assert (await owner.delete(path, headers=headers)).status_code == 204
+            assert (await owner.get("/v1/providers")).json() == []
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             conn.execute(

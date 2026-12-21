@@ -67,7 +67,7 @@ async function liveShell() {
     if (typeof loadSettings === 'function') await loadSettings();
     if (!S.mg.s) Object.assign(S.mg, {s:'account', ws:'all', bot:null});
   }
-  if (['auto','memory','connectors','account'].includes(S.mg.s)) renderMgmt();
+  if (['auto','memory','connectors','account','models'].includes(S.mg.s)) renderMgmt();
   loadMessages(S.ws, S.conv[S.ws]);
 }
 function spaceOfScope(scope) {
