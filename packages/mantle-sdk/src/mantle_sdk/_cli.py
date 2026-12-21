@@ -156,6 +156,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     s.add_argument("--device")
     s.add_argument("--env", action="append", default=[], help="MANTLE_*/HP_* key=value")
+    s.add_argument("--repo", help="run a commit of this registered repository (any GPU device)")
+    s.add_argument("--commit", default="HEAD", help="with --repo: 40-hex commit or git revision")
     q.add_parser("list")
     q.add_parser("eta", help="show remaining and waiting time estimates in seconds")
     c = q.add_parser("cancel")
@@ -173,6 +175,9 @@ def _parser() -> argparse.ArgumentParser:
     w.add_argument("--device", required=True)
     w.add_argument("--show-users", action="store_true")
     w.add_argument("--once", action="store_true")
+    w.add_argument(
+        "--repo", action="append", default=[], help="name=path for items that pin a commit"
+    )
 
     t = g.add_parser("test-eval").add_subparsers(dest="action", required=True)
     r = t.add_parser("request")
@@ -474,6 +479,13 @@ def _commit(rev: str) -> str:
     return out
 
 
+def _pair(raw: str) -> tuple[str, str]:
+    name, sep, path = raw.partition("=")
+    if not sep or not name or not path:
+        raise SystemExit("mantle: expected --repo name=path")
+    return name, path
+
+
 def _lines(raw: str | None) -> tuple[int, int] | None:
     if not raw:
         return None
@@ -636,6 +648,7 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
                 estimated_seconds=args.estimated_seconds,
                 device_id=args.device,
                 env=_environment(args.env),
+                code=(args.repo, _commit(args.commit)) if args.repo else None,
             )
         if a == "list":
             return client.queue()
@@ -650,7 +663,12 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
             return client.queue_settings(backfill=args.backfill, allowed_devices=args.device)
         if a == "signals":
             return client.queue_signals(args.device)
-        return client.queue_worker(args.device, show_users=args.show_users, once=args.once)
+        return client.queue_worker(
+            args.device,
+            show_users=args.show_users,
+            once=args.once,
+            repos=dict(_pair(r) for r in args.repo),
+        )
     if g == "test-eval":
         if a == "request":
             return client.test_eval_request(

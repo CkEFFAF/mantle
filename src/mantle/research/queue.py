@@ -39,10 +39,28 @@ class Claim:
     env: dict[str, str]
 
 
-def fits(item: QueueItem, device_id: UUID, free: list[GpuStatus]) -> tuple[int, ...] | None:
-    """GPU indexes for the item on this device, or None."""
+def code_repo(item: QueueItem) -> str | None:
+    """The repository name an item runs from (m32 §4.18), when it pins a commit."""
+    code = item.resources.get("code")
+    return str(code.get("repo")) if isinstance(code, dict) and code.get("repo") else None
+
+
+def fits(
+    item: QueueItem,
+    device_id: UUID,
+    free: list[GpuStatus],
+    repos: dict[str, set[UUID]] | None = None,
+) -> tuple[int, ...] | None:
+    """GPU indexes for the item on this device, or None.
+
+    An item pinned to a commit of a repository runs only on devices where that repository is
+    registered, when it is registered on any device at all.
+    """
     wanted = item.resources.get("device_id")
     if wanted is not None and str(wanted) != str(device_id):
+        return None
+    name = code_repo(item)
+    if name and repos and repos.get(name) and device_id not in repos[name]:
         return None
     count = item.resources.get("gpus", 1)
     need_mb = float(item.resources.get("min_mem_gb", 0) or 0) * 1024  # type: ignore[arg-type]
@@ -53,10 +71,14 @@ def fits(item: QueueItem, device_id: UUID, free: list[GpuStatus]) -> tuple[int, 
 
 
 def choose(
-    queued: list[QueueItem], device_id: UUID, free: list[GpuStatus], backfill: bool
+    queued: list[QueueItem],
+    device_id: UUID,
+    free: list[GpuStatus],
+    backfill: bool,
+    repos: dict[str, set[UUID]] | None = None,
 ) -> tuple[QueueItem, tuple[int, ...]] | None:
     for position, item in enumerate(sorted(queued, key=lambda i: i.rank)):
-        picked = fits(item, device_id, free)
+        picked = fits(item, device_id, free, repos)
         if picked is not None:
             return item, picked
         if not backfill and position == 0:
@@ -256,7 +278,15 @@ class Queues:
         }
         free = [g for g in samples if g.idle_samples >= IDLE_SAMPLES and g.gpu_index not in busy]
         queued = await self.store.items(ctx, scope_id, states=("queued",))
-        picked = choose(queued, device_id, free, queue.backfill)
+        repos: dict[str, set[UUID]] = {}
+        paths: dict[str, str] = {}
+        if any(code_repo(i) for i in queued):
+            for repo in await self.archive.repos(ctx, scope_id):
+                if repo.device_id is not None:
+                    repos.setdefault(repo.name, set()).add(repo.device_id)
+                    if repo.device_id == device_id:
+                        paths[repo.name] = repo.path
+        picked = choose(queued, device_id, free, queue.backfill, repos)
         if picked is None:
             return None
         item, gpus = picked
@@ -284,6 +314,12 @@ class Queues:
             MANTLE_VARIANT=f"{idea.slug}/{variant.slug}",
             MANTLE_QUEUE_ITEM=str(claimed.id),
         )
+        code = claimed.resources.get("code")
+        if isinstance(code, dict) and isinstance(code.get("commit"), str):
+            env["MANTLE_CODE_REPO"] = str(code.get("repo"))
+            env["MANTLE_CODE_COMMIT"] = str(code["commit"])
+            if str(code.get("repo")) in paths:
+                env["MANTLE_CODE_PATH"] = paths[str(code.get("repo"))]
         return Claim(claimed, gpus, env)
 
     async def _report_item(

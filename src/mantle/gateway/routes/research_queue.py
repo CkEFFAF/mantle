@@ -96,6 +96,11 @@ class ReplyTo(_Body):
     bot_id: UUID
 
 
+class CodeSpec(_Body):
+    repo: str = Field(min_length=1, max_length=120)
+    commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+
+
 class SubmitBody(_Body):
     scope: str = Field(min_length=1, max_length=1024)
     variant_id: UUID
@@ -107,6 +112,8 @@ class SubmitBody(_Body):
     device_id: UUID | None = None
     env: dict[str, str] = Field(default_factory=dict, max_length=32)
     reply_to: ReplyTo | None = None
+    code: CodeSpec | None = None
+    """Run this commit of a registered repository; ``workdir`` is then relative to its root."""
     """The chat and bot to report back to when the run ends (m32 §4.18)."""
 
 
@@ -318,6 +325,8 @@ async def submit(body: SubmitBody, principal: SdkWriter, service: Service) -> It
         resources["estimated_seconds"] = body.estimated_seconds
     if body.device_id is not None:
         resources["device_id"] = str(body.device_id)
+    if body.code is not None:
+        resources["code"] = {"repo": body.code.repo, "commit": body.code.commit}
     try:
         item, _ = await service.submit(
             principal.tenant(),

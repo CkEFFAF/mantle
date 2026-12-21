@@ -123,6 +123,53 @@ def changed(old: list[dict[str, Any]] | None, new: list[dict[str, Any]]) -> bool
     return False
 
 
+class CheckoutError(Exception):
+    """A queue item's pinned commit could not be prepared on this device (message is shown)."""
+
+
+def _git(path: Path, *args: str, timeout: float = 120) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        ["git", "-C", str(path), *args],  # noqa: S607
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def checkout(repo_path: str | None, commit: str, item_id: str, workdir: str) -> Path:
+    """A clean worktree of ``commit`` for one queue item (m32 §4.18).
+
+    Code written on another device reaches this one through the repository's remote: fetch if the
+    commit is missing, then add ``<repo>/.mantle/runs/<item>`` at that commit. Outputs written
+    inside it stay there after the run. ``workdir`` is relative to the repository root.
+    """
+    if not repo_path:
+        raise CheckoutError(
+            "这台设备没有登记这个仓库（在仓库里登记本机路径，或用 --repo 名称=路径 启动 worker）"
+        )
+    root = Path(os.path.expanduser(repo_path))
+    if not (root / ".git").exists():
+        raise CheckoutError("本机仓库路径不存在或不是 git 仓库")
+    try:
+        if _git(root, "cat-file", "-e", commit + "^{commit}").returncode != 0:
+            _git(root, "fetch", "--all", "--quiet", timeout=600)
+            if _git(root, "cat-file", "-e", commit + "^{commit}").returncode != 0:
+                raise CheckoutError(f"设备上找不到提交 {commit[:12]}，请先 push 到远程仓库")
+        target = root / ".mantle" / "runs" / item_id[:8]
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            made = _git(root, "worktree", "add", "--detach", str(target), commit, timeout=600)
+            if made.returncode != 0:
+                raise CheckoutError("无法为这次运行创建代码工作区")
+    except (OSError, subprocess.SubprocessError):
+        raise CheckoutError("无法在本机准备代码") from None
+    relative = Path(workdir)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise CheckoutError("固定提交时 workdir 必须是仓库内的相对路径")
+    return target / relative
+
+
 @dataclass
 class _Child:
     process: subprocess.Popen[str]
@@ -140,6 +187,7 @@ class Worker:
         scope: str | None = None,
         show_users: bool = False,
         once: bool = False,
+        repos: dict[str, str] | None = None,
     ) -> None:
         self.client, self.device_id, self.show_users, self.once = (
             client,
@@ -147,6 +195,7 @@ class Worker:
             show_users,
             once,
         )
+        self.repos = dict(repos or {})
         self.scope = client._scope(scope)
         self._last: list[dict[str, Any]] | None = None
         self._last_sent = 0.0
@@ -322,8 +371,22 @@ class Worker:
         workdir = Path(os.path.expanduser(item["workdir"]))
         try:
             command = shlex.split(item["command"])
+            code_env = claim.get("env", {})
+            if code_env.get("MANTLE_CODE_COMMIT"):
+                workdir = checkout(
+                    code_env.get("MANTLE_CODE_PATH")
+                    or self.repos.get(code_env["MANTLE_CODE_REPO"]),
+                    code_env["MANTLE_CODE_COMMIT"],
+                    item["id"],
+                    item["workdir"],
+                )
             if not workdir.is_dir() or not command:
                 raise ValueError("workdir or command unusable")
+        except CheckoutError as error:
+            self.client.call(
+                "POST", f"/v1/research/queue/items/{item['id']}/failed", {"note": str(error)}
+            )
+            raise ValueError("checkout failed") from None
         except ValueError:
             self.client.call(
                 "POST",

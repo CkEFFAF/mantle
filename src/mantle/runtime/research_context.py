@@ -17,8 +17,9 @@ PREFACE = """[Mantle 科研项目上下文]
 - 登记变体：python -m mantle_sdk record derive <idea_id> <父变体id> <短名> <标题> --overrides 改动.json --change "<改了什么>"
   再写依据与预期：python -m mantle_sdk record notes <变体id> notes.json（字段 rationale、hypothesis、expect{{指标: up|down|flat}}）
 - 关联代码：python -m mantle_sdk variant code-refs <变体id> --repo <仓库名> --commit HEAD --path <文件> [--role impl|config|data]
-- 提交到 GPU 队列：python -m mantle_sdk queue submit <idea短名/变体短名> --workdir <仓库目录> --cmd "<训练命令>" [--gpus N] [--device <设备id>]
-  不指定设备时由服务器挑空闲的 GPU 设备；多卡任务用 --gpus N，worker 会设置 CUDA_VISIBLE_DEVICES。
+- 提交到 GPU 队列：python -m mantle_sdk queue submit <idea短名/变体短名> --repo <仓库名> --commit HEAD --workdir . --cmd "<训练命令>" [--gpus N] [--device <设备id>]
+  带 --repo/--commit 时，任务可以在任何登记了该仓库的 GPU 设备上运行：worker 会拉取这个提交并在独立工作区运行（workdir 是仓库内的相对路径）。
+  不指定设备时由服务器挑空闲的 GPU；多卡任务用 --gpus N，worker 会设置 CUDA_VISIBLE_DEVICES。
   运行结束后结果会自动发回本会话，届时读取记录、把分析写进 notes.json 的 analysis 字段并提交，再决定下一步。
 - 多种子、扫参等按项目手册里的规矩做。
 """

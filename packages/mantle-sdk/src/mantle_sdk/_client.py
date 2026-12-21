@@ -1134,12 +1134,16 @@ class Client:
         env: Mapping[str, str] | None = None,
         scope: str | None = None,
         reply_to: tuple[str, str] | None = None,
+        code: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         """``variant`` is ``idea/variant``.
 
         ``reply_to`` is ``(conversation_id, bot_id)``: when the run ends its result is posted to
         that chat and the bot continues. A local agent in a research chat has them in
         ``MANTLE_CONVERSATION_ID`` / ``MANTLE_BOT_ID``; they are used unless given here.
+
+        ``code`` is ``(repository name, 40-hex commit)``: the item then runs that commit on a
+        device where the repository is registered, with ``workdir`` relative to its root.
         """
         if reply_to is None:
             chat, bot = os.environ.get("MANTLE_CONVERSATION_ID"), os.environ.get("MANTLE_BOT_ID")
@@ -1174,6 +1178,7 @@ class Client:
                     if reply_to
                     else {}
                 ),
+                **({"code": {"repo": code[0], "commit": code[1]}} if code else {}),
             },
         )
 
@@ -1217,11 +1222,24 @@ class Client:
         )
         return [s for s in replies if s.get("scope_id") == scope and s.get("state") == "approved"]
 
-    def queue_worker(self, device_id: str, *, once: bool = False, show_users: bool = False) -> int:
-        """Run the device worker, including stop polling while a single claimed job runs."""
+    def queue_worker(
+        self,
+        device_id: str,
+        *,
+        once: bool = False,
+        show_users: bool = False,
+        repos: Mapping[str, str] | None = None,
+    ) -> int:
+        """Run the device worker, including stop polling while a single claimed job runs.
+
+        ``repos`` maps repository names to local paths for items that pin a commit, when the
+        repository is not registered with this device's path.
+        """
         from ._worker import Worker
 
-        return Worker(self, device_id, once=once, show_users=show_users).loop()
+        return Worker(
+            self, device_id, once=once, show_users=show_users, repos=dict(repos or {})
+        ).loop()
 
     def gpus(self, *, scope: str | None = None) -> list[dict[str, Any]]:
         return self._objects("GET", "/v1/research/gpus" + _q(scope=scope or self.scope))

@@ -114,8 +114,18 @@ def check_item(item: QueueItem) -> None:
         type(estimate) is not int or not 1 <= estimate <= 2**31 - 1
     ):
         raise InvalidQueue("estimated_seconds")
-    if set(item.resources) - {"gpus", "min_mem_gb", "device_id", "estimated_seconds"}:
+    if set(item.resources) - {"gpus", "min_mem_gb", "device_id", "estimated_seconds", "code"}:
         raise InvalidQueue("resources")
+    code = item.resources.get("code")
+    if "code" in item.resources and (
+        not isinstance(code, dict)
+        or set(code) != {"repo", "commit"}
+        or not isinstance(code["repo"], str)
+        or not 1 <= len(code["repo"]) <= 120
+        or not isinstance(code["commit"], str)
+        or re.fullmatch(r"[0-9a-f]{40}", code["commit"]) is None
+    ):
+        raise InvalidQueue("code")
 
 
 def idle(status: GpuStatus) -> bool:
