@@ -38,14 +38,52 @@ const fixtures = {
   '/v1/scopes':{items:[]}, '/v1/daily/calendar':{events:[],marks:[]}, '/v1/duties':{},
 };
 const writes = [], reads = [];
+const connector = {
+  id:id(50), name:'助手 <img data-external>', version:4, workspaces:[spaces[0].id],
+  status:'ok', transport:'http',
+  tools:['notes.read','notes.edit','notes.deny','notes.disabled','notes.new'].map(name=>({
+    name, description:'remote-message-hidden', input_schema_hash:'a'.repeat(64),
+  })),
+  tool_policy:{
+    'notes.read':{action_class:'read', enabled:true, decision:null},
+    'notes.edit':{action_class:'record.write', enabled:true, decision:'ask'},
+    'notes.deny':{action_class:'delete', enabled:true, decision:'deny'},
+    'notes.disabled':{action_class:'read', enabled:false},
+  },
+};
+const isolated = {...connector, id:id(51), name:'跨工作面', workspaces:[spaces[1].id]};
+const connectors = [connector, isolated];
+const grants = new Map(), grantWrites = [];
+let catalogs = 0, grantFailure, staleRead, wrongBot;
 let failure, holdRead, holdSession, failRefresh = false, editor;
 win.fetch = async (url, opts={}) => {
   const path = url.split('?')[0];
   if (path === '/v1/auth/session' && holdSession) return holdSession;
   if (path === '/v1/workspaces' && failRefresh) return Response.json({}, {status:503});
+  if (path === '/v1/connectors') {
+    catalogs++;
+    return Response.json({items:connectors});
+  }
   if (!path.startsWith('/v1/bots/')) return Response.json(fixtures[path] ?? []);
-  const [, , , botID, action] = path.split('/');
+  const [, , , botID, action, cid] = path.split('/');
   const bot = bots.find(b=>b.id===botID);
+  if (action === 'connectors') {
+    if (opts.method === 'GET') {
+      const list = [...grants.values()].filter(g=>g.bot_id===botID);
+      if (wrongBot) return Response.json(list.map(g=>({...g,bot_id:other.id})));
+      return Response.json(staleRead ? [] : list);
+    }
+    const body = opts.body && JSON.parse(opts.body);
+    grantWrites.push({url, method:opts.method, body, headers:opts.headers});
+    if (grantFailure) return Response.json({error:{code:'internal-detail-private'}}, {status:grantFailure});
+    if (opts.method === 'DELETE') {
+      grants.delete(cid);
+      return new Response(null, {status:204});
+    }
+    const grant = {bot_id:botID,connector_id:cid,grant_id:id(60+grantWrites.length),tools:body.tools};
+    grants.set(cid,grant);
+    return Response.json(grant);
+  }
   if (opts.method === 'GET') {
     reads.push(botID);
     return holdRead || Response.json(bot);
@@ -209,6 +247,151 @@ try {
   assert.equal(q('.conv[aria-current=true]').dataset.id, key(other));
   assert.equal(writes.length, count+3);
   console.log('PASS Studio Bot editor · typed identity, save, reload, conflict, permissions and async races');
+
+  failRefresh = false;
+  const grantBox = () => q('#botpop [data-grants]');
+  const checkboxes = () => [...grantBox().querySelectorAll('input[type=checkbox]')];
+  const base = '/v1/bots/'+selected.id+'/connectors/'+connector.id;
+  async function capabilities(bot=selected) {
+    const previous = catalogs;
+    await open(bot);
+    assert.equal(catalogs, previous);
+    q('#botpop [data-tab=cap]').click();
+    await setImmediate();
+    assert.equal(catalogs, previous+1);
+  }
+  assert.equal(grantWrites.length,0);
+  await capabilities();
+  assert.equal(q('img[data-external]'),null);
+  assert.ok(!grantBox().textContent.includes('remote-message-hidden'));
+  assert.ok(!grantBox().textContent.includes(isolated.name));
+  assert.deepEqual(checkboxes().map(b=>b.parentNode.textContent), ['notes.read','notes.edit']);
+  checkboxes()[0].click();
+  assert.ok(q('#botpop [data-status]').disabled);
+  save().click();
+  save().click();
+  await setImmediate();
+  assert.equal(grantWrites.length,1);
+  assert.equal(grantWrites[0].url,base);
+  assert.equal(grantWrites[0].method,'PUT');
+  assert.deepEqual(grantWrites[0].body,{tools:['notes.read'],connector_version:4});
+  assert.equal(grantWrites[0].headers['X-CSRF-Token'],session.csrf_token);
+  assert.ok(grantWrites[0].headers['Idempotency-Key']);
+  assert.equal(q('#botpop'),null);
+  await capabilities(other);
+  assert.deepEqual(checkboxes().map(b=>b.checked), [false,false]);
+  await capabilities();
+  assert.deepEqual(checkboxes().map(b=>b.checked), [true,false]);
+  checkboxes()[1].click();
+  q('#botpop [data-tab=ov]').click();
+  q('#botpop [data-tab=cap]').click();
+  assert.ok(checkboxes()[1].checked);
+  save().click();
+  await setImmediate();
+  assert.deepEqual(grantWrites[1].body,{tools:['notes.read','notes.edit'],connector_version:4,if_grant_id:id(61)});
+  assert.equal(writes.length,count+3);
+  await capabilities();
+  for (const box of checkboxes()) box.click();
+  save().click();
+  await setImmediate();
+  assert.equal(grantWrites[2].method,'DELETE');
+  assert.equal(grantWrites[2].url,base+'?if_grant_id='+id(62));
+  assert.equal(grantWrites[2].body,undefined);
+  assert.equal(grants.size,0);
+
+  // Existing broad grants must never be silently recreated, even on profile saves.
+  grants.set(connector.id,{bot_id:selected.id,connector_id:connector.id,grant_id:id(70),tools:[]});
+  await capabilities();
+  assert.match(grantBox().textContent,/含后续启用/);
+  assert.ok(checkboxes()[0].checked && checkboxes()[1].disabled);
+  type(name(),'只改名称');
+  save().click();
+  await setImmediate();
+  assert.equal(grantWrites.length,3);
+  assert.deepEqual(writes.at(-1).body,{version:5,name:'只改名称'});
+  await capabilities();
+  checkboxes()[0].click();
+  checkboxes()[1].click();
+  save().click();
+  await setImmediate();
+  assert.deepEqual(grantWrites[3].body,{tools:['notes.read'],connector_version:4,if_grant_id:id(70)});
+  wrongBot = true;
+  await capabilities();
+  assert.match(grantBox().textContent,/无法读取/);
+  assert.equal(checkboxes().length,0);
+  wrongBot = false;
+  connector.workspaces = [];
+  await capabilities();
+  assert.equal(checkboxes().length,1);
+  assert.ok(checkboxes()[0].checked);
+  checkboxes()[0].click();
+  save().click();
+  await setImmediate();
+  assert.equal(grantWrites[4].url,base+'?if_grant_id='+id(64));
+  assert.equal(grants.size,0);
+  connector.workspaces = [spaces[0].id];
+  for (const code of [403,404,409,422]) {
+    grantFailure = code;
+    await capabilities();
+    checkboxes()[0].click();
+    save().click();
+    await setImmediate();
+    assert.match(q('#botpop [data-message]').textContent,/重新打开/);
+    assert.ok(!q('#botpop').textContent.includes('internal-detail-private'));
+    assert.ok(save().disabled && checkboxes()[0].disabled);
+  }
+  grantFailure = null;
+  await capabilities();
+  checkboxes()[0].click();
+  const total = grantWrites.length;
+  session.user_id = id(2);
+  save().click();
+  await setImmediate();
+  assert.equal(grantWrites.length,total);
+  assert.equal(q('#botpop'),null);
+  session.user_id = owner;
+  await capabilities();
+  checkboxes()[0].click();
+  type(name(),'不应写入');
+  staleRead = true;
+  save().click();
+  await setImmediate();
+  assert.match(q('#botpop [data-message]').textContent,/未能确认/);
+  assert.ok(save().disabled);
+  assert.equal(writes.length,count+4);
+  staleRead = false;
+
+  await capabilities();
+  checkboxes()[1].click();
+  selected.version++;
+  save().click();
+  await setImmediate();
+  assert.equal(grantWrites.length,total+1);
+  assert.match(q('#botpop [data-message]').textContent,/已变更/);
+
+  // Revoke the old grant first. A later failure must not recreate it or send the profile.
+  isolated.workspaces = [spaces[0].id];
+  await capabilities();
+  assert.ok(checkboxes()[0].checked);
+  checkboxes()[0].click();
+  checkboxes()[2].click();
+  type(name(),'部分操作失败');
+  selected.version++;
+  save().click();
+  await setImmediate();
+  assert.equal(grantWrites.length,total+2);
+  assert.equal(grantWrites.at(-1).method,'DELETE');
+  assert.equal(grants.size,0);
+  assert.equal(writes.length,count+4);
+  assert.match(q('#botpop [data-message]').textContent,/已核对 1 项授权.*已变更/);
+  assert.ok(save().disabled);
+  assert.equal(name().value,'部分操作失败');
+  other.runtime = {kind:'acp',agent:'test'};
+  await capabilities(other);
+  assert.match(grantBox().textContent,/暂未接入/);
+  assert.equal(checkboxes().length,0);
+  assert.ok(grantWrites.every(g=>g.method === 'DELETE' || g.body.tools.length > 0));
+  console.log('PASS Studio Bot connectors · scoped grants, replace, revoke, stale read, owner and policy checks');
 } finally {
   win.dispatchEvent(new win.Event('pagehide'));
   win.close();

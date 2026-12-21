@@ -26,6 +26,99 @@ async function verifyOwner(owner, active) {
   return session.csrf_token;
 }
 
+const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+const validTools = names => Array.isArray(names) && names.length <= 200 &&
+  names.every(name => typeof name === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(name)) &&
+  new Set(names).size === names.length;
+const sameTools = (a,b) => a.length === b.length && a.every(name => b.includes(name));
+const connectorActions = new Set(['read','record.write','external.send','files.write','spend','delete']);
+
+function grantsByConnector(rows, botId) {
+  const grants = new Map();
+  if (!Array.isArray(rows)) throw Error();
+  for (const row of rows) {
+    if (row?.bot_id !== botId || !uuid(row.grant_id) || !uuid(row.connector_id) ||
+        grants.has(row.connector_id) || !validTools(row.tools)) throw Error();
+    grants.set(row.connector_id, row);
+  }
+  return grants;
+}
+
+function renderGrants(target, bot, spaces, catalog, rows) {
+  const grants = grantsByConnector(rows, bot.id);
+  const member = new Set(spaces.filter(w=>w.bot_ids.includes(bot.id)).map(w=>w.id));
+  const native = bot.runtime?.kind === 'native';
+  const groups = [], seen = new Set(), content = document.createDocumentFragment();
+  if (!Array.isArray(catalog?.items)) throw Error();
+  for (const item of catalog.items) {
+    if (!uuid(item?.id) || seen.has(item.id) || typeof item.name !== 'string' ||
+        !Number.isSafeInteger(item.version) || item.version < 1 || !Array.isArray(item.workspaces) ||
+        !item.workspaces.every(uuid) || !validTools(item.tools.map(t=>t.name))) throw Error();
+    seen.add(item.id);
+    const prior = grants.get(item.id);
+    const available = native && item.status === 'ok' && item.transport === 'http' &&
+      item.workspaces.some(id=>member.has(id));
+    const names = available ? item.tools.map(t=>t.name).filter(name => {
+      const p = Object.hasOwn(item.tool_policy, name) && item.tool_policy[name];
+      return p?.enabled === true && connectorActions.has(p.action_class) && [null,'allow','ask'].includes(p.decision ?? null);
+    }) : [];
+    if (!prior && !names.length) continue;
+    const block = document.createElement('div');
+    block.className = 'v5tags';
+    const caption = document.createElement('span');
+    caption.className = 'small muted';
+    caption.textContent = item.name;
+    block.append(caption);
+    function option(text, checked) {
+      const label = document.createElement('label'), input = document.createElement('input');
+      label.className = 'v5ck';
+      input.type = 'checkbox';
+      input.checked = checked;
+      input.setAttribute('aria-label', item.name + ' · ' + text);
+      label.append(input, text);
+      block.append(label);
+      return input;
+    }
+    // Preserve broad or inactive grants exactly until the owner explicitly clears them.
+    const legacy = prior && (!prior.tools.length || prior.tools.some(name=>!names.includes(name)));
+    const keep = legacy && option(prior.tools.length ? '保留原授权（含不可用工具）' : '全部（含后续启用）', true);
+    const choices = names.map(name=>({name, input:option(name, !legacy && prior?.tools.includes(name))}));
+    groups.push({
+      lock(value) {
+        if (keep) keep.disabled = value;
+        for (const {input} of choices) input.disabled = value || !!keep?.checked;
+      },
+      change() {
+        if (keep?.checked) return null;
+        const tools = choices.filter(c=>c.input.checked).map(c=>c.name);
+        if (!legacy && sameTools(prior?.tools || [],tools)) return null;
+        return {id:item.id, version:item.version, previous:prior?.grant_id, tools};
+      },
+    });
+    content.append(block);
+  }
+  if ([...grants.keys()].some(id=>!seen.has(id))) throw Error();
+  target.replaceChildren(content);
+  if (!groups.length) target.textContent = native ? '暂无同一工作面内已启用的外部工具' : '本机 Agent 暂未接入';
+  return groups;
+}
+
+async function writeGrant(API, path, botId, change) {
+  const {id, version, previous, tools} = change;
+  const base = path + '/connectors', url = base + '/' + id;
+  let saved;
+  if (tools.length) {
+    const result = await API.req('PUT', url, {connector_version:version, tools, if_grant_id:previous});
+    saved = grantsByConnector([result],botId).get(id);
+    if (!saved || saved.grant_id === previous || !sameTools(saved.tools,tools)) throw Error();
+  } else {
+    // An empty PUT means every present and future enabled tool. Always revoke by ID.
+    if (!previous || await API.req('DELETE', url + '?if_grant_id=' + previous) !== null) throw Error();
+  }
+  const actual = grantsByConnector(await API.get(base),botId).get(id);
+  if (actual?.grant_id !== saved?.grant_id || (actual && !sameTools(actual.tools,tools))) throw Error();
+}
+
 function fields(bot, spaces, esc) {
   const runtime = bot.runtime?.kind === 'acp' ? '本机 Agent · ' + bot.runtime.agent : '内置模型';
   const members = spaces.filter(w => w.bot_ids.includes(bot.id));
@@ -46,6 +139,7 @@ function fields(bot, spaces, esc) {
   <div data-section="cap" role="tabpanel" class="v5pb" hidden>
     <div class="v5f"><span>工具</span><div class="v5tags">${tags(bot.tools || [], '未配置工具')}</div></div>
     <div class="v5f"><span>技能</span><div class="v5tags">${tags((bot.skills || []).map(s => s.builtin || '个人技能'), '未挂载技能')}</div></div>
+    <div class="v5f"><span>外部工具</span><div data-grants class="small" role="status">正在读取…</div></div>
     <div class="v5f"><span>权限模式</span>${policies[bot.permission_mode?.preset] || '待确认'}</div>
   </div>
   <div data-section="mem" role="tabpanel" class="v5pb" hidden>
@@ -143,7 +237,27 @@ export function openBotEditor(ctx) {
     instructions.value = bot.instructions;
     // The DOM normalizes CRLF and strips line breaks from single-line controls.
     const original = {name:name.value, instructions:instructions.value};
-    let busy = false, locked = false;
+    let busy = false, locked = false, requested = false, groups = [];
+    const grantBox = q('[data-grants]');
+    const pendingGrants = () => groups.map(group=>group.change()).filter(Boolean);
+    async function loadGrants() {
+      requested = true;
+      try {
+        await verifyOwner(owner,active);
+        if (!active()) return;
+        const [catalog, rows] = await Promise.all([API.get('/v1/connectors'), API.get(path + '/connectors')]);
+        await verifyOwner(owner,active);
+        if (!active()) return;
+        groups = renderGrants(grantBox, bot, Object.values(LIVE.spaces || {}), catalog, rows);
+        controls();
+      } catch (err) {
+        if (!active()) return;
+        if (err.status === 401) { close(); ctx.toast(errors[401]); return }
+        grantBox.textContent = '无法读取授权，请重新打开卡片。';
+      }
+      place();
+    }
+    grantBox.onchange = () => { controls(); place() };
     function changes() {
       const patch = {version:bot.version};
       if (name.value !== original.name && name.value.trim() !== bot.name) patch.name = name.value.trim();
@@ -151,13 +265,15 @@ export function openBotEditor(ctx) {
       return patch;
     }
     function controls() {
-      const dirty = Object.keys(changes()).length > 1;
+      const dirty = Object.keys(changes()).length > 1 || pendingGrants().length > 0;
+      for (const group of groups) group.lock(busy || locked);
       save.disabled = busy || locked || !dirty;
       status.disabled = busy || locked || dirty || !['active','paused'].includes(bot.status);
       chat.disabled = busy || locked || !canChat();
       name.readOnly = instructions.readOnly = busy || locked;
     }
     function select(tab) {
+      if (tab === 'cap' && !requested) void loadGrants();
       for (const button of root.querySelectorAll('[data-tab]'))
         button.setAttribute('aria-selected', String(button.dataset.tab === tab));
       for (const panel of root.querySelectorAll('[data-section]')) panel.hidden = panel.dataset.section !== tab;
@@ -183,21 +299,39 @@ export function openBotEditor(ctx) {
       if (busy || locked || (edit ? save : status).disabled) return;
       if (!active()) return close();
       const patch = changes();
-      if (edit && (!name.value.trim() || [...name.value.trim()].length > 80 || [...instructions.value].length > 20000)) {
+      const profile = edit && Object.keys(patch).length > 1;
+      const updates = edit ? pendingGrants().sort((a,b)=>a.tools.length-b.tools.length) : [];
+      if (profile && (!name.value.trim() || [...name.value.trim()].length > 80 || [...instructions.value].length > 20000)) {
         select('ov');
         return message('名称需为 1 至 80 个字符，角色说明最多 20000 个字符。');
       }
       busy = true;
       controls();
       message('正在保存…');
+      let confirmed = 0;
       try {
-        const token = await verifyOwner(owner, active);
-        if (!active()) return close();
-        LIVE.csrf = token;
-        const result = edit ? await API.patch(path, patch) : await API.post(path + '/' + action);
-        if (!valid(result) || result.version <= bot.version ||
-            (edit && Object.keys(patch).some(k => k !== 'version' && result[k] !== patch[k])) ||
-            (!edit && result.status !== (paused ? 'active' : 'paused'))) throw Error();
+        for (const change of updates) {
+          // A new selection must not silently follow an edit to a different role or executor.
+          // Revocations remain available even when the old role has changed.
+          if (change.tools.length) {
+            await verifyOwner(owner, active);
+            const latest = await API.get(path);
+            if (!valid(latest) || latest.version !== bot.version || latest.runtime?.kind !== 'native')
+              throw Object.assign(new Error(), {status:409});
+          }
+          LIVE.csrf = await verifyOwner(owner, active);
+          if (!active()) return close();
+          await writeGrant(API, path, id, change);
+          confirmed++;
+        }
+        if (profile || !edit) {
+          LIVE.csrf = await verifyOwner(owner, active);
+          if (!active()) return close();
+          const result = edit ? await API.patch(path, patch) : await API.post(path + '/' + action);
+          if (!valid(result) || result.version <= bot.version ||
+              (edit && Object.keys(patch).some(k => k !== 'version' && result[k] !== patch[k])) ||
+              (!edit && result.status !== (paused ? 'active' : 'paused'))) throw Error();
+        }
       } catch (err) {
         if (!root.isConnected) return;
         if (!active() || err.status === 401) {
@@ -206,8 +340,14 @@ export function openBotEditor(ctx) {
           return;
         }
         busy = false;
-        locked = [403,404,409].includes(err.status);
+        locked = updates.length > 0 || [403,404,409].includes(err.status);
         controls();
+        if (updates.length) {
+          const prefix = confirmed ? '已核对 ' + confirmed + ' 项授权。' : '';
+          const reason = err.status === 409 ? 'Bot 或授权已变更' : '未能确认全部更改';
+          message(prefix + reason + '，请复制草稿，重新打开卡片核对。');
+          return;
+        }
         message(errors[err.status] || '无法确认保存结果，请重新打开核对。');
         return;
       }
