@@ -4915,6 +4915,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/memory/{memory_id}/share/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Memory Share */
+        post: operations["preview_memory_share_v1_memory__memory_id__share_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/messages/{message_id}": {
         parameters: {
             query?: never;
@@ -8141,6 +8158,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/usage/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Usage Overview */
+        get: operations["usage_overview_v1_usage_overview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/usage/windows": {
         parameters: {
             query?: never;
@@ -10165,11 +10199,15 @@ export interface components {
             auth_kind: components["schemas"]["ConnectorAuth"];
             /** Checked At */
             checked_at: string | null;
+            /** Command Ref */
+            command_ref: string | null;
             /**
              * Created At
              * Format: date-time
              */
             created_at: string;
+            /** Device Id */
+            device_id: string | null;
             /**
              * Id
              * Format: uuid
@@ -10190,16 +10228,16 @@ export interface components {
             tools: components["schemas"]["ConnectorTool"][];
             /**
              * Transport
-             * @constant
+             * @enum {string}
              */
-            transport: "http";
+            transport: "http" | "device_stdio";
             /**
              * Updated At
              * Format: date-time
              */
             updated_at: string;
             /** Url */
-            url: string;
+            url: string | null;
             /** Version */
             version: number;
             /** Workspaces */
@@ -10737,6 +10775,8 @@ export interface components {
             /** Token */
             token: string | null;
         };
+        /** @enum {string} */
+        Currency: "usd" | "cny";
         /** DayMarkReply */
         DayMarkReply: {
             /**
@@ -12164,6 +12204,30 @@ export interface components {
             fields: components["schemas"]["FieldBody"][];
             /** Version */
             version: number;
+        };
+        /** Figure */
+        Figure: {
+            /** Cost */
+            cost?: {
+                [key: string]: string;
+            };
+            /** Key */
+            key?: string | null;
+            /**
+             * Requests
+             * @default 0
+             */
+            requests: number;
+            /**
+             * Tokens
+             * @default 0
+             */
+            tokens: number;
+            /**
+             * Unpriced
+             * @default 0
+             */
+            unpriced: number;
         };
         /** FileBody */
         FileBody: {
@@ -16953,6 +17017,21 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** SharePreview */
+        SharePreview: {
+            approval: components["schemas"]["Submit"];
+            /**
+             * Group Id
+             * Format: uuid
+             */
+            group_id: string;
+            /** Rules Version */
+            rules_version: number;
+            /** Source Version */
+            source_version: number;
+            /** Text */
+            text: string;
+        };
         /** SharedDeviceReply */
         SharedDeviceReply: {
             /**
@@ -18136,6 +18215,24 @@ export interface components {
             duplicate: boolean;
             job: components["schemas"]["ImportJob"];
         };
+        /** UsageOverview */
+        UsageOverview: {
+            /** Bots */
+            bots: components["schemas"]["Figure"][];
+            /** Days */
+            days: components["schemas"]["Figure"][];
+            /** Models */
+            models: components["schemas"]["Figure"][];
+            month: components["schemas"]["Figure"];
+            period: components["schemas"]["UsagePeriod"];
+            total: components["schemas"]["Figure"];
+            /** Workspace Id */
+            workspace_id: string | null;
+            /** Workspaces */
+            workspaces: components["schemas"]["Figure"][];
+        };
+        /** @enum {string} */
+        UsagePeriod: "14d" | "month";
         /** UsageReply */
         UsageReply: {
             /**
@@ -18843,6 +18940,10 @@ export interface components {
         _CreateBody: {
             /** @default none */
             auth_kind: components["schemas"]["ConnectorAuth"];
+            /** Command Ref */
+            command_ref?: string | null;
+            /** Device Id */
+            device_id?: string | null;
             /** Name */
             name: string;
             /** Secret */
@@ -18850,11 +18951,11 @@ export interface components {
             /**
              * Transport
              * @default http
-             * @constant
+             * @enum {string}
              */
-            transport: "http";
+            transport: "http" | "device_stdio";
             /** Url */
-            url: string;
+            url?: string | null;
             /**
              * Workspaces
              * @default []
@@ -18898,6 +18999,14 @@ export interface components {
              * @default false
              */
             enabled: boolean;
+        };
+        /** _PreviewBody */
+        _PreviewBody: {
+            /**
+             * Group Id
+             * Format: uuid
+             */
+            group_id: string;
         };
         /** _ProposalBody */
         _ProposalBody: {
@@ -18962,6 +19071,10 @@ export interface components {
              * @default true
              */
             redact: boolean;
+            /** Rules Version */
+            rules_version?: number | null;
+            /** Source Version */
+            source_version?: number | null;
         };
         /** _ToolReviewBody */
         _ToolReviewBody: {
@@ -46902,6 +47015,86 @@ export interface operations {
             };
         };
     };
+    preview_memory_share_v1_memory__memory_id__share_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                memory_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_PreviewBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharePreview"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     redact_message_v1_messages__message_id__delete: {
         parameters: {
             query?: never;
@@ -63408,6 +63601,83 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Permission or CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Usage limit unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The limit changed since it was read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid usage request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Usage storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    usage_overview_v1_usage_overview_get: {
+        parameters: {
+            query?: {
+                period?: "14d" | "month";
+                workspace_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageOverview"];
+                };
             };
             /** @description Authentication required */
             401: {

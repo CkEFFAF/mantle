@@ -5280,10 +5280,33 @@
             ],
             "title": "Checked At"
           },
+          "command_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command Ref"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id"
           },
           "id": {
             "format": "uuid",
@@ -5319,7 +5342,10 @@
             "type": "array"
           },
           "transport": {
-            "const": "http",
+            "enum": [
+              "http",
+              "device_stdio"
+            ],
             "title": "Transport",
             "type": "string"
           },
@@ -5329,8 +5355,15 @@
             "type": "string"
           },
           "url": {
-            "title": "Url",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
           },
           "version": {
             "title": "Version",
@@ -5350,6 +5383,8 @@
           "name",
           "transport",
           "url",
+          "device_id",
+          "command_ref",
           "auth_kind",
           "tools",
           "tool_policy",
@@ -6886,6 +6921,13 @@
         ],
         "title": "CreatedTokenReply",
         "type": "object"
+      },
+      "Currency": {
+        "enum": [
+          "usd",
+          "cny"
+        ],
+        "type": "string"
       },
       "DayMarkReply": {
         "additionalProperties": false,
@@ -10713,6 +10755,48 @@
           "fields"
         ],
         "title": "FieldsBody",
+        "type": "object"
+      },
+      "Figure": {
+        "properties": {
+          "cost": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/Currency"
+            },
+            "title": "Cost",
+            "type": "object"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "requests": {
+            "default": 0,
+            "title": "Requests",
+            "type": "integer"
+          },
+          "tokens": {
+            "default": 0,
+            "title": "Tokens",
+            "type": "integer"
+          },
+          "unpriced": {
+            "default": 0,
+            "title": "Unpriced",
+            "type": "integer"
+          }
+        },
+        "title": "Figure",
         "type": "object"
       },
       "FileBody": {
@@ -24370,6 +24454,39 @@
         "title": "SettingsReply",
         "type": "object"
       },
+      "SharePreview": {
+        "properties": {
+          "approval": {
+            "$ref": "#/components/schemas/Submit"
+          },
+          "group_id": {
+            "format": "uuid",
+            "title": "Group Id",
+            "type": "string"
+          },
+          "rules_version": {
+            "title": "Rules Version",
+            "type": "integer"
+          },
+          "source_version": {
+            "title": "Source Version",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id",
+          "text",
+          "approval",
+          "source_version",
+          "rules_version"
+        ],
+        "title": "SharePreview",
+        "type": "object"
+      },
       "SharedDeviceReply": {
         "properties": {
           "id": {
@@ -28040,6 +28157,78 @@
         "title": "UploadReply",
         "type": "object"
       },
+      "UsageOverview": {
+        "properties": {
+          "bots": {
+            "items": {
+              "$ref": "#/components/schemas/Figure"
+            },
+            "title": "Bots",
+            "type": "array"
+          },
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/Figure"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/Figure"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "month": {
+            "$ref": "#/components/schemas/Figure"
+          },
+          "period": {
+            "$ref": "#/components/schemas/UsagePeriod"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Figure"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Id"
+          },
+          "workspaces": {
+            "items": {
+              "$ref": "#/components/schemas/Figure"
+            },
+            "title": "Workspaces",
+            "type": "array"
+          }
+        },
+        "required": [
+          "period",
+          "workspace_id",
+          "month",
+          "total",
+          "days",
+          "workspaces",
+          "bots",
+          "models"
+        ],
+        "title": "UsageOverview",
+        "type": "object"
+      },
+      "UsagePeriod": {
+        "enum": [
+          "14d",
+          "month"
+        ],
+        "type": "string"
+      },
       "UsageReply": {
         "properties": {
           "end": {
@@ -30040,6 +30229,30 @@
             "$ref": "#/components/schemas/ConnectorAuth",
             "default": "none"
           },
+          "command_ref": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command Ref"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id"
+          },
           "name": {
             "maxLength": 40,
             "minLength": 1,
@@ -30062,16 +30275,26 @@
             "title": "Secret"
           },
           "transport": {
-            "const": "http",
             "default": "http",
+            "enum": [
+              "http",
+              "device_stdio"
+            ],
             "title": "Transport",
             "type": "string"
           },
           "url": {
-            "maxLength": 3072,
-            "minLength": 1,
-            "title": "Url",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 3072,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
           },
           "workspaces": {
             "default": [],
@@ -30085,8 +30308,7 @@
           }
         },
         "required": [
-          "name",
-          "url"
+          "name"
         ],
         "title": "_CreateBody",
         "type": "object"
@@ -30232,6 +30454,21 @@
         "title": "_PolicyBody",
         "type": "object"
       },
+      "_PreviewBody": {
+        "additionalProperties": false,
+        "properties": {
+          "group_id": {
+            "format": "uuid",
+            "title": "Group Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id"
+        ],
+        "title": "_PreviewBody",
+        "type": "object"
+      },
       "_ProposalBody": {
         "additionalProperties": false,
         "properties": {
@@ -30361,6 +30598,32 @@
             "default": true,
             "title": "Redact",
             "type": "boolean"
+          },
+          "rules_version": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rules Version"
+          },
+          "source_version": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Version"
           }
         },
         "required": [
@@ -69146,6 +69409,110 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/memory/{memory_id}/share/preview": {
+      "post": {
+        "operationId": "preview_memory_share_v1_memory__memory_id__share_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "memory_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Memory Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_PreviewBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharePreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Preview Memory Share",
+        "tags": [
+          "memory"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/messages/{message_id}": {
       "delete": {
         "description": "Clear a message's content and keep a placeholder (m20 §5).",
@@ -90822,6 +91189,121 @@
           }
         },
         "summary": "Update Limit",
+        "tags": [
+          "usage"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/usage/overview": {
+      "get": {
+        "operationId": "usage_overview_v1_usage_overview_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "period",
+            "required": false,
+            "schema": {
+              "default": "14d",
+              "enum": [
+                "14d",
+                "month"
+              ],
+              "title": "Period",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Usage limit unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The limit changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid usage request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Usage storage unavailable"
+          }
+        },
+        "summary": "Usage Overview",
         "tags": [
           "usage"
         ],

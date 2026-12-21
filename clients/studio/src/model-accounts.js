@@ -103,8 +103,9 @@ export function accountEdit(a, label, url, secret) {
 }
 
 export function monthlyLimits(limits, id) {
-  return limits?.filter(l => l.period === 'month' && ['usd','cny'].includes(l.unit) &&
-    l.target?.account === id && Object.keys(l.target).length === 1 && uuid(l.id) && revision(l.version)) || [];
+  if (!uuid(id) || !Array.isArray(limits)) return [];
+  return limits.filter(l => l?.period === 'month' && ['usd','cny'].includes(l.unit) &&
+    l.target?.account === id && Object.keys(l.target).length === 1 && uuid(l.id) && revision(l.version));
 }
 export function limitEdit(limit, value) {
   if (!limit || value === limit.amount) return {};

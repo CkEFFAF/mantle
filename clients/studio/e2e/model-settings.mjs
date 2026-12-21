@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { setImmediate } from 'node:timers/promises';
 import { mountModels } from '../dist/model-settings.js';
-import { accountEdit, cloudUrl, simpleChat } from '../dist/model-accounts.js';
+import { accountEdit, cloudUrl, monthlyLimits, simpleChat } from '../dist/model-accounts.js';
 
 const { JSDOM } = createRequire(new URL('../../web/package.json', import.meta.url))('jsdom');
 const dom = new JSDOM('<div class="mgbox"><main></main></div>', {url:'https://mantle.invalid/studio/'});
@@ -27,7 +27,7 @@ const limit = {id:id(4),target:{account:account.id},period:'month',unit:'usd',am
   label:'测试限额',version:3,action:'warn',switch_profile:null,spent:'2'};
 const fixtures = {
   '/v1/auth/session':session, '/v1/providers':accounts, '/v1/models':[model,other],
-  '/v1/usage/limits':[limit], '/v1/routing':profiles,
+  '/v1/usage/limits':[limit,{...limit,id:id(15),target:undefined}], '/v1/routing':profiles,
   '/v1/usage/cards':[{kind:'opencode_go',account_id:account.id,windows:[{kind:'rolling_5h',percent_used:'33'}]}],
   '/v1/devices':{items:[{id:id(7),name:'工位',status:'online'}, {id:id(8),name:'共享',shared_by:owner},
     {id:id(9),name:'旧设备',revoked_at:'2026-01-01'}]},
@@ -87,6 +87,10 @@ const ctx = {root:q('main'),active:()=>true,owner,live,
   esc:value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),
   av:()=>'',ic:()=>'',mgH:(title,sub,action)=>action};
 const click = async action => { btn(action).click(); await setImmediate() };
+const unrelated=[null,{...limit,target:undefined},{...limit,target:{bot:id(6)}},
+  {...limit,target:{account:account.id,bot:id(6)}}];
+assert.deepEqual(monthlyLimits(unrelated,undefined),[]);
+assert.deepEqual(monthlyLimits([limit,...unrelated],account.id),[limit]);
 const open = (n=0) => q('[data-card="'+n+'"]').click();
 function type(name,value) {
   const el=input(name);
