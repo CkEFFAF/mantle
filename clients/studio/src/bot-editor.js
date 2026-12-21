@@ -44,10 +44,19 @@ function grantsByConnector(rows, botId) {
   return grants;
 }
 
+function canBindTools(bot) {
+  const runtime = bot.runtime;
+  if (runtime?.kind === 'native') return true;
+  if (!['acp','local_agent'].includes(runtime?.kind) || !uuid(runtime.device_id)) return false;
+  const devices = bot.allowed_devices;
+  return Array.isArray(devices) && (devices.length ? devices.includes(runtime.device_id) :
+    bot.home_device === runtime.device_id);
+}
+
 function renderGrants(target, bot, spaces, catalog, rows) {
   const grants = grantsByConnector(rows, bot.id);
   const member = new Set(spaces.filter(w=>w.bot_ids.includes(bot.id)).map(w=>w.id));
-  const native = bot.runtime?.kind === 'native';
+  const supported = canBindTools(bot);
   const groups = [], seen = new Set(), content = document.createDocumentFragment();
   if (!Array.isArray(catalog?.items)) throw Error();
   for (const item of catalog.items) {
@@ -56,7 +65,7 @@ function renderGrants(target, bot, spaces, catalog, rows) {
         !item.workspaces.every(uuid) || !validTools(item.tools.map(t=>t.name))) throw Error();
     seen.add(item.id);
     const prior = grants.get(item.id);
-    const available = native && item.status === 'ok' && item.transport === 'http' &&
+    const available = supported && item.status === 'ok' && item.transport === 'http' &&
       item.workspaces.some(id=>member.has(id));
     const names = available ? item.tools.map(t=>t.name).filter(name => {
       const p = Object.hasOwn(item.tool_policy, name) && item.tool_policy[name];
@@ -99,7 +108,7 @@ function renderGrants(target, bot, spaces, catalog, rows) {
   }
   if ([...grants.keys()].some(id=>!seen.has(id))) throw Error();
   target.replaceChildren(content);
-  if (!groups.length) target.textContent = native ? '暂无同一工作面内已启用的外部工具' : '本机 Agent 暂未接入';
+  if (!groups.length) target.textContent = supported ? '暂无同一工作面内已启用的外部工具' : '本机 Agent 暂未接入，请核对设备授权';
   return groups;
 }
 
@@ -316,7 +325,7 @@ export function openBotEditor(ctx) {
           if (change.tools.length) {
             await verifyOwner(owner, active);
             const latest = await API.get(path);
-            if (!valid(latest) || latest.version !== bot.version || latest.runtime?.kind !== 'native')
+            if (!valid(latest) || latest.version !== bot.version || !canBindTools(latest))
               throw Object.assign(new Error(), {status:409});
           }
           LIVE.csrf = await verifyOwner(owner, active);
