@@ -112,16 +112,19 @@ def test_export_follows_imports_redacts_and_reports(repo: Path, tmp_path: Path) 
     files = set(result["files"])
     assert {"train.py", "models/net.py", "models/blocks.py", "data/tail.py"} <= files
     assert "scratch/notes.py" not in files
-    assert "wandb_api_key: <REDACTED>" in (out / "configs/base.yaml").read_text()
-    assert "epochs: 90" in (out / "configs/base.yaml").read_text()
-    assert "Copyright (c)" in (out / "LICENSE").read_text()
-    readme = (out / "README.md").read_text()
+    config = (out / "configs/base.yaml").read_text(encoding="utf-8")
+    assert "wandb_api_key: <REDACTED>" in config
+    assert "epochs: 90" in config
+    assert "Copyright (c)" in (out / "LICENSE").read_text(encoding="utf-8")
+    readme = (out / "README.md").read_text(encoding="utf-8")
     assert "`EdgeNet`" in readme and "`encoder` = `Block(dim)`" in readme
     assert "python train.py --config configs/base.yaml" in readme
     assert "| a | b |" in readme
     assert {"path": "train.py", "kind": "本机绝对路径", "line": 6} in result["findings"]
-    assert "train.py` 第 6 行" in (out / "EXPORT_REPORT.md").read_text()
-    assert (out / "train.py").read_text() == (repo / "train.py").read_text()
+    assert "train.py` 第 6 行" in (out / "EXPORT_REPORT.md").read_text(encoding="utf-8")
+    assert (out / "train.py").read_text(encoding="utf-8") == (repo / "train.py").read_text(
+        encoding="utf-8"
+    )
     with pytest.raises(ValueError, match="outside"):
         cb.export(repo, repo / "release")
 
