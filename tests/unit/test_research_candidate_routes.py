@@ -155,3 +155,50 @@ async def test_service_checks_cannot_be_bypassed_by_agent_or_modified_draft(api,
     assert "private" not in repr(await service.get(browser, SCOPE, row.id))
     with pytest.raises(InvalidCandidate):
         await service.candidates(browser, SCOPE + "/agent:abc")
+
+
+async def test_apply_runs_the_proposal_then_accepts(api, review, monkeypatch):
+    from mantle.gateway.routes import research_apply
+
+    store, row = review
+    ran = []
+
+    async def fake_apply(request, ctx, candidate):
+        ran.append(candidate.tool)
+        return {"stop_id": "s-1"}
+
+    monkeypatch.setattr(research_apply, "apply_candidate", fake_apply)
+    path = f"candidates/{row.id}/apply"
+    api.token("experiments.read", "experiments.write")
+    assert (await api.client.post(path, json={"scope": SCOPE, "version": 1})).status_code == 401
+    api.browser()
+    stale = await api.client.post(path, json={"scope": SCOPE, "version": 7})
+    assert stale.status_code == 409 and ran == []
+    done = await api.client.post(path, json={"scope": SCOPE, "version": 1})
+    assert done.status_code == 200, done.text
+    assert done.json()["applied"] == {"stop_id": "s-1"}
+    assert done.json()["candidate"]["status"] == "accepted" and ran == ["research.run.stop"]
+    assert (await api.client.post(path, json={"scope": SCOPE, "version": 2})).status_code == 409
+
+
+async def test_apply_failure_keeps_the_candidate_pending(api, review, monkeypatch):
+    from mantle.gateway.routes import research_apply
+
+    store, row = review
+
+    async def refuse(request, ctx, candidate):
+        raise research_apply.NotApplied("对象已被修改")
+
+    monkeypatch.setattr(research_apply, "apply_candidate", refuse)
+    api.browser()
+    response = await api.client.post(
+        f"candidates/{row.id}/apply", json={"scope": SCOPE, "version": 1}
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["details"]["reason"] == "对象已被修改"
+    assert (await store.get(ME, SCOPE, row.id)).status == "pending"
+    api.browser(OTHER)
+    foreign = await api.client.post(
+        f"candidates/{row.id}/apply", json={"scope": SCOPE, "version": 1}
+    )
+    assert foreign.status_code == 404

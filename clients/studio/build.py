@@ -64,6 +64,7 @@ def main() -> None:
         "research-knowledge.js",
         "research-audit.js",
         "research-permissions.js",
+        "research-candidates.js",
         "research-management.js",
         "research-reminders.js",
         "research-report.js",

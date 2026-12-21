@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -14,6 +14,7 @@ from mantle.research.candidates import Detail, Review, Summary
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.research_candidates import PostgresCandidateStore
 from mantle.substrate.research_candidates_protocol import (
+    Candidate,
     CandidateConflict,
     CandidateDecision,
     CandidateNotFound,
@@ -97,3 +98,54 @@ async def review_candidate(
     """Accept a draft or reject it. This never runs or approves a proposed action."""
     with _errors(response):
         return await service.decide(principal, body.scope, candidate_id, body.status, body.version)
+
+
+class Apply(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    scope: str = Field(min_length=1, max_length=1024)
+    version: int = Field(strict=True, ge=1, le=2147483647)
+
+
+@router.post("/candidates/{candidate_id}/apply", openapi_extra={"x-mantle-idempotent": False})
+async def apply_candidate_route(
+    request: Request,
+    candidate_id: UUID,
+    body: Apply,
+    principal: BrowserPrincipal,
+    service: Service,
+    response: Response,
+) -> dict[str, Any]:
+    """Accept and run (m32 §4.21): the proposed action runs once through the same services people
+    use, then the candidate is marked accepted. If it cannot run, it stays pending and 422 says why."""
+    from .research_apply import NotApplied, apply_candidate
+
+    with _errors(response):
+        detail = await service.get(principal, body.scope, candidate_id)
+        if not isinstance(detail, Detail) or detail.status != "pending":
+            raise CandidateConflict
+        if detail.version != body.version:
+            raise CandidateConflict
+        row = Candidate(
+            detail.id,
+            detail.scope_id,
+            detail.bot_id,
+            detail.run_id,
+            detail.tool,
+            dict(detail.proposal),
+            detail.created_at,
+            detail.status,
+            detail.version,
+        )
+        try:
+            applied = await apply_candidate(request, principal.tenant(), row)
+        except NotApplied as error:
+            raise MantleError(
+                ErrorCode.VALIDATION_FAILED,
+                "The proposal could not be applied",
+                status_code=422,
+                details={"reason": str(error)},
+            ) from None
+        summary = await service.decide(
+            principal, body.scope, candidate_id, "accepted", body.version
+        )
+        return {"candidate": summary, "applied": applied}
