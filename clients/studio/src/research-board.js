@@ -55,8 +55,10 @@ async function boardFetch(state,selected) {
     if (!boardValid(state) || serial !== state.serial) return;
     if (result.revision !== board.revision || !Array.isArray(result.widgets) ||
         result.widgets.length !== board.definition.widgets.length ||
-        result.widgets.some((w,i) => !Array.isArray(w.cells) || w.type !== board.definition.widgets[i].type ||
-          !Array.isArray(w.warnings) || w.cells.some(c => !c || typeof c.metric !== 'string'))) throw new Error();
+        result.widgets.some((w,i) => board.definition.widgets[i].type === 'query'
+          ? !['frame','series','results'].includes(w.kind)
+          : !Array.isArray(w.cells) || w.type !== board.definition.widgets[i].type ||
+            !Array.isArray(w.warnings) || w.cells.some(c => !c || typeof c.metric !== 'string'))) throw new Error();
     state.widgets = result.widgets;
     state.updated = new Date().toLocaleTimeString('zh-CN',{hour12:false});
   } catch {
@@ -170,7 +172,8 @@ function liveBoardPanel() {
   const shell = content => `<div class="pad" data-live-board>${content}</div>`;
   if (!current) {
     const text = !liveResearchScope() ? '请选择科研项目' : !state || state.busy ? '正在读取看板…' : state.error || '这个项目还没有看板';
-    return shell(`<div class="btool"><b>实验看板</b>${refresh}</div><p class="small muted" role="status">${text}</p>`);
+    const make = liveResearchScope() && state && !state.busy ? `<button class="btn sm2" data-board-new>${ic('plus',14)}新建看板</button>` : '';
+    return shell(`<div class="btool"><b>实验看板</b>${refresh}${make}</div><p class="small muted" role="status">${text}</p>`);
   }
   const baselines = liveBaselines();
   const selected = liveBoardBaselineId();
@@ -180,7 +183,7 @@ function liveBoardPanel() {
   const eligible = new Map(liveResearchRuns().map(row => [row.run_id,row]));
   const shortcuts = new Map();
   for (const widget of widgets) {
-    for (const cell of widget.cells) {
+    for (const cell of widget.cells || []) {
       const run = eligible.get(cell.run_id), v = run && liveResearchVariant(run.variant_id);
       if (!v || cell.source?.kind !== 'run' || !Number.isFinite(cell.value) ||
           !Number.isSafeInteger(cell.step) || cell.step !== run.step) continue;
@@ -189,12 +192,17 @@ function liveBoardPanel() {
     }
   }
   const tiles = [], charts = [];
-  widgets.forEach((w,i) => (w.type === 'tile' ? tiles : charts).push(boardWidget(w,current.definition.widgets[i])));
+  widgets.forEach((w,i) => {
+    const def = current.definition.widgets[i];
+    if (def.type === 'query') (w.view === 'tile' ? tiles : charts).push(queryWidget(w,def));
+    else (w.type === 'tile' ? tiles : charts).push(boardWidget(w,def));
+  });
   return shell(`<div class="btool"><label class="small muted" for="liveBoardSel">看板</label>
     <select id="liveBoardSel" class="chip laysel" data-board-select ${lock?'disabled':''}>${boardPicker}</select>
     <span class="small muted">${current.designed_by?.kind === 'bot'?'Bot 设计 · ':''}定义 v${esc(current.revision)}</span>
     <span class="small muted num" style="margin-left:auto">${state.updated?'更新于 '+esc(state.updated):''}</span>${refresh}
-    <button class="btn sm2" disabled title="需先核实项目群聊的归属">让助手改看板</button></div>
+    <button class="btn sm2" data-board-edit ${lock?'disabled':''}>${ic('pen',14)}编辑</button>
+    <button class="btn sm2" data-board-new ${lock?'disabled':''}>${ic('plus',14)}新建</button></div>
     <p class="small muted" style="margin:6px 0 12px">刷新按定义读取运行数据，不调用模型。${S.autoRef?'每 5 分钟自动刷新。':''}
     <button class="link" data-act="autoRef">${S.autoRef?'关闭':'开启'}自动刷新</button></p>
     <div class="bsel"><span class="small muted">${ic('flag',14)} 对比基线</span>

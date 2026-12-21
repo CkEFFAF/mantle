@@ -1388,3 +1388,10 @@ ol.mst{margin:0;padding:0;list-style:none;display:grid;gap:0}ol.mst li{display:g
 .codetab td{padding:0 10px;vertical-align:top;white-space:pre}
 .codetab .ln{color:var(--muted,#9ca3af);text-align:right;user-select:none;width:1%;border-right:1px solid var(--line)}
 @media (max-width:640px){.codeov{inset:0;border-radius:0}}
+/* composable board editor (m32 §4.20) */
+.qedit{border:1px solid var(--line);border-radius:10px;padding:8px 12px 10px;margin:10px 0}
+.qedit legend input{font-weight:600;min-width:220px}
+.qedit label{display:inline-flex;align-items:center;gap:4px}
+.qchips{display:flex;flex-wrap:wrap;gap:4px 12px;max-height:180px;overflow:auto;padding:6px 0}
+.qchips label{white-space:nowrap}
+.ptab.heat td,.ptab.heat th{padding:2px 6px;text-align:center}
