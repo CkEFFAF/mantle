@@ -1,0 +1,306 @@
+const base='/v1/connectors';
+const statusLabels={ok:'正常',auth_required:'认证失败',unreachable:'无法连接',disabled:'未启用'};
+const actions=[
+  ['', '选择动作类别'],['read','读取'],['record.write','写入记录'],['external.send','对外发送'],
+  ['files.write','写入文件'],['spend','支出'],['delete','删除'],
+];
+const decisions=[['','默认'],['allow','允许'],['ask','询问'],['deny','禁止']];
+const dateLabel=value=>value && Number.isFinite(Date.parse(value))?new Date(value).toLocaleString('zh-CN'):'—';
+const isId=value=>typeof value==='string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+const path=id=>base+'/'+encodeURIComponent(id);
+const status=value=>Object.hasOwn(statusLabels,value)?statusLabels[value]:'未知状态';
+const option=(value,label,current,esc)=>`<option value="${esc(value)}" ${value===current?'selected':''}>${esc(label)}</option>`;
+
+function parseConnector(value,expected) {
+  if (!isId(value?.id) || (expected && expected!==value.id) || !Number.isSafeInteger(value.version) ||
+      value.version<1 || value.transport!=='http' || typeof value.name!=='string' ||
+      typeof value.url!=='string' || !['none','bearer'].includes(value.auth_kind) ||
+      !Object.hasOwn(statusLabels,value.status) || !Array.isArray(value.workspaces) ||
+      !value.workspaces.every(isId) || !Array.isArray(value.tools) ||
+      !value.tools.every(tool=>typeof tool.name==='string' && typeof tool.description==='string' &&
+        /^[0-9a-f]{64}$/.test(tool.input_schema_hash)) ||
+      !value.tool_policy || !value.suggestions) throw Error();
+  return value;
+}
+
+export function mount(root,{ws,active,API,spaces,esc,ic,mgH,sgroup,srow}) {
+  const workspaces=Object.values(spaces||{}).filter(row=>isId(row.id));
+  const workspaceId=spaces?.[ws]?.id;
+  let rows=null, detail=null, changes=null, adding=false, busy=false, confirmDelete=false;
+  let notice='', error='';
+  const button=(label,action,classes='',extra='')=>
+    `<button type="button" class="btn sm2 ${classes}" data-connector-action="${action}" ${busy?'disabled':''} ${extra}>${label}</button>`;
+  const workspaceOptions=(ids)=>workspaces.map(row=>
+    `<label class="small"><input type="checkbox" name="workspace" value="${esc(row.id)}" ${ids.includes(row.id)?'checked':''}> ${esc(row.title)}</label>`).join(' ') ||
+    '<span class="small muted">暂无工作面</span>';
+  const workspacesFrom=form=>new FormData(form).getAll('workspace');
+  const support='发现 HTTPS MCP 工具，管理工作面分配和工具策略。Bot 调用待接入。';
+  const unacknowledged=()=>changes?.filter(change=>!change.acknowledged) || [];
+
+  function renderList() {
+    if (!rows) return '';
+    const visible=ws==='all'?rows:rows.filter(row=>row.workspaces.includes(workspaceId));
+    return `<div class="tablewrap"><table class="ptab">
+      <thead><tr><th scope="col">连接器</th><th scope="col">方式</th><th scope="col" class="r">工具</th>
+        <th scope="col">工作面</th><th scope="col">最近</th><th scope="col">状态</th></tr></thead>
+      <tbody>${visible.map(row=>`<tr><th scope="row"><button type="button" class="link" data-connector-action="open"
+        data-id="${esc(row.id)}" ${busy?'disabled':''}>${esc(row.name)}</button></th>
+        <td class="small">远程 · ${row.auth_kind==='bearer'?'Bearer':'无认证'}</td><td class="r num">${row.tools.length}</td>
+        <td class="small">${row.workspaces.map(id=>esc(workspaces.find(w=>w.id===id)?.title || '工作面已不可用')).join('、') || '—'}</td>
+        <td class="small muted">${esc(dateLabel(row.checked_at))}</td>
+        <td><span class="pill2 ${row.status==='ok'?'run':row.status==='unreachable'||row.status==='auth_required'?'f-open':''}">${status(row.status)}</span></td>
+      </tr>`).join('') || '<tr><td colspan="6" class="small muted">此范围暂无连接器</td></tr>'}</tbody></table></div>`;
+  }
+
+  function renderAdd() {
+    return `<form data-connector-form="add" autocomplete="off">${sgroup('添加连接器',
+      srow('名称','',`<input class="field" name="name" aria-label="名称" maxlength="40" required>`)+
+      srow('HTTPS 地址','填写服务器地址和路径',`<input class="field" name="url" aria-label="HTTPS 地址" type="url" maxlength="3072" required>`)+
+      srow('认证','',`<select class="field" name="auth" aria-label="认证"><option value="none">无认证</option><option value="bearer">Bearer</option></select>`)+
+      srow('Bearer 令牌','仅提交给 Mantle 服务端',`<input class="field" name="secret" aria-label="Bearer 令牌" type="password"
+        autocomplete="new-password" maxlength="8192" disabled>`)+
+      srow('工作面','',workspaceOptions(workspaceId?[workspaceId]:[]))+
+      srow('','',`${button('取消','close')} <button class="btn sm2 primary" ${busy?'disabled':''}>添加并发现工具</button>`))}</form>`;
+  }
+
+  function renderTool(tool,index) {
+    const saved=Object.hasOwn(detail.tool_policy,tool.name)?detail.tool_policy[tool.name]:{};
+    const proposed=Object.hasOwn(detail.suggestions,tool.name)?detail.suggestions[tool.name]:{};
+    const configured=saved?.action_class;
+    const selected=configured || proposed?.action_class || '';
+    const actionOptions=actions.some(([value])=>value===selected)?actions:[...actions,[selected,selected]];
+    const disabled=busy || detail.status!=='ok' || !changes || unacknowledged().length>0;
+    return srow(esc(tool.name),esc(tool.description),`<form data-connector-form="tool" data-index="${index}">
+      <label class="small"><input name="enabled" type="checkbox" ${saved?.enabled?'checked':''} ${disabled?'disabled':''}> 启用</label>
+      <select class="field" name="action" aria-label="动作类别" ${disabled?'disabled':''}>
+        ${actionOptions.map(([value,label])=>option(value,label,selected,esc)).join('')}</select>
+      <select class="field" name="decision" aria-label="决定" ${disabled?'disabled':''}>
+        ${decisions.map(([value,label])=>option(value,label,(configured?saved?.decision:proposed?.decision)||'',esc)).join('')}</select>
+      <button class="btn sm2" ${disabled?'disabled':''}>确认策略</button></form>`);
+  }
+
+  function renderDetails() {
+    const pending=unacknowledged();
+    const changeSummary=pending.map(change=>[ ['新增',change.added],['移除',change.removed],['参数变化',change.changed] ]
+      .filter(([,names])=>names.length).map(([label,names])=>label+'：'+names.join('、')).join(' · '));
+    const pendingBlock=changes===null?sgroup('工具变更',srow('','',button('重新读取目录变更','retry-changes'))):pending.length?
+      sgroup('工具变更',srow('待确认',changeSummary.map(esc).join('<br>'),
+        button('确认目录变更','acknowledge','',detail.status==='ok'?'':'disabled'))):'';
+    const remove=confirmDelete?button('确认删除','remove','danger')+' '+button('取消删除','cancel-delete'):button('删除','ask-delete','danger');
+    return sgroup(esc(detail.name),
+      srow('HTTPS 地址','',`<span class="small" style="overflow-wrap:anywhere;min-width:0">${esc(detail.url)}</span>`)+
+      srow('检查','',`${button('刷新工具目录','refresh')} ${button('测试连通性','test')}`)+
+      srow('范围','',`<form data-connector-form="workspaces">${workspaceOptions(detail.workspaces)}
+        <button class="btn sm2" ${busy?'disabled':''}>保存工作面</button></form>`)+
+      srow('管理','',`${remove} ${button('关闭详情','close')}`))
+      +pendingBlock+sgroup('工具策略',detail.tools.map(renderTool).join('') || srow('暂无工具','',''));
+  }
+
+  function paint() {
+    if (!active()) return;
+    const header=mgH('连接器（MCP）',support,
+      rows?button(ic('plus',14)+'添加连接器','add','primary',ws!=='all'&&!workspaceId?'disabled':''):'');
+    root.innerHTML=header+
+      (error?`<p class="small" role="alert">${esc(error)}</p>`:'')+
+      (notice?`<p class="small muted" role="status">${esc(notice)}</p>`:'')+
+      (busy?'<p class="small muted" role="status">正在处理…</p>':'')+
+      (!rows && !busy?button('重试','reload'):'')+
+      renderList()+(adding?renderAdd():detail?renderDetails():'');
+  }
+
+  async function load() {
+    const response=await API.get(base);
+    if (!Array.isArray(response?.items)) throw Error();
+    rows=response.items.map(item=>parseConnector(item));
+  }
+
+  function replace(value,id) {
+    const row=parseConnector(value,id);
+    rows=rows.some(item=>item.id===row.id)?rows.map(item=>item.id===row.id?row:item):[...rows,row];
+    return row;
+  }
+
+  async function loadChanges() {
+    const items=await API.get(path(detail.id)+'/changes');
+    if (!Array.isArray(items) || !items.every(item=>item.connector_id===detail.id &&
+        typeof item.acknowledged==='boolean' && ['added','removed','changed'].every(key=>
+          Array.isArray(item[key]) && item[key].every(name=>typeof name==='string')))) throw Error();
+    changes=items;
+  }
+
+  async function run(operation) {
+    if (!active() || busy) return;
+    busy=true;
+    error=notice='';
+    paint();
+    try {
+      await operation();
+    } catch (failure) {
+      if (!active()) return;
+      if (failure?.status===409 && (detail || !adding)) {
+        detail=null;
+        changes=null;
+        await load().catch(()=>{rows=null});
+        error='连接器已更新，请重新打开后再试。';
+      } else if (failure?.status===404) {
+        detail=null;
+        changes=null;
+        await load().catch(()=>{rows=null});
+        error='连接器或工作面已不可用。';
+      } else if (failure?.status===409) error='连接器名称已存在。';
+      else if (failure?.status===422) error='无法保存，请检查地址、认证或工具策略。';
+      else if (failure?.status===502) error='无法发现工具，请检查连接器地址。';
+      else error='连接器操作失败，请重试。';
+    } finally {
+      busy=false;
+      paint();
+    }
+  }
+
+  root.addEventListener('change',event=>{
+    const select=event.target;
+    if (!select.matches('form[data-connector-form="add"] select[name="auth"]')) return;
+    const field=select.form.elements.secret;
+    field.disabled=select.value!=='bearer';
+    field.required=!field.disabled;
+    if (field.disabled) field.value='';
+  });
+  root.addEventListener('submit',event=>{
+    const form=event.target;
+    event.preventDefault();
+    if (!active() || busy) return;
+    const kind=form.dataset.connectorForm;
+    if (kind==='add') {
+      const {name,url,auth,secret}=form.elements;
+      const body={name:name.value.trim(),url:url.value.trim(),auth_kind:auth.value,workspaces:workspacesFrom(form)};
+      const token=secret.value;
+      secret.value='';
+      try {
+        const address=new URL(body.url);
+        if (address.protocol!=='https:' || address.username || address.password || /[?#]/.test(body.url)) throw Error();
+      } catch {
+        error='请填写 HTTPS 地址，移除其中的账号、查询参数或片段。';
+        paint();
+        return;
+      }
+      if (auth.value==='bearer') body.secret=token;
+      void run(async()=>{
+        try {
+          const created=await API.post(base,body);
+          if (!active()) return;
+          const row=replace(created);
+          adding=false;
+          if (ws==='all'||row.workspaces.includes(workspaceId)) {
+            detail=row;
+            await loadChanges();
+          }
+          notice='连接器已添加。';
+        } finally {
+          delete body.secret;
+        }
+      });
+    }
+    if (!detail) return;
+    const current=detail, version=current.version;
+    if (kind==='workspaces') {
+      const workspaces=workspacesFrom(form);
+      void run(async()=>{
+        const updated=await API.patch(path(current.id),{version,workspaces});
+        if (!active()) return;
+        const row=replace(updated,current.id);
+        detail=ws==='all'||row.workspaces.includes(workspaceId)?row:null;
+        notice='工作面分配已保存。';
+      });
+    } else if (kind==='tool' && current.status==='ok' && changes && !unacknowledged().length) {
+      const tool=current.tools[Number(form.dataset.index)];
+      if (!tool) return;
+      const {enabled,action,decision}=form.elements;
+      if (!action.value && (enabled.checked || decision.value)) {
+        error='请为工具选择动作类别。';
+        paint();
+        return;
+      }
+      const review={name:tool.name,input_schema_hash:tool.input_schema_hash,
+        policy:{enabled:enabled.checked,action_class:action.value||null,decision:decision.value||null}};
+      void run(async()=>{
+        const updated=await API.patch(path(current.id),{version,tool_reviews:[review],acknowledge_changes:true});
+        if (!active()) return;
+        detail=replace(updated,current.id);
+        notice='工具策略已确认。';
+      });
+    }
+  });
+
+  root.addEventListener('click',event=>{
+    const target=event.target.closest('[data-connector-action]');
+    if (!target || !active() || busy) return;
+    const action=target.dataset.connectorAction;
+    if (['add','close','ask-delete','cancel-delete'].includes(action)) {
+      error=notice='';
+      if (action==='add'||action==='close') {
+        adding=action==='add';
+        detail=changes=null;
+      }
+      confirmDelete=action==='ask-delete';
+      paint();
+      if (adding) root.querySelector('input[name="name"]')?.focus();
+      return;
+    }
+    if (action==='reload') return void run(load);
+    if (action==='open' && isId(target.dataset.id)) {
+      const id=target.dataset.id;
+      if (!rows.some(row=>row.id===id && (ws==='all'||row.workspaces.includes(workspaceId)))) return;
+      adding=confirmDelete=false;
+      detail=changes=null;
+      return void run(async()=>{
+        const current=await API.get(path(id));
+        if (!active()) return;
+        const row=replace(current,id);
+        if (ws!=='all' && !row.workspaces.includes(workspaceId)) {
+          error='此连接器已移出当前工作面。';
+          return;
+        }
+        detail=row;
+        await loadChanges();
+      });
+    }
+    if (!detail) return;
+    const {id,version}=detail, url=path(id);
+    if (action==='retry-changes') {
+      void run(loadChanges);
+    } else if (action==='refresh') {
+      changes=null;
+      void run(async()=>{
+        const updated=await API.post(url+'/refresh',{version});
+        if (!active()) return;
+        detail=replace(updated,id);
+        await loadChanges();
+        notice='目录检查结果：'+status(detail.status)+'。';
+      });
+    } else if (action==='test') {
+      void run(async()=>{
+        const result=await API.post(url+'/test',{version});
+        notice='连通性测试：'+status(result.status)+
+          (result.status==='ok'&&Number.isSafeInteger(result.tool_count)?' · '+result.tool_count+' 个工具':'')+'。';
+      });
+    } else if (action==='acknowledge' && detail.status==='ok' && unacknowledged().length) {
+      void run(async()=>{
+        const updated=await API.patch(url,{version,acknowledge_changes:true});
+        if (!active()) return;
+        detail=replace(updated,id);
+        await loadChanges();
+        notice='目录变更已确认。';
+      });
+    } else if (action==='remove' && confirmDelete) {
+      void run(async()=>{
+        await API.req('DELETE',url+'?version='+version);
+        if (!active()) return;
+        rows=rows.filter(item=>item.id!==id);
+        detail=changes=null;
+        confirmDelete=false;
+        notice='连接器已删除。';
+      });
+    }
+  });
+  void run(load);
+}
