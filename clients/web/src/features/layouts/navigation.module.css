@@ -64,6 +64,7 @@
 .block h3 { display: flex; align-items: center; gap: 6px; margin: 0 6px 6px; color: var(--muted); font-size: 12px; font-weight: 500; }
 .block h3 em { font-style: normal; font-size: 11px; padding: 0 6px; border-radius: 8px; background: var(--subtle); color: var(--ink); }
 .block h3 button { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; border: 0; background: none; color: var(--accent, var(--primary)); font: inherit; cursor: pointer; }
+.block h3 button + button { margin-left: 0; }
 .bot { position: relative; }
 .bot[data-state=waiting] small { color: var(--warning); }
 .pulse { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--success); margin-right: 4px; animation: dot 1.4s ease-in-out infinite; }

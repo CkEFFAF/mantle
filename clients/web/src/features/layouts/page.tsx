@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { hashKey, useQuery } from '@tanstack/react-query'
 import { Link, lazyRouteComponent, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { ArrowUpRight, CalendarDays, Check, GraduationCap, PanelLeft, Microscope, PanelsTopLeft, Pencil, Plus } from 'lucide-react'
 import { useEffect, useLayoutEffect, useState } from 'react'
@@ -81,7 +81,8 @@ function Sidebar({ ctx, bots, projects, store, active, toggle }: Directory & { s
         {zh ? '工作面' : 'Workspaces'}<small>{pinned.length + 3}</small>
         <button type="button" onClick={() => create(true)} title={zh ? '新建工作面' : 'Create workspace'}
           aria-label={zh ? '新建工作面' : 'Create workspace'}><Plus size={15} /></button>
-        <button type="button" onClick={toggle} aria-label={zh ? '收起左栏' : 'Collapse sidebar'}><PanelLeft size={16}/></button>
+        <button type="button" onClick={toggle} aria-expanded aria-controls="workspace-sidebar"
+          aria-label={zh ? '收起左栏' : t('start.collapse')}><PanelLeft size={16}/></button>
       </div>
       <Spaces ctx={ctx} named={active} />
       {pinned.map(({ item, space }) => {
@@ -192,19 +193,23 @@ function Desktop({ ctx, layouts, open, mobile, preferred, handoff, layout, sideb
     const choices = kind ? layouts.map(item => item.is_default && starterSpace(item.tree) !== kind
       ? { ...item, is_default: false } : item) : layouts
     const workspace = workspaceStore(key, fallback, choices, mobile || !!handoff, named, !!kind && !mobile)
-    // An untouched classic starter still has its chat inside the grid. Project
-    // only this exact preset onto the new desktop. Keep custom layouts intact.
     const tree = handoff?.packet.layout?.tree
     if (isTree(tree)) workspace.setState({ tree, saved: undefined, focus: firstGroup(tree).active })
     if (layout && !named) workspace.getState().load(layouts.find((item) => item.id === layout))
     if (mobile && kind === 'daily' && tabs(workspace.getState().tree).includes('tasks')) workspace.setState({ focus: 'tasks' })
     const state = workspace.getState()
-    // The learning starter also matches the selectable chapters-and-visuals preset.
-    // A local preset selection has no saved layout and should resume as chosen.
-    if (!mobile && kind && !tree && (kind !== 'learning' || state.saved) &&
-      JSON.stringify(state.tree) === JSON.stringify(starterLayout(kind))) {
-      workspace.setState({ tree: fallback, focus: firstGroup(fallback).active,
-        saved: state.saved && { ...state.saved, tree: fallback } })
+    if (!mobile && kind && !tree && state.saved &&
+      hashKey([state.saved.tree]) === hashKey([starterLayout(kind)])) {
+      if (kind === 'learning' && !named && state.saved.is_default &&
+        hashKey([state.tree]) === hashKey([state.saved.tree])) {
+        // Learning onboarding opens the shelf.
+        workspace.setState({ tree: fallback, focus: firstGroup(fallback).active,
+          saved: { ...state.saved, tree: fallback } })
+      } else if (kind !== 'learning' && hashKey([state.tree]) === hashKey([fallback])) {
+        // Older Web builds cached the projected default under the saved layout ID.
+        // Local preset selections have no saved ID.
+        workspace.getState().load(state.saved)
+      }
     }
     return workspace
   })

@@ -310,7 +310,8 @@ function Workbench({ children }: { children: ReactNode }) {
       : path.startsWith('/bots') ? 'bots' : 'overview'
 
   return <TransferFeed.Provider value={transferFeed}><workspaceContext.Provider value={{ companion, tool, settings, openTool, connection, presence, typing, panelEvents, recent, readings, noteDrafts, watchChat, watchBot, drafts, changeDraft, inspect: () => setPicking(true), search: () => setSearching(true), openNew: (initialBot, project, prompt) => setNewChat({ initialBot, project, prompt }) }}>
-    <div className={settings.active ? styles.behindSettings : styles.host} inert={settings.active}>
+    <div className={settings.active ? styles.behindSettings : styles.host} inert={settings.active}
+      aria-hidden={settings.active || undefined}>
     {panels ? <div data-mantle-workspace>{children}</div> : <div className={styles.workspace} data-mobile={mobile || undefined} data-secondary={secondary || undefined} data-mantle-workspace data-home={path === '/' || undefined}>
       <WorkbenchNav />
       {!secondary && (!mobile || path === '/') && <WorkspaceSidebar />}
@@ -348,7 +349,8 @@ function Workbench({ children }: { children: ReactNode }) {
     </div>}
     {enabled && !panels && !picking && <Assistant />}
     </div>
-    {settings.page && <div className={settings.active ? styles.host : styles.parked} inert={!settings.active}>
+    {settings.page && <div className={settings.active ? styles.host : styles.parked} inert={!settings.active}
+      aria-hidden={!settings.active || undefined}>
       <Suspense fallback={<Loading />}><Settings page={settings.page} /></Suspense>
     </div>}
     {enabled && picking && <Suspense fallback={null}><Picker close={() => setPicking(false)} /></Suspense>}

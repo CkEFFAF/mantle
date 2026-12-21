@@ -50,7 +50,8 @@ export function CompactSide({ ctx, toggle }: SidebarState & { ctx: Context }) {
   const { settings } = useWorkbench()
   const { t, i18n } = useTranslation()
   return <aside className={s.rail}>
-    <button onClick={toggle} aria-label={i18n.language.startsWith('zh') ? '展开左栏' : 'Expand sidebar'}><PanelLeft size={18} /></button>
+    <button type="button" onClick={toggle} aria-expanded={false}
+      aria-label={i18n.language.startsWith('zh') ? '展开左栏' : t('start.expand')}><PanelLeft size={18} /></button>
     <Spaces ctx={ctx} collapsed />
     <button onClick={() => settings.open()} aria-label={t('m2.settings')}><Settings2 size={18} /></button>
   </aside>

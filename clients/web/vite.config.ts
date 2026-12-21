@@ -8,13 +8,18 @@ const gateway = process.env.MANTLE_WEB_GATEWAY ?? 'http://127.0.0.1:8000'
 
 export default defineConfig({
   plugins: [react(), pdfFrame(), {
-    name: 'serve-study-sandbox',
+    name: 'serve-sandbox-documents',
     apply: 'serve',
     configureServer(server) {
       // Keep Vite's HMR preamble out of the hash-locked iframe document.
-      const file = '/src/features/learning/learning.html'
+      const documents = new Set([
+        '/src/features/learning/learning.html',
+        '/src/features/surfaces/example.html',
+        '/src/features/surfaces/workbench.html',
+      ])
       server.middlewares.use((request, response, next) => {
-        if (request.method !== 'GET' || request.url?.split('?')[0] !== file ||
+        const file = request.url?.split('?')[0]
+        if (request.method !== 'GET' || !file || !documents.has(file) ||
           !request.headers.accept?.includes('text/html')) return next()
         readFile(resolve(server.config.root, file.slice(1)), (error, data) => {
           if (error) return next(error)
@@ -25,6 +30,9 @@ export default defineConfig({
       })
     },
   }],
+  // The Git worker opens after the user picks a folder. Prebundle its imports so
+  // dependency discovery on first use cannot reload the page and lose that handle.
+  optimizeDeps: { include: ['buffer', 'diff', 'isomorphic-git'] },
   server: {
     host: '127.0.0.1',
     proxy: {

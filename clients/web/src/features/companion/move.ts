@@ -6,11 +6,14 @@ import type { Point, useCompanion } from './state'
 
 type Controller = ReturnType<typeof useCompanion>
 
-function readFrame() {
+function readFrame(composer?: Element | null) {
   const viewport = window.visualViewport
   const height = viewport ? Math.min(innerHeight, viewport.height + viewport.offsetTop) : innerHeight
   const tabs = document.querySelector('[data-mobile-tabs]')?.getBoundingClientRect()
-  return { width: innerWidth, height, bottom: tabs?.height ? Math.max(0, height - tabs.top) : 0 }
+  const input = composer?.getBoundingClientRect()
+  const inputTop = input?.height && input.bottom > 0 ? input.top : height
+  const safeBottom = Math.min(height, tabs?.height ? tabs.top : height, inputTop)
+  return { width: innerWidth, height, bottom: Math.max(0, height - safeBottom) }
 }
 
 export function useMove(controller: Controller, docked: boolean) {
@@ -23,7 +26,7 @@ export function useMove(controller: Controller, docked: boolean) {
   const moved = useRef(false)
   const swingTimer = useRef<number | undefined>(undefined)
   const [live, setLive] = useState<Point>()
-  const [frame, resize] = useState(readFrame)
+  const [frame, resize] = useState(() => readFrame())
   const box = limits(frame.width, frame.height, mobile, frame.bottom)
   const device = mobile ? 'phone' : 'desktop'
   const [inset, setInset] = useState(0)
@@ -43,19 +46,38 @@ export function useMove(controller: Controller, docked: boolean) {
   const p = live ? contain(live, box) : position(prefs[device], box, docked ? inset : 0, mobile)
   const reset = () => update({ [device]: undefined })
   useLayoutEffect(() => {
-    const fit = () => resize(readFrame())
+    let composer: Element | null = null
+    const fit = () => {
+      const next = readFrame(composer)
+      resize(old => old.width === next.width && old.height === next.height && old.bottom === next.bottom ? old : next)
+    }
     const viewport = window.visualViewport
     const tabs = document.querySelector('[data-mobile-tabs]')
-    const observer = tabs ? new ResizeObserver(fit) : undefined
-    if (tabs) observer?.observe(tabs)
+    const observer = new ResizeObserver(fit)
+    if (tabs) observer.observe(tabs)
+    const workspace = mobile ? document.querySelector('[data-mantle-workspace]') : null
+    const watchComposer = () => {
+      const next = workspace?.querySelector('[data-chat-composer]') ?? null
+      if (composer === next) return
+      if (composer) observer.unobserve(composer)
+      if (next) observer.observe(next)
+      composer = next
+      fit()
+    }
+    const watch = workspace ? new MutationObserver(watchComposer) : undefined
+    if (workspace) watch?.observe(workspace, { subtree: true, childList: true })
+    watchComposer()
     fit()
     window.addEventListener('resize', fit)
+    if (workspace) window.addEventListener('scroll', fit, true)
     viewport?.addEventListener('resize', fit)
     viewport?.addEventListener('scroll', fit)
     return () => {
-      observer?.disconnect()
+      observer.disconnect()
+      watch?.disconnect()
       window.clearTimeout(swingTimer.current)
       window.removeEventListener('resize', fit)
+      window.removeEventListener('scroll', fit, true)
       viewport?.removeEventListener('resize', fit)
       viewport?.removeEventListener('scroll', fit)
     }

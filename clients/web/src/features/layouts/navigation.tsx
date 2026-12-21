@@ -4,6 +4,7 @@ import { CalendarDays, GraduationCap, Microscope, PanelsTopLeft, Plus, Settings2
 import { useTranslation } from 'react-i18next'
 import { Brand } from '../../ui/brand'
 import { Loading } from '../../ui/workspace'
+import { ArchiveButton } from '../conversations/archive'
 import { AutoBadge } from '../surfaces/navigation'
 import { ProfileButton } from '../surfaces/tools'
 import { useViewer } from '../auth/viewer'
@@ -68,7 +69,9 @@ export function Activity({ bots, ctx }: Pick<Directory, 'bots' | 'ctx'>) {
     </section>
     <section className={styles.block}>
       <h3>{zh ? '会话' : 'Conversations'}{ctx.chats.length > 0 && <em>{ctx.chats.length}</em>}
-        <button type="button" onClick={() => openNew()}><Plus size={13} />{zh ? '新建' : 'New'}</button></h3>
+        <button type="button" onClick={() => openNew()}><Plus size={13} />{zh ? '新建' : 'New'}</button>
+        {!ctx.scope && <ArchiveButton />}
+      </h3>
       {chats.map(chat => {
         const bot = bots.find(item => chat.bot_ids.includes(item.id))
         return <Link key={chat.id} className={styles.chat} to="/workspace" search={{ scope: ctx.scope, space: ctx.space, open: 'chat:' + chat.id }}>
