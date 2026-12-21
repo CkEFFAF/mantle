@@ -35,9 +35,28 @@ def test_connector_events_carry_only_identifiers_and_counts() -> None:
         validate_event_payload("connector.tools_changed", {**updated, "changed": 201})
 
 
+@pytest.mark.parametrize("operation", ["created", "replaced", "revoked"])
+def test_grant_audit_exposes_only_resource_ids_and_operation(operation: str) -> None:
+    kind = "bot.connector.changed"
+    payload: dict[str, JsonValue] = {
+        "bot_id": _REFERENCE,
+        "connector_id": _REFERENCE,
+        "grant_id": _REFERENCE,
+        "operation": operation,
+    }
+    assert validate_event_payload(kind, payload) == payload
+    for key in ("endpoint", "tool_parameters", "tools", "url", "result"):
+        with pytest.raises(EventValidationError):
+            validate_event_payload(kind, {**payload, key: "untrusted"})
+    for key in payload:
+        with pytest.raises(EventValidationError):
+            validate_event_payload(kind, {**payload, key: "invalid"})
+
+
 def test_m26_event_types_have_closed_json_schemas() -> None:
     assert set(EVENT_SCHEMAS) == {
         "connector.changed",
+        "bot.connector.changed",
         "connector.tools_changed",
         "user.registered",
         "user.verified",

@@ -105,6 +105,12 @@
 - `bot_duties`：`owner_*`、`bot_id`、`duty`，唯一 `(owner_id, duty)`；任务表加 `kind='duty'`、`duty`、`subject jsonb`、`input jsonb`、`output jsonb`。
 - 记忆可读范围与敏感度按 W-06。
 
+### 6.1 B-05 绑定存储（实际迁移 0094）
+
+`bot_connectors` 仅允许个人属主。Bot 和连接器均通过带属主的复合外键关联。任一资源删除时级联撤销。每个 Bot 与连接器最多一行，新增、替换使用注入的 IdSource 生成新的 `grant_id`，替换和删除须匹配当前授权 ID，删除后重建不能沿用旧授权。写事务锁定连接器并核对当前版本与选择的已启用工具。授权和审计同事务提交，审计写失败回滚操作。事件 `bot.connector.changed` 只含 `bot_id`、`connector_id`、`grant_id` 以及 `operation`（created / replaced / revoked）。不记录参数、地址、凭据、工具清单或内容。
+
+0094 的降级会移除绑定表，重新升级不自动恢复任何已授予的连接器。回退前须有完整可恢复备份，避免旧授权被无意恢复。
+
 ## 7. 接口
 
 - `GET/PATCH /v1/bots/{id}`：增加 `executor`、`skills`、`connectors`、`duties` 字段（`PATCH` 带 `version`）。

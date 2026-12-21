@@ -27,6 +27,7 @@ from mantle.substrate.actions import PostgresActionStore
 from mantle.substrate.agents import PostgresAgentStore
 from mantle.substrate.auth import PostgresTokenStore
 from mantle.substrate.automation_overview import PostgresAutomationOverviewStore
+from mantle.substrate.bot_connectors import PostgresBotConnectorStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.calendar_feeds import PostgresFeedStore
 from mantle.substrate.captures import PostgresCaptureStore
@@ -523,6 +524,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         for cls in scope_classes
         | {
             PostgresEventLog,
+            PostgresBotConnectorStore,
             PostgresConnectorStore,
             PostgresTokenStore,
             PostgresDeviceRegistry,
@@ -637,6 +639,9 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_GROUP_QUERIES
         | TENANT_SCOPE_QUERIES
         | TENANT_RECORD_QUERIES
+        | {  # test_bot_connector_store.py
+            f"PostgresBotConnectorStore.{name}" for name in ("list", "get", "put", "delete")
+        }
         | {  # test_connector_store.py
             f"PostgresConnectorStore.{name}"
             for name in (

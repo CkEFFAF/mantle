@@ -394,6 +394,15 @@ class _ConnectorEvent(BaseModel):
     operation: Literal["created", "updated", "refreshed", "deleted"]
 
 
+class _BotConnectorEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    bot_id: UUID
+    connector_id: UUID
+    grant_id: UUID
+    operation: Literal["created", "replaced", "revoked"]
+
+
 class _ConnectorToolChange(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
@@ -416,6 +425,7 @@ _EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
     {
         "connector.changed": _ConnectorEvent,
         "connector.tools_changed": _ConnectorToolChange,
+        "bot.connector.changed": _BotConnectorEvent,
         "user.registered": _UserPayload,
         "user.verified": _UserPayload,
         "user.approved": _UserPayload,
