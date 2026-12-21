@@ -7,12 +7,13 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from .. import features
 from ..acp import configured_agents
 from ..files import OperationError
 from ..storage import atomic_write
 from .sandbox import supported
 
-FEATURE = "agents.v1"
+FEATURE = features.AGENT_CATALOG
 CATALOG = tomllib.loads(Path(__file__).with_suffix(".toml").read_text("utf8"))
 
 

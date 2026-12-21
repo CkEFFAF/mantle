@@ -20,21 +20,15 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from mantle_protocol.model_completion import (
-    MODEL_COMPLETE,
-    LocalCompletionRequest,
-    model_id_feature,
-)
-from pydantic import ValidationError
-
 from . import files, guest, jobs, proxy, proxy_socket, relay
 from .acp import AgentError, agent_settings, available_agents, run_agent
-from .agents import catalog, patch, runner, sandbox
-from .agents.workspace import Workspace
+from .agents import catalog, patch, sandbox
 from .brief import BriefUnavailable
-from .files import OperationError, allowed_roots
+from .errors import OperationError as OperationError
+from .features import FEATURES as FEATURES
+from .features import advertised_features
+from .files import allowed_roots
 from .local_model import LocalModel
-from .mcp import PERMISSION_TOOL, ToolRelay
 
 # Keep the pre-files.v2 configuration helper available to existing integrations.
 set_allowed = files.set_allowed
@@ -72,26 +66,6 @@ def research_env(raw: object) -> dict[str, str] | None:
 
 TAIL = 16 * 1024
 MAX_TIMEOUT = 24 * 3600
-FEATURES = (
-    "invoke.v1",
-    "call.v1",
-    "duty.v1",
-    "brief.v1",
-    "files",
-    "files.v2",
-    "transfer.v1",
-    "shell",
-    "acp",
-    "jobs.v1",
-    "outbox",
-    proxy.FEATURE,
-    proxy_socket.FEATURE,
-    relay.FEATURE,
-    relay.ENROLL_FEATURE,
-    catalog.FEATURE,
-    patch.FEATURE,
-)
-
 type Emit = Callable[[str, str], Awaitable[None]]
 type ToolCall = Callable[[str, dict[str, Any]], Awaitable[tuple[bool, str]]]
 """Send a log line: ``(level, message)``."""
@@ -116,10 +90,7 @@ class Operations:
         self._proxy = proxy.LocalProxy(self.directory)
 
     def features(self) -> tuple[str, ...]:
-        features = (*FEATURES, "guest.v1") if guest.image() else FEATURES
-        if self.local_model is not None:
-            return (*features, MODEL_COMPLETE, model_id_feature(self.local_model.model))
-        return features
+        return advertised_features(self.local_model)
 
     def close_transfers(self, *, reconnect: bool = False) -> None:
         self._files.close(reconnect=reconnect)
@@ -170,12 +141,16 @@ class Operations:
             return await self.sockets.run(op, args)
         if op in ("proxy.http", "proxy.read"):
             return await asyncio.to_thread(self._proxy.run, op, args)
-        handler = {
-            "system.info": self.info,
-            "shell.exec": self.execute,
-            "compute.job": self.compute,
-            MODEL_COMPLETE: self.complete_model,
-        }.get(op)
+        if op.startswith("model."):
+            from mantle_protocol.model_completion import MODEL_COMPLETE
+
+            handler = self.complete_model if op == MODEL_COMPLETE else None
+        else:
+            handler = {
+                "system.info": self.info,
+                "shell.exec": self.execute,
+                "compute.job": self.compute,
+            }.get(op)
         if handler is None:
             raise OperationError("not_found", f"This device does not offer {op}")
         try:
@@ -188,6 +163,9 @@ class Operations:
     async def complete_model(self, args: dict[str, Any], emit: Emit) -> object:
         if self.local_model is None:
             raise OperationError("not_found", "This device has no local model configured")
+        from mantle_protocol.model_completion import LocalCompletionRequest, model_id_feature
+        from pydantic import ValidationError
+
         try:
             request = LocalCompletionRequest.model_validate(args)
         except ValidationError:
@@ -217,6 +195,10 @@ class Operations:
         }
 
     async def agent(self, args: dict[str, Any], emit: Emit, call: ToolCall | None = None) -> object:
+        from .agents import runner
+        from .agents.workspace import Workspace
+        from .mcp import PERMISSION_TOOL, ToolRelay
+
         granted_root = args.get("allowed_root")
         cwd = self._inside(args.get("cwd"), granted_root=granted_root)
         if not cwd.is_dir():

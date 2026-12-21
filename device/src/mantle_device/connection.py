@@ -69,13 +69,17 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
 from . import VERSION
 from .enrollment import _url, make_csr, tls_context, verify_certificate
-from .errors import DeviceError
+from .errors import DeviceError, OperationError
+from .features import advertised_features
 from .inventory import JsonObject, collect_inventory
-from .operations import OperationError, Operations
+from .local_model import LocalModel
 from .storage import Configuration, Enrollment, PreviousCredential, _read, atomic_write
 
 if TYPE_CHECKING:
+    from .operations import Emit, Operations, ToolCall
     from .outbox import Outbox
+    from .proxy_socket import Sockets
+    from .relay import Relays
 
 _REFRESH_SECONDS = 86400
 CANCEL_OP = "invoke.cancel"
@@ -95,6 +99,52 @@ class _Revoked(DeviceError):
 class _OutgoingRenewal:
     request_id: int
     signer: Ed25519PrivateKey
+
+
+class _UnopenedService:
+    async def close(self) -> None:
+        """An operation service that has not been opened holds no resources."""
+
+
+_UNOPENED = _UnopenedService()
+
+
+class _ConnectionOperations:
+    """Keep negotiated features available before loading the first operation."""
+
+    def __init__(self, directory: Path, via_port: int | None) -> None:
+        self._directory = directory
+        self._via_port = via_port
+        self._local_model = LocalModel.from_environment()
+        self._operations: Operations | None = None
+
+    def features(self) -> tuple[str, ...]:
+        return advertised_features(self._local_model)
+
+    @property
+    def sockets(self) -> "Sockets | _UnopenedService":
+        return self._operations.sockets if self._operations else _UNOPENED
+
+    @property
+    def relays(self) -> "Relays | _UnopenedService":
+        return self._operations.relays if self._operations else _UNOPENED
+
+    def close_transfers(self, *, reconnect: bool = False) -> None:
+        if self._operations is not None:
+            self._operations.close_transfers(reconnect=reconnect)
+
+    async def run(
+        self, op: str, args: dict[str, Any], emit: "Emit", call: "ToolCall | None"
+    ) -> object:
+        if self._operations is None:
+            from .operations import Operations
+
+            self._operations = Operations(self._directory, local_model=self._local_model)
+            self._operations.relays.upstream = self._via_port
+        return await self._operations.run(op, args, emit, call)
+
+
+type SessionOperations = Operations | _ConnectionOperations
 
 
 class _Wire:
@@ -271,7 +321,7 @@ async def _session(
     enrolled: Enrollment,
     heartbeat_s: int,
     collect: Callable[[tuple[str, ...]], JsonObject],
-    operations: Operations,
+    operations: SessionOperations,
 ) -> None:
     running: dict[int, asyncio.Task[None]] = {}
     await _inventory(wire, enrolled, collect)
@@ -306,7 +356,7 @@ async def _loop(
     enrolled: Enrollment,
     heartbeat_s: int,
     collect: Callable[[tuple[str, ...]], JsonObject],
-    operations: Operations,
+    operations: SessionOperations,
     running: dict[int, asyncio.Task[None]],
     pending: _OutgoingRenewal | None,
 ) -> None:
@@ -388,7 +438,7 @@ def _durable(wire: _Wire, frame: InvokeFrame) -> bool:
     )
 
 
-async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> None:
+async def _invoke(wire: _Wire, operations: SessionOperations, frame: InvokeFrame) -> None:
     """Run one operation and answer with logs and a result; failures become safe errors."""
 
     journal = wire.journal if _durable(wire, frame) else None
@@ -566,7 +616,7 @@ async def run_device(
     delay = 1
     active: UUID | None = None
     journal: Outbox | None = None
-    operations: Operations | None = None
+    operations: _ConnectionOperations | None = None
     with config.running():
         try:
             while True:
@@ -598,9 +648,8 @@ async def run_device(
                         if operations is None or active != enrolled.device_id:
                             if operations:
                                 operations.close_transfers()
-                            operations = Operations(config.directory)
+                            operations = _ConnectionOperations(config.directory, via_port)
                             active = enrolled.device_id
-                        operations.relays.upstream = via_port
                         heartbeat, granted = await _welcome(
                             wire,
                             enrolled,

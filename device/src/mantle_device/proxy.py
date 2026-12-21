@@ -18,9 +18,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import features
 from .files import OperationError
 
-FEATURE = "proxy.v1"
+FEATURE = features.PROXY
 CHUNK = 512 * 1024
 MAX_BODY = 512 * 1024
 """Largest request body the gateway may send."""

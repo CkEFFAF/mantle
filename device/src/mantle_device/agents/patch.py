@@ -8,9 +8,10 @@ import stat
 from pathlib import Path
 from threading import Lock
 
+from .. import features
 from ..files import OperationError, directory_at
 
-FEATURE = "agent.patch.v1"
+FEATURE = features.AGENT_PATCH
 CHUNK = 512 * 1024
 LIMIT = 8 * 1024 * 1024
 

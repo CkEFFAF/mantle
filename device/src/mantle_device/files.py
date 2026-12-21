@@ -21,6 +21,7 @@ from uuid import UUID
 from pydantic_core import SchemaError, SchemaValidator, core_schema
 
 from .errors import DeviceError
+from .errors import OperationError as OperationError
 from .storage import _read, atomic_write
 
 CHUNK = 512 * 1024
@@ -32,14 +33,6 @@ _TEMP = ".mantle-staged-"
 _DIGEST = re.compile(r"[a-f0-9]{64}")
 
 _FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-
-
-class OperationError(Exception):
-    """A refusal whose message is safe to show; code is a protocol error code."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
 
 
 class _Corrupt(OperationError):

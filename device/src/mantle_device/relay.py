@@ -14,11 +14,12 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from . import features
 from .files import OperationError
 from .storage import Configuration, atomic_write
 
-FEATURE = "relay.v1"
-ENROLL_FEATURE = "relay.enroll.v1"
+FEATURE = features.RELAY
+ENROLL_FEATURE = features.RELAY_ENROLL
 _ALIAS = re.compile("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}")
 
 

@@ -4,10 +4,12 @@ import json
 import os
 import socket
 import ssl
+import subprocess
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 import httpx
@@ -21,7 +23,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from keyring.errors import NoKeyringError
 from mantle_device import inventory
 from mantle_device.cli import main
-from mantle_device.connection import connected_recently, run_device
+from mantle_device.connection import _ConnectionOperations, connected_recently, run_device
 from mantle_device.enrollment import enroll
 from mantle_device.errors import DeviceError
 from mantle_device.storage import Configuration, Enrollment
@@ -166,6 +168,62 @@ def test_inventory_tolerates_only_expected_probe_errors(monkeypatch: pytest.Monk
     monkeypatch.setattr(psutil, "net_if_addrs", broken)
     with pytest.raises(RuntimeError, match="probe bug"):
         inventory.collect_inventory(skip)
+
+
+def test_windows_processor_inventory_runs_the_platform_lookup_in_a_short_probe(monkeypatch):
+    monkeypatch.setattr(
+        inventory, "sys", SimpleNamespace(platform="win32", executable="fixture-python.exe")
+    )
+
+    def probe(argv, **options):
+        assert argv[:3] == ["fixture-python.exe", "-I", "-S"]
+        assert "platform.processor()" in argv[-2] and "psutil.virtual_memory()" in argv[-2]
+        assert options["timeout"] > 0 and options["check"]
+        return subprocess.CompletedProcess(argv, 0, '["Fixture processor", 8192]\r\n', "")
+
+    monkeypatch.setattr(inventory.subprocess, "run", probe)
+    monkeypatch.setattr(
+        inventory.platform, "processor", lambda: pytest.fail("WMI loaded in client")
+    )
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: pytest.fail("Memory probe ran in client"))
+    skip = inventory.INVENTORY_CATEGORIES - {"processor_memory"}
+    snapshot = inventory.collect_inventory(skip)["processor_memory"]
+    assert snapshot["model"] == "Fixture processor" and snapshot["ram_bytes"] == 8192
+
+
+def test_windows_processor_inventory_falls_back_if_the_probe_cannot_run(monkeypatch):
+    monkeypatch.setattr(
+        inventory, "sys", SimpleNamespace(platform="win32", executable="fixture-python.exe")
+    )
+
+    def unavailable(*args, **options):
+        raise OSError
+
+    monkeypatch.setattr(inventory.subprocess, "run", unavailable)
+    monkeypatch.setattr(inventory.platform, "processor", lambda: "")
+    monkeypatch.setattr(inventory.platform, "machine", lambda: "fixture-arch")
+    assert inventory._processor()["model"] == "fixture-arch"
+
+
+async def test_idle_sessions_only_load_operations_after_first_invocation(tmp_path):
+    operations = _ConnectionOperations(tmp_path, 14231)
+    advertised = operations.features()
+    assert {"jobs.v1", "files.v2", "outbox", "relay.v1"} <= set(advertised)
+    operations.close_transfers(reconnect=True)
+    await operations.sockets.close()
+    await operations.relays.close()
+    assert operations._operations is None
+
+    async def emit(level: str, text: str) -> None:
+        pytest.fail(f"Unexpected {level} output from system.info")
+
+    info = await operations.run("system.info", {}, emit, None)
+    assert info["file_service"] == "files.v2"
+    active = operations._operations
+    assert active is not None and active.relays.upstream == 14231
+    assert operations.features() == advertised == active.features()
+    await operations.run("system.info", {}, emit, None)
+    assert operations._operations is active
 
 
 @pytest.mark.parametrize(

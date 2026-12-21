@@ -12,10 +12,11 @@ from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import WebSocketException
 from websockets.typing import Subprotocol
 
+from . import features
 from .files import OperationError
 from .proxy import CHUNK, MAX_HELD, allowed_ports, local_target
 
-FEATURE = "proxy.ws.v1"
+FEATURE = features.PROXY_SOCKET
 
 
 class _Local(connect):

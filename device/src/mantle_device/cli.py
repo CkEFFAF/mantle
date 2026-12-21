@@ -2,23 +2,16 @@
 
 import argparse
 import asyncio
-import getpass
 import json
 import os
 import sys
-import warnings
 from pathlib import Path
 from uuid import UUID
 
-from . import relay
-from .acp import available_agents, configured_agents, set_agent
-from .agents import catalog, sandbox
 from .connection import connected_recently, run_device
 from .enrollment import enroll
-from .errors import DeviceError
-from .files import OperationError, allowed_roots, excluded_roots, set_allowed, set_excluded
+from .errors import DeviceError, OperationError
 from .inventory import collect_inventory, exclusions
-from .proxy import allowed_ports, set_ports
 from .storage import Configuration
 
 
@@ -139,6 +132,9 @@ def _enroll(config: Configuration, args: argparse.Namespace) -> int:
         trusted = args.tls_ca.expanduser().resolve() if args.tls_ca is not None else None
         token = args.token
         if args.via is not None:
+            import getpass
+            import warnings
+
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("error", getpass.GetPassWarning)
@@ -168,6 +164,9 @@ def main(argv: list[str] | None = None) -> int:
     args = _arguments().parse_args(argv)
     config = Configuration(args.config_dir.expanduser())
     try:
+        if args.command in ("allow", "disallow", "exclude", "unexclude", "allowed"):
+            from .files import allowed_roots, excluded_roots, set_allowed, set_excluded
+
         match args.command:
             case "enroll":
                 return _enroll(config, args)
@@ -186,6 +185,8 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 )
             case "relay":
+                from . import relay
+
                 if args.relay_action == "list":
                     for alias, port in sorted(relay.allowed(config.directory).items()):
                         print(f"{alias} {port}")
@@ -238,6 +239,9 @@ def main(argv: list[str] | None = None) -> int:
                 for root in excluded_roots(config.directory):
                     print(f"Excluded {root}")
             case "agent":
+                from .acp import available_agents, configured_agents, set_agent
+                from .agents import catalog, sandbox
+
                 config.directory.mkdir(parents=True, exist_ok=True)
                 if args.agent_command == "add":
                     argv = [a for a in args.argv if a != "--"]
@@ -258,6 +262,8 @@ def main(argv: list[str] | None = None) -> int:
                         state = "installed" if name in installed else "missing"
                         print(f"{name}\t{state}\t{catalog.profile(config.directory, name).tier}")
             case "proxy":
+                from .proxy import allowed_ports, set_ports
+
                 ports = allowed_ports(config.directory)
                 if args.proxy_command == "allow":
                     set_ports(

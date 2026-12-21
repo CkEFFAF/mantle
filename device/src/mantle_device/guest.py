@@ -7,6 +7,7 @@ from contextlib import suppress
 from uuid import UUID
 
 from .agents.sandbox import supported
+from .features import GUEST_IMAGE_ENV
 from .files import OperationError
 
 MAX_INPUT = 16384
@@ -15,7 +16,7 @@ MAX_TIME = 300
 
 
 def image() -> str | None:
-    selected = os.environ.get("MANTLE_GUEST_IMAGE", "")
+    selected = os.environ.get(GUEST_IMAGE_ENV, "")
     return selected if selected and supported([selected]) else None
 
 
