@@ -90,7 +90,11 @@ _B = "bot_id,doc_id,revision_read,read_at,run_id"
 _B_PUT = (
     "INSERT INTO public.research_bot_reads(owner_kind,owner_id,bot_id,doc_id,revision_read,read_at,run_id)"
     " VALUES ('user',$1,$2,$3,$4,$5,$6) ON CONFLICT (owner_id,owner_kind,bot_id,doc_id)"
-    " DO UPDATE SET revision_read=$4,read_at=$5,run_id=$6 RETURNING " + _B
+    " DO UPDATE SET revision_read=$4,read_at=$5,run_id=$6"
+    " WHERE research_bot_reads.revision_read<$4 RETURNING " + _B
+)
+_B_GET = (
+    "SELECT " + _B + " FROM public.research_bot_reads WHERE owner_id=$1 AND bot_id=$2 AND doc_id=$3"
 )
 _B_LIST = (
     "SELECT " + _B + " FROM public.research_bot_reads WHERE owner_id=$1 AND bot_id=$2 LIMIT 500"
@@ -329,7 +333,11 @@ class PostgresRuleStore(ResearchChanges):
                 )
             except asyncpg.ForeignKeyViolationError:
                 raise RuleNotFound from None
-            assert row is not None
+            if row is None:
+                recorded = await conn.fetchrow(_B_GET, ctx.user_id, read.bot_id, read.doc_id)
+                if recorded is None:
+                    raise RuleNotFound
+                return _read(recorded)
             doc = await conn.fetchrow(_D_GET, ctx.user_id, row["doc_id"])
             if doc is None:
                 raise RuleNotFound

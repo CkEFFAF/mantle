@@ -7,12 +7,13 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.core.grants import GrantOperation
 from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_lookup_protocol import LINK_KINDS, ResearchEntry, ResearchLookup
 from mantle.substrate.research_protocol import ResearchNotFound
 
-from ..authentication import identity_database
-from .research import SdkReader
+from ..authentication import CurrentPrincipal, identity_database
+from .research import authorize_research_project
 
 router = APIRouter(
     prefix="/v1/research",
@@ -75,12 +76,16 @@ async def research_lookup(request: Request) -> ResearchLookup:
 @router.post("/lookup", openapi_extra={"x-mantle-idempotent": False})
 async def lookup(
     body: LookupBody,
-    principal: SdkReader,
+    request: Request,
+    principal: CurrentPrincipal,
     service: Annotated[ResearchLookup, Depends(research_lookup)],
     response: Response,
 ) -> LookupReply:
     """Read up to 30 untrusted summaries from one active owned project."""
     response.headers["Cache-Control"] = "private, no-store"
+    await authorize_research_project(
+        request, principal, GrantOperation.EXPERIMENTS_READ, body.scope
+    )
     try:
         rows = await service.lookup(
             principal.tenant(),

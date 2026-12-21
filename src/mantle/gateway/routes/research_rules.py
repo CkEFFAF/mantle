@@ -17,6 +17,7 @@ from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.research.rules import Rules
+from mantle.runtime.permissions import ActionRequest, evaluate
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.experiments import PostgresExperimentStore
@@ -32,8 +33,8 @@ from mantle.substrate.research_rules_protocol import (
     StopRule,
 )
 
-from ..authentication import BrowserPrincipal, identity_database, require_grant
-from .research import check_scope_owner
+from ..authentication import BrowserPrincipal, CurrentPrincipal, identity_database, require_grant
+from .research import authorize_research_project, check_scope_owner
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -139,6 +140,9 @@ async def rules(request: Request) -> Rules:
         ids,
         clock.now,
         PostgresBotStore(database, log),
+        allow_onboarding=lambda bot, scope, now: (
+            evaluate(bot, ActionRequest(bot.id, None, "read", scope), now).result == "allow"
+        ),
     )
 
 
@@ -291,13 +295,18 @@ class OnboardingReply(_Body):
 
 @router.get("/onboarding", responses=_ERRORS)
 async def onboarding(
-    principal: SdkReader, service: Service, scope: Scope, bot_id: UUID, response: Response
+    principal: CurrentPrincipal,
+    service: Service,
+    scope: Scope,
+    bot_id: UUID,
+    request: Request,
+    response: Response,
 ) -> list[OnboardingReply]:
     """The project manual and onboarding docs for a bot (m32 §0.4, §4.14), marked as read.
 
     Local agents read this at the start of a project chat (`mantle_sdk docs onboarding`).
     """
-    check_scope_owner(principal, scope)
+    await authorize_research_project(request, principal, GrantOperation.EXPERIMENTS_READ, scope)
     response.headers["Cache-Control"] = "private, no-store"
     try:
         items = await service.onboarding(principal.tenant(), bot_id, scope)

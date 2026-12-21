@@ -2,8 +2,8 @@
 
 A bot schedules a reminder directly (native tool or local agent through the SDK). At the due time
 the server posts a wake-up into the chat the reminder came from and gives the bot a normal task
-there, so it continues with its usual tools. The owner can cancel any reminder. Rows created
-before 0091 may still be ``pending`` owner confirmation; they keep the old confirm path.
+there, so it continues with its usual tools. The owner can cancel any reminder. Already confirmed
+0080 reminders still dispatch as advice duties.
 """
 
 from collections.abc import Awaitable, Callable
@@ -16,7 +16,7 @@ from mantle.core.tenancy import TenantContext
 
 from .device_access_protocol import operation_fingerprint
 from .duties_protocol import REMIND as REMIND
-from .duties_protocol import DutyConflict, check_project
+from .duties_protocol import DutyConflict, DutyTask, check_project
 from .jobs_protocol import JobDraft
 from .protocol import UnitOfWork
 
@@ -83,9 +83,11 @@ def fingerprint(ctx: TenantContext, draft: Reminder) -> str:
     ):
         raise DutyConflict
     when: int | str = draft.after if draft.after is not None else due.isoformat()
-    if draft.origin == "sdk":
-        # No run to scope a retry to: a repeated call within the same minute is the same reminder.
-        when = due.replace(second=0, microsecond=0).isoformat()
+    if draft.origin == "sdk" and draft.after is not None:
+        # Keep the requested interval as part of the identity. Distinct delays can
+        # land in the same minute, just as distinct absolute times can.
+        minute = draft.created_at.astimezone(UTC).replace(second=0, microsecond=0)
+        when = f"{minute.isoformat()}+{draft.after}"
     return operation_fingerprint(
         {
             "project": draft.scope_id,
@@ -116,6 +118,24 @@ def reminder_job(ctx: TenantContext, row: Reminder) -> JobDraft:
         f"{REMINDER_WAKE}:{ctx.user_id}:{row.id}",
         ctx.user_id,
         {"reminder_id": str(row.id)},
+    )
+
+
+def legacy_reminder_task(row: Reminder, task_id: UUID, bot_scope: str, now: datetime) -> DutyTask:
+    return DutyTask(
+        task_id,
+        row.bot_id,
+        REMIND,
+        {"project": row.scope_id, "reminder_id": str(row.id)},
+        {
+            "version": 1,
+            "reserved_tokens": REMINDER_TOKENS,
+            "note": row.note,
+            "context_refs": [str(key) for key in row.context_refs],
+        },
+        now,
+        scope_id=bot_scope,
+        description="科研自提醒 · 待核验",
     )
 
 

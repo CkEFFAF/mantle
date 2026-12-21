@@ -47,7 +47,7 @@ def store(request: pytest.FixtureRequest) -> CodeCardStore:
     if request.param == "postgres":
         return PostgresCodeCardStore(request.getfixturevalue("code_db"))
     fake = InMemoryCodeCardStore()
-    fake.repos.add((ME.user_id, REPO))
+    fake.repos[(ME.user_id, REPO)] = SCOPE
     return fake
 
 
@@ -57,6 +57,12 @@ CARD = {
     "entry": [{"path": "train.py", "kind": "train", "flags": ["--config"]}],
 }
 EXCERPTS = {"models/net.py:Net": {"path": "models/net.py", "code": "class Net: ..."}}
+
+
+async def test_repository_project_lookup_is_tenant_isolated(store: CodeCardStore) -> None:
+    assert await store.project(ME, REPO) == SCOPE
+    with pytest.raises(CodeCardNotFound):
+        await store.project(THEM, REPO)
 
 
 async def test_card_is_versioned_and_owner_only(store: CodeCardStore) -> None:

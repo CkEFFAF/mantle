@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import FastAPI
 
 from mantle.auth.principal import background_principal
+from mantle.core.permissions import ResearchAction
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.learning.duties import COACH_DUTIES, DUTIES, validate_output
@@ -14,6 +15,7 @@ from mantle.ops.jobs import Worker
 from mantle.research import duties as diagnostic
 from mantle.research import reminders
 from mantle.runtime.duties import DutyRunner, Plan
+from mantle.runtime.permissions import ActionRequest, evaluate
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_protocol import Bot
 from mantle.substrate.conversations import PostgresConversationStore
@@ -32,9 +34,9 @@ from mantle.substrate.duties_protocol import (
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job, JobDraft
+from mantle.substrate.learning_protocol import LearningConflict, LearningNotFound
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.protocol import UnitOfWork
-from mantle.substrate.learning_protocol import LearningConflict, LearningNotFound
 from mantle.substrate.reminders import PostgresReminderStore
 from mantle.substrate.reminders_protocol import (
     REMIND,
@@ -68,6 +70,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
 
     conversations = PostgresConversationStore(database, events)
     tasks = PostgresTaskStore(database, events)
+    reminder_bots = PostgresBotStore(database, events)
 
     @worker.job_handler(REMINDER_WAKE)
     async def wake(job: Job) -> None:
@@ -80,6 +83,24 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
             # its usual tools, so it can continue (and set the next reminder).
             if row.conversation_id is None or row.task_id is None:
                 return False
+            now = clock.now()
+            bot = await reminder_bots.get(ctx, row.bot_id, work=work)
+            if (
+                bot is None
+                or evaluate(
+                    bot,
+                    ActionRequest(
+                        bot.id,
+                        None,
+                        "record.write",
+                        row.scope_id,
+                        action=ResearchAction.ARCHIVE_WRITE,
+                    ),
+                    now,
+                ).result
+                == "deny"
+            ):
+                return False
             chat = await conversations.get(ctx, row.conversation_id, work=work)
             if (
                 chat is None
@@ -89,7 +110,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
             ):
                 return False
             message, brief = wake_text(row)
-            message_id, now = ids(), clock.now()
+            message_id = ids()
             try:
                 # The task first: if the bot cannot take it, nothing has been written yet.
                 await tasks.create(
@@ -97,7 +118,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                     TaskDraft(
                         row.task_id,
                         row.bot_id,
-                        f"自提醒：{row.note}"[:200],
+                        "科研自提醒",
                         {
                             "kind": "user",
                             "id": str(ctx.user_id),
@@ -149,27 +170,6 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
             raise ValueError("Duty requires an owner")
         ctx = background_principal(job.owner_id).tenant()
         task_id = UUID(job.payload["task_id"])
-        try:
-            task = await store.get(ctx, task_id)
-            if task.status in ("cancelled", "done", "failed"):
-                return
-            if task.status == "running":
-                # Recovery after an interrupted job. A domain write may already
-                # have committed. Never run it or charge the user twice.
-                if task.lease_until is None:
-                    raise DutyConflict
-                if task.lease_until <= clock.now():
-                    lease = ids()
-                    await store.claim(ctx, task_id, lease, clock.now())
-                    await store.finish(ctx, task_id, lease, "failed", None, clock.now())
-                    return
-                after = task.lease_until
-            else:
-                if task.duty == REMIND:
-                    project = task.subject.get("project")
-                    if not isinstance(project, str):
-                        raise DutyNotFound
-                    check_project(ctx, project)
 
         async def interview_fallback(task: DutyTask) -> None:
             if task.duty != "learning.interview":
@@ -192,11 +192,32 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
             except (LearningConflict, LearningNotFound):
                 return
 
+        try:
+            task = await store.get(ctx, task_id)
+            if task.status in ("cancelled", "done", "failed"):
+                if task.status != "done":
+                    await interview_fallback(task)
+                return
+            if task.status == "running":
+                # Recovery after an interrupted job. A domain write may already
+                # have committed. Never run it or charge the user twice.
+                if task.lease_until is None:
+                    raise DutyConflict
+                if task.lease_until <= clock.now():
+                    lease = ids()
+                    await store.claim(ctx, task_id, lease, clock.now())
+                    await store.finish(ctx, task_id, lease, "failed", None, clock.now())
+                    return
+                after = task.lease_until
+            else:
+                if task.duty == REMIND:
+                    project = task.subject.get("project")
+                    if not isinstance(project, str):
+                        raise DutyNotFound
+                    check_project(ctx, project)
                     plan = Plan(
                         1,
                         reminders.INSTRUCTION,
-                if task.status != "done":
-                    await interview_fallback(task)
                         reminders.Advice.model_json_schema(),
                         reminders.validate,
                         reminders.draft,
@@ -235,6 +256,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                         lambda raw: validate_output(task.duty, task.subject, task.input, raw),
                         write,
                         guidance=duty_guidance(task.duty),
+                        workspace="learning" if task.duty in COACH_DUTIES else None,
                     )
                 runner = DutyRunner(
                     store,
@@ -256,13 +278,13 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                     await interview_fallback(result)
                 if result.status != "waiting":
                     return
+                await interview_fallback(result)
                 after = clock.now() + timedelta(seconds=30)
             await jobs.enqueue(
                 JobDraft(
                     "background",
                     DUTY_RUN,
                     after,
-                        workspace="learning" if task.duty in COACH_DUTIES else None,
                     f"duty.check:{job.id}",
                     ctx.user_id,
                     {"task_id": str(task_id)},
@@ -274,4 +296,3 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
             return
 
     return worker
-                await interview_fallback(result)

@@ -9,24 +9,27 @@ import asyncpg
 from mantle.core.tenancy import TenantContext
 
 from .database import Connection, DatabaseUnitOfWork
-from .duties import _PROJECT_LOCK
-from .duties_protocol import DutyConflict, DutyNotFound, check_project
+from .duties import _PROJECT_LOCK, _enqueue_task, _reserve
+from .duties_protocol import DutyBudgetExceeded, DutyConflict, DutyNotFound, check_project
 from .jobs import PostgresJobQueue
 from .protocol import UnitOfWork
 from .registry import tenant_query
 from .reminders_protocol import (
+    REMINDER_TOKENS,
     WAKE_LIMIT,
     Deliver,
     Reminder,
     ReminderDecision,
     decide_reminder,
     fingerprint,
+    legacy_reminder_task,
     reminder_job,
 )
 from .research_audit import audit_change
 from .research_candidates import require_research_run
 from .research_candidates_protocol import CandidateNotFound
 from .research_changes import ResearchChanges
+from .workspaces import PostgresWorkspaceStore
 
 _BOT = """
     SELECT b.scope_id FROM public.bots b JOIN public.scopes s
@@ -38,6 +41,14 @@ _ACTIVE = (
     + """
     AND b.status='active' AND s.status='active'
     AND ($4::bool OR 'bot.remind'=ANY(b.tools) OR strpos(s.id,'/domain:research/project:')>0)
+    FOR SHARE OF b,s
+"""
+)
+_ACTIVE_LEGACY = (
+    _BOT
+    + """
+    AND b.status='active' AND s.status='active'
+    AND b.executor->>'kind'='native' AND 'bot.remind'=ANY(b.tools)
     FOR SHARE OF b,s
 """
 )
@@ -53,8 +64,12 @@ _REFS = """
 # The wake-up goes to a live project chat the bot is a member of.
 _CHAT = """
     SELECT 1 FROM public.conversations WHERE owner_id=$1 AND id=$2 AND scope_id=$3
-    AND kind='project' AND archived_at IS NULL AND $4=ANY(bot_ids) FOR SHARE
+    AND kind='project' AND archived_at IS NULL AND $4=ANY(bot_ids)
 """
+_CHAT_SCHEDULE = _CHAT + " FOR SHARE"
+# Delivery writes a message and updates the conversation, so lock it for the
+# stronger mode upfront. Removing a Bot and archiving a chat serialize with delivery.
+_CHAT_WAKE = _CHAT + " FOR NO KEY UPDATE"
 _INSERT = """
     INSERT INTO public.bot_reminders
         (owner_kind,owner_id,id,scope_id,bot_id,run_id,due_at,note,ref_count,created_at,fingerprint,
@@ -121,7 +136,12 @@ async def _authorized(
 ) -> str | None:
     # Deleted runs cascade to the reference table. Re-check the complete set as
     # well as current membership, including when a run has changed its variant.
-    scope = await conn.fetchval(_ACTIVE, ctx.user_id, row.bot_id, row.scope_id, row.origin == "sdk")
+    if row.conversation_id is None:
+        scope = await conn.fetchval(_ACTIVE_LEGACY, ctx.user_id, row.bot_id, row.scope_id)
+    else:
+        scope = await conn.fetchval(
+            _ACTIVE, ctx.user_id, row.bot_id, row.scope_id, row.origin == "sdk"
+        )
     if not isinstance(scope, str) or len(row.context_refs) != count:
         return None
     if count and len(await conn.fetch(_REFS, ctx.user_id, row.scope_id, row.context_refs)) != count:
@@ -182,6 +202,7 @@ class PostgresReminderStore(ResearchChanges):
                     draft.run_id,
                     lease_epoch,
                     draft.created_at,
+                    conversation_id=draft.conversation_id,
                 )
             except CandidateNotFound:
                 raise DutyNotFound from None
@@ -204,7 +225,7 @@ class PostgresReminderStore(ResearchChanges):
         conn = unit.connection_for(self._db, ctx)
         if not await _authorized(conn, ctx, draft, len(draft.context_refs)) or not (
             await conn.fetchval(
-                _CHAT, ctx.user_id, draft.conversation_id, draft.scope_id, draft.bot_id
+                _CHAT_SCHEDULE, ctx.user_id, draft.conversation_id, draft.scope_id, draft.bot_id
             )
         ):
             raise DutyNotFound
@@ -297,17 +318,31 @@ class PostgresReminderStore(ResearchChanges):
             if row.status != "scheduled" or now < row.due_at:
                 return
             result = replace(row, version=row.version + 1, status="failed")
-            scope = (
-                await _authorized(conn, ctx, row, record["ref_count"])
-                if row.conversation_id is not None and deliver is not None
-                else None
-            )
-            if scope is not None and deliver is not None:
+            scope = await _authorized(conn, ctx, row, record["ref_count"])
+            if scope is not None and row.conversation_id is None:
+                try:
+                    await _reserve(conn, ctx, row.scope_id, now, REMINDER_TOKENS)
+                except DutyBudgetExceeded:
+                    result = replace(result, status="budget_exceeded")
+                else:
+                    await _enqueue_task(
+                        self._db, ctx, unit, legacy_reminder_task(row, task_id, scope, now)
+                    )
+                    result = replace(result, status="dispatched", task_id=task_id)
+            elif (
+                scope is not None
+                and deliver is not None
+                and await conn.fetchval(
+                    _CHAT_WAKE, ctx.user_id, row.conversation_id, row.scope_id, row.bot_id
+                )
+            ):
                 await conn.execute(_PROJECT_LOCK, row.scope_id)
                 recent = await conn.fetchval(
                     _WAKES, ctx.user_id, row.scope_id, now - timedelta(hours=24)
                 )
-                if recent >= WAKE_LIMIT:
+                if recent >= WAKE_LIMIT or not await PostgresWorkspaceStore(
+                    self._db
+                ).automation_allowed(ctx, row.bot_id, now, work=unit):
                     result = replace(result, status="budget_exceeded")
                 elif await deliver(replace(row, task_id=task_id), unit):
                     result = replace(

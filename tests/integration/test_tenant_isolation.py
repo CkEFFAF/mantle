@@ -857,7 +857,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             f"PostgresExpRecordStore.{op}" for op in ("get", "save", "many")
         }
         | {  # test_research_code_store.py
-            f"PostgresCodeCardStore.{op}" for op in ("get", "save")
+            f"PostgresCodeCardStore.{op}" for op in ("get", "project", "save")
         }
         | {  # test_research_results_store.py
             f"PostgresResultStore.{op}" for op in ("add", "for_runs", "catalog")

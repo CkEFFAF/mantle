@@ -119,6 +119,29 @@ async def test_record_notes_accept_only_live_typed_project_sources(api, records)
     assert await svc.archive.store.links(ME, src_id=first.id) == []
 
 
+async def test_project_token_uses_only_its_own_record_and_queue(api, records):
+    svc, first, outside = records
+    api.token("experiments.read", "experiments.write", scope=SCOPE)
+    assert (await api.client.get(f"ideas/{first.idea_id}/record")).status_code == 200
+    assert (await api.client.get(f"ideas/{outside.idea_id}/record")).status_code == 403
+    assert (
+        await api.client.put(f"variants/{outside.id}/notes", json={"analysis": "unauthorized"})
+    ).status_code == 403
+    assert await svc.store.get(ME, SECOND, "variant", outside.id) is None
+    for variant, scope, status in ((outside, SECOND, 403), (first, SCOPE, 201)):
+        result = await api.client.post(
+            "queue/items",
+            json={
+                "scope": scope,
+                "variant_id": str(variant.id),
+                "command": "train",
+                "workdir": "/repo",
+                "gpus": 1,
+            },
+        )
+        assert result.status_code == status
+
+
 @pytest.mark.parametrize("steps", [[], [1, 2, 3, 4, 5], [1, 2, 2, 4], [1, 2, "3", 4]])
 async def test_metric_steps_cannot_break_grading(api, records, steps):
     result = await api.client.put(

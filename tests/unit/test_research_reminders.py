@@ -23,7 +23,7 @@ async def proposal(api):
     lab = api.lab
     store = InMemoryReminderStore()
     bot, run, ref, chat = lab.next_id(), lab.next_id(), lab.next_id(), lab.next_id()
-    store.activate(ME, SCOPE, bot, run, 0, 1)
+    store.activate(ME, SCOPE, bot, run, 0, 1, conversation_id=chat)
     store.chat(ME, chat, SCOPE, bot)
     store.refs[ME.user_id, ref] = SCOPE
     service = Reminders(store, lab.clock, lab.next_id)
@@ -189,6 +189,58 @@ async def test_local_agent_sets_a_reminder_through_the_sdk(api):
         assert PRIVATE not in refused.text
 
 
+async def test_scoped_sdk_reminder_keeps_distinct_deadlines_and_rechecks_chat(api):
+    lab = api.lab
+    store = InMemoryReminderStore()
+    bot, chat = lab.next_id(), lab.next_id()
+    store.member(ME, SCOPE, bot)
+    store.chat(ME, chat, SCOPE, bot)
+    api.app.dependency_overrides[research_reminders.reminders] = lambda: Reminders(
+        store, lab.clock, lab.next_id
+    )
+    body = {
+        "scope": SCOPE,
+        "bot_id": str(bot),
+        "conversation_id": str(chat),
+        "note": PRIVATE,
+    }
+    api.token("experiments.write", scope=SCOPE + "-another")
+    assert (await api.client.post("reminders", json=body | {"after": 60})).status_code == 403
+    api.token("experiments.write", scope=SCOPE)
+    deadlines = [lab.clock.now() + timedelta(seconds=n) for n in (60, 61)]
+    for stamp in deadlines:
+        new_reminder = body | {"at": stamp.isoformat()}
+        first = await api.client.post("reminders", json=new_reminder)
+        repeat = await api.client.post("reminders", json=new_reminder)
+        assert first.status_code == repeat.status_code == 201
+        assert first.json()["id"] == repeat.json()["id"]
+    assert [job.run_after for job in store.jobs] == deadlines
+
+    store.chat(ME, chat, SCOPE)
+
+    async def unexpected_delivery(item, work):  # noqa: ANN001, ANN202
+        pytest.fail("A Bot that left the chat must not be woken")
+
+    rows = await store.reminders(ME, SCOPE, bot)
+    for row in rows:
+        await store.wake(ME, row.id, lab.next_id(), row.due_at, unexpected_delivery)
+    assert all(row.status == "failed" for row in await store.reminders(ME, SCOPE, bot))
+
+
+async def test_owner_confirmed_0080_reminder_dispatches_as_advice(api, proposal):
+    _, store, row, _, _ = proposal
+    legacy = replace(store._rows[ME.user_id, row.id], conversation_id=None, version=2)
+    store._rows[ME.user_id, row.id] = legacy
+    task_id = api.lab.next_id()
+    await store.wake(ME, row.id, task_id, row.due_at)
+    task = await store.duties.get(ME, task_id)
+    assert task.duty == "bot.remind"
+    assert task.subject == {"project": SCOPE, "reminder_id": str(row.id)}
+    assert task.input["note"] == PRIVATE
+    (result,) = await store.reminders(ME, SCOPE, row.bot_id)
+    assert result.status == "dispatched" and result.task_status == "queued"
+
+
 async def test_hidden_project_and_invalid_times(api, proposal):
     service, store, row, ref, chat = proposal
     path = f"reminders/{row.id}/decision"
@@ -223,7 +275,7 @@ async def test_hidden_project_and_invalid_times(api, proposal):
         await service.propose(ME, SCOPE, row.bot_id, 1, row.run_id, 0, {"after": 9, "note": "n"})
     # A stale lease or another project's chat is refused.
     other_chat = api.lab.next_id()
-    store.chat(ME, other_chat, SCOPE + "-another", row.bot_id)
+    store.chat(ME, other_chat, SCOPE, row.bot_id)
     with pytest.raises(DutyNotFound):
         await service.propose(
             ME,

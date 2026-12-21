@@ -28,7 +28,8 @@ from mantle.substrate.research_runs_protocol import (
     RunNotFound,
 )
 
-from ..authentication import identity_database, require_grant
+from ..authentication import CurrentPrincipal, identity_database, require_grant
+from .research import authorize_research_project
 
 router = APIRouter(prefix="/v1/research/runs", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -158,13 +159,20 @@ def _reply(info: RunInfo) -> RunReply:
 
 @router.get("/{experiment_id}", responses=_ERRORS)
 async def get_run(
-    request: Request, experiment_id: UUID, principal: SdkReader, service: Service
+    request: Request, experiment_id: UUID, principal: CurrentPrincipal, service: Service
 ) -> RunReply:
     from .research_sync import reconcile_runs
 
-    await reconcile_runs(request, principal.tenant())
+    ctx = principal.tenant()
     try:
-        return _reply(await service.store.get(principal.tenant(), experiment_id))
+        info = await service.store.get(ctx, experiment_id)
+        scope = None
+        if info.variant_id is not None:
+            variant = await service.archive.get_variant(ctx, info.variant_id)
+            scope = (await service.archive.get_idea(ctx, variant.idea_id)).scope_id
+        await authorize_research_project(request, principal, GrantOperation.EXPERIMENTS_READ, scope)
+        await reconcile_runs(request, ctx)
+        return _reply(await service.store.get(ctx, experiment_id))
     except _HANDLED as error:
         _fail(error)
 

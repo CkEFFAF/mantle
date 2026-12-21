@@ -7,17 +7,19 @@ from uuid import UUID
 from mantle.core.tenancy import TenantContext
 
 from .duties_fakes import InMemoryDutyStore
-from .duties_protocol import DutyConflict, DutyNotFound, check_project
+from .duties_protocol import DutyBudgetExceeded, DutyConflict, DutyNotFound, check_project
 from .jobs_protocol import JobDraft
 from .protocol import UnitOfWork
 from .reminders_protocol import (
     REMIND,
+    REMINDER_TOKENS,
     WAKE_LIMIT,
     Deliver,
     Reminder,
     ReminderDecision,
     decide_reminder,
     fingerprint,
+    legacy_reminder_task,
     reminder_job,
 )
 
@@ -29,7 +31,7 @@ class InMemoryReminderStore:
         self.refs: dict[tuple[UUID, UUID], str] = {}
         self.bots: dict[tuple[UUID, str, UUID], str] = {}
         self.granted: set[tuple[UUID, str, UUID]] = set()
-        self._live: dict[tuple[UUID, UUID], tuple[str, UUID, int, int, datetime | None]] = {}
+        self._live: dict[tuple[UUID, UUID], tuple[str, UUID, int, int, datetime | None, UUID]] = {}
         self._rows: dict[tuple[UUID, UUID], Reminder] = {}
         self._keys: dict[tuple[UUID, UUID | None, str], UUID] = {}
         # (owner, chat) -> (project, bots) for live project chats.
@@ -57,6 +59,7 @@ class InMemoryReminderStore:
         bot_version: int,
         lease_expires_at: datetime | None = None,
         *,
+        conversation_id: UUID,
         bot_scope: str | None = None,
     ) -> None:
         self._live[ctx.user_id, run_id] = (
@@ -65,6 +68,7 @@ class InMemoryReminderStore:
             lease_epoch,
             bot_version,
             lease_expires_at,
+            conversation_id,
         )
         key = (ctx.user_id, scope_id, bot_id)
         self.bots[key] = bot_scope or f"user:{ctx.user_id}/agent:researcher"
@@ -114,6 +118,7 @@ class InMemoryReminderStore:
             live is None
             or live[:4] != (draft.scope_id, draft.bot_id, lease_epoch, bot_version)
             or (live[4] is not None and live[4] <= draft.created_at)
+            or live[5] != draft.conversation_id
         ):
             raise DutyNotFound
         return self._insert(ctx, draft, key)
@@ -213,7 +218,16 @@ class InMemoryReminderStore:
         if row.status != "scheduled" or now < row.due_at:
             return
         result = replace(row, version=row.version + 1, status="failed")
-        if row.conversation_id is not None and deliver is not None and self._allowed(ctx, row):
+        scope = self._allowed(ctx, row)
+        if scope is not None and row.conversation_id is None:
+            try:
+                self.duties._reserve(ctx, row.scope_id, now, REMINDER_TOKENS)
+            except DutyBudgetExceeded:
+                result = replace(result, status="budget_exceeded")
+            else:
+                self.duties._insert(ctx, legacy_reminder_task(row, task_id, scope, now))
+                result = replace(result, status="dispatched", task_id=task_id)
+        elif scope is not None and deliver is not None and self._chat_ok(ctx, row):
             since = now - timedelta(hours=24)
             recent = sum(
                 1

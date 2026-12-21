@@ -61,7 +61,8 @@ from .agent_meter import invoke_agent, launch_description, launch_scope, select_
 from .agent_questions import AgentQuestions
 from .devices import DeviceBridge, DeviceOffline, InvokeOutcome
 from .model import Message
-from .research_context import agent_research_context
+from .research_context import agent_research_context, is_research_project
+from .research_policy import research_project
 from .tasks import TaskService
 from .tool_permissions import ToolPermissions
 from .tools import ToolContext, ToolError, ToolResult
@@ -396,6 +397,15 @@ class ExternalRuntime:
         self, handle: RunHandle, *, native: AgentRuntime | None = None
     ) -> AsyncGenerator[RunEvent, None]:
         ctx, bot = handle.tenant, handle.bot
+        project = None
+        if handle.task.conversation_id is not None and is_research_project(handle.task.scope_id):
+            project = research_project(bot, handle.task.scope_id, ctx.user_id, acp=True)
+            if project is None:
+                yield RunEvent(
+                    "error", "Research project is outside the bot's access", {"code": "forbidden"}
+                )
+                await self._end(handle, Transition("failed", error_code="agent_forbidden"))
+                return
         marker = handle.run.checkpoint.get("executor_fallback")
         if marker is not None:
             # Continue an explicitly switched turn on its chosen executor only.
@@ -644,7 +654,7 @@ class ExternalRuntime:
             **scope,
         }
         research = agent_research_context(
-            handle.task.scope_id, handle.task.conversation_id, bot.id, handle.task.id
+            project, handle.task.conversation_id, bot.id, handle.task.id
         )
         if research is not None and not scope:
             args["research"] = research[0]

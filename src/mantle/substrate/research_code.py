@@ -15,6 +15,7 @@ from .research_code_protocol import CodeCard, CodeCardConflict, CodeCardNotFound
 
 _C = "repo_id,commit,card,excerpts,summary,summary_by,scanned_at,version,updated_at"
 _GET = "SELECT " + _C + " FROM public.research_code_cards WHERE owner_id=$1 AND repo_id=$2"
+_PROJECT = "SELECT scope_id FROM public.research_repos WHERE owner_id=$1 AND id=$2"
 _NEW = (
     "INSERT INTO public.research_code_cards(owner_kind,owner_id,repo_id,commit,card,excerpts,summary,summary_by,scanned_at,updated_at)"
     " VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9)"
@@ -49,6 +50,14 @@ def _card(r: asyncpg.Record) -> CodeCard:
 class PostgresCodeCardStore:
     def __init__(self, database: Database) -> None:
         self._db = database
+
+    @tenant_query
+    async def project(self, ctx: TenantContext, repo_id: UUID) -> str:
+        async with self._db.tenant_transaction(ctx) as conn:
+            scope = await conn.fetchval(_PROJECT, ctx.user_id, repo_id)
+        if not isinstance(scope, str):
+            raise CodeCardNotFound
+        return scope
 
     @tenant_query
     async def get(self, ctx: TenantContext, repo_id: UUID) -> CodeCard:

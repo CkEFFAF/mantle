@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.core.grants import GrantOperation
 from mantle.core.protocol import JsonObject
 from mantle.research.reminders import Detail, Reminders, Summary
 from mantle.substrate.duties_protocol import DutyConflict, DutyNotFound
@@ -17,8 +18,8 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.reminders import PostgresReminderStore
 from mantle.substrate.reminders_protocol import ReminderDecision
 
-from ..authentication import BrowserPrincipal, identity_database
-from .research import SdkReader, SdkWriter
+from ..authentication import BrowserPrincipal, CurrentPrincipal, identity_database
+from .research import authorize_research_project
 from .research_boards import Scope
 
 router = APIRouter(
@@ -76,15 +77,25 @@ Service = Annotated[Reminders, Depends(reminders)]
 
 @router.get("/reminders")
 async def list_reminders(
-    scope: Scope, bot_id: UUID, principal: SdkReader, service: Service, response: Response
+    scope: Scope,
+    bot_id: UUID,
+    principal: CurrentPrincipal,
+    service: Service,
+    request: Request,
+    response: Response,
 ) -> list[Detail | Summary]:
     with _errors(response):
+        await authorize_research_project(request, principal, GrantOperation.EXPERIMENTS_READ, scope)
         return await service.reminders(principal, scope, bot_id)
 
 
 @router.post("/reminders", status_code=201, openapi_extra={"x-mantle-idempotent": False})
 async def set_reminder(
-    body: NewReminder, principal: SdkWriter, service: Service, response: Response
+    body: NewReminder,
+    principal: CurrentPrincipal,
+    service: Service,
+    request: Request,
+    response: Response,
 ) -> Summary:
     args: JsonObject = {"note": body.note}
     if body.at is not None:
@@ -94,6 +105,9 @@ async def set_reminder(
     if body.context_refs:
         args["context_refs"] = [str(ref) for ref in body.context_refs]
     with _errors(response):
+        await authorize_research_project(
+            request, principal, GrantOperation.EXPERIMENTS_WRITE, body.scope
+        )
         return await service.schedule(
             principal, body.scope, body.bot_id, body.conversation_id, args
         )

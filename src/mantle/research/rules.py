@@ -13,7 +13,7 @@ from uuid import UUID
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.substrate.bots_protocol import BotStore
+from mantle.substrate.bots_protocol import Bot, BotStore
 from mantle.substrate.experiments_protocol import ExperimentStore
 from mantle.substrate.research_findings_protocol import FindingStore
 from mantle.substrate.research_protocol import ResearchNotFound, ResearchStore, check_scope
@@ -39,8 +39,11 @@ class Rules:
         ids: Callable[[], UUID],
         now: Callable[[], datetime],
         bots: BotStore,
+        *,
+        allow_onboarding: Callable[[Bot, str, datetime], bool] | None = None,
     ) -> None:
         self._bots = bots
+        self._allow_onboarding = allow_onboarding
         self.store, self.archive, self.findings, self.experiments = (
             store,
             archive,
@@ -166,11 +169,12 @@ class Rules:
             ctx, replace(doc, **changes), self._now(), expected=expected
         )
 
-    async def _require_member(self, ctx: TenantContext, bot_id: UUID, scope_id: str) -> None:
+    async def _require_member(self, ctx: TenantContext, bot_id: UUID, scope_id: str) -> Bot:
         check_scope(ctx, scope_id)
         bot = await self._bots.get(ctx, bot_id)
         if bot is None or scope_id not in bot.projects:
             raise ResearchNotFound
+        return bot
 
     async def knowledge(
         self, ctx: TenantContext, bot_id: UUID, scope_id: str
@@ -202,7 +206,12 @@ class Rules:
         Each item carries whether the bot had not read this revision before (``True`` = new or
         changed since its last read), so callers can point out what changed.
         """
-        await self._require_member(ctx, bot_id, scope_id)
+        bot = await self._require_member(ctx, bot_id, scope_id)
+        if bot.status != "active" or (
+            self._allow_onboarding is not None
+            and not self._allow_onboarding(bot, scope_id, self._now())
+        ):
+            raise ResearchNotFound
         reads = {r.doc_id: r.revision_read for r in await self.store.reads(ctx, bot_id)}
         out = []
         for item in await self.store.onboarding(ctx, scope_id):

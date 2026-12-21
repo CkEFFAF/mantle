@@ -10,28 +10,28 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
-from mantle.core.principal import Principal
 from mantle.core.protocol import Clock
 from mantle.substrate.research_code import PostgresCodeCardStore
 from mantle.substrate.research_code_protocol import (
     CodeCard,
     CodeCardConflict,
     CodeCardNotFound,
+    CodeCardStore,
     InvalidCodeCard,
 )
 
-from ..authentication import identity_database, require_grant
+from ..authentication import CurrentPrincipal, identity_database
+from .research import authorize_research_project
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
     401: {"model": ErrorEnvelope, "description": "Authentication required"},
+    403: {"model": ErrorEnvelope, "description": "Forbidden"},
     404: {"model": ErrorEnvelope, "description": "Item unavailable"},
     409: {"model": ErrorEnvelope, "description": "The item changed"},
     422: {"model": ErrorEnvelope, "description": "Invalid value"},
 }
 _WRITE = {"x-mantle-idempotent": False}
-SdkReader = Annotated[Principal, Depends(require_grant(GrantOperation.EXPERIMENTS_READ))]
-SdkWriter = Annotated[Principal, Depends(require_grant(GrantOperation.EXPERIMENTS_WRITE))]
 
 
 class _Body(BaseModel):
@@ -71,7 +71,7 @@ async def store(request: Request) -> PostgresCodeCardStore:
     return PostgresCodeCardStore(await identity_database(request))
 
 
-Store = Annotated[PostgresCodeCardStore, Depends(store)]
+Store = Annotated[CodeCardStore, Depends(store)]
 
 
 def _now(request: Request) -> datetime:
@@ -103,19 +103,34 @@ def _public(card: CodeCard) -> dict[str, Any]:
 
 
 @router.get("/repos/{repo_id}/card", responses=_ERRORS)
-async def get_card(repo_id: UUID, principal: SdkReader, cards: Store) -> dict[str, Any]:
+async def get_card(
+    request: Request,
+    repo_id: UUID,
+    principal: CurrentPrincipal,
+    cards: Store,
+) -> dict[str, Any]:
+    ctx = principal.tenant()
     try:
-        return _public(await cards.get(principal.tenant(), repo_id))
+        scope = await cards.project(ctx, repo_id)
+        await authorize_research_project(request, principal, GrantOperation.EXPERIMENTS_READ, scope)
+        return _public(await cards.get(ctx, repo_id))
     except _HANDLED as error:
         _fail(error)
 
 
 @router.get("/repos/{repo_id}/card/excerpts/{excerpt_id:path}", responses=_ERRORS)
 async def get_excerpt(
-    repo_id: UUID, excerpt_id: str, principal: SdkReader, cards: Store
+    request: Request,
+    repo_id: UUID,
+    excerpt_id: str,
+    principal: CurrentPrincipal,
+    cards: Store,
 ) -> dict[str, Any]:
+    ctx = principal.tenant()
     try:
-        card = await cards.get(principal.tenant(), repo_id)
+        scope = await cards.project(ctx, repo_id)
+        await authorize_research_project(request, principal, GrantOperation.EXPERIMENTS_READ, scope)
+        card = await cards.get(ctx, repo_id)
     except _HANDLED as error:
         _fail(error)
     if excerpt_id not in card.excerpts:
@@ -126,11 +141,15 @@ async def get_excerpt(
 
 @router.put("/repos/{repo_id}/card", openapi_extra=_WRITE, responses=_ERRORS)
 async def push_scan(
-    request: Request, repo_id: UUID, body: ScanBody, principal: SdkWriter, cards: Store
+    request: Request, repo_id: UUID, body: ScanBody, principal: CurrentPrincipal, cards: Store
 ) -> dict[str, Any]:
     """A fresh scan from the device replaces the scanned part; the written summary is kept."""
     ctx, now = principal.tenant(), _now(request)
     try:
+        scope = await cards.project(ctx, repo_id)
+        await authorize_research_project(
+            request, principal, GrantOperation.EXPERIMENTS_WRITE, scope
+        )
         try:
             current = await cards.get(ctx, repo_id)
         except CodeCardNotFound:
@@ -152,13 +171,17 @@ async def push_scan(
 
 @router.put("/repos/{repo_id}/card/summary", openapi_extra=_WRITE, responses=_ERRORS)
 async def set_summary(
-    request: Request, repo_id: UUID, body: SummaryBody, principal: SdkWriter, cards: Store
+    request: Request, repo_id: UUID, body: SummaryBody, principal: CurrentPrincipal, cards: Store
 ) -> dict[str, Any]:
     """The written overview (what the data is, how the model works, where to change things)."""
     from dataclasses import replace
 
     ctx = principal.tenant()
     try:
+        scope = await cards.project(ctx, repo_id)
+        await authorize_research_project(
+            request, principal, GrantOperation.EXPERIMENTS_WRITE, scope
+        )
         current = await cards.get(ctx, repo_id)
         who: dict[str, Any] = {"kind": "user" if principal.kind.name == "SESSION" else "sdk"}
         saved = await cards.save(

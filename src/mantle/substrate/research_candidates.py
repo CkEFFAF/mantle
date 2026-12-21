@@ -40,6 +40,7 @@ _LIVE = """
       ))
       AND t.status='running' AND r.status='running' AND r.id=$5
       AND r.lease_epoch=$6 AND r.lease_expires_at>$7
+      AND ($8::uuid IS NULL OR t.conversation_id=$8)
     FOR SHARE OF b,s,t,ts,r
 """
 _INSERT = (
@@ -67,9 +68,13 @@ async def require_research_run(
     run_id: UUID,
     epoch: int,
     now: datetime,
+    *,
+    conversation_id: UUID | None = None,
 ) -> UUID:
     """Lock the active project and task and return the actual task bound to this lease."""
-    task_id = await conn.fetchval(_LIVE, ctx.user_id, bot_id, version, project, run_id, epoch, now)
+    task_id = await conn.fetchval(
+        _LIVE, ctx.user_id, bot_id, version, project, run_id, epoch, now, conversation_id
+    )
     if not isinstance(task_id, UUID):
         raise CandidateNotFound
     return task_id

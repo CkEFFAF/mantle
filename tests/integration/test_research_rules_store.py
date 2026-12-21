@@ -108,6 +108,10 @@ async def test_revision_debounce_and_bot_read_isolation(rules: RuleStore) -> Non
         replace(doc, revision=2, revised_at=later)
     ]
     assert await rules.reads(ME, BOT) == [read]
+    newer = replace(read, revision_read=2, read_at=later)
+    assert await rules.mark_read(ME, newer) == newer
+    assert await rules.mark_read(ME, read) == newer
+    assert await rules.reads(ME, BOT) == [newer]
 
 
 async def test_onboarding_lists_only_flagged_docs_of_the_owner(rules: RuleStore) -> None:

@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
-from mantle.core.grants import GrantOperation
+from mantle.core.grants import GrantOperation, covers
 from mantle.core.principal import Principal, PrincipalKind
 from mantle.core.protocol import Clock, IdSource
 from mantle.research.archive import Archive, Tree
@@ -32,7 +32,7 @@ from mantle.substrate.research_protocol import (
     VariantStatus,
 )
 
-from ..authentication import CurrentPrincipal, identity_database, require_grant
+from ..authentication import CurrentPrincipal, authorize_scope, identity_database, require_grant
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -61,6 +61,26 @@ def check_scope_owner(principal: Principal, scope: str | None) -> None:
         raise MantleError(ErrorCode.VALIDATION_FAILED, "Invalid scope", status_code=422) from None
     if owner != principal.user_id:
         raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404)
+
+
+async def authorize_research_project(
+    request: Request, principal: Principal, operation: GrantOperation, scope: str | None
+) -> None:
+    check_scope_owner(principal, scope)
+    # Older SDK tokens have an exact personal-root grant representing account-wide
+    # research access. Prefer the project's grant when given, including its approval policy.
+    root = f"user:{principal.user_id}"
+    scope = scope or root
+    if (
+        principal.kind is PrincipalKind.PAT
+        and not any(covers(grant, scope, operation, None) for grant in principal.grants)
+        and any(
+            grant.scope_pattern == root and covers(grant, root, operation, None)
+            for grant in principal.grants
+        )
+    ):
+        scope = root
+    await authorize_scope(request, principal, operation, scope)
 
 
 class _Body(BaseModel):
@@ -406,25 +426,43 @@ async def create_variant(body: VariantBody, principal: SdkWriter, service: Servi
 
 @router.get("/variants/{variant_id}", openapi_extra=_READ, responses=_ERRORS)
 async def get_variant(
-    request: Request, variant_id: UUID, response: Response, principal: SdkReader, service: Service
+    request: Request,
+    variant_id: UUID,
+    response: Response,
+    principal: CurrentPrincipal,
+    service: Service,
 ) -> VariantReply:
     from .research_sync import reconcile_runs
 
-    await reconcile_runs(request, principal.tenant())
     response.headers["Cache-Control"] = "no-store"
     try:
-        return _variant(await service.store.get_variant(principal.tenant(), variant_id))
+        ctx = principal.tenant()
+        variant = await service.store.get_variant(ctx, variant_id)
+        idea = await service.store.get_idea(ctx, variant.idea_id)
+        await authorize_research_project(
+            request, principal, GrantOperation.EXPERIMENTS_READ, idea.scope_id
+        )
+        await reconcile_runs(request, ctx)
+        return _variant(await service.store.get_variant(ctx, variant_id))
     except _HANDLED as error:
         _fail(error)
 
 
 @router.patch("/variants/{variant_id}", openapi_extra=_WRITE, responses=_ERRORS)
 async def update_variant(
-    variant_id: UUID, body: VariantPatch, principal: SdkWriter, service: Service
+    request: Request,
+    variant_id: UUID,
+    body: VariantPatch,
+    principal: CurrentPrincipal,
+    service: Service,
 ) -> VariantReply:
     ctx = principal.tenant()
     try:
         variant = await service.store.get_variant(ctx, variant_id)
+        idea = await service.store.get_idea(ctx, variant.idea_id)
+        await authorize_research_project(
+            request, principal, GrantOperation.EXPERIMENTS_WRITE, idea.scope_id
+        )
         changes = body.model_dump(exclude_unset=True, exclude={"version", "clear_parent"})
         if "code_refs" in changes:
             changes["code_refs"] = tuple(changes["code_refs"])
@@ -438,12 +476,13 @@ async def update_variant(
 
 @router.get("/resolve", openapi_extra=_READ, responses=_ERRORS)
 async def resolve(
-    principal: SdkReader,
+    request: Request,
+    principal: CurrentPrincipal,
     service: Service,
     ref: Annotated[str, Query(min_length=1, max_length=120)],
     scope: Annotated[str | None, Query(max_length=1024)] = None,
 ) -> ResolveReply:
-    check_scope_owner(principal, scope)
+    await authorize_research_project(request, principal, GrantOperation.EXPERIMENTS_READ, scope)
     try:
         idea, variant = await service.resolve(principal.tenant(), ref, scope)
     except _HANDLED as error:
@@ -457,11 +496,12 @@ async def resolve(
 
 @router.get("/repos", openapi_extra=_READ, responses=_ERRORS)
 async def list_repos(
-    principal: SdkReader,
+    request: Request,
+    principal: CurrentPrincipal,
     service: Service,
     scope: Annotated[str | None, Query(max_length=1024)] = None,
 ) -> list[RepoReply]:
-    check_scope_owner(principal, scope)
+    await authorize_research_project(request, principal, GrantOperation.EXPERIMENTS_READ, scope)
     return [_repo(r) for r in await service.store.repos(principal.tenant(), scope)]
 
 

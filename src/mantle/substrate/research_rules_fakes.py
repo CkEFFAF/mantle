@@ -146,7 +146,12 @@ class InMemoryRuleStore:
             read.bot_id,
         ) not in self.bots:
             raise RuleNotFound
-        self._reads[(ctx.user_id, read.bot_id, read.doc_id)] = read
+        key = (ctx.user_id, read.bot_id, read.doc_id)
+        if (
+            recorded := self._reads.get(key)
+        ) is not None and recorded.revision_read >= read.revision_read:
+            return recorded
+        self._reads[key] = read
         return read
 
     async def onboarding(self, ctx: TenantContext, scope_id: str) -> list[OnboardingDoc]:

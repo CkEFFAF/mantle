@@ -178,24 +178,40 @@ def card_lines(repo_name: str, card: CodeCard) -> list[str]:
 
     Names and structure only (no code, paths or flags); bots read excerpts with the SDK.
     """
-    c: Any = card.card
+
+    def seq(value: object, limit: int) -> list[Any]:
+        return value[:limit] if isinstance(value, list) else []
+
+    def label(value: object, limit: int) -> str:
+        return safe_text(value)[:limit] if isinstance(value, str) else ""
+
+    c = card.card
     out = ["", f"## 基准代码库：{safe_text(repo_name)[:80]}"]
     if card.summary and (summary := safe_text(card.summary)):
         out.append(summary[:3000])
-    if frameworks := [safe_text(f) for f in (c.get("frameworks") or [])[:6]]:
-        out.append(f"- 框架：{'、'.join(f for f in frameworks if f)}")
-    for d in (c.get("datasets") or [])[:6]:
-        doc = safe_text(d.get("doc") or "")[:160]
-        out.append(f"- 数据集 {safe_text(d.get('name') or '')[:80]}{'：' + doc if doc else ''}")
-    for m in (c.get("models") or [])[:6]:
+    if frameworks := [name for f in seq(c.get("frameworks"), 6) if (name := label(f, 80))]:
+        out.append(f"- 框架：{'、'.join(frameworks)}")
+    for data in seq(c.get("datasets"), 6):
+        if not isinstance(data, dict) or not (name := label(data.get("name"), 80)):
+            continue
+        doc = label(data.get("doc"), 160)
+        out.append(f"- 数据集 {name}{'：' + doc if doc else ''}")
+    for model in seq(c.get("models"), 6):
+        if not isinstance(model, dict) or not (name := label(model.get("name"), 80)):
+            continue
         subs = "，".join(
-            f"{safe_text(str(a))[:40]}={safe_text(str(b))[:60]}"
-            for a, b in (m.get("submodules") or [])[:10]
+            f"{key}={kind}"
+            for pair in seq(model.get("submodules"), 10)
+            if isinstance(pair, list)
+            and len(pair) == 2
+            and (key := label(pair[0], 40))
+            and (kind := label(pair[1], 60))
         )
-        args = ", ".join(safe_text(str(x))[:20] for x in (m.get("forward_args") or [])[:6])
-        out.append(f"- 模型 {safe_text(m.get('name') or '')[:80]}：{subs or '—'}；输入 ({args})")
-    for loss in (c.get("losses") or [])[:4]:
-        out.append(f"- 损失 {safe_text(loss.get('name') or '')[:80]}")
+        args = ", ".join(arg for x in seq(model.get("forward_args"), 6) if (arg := label(x, 20)))
+        out.append(f"- 模型 {name}：{subs or '—'}；输入 ({args})")
+    for loss in seq(c.get("losses"), 4):
+        if isinstance(loss, dict) and (name := label(loss.get("name"), 80)):
+            out.append(f"- 损失 {name}")
     return out
 
 

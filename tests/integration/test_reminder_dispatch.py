@@ -51,6 +51,10 @@ async def test_reminder_wakes_the_bot_in_its_chat(
     await conversations.create(
         ALICE, ConversationDraft(chat, "project", NESTED, None, (BOT,)), project.clock.now()
     )
+    async with project.database.tenant_transaction(ALICE) as conn:
+        await conn.execute(
+            "UPDATE public.tasks SET conversation_id=$1 WHERE id=$2", chat, project.ctx.task.id
+        )
     project.ctx = replace(project.ctx, task=replace(project.ctx.task, conversation_id=chat))
     result = await project.invoke(REMIND, {"after": 20, "note": PRIVATE})
     assert result.ok and "scheduled" in result.content and PRIVATE not in result.content

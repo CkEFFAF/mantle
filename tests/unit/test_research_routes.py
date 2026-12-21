@@ -60,12 +60,12 @@ class Gateway:
             principal
         ).resolve_principal
 
-    def token(self, *ops: str) -> None:
+    def token(self, *ops: str, scope: str | None = None) -> None:
         principal = _issue_principal(
             kind=PrincipalKind.PAT,
             user_id=ME.user_id,
             token_id=self.lab.next_id(),
-            grants=(Grant(f"user:{ME.user_id}", ops),),
+            grants=(Grant(scope or f"user:{ME.user_id}", ops),),
         )
         self.app.dependency_overrides[authentication.resolve_principal] = FakeAuth(
             principal

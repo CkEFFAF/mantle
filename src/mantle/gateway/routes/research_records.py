@@ -35,8 +35,8 @@ from mantle.substrate.research_protocol import (
 from mantle.substrate.research_records import PostgresExpRecordStore
 from mantle.substrate.research_records_protocol import ExpRecordConflict, InvalidExpRecord
 
-from ..authentication import RecentPrincipal, identity_database, require_grant
-from .research import check_scope_owner
+from ..authentication import CurrentPrincipal, RecentPrincipal, identity_database, require_grant
+from .research import authorize_research_project, check_scope_owner
 from .research_boards import build_boards
 
 
@@ -164,7 +164,7 @@ Service = Annotated[Records, Depends(records)]
 async def get_record(
     request: Request,
     idea_id: UUID,
-    principal: SdkReader,
+    principal: CurrentPrincipal,
     service: Service,
     variant_id: UUID | None = None,
 ) -> dict[str, Any]:
@@ -176,6 +176,9 @@ async def get_record(
     try:
         # Never trigger reconciliation for an unavailable or unrelated object.
         idea = await service.archive.store.get_idea(ctx, idea_id)
+        await authorize_research_project(
+            request, principal, GrantOperation.EXPERIMENTS_READ, idea.scope_id
+        )
         await service.store.get(ctx, idea.scope_id, "idea", idea.id)
         if (
             variant_id is not None
@@ -204,11 +207,21 @@ async def variant_config(
 
 
 @router.post("/variants/derive", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
-async def derive(body: DeriveBody, principal: SdkWriter, service: Service) -> dict[str, Any]:
+async def derive(
+    request: Request,
+    body: DeriveBody,
+    principal: CurrentPrincipal,
+    service: Service,
+) -> dict[str, Any]:
     """Derive a variant that inherits its parent's config and stores only what changes."""
     try:
+        ctx = principal.tenant()
+        idea = await service.archive.store.get_idea(ctx, body.idea_id)
+        await authorize_research_project(
+            request, principal, GrantOperation.EXPERIMENTS_WRITE, idea.scope_id
+        )
         v = await service.derive(
-            principal.tenant(),
+            ctx,
             body.idea_id,
             body.slug,
             body.title,
@@ -390,13 +403,23 @@ async def attach(
 
 @router.put("/variants/{variant_id}/notes", openapi_extra=_WRITE, responses=_ERRORS)
 async def set_notes(
-    variant_id: UUID, body: NotesBody, principal: SdkWriter, service: Service
+    request: Request,
+    variant_id: UUID,
+    body: NotesBody,
+    principal: CurrentPrincipal,
+    service: Service,
 ) -> dict[str, Any]:
     """Why the variant exists and what came of it (owner and authorized SDK)."""
     notes = body.model_dump(exclude_none=True, exclude={"version", "create_only"})
     try:
+        ctx = principal.tenant()
+        variant = await service.archive.store.get_variant(ctx, variant_id)
+        idea = await service.archive.store.get_idea(ctx, variant.idea_id)
+        await authorize_research_project(
+            request, principal, GrantOperation.EXPERIMENTS_WRITE, idea.scope_id
+        )
         rec = await service.set_notes(
-            principal.tenant(), variant_id, notes, body.version, create_only=body.create_only
+            ctx, variant_id, notes, body.version, create_only=body.create_only
         )
     except _HANDLED as error:
         _fail(error)

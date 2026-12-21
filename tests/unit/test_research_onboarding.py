@@ -19,7 +19,8 @@ from mantle.gateway.research_context import (
     onboarding_piece,
     research_pieces,
 )
-from mantle.substrate.bots_protocol import Bot
+from mantle.research.records import card_lines
+from mantle.substrate.bots_protocol import Bot, BotChanges
 from mantle.substrate.conversations_protocol import Conversation
 from mantle.substrate.research_code_protocol import CodeCard, CodeCardNotFound
 from mantle.substrate.research_protocol import InvalidResearch, ResearchNotFound
@@ -77,6 +78,19 @@ async def test_onboarding_route_needs_a_research_token_and_hides_other_tenants(a
     gateway.browser(OTHER)
     hidden = await client.get("onboarding", params=params)
     assert hidden.status_code in (403, 404) and RULE not in hidden.text
+
+
+async def test_project_scoped_onboarding_grant_and_revoke(api) -> None:
+    bot, _ = await _manual(api.lab)
+    params = {"scope": SCOPE, "bot_id": str(bot)}
+    client = api.client
+    api.token("experiments.read", scope=SCOPE + "-another")
+    assert (await client.get("onboarding", params=params)).status_code == 403
+    api.token("experiments.read", scope=SCOPE)
+    assert (await client.get("onboarding", params=params)).status_code == 200
+    await api.lab.bots.update(ME, bot, BotChanges(status="paused"), 1, api.lab.clock.now())
+    unavailable = await client.get("onboarding", params=params)
+    assert unavailable.status_code == 404 and RULE not in unavailable.text
 
 
 def test_sdk_prints_the_manual_for_the_agent(monkeypatch, capsys) -> None:
@@ -202,6 +216,29 @@ def test_long_manuals_fall_back_to_the_summary_or_are_cut() -> None:
     cut = onboarding_piece(_doc(text=long), PROJECT, NOW).text
     assert "已截断" in cut and len(cut) < FULL_TEXT_CHARS + 200
     assert "没有可读的正文" in onboarding_piece(_doc(text=None), PROJECT, NOW).text
+
+
+def test_bad_code_card_elements_do_not_abort_research_context() -> None:
+    card = CodeCard(
+        UUID(int=30),
+        card={
+            "frameworks": ["PyTorch", 10],
+            "datasets": {"name": "malformed collection"},
+            "models": [
+                None,
+                {
+                    "name": "Pipeline",
+                    "submodules": [["branch", "Encoder"], "unexpected", ["extra"]],
+                    "forward_args": [None, "frame"],
+                },
+            ],
+            "losses": [{"name": ["wrong"]}],
+        },
+        excerpts={"file.py": {"code": "separate excerpt"}},
+    )
+    lines = "\n".join(card_lines("repo", card))
+    assert "PyTorch" in lines and "Pipeline：branch=Encoder；输入 (frame)" in lines
+    assert "malformed collection" not in lines and "separate excerpt" not in lines
 
 
 def test_compiler_keeps_the_manual_in_the_stable_block() -> None:

@@ -5,7 +5,7 @@ from uuid import UUID
 from mantle.gateway.routes import research_code
 from mantle.substrate.research_code_fakes import InMemoryCodeCardStore
 from tests.unit.test_research_routes import api as api
-from tests.unit.test_research_services import ME, OTHER
+from tests.unit.test_research_services import ME, OTHER, SCOPE
 
 REPO = UUID(int=0x0190_0000_0000_7000_8000_0000_0001_7900)
 CARD = {
@@ -17,9 +17,19 @@ EXCERPTS = {"models/net.py:EdgeNet": {"path": "models/net.py", "code": "class Ed
 
 def _cards(api) -> InMemoryCodeCardStore:
     cards = InMemoryCodeCardStore()
-    cards.repos.add((ME.user_id, REPO))
+    cards.repos[(ME.user_id, REPO)] = SCOPE
     api.app.dependency_overrides[research_code.store] = lambda: cards
     return cards
+
+
+async def test_project_grant_is_checked_on_the_repository_scope(api):
+    _cards(api)
+    api.token("experiments.read", "experiments.write", scope=SCOPE)
+    assert (await api.client.put(f"repos/{REPO}/card", json={"card": CARD})).status_code == 200
+    assert (await api.client.get(f"repos/{REPO}/card")).status_code == 200
+    api.token("experiments.read", "experiments.write", scope=f"user:{ME.user_id}/project:other")
+    assert (await api.client.get(f"repos/{REPO}/card")).status_code == 403
+    assert (await api.client.put(f"repos/{REPO}/card", json={"card": CARD})).status_code == 403
 
 
 async def test_scan_push_read_excerpt_and_summary(api):

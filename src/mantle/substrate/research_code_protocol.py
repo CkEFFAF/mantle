@@ -79,6 +79,8 @@ def check_card(card: CodeCard) -> None:
 
 
 class CodeCardStore(Protocol):
+    async def project(self, ctx: TenantContext, repo_id: UUID) -> str: ...
+
     async def get(self, ctx: TenantContext, repo_id: UUID) -> CodeCard: ...
 
     async def save(

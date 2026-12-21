@@ -183,6 +183,7 @@ async def _world(
     questions=None,
     records=None,
     research: bool = False,
+    research_member: bool = True,
 ) -> World:
     clock = FakeClock(START)
     events = InMemoryEventLog(clock)
@@ -191,7 +192,10 @@ async def _world(
     template = sample_template()
     if records:
         template.tools.append("records.write")
-    await bots.create(ALICE, BotDraft(BOT, "coder", "Coder", "#4f46e5", template), START)
+    projects = (RESEARCH,) if research and research_member else ()
+    await bots.create(
+        ALICE, BotDraft(BOT, "coder", "Coder", "#4f46e5", template, projects=projects), START
+    )
     await bots.update(ALICE, BOT, BotChanges(runtime=RUNTIME), None, START)
     if deny_edits:
         await bots.update(
@@ -846,3 +850,11 @@ async def test_ordinary_chat_sends_no_research_context() -> None:
     (first,) = world.device.prompts
     assert "research" not in first
     assert "Mantle 科研项目上下文" not in str(first["prompt"])
+
+
+async def test_only_project_members_can_launch_the_local_research_agent() -> None:
+    world = await _world(research=True, research_member=False)
+    await world.say("Review the project's experiment")
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert task.status == "failed"
+    assert world.device.prompts == [] and not await world.access.approvals(ALICE)

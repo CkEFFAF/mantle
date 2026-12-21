@@ -12,7 +12,13 @@ from .research_code_protocol import CodeCard, CodeCardConflict, CodeCardNotFound
 class InMemoryCodeCardStore:
     def __init__(self) -> None:
         self._rows: dict[tuple[UUID, UUID], CodeCard] = {}
-        self.repos: set[tuple[UUID, UUID]] = set()
+        self.repos: dict[tuple[UUID, UUID], str] = {}
+
+    async def project(self, ctx: TenantContext, repo_id: UUID) -> str:
+        try:
+            return self.repos[(ctx.user_id, repo_id)]
+        except KeyError:
+            raise CodeCardNotFound from None
 
     async def get(self, ctx: TenantContext, repo_id: UUID) -> CodeCard:
         try:

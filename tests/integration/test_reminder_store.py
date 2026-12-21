@@ -23,6 +23,7 @@ from mantle.core.fakes import FakeClock
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.conversations_protocol import ConversationDraft
 from mantle.substrate.database import Database
+from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.duties_protocol import DutyConflict, DutyNotFound
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import EventLog
@@ -90,6 +91,13 @@ async def reminder_db(
             candidate_db, PostgresEventLog(candidate_db, FakeClock(NOW))
         )
         await chats.create(ALICE, ConversationDraft(CHAT, "project", PROJECT, None, (BOT,)), NOW)
+        async with candidate_db.tenant_transaction(ALICE) as conn:
+            await conn.execute(
+                """UPDATE public.tasks SET conversation_id=$1
+                   WHERE id=(SELECT task_id FROM public.runs WHERE id=$2)""",
+                CHAT,
+                RUN,
+            )
         await chats.create(
             ALICE, ConversationDraft(ELSEWHERE, "project", NESTED, None, (BOT,)), NOW
         )
@@ -120,7 +128,7 @@ def world(request: pytest.FixtureRequest) -> World:
         db = request.getfixturevalue("reminder_db")
         return World(PostgresReminderStore(db), db)
     store = InMemoryReminderStore()
-    store.activate(ALICE, PROJECT, BOT, RUN, 0, 1, EXPIRES)
+    store.activate(ALICE, PROJECT, BOT, RUN, 0, 1, EXPIRES, conversation_id=CHAT)
     store.chat(ALICE, CHAT, PROJECT, BOT)
     store.chat(ALICE, ELSEWHERE, NESTED, BOT)
     store.refs[ALICE.user_id, REF] = PROJECT
@@ -288,6 +296,34 @@ async def test_rolling_wake_budget(world: World) -> None:
     await propose(store, later)
     await store.wake(ALICE, later.id, uid(3999), later.due_at, mailbox)
     assert mailbox.sent[-1].id == later.id
+
+
+@pytest.mark.integration
+async def test_confirmed_0080_reminder_dispatches_after_the_upgrade(reminder_db: Database) -> None:
+    async with reminder_db.tenant_transaction(ALICE) as conn:
+        await conn.execute(
+            """INSERT INTO public.bot_reminders
+               (owner_kind,owner_id,id,scope_id,bot_id,run_id,due_at,note,ref_count,created_at,
+                fingerprint,status,version)
+               VALUES ('user',$1,$2,$3,$4,$5,$6,$7,0,$8,$9,'scheduled',2)""",
+            ALICE.user_id,
+            ID,
+            PROJECT,
+            BOT,
+            RUN,
+            DUE,
+            DRAFT.note,
+            NOW,
+            "a" * 64,
+        )
+    store = PostgresReminderStore(reminder_db)
+    await store.wake(ALICE, ID, TASK, DUE)
+    clock = FakeClock(DUE)
+    duties = PostgresDutyStore(reminder_db, PostgresEventLog(reminder_db, clock))
+    task = await duties.get(ALICE, TASK)
+    assert task.duty == "bot.remind" and task.input["note"] == DRAFT.note
+    (reminder,) = await store.reminders(ALICE, PROJECT, BOT)
+    assert reminder.status == "dispatched" and reminder.task_id == TASK
 
 
 async def test_active_cap_per_bot(world: World) -> None:

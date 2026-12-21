@@ -40,8 +40,8 @@ from mantle.substrate.research_queue_protocol import (
 )
 from mantle.substrate.research_runs import PostgresRunInfoStore
 
-from ..authentication import identity_database, require_grant
-from .research import check_scope_owner
+from ..authentication import CurrentPrincipal, identity_database, require_grant
+from .research import authorize_research_project, check_scope_owner
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -319,8 +319,15 @@ async def queue_settings(body: SettingsBody, principal: SdkWriter, service: Serv
 
 
 @router.post("/queue/items", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
-async def submit(body: SubmitBody, principal: SdkWriter, service: Service) -> ItemReply:
-    check_scope_owner(principal, body.scope)
+async def submit(
+    request: Request,
+    body: SubmitBody,
+    principal: CurrentPrincipal,
+    service: Service,
+) -> ItemReply:
+    await authorize_research_project(
+        request, principal, GrantOperation.EXPERIMENTS_WRITE, body.scope
+    )
     resources: dict[str, Any] = {"gpus": body.gpus, "min_mem_gb": body.min_mem_gb}
     if body.estimated_seconds is not None:
         resources["estimated_seconds"] = body.estimated_seconds
