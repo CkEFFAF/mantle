@@ -249,9 +249,45 @@ async def test_bot_http_journey(
             granted = await owner.patch(path, json=opt_in, headers=fresh)
             assert granted.status_code == 200
             assert granted.json()["tools"] == [*removed.json()["tools"], "memory.propose_shared"]
+            # Studio edits the profile only. A fresh browser session can edit text without
+            # stepping up, but must supply its own CSRF token and the observed revision.
+            basic = await login(owner, OWNER, step_up=False)
+            profile = {
+                "version": granted.json()["version"],
+                "name": "研究伙伴",
+                "instructions": "先给出处。\n再给结论。",
+            }
+            assert (await owner.patch(path, json=profile)).status_code == 403
+            assert (
+                await stranger.patch(path, json=profile, headers=stranger_headers)
+            ).status_code == 404
+            saved = await owner.patch(path, json=profile, headers=basic)
+            assert saved.status_code == 200
+            assert (await owner.patch(path, json=profile, headers=basic)).status_code == 409
+            reloaded = (await owner.get(path)).json()
+            assert reloaded == saved.json()
+            assert reloaded["version"] == granted.json()["version"] + 1
+            assert reloaded["name"] == profile["name"]
+            assert reloaded["instructions"] == profile["instructions"]
+            for field in (
+                "role",
+                "slug",
+                "projects",
+                "scope_id",
+                "tools",
+                "skills",
+                "permission_mode",
+                "runtime",
+                "allowed_devices",
+                "model_profiles",
+                "notify",
+            ):
+                assert reloaded[field] == granted.json()[field]
+            assert (await stranger.get(path)).status_code == 404
+            fresh = await login(owner, OWNER)
             revoked = await owner.patch(
                 path,
-                json={"version": granted.json()["version"], "propose_shared": False},
+                json={"version": reloaded["version"], "propose_shared": False},
                 headers=fresh,
             )
             assert revoked.status_code == 200 and revoked.json()["tools"] == cleared.json()["tools"]

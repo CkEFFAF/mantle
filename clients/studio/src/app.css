@@ -1418,3 +1418,23 @@ ol.mst{margin:0;padding:0;list-style:none;display:grid;gap:0}ol.mst li{display:g
 #mgmt [data-pair-form] input.field{width:100%;min-width:0}
 #mgmt [data-pair-form] select.field{width:auto}
 #mgmt [data-pair-form] code{flex:1 1 220px;overflow-wrap:anywhere;user-select:all;white-space:pre-wrap}
+/* CC settings avatar card, also available before opening settings. */
+[data-studio-bot]{cursor:pointer}
+#botpop{position:fixed;z-index:120;max-height:min(82vh,640px);display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:0 18px 48px var(--shadow);overflow-wrap:anywhere}
+#botpop .v5ph{display:flex;align-items:center;gap:10px;padding:12px 12px 6px 14px}
+#botpop .v5name{flex:1;min-width:0}
+#botpop .v5name b{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#botpop .v5name .small{display:block}
+#botpop [data-body]{display:flex;flex-direction:column;min-height:0}
+#botpop .v5tabs{padding:0 10px;margin:0;flex-shrink:0;overflow-x:auto}
+#botpop .v5pb{padding:12px 14px;overflow:auto;display:flex;flex-direction:column;gap:12px}
+#botpop .v5f{display:flex;flex-direction:column;gap:5px;min-width:0;flex-shrink:0}
+#botpop .v5f>span{font-size:12px;color:var(--muted)}
+#botpop .v5f .field{height:34px;min-width:0;width:100%}
+#botpop .v5tags{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center}
+#botpop .v5row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#botpop .v5perm{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid var(--line2)}
+#botpop .v5pf{display:flex;gap:6px;padding:10px 14px;border-top:1px solid var(--line2)}
+#botpop [data-save]{margin-left:auto}
+#botpop [data-message]:not(:empty){padding:6px 14px;color:var(--muted)}
+#botpop [hidden]{display:none}

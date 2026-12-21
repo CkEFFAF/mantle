@@ -178,7 +178,7 @@ SEC.bots=()=>{
   const cards=(row ? row.bot_ids.map(id=>LIVE.bots.find(b=>b.id===id)) : LIVE.bots).map(b=>{
     const member=row?.bots.find(x=>x.bot_id===b.id);
     const primary=Object.values(LIVE.spaces).find(w=>w.bots.some(x=>x.bot_id===b.id && x.primary));
-    return `<div class="botc"><div class="row">${av(LIVE.keyOf[b.id])}<b>${esc(b.name)}</b>${automationSlot(S.mg.ws,'bot',b.id)}</div>
+    return `<div class="botc"><div class="row"><button type="button" class="row" data-studio-bot="${esc(LIVE.keyOf[b.id])}" aria-haspopup="dialog" aria-label="编辑 ${esc(b.name)}">${av(LIVE.keyOf[b.id])}<b>${esc(b.name)}</b></button>${automationSlot(S.mg.ws,'bot',b.id)}</div>
       <span class="small muted">${primary?'主工作面 · '+esc(primary.title):'未设置主工作面'}</span>
       ${member?`<span class="small muted">待处理 ${member.pending} · 运行中 ${member.running}</span>`:''}</div>`;
   }).join('');
