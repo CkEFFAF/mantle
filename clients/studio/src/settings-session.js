@@ -1,3 +1,16 @@
+// Only project verified data into the current panel's navigation. Never cache across scopes.
+function settingsBadge(root,section,count,label) {
+  const item=root.closest('#mgmt')?.querySelector('.mgnav [data-s="'+section+'"]');
+  if (!item) return;
+  item.querySelector(':scope > em')?.remove();
+  if (!Number.isSafeInteger(count) || count<=0) return;
+  const badge=document.createElement('em');
+  if (section==='channels') badge.className='bad';
+  badge.textContent=String(count);
+  badge.title=label;
+  item.appendChild(badge);
+}
+
 // The session cookie can change in another tab without remounting Studio.
 // Check identity after receiving data and before every mutation, including step-up retries.
 function settingsSession(API,uid,active,invalidate) {

@@ -61,7 +61,8 @@ const API={
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
 function open(workspace=null) {
   activeWorkspace=workspace;
-  main.innerHTML='<section></section>';
+  main.id='mgmt';
+  main.innerHTML='<section></section><nav class="mgnav"><button data-s="channels"></button></nav>';
   const root=main.firstChild;
   mount(root,{active:()=>root.isConnected,uid,workspace,API,esc,ic:()=>'',mgH:(t,d,actions)=>t+actions,
     stepUp:async()=>{renew=false;if(swap) account=id(9);return true},
@@ -138,6 +139,13 @@ open();await settle();
 assert.equal(q('[name=hour]').value,'9');
 assert.equal(q('[name=away_hours]').value,'3');
 assert.equal(q('[name=start]').value,'22:30');
+assert.equal(find('.mgnav em'),null);
+config.items[0].last_result='failed';
+await action('refresh');
+assert.equal(q('.mgnav em.bad').textContent,'1');
+config.items[0].last_result='sent';
+await action('refresh');
+assert.equal(find('.mgnav em'),null);
 fail=409;
 set('start','20:30');
 await submit('prefs');

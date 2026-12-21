@@ -104,7 +104,8 @@ const op=name=>`[data-mem-op="${name}"]`;
 const space=key=>`[data-space="${key}"]`;
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
 async function open(ws='all') {
-  main.innerHTML='<section></section>';
+  main.id='mgmt';
+  main.innerHTML='<section></section><nav class="mgnav"><button data-s="memory"></button></nav>';
   const root=main.firstChild;
   mount(root,{ws,uid,active:()=>root.isConnected,API,bots:[],esc,ic:()=>'',mgH:(a,b,c)=>a+b+c,
     stepUp:async()=>{stepped=true;if (simulateAccountSwitch) account=editor;return true},
@@ -237,13 +238,16 @@ assert.equal(required('[name=maintenance_hour]').value,'');
 fail=false;
 await click(op('pending'));
 assert.equal(main.querySelectorAll('[data-question]').length,2);
+assert.equal(required('.mgnav em').textContent,'2');
 assert.ok(!find('img,script'));
 await click('[data-answer=keep_both]');
 assert.deepEqual(writes.at(-1),['POST',base+'/questions/'+question.id,{answer:'keep_both'}]);
 assert.equal(main.querySelectorAll('[data-question]').length,1);
+assert.equal(required('.mgnav em').textContent,'1');
 assert.ok(!find('[data-answer=keep_both]'));
 await click('[data-answer=keep_old]');
 assert.equal(main.querySelectorAll('[data-question]').length,0);
+assert.equal(find('.mgnav em'),null);
 await click(op('maint'));
 assert.equal(main.querySelectorAll('[data-maintenance]').length,1);
 await click('[data-maintenance]');

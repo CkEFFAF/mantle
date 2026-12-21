@@ -4,6 +4,7 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
   let spaces=[], group=null, sharedId=null, preview=null, creating=false, stopped=false;
   const active=()=>!stopped && mounted();
   const session=settingsSession(API,uid,active,()=>{
+    settingsBadge(root,'memory',0);
     stopped=true;
     root.textContent='登录账号已变化，请重新打开设置。';
   });
@@ -49,6 +50,8 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
       ${grants.map((g,i)=>g.memory_id===m.id && g.version===m.version?grantActions(g,i,false):'').join('')}</aside>`;
   }
   function render(message='') {
+    const pending=grants.filter(g=>g.state==='pending').length+(questions?.length||0);
+    settingsBadge(root,'memory',tab==='pending'?pending:0,'当前列出的待处理记忆与读取申请');
     const picker=ws==='all'?shared.picker(spaces,group?.space.group_id)+(creating?shared.create():''):'';
     const title=mgH('记忆',group?esc(group.space.name):ws==='all'?'个人及各工作面的记忆':'此工作面和成员 Bot 的记忆',btn('refresh','刷新'));
     if (tab==='group') {
@@ -56,7 +59,6 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
         (group?shared.body(group.space,group,sharedId):'');
       return;
     }
-    const pending=grants.filter(g=>g.state==='pending').length+(questions?.length||0);
     const body=tab==='audit'?'<div data-memory-audit></div>':
       tab==='set'||tab==='maint'?'<div data-governance></div>':
       tab==='pending'?`<div class="mbrowse three"><div class="mlist" style="grid-column:span 2">

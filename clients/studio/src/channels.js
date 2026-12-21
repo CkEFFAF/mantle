@@ -60,6 +60,7 @@ export function mount(root,{active:mounted,uid,workspace,API,esc,ic,mgH,stepUp,r
   let config, prefs, open=null, removing=false, busy=false, stopped=false, seq=0;
   const active=()=>!stopped && mounted();
   const session=settingsSession(API,uid,active,()=>{
+    settingsBadge(root,'channels',0);
     stopped=true;root.textContent='登录账号已变化，请重新打开设置。';
   });
   const say=message=>{if(active()) root.querySelector('[role=status]').textContent=message};
@@ -116,6 +117,8 @@ export function mount(root,{active:mounted,uid,workspace,API,esc,ic,mgH,stepUp,r
     for (const field of box.querySelectorAll('input')) field.disabled=box.hidden;
   }
   function render(message='') {
+    if (!workspace) settingsBadge(root,'channels',
+      config.items.filter(c=>c.last_result==='failed').length,'最近一次投递失败的通道');
     const header=mgH(workspace?'通知去向':'通道',workspace?'工作面的选择与 Bot 权限、最低优先级同时生效。':'通道验证后可用于外发通知。工作面可另选通知去向。',
       button('refresh','刷新')+(workspace?'':button('new',ic('plus',14)+' 添加通道')));
     root.innerHTML=header+`<p role="status" class="small muted">${esc(message)}</p>`+
@@ -126,6 +129,7 @@ export function mount(root,{active:mounted,uid,workspace,API,esc,ic,mgH,stepUp,r
   }
   async function load(message='',focus=null) {
     const id=++seq;
+    settingsBadge(root,'channels',0);
     root.textContent='正在读取通道…';
     try {
       const paths=[endpoint,preferences];
