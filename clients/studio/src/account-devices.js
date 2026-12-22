@@ -75,6 +75,50 @@ async function loadDevices(owner) {
   }
 }
 
+// Tells the page when a card may have changed. The cards themselves always come from the overview.
+export function watchDevices({ active, changed, linked }) {
+  if (typeof WebSocket !== 'function') return () => {};
+  let socket = null, retry = null, soon = null, attempts = 0, stopped = false;
+  const stop = () => {
+    stopped = true;
+    clearTimeout(retry);
+    clearTimeout(soon);
+    if (socket) { socket.onopen = socket.onmessage = socket.onclose = null; socket.close(); socket = null; }
+  };
+  // A device coming back sends several events at once: read once for all of them.
+  const hint = () => { clearTimeout(soon); soon = setTimeout(() => { if (!stopped && active()) changed(); }, 250); };
+  const again = () => {
+    socket = null;
+    linked(false);
+    if (stopped) return;
+    if (!active()) return stop();
+    retry = setTimeout(open, Math.min(1000 * 2 ** attempts++, 30000));
+  };
+  function open() {
+    if (stopped) return;
+    if (!active()) return stop();
+    const endpoint = new URL('/v1/ws', location.href);
+    endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    let current;
+    try { current = socket = new WebSocket(endpoint); } catch { return again(); }
+    const send = () => current.send(JSON.stringify({ op: 'subscribe', channels: [{ name: 'devices' }] }));
+    current.onopen = send;
+    current.onclose = ({ code }) => { if ([4401, 4403, 1008].includes(code)) { linked(false); stop(); } else again(); };
+    current.onmessage = event => {
+      if (!active()) return stop();
+      let frame;
+      try { frame = JSON.parse(event.data); } catch { return; }
+      if (frame?.ch !== 'devices') return;
+      if (frame.op === 'subscribed') { attempts = 0; linked(true); hint(); }
+      else if (frame.op === 'resync') send();
+      else if (frame.op) { linked(false); stop(); }
+      else hint();
+    };
+  }
+  open();
+  return stop;
+}
+
 function cardOf({ device: row, health, flags, route: node, links, inventory_summary: seen }) {
   const relay = !row.shared_by && row.status === 'online' && node?.online && node.relay && Array.isArray(links);
   return {
@@ -269,11 +313,15 @@ export function installAccountDevices(shell) {
           button.setAttribute('aria-expanded', String(!info.hidden));
         };
         paint(devices);
-        let timer;
-        const schedule = () => { timer = setTimeout(update, 30000); };
+        // Changes arrive over the socket. The slow reread covers what it cannot tell: a device that
+        // went silent, and shared devices going on or off line. Both are usually a 304.
+        let timer, live = false, reading = false, missed = false;
+        const schedule = () => { clearTimeout(timer); timer = setTimeout(update, live ? 120000 : 60000); };
         async function update() {
           if (!active()) return;
+          if (reading) { missed = true; return; }
           if (document.visibilityState === 'visible') {
+            reading = true;
             try {
               await verifyIdentity(get, identity);
               const rows = await loadDevices(identity);
@@ -282,18 +330,35 @@ export function installAccountDevices(shell) {
               if (active() && (!rows || rows !== painted)) paint(rows);
             } catch {
               if (active()) {
+                unwatch();
+                document.removeEventListener?.('visibilitychange', shown);
                 detach?.();
                 devicePanel.querySelector('[data-pair-open]').disabled = true;
                 paint(null);
                 passkeys.textContent = sessions.textContent = '请刷新后重试';
               }
               return;
+            } finally {
+              reading = false;
             }
-          }
-          if (active()) schedule();
+          } else missed = true;
+          if (!active()) return;
+          if (missed && document.visibilityState === 'visible') { missed = false; void update(); return; }
+          schedule();
         }
-        SEC.detachPairing = () => { clearTimeout(timer); detach?.(); };
-        if (document.visibilityState) schedule();
+        let unwatch = () => {};
+        const shown = () => { if (missed && document.visibilityState === 'visible') { missed = false; void update(); } };
+        SEC.detachPairing = () => {
+          clearTimeout(timer);
+          unwatch();
+          document.removeEventListener?.('visibilitychange', shown);
+          detach?.();
+        };
+        if (document.visibilityState) {
+          document.addEventListener?.('visibilitychange', shown);
+          unwatch = watchDevices({ active, changed: update, linked: on => { live = on; schedule(); } });
+          schedule();
+        }
       } catch (error) {
         if (!active()) return;
         passkeys.textContent = '无法读取通行密钥';

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { installAccountDevices } from '../src/account-devices.js';
+import { installAccountDevices, watchDevices } from '../src/account-devices.js';
 
 const id = n => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const owner = id(1);
@@ -251,4 +251,50 @@ test('does not publish an earlier load after settings or account switches', asyn
   assert.equal(ui.cards.textContent, undefined);
   assert.equal(ui.sessions.textContent, undefined);
   assert.equal(calls.filter(path => path === '/v1/me').length, 1);
+});
+
+test('device hints reread once per burst, reconnect, and end with the page', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sockets = [];
+  class Socket {
+    constructor(url) { this.url = String(url); this.sent = []; sockets.push(this); }
+    send(text) { this.sent.push(JSON.parse(text)); }
+    close() { this.closed = true; }
+    say(frame) { this.onmessage({ data: JSON.stringify(frame) }); }
+  }
+  globalThis.WebSocket = Socket;
+  globalThis.location = { href: 'https://mantle.invalid/studio/', protocol: 'https:' };
+  t.after(() => { delete globalThis.WebSocket; delete globalThis.location; });
+  let open = true, reads = 0;
+  const states = [];
+  const start = () => watchDevices({ active: () => open, changed: () => { reads++; }, linked: on => states.push(on) });
+  start();
+  const [first] = sockets;
+  assert.equal(first.url, 'wss://mantle.invalid/v1/ws');
+  first.onopen();
+  assert.deepEqual(first.sent, [{ op: 'subscribe', channels: [{ name: 'devices' }] }]);
+  first.say({ op: 'subscribed', ch: 'devices', seq: '1.1' });
+  first.say({ ch: 'devices', type: 'device.online', data: { device_id: id(5) } });
+  first.say({ ch: 'devices', type: 'device.inventory_changed', data: { device_id: id(5) } });
+  first.say({ ch: 'transfers', type: 'transfer.progress' });
+  t.mock.timers.tick(250);
+  assert.equal(reads, 1);
+  first.say({ op: 'resync', ch: 'devices' });
+  assert.equal(first.sent.length, 2);
+
+  first.onclose({ code: 1006 });
+  t.mock.timers.tick(1000);
+  assert.equal(sockets.length, 2);
+  assert.deepEqual(states, [true, false]);
+  // Signed out elsewhere: never try again.
+  sockets[1].onclose({ code: 4401 });
+  t.mock.timers.tick(120000);
+  assert.equal(sockets.length, 2);
+
+  start();
+  open = false;
+  sockets[2].say({ ch: 'devices', type: 'device.offline', data: { device_id: id(5) } });
+  t.mock.timers.tick(1000);
+  assert.ok(sockets[2].closed);
+  assert.equal(reads, 1);
 });

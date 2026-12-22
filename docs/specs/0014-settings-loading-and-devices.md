@@ -109,6 +109,8 @@ settingsCache.swr(key, load, paint)   // 有缓存先 paint(旧值, {stale:true}
 
 事件不携带清单细节和任何秘密。WS 断开时退回 60 秒轮询，并带 `If-None-Match`。
 
+实现约定（2026-12-22）：不新增上表的事件类型，`devices` 频道直接转发已有的持久事件 `device.enrolled/online/offline/inventory_changed/updated/revoked` 与 `grant.created/changed/revoked`。帧里只有 `{device_id}`，前端收到后带 `If-None-Match` 重读概览，一次突发只读一次。只允许浏览器会话订阅，只收到本人流里的事件。别人共享的设备上下线不会写入被授权人的流，静默失联也没有事件，所以连接正常时仍每 120 秒核对一次。`device.job` 与 `settings.changed` 没有事件来源，待做。
+
 **(c) 静态资源缓存头**：Caddy 对 `/studio/*.js?v=*`、`*.css?v=*` 设置 `Cache-Control: public, max-age=31536000, immutable`，`/studio/` 页面本身设为 `no-cache`。只改部署配置（`docs/deploy/studio.md`），不放宽 CSP。
 
 **(d) 设置导航摘要**：`GET /v1/settings/summary` → `{devices_online, devices_total, model_accounts_invalid, channels_failing, usage_pct}`，用于导航上的小红点和计数。设置打开时请求一次，带 ETag。
@@ -217,7 +219,7 @@ settingsCache.swr(key, load, paint)   // 有缓存先 paint(旧值, {stale:true}
 | UX-02 | 设置模块预取；设备页卡片 v2、骨架屏、会话缓存 | ✅ 分支 `ui/states-devices` |
 | UX-03 | 通用 `settingsCache`，推广到其余设置页与科研面板 | ✅ 仅会话内存，换账号、登出、401 即清；只有断网、429、5xx 才保留旧内容 |
 | UX-04 | `GET /v1/devices/overview` + ETag；`GET /v1/settings/summary` | ✅ 见 §2.4 |
-| UX-05 | `WS /v1/ws` 设备与设置事件，替代 30 秒轮询 | ⬜ |
+| UX-05 | `WS /v1/ws` 设备与设置事件，替代 30 秒轮询 | 🔶 `devices` 频道已接；`device.job`、`settings.changed` 待做 |
 | UX-06 | 设备管理抽屉五个页签、状态细化、正在执行 | ⬜ |
 | W-10 | 设备远程控制（终端 / 浏览器 / 桌面 / USB 手机） | ⬜ 随设备协议升级 |
 | — | Caddy 静态资源 `immutable` 缓存头 | 配置已写入 `docs/deploy/studio.md`，待在服务器上应用 |
