@@ -1,5 +1,6 @@
 """HTTP entry points for creating and redeeming device enrollment tokens."""
 
+import re
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from typing import Annotated, Literal, cast
@@ -179,6 +180,15 @@ def _online_status(
     return "offline"
 
 
+def _client_version(device: Device) -> str:
+    """The running client's version; the registration keeps the one that enrolled the device."""
+    system = device.inventory.get("system")
+    running = system.get("client_version") if isinstance(system, dict) else None
+    if isinstance(running, str) and re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z_.+\-]{0,63}", running):
+        return running
+    return device.client_version
+
+
 def _summary(device: Device | SharedDevice, request: Request) -> DeviceReply | SharedDeviceReply:
     status = _online_status(request, device.status, device.last_seen_at)
     if isinstance(device, SharedDevice):
@@ -199,7 +209,7 @@ def _summary(device: Device | SharedDevice, request: Request) -> DeviceReply | S
         revoked_at=device.revoked_at,
         enrolled_at=device.enrolled_at,
         certificate_expires_at=device.cert_expires_at,
-        client_version=device.client_version,
+        client_version=_client_version(device),
         protocol_version=device.protocol_version,
     )
 
