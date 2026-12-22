@@ -62,6 +62,7 @@ handle {
 
 | 版本 | 内容 |
 | --- | --- |
+| studio-0097 | 迁移 0096（论文）、0097（定期考核）；论文导入 / 解析 / 翻译 / 批注、听读与板书、设备概览与实时推送、设置真实数据、静态文件长期缓存。镜像新增 `pypdfium2` |
 | studio-0059 | 迁移 0056（`daily_calendar_feeds` + `mantle_calendar_feed()`、`daily_goal_checkins`）；日历订阅 / 导入、目标风险字段、`/v1/daily/checkins`、`/v1/daily/goals/{id}/ask` |
 | studio-0058 | 无迁移。触发器任务模板可带 `conversation_id`（Bot 须在该群）；`/v1/daily/routine-templates`、`POST /v1/daily/routines/parse`；Bot 读工具 `daily.calendar.list`、`daily.todos.list`、`daily.inbox.list`；例程面板接真数据 |
 | studio-0057 | 无迁移。`/v1/daily/doc-templates`、`POST /v1/daily/doc-jobs`（把选中的已确认、非私密行交给日常群聊里的 Bot 写文档）；「用数据生成文档」接真数据 |
