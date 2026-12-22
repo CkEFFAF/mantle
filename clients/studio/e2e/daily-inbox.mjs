@@ -252,6 +252,61 @@ try {
   assert.match(q('.inbx').textContent,/账号已变更/);
   assert.equal(writes.length,previous);
   console.log('PASS D-02 · late response after workspace switch, session change before write and after read, CSRF');
+  session.user_id=owner;
+  await tap(leave);
+  const original = {title:'核对草稿',priority:2,due:'2026-12-23',goal_id:id(94)};
+  const schedule = {title:'讨论',start:'2026-12-23T14:30:10+08:00',end:'2026-12-23T15:30:00+08:00',remind_minutes:[45]};
+  fixtures['/v1/daily/collections']=[{id:id(78),readers:{mode:'none'},name:'资料',key:'data',fields:[
+    {key:'title',label:'姓名',type:'text',required:true},
+    {key:'amount',label:'数值',type:'number'},
+    {key:'contact',label:'联系方式',private:true,type:'text'},
+  ]}];
+  captures.splice(0,captures.length,...[
+    ['todo',original],['event',schedule],['row',{collection:'data',values:{title:'旧值',amount:1}}],
+    ['goal_progress',{goal_id:id(94),milestone_id:id(95),delta:0.1}],['memory',{text:'内容',kind:'fact'}],
+  ].map(([kind,proposal],i)=>({id:id(80+i),kind,proposal,version:5,state:'pending',text:'原话'})));
+  await tap(entry);
+  const edit = '.inbx [data-act=inEdit]';
+  await tap(edit);
+  assert.equal(field('title').value,original.title);
+  field('title').value = '取消的修改';
+  await tap('[data-capture-edit] [data-rule=close]');
+  assert.equal(writes.length,previous);
+  await tap(edit);
+  assert.equal(field('title').value,original.title);
+  select('title','  ');
+  await tap(submit);
+  assert.equal(writes.length,previous);
+  select('title','核对账目'); select('priority','1');
+  select('dueTime','13:30');
+  win.document.dispatchEvent(new win.Event('visibilitychange'));
+  await setImmediate();
+  assert.equal(writes.length,previous);
+  await tap(submit);
+  assert.equal(writes.at(-1).body.version,5);
+  assert.deepEqual(writes.at(-1).body.proposal,{...original,title:'核对账目',priority:1,due:'2026-12-23T13:30'});
+  assert.equal(original.title,'核对草稿');
+  await tap(edit);
+  select('end','2026-12-25'); select('endTime','10:00');
+  await tap(submit);
+  assert.deepEqual(writes.at(-1).body.proposal,{...schedule,end:'2026-12-25T10:00'});
+  await tap(edit);
+  assert.equal(field('cap-contact'),null);
+  select('cap-title','新值'); select('cap-amount','3.5');
+  await tap(submit);
+  assert.deepEqual(writes.at(-1).body.proposal,{collection:'data',values:{title:'新值',amount:3.5}});
+  await tap(edit);
+  select('delta','0.4'); select('note','核对');
+  await tap(submit);
+  assert.deepEqual(writes.at(-1).body.proposal,{goal_id:id(94),milestone_id:id(95),delta:0.4,note:'核对'});
+  await tap(edit);
+  select('text','编辑后的内容');
+  session.user_id=id(9);
+  await tap(submit);
+  assert.equal(writes.length,previous+4);
+  assert.equal(q('dialog'),null);
+  assert.match(q('.inbx').textContent,/账号已变更/);
+  console.log('PASS DS-4-3 · no write before confirmation, cancellation, validation, date and row edits, preserved targets, session switch');
 } finally {
   win.close();
 }

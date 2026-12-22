@@ -18,7 +18,7 @@ const failure = e => ({
   403:'没有操作权限，请重新检查授权。',
 })[e?.status] || '操作未能确认，请刷新核对。';
 
-export function mount({API,uid,current,esc,ic,toast,DAILY,INBOX,VAULT,bots,keys,repaint,changed}) {
+export function mount({API,uid,current,esc,ic,toast,DAILY,INBOX,VAULT,bots,keys,repaint,changed,inputFor,readForm}) {
   const members = new Map(bots.map(b => [b.id, b.name]));
   const state = { filter:'', notice:'正在读取收件箱…', ready:false, busy:false };
   let revision = 0, stopped = false, dialog, rules;
@@ -108,11 +108,16 @@ export function mount({API,uid,current,esc,ic,toast,DAILY,INBOX,VAULT,bots,keys,
     }
     if ('inRules' in data) return open();
     const c = INBOX.find(i => i.id === data.id)?.capture;
+    if (c && data.act === 'inEdit') return open(null,c);
     if (!c || !['inOk','inNo'].includes(data.act)) return;
-    const accept = data.act === 'inOk';
+    return decide(c,data.act === 'inOk');
+  }
+  async function decide(c,accept,proposal) {
+    if (!active() || state.busy) return;
     const path = capturesPath + '/' + c.id + (accept ? '/accept' : '/dismiss');
     const body = {version:c.version};
     if (accept) body.tz = DAILY.tz;
+    if (proposal) body.proposal = proposal;
     revision++;
     state.busy = true;
     repaint();
@@ -140,14 +145,14 @@ export function mount({API,uid,current,esc,ic,toast,DAILY,INBOX,VAULT,bots,keys,
     dialog = null;
     if (active()) document.querySelector('[data-in-rules]')?.focus();
   }
-  async function open(suggestion) {
+  async function open(suggestion,editing) {
     const box = document.createElement('dialog');
     dialog = box;
     box.className = 'lmodal';
     box.style.cssText = 'width:100%;height:100%;max-height:none;max-width:none;border:0;color:inherit';
     box.setAttribute('aria-labelledby','capture-rules-title');
     box.innerHTML = `<div class="lmbox">
-      <div class="lmh">${ic('sliders',17)}<h3 id="capture-rules-title">捕获规则</h3>
+      <div class="lmh">${ic('sliders',17)}<h3 id="capture-rules-title">${editing?'编辑 · '+kinds[editing.kind]:'捕获规则'}</h3>
       <button class="iconbtn sm" data-rule="close" aria-label="关闭">${ic('x',15)}</button></div>
       <div class="small muted" role="status"></div><div data-rule-content></div></div>`;
     const here = () => active() && dialog === box;
@@ -281,7 +286,120 @@ export function mount({API,uid,current,esc,ic,toast,DAILY,INBOX,VAULT,bots,keys,
         content.querySelector('[data-rule=back]').focus();
       } else if (op === 'delete') void save(rule);
     });
+    if (editing) {
+      status.textContent = '正在读取…';
+      try {
+        const collections = editing.kind === 'row' ? await session.get('/v1/daily/collections') : await session.verify();
+        if (!here()) return;
+        const editor = captureFields(editing, collections, {esc,inputFor,readForm});
+        status.textContent = '确认后放入' + editor.target;
+        content.innerHTML = `<form class="bform" data-capture-edit autocomplete="off">
+          <div class="exset">${editor.html}</div>
+          <div class="vmeta"><button class="btn primary sm2" type="submit">确认放入</button>${button('close','取消')}</div>
+        </form>`;
+        const form = content.querySelector('form');
+        form.querySelector('input,textarea,select')?.focus();
+        form.addEventListener('submit',e => {
+          e.preventDefault();
+          if (!here() || state.busy) return;
+          const proposal = editor.read(form);
+          if (!proposal) { status.textContent = '请检查必填项和时间范围'; return }
+          close();
+          void decide(editing,true,proposal);
+        });
+      } catch {
+        if (here()) status.textContent = '暂时无法编辑，请核对目标及可用字段。';
+      }
+      return;
+    }
     await reload('',null,suggestion);
   }
   return { state, refresh, resume, click, stop };
+}
+
+// The capture proposal is a full replacement, not a patch. Retain every unedited
+// field (including IDs, source-specific flags, reminders and explicit offsets).
+function captureFields(c, collections, {esc,inputFor,readForm}) {
+  const p = c.proposal;
+  const target = kinds[c.kind];
+  if (c.kind === 'row') {
+    const col = collections.find(x=>x.key===p.collection || x.id===p.collection);
+    if (!col || !p.values || Object.keys(p.values).some(key=>!col.fields.some(f=>f.key===key && !f.private))) throw Error();
+    const fields = col.fields.filter(f=>!f.private);
+    if (!fields.length) throw Error();
+    const inputs = fields.map(f=>({...f,key:'cap-'+f.key}));
+    return {
+      target:target+' · '+col.name,
+      html:inputs.map((f,i)=>inputFor(f,p.values[fields[i].key])).join(''),
+      read(form) {
+        const data = readForm(form,{fields:inputs},false);
+        const values = {};
+        for (const [i,f] of inputs.entries()) {
+          const key = fields[i].key;
+          const el = form.elements[f.key];
+          const unchanged = el.type==='checkbox' ? el.checked===el.defaultChecked :
+            el.options ? [...el.options].every(o=>o.defaultSelected===o.selected) : el.defaultValue===el.value;
+          if (unchanged && Object.hasOwn(p.values,key)) values[key] = p.values[key];
+          else if ((!unchanged || fields[i].required) && Object.hasOwn(data,f.key)) values[key] = data[f.key];
+        }
+        return Object.keys(values).length ? {...p,values} : null;
+      },
+    };
+  }
+  const label = (title,control)=>`<label class="exf"><span style="width:90px;flex:none">${title}</span>${control}</label>`;
+  const line = (title,key,required=true)=>label(title,`<input class="field" name="${key}" maxlength="200" ${required?'required':''} value="${esc(p[key]||'')}">`);
+  const text = (title,key,max)=>label(title,`<textarea class="field kta" name="${key}" rows="3" maxlength="${max}" ${key==='text'?'required':''}>${esc(p[key]||'')}</textarea>`);
+  if (c.kind === 'memory') return {
+    target, html:text('内容','text',500),
+    read(form) {
+      const value = form.elements.text.value.trim();
+      return value ? {...p,text:value} : null;
+    },
+  };
+  if (c.kind === 'goal_progress') return {
+    target, html:label('进度变化',`<input class="field" name="delta" type="number" step="any" ${p.milestone_id?'min="-1" max="1"':''} required value="${esc(p.delta)}">`)+text('备注','note',300),
+    read(form) {
+      const delta = form.elements.delta.valueAsNumber;
+      return delta && Number.isFinite(delta) ? {...p,delta,note:form.elements.note.value.trim()} : null;
+    },
+  };
+  // Date-only deadlines stay dates. Show instants in the same local zone as the calendar.
+  function when(title,key,required=false) {
+    const original = p[key] || '';
+    let day = original, hour = '';
+    if (original.length>10) {
+      const d = new Date(original);
+      const local = new Date(+d-d.getTimezoneOffset()*60000).toISOString();
+      day = local.slice(0,10);
+      hour = local.slice(11,16);
+    }
+    return label(title,`<input class="field" type="date" name="${key}" value="${esc(day)}" ${required?'required':''}>`)+
+      label(title+'时间',`<input class="field" type="time" name="${key}Time" value="${hour}">`);
+  }
+  const todo = c.kind === 'todo';
+  const html = line('标题','title') + (todo ? when('截止','due')+
+    label('优先级',`<select class="field" name="priority">${[1,2,3].map(n=>`<option ${n===(p.priority??2)?'selected':''}>${n}</option>`).join('')}</select>`) :
+    when('开始','start',true)+when('结束','end')+line('地点','location',false));
+  return {
+    target, html,
+    read(form) {
+      const f = form.elements;
+      const out = {...p,title:f.title.value.trim()};
+      if (!out.title) return null;
+      for (const key of todo ? ['due'] : ['start','end']) {
+        const date = f[key], hour = f[key+'Time'];
+        if (!date.value && (hour.value || key==='start')) return null;
+        if (date.defaultValue===date.value && hour.defaultValue===hour.value) continue;
+        if (!date.value) delete out[key];
+        else out[key] = date.value + (hour.value ? 'T'+hour.value : '');
+      }
+      if (todo) out.priority = Number(f.priority.value);
+      else {
+        if (out.end && out.start.length>10 && out.end.length>10 && Date.parse(out.end)<=Date.parse(out.start)) return null;
+        if (f.location.value.trim()) out.location = f.location.value.trim();
+        else delete out.location;
+      }
+      return out;
+    },
+  };
 }

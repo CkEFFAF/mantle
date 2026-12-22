@@ -201,6 +201,8 @@ class Vault:
     ) -> Row:
         collection = await self.store.get_collection(ctx, collection_id)
         public, secrets = split_values(collection, values, creating=True)
+        if actor == "capture" and secrets:
+            raise InvalidCollection("private")
         row = Row(
             self._ids(), collection.id, public, source=source or RowSource(), confirmed=confirmed
         )

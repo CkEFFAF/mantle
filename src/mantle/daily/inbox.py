@@ -29,7 +29,7 @@ from mantle.substrate.captures_protocol import (
     RouteRule,
     RuleMatch,
 )
-from mantle.substrate.collections_protocol import CollectionNotFound, RowSource
+from mantle.substrate.collections_protocol import CollectionNotFound, InvalidCollection, RowSource
 from mantle.substrate.daily_protocol import (
     EVENT_KINDS,
     Event,
@@ -305,8 +305,9 @@ class Inbox:
         edited = override is not None and proposal != capture.proposal
         state: CaptureState = "edited" if edited else "accepted"
         now = self._now()
+        # Claim the version first, but never persist a proposed edit that the target rejects.
         claimed = await self.captures.decide(
-            ctx, capture.id, state, now, expected=expected, decided_by=by, proposal=proposal
+            ctx, capture.id, state, now, expected=expected, decided_by=by
         )
         try:
             result = await self._write(ctx, replace(capture, proposal=proposal), zone)
@@ -314,7 +315,14 @@ class Inbox:
             await self.captures.decide(ctx, capture.id, "pending", now, expected=claimed.version)
             raise
         return await self.captures.decide(
-            ctx, capture.id, state, now, expected=claimed.version, decided_by=by, result=result
+            ctx,
+            capture.id,
+            state,
+            now,
+            expected=claimed.version,
+            decided_by=by,
+            proposal=proposal,
+            result=result,
         )
 
     async def _write(self, ctx: TenantContext, capture: Capture, zone: str) -> JsonObject:
@@ -393,13 +401,16 @@ class Inbox:
         values = cast(JsonObject, capture.proposal["values"])
         if any((f := found.field(k)) is not None and f.private for k in values):
             raise InvalidCapture("private")
-        row = await self.vault.add_row(
-            ctx,
-            found.id,
-            values,
-            source=RowSource("capture", str(capture.id), capture.source.label),
-            actor="capture",
-        )
+        try:
+            row = await self.vault.add_row(
+                ctx,
+                found.id,
+                values,
+                source=RowSource("capture", str(capture.id), capture.source.label),
+                actor="capture",
+            )
+        except InvalidCollection:
+            raise InvalidCapture("values") from None
         return {"kind": "row", "id": str(row.id), "collection_id": str(found.id)}
 
     async def _progress(self, ctx: TenantContext, p: JsonObject, now: datetime) -> JsonObject:

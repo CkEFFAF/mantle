@@ -3199,7 +3199,7 @@ PANEL_EXTRA.inbox=()=>{
    <div class="tchips">${Object.entries(IK).map(([k,[n,i]])=>`<button class="tchip nob" data-in-kind="${k}" aria-pressed="${!filter||filter===k}">${ic(i,12)} ${n} ${by(k)}</button>`).join('')}</div>
    <ul class="inl">${items.map(it=>`<li><span class="ink">${ic(IK[it.kind][1],15)}</span><span class="inm"><b>${esc(it.text)}</b>${it.quote?`<q>${esc(it.quote)}</q>`:''}<small class="muted">${it.by?av(it.by,1)+' '+esc(BOT[it.by].n)+' · ':''}${esc(it.src)}</small></span>
      <label class="sr-only" for="to-${esc(it.id)}">放到</label><select id="to-${esc(it.id)}" class="field inTo"><option value="${it.to}">${esc(it.destination())}</option></select>
-     <span class="inb"><button class="btn primary sm2" data-act="inOk" data-id="${esc(it.id)}" ${busy?'disabled':''}>放进去</button><button class="iconbtn sm" data-act="inNo" data-id="${esc(it.id)}" aria-label="不要" ${busy?'disabled':''}>${ic('x',13)}</button></span></li>`).join('')||`<li class="muted" role="status">${esc(empty)}${retry?'<button class="btn sm2" data-in-retry>重试</button>':''}</li>`}</ul>
+     <span class="inb"><button class="btn sm2" data-act="inEdit" data-id="${esc(it.id)}" ${busy?'disabled':''}>编辑</button><button class="btn primary sm2" data-act="inOk" data-id="${esc(it.id)}" ${busy?'disabled':''}>放进去</button><button class="iconbtn sm" data-act="inNo" data-id="${esc(it.id)}" aria-label="不要" ${busy?'disabled':''}>${ic('x',13)}</button></span></li>`).join('')||`<li class="muted" role="status">${esc(empty)}${retry?'<button class="btn sm2" data-in-retry>重试</button>':''}</li>`}</ul>
    ${footer?`<p class="small muted">${esc(footer)}</p>`:''}</div>`;
 };
 /* 集合面板 */

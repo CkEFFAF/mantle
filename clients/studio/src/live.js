@@ -238,7 +238,7 @@ async function startInbox(space) {
   try {
     const { mount } = await import('/studio/daily-inbox.js?v=__DAILY_INBOX_TAG__');
     if (!current()) return;
-    inboxController = mount({ API, uid, current, esc, ic, toast, DAILY, INBOX, VAULT,
+    inboxController = mount({ API, uid, current, esc, ic, toast, DAILY, INBOX, VAULT, inputFor, readForm,
       bots: LIVE.bots.filter(b => space.bot_ids.includes(b.id)), keys: LIVE.keyOf,
       repaint() { renderSide(); renderMain() },
       changed() { DAILY.real = true; void liveDaily() },
@@ -262,7 +262,7 @@ renderSide = function () {
   beforeInboxSide();
 };
 document.addEventListener('click', e => {
-  const b = e.target.closest('.inbx :is([data-in-rules],[data-in-kind],[data-in-retry],[data-act="inOk"],[data-act="inNo"])');
+  const b = e.target.closest('.inbx :is([data-in-rules],[data-in-kind],[data-in-retry],[data-act="inOk"],[data-act="inNo"],[data-act="inEdit"])');
   if (!b) return;
   e.stopImmediatePropagation();
   if (inboxController) void inboxController.click(b);

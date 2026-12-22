@@ -141,6 +141,31 @@ async def test_daily_inbox_http(
             )
             assert undo.status_code == 200 and undo.json()["state"] == "dismissed"
             assert (await owner.get("/v1/daily/todos")).json() == []
+            edited_id = await offer(4, "todo", {"title": "原始待办", "priority": 2})
+            edit_path = f"/v1/daily/captures/{edited_id}/accept"
+            edit = {
+                "version": 1,
+                "proposal": {"title": "核对账目", "priority": 1, "due": "2026-12-25"},
+            }
+            assert (await stranger.post(edit_path, json=edit, headers=theirs)).status_code == 404
+            assert (await owner.get("/v1/daily/todos")).json() == []
+            saved = await owner.post(edit_path, json=edit, headers=headers)
+            assert saved.status_code == 200
+            accepted = saved.json()["capture"]
+            assert accepted["state"] == "edited" and accepted["proposal"] == edit["proposal"]
+            assert (await owner.post(edit_path, json=edit, headers=headers)).status_code == 409
+            edited = (await owner.get("/v1/daily/todos")).json()
+            assert [(t["title"], t["priority"], t["due_kind"]) for t in edited] == [
+                ("核对账目", 1, "date")
+            ]
+            assert (await stranger.get("/v1/daily/todos")).json() == []
+            assert (
+                await owner.post(
+                    f"/v1/daily/captures/{edited_id}/undo",
+                    json={"version": accepted["version"]},
+                    headers=headers,
+                )
+            ).status_code == 200
             gone = await owner.post(
                 f"/v1/daily/captures/{event_id}/dismiss",
                 json={"version": 1, "ignore_similar": True},

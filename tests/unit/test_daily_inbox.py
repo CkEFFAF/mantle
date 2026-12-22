@@ -175,6 +175,12 @@ async def test_failed_write_releases_the_claim() -> None:
         await box.accept(ME, sent.capture.id, 1)
     again = await box.captures.get_capture(ME, sent.capture.id, NOW)
     assert again.state == "pending" and again.result is None
+    with pytest.raises(PlannerNotFound):
+        await box.accept(
+            ME, again.id, again.version, proposal={**missing_goal, "title": "拒绝的修改"}
+        )
+    again = await box.captures.get_capture(ME, sent.capture.id, NOW)
+    assert again.state == "pending" and again.proposal == sent.capture.proposal
     done = await box.accept(ME, again.id, again.version, proposal={"title": "x"})
     assert done.capture.state == "edited"
 
