@@ -183,7 +183,7 @@ async def test_a_busy_service_is_asked_again_and_doubtful_answers_are_left_out()
 
     async def read(picture: bytes) -> Formula | None:
         tries[picture] = tries.get(picture, 0) + 1
-        if picture == b"busy" and tries[picture] < 3:
+        if picture == b"busy" and tries[picture] < 6:
             raise TimeoutError
         if picture == b"down":
             raise httpx2.ConnectError("no")
@@ -199,7 +199,9 @@ async def test_a_busy_service_is_asked_again_and_doubtful_answers_are_left_out()
     assert steps[-1] == (4, 4)
 
 
-async def parse(key: str | None, *, reject: bool = False) -> tuple[InMemoryPaperStore, UUID, list]:
+async def parse(
+    key: str | None, *, reject: bool = False, times: int = 1
+) -> tuple[InMemoryPaperStore, UUID, list]:
     store, asked = InMemoryPaperStore(), []
     data = {
         "parser": "pdf_layout",
@@ -242,7 +244,8 @@ async def parse(key: str | None, *, reject: bool = False) -> tuple[InMemoryPaper
     papers = Papers(store, uuid4, lambda: NOW, load, engine=engine, recognize=recognize)
     await store.save_formula_key(ME, key, NOW)
     paper, _ = await papers.add(ME, entry_id=UUID(int=9))
-    await papers.parse(ME, paper.id)
+    for _ in range(times):
+        await papers.parse(ME, paper.id)
     return store, paper.id, asked
 
 
@@ -265,3 +268,9 @@ async def test_without_a_working_key_the_formula_stays_a_picture() -> None:
     done = await store.get(ME, paper)
     assert done.parse_status == "ready"
     assert any(a.get("result") == "key_rejected" for a in done.parse_attempts)
+
+
+async def test_parsing_again_does_not_send_the_same_picture() -> None:
+    store, paper, asked = await parse(KEY, times=2)
+    found = (await store.find_blocks(ME, paper, ("eq-1",)))[0]
+    assert found.latex == "x^{2}" and found.confidence == 0.93 and len(asked) == 1

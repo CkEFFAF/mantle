@@ -244,7 +244,7 @@ class Papers:
             attempts = [a for a in raw if isinstance(a, dict)][:10] if isinstance(raw, list) else []
             if error := output.data.get("error"):
                 raise Unreadable(str(error))
-            attempts += await self._formulas(ctx, output, note)
+            attempts += await self._formulas(ctx, paper_id, output, note)
             await note("save", 0.96)
             parsed = self._parsed(output, paper)
         except (Unreadable, FetchFailed) as error:
@@ -266,7 +266,11 @@ class Papers:
         await self.store.finish(ctx, paper_id, parsed, self.now(), attempts=tuple(attempts))
 
     async def _formulas(
-        self, ctx: TenantContext, output: Output, note: Callable[[Stage, float], Awaitable[None]]
+        self,
+        ctx: TenantContext,
+        paper_id: UUID,
+        output: Output,
+        note: Callable[[Stage, float], Awaitable[None]],
     ) -> list[JsonObject]:
         """Turn the pictures of displayed formulas into LaTeX when the reader has a key for it."""
         items = output.data.get("items")
@@ -276,6 +280,11 @@ class Papers:
             if isinstance(x, dict) and x.get("kind") == "equation" and not x.get("latex")
             if x.get("image") is not None and str(x["image"]) in output.images
         }
+        kept = await self._known_formulas(ctx, paper_id) if found else {}
+        for k, x in list(found.items()):
+            if known := kept.get(output.images[k]):
+                x["latex"], x["confidence"] = known
+                del found[k]
         key = await self.store.formula_key(ctx) if found else None
         if key is None:
             return []
@@ -302,6 +311,18 @@ class Papers:
             found[k]["latex"] = formula.latex
             found[k]["confidence"] = round(formula.confidence, 2)
         return [{"route": "formulas", "result": "ok", "done": len(read), "total": len(found)}]
+
+    async def _known_formulas(
+        self, ctx: TenantContext, paper_id: UUID
+    ) -> dict[bytes, tuple[str, float]]:
+        """What the last parse read, by picture: the same picture is not sent twice."""
+        rows = await self.store.blocks(ctx, paper_id, start=0, limit=5000)
+        out = {}
+        for b in rows:
+            if b.kind == "equation" and b.latex and b.media_id is not None:
+                picture = await self.store.media(ctx, paper_id, b.media_id)
+                out[picture.data] = (b.latex, b.confidence)
+        return out
 
     def _parsed(self, output: Output, paper: Paper) -> Parsed:
         try:

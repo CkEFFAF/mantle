@@ -16,6 +16,8 @@ import httpx2
 URL = "https://server.simpletex.cn/api/latex_ocr"
 SECONDS = 25
 TOTAL_SECONDS = 150
+ATTEMPTS = 3
+BUSY_ATTEMPTS = 6  # It limits calls per second, so "busy" is worth waiting out for 20 seconds.
 TOGETHER = 3
 MIN_CONFIDENCE = 0.6
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{16,200}")
@@ -103,14 +105,15 @@ async def read_formulas(
             key = waiting.pop(0)
             picture, number = images[key]
             found = None
-            for attempt in range(3):
+            for attempt in range(1, BUSY_ATTEMPTS + 1):
                 try:
                     found = await read(picture)
                     break
-                except (TimeoutError, httpx2.HTTPError):  # Busy: a moment later it often works.
-                    await asyncio.sleep(pause * (attempt + 1))
-            else:
-                failed += 1
+                except (TimeoutError, httpx2.HTTPError) as error:
+                    if attempt >= (BUSY_ATTEMPTS if isinstance(error, TimeoutError) else ATTEMPTS):
+                        failed += 1
+                        break
+                    await asyncio.sleep(pause * attempt)
             latex = tidy(found.latex, number) if found is not None else None
             if found is not None and latex and found.confidence >= MIN_CONFIDENCE:
                 out[key] = Formula(latex, found.confidence)
