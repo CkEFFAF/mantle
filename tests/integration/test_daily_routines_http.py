@@ -141,6 +141,40 @@ async def test_daily_routines_http(
             routine = made.json()
             assert routine["task_template"]["conversation_id"] == daily["group_id"]
             assert routine["next_fire_at"] is not None
+            preview = f"/v1/daily/routines/{routine['id']}/dry-run"
+            trigger_path = f"/v1/triggers/{routine['id']}"
+            snapshot = (await owner.get(trigger_path)).json()
+            version = routine["version"]
+            body = {"version": version}
+            assert (await owner.post(preview, json=body)).status_code == 403
+            assert (await stranger.post(preview, json=body, headers=theirs)).status_code == 404
+            assert (
+                await owner.post(preview, json={"version": version + 1}, headers=stepped)
+            ).status_code == 409
+            assert (
+                await owner.post(preview, json={**body, "mode": "watch"}, headers=stepped)
+            ).status_code == 422
+            before_tasks = (await owner.get("/v1/tasks")).json()
+            for mode in ("auto", "confirm", "step"):
+                response = await owner.post(preview, json={**body, "mode": mode}, headers=stepped)
+                assert response.status_code == 200
+                plan = response.json()
+                assert plan["id"] == routine["id"] and plan["bot_id"] == scheduler["id"]
+                assert plan["conversation_id"] == daily["group_id"] and plan["mode"] == mode
+                assert plan["cron"] == brief["cron"] and plan["timezone"] == "Asia/Shanghai"
+                assert "description" not in plan and "instructions" not in plan
+                assert [step["action"] for step in plan["steps"] if step["stop_before"]] == [
+                    "send" if mode == "auto" else "confirm"
+                ]
+                assert response.headers["cache-control"] == "no-store"
+            assert (await owner.get(trigger_path)).json() == snapshot
+            assert (await owner.get(trigger_path + "/fires")).json() == []
+            assert (await owner.get("/v1/tasks")).json() == before_tasks == []
+            elsewhere = {**wrong_chat, "bot_id": research["bot_ids"][0]}
+            other = await owner.post("/v1/triggers", json=elsewhere, headers=stepped)
+            assert other.status_code == 201
+            outside = f"/v1/daily/routines/{other.json()['id']}/dry-run"
+            assert (await owner.post(outside, json=body, headers=stepped)).status_code == 404
             # Another account can neither see it nor point its own trigger at the owner's chat.
             assert (await stranger.get(f"/v1/triggers/{routine['id']}")).status_code == 404
             await stranger.post("/v1/workspaces/bootstrap", headers=theirs)
@@ -155,6 +189,13 @@ async def test_daily_routines_http(
             task_id = fired.json()["task_id"]
             task = (await owner.get(f"/v1/tasks/{task_id}")).json()
             assert task["conversation_id"] == daily["group_id"] and task["title"] == "每日早报"
+            removed = await owner.put(
+                f"/v1/workspaces/{daily['id']}/bots",
+                json={"if_version": daily["version"], "bots": []},
+                headers=stepped,
+            )
+            assert removed.status_code == 200
+            assert (await owner.post(preview, json=body, headers=stepped)).status_code == 404
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)

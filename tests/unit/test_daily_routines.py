@@ -3,7 +3,17 @@
 import pytest
 
 from mantle.automation.schedule import calendar
-from mantle.daily.routines import TEMPLATES, UnclearSchedule, parse
+from mantle.daily.routines import TEMPLATES, Supervision, UnclearSchedule, parse, preview_steps
+
+
+@pytest.mark.parametrize("mode", ["auto", "confirm", "step"])
+def test_dry_run_stops_before_delivery(mode: Supervision) -> None:
+    plan = preview_steps(mode)
+    assert plan == preview_steps(mode)
+    assert [s.action for s in plan[:3]] == ["schedule", "collect", "generate"]
+    assert [s.action for s in plan[3:]] == (["send"] if mode == "auto" else ["confirm", "send"])
+    assert [s.action for s in plan if s.stop_before] == ["send" if mode == "auto" else "confirm"]
+    assert all(s.expected_input and s.expected_output for s in plan)
 
 
 @pytest.mark.parametrize(

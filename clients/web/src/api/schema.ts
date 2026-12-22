@@ -1733,6 +1733,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/daily/routines/{routine_id}/dry-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dry Run
+         * @description Preview the saved schedule only. Never dispatch a task, acquire a grant or post a message.
+         */
+        post: operations["dry_run_v1_daily_routines__routine_id__dry_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/daily/rows/{row_id}": {
         parameters: {
             query?: never;
@@ -11535,6 +11555,44 @@ export interface components {
              */
             document_id: string;
         };
+        /** DryRunBody */
+        DryRunBody: {
+            /** @default auto */
+            mode: components["schemas"]["Supervision"];
+            /** Version */
+            version: number;
+        };
+        /** DryRunReply */
+        DryRunReply: {
+            /** Automation Allowed */
+            automation_allowed: boolean;
+            /**
+             * Bot Id
+             * Format: uuid
+             */
+            bot_id: string;
+            /**
+             * Conversation Id
+             * Format: uuid
+             */
+            conversation_id: string;
+            /** Cron */
+            cron: string;
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            mode: components["schemas"]["Supervision"];
+            /** Steps */
+            steps: components["schemas"]["PreviewStep"][];
+            /** Timezone */
+            timezone: string;
+            /** Version */
+            version: number;
+        };
         /** @enum {string} */
         DueKind: "none" | "date" | "datetime";
         /** DueReply */
@@ -15850,6 +15908,19 @@ export interface components {
              */
             state: "pending" | "failed" | "ready";
         };
+        /** PreviewStep */
+        PreviewStep: {
+            action: components["schemas"]["RoutineAction"];
+            /** Expected Input */
+            expected_input: string;
+            /** Expected Output */
+            expected_output: string;
+            /**
+             * Stop Before
+             * @default false
+             */
+            stop_before: boolean;
+        };
         /** @enum {string} */
         Priority: "low" | "normal" | "high" | "urgent";
         /** ProfileBody */
@@ -16889,6 +16960,8 @@ export interface components {
         };
         /** @enum {string} */
         "Role-Input": "trunk" | "detail" | "anchor";
+        /** @enum {string} */
+        RoutineAction: "schedule" | "collect" | "generate" | "confirm" | "send";
         /** RoutineDraftReply */
         RoutineDraftReply: {
             /** Bot Slug */
@@ -17766,6 +17839,8 @@ export interface components {
             /** Upto Message Id */
             upto_message_id: string | null;
         };
+        /** @enum {string} */
+        Supervision: "auto" | "confirm" | "step";
         /** Target */
         Target: {
             /** Account */
@@ -30052,6 +30127,77 @@ export interface operations {
                 };
             };
             /** @description No schedule in the sentence */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    dry_run_v1_daily_routines__routine_id__dry_run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                routine_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DryRunBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DryRunReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid preview settings */
             422: {
                 headers: {
                     [name: string]: unknown;

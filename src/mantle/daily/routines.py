@@ -4,7 +4,80 @@ group chat; this module only holds the built-in templates and turns one sentence
 """
 
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Literal
+from uuid import UUID
+
+from mantle.core.protocol import Clock
+from mantle.core.tenancy import TenantContext
+from mantle.substrate.bots_protocol import BotStore
+from mantle.substrate.triggers_protocol import (
+    Trigger,
+    TriggerConflict,
+    TriggerMissing,
+    TriggerStore,
+)
+from mantle.substrate.workspaces_protocol import Workspace, WorkspaceStore, bot_workspace_domains
+
+type Supervision = Literal["auto", "confirm", "step"]
+type RoutineAction = Literal["schedule", "collect", "generate", "confirm", "send"]
+
+
+async def preview_schedule(
+    ctx: TenantContext,
+    routine_id: UUID,
+    version: int,
+    *,
+    triggers: TriggerStore,
+    bots: BotStore,
+    spaces: WorkspaceStore,
+    current_group: Callable[[Workspace], Awaitable[UUID | None]],
+    clock: Clock,
+) -> tuple[Trigger, UUID, bool]:
+    """Resolve the same roster and group as the daily surface. Never provision a room."""
+    item = await triggers.get(ctx, routine_id)
+    if item is None or item.kind != "schedule":
+        raise TriggerMissing
+    space = next((s for s in await spaces.list_workspaces(ctx) if s.key == "daily"), None)
+    if space is None or space.hidden or not any(b.bot_id == item.bot_id for b in space.bots):
+        raise TriggerMissing
+    bot = await bots.get(ctx, item.bot_id)
+    if bot is None or "daily" not in await bot_workspace_domains(spaces, ctx, bot):
+        raise TriggerMissing
+    group = await current_group(space)
+    if group is None or item.task_template.get("conversation_id") != str(group):
+        raise TriggerMissing
+    if item.version != version:
+        raise TriggerConflict
+    allowed = bot.status == "active" and await spaces.automation_allowed(ctx, bot.id, clock.now())
+    return item, group, allowed
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewStep:
+    action: RoutineAction
+    expected_input: str
+    expected_output: str
+    stop_before: bool = False
+
+
+def preview_steps(mode: Supervision) -> tuple[PreviewStep, ...]:
+    """Explain the existing single-delivery M5 routine without running a task.
+
+    No device step is available. Confirmation modes here describe hypothetical
+    checkpoints only. They never grant authority or alter the stored trigger.
+    """
+    steps = [
+        PreviewStep("schedule", "已保存的时间和时区", "触发例程"),
+        PreviewStep("collect", "Bot 有权读取的日常资料", "整理所需的上下文"),
+        PreviewStep("generate", "例程要求与上下文", "群聊消息草稿"),
+    ]
+    if mode in ("step", "confirm"):
+        steps.append(PreviewStep("confirm", "群聊消息草稿", "等待本人确认", True))
+    steps.append(PreviewStep("send", "群聊消息草稿", "发送到当前日常群聊", mode == "auto"))
+    return tuple(steps)
+
 
 FOOTER = (
     "\n\n（这是一个定时例程。用 daily.calendar.list、daily.todos.list 和 daily.collection.query"

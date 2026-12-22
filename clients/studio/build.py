@@ -111,6 +111,9 @@ def main() -> None:
     inbox = (ROOT / "src/daily-inbox.js").read_text(encoding="utf-8") + "\n" + session
     (DIST / "daily-inbox.js").write_text(inbox, encoding="utf-8", newline="\n")
     live = live.replace("__DAILY_INBOX_TAG__", tag(inbox))
+    routine = (ROOT / "src/routine-preview.js").read_text(encoding="utf-8") + "\n" + session
+    (DIST / "routine-preview.js").write_text(routine, encoding="utf-8", newline="\n")
+    live = live.replace("__ROUTINE_PREVIEW_TAG__", tag(routine))
     access += "\n" + session
     (DIST / "memory-access.js").write_text(access, encoding="utf-8", newline="\n")
     channels = (ROOT / "src/channels.js").read_text(encoding="utf-8") + "\n" + session

@@ -8840,6 +8840,89 @@
         "title": "DocumentTarget",
         "type": "object"
       },
+      "DryRunBody": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/Supervision",
+            "default": "auto"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "DryRunBody",
+        "type": "object"
+      },
+      "DryRunReply": {
+        "additionalProperties": false,
+        "properties": {
+          "automation_allowed": {
+            "title": "Automation Allowed",
+            "type": "boolean"
+          },
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "conversation_id": {
+            "format": "uuid",
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "cron": {
+            "title": "Cron",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Supervision"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewStep"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "timezone": {
+            "title": "Timezone",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "bot_id",
+          "conversation_id",
+          "version",
+          "mode",
+          "enabled",
+          "automation_allowed",
+          "cron",
+          "timezone",
+          "steps"
+        ],
+        "title": "DryRunReply",
+        "type": "object"
+      },
       "DueKind": {
         "enum": [
           "none",
@@ -21138,6 +21221,34 @@
         "title": "PreviewStatus",
         "type": "object"
       },
+      "PreviewStep": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/RoutineAction"
+          },
+          "expected_input": {
+            "title": "Expected Input",
+            "type": "string"
+          },
+          "expected_output": {
+            "title": "Expected Output",
+            "type": "string"
+          },
+          "stop_before": {
+            "default": false,
+            "title": "Stop Before",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action",
+          "expected_input",
+          "expected_output"
+        ],
+        "title": "PreviewStep",
+        "type": "object"
+      },
       "Priority": {
         "enum": [
           "low",
@@ -23991,6 +24102,16 @@
         ],
         "type": "string"
       },
+      "RoutineAction": {
+        "enum": [
+          "schedule",
+          "collect",
+          "generate",
+          "confirm",
+          "send"
+        ],
+        "type": "string"
+      },
       "RoutineDraftReply": {
         "additionalProperties": false,
         "properties": {
@@ -26495,6 +26616,14 @@
         ],
         "title": "SummaryRequestReply",
         "type": "object"
+      },
+      "Supervision": {
+        "enum": [
+          "auto",
+          "confirm",
+          "step"
+        ],
+        "type": "string"
       },
       "Target": {
         "additionalProperties": false,
@@ -47345,6 +47474,101 @@
           }
         },
         "summary": "Parse Routine",
+        "tags": [
+          "daily"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/daily/routines/{routine_id}/dry-run": {
+      "post": {
+        "description": "Preview the saved schedule only. Never dispatch a task, acquire a grant or post a message.",
+        "operationId": "dry_run_v1_daily_routines__routine_id__dry_run_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "routine_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Routine Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DryRunBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DryRunReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid preview settings"
+          }
+        },
+        "summary": "Dry Run",
         "tags": [
           "daily"
         ],

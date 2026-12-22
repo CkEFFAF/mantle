@@ -253,6 +253,7 @@ renderSide = function () {
   const row = LIVE.on && S.ws === 'daily' && LIVE.spaces?.daily;
   const space = row && !row.hidden && row.scope_id === 'user:' + LIVE.uid + '/domain:daily' ? row : null;
   if (inboxSpace !== space) {
+    closeRoutinePreview();
     inboxController?.stop();
     INBOX.length = 0;
     inboxController = inboxError = null;
@@ -623,8 +624,28 @@ function cronWords(cron) {
 function dailyBotIds() { return LIVE.spaces?.daily?.bot_ids || [] }
 function botBySlug(slug) { return LIVE.bots.find(b => b.slug === slug && dailyBotIds().includes(b.id)) }
 function shortTime(iso) { const d = new Date(iso); return (ymd(d) === DTODAY ? '今天 ' : (d.getMonth() + 1) + '/' + d.getDate() + ' ') + hm(d) }
-let routineRead=0;
+let routineRead=0, routinePreview, previewVisit=0;
+function closeRoutinePreview() {
+  ++previewVisit;
+  routinePreview?.close();
+  routinePreview = null;
+}
+async function previewRoutine(id) {
+  closeRoutinePreview();
+  const visit = previewVisit, uid = LIVE.uid, space = LIVE.spaces?.daily;
+  const t = ROUTINE.list.find(row=>row.id===id);
+  const current = () => visit===previewVisit && S.ws==='daily' && LIVE.uid===uid &&
+    space && !space.hidden && space===LIVE.spaces?.daily && space.scope_id==='user:'+uid+'/domain:daily' &&
+    space.group_id && t && space.bot_ids.includes(t.bot_id) && t.task_template.conversation_id===space.group_id &&
+    ROUTINE.list.some(row=>row.id===id && row.version===t.version && row.bot_id===t.bot_id);
+  if (!current()) return;
+  try {
+    const {mount} = await import('/studio/routine-preview.js?v=__ROUTINE_PREVIEW_TAG__');
+    if (current()) routinePreview = mount({API,uid,t,current,esc,ic,toast,STEPK});
+  } catch { if (current()) toast('无法加载试运行，请稍后重试') }
+}
 function resetRoutines() {
+  closeRoutinePreview();
   ++routineRead;
   ROUTINE.real=false; ROUTINE.list=[]; ROUTINE.fires.clear();
   ROUTINE.templates=null; RTPL.length=0; ROUT.length=0;
@@ -798,7 +819,10 @@ document.addEventListener('click', e => {
     if (LIVE.spaces?.daily?.id && act==='rtRun') e.stopImmediatePropagation();
     return;
   }
-  if (act === 'rtRun') {
+  if (act === 'rtDry') {
+    e.stopImmediatePropagation();
+    void previewRoutine(t.id);
+  } else if (act === 'rtRun') {
     e.stopImmediatePropagation();
     if (t.task_template.conversation_id!==LIVE.group.daily) return;
     stepped(() => API.post(`/v1/triggers/${t.id}/fire`)).then(() => { toast('已开始运行，结果会发到日常群聊'); ROUTINE.fires.delete(t.id); liveDaily() }, x => { if (x.code !== 'cancelled') toast('没运行：' + (x.code || x.message)) });
