@@ -112,7 +112,7 @@ export function mount(root,{cache,active,uid,workspace,API,esc,mgH,spaces,bots})
     const seq=++serial,period=select.value;
     const path='/v1/usage/overview?period='+period+(workspace?'&workspace_id='+encodeURIComponent(workspace.id):'');
     try {
-      if (!cache.has(path)) panel.innerHTML='<p class="small muted" role="status">正在读取用量…</p>';
+      if (!cache.has(path)) panel.innerHTML='<p class="small muted ldg" role="status">正在读取用量…</p>';
       await cache.swr(path,()=>session.read([path],workspace?[]:['/v1/usage/limits']),([data,limits])=>{
         if (!current() || seq!==serial) return;
         if (!validOverview(data,period,workspace)) throw Error();

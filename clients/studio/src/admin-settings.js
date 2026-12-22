@@ -148,7 +148,7 @@ export function mount(root,{cache,active,uid,API,stepUp,esc,ic,mgH,srow,sgroup,d
     busy=true;
     panel=confirm=null;
     clearSecret();
-    if (!users.length && !cache.has('lists')) root.innerHTML='<p class="small muted" role="status">正在读取用户和邀请…</p>';
+    if (!users.length && !cache.has('lists')) root.innerHTML='<p class="small muted ldg" role="status">正在读取用户和邀请…</p>';
     try {
       const path=k=>prefix+k+'?limit=50'+(kind?'&cursor='+next[k]:'');
       if (kind) {

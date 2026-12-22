@@ -129,7 +129,7 @@ function liveReportContent() {
     </div>
     <span class="small muted">尚未关联项目群聊，可复制后手动发送。</span>
     <div class="rep" style="overflow-wrap:anywhere" aria-busy="${!!busy}">
-      ${message ? '<span role="status" class="small muted">' + message + '</span>' : ''}${report ? liveReportSections(report.body) : ''}
+      ${message ? uiState(phase.endsWith('error') ? 'error' : busy ? 'loading' : scope ? 'empty' : 'pick', message, {icon:'file', lines:5, compact:!!report}) : ''}${report ? liveReportSections(report.body) : ''}
     </div>`;
 }
 

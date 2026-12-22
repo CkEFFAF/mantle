@@ -219,7 +219,7 @@ function raInstall(state) {
 }
 function liveAutoPanel() {
   const s = raCurrent(researchAuto) ? researchAuto : null;
-  if (!s) return `<div data-live-auto class="small muted">${liveResearchScope()?'正在读取自动处理规则…':'请选择科研项目。'}</div>`;
+  if (!s) return `<div data-live-auto>${uiAuto(liveResearchScope()?'正在读取自动处理规则…':'请选择科研项目。')}</div>`;
   const rules = s.rules ? [...s.rules.values()] : [];
   const tools = `<div class="darow">${s.rules?`<span class="small muted">已启用 ${rules.filter(r=>r.enabled).length} / ${rules.length}</span>`:''}
     ${s.rules && !s.templates ? raButton(s,'templates','内置模板') : ''}${raButton(s,'refresh','刷新')}</div>`;

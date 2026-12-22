@@ -145,7 +145,7 @@ function stopForm(s) {
 }
 function liveStopsPanel() {
   const s = liveStops;
-  if (!stopCurrent(s)) return `<div data-live-stops class="small muted">${liveResearchScope()?'正在读取止损规则…':'请选择科研项目'}</div>`;
+  if (!stopCurrent(s)) return `<div data-live-stops>${uiAuto(liveResearchScope()?'正在读取止损规则…':'请选择科研项目')}</div>`;
   const busy = s.loading || s.saving;
   const rows = s.rows.map(row=>`<div class="aud" data-stop-id="${row.id}" style="flex-wrap:wrap">
     <div class="audm" style="flex:1 1 155px;overflow-wrap:anywhere">

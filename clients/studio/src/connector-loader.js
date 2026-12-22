@@ -1,6 +1,6 @@
 // W-09. Load the connector settings only when its existing panel is open.
 SEC.connectors=()=>{
-  const waiting='<p class="small muted" role="status">正在读取连接器…</p>';
+  const waiting='<p class="small muted ldg" role="status">正在读取连接器…</p>';
   if (!LIVE.on) return mgH('连接器（MCP）','')+waiting;
   const ws=S.mg.ws, uid=LIVE.uid;
   queueMicrotask(async()=>{

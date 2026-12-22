@@ -129,7 +129,7 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
   }
   async function load(message='',focus=null,force=true) {
     const id=++seq;
-    if (!config && !cache.has('list')) root.innerHTML='<p class="small muted" role="status">正在读取通道…</p>';
+    if (!config && !cache.has('list')) root.innerHTML='<p class="small muted ldg" role="status">正在读取通道…</p>';
     try {
       const paths=[endpoint,preferences];
       if (workspace) paths.push('/v1/settings/effective?workspace='+workspace.id);

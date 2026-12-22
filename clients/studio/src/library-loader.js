@@ -18,5 +18,5 @@ SEC.library=()=>{
       if (active()) root.textContent='资料库暂不可用，请重新打开。';
     }
   });
-  return '<div data-library-settings><p class="small muted" role="status">正在读取资料库…</p></div>';
+  return '<div data-library-settings><p class="small muted ldg" role="status">正在读取资料库…</p></div>';
 };

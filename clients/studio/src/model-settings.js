@@ -72,7 +72,7 @@ export function mountModels(ctx) {
   async function load(note='', force=true) {
     const n = ++revision;
     close();
-    if (force ? !accounts.length : !cache.has('all')) root.innerHTML = '<p class="small muted" role="status">正在读取模型配置…</p>';
+    if (force ? !accounts.length : !cache.has('all')) root.innerHTML = '<p class="small muted ldg" role="status">正在读取模型配置…</p>';
     try {
       await cache.swr('all', async () => {
         await api.session();

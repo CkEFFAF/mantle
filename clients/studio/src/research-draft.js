@@ -173,7 +173,7 @@ function liveDraftPanel() {
       <div class="dsec" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(state.text || '文档为空')}</div>
       ${[...state.snaps.values()].map(s=>draftSnapshot(state,s)).join('')}`;
   }
-  return `<div class="bwrap" data-live-draft>${head}${msg?`<p class="small muted" role="status">${msg}</p>`:''}${content}</div>`;
+  return `<div class="bwrap" data-live-draft>${head}${msg?uiState(state?.error?'error':state?.busy?'loading':!liveResearchScope()?'pick':'empty',msg,{icon:'file',compact:!!check}):''}${content}</div>`;
 }
 document.addEventListener('change',event => {
   if (event.target.matches('[data-draft-select]')) void draftCheck(event.target.value);

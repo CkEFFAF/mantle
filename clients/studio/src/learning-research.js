@@ -75,6 +75,20 @@ async function materialOrigins(id,space,sources,owner) {
   });
 }
 
+// The text is read here and shown for review. Nothing is uploaded until it is submitted.
+async function importFile(form,file,status) {
+  if (!file) return;
+  if (!/\.(md|markdown|txt)$/i.test(file.name)) { status.textContent='只能读取 Markdown 或纯文本文件'; return }
+  if (file.size>800000) { status.textContent='文件太大，请拆成几份'; return }
+  let text;
+  try { text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer()).trim() }
+  catch { status.textContent='读不出文字，请另存为 UTF-8 后再试'; return }
+  if (imp!==form || form.src!=='file') return;
+  if (!text || text.includes('\0') || [...text].length>200000) { status.textContent=text?'内容超过 200,000 字，请拆成几份':'文件里没有文字'; return }
+  Object.assign(form,{src:'paste',paste:text,name:file.name.replace(/\.[^.]+$/,'').slice(0,200)});
+  // The paste box is not on screen, so the wrapper keeps the text set above.
+  impModal();
+}
 const prototypeImport=impModal;
 impModal=function() {
   if (!LIVE.on || !imp) return prototypeImport();
@@ -90,8 +104,20 @@ impModal=function() {
   if (imp.step!==1) return;
   const box=document.querySelector('#limp .lmbox');
   for (const btn of box.querySelectorAll('[data-act="impSrc"]')) {
-    if (!['paste','research'].includes(btn.dataset.s)) { btn.disabled=true; btn.title='暂未接入' }
+    if (!['paste','file','research'].includes(btn.dataset.s)) { btn.disabled=true; btn.title='请改用粘贴或文件' }
     if (btn.dataset.s==='research' && !realCourse()) { btn.disabled=true; btn.title='请先创建学习空间' }
+  }
+  if (imp.src==='file') {
+    const drop=box.querySelector('.drop2');
+    drop.innerHTML=`${ic('upload',22)}<p>选择或拖入 Markdown、纯文本<br><span class="small muted">≤ 200,000 字。PDF 请先在论文面板导入，再用「加入学习」。</span></p>
+      <input type="file" accept=".md,.markdown,.txt,text/plain,text/markdown" aria-label="选择文件"><span class="small" role="status"></span>`;
+    const form=imp, pick=file=>void importFile(form,file,drop.querySelector('[role=status]'));
+    drop.querySelector('input').onchange=e=>pick(e.target.files[0]);
+    drop.ondragover=e=>e.preventDefault();
+    drop.ondrop=e=>{ e.preventDefault(); pick(e.dataTransfer.files[0]) };
+    box.querySelector('.impsteps')?.remove();
+    box.querySelector('[data-act="impNext"]').disabled=true;
+    return;
   }
   if (imp.src!=='research') {
     const input=box.querySelector('#impTa');

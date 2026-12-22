@@ -75,7 +75,7 @@ async function loadRecord(el, message='') {
   recordReads.set(el,ticket);
   const current = () => el.isConnected && el.open && recordReads.get(el)===ticket && state===researchCurrent &&
     !state.loading && state.variant===id && state.selected===v.idea_id && state.revision===revision;
-  host.textContent = '正在读取实验记录…';
+  host.innerHTML = uiState('loading', '正在读取实验记录…', {compact:true});
   try {
     const data = await API.get('/v1/research/ideas/'+v.idea_id+'/record?variant_id='+id);
     if (!current()) return;
@@ -223,7 +223,7 @@ async function recordOpen(ctx,kind) {
     return;
   }
   const draft = ctx.drafts.get(ctx.id);
-  pane.textContent = '正在读取当前版本…';
+  pane.innerHTML = uiState('loading', '正在读取当前版本…', {compact:true});
   try {
     if (draft?.pending) {
       await draft.pending;
@@ -460,7 +460,7 @@ function recordPicker(ctx,pane,active,close) {
  * the brief (lineage, notes, graded results, codebase card) and posts it into a project chat the
  * bot belongs to; posting needs a recent sign-in confirmation. */
 async function recordDiscuss(ctx,pane,active,close) {
-  pane.textContent = '正在读取项目 Bot 与项目会话…';
+  pane.innerHTML = uiState('loading', '正在读取项目 Bot 与项目会话…', {compact:true});
   let bots, chats;
   try {
     [bots, chats] = await Promise.all([API.get('/v1/bots'), API.get('/v1/conversations?limit=200')]);

@@ -103,7 +103,7 @@ function auditItem(s,r) {
 }
 function liveAuditPanel() {
   const s = liveAudit;
-  if (!auditCurrent(s)) return `<div data-live-audit class="small muted">${liveResearchScope()?'正在读取审计记录…':'请选择科研项目'}</div>`;
+  if (!auditCurrent(s)) return `<div data-live-audit>${uiAuto(liveResearchScope()?'正在读取审计记录…':'请选择科研项目',{lines:5})}</div>`;
   const options = Object.entries({...auditActors,'':'全部来源'}).map(([id,label])=>
     `<option value="${id}" ${s.actor === id?'selected':''}>${label}</option>`).join('');
   return `<div data-live-audit style="display:grid;gap:10px;grid-template-columns:minmax(0,1fr)">

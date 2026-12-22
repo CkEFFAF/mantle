@@ -15,5 +15,5 @@ SEC.channels=()=>{
       if (active()) root.textContent='通道设置暂不可用，请重新打开。';
     }
   });
-  return '<div data-notification-channels><p class="small muted" role="status">正在读取通道…</p></div>';
+  return '<div data-notification-channels><p class="small muted ldg" role="status">正在读取通道…</p></div>';
 };

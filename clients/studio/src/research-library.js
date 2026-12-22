@@ -299,7 +299,7 @@ function libraryLinks(state,row) {
   const mentions = [...state.rows.values()].filter(r => r !== row && codes.has(r.code));
   const message = row.links === false ? '反向链接读取失败，请刷新重试。' : !row.links ? '正在读取…' : '暂无项目内的反向链接。';
   return (mentions.length ? `<section><h3>文内提及</h3><div class="lks">${mentions.map(libraryChip).join('')}</div></section>` : '') +
-    `<section class="xbl"><h4>${ic('backlink',14)}反向链接</h4>${links || `<p class="small muted">${message}</p>`}${libraryChapterLinks(state,row)}</section>`;
+    `<section class="xbl"><h4>${ic('backlink',14)}反向链接</h4>${links || (!row.links && row.links !== false ? uiState('loading','正在读取反向链接…',{compact:true}) : `<p class="small muted">${message}</p>`)}${libraryChapterLinks(state,row)}</section>`;
 }
 
 function libraryDetail(state) {

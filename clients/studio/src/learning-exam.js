@@ -224,7 +224,7 @@ function examChapters(m) {
     <select class="chip" data-ex-field="writer" aria-label="出题 Bot">
       <option value="">选择出题 Bot</option>${writers.map(b=>`<option value="${esc(b.id)}" ${b.id===(m.writer??assigned)?'selected':''}>${esc(b.name)}</option>`).join('')}</select></div>
     ${drafts?drafts.map(liveExamDraft).join('')||'<span class="small muted">没有待审核的题目</span>':''}
-    ${!m.questions.length&&!drafts?.length?'<p class="small muted">此面板尚未接入学习数据。暂无已采用的考题，可先由 Bot 出题并审核草稿。</p>':''}</div>
+    ${!m.questions.length&&!drafts?.length?'<p class="small muted">本书暂无已采用的考题，可先由 Bot 出题并审核草稿。</p>':''}</div>
     <div class="exlist">${m.chapters.map(c=>{
       const pool=m.questions.filter(q=>q.chapter_idx===c.idx);
       const recent=m.history.find(s=>s.kind==='chapter' && s.config.chapter_idx===c.idx && s.state==='finished');
@@ -277,7 +277,7 @@ function paintLiveExam(m) {
 PANEL_EXTRA.exam=()=>{
   if (!LIVE.on) return examSample();
   const books=examBooks();
-  if (!books.length) return readerUnavailable('此面板尚未接入学习数据。请先打开一本教材。');
+  if (!books.length) return readerUnavailable('暂无可考核的教材。请先在生成工坊生成一本，或从学习收纳打开。');
   if (!examCurrent(liveExam)) {
     const b=books.find(x=>x.id===reader?.book?.id)||books.find(x=>x.space_id===S.lc)||books[0];
     const m=newExamState(b);
@@ -289,7 +289,7 @@ PANEL_EXTRA.exam=()=>{
 async function showChapterQuiz(r,host) {
   const current=()=>host.isConnected && activeReader(r) && LIVE.on && S.ws==='learning';
   const bookId=r.book.id, ch=r.chapter;
-  host.textContent='正在读取本章考核…';
+  host.innerHTML=uiState('loading','正在读取本章考核…',{compact:true});
   try {
     const [bank,history]=await Promise.all([
       API.get('/v1/learning/questions?book='+bookId+'&status=approved'),API.get(realExamsUrl)]);

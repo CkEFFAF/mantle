@@ -1503,7 +1503,7 @@ ol.mst{margin:0;padding:0;list-style:none;display:grid;gap:0}ol.mst li{display:g
 .ust-sk i{display:block;height:12px;border-radius:6px;background:linear-gradient(90deg,var(--line) 0%,color-mix(in srgb,var(--line) 40%,transparent) 45%,var(--line) 90%);background-size:220% 100%;animation:ustSh 1.3s ease-in-out infinite}
 .ust-sk i:nth-child(1){width:42%;height:16px}.ust-sk i:nth-child(2){width:92%}.ust-sk i:nth-child(3){width:76%}.ust-sk i:nth-child(4){width:84%}.ust-sk i:nth-child(5){width:60%}
 .ust-c.ust-loading{padding:8px 2px}.ust-c .ust-sk{display:none}
-.ust-c.ust-loading .ust-t::before{content:"";display:inline-block;width:12px;height:12px;margin-right:8px;vertical-align:-2px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--accent);animation:ustSpin .8s linear infinite}
+.ldg::before,.ust-c.ust-loading .ust-t::before{content:"";display:inline-block;width:12px;height:12px;margin-right:8px;vertical-align:-2px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--accent);animation:ustSpin .8s linear infinite}
 @keyframes ustIn{to{opacity:1}}
 @keyframes ustSh{0%{background-position:100% 0}100%{background-position:-120% 0}}
 @keyframes ustSpin{to{transform:rotate(360deg)}}

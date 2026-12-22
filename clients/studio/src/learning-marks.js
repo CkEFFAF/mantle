@@ -132,7 +132,7 @@ function historyBlock(b) {
 async function readerHistory(r,m,k) {
   const s=r.sections[k];
   if (!s) return;
-  const h=m.history={title:s.title,body:'正在读取…'};
+  const h=m.history={title:s.title,body:uiState('loading','正在读取修订历史…',{compact:true})};
   updateMarkViews(reader); scrollMark('[data-mhistory]');
   try {
     const items=await API.get('/v1/learning/sections/'+s.id+'/revisions');

@@ -25,5 +25,5 @@ SEC.memory=()=>{
       if (active()) root.textContent='记忆面板加载失败，请重新打开设置。';
     }
   });
-  return '<div data-memory-access><p class="small muted" role="status">正在读取记忆…</p></div>';
+  return '<div data-memory-access><p class="small muted ldg" role="status">正在读取记忆…</p></div>';
 };

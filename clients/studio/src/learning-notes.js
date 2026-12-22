@@ -127,7 +127,7 @@ function notesBody(n) {
   const row = n.items.get(n.selected), edit = n.edit;
   const off = n.busy ? 'disabled' : '';
   if (n.failed || (n.busy && !n.saving)) return n.failed ?
-    '<button class="btn sm2" data-note="reload">刷新</button>' : '正在读取笔记…';
+    '<button class="btn sm2" data-note="reload">刷新</button>' : uiState('loading','正在读取笔记…',{lines:4});
   if (edit) return `<div class="chm">${noteMeta(edit)}</div>
     <label class="small muted">标题<input class="field" data-note-title value="${esc(edit.title)}" ${off}></label>
     <label class="small muted">笔记正文<textarea class="kta" data-note-body rows="8" ${off}>${esc(edit.body)}</textarea></label>
