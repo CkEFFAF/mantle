@@ -185,7 +185,9 @@ class CaptureStore(Protocol):
         self, ctx: TenantContext, rule: RouteRule, now: datetime, *, expected: int | None = None
     ) -> RouteRule: ...
 
-    async def delete_rule(self, ctx: TenantContext, rule_id: UUID) -> None:
+    async def delete_rule(
+        self, ctx: TenantContext, rule_id: UUID, *, expected: int | None = None
+    ) -> None:
         """Built-in rules cannot be deleted (``InvalidCapture``)."""
         ...
 

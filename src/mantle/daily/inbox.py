@@ -22,6 +22,7 @@ from mantle.substrate.captures_protocol import (
     Capture,
     CaptureConflict,
     CaptureKind,
+    CaptureNotFound,
     CaptureState,
     CaptureStore,
     InvalidCapture,
@@ -183,9 +184,31 @@ class Inbox:
         now: Callable[[], datetime],
         zone_of: Callable[[TenantContext], Awaitable[str]] | None = None,
         vault: Vault | None = None,
+        daily_member: Callable[[TenantContext, UUID], Awaitable[bool]] | None = None,
     ) -> None:
         self.captures, self.planner, self.memory, self.vault = captures, planner, memory, vault
         self._ids, self._now, self._zone_of = ids, now, zone_of
+        self._daily_member = daily_member
+
+    async def _eligible(self, ctx: TenantContext, bot_id: UUID | None) -> bool:
+        return bot_id is None or (
+            self._daily_member is not None and await self._daily_member(ctx, bot_id)
+        )
+
+    async def save_rule(
+        self,
+        ctx: TenantContext,
+        rule: RouteRule,
+        *,
+        expected: int | None = None,
+        disable_only: bool = False,
+    ) -> RouteRule:
+        """Named rules require current membership. Owners can still disable an orphaned rule."""
+        if (not disable_only or expected is None or rule.enabled) and not await self._eligible(
+            ctx, rule.match.bot_id
+        ):
+            raise CaptureNotFound
+        return await self.captures.save_rule(ctx, rule, self._now(), expected=expected)
 
     def now(self) -> datetime:
         return self._now()
@@ -235,6 +258,9 @@ class Inbox:
                 chosen = rule
                 break
         now = self._now()
+        if chosen is not None and not await self._eligible(ctx, capture.bot_id):
+            # A saved rule cannot bypass a later workspace removal, even if it matches all bots.
+            chosen = None
         if chosen is not None and chosen.action == "ignore":
             await self.captures.hit_rule(ctx, chosen.id, now)
             return Submitted("ignored", None, chosen.id)
@@ -421,6 +447,8 @@ class Inbox:
         """Three accepts in a row of one bot's captures of one kind → offer a rule (§4.1.4)."""
         if capture.bot_id is None or capture.kind not in AUTO_KINDS or capture.trust != "internal":
             return False
+        if not await self._eligible(ctx, capture.bot_id):
+            return False
         recent = await self.captures.captures(
             ctx,
             self._now(),
@@ -443,6 +471,8 @@ class Inbox:
         capture = await self.captures.get_capture(ctx, capture_id, self._now())
         if capture.state != "pending":
             raise CaptureConflict(capture.version, capture.state)
+        if ignore_similar and not await self._eligible(ctx, capture.bot_id):
+            raise CaptureNotFound
         decided = await self.captures.decide(
             ctx, capture_id, "dismissed", self._now(), expected=expected
         )

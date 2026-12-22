@@ -161,12 +161,16 @@ class InMemoryCaptureStore:
         self._rules[key] = stored
         return stored
 
-    async def delete_rule(self, ctx: TenantContext, rule_id: UUID) -> None:
+    async def delete_rule(
+        self, ctx: TenantContext, rule_id: UUID, *, expected: int | None = None
+    ) -> None:
         current = self._rules.get((ctx.user_id, rule_id))
         if current is None:
             raise CaptureNotFound
         if current.builtin is not None:
             raise InvalidCapture("builtin")
+        if expected is not None and current.version != expected:
+            raise CaptureConflict(current.version)
         del self._rules[(ctx.user_id, rule_id)]
 
     async def hit_rule(self, ctx: TenantContext, rule_id: UUID, now: datetime) -> None:

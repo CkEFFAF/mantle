@@ -83,7 +83,7 @@ _RULE_SET = (
 _RULE_CURRENT = "SELECT version,builtin FROM public.daily_route_rules WHERE owner_id=$1 AND id=$2"
 _RULE_DEL = (
     "DELETE FROM public.daily_route_rules WHERE owner_id=$1 AND id=$2 AND builtin IS NULL"
-    " RETURNING id"
+    " AND ($3::integer IS NULL OR version=$3) RETURNING id"
 )
 _RULE_HIT = (
     "UPDATE public.daily_route_rules SET hits=hits+1,last_hit_at=$3"
@@ -277,12 +277,17 @@ class PostgresCaptureStore:
         return _rule(row)
 
     @tenant_query
-    async def delete_rule(self, ctx: TenantContext, rule_id: UUID) -> None:
+    async def delete_rule(
+        self, ctx: TenantContext, rule_id: UUID, *, expected: int | None = None
+    ) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
-            if await conn.fetchval(_RULE_DEL, ctx.user_id, rule_id) is None:
-                if await conn.fetchrow(_RULE_CURRENT, ctx.user_id, rule_id) is None:
+            if await conn.fetchval(_RULE_DEL, ctx.user_id, rule_id, expected) is None:
+                current = await conn.fetchrow(_RULE_CURRENT, ctx.user_id, rule_id)
+                if current is None:
                     raise CaptureNotFound
-                raise InvalidCapture("builtin")
+                if current["builtin"] is not None:
+                    raise InvalidCapture("builtin")
+                raise CaptureConflict(current["version"])
 
     @tenant_query
     async def hit_rule(self, ctx: TenantContext, rule_id: UUID, now: datetime) -> None:

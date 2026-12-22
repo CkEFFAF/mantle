@@ -29828,7 +29828,9 @@ export interface operations {
     };
     delete_rule_v1_daily_route_rules__rule_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                version?: number | null;
+            };
             header?: never;
             path: {
                 rule_id: string;

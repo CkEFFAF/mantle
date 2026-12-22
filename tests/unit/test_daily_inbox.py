@@ -21,6 +21,7 @@ from mantle.substrate.captures_protocol import (
     CaptureSource,
     InvalidCapture,
     RouteRule,
+    RuleAction,
     RuleMatch,
 )
 from mantle.substrate.daily_fakes import InMemoryPlannerStore
@@ -37,7 +38,7 @@ NOW = datetime(2026, 12, 19, 2, tzinfo=UTC)  # 10:00 in Shanghai
 BOT = UUID(int=0x5400_0099)
 
 
-def inbox(zone: str = "Asia/Shanghai") -> Inbox:
+def inbox(zone: str = "Asia/Shanghai", *, roster: set[UUID] | None = None) -> Inbox:
     counter = iter(range(1, 10_000))
     clock = FakeClock(NOW)
     events = InMemoryEventLog(clock)
@@ -62,6 +63,9 @@ def inbox(zone: str = "Asia/Shanghai") -> Inbox:
     async def zone_of(ctx: TenantContext) -> str:
         return zone
 
+    async def member(ctx: TenantContext, bot_id: UUID) -> bool:
+        return ctx == ME and bot_id in ({BOT} if roster is None else roster)
+
     return Inbox(
         InMemoryCaptureStore(),
         InMemoryPlannerStore(),
@@ -69,6 +73,7 @@ def inbox(zone: str = "Asia/Shanghai") -> Inbox:
         lambda: UUID(int=0x5400_0000 + next(counter)),
         clock.now,
         zone_of,
+        daily_member=member,
     )
 
 
@@ -231,8 +236,31 @@ async def test_goal_progress_memory_and_undo() -> None:
     assert (await box.captures.get_capture(ME, stray.capture.id, NOW)).state == "pending"
 
 
+@pytest.mark.parametrize("action", ["auto_accept", "ignore"])
+async def test_removed_daily_member_cannot_be_reenabled_or_trigger_a_saved_rule(
+    action: RuleAction,
+) -> None:
+    roster = {BOT}
+    box = inbox(roster=roster)
+    rule = RouteRule(box.new_id(), RuleMatch(kind="todo", bot_id=BOT), action)
+    with pytest.raises(CaptureNotFound):
+        await box.save_rule(THEM, rule)
+    saved = await box.save_rule(ME, rule)
+    roster.clear()
+    capture = draft(box)
+    assert (await box.submit(ME, capture)).outcome == "pending"
+    assert await box.planner.todos(ME) == []
+    with pytest.raises(CaptureNotFound):
+        await box.dismiss(ME, capture.id, 1, ignore_similar=True)
+    off = await box.save_rule(ME, replace(saved, enabled=False), expected=1, disable_only=True)
+    with pytest.raises(CaptureNotFound):
+        await box.save_rule(ME, replace(off, enabled=True), expected=off.version)
+    assert (await box.dismiss(ME, capture.id, 1)).state == "dismissed"
+
+
 async def test_rules_ignore_auto_accept_and_builtins() -> None:
-    box = inbox()
+    other = UUID(int=0x5400_0098)
+    box = inbox(roster={BOT, other})
     await box.rules(ME)
     await box.captures.save_rule(
         ME, RouteRule(box.new_id(), RuleMatch(kind="todo", bot_id=BOT), "auto_accept"), NOW
@@ -262,7 +290,6 @@ async def test_rules_ignore_auto_accept_and_builtins() -> None:
     )
     assert held.outcome == "pending"
     # Dismissing with "ignore similar" adds an ignore rule; the next one is dropped.
-    other = UUID(int=0x5400_0098)
     first = await box.submit(ME, draft(box, "memory", {"text": "喜欢猫"}, text="猫", bot=other))
     assert first.capture is not None
     await box.dismiss(ME, first.capture.id, 1, ignore_similar=True)

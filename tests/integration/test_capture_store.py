@@ -166,6 +166,18 @@ async def test_rules_builtins_and_isolation(store: CaptureStore) -> None:
     assert [r.id for r in await store.rules(ME)] == [builtin.id]
 
 
+async def test_rule_delete_uses_current_version(store: CaptureStore) -> None:
+    mine = await store.save_rule(ME, RouteRule(uid(42), RuleMatch(kind="todo"), "ignore"), NOW)
+    updated = await store.save_rule(ME, replace(mine, enabled=False), NOW, expected=mine.version)
+    with pytest.raises(CaptureConflict):
+        await store.delete_rule(ME, mine.id, expected=mine.version)
+    with pytest.raises(CaptureNotFound):
+        await store.delete_rule(THEM, mine.id, expected=updated.version)
+    assert updated in await store.rules(ME)
+    await store.delete_rule(ME, mine.id, expected=updated.version)
+    assert await store.rules(ME) == []
+
+
 async def test_concurrent_decisions_have_one_winner(store: CaptureStore) -> None:
     await store.add_capture(ME, capture(50), NOW)
     outcomes = await asyncio.gather(

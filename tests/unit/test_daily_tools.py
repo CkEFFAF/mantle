@@ -41,7 +41,17 @@ def _tools() -> tuple[Any, Inbox]:
     def ids() -> UUID:
         return UUID(int=0x5410_1000 + next(counter))
 
-    box = Inbox(InMemoryCaptureStore(), InMemoryPlannerStore(), None, ids, FakeClock(NOW).now)
+    async def member(ctx: TenantContext, bot_id: UUID) -> bool:
+        return ctx == ME and bot_id == BOT
+
+    box = Inbox(
+        InMemoryCaptureStore(),
+        InMemoryPlannerStore(),
+        None,
+        ids,
+        FakeClock(NOW).now,
+        daily_member=member,
+    )
 
     async def submit(ctx: TenantContext, draft: Capture) -> tuple[str, UUID | None]:
         done = await box.submit(ctx, draft)

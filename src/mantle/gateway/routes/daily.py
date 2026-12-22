@@ -19,6 +19,7 @@ from mantle.daily.collections import Vault
 from mantle.daily.inbox import Inbox
 from mantle.daily.service import Planner, day_bounds, goal_progress, goal_risk
 from mantle.substrate.auth import PostgresAccountStore
+from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.captures import PostgresCaptureStore
 from mantle.substrate.captures_protocol import (
     Capture,
@@ -56,6 +57,8 @@ from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import MemoryStore
+from mantle.substrate.workspaces import PostgresWorkspaceStore
+from mantle.substrate.workspaces_protocol import bot_workspace_domains
 
 from ..authentication import BrowserPrincipal, identity_database
 from .daily_tasks import hand_to_bot
@@ -932,7 +935,14 @@ def build_inbox(
     keys: KeyRing | None = None,
 ) -> Inbox:
     """Compose the inbox service; the gateway's bot tools use the same composition."""
-    accounts = PostgresAccountStore(database, PostgresEventLog(database, clock))
+    events = PostgresEventLog(database, clock)
+    accounts = PostgresAccountStore(database, events)
+    bots = PostgresBotStore(database, events)
+    spaces = PostgresWorkspaceStore(database)
+
+    async def daily_member(ctx: TenantContext, bot_id: UUID) -> bool:
+        bot = await bots.get(ctx, bot_id)
+        return bot is not None and "daily" in await bot_workspace_domains(spaces, ctx, bot)
 
     async def zone_of(ctx: TenantContext) -> str:
         profile = await accounts.profile(ctx.user_id)
@@ -951,6 +961,7 @@ def build_inbox(
         clock.now,
         zone_of,
         Vault(collection_store(database, clock, keys), ids, clock.now),
+        daily_member=daily_member,
     )
 
 
@@ -1076,7 +1087,7 @@ async def create_rule(
         service.new_id(), _match(body.match), body.action, body.target, enabled=body.enabled
     )
     try:
-        made = await service.captures.save_rule(principal.tenant(), rule, service.now())
+        made = await service.save_rule(principal.tenant(), rule)
     except _INBOX_ERRORS as error:
         _inbox_fail(error)
     return _rule(made)
@@ -1090,7 +1101,7 @@ async def update_rule(
     current = next((r for r in await service.rules(ctx) if r.id == rule_id), None)
     if current is None:
         _inbox_fail(CaptureNotFound())
-    if current.builtin is not None and (body.match is not None or body.action is not None):
+    if current.builtin is not None and body.model_fields_set - {"version", "enabled"}:
         # Built-in rules can only be switched on or off (0010 DS-4-4).
         _inbox_fail(InvalidCapture("builtin"))
     changed = replace(
@@ -1101,7 +1112,12 @@ async def update_rule(
         enabled=current.enabled if body.enabled is None else body.enabled,
     )
     try:
-        saved = await service.captures.save_rule(ctx, changed, service.now(), expected=body.version)
+        saved = await service.save_rule(
+            ctx,
+            changed,
+            expected=body.version,
+            disable_only=body.enabled is False and body.model_fields_set == {"version", "enabled"},
+        )
     except _INBOX_ERRORS as error:
         _inbox_fail(error)
     return _rule(saved)
@@ -1109,10 +1125,13 @@ async def update_rule(
 
 @router.delete("/route-rules/{rule_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
 async def delete_rule(
-    rule_id: UUID, principal: BrowserPrincipal, service: InboxService
+    rule_id: UUID,
+    principal: BrowserPrincipal,
+    service: InboxService,
+    version: Annotated[int | None, Query(ge=1, le=2_147_483_647)] = None,
 ) -> Response:
     try:
-        await service.captures.delete_rule(principal.tenant(), rule_id)
+        await service.captures.delete_rule(principal.tenant(), rule_id, expected=version)
     except _INBOX_ERRORS as error:
         _inbox_fail(error)
     return Response(status_code=204)

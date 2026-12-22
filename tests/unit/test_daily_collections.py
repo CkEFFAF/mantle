@@ -46,7 +46,19 @@ def world() -> tuple[Vault, Inbox]:
 
     clock = FakeClock(NOW)
     vault = Vault(InMemoryCollectionStore(), ids, clock.now)
-    box = Inbox(InMemoryCaptureStore(), InMemoryPlannerStore(), None, ids, clock.now, vault=vault)
+
+    async def member(ctx: TenantContext, bot_id: UUID) -> bool:
+        return ctx == ME and bot_id == BOT
+
+    box = Inbox(
+        InMemoryCaptureStore(),
+        InMemoryPlannerStore(),
+        None,
+        ids,
+        clock.now,
+        vault=vault,
+        daily_member=member,
+    )
     return vault, box
 
 

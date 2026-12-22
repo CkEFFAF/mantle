@@ -214,6 +214,45 @@ async def test_daily_inbox_http(
             assert (await stranger.get("/v1/daily/checkins")).json() == []
             spaces = (await owner.post("/v1/workspaces/bootstrap", headers=headers)).json()
             daily = next(w for w in spaces if w["key"] == "daily")
+            rules_path = "/v1/daily/route-rules"
+            match = {"kind": "todo", "source_kind": "conversation", "bot_id": daily["bot_ids"][0]}
+            rule_body = {"action": "auto_accept", "match": match}
+            assert (
+                await stranger.post(rules_path, json=rule_body, headers=theirs)
+            ).status_code == 404
+            other_bot = next(b for w in spaces for b in w["bot_ids"] if b not in daily["bot_ids"])
+            wrong = {"action": "ignore", "match": {**match, "bot_id": other_bot}}
+            assert (await owner.post(rules_path, json=wrong, headers=headers)).status_code == 404
+            created = await owner.post(rules_path, json=rule_body, headers=headers)
+            assert created.status_code == 201 and created.json()["match"] == match
+            rule_path = rules_path + "/" + created.json()["id"]
+            patch = {"version": 1, "enabled": False}
+            assert (await stranger.patch(rule_path, json=patch, headers=theirs)).status_code == 404
+            assert (
+                await owner.patch(rule_path, json={**patch, **wrong}, headers=headers)
+            ).status_code == 404
+            assert (await owner.patch(rule_path, json=patch, headers=headers)).status_code == 200
+            assert (await owner.patch(rule_path, json=patch, headers=headers)).status_code == 409
+            assert (
+                await owner.delete(rule_path + "?version=1", headers=headers)
+            ).status_code == 409
+            assert (
+                await owner.delete(rule_path + "?version=0", headers=headers)
+            ).status_code == 422
+            reloaded = (await owner.get(rules_path)).json()
+            assert not next(r["enabled"] for r in reloaded if r["id"] == created.json()["id"])
+            assert (
+                await owner.delete(rule_path + "?version=2", headers=headers)
+            ).status_code == 204
+            assert not any(
+                r["id"] == created.json()["id"] for r in (await owner.get(rules_path)).json()
+            )
+            invalid = await owner.patch(
+                rules_path + "/" + builtin["id"],
+                headers=headers,
+                json={"version": 2, "target": {"private": True}},
+            )
+            assert invalid.status_code == 422
             ask = {
                 "kind": "split",
                 "milestone_id": stone.json()["id"],
