@@ -8,6 +8,7 @@ the router can decide whether another binding may help.
 import json
 from collections.abc import AsyncIterator, Mapping
 from datetime import datetime
+from hashlib import sha256
 from typing import Any, Literal, cast
 
 import httpx2
@@ -350,9 +351,13 @@ class OpenCodeGoAdapter(OpenAICompatibleAdapter):
         self._headers["User-Agent"] = "Mantle"
 
     def _chat_headers(self, request: ModelRequest) -> dict[str, str]:
-        if request.session_id is None:
-            return self._headers
-        return {**self._headers, "x-opencode-session": request.session_id}
+        # OpenCode Go refuses requests without a session. Work outside a conversation shares one
+        # per opening message, so repeated jobs still reach the same prompt cache.
+        session = request.session_id
+        if session is None:
+            opening = request.messages[0].content if request.messages else ""
+            session = sha256(f"{request.model}\n{opening}".encode()).hexdigest()
+        return {**self._headers, "x-opencode-session": session}
 
     async def quotas(self) -> list[QuotaObservation]:
         body = await self._get("/usage")

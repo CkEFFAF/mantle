@@ -1,6 +1,7 @@
 """Build the process-wide model router from the stores and the credential cipher."""
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from functools import partial
@@ -38,6 +39,7 @@ from mantle.models.local_completion import LocalCandidate, LocalCompletion
 from mantle.models.protocol import (
     ModelMessage,
     ModelRequest,
+    ProviderError,
     ProviderUnavailable,
     ToolCall,
     ToolSpec,
@@ -63,6 +65,8 @@ from mantle.substrate.usage import PostgresUsageStore
 from .authentication import identity_database
 from .device_work import LinkBridge
 from .routes.providers import account_adapter
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _can_host_background(account: ProviderAccount) -> bool:
@@ -266,7 +270,15 @@ class RouterCaller:
                 )
         except LocalBackgroundUnavailable:
             raise LocalModelUnavailable from None
-        except NoRouteAvailable:
+        except (NoRouteAvailable, ProviderError) as error:
+            # The kind of refusal is the only clue an operator gets; bodies are never logged.
+            tried = getattr(error, "attempts", ())
+            _LOGGER.warning(
+                "No model answered for %s: %s %s",
+                call.profile,
+                type(error).__name__,
+                ", ".join(f"{a.model} {a.outcome}" for a in tried),
+            )
             raise ModelUnavailable from None
         except LimitReached:
             raise UsageLimitHit from None
