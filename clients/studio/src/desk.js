@@ -1,8 +1,10 @@
 /* 小墨 and its windows, the resource panel (m27 §4.5), new workspaces and the panels people make
  * themselves (m35 §4.1.2). Loaded after the first screen. */
+import { movable, deskWindows, askWindow } from '/studio/desk-windows.js?v=__WINDOWS_TAG__';
+
 export function mountDesk(host) {
   const { LIVE, S, WS, BOT, PN, PGROUP, PRESETS, MASCOT, API, G, SP, ic, esc, av, uiState, uiAuto, vModal, toast, load, save, render, renderTop, renderMain, renderMgmt,
-    openPanel, apprCount, infoCount, pendCount, researchId, loadMessages, reloadWorkspaces, workspaceSave, workspaceIcons, syncPanels, gpu } = host;
+    openPanel, apprCount, infoCount, pendCount, researchId, loadMessages, reloadWorkspaces, workspaceSave, workspaceIcons, syncPanels, gpu, send, asks, chatView } = host;
 
   // Accounts ----------------------------------------------------------------------------------
   let live = null, pulse = [], pulseAt = 0;
@@ -157,7 +159,7 @@ export function mountDesk(host) {
     } else if (key === 'ag') {
       [label, content] = quotas?.pin() || ['Agent 额度', '<b class="small">Agent</b><span class="small muted">—</span>'];
     } else { label = gpuSummary(); content = `<span class="small">${esc(label)}</span>` }
-    return `<button class="chip rpin" data-act="xmWin" data-w="res" data-resource-pin="${key}" ${key === 'gpu' ? 'data-resource-gpu' : ''} title="${esc(label)}" aria-label="${esc(label)}">${content}</button>`;
+    return `<button class="chip rpin" data-win="${key}" aria-haspopup="dialog" aria-expanded="${windows.has(key)}" data-resource-pin="${key}" ${key === 'gpu' ? 'data-resource-gpu' : ''} title="${esc(label)}" aria-label="${esc(label)}">${content}</button>`;
   }
   const tidy = () => editing ? chooser() : `<section class="xm-sec"><h4>额度与模型</h4><div data-resource-list="acc">${cards('acc')}</div></section>
     <section class="xm-sec"><h4>GPU ${pinb('gpu')}</h4><div data-resource-gpu data-resource-devices>${cards('gpu')}</div><button class="link" data-gpu-open style="align-self:flex-start">GPU 详情</button></section>`;
@@ -165,12 +167,12 @@ export function mountDesk(host) {
   function paint(usage = false) {
     const bar = document.querySelector('#top .toppins'), had = bar?.contains(document.activeElement) && document.activeElement.dataset.resourcePin;
     if (bar) { bar.innerHTML = resources.pins(); if (had) bar.querySelector(`[data-resource-pin="${had}"]`)?.focus({ preventScroll: true }) }
+    windows.all();
     const devices = document.querySelector('#xmWin [data-resource-devices]');
     if (devices) devices.innerHTML = cards('gpu');
     if (!usage) return;
     for (const list of document.querySelectorAll('#xmWin [data-resource-list]')) list.innerHTML = cards('acc');
-    const button = document.querySelector('#xmWin [data-resource-refresh]');
-    if (button) button.disabled = !!current()?.loading;
+    for (const button of document.querySelectorAll('[data-resource-refresh]')) button.disabled = !!current()?.loading;
   }
   // The other model accounts have no quota card; the server's own count says what they used.
   async function others(known) {
@@ -183,7 +185,7 @@ export function mountDesk(host) {
     } catch { return [] }
   }
   function usage(force = false) {
-    if (!LIVE.on || document.visibilityState !== 'visible' || !(Object.values(S.pins).some(Boolean) || document.querySelector('[data-resource-body],[data-live-gpu]'))) return;
+    if (!LIVE.on || document.visibilityState !== 'visible' || !(Object.values(S.pins).some(Boolean) || document.querySelector('[data-resource-body],[data-live-gpu],.fwin'))) return;
     void readPulse(force); quotas?.read(force);
     let s = current();
     if (!s) s = live = { owner: LIVE.uid, ds: [], oc: [], more: [], due: 0 };
@@ -220,19 +222,57 @@ export function mountDesk(host) {
     save('res.view', choice); paint(true); gpu.repaint();
   });
 
+  // Windows of the top bar (desk-windows.js): each shows only what its button stands for.
+  const tools = k => () => `<button type="button" class="iconbtn" data-resource-refresh aria-label="刷新" title="刷新">${ic('refresh', 15)}</button>${pinb(k)}`;
+  const accounts = kind => {
+    const s = current(), all = s?.[kind] || [], shown = all.filter(c => !choice.off['acc:' + c.id]), seen = (shown.length ? shown : all);
+    if (s?.failed) return uiState('error', '额度没有读到，点刷新再试', { icon: 'chart' });
+    return (seen.map(kind === 'oc' ? goCard : priceCard).join('') || (s?.read ? uiState('empty', '还没有接入账户', { icon: 'chart' }) : uiAuto('正在读取…', { compact: true }))) +
+      '<button type="button" class="link small" data-act="mOpen" data-s="models" style="align-self:flex-start">管理账户</button>';
+  };
+  const pendItem = p => `<div class="item"><div class="top2">${av(p.by, 1)}<span class="kind ${p.kind}">${p.k}</span><span class="small muted">${esc(BOT[p.by]?.n || '群聊')} · ${esc(WS[p.ws]?.name || '工作面')}</span></div>
+    <b>${esc(p.title)}</b><span style="line-height:1.6">${esc(p.body)}</span>${p.meta ? `<span class="small muted">${esc(p.meta)}</span>` : ''}${acts(p)}</div>`;
+  const taskItem = k => `<div class="item" style="gap:6px"><div class="top2">${av(k.by, 1)}<b style="flex:1">${esc(k.title)}</b><span class="tag ${k.ws === 'research' ? 'r' : k.ws === 'learning' ? 'l' : 'd'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
+    <span class="small" style="color:var(${k.wait ? '--warn' : '--muted'})">${esc(k.st)}</span>${k.p ? `<div class="bar"><i style="width:${k.p}%"></i></div>` : ''}</div>`;
+  const quick = askWindow({ S, WS, BOT, LIVE, API, ic, esc, av, load, save, uiState, loadMessages, chatView, say: send, asks });
+  const windows = deskWindows({ ic, esc, load, save }, {
+    ag: { title: () => 'Agent 额度', tools: tools('ag'), body: () => quotas?.detail() || uiAuto('正在读取…', { compact: true }) },
+    oc: { title: () => 'OpenCode Go 额度', tools: tools('oc'), body: () => accounts('oc') },
+    ds: { title: () => 'DeepSeek', tools: tools('ds'), body: () => accounts('ds') },
+    gpu: { title: () => 'GPU', tools: tools('gpu'),
+      body: () => `<div data-resource-gpu>${cards('gpu')}</div>${gpu.ready() ? '' : '<button type="button" class="link small" data-gpu-open style="align-self:flex-start">在面板里看详情</button>'}`, ready() { gpu.bind(); void readPulse() } },
+    pending: { title: () => '待处理', body: () => S.pending.map(pendItem).join('') || uiState('empty', '没有要处理的事', { icon: 'check2', art: 'list', hint: 'Bot 要花钱、改数据或停实验之前，会先在这里问你。' }) },
+    tasks: { title: () => '进行中', body: () => S.tasks.map(taskItem).join('') || uiState('empty', '没有进行中的任务', { icon: 'clock', art: 'time' }) },
+    ask: quick.view,
+  });
+  quick.bind(windows);
+  function openWindow(b) {
+    const key = b.dataset.win;
+    if (key === 'ask' && !windows.has(key)) quick.start();
+    if (b.closest?.('#xm')) S.xmWin = null;   // One window beside the pet at a time.
+    windows.toggle(key, b);
+    if (['ag', 'oc', 'ds', 'gpu'].includes(key) && windows.has(key)) usage();
+    if (key === 'ask') pet();
+  }
+
   // 小墨 --------------------------------------------------------------------------------------
   const BUBS = [['ask', '问一句', 'chat'], ['res', '资源', 'gauge'], ['focus', '专注', 'focus'], ['appr', '审批', 'check'], ['note', '通知', 'bell'], ['more', '更多', 'plus']];
   const box = document.getElementById('xm'), win = document.getElementById('xmWin');
   let spot = load('pet.spot', null), dragged = false;   // The pet's centre as shares of the window.
   if (!(spot?.x >= 0 && spot.x <= 1 && spot.y >= 0 && spot.y <= 1)) spot = null;
   const roomy = () => innerWidth > 760;
+  // The pet's own window opens beside it and can be dragged away; another one starts beside it again.
+  let shown = null, away = null;
+  const putWin = movable(win, '.xm-win-h', at => { away = at });
   function place() {
     const free = spot && roomy();
     box.classList.toggle('free', !!free);
-    if (!free) { box.style.left = box.style.top = win.style.cssText = ''; return }
+    if (S.xmWin !== shown) { shown = S.xmWin; away = null }
+    if (away && roomy() && !win.hidden) putWin(...away);
+    if (!free) { box.style.left = box.style.top = ''; if (!away) win.style.cssText = ''; return }
     const x = Math.max(44, Math.min(innerWidth - 44, spot.x * innerWidth)), y = Math.max(110, Math.min(innerHeight - 60, spot.y * innerHeight));
     box.style.left = x - 38 + 'px'; box.style.top = y - 55 + 'px';
-    if (win.hidden) return;
+    if (win.hidden || away) return;
     const w = win.offsetWidth, h = win.offsetHeight, gap = 224;
     const at = x > innerWidth / 2 ? x - gap - w : x + gap;
     win.style.cssText = `right:auto;bottom:auto;left:${Math.max(8, Math.min(innerWidth - w - 8, at))}px;top:${Math.max(60, Math.min(innerHeight - h - 12, y - h / 2))}px`;
@@ -274,54 +314,39 @@ export function mountDesk(host) {
   });
   addEventListener('resize', () => { if (spot) pet() });
 
-  const head = t => `<div class="xm-win-h"><h3>${t}</h3><button class="iconbtn" data-act="xmWin" data-w="" aria-label="关闭小窗">${ic('x', 16)}</button></div>`;
+  const head = t => `<div class="xm-win-h" tabindex="0" title="按住拖动"><h3>${t}</h3><button class="iconbtn" data-act="xmWin" data-w="" aria-label="关闭小窗">${ic('x', 16)}</button></div>`;
   const pinb = k => `<button class="pinb" data-act="pin" data-k="${k}" aria-pressed="${!!S.pins[k]}" aria-label="${S.pins[k] ? '从顶栏取下' : '钉到顶栏'}" title="${S.pins[k] ? '从顶栏取下' : '钉到顶栏'}">${ic('pin', 15)}</button>`;
   const acts = p => `<div class="acts">${p.acts.map(([l, cls], i) => `<button class="btn ${cls}" data-act="resolve" data-id="${p.id}" data-i="${i}">${l}</button>`).join('')}</div>`;
   const WINDOWS = {
     res: () => head('资源').replace('<button class="iconbtn"', `${editing ? '' : `<button class="iconbtn" data-resource-refresh aria-label="刷新" title="刷新">${ic('refresh', 15)}</button>`}<button class="btn sm2 ${editing ? 'primary' : ''}" data-res-edit>${editing ? '完成' : '自定义'}</button><button class="iconbtn"`) + body(),
     appr() {
       const items = S.pending.filter(p => p.kind !== 'info');
-      return head('审批与审阅') + `<div class="xm-win-b scroll">${items.map(p => `<div class="item"><div class="top2">${av(p.by, 1)}<span class="kind ${p.kind}">${p.k}</span><span class="small muted">${esc(BOT[p.by]?.n || '群聊')} · ${esc(WS[p.ws]?.name || '工作面')}</span></div>
-        <b>${esc(p.title)}</b><span style="line-height:1.6">${esc(p.body)}</span>${p.meta ? `<span class="small muted">${esc(p.meta)}</span>` : ''}${acts(p)}</div>`).join('') || uiState('empty', '没有要你批的事', { icon: 'check2', art: 'list', hint: 'Bot 要花钱、改数据或停实验之前，会先在这里问你。' })}</div>`;
+      return head('审批与审阅') + `<div class="xm-win-b scroll">${items.map(pendItem).join('') || uiState('empty', '没有要你批的事', { icon: 'check2', art: 'list', hint: 'Bot 要花钱、改数据或停实验之前，会先在这里问你。' })}</div>`;
     },
     note() {
       const infos = S.pending.filter(p => p.kind === 'info');
       return head('通知') + `<div class="xm-win-b scroll">${infos.map(p => `<div class="item"><div class="top2">${av(p.by, 1)}<b style="flex:1">${esc(p.title)}</b></div><span class="small muted">${esc(p.body)}</span>${acts(p)}</div>`).join('')}
         ${S.tasks.length ? '<div class="small muted" style="font-weight:500">进行中</div>' : infos.length ? '' : uiState('empty', '没有新通知', { icon: 'bell', art: 'time' })}
-        ${S.tasks.map(k => `<div class="item" style="gap:6px"><div class="top2">${av(k.by, 1)}<b style="flex:1">${esc(k.title)}</b><span class="tag ${k.ws === 'research' ? 'r' : k.ws === 'learning' ? 'l' : 'd'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
-          <span class="small" style="color:var(${k.wait ? '--warn' : '--muted'})">${esc(k.st)}</span>${k.p ? `<div class="bar"><i style="width:${k.p}%"></i></div>` : ''}</div>`).join('')}</div>`;
+        ${S.tasks.map(taskItem).join('')}</div>`;
     },
-    ask: () => head('问一句') + `<div class="xm-win-b scroll"><p class="small muted" style="margin:0">不打开对话，直接问。</p>
-      <div class="qa">${S.xmQA.map(m => m.me ? `<div class="mine">${esc(m.text)}</div>` : `<div class="msg"><img src="${MASCOT}" alt="" width="26" height="38" style="flex:none"><div class="b"><p>${esc(m.text)}</p></div></div>`).join('')}</div>
-      <form id="xmAsk" style="display:flex;gap:8px"><label for="xmQ" class="sr-only">问小墨</label><input id="xmQ" class="field" autocomplete="off" placeholder="例如：现在跑什么最便宜？"><button class="send" type="submit" aria-label="发送">${ic('up', 16, 2)}</button></form>
-      <div style="display:flex;flex-wrap:wrap;gap:6px">${['现在跑什么最便宜？', '还有哪些任务？', '还有哪些审批？'].map(s => `<button class="btn" style="height:30px;font-size:13px;font-weight:400" data-desk="quick">${s}</button>`).join('')}</div></div>`,
     more: () => head('快捷入口') + `<div class="xm-win-b"><div class="quick">${[['chat', '新对话', 'openChat'], ['pen', '记一笔', ''], ['book', '读论文', 'goPaper'], ['chart', '实验看板', 'goExp'], ['cap', '今日复习', 'goLearn'], ['cal', '今天日程', 'goDaily'], ['clock', '进行中', 'openTasks'], ['grid', '全部工具', 'cmdk']]
       .map(([i, l, a]) => `<button ${a ? `data-act="${a}"` : 'data-desk="note"'}>${ic(i, 18)}<span>${l}</span></button>`).join('')}</div>${spot ? '<button class="btn sm2" data-desk="home">让小墨回到右下角</button>' : '<p class="small muted" style="margin:0">按住小墨可以拖到别的地方。</p>'}</div>`,
   };
   function pet() {
+    if (S.xmWin) windows.aside();
     place();
     const at = S.xm ? fan() : [];
     box.innerHTML = at.map(([x, y], i) => {
       const [k, l, icon] = BUBS[i], n = k === 'appr' ? apprCount() : k === 'note' ? infoCount() : 0;
-      return `<button class="xm-bub" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px;animation-delay:${i * 25}ms" data-act="${k === 'focus' ? 'xmFocus' : 'xmWin'}" data-w="${k}" aria-pressed="${k === 'focus' ? S.focus : S.xmWin === k}">${ic(icon, 18)}<span>${l}</span>${n ? `<span class="badge">${n}</span>` : ''}</button>`;
+      return `<button class="xm-bub" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px;animation-delay:${i * 25}ms" ${k === 'ask' ? 'data-win="ask"' : `data-act="${k === 'focus' ? 'xmFocus' : 'xmWin'}"`} data-w="${k}" aria-pressed="${k === 'focus' ? S.focus : k === 'ask' ? windows.has(k) : S.xmWin === k}">${ic(icon, 18)}<span>${l}</span>${n ? `<span class="badge">${n}</span>` : ''}</button>`;
     }).join('') + `<button class="xm-face" data-act="xm" aria-expanded="${S.xm}" aria-label="小墨助手：${S.xm ? '收起' : '打开'}快捷入口" title="点开快捷入口 · 按住拖动"><img src="${MASCOT}" alt="" width="76" height="110">${!S.xm && pendCount() ? `<span class="badge">${pendCount()}</span>` : ''}</button>`;
     win.hidden = !WINDOWS[S.xmWin];
     if (win.hidden) { win.innerHTML = ''; return }
     win.innerHTML = WINDOWS[S.xmWin]();
-    win.setAttribute('aria-label', { res: '资源', appr: '审批与审阅', note: '通知', ask: '问一句', more: '快捷入口' }[S.xmWin]);
+    win.setAttribute('aria-label', { res: '资源', appr: '审批与审阅', note: '通知', more: '快捷入口' }[S.xmWin]);
     place();
     if (S.xmWin === 'res') { usage(); gpu.bind(); void readPulse() }
-    if (S.xmWin === 'ask') document.getElementById('xmAsk').onsubmit = e => { e.preventDefault(); const v = document.getElementById('xmQ').value.trim(); if (v) answer(v) };
   }
-  function answer(q) {
-    const prices = (current()?.ds || []).map(card => card.label + ' · ' + period(card)).join('，');
-    const A = { '现在跑什么最便宜？': (prices ? prices + '。' : '') + '缺少同一任务的完整报价，无法判断哪项最便宜。',
-      '还有哪些任务？': S.tasks.length ? S.tasks.map(t => t.title + ' · ' + t.st).join('，') : '当前没有进行中的任务。',
-      '还有哪些审批？': apprCount() ? '有 ' + apprCount() + ' 项待处理，请在审批中查看。' : '当前没有待处理的审批。' };
-    S.xmQA.push({ me: 1, text: q }, { text: Object.hasOwn(A, q) ? A[q] : '这里可以查询资源、任务和审批。其他问题请在工作面与 Bot 讨论。' });
-    pet(); document.getElementById('xmQ')?.focus();
-  }
-
   // Panels people make: a note, a list or links, kept with the workspace --------------------------
   const KINDS = { note: ['pen', '笔记', '写想法、会议记录、阅读摘要'], list: ['check2', '清单', '勾选着做完的事'], links: ['link2', '链接', '常用网页和文档的入口'] };
   const rows = ws => LIVE.spaces?.[ws]?.settings?.['ui.panels'] || [];
@@ -436,7 +461,11 @@ export function mountDesk(host) {
 
   function act(b) {
     const what = b.dataset.desk, id = b.closest('[data-upanel]')?.dataset.upanel;
-    if (what === 'quick') return answer(b.textContent);
+    if (what === 'ask-open') {
+      const [ws, cid] = quick.where();
+      windows.close('ask'); Object.assign(S, { ws, asst: true, atab: 'chat', fs: null }); S.conv[ws] = cid; render();
+      return void loadMessages(ws, cid);
+    }
     if (what === 'home') { spot = null; save('pet.spot', null); return pet() }
     if (what === 'panel-new') return newPanel(b.dataset.g);
     if (what === 'note') {
@@ -458,5 +487,5 @@ export function mountDesk(host) {
       return store(ws, list => list.filter(x => x.id !== id)).then(() => { render(); panels(); toast('已删除') }, () => toast('没有删除，请重试'));
     }
   }
-  return { pet, resources, panels, newPanel, newSpace, act };
+  return { pet, resources, panels, newPanel, newSpace, act, open: openWindow, windows, windowAt: (what, key) => windows[what](key) };
 }

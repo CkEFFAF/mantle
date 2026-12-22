@@ -33,7 +33,7 @@ try {
   const page = await context.newPage()
   page.setDefaultTimeout(6000)
   const errors = [], writes = []
-  let conflict = true
+  let conflict = true, talk = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('dialog', dialog => dialog.accept())
   const shot = name => shots && page.screenshot({ path: shots + '/' + name + '.png' })
@@ -45,6 +45,14 @@ try {
     if (files.has(path)) return route.fulfill({ body: readFileSync(new URL('../dist/' + files.get(path), import.meta.url)), contentType: path === '/' ? 'text/html; charset=utf-8' : path.endsWith('.css') ? 'text/css' : 'application/javascript' })
     const reply = (json, status = 200) => route.fulfill({ json, status })
     if (path === '/v1/workspaces/bootstrap' || path === '/v1/workspaces' && verb === 'GET') return reply(spaces)
+    if (path === '/v1/conversations/' + id(131) + '/messages') {
+      const say = (n, author_kind, text) => ({ id: id(900 + n), author_kind, author_id: author_kind === 'user' ? me : bots[1].id, status: 'complete', created_at: new Date().toISOString(), content: [{ type: 'text', text }] })
+      if (verb === 'GET') return reply(talk.length ? talk : [say(1, 'bot', '早先的话')])
+      const text = request.postDataJSON().content[0].text
+      writes.push({ verb, path, body: request.postDataJSON() })
+      talk = [say(1, 'bot', '早先的话'), say(2, 'user', text), say(3, 'bot', '用了 **151 类** 物体')]
+      return reply(talk[1], 201)
+    }
     if (verb === 'GET') return reply(fixtures[path] ?? [])
     const body = request.postDataJSON()
     writes.push({ verb, path, body })
@@ -66,6 +74,60 @@ try {
   const pin = page.locator('#top [data-resource-pin="oc"]')
   await pin.getByText('41%').waitFor()
   assert.match((await pin.innerText()).replace(/\s+/g, ' '), /Go 5h ?23% 周 ?41% 月 ?12%/)
+
+  // It opens its own window under the button, with only that; it can be dragged and stays there.
+  const small = key => page.locator(`[data-fwin=${key}]`)
+  await pin.click()
+  await small('oc').getByText('Go 订阅').waitFor()
+  assert.equal(await page.locator('#xmWin').isVisible(), false)
+  assert.doesNotMatch(await small('oc').innerText(), /通义|3090/)
+  const under = await pin.boundingBox(), first = await small('oc').boundingBox()
+  assert.ok(first.y >= under.y + under.height && first.y < under.y + 60 && first.x < under.x + under.width && first.x + first.width > under.x, 'beside its button')
+  await shot('window-quota')
+  await page.mouse.move(first.x + 120, first.y + 20); await page.mouse.down(); await page.mouse.move(420, 400, { steps: 5 }); await page.mouse.up()
+  const put = await small('oc').boundingBox()
+  assert.ok(Math.abs(put.x - 300) < 3 && Math.abs(put.y - 380) < 3, 'window at ' + put.x + ',' + put.y)
+  await pin.click()
+  assert.equal(await small('oc').count(), 0)
+  await page.locator('#top [data-resource-pin=gpu]').click()
+  await small('gpu').getByText('3090 服务器').waitFor()
+  assert.doesNotMatch(await small('gpu').innerText(), /Go 订阅|通义/)
+  await pin.click()
+  assert.deepEqual(Object.values(await small('oc').boundingBox()).slice(0, 2).map(Math.round), [Math.round(put.x), Math.round(put.y)])
+  await shot('windows')
+  await page.keyboard.press('Escape')
+  assert.equal(await small('oc').count(), 0)
+  await small('gpu').locator('[data-fwin-close]').click()
+
+  // Asking from the small window reaches the bot and shows its answer without opening the chat.
+  await page.locator('#top [data-win=ask]').click()
+  await small('ask').locator('#xmTo').selectOption({ label: '论文解析员' })
+  await shot('window-ask')
+  await small('ask').locator('#xmQ').fill('用了哪个数据集？'); await page.keyboard.press('Enter')
+  await small('ask').locator('b', { hasText: '151 类' }).waitFor()
+  assert.deepEqual(writes.at(-1).body.content, [{ type: 'text', text: '用了哪个数据集？' }])
+  assert.doesNotMatch(await small('ask').innerText(), /早先的话/)
+  assert.equal(await small('ask').locator('#xmQ').inputValue(), '')
+  await shot('window-answer')
+  await small('ask').locator('[data-fwin-close]').click()
+
+  // Right click: what the button offers, the bar itself, a chat and a device.
+  const menu = page.locator('#sidemenu'), names = () => menu.getByRole('menuitem').allInnerTexts().then(all => all.map(x => x.trim()))
+  await pin.click({ button: 'right' })
+  assert.deepEqual(await names(), ['打开', '管理模型账户', '从顶栏取下'])
+  await menu.getByText('从顶栏取下').click()
+  assert.equal(await pin.count(), 0)
+  await page.locator('#top .brand').click({ button: 'right' })
+  await shot('menu-bar')
+  await menu.getByText('OpenCode Go 额度').click()
+  await pin.waitFor()
+  await side.locator('.siderow').filter({ hasText: '实验员' }).click({ button: 'right' })
+  assert.deepEqual(await names(), ['置顶', '设置', '暂停', '移出工作面'])
+  await page.keyboard.press('Escape')
+  await side.locator('.sdl>li').first().click({ button: 'right' })
+  assert.deepEqual(await names(), ['浏览文件', '让当前对话在这里工作', '管理设备', '复制设备名'])
+  await page.keyboard.press('Escape')
+  assert.equal(await menu.count(), 0)
 
   // An empty chat introduces the team instead of a line of text; a click addresses one of them.
   await page.locator('.ablank .abteam button').filter({ hasText: '论文解析员' }).click()

@@ -33,6 +33,7 @@ function noticesPaint() {
   }
   if (JSON.stringify(S.pending)===JSON.stringify(next)) return;
   S.pending = next;
+  desk?.windows.redraw('pending');
   // Updating a count must not recreate the chat composer or the quick-question form.
   if (!S.asst || S.atab==='pending') renderAsst();
   else noticeBadge('#asst [data-act="atab"][data-t="pending"]',next.length);

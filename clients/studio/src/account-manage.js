@@ -6,8 +6,6 @@ const KINDS = { task: 'Bot 任务', experiment: '实验', transfer: '文件传�
 const OPS = { 'files.read': '读取文件', 'files.write': '读写文件', shell: '运行命令', agent: '运行 Agent（Claude Code、Codex 等）' };
 const ABILITIES = { 'files.read': '浏览和读取文件', 'files.v2': '浏览和读写文件', 'shell.exec': '运行命令', 'compute.job': '后台作业', 'scheduler.slurm': 'Slurm 集群', 'desktop.view': '有桌面环境',
   'relay.v1': '为内网设备中继', 'model.complete': '本地模型', 'gpu.worker': 'GPU 实验', 'paper.parse': '解析论文' };
-const CLIENT = '0.3.2';
-const older = version => { const [a, b] = [version, CLIENT].map(v => v.split('.').map(Number)), i = a.findIndex((n, k) => n !== b[k]); return i >= 0 && a[i] < b[i] };
 const HEALTH = { ok: '可用', degraded: '部分可用', unavailable: '不可用' };
 const PRESETS = { view: '只看状态', use: '可以运行任务', full: '完全使用' };
 const GRANTS = { pending_confirmation: '等你确认', active: '有效', rejected: '已拒绝', revoking: '正在收回', revoked: '已收回', expired: '已到期' };
@@ -132,6 +130,26 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
     const ways = mine ? [...(card.via ? [card.via] : []), ...(card.routes || []).map(link => ({ link, from: card }))] : [];
     const entries = () => !ways.length ? '' : '<h4>内网接入</h4>' + list(ways.map(({ link, from }) =>
       entry(link, from === card ? '为 ' + (names(link.to_device) || '待登记的设备') + ' 中转' : '经 ' + from.row.name + ' 接入', from.row.status === 'online')), '');
+    // The device itself answers for its client, so the rest of the page does not wait for it.
+    let client = null, asking = 0;
+    const FAILED = { crashed: '在这台设备上没能启动', not_connected: '装好后连不上服务器' };
+    const clientRows = c => {
+      const failed = c.failed && (c.failed.reason === 'needs' ? `${c.latest} 需要先在设备上装 ${c.failed.needs || '新的依赖'}，请手动更新一次` : `${c.failed.version || c.latest} ${FAILED[c.failed.reason]}，已退回 ${c.version}`);
+      const text = { current: '已是最新', available: `可更新到 ${c.latest}`, waiting: `${c.latest || '新版'} 已装好，等手上的任务结束就换`, manual: `最新是 ${c.latest}。这一版还不会自己更新，请在设备上手动装一次`, offline: '设备不在线，连上后会自动检查' }[c.state];
+      return `<li><div>${esc(c.version)}<small>${esc(text)}</small>${failed ? `<small class="bad">${esc(failed)}</small>` : ''}</div>${c.state === 'available' ? `<button type="button" class="btn sm2" data-client-now>${failed ? '再试一次' : '立即更新'}</button>` : ''}</li>` +
+        (c.auto === null ? '' : `<li><div>自动更新<small>有新版就装，不打断正在跑的任务；装不好会退回原来的版本</small></div><label class="switch"><input type="checkbox" data-client-auto aria-label="自动更新" ${c.auto ? 'checked' : ''}><span></span></label></li>`);
+    };
+    const drawClient = html => { const box = ui.el.querySelector('[data-client]'); if (box) box.innerHTML = html };
+    async function readClient(rounds = 0) {
+      const turn = ++asking;
+      if (!client) drawClient(`<li><div>${esc(row.client_version || '')}<small>正在问设备…</small></div></li>`);
+      const seen = await API.get(path + '/client').catch(() => null);
+      if (turn !== asking || !ui.alive() || ui.tab !== 'info') return;
+      if (seen) client = seen;
+      drawClient(client ? clientRows(client) : `<li><div>${esc(row.client_version || '')}<small>设备没有回答，稍后再看</small></div><button type="button" class="btn sm2" data-client-read>重试</button></li>`);
+      // While it changes over the device is away for a few seconds.
+      if (client && (client.state === 'waiting' || (rounds && client.state === 'offline'))) setTimeout(() => { if (turn === asking && ui.alive() && ui.tab === 'info') void readClient(Math.max(rounds - 1, 0)) }, 4000);
+    }
     const views = {
       async files() {
         files ??= import('/studio/device-files.js?v=__FILES_TAG__').then(m => m.fileTab({ API, esc, volume, time, toast, row, ui }))
@@ -146,13 +164,14 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
         const facts = [['系统', [d.system?.family, d.system?.version, d.system?.architecture].filter(Boolean).join(' ')],
           ['主机名', d.system?.hostname], ['处理器', d.processor_memory?.model], ['内存', d.processor_memory?.ram_bytes && Math.round(d.processor_memory.ram_bytes / 2 ** 30) + ' GiB'],
           ['显卡', (d.accelerators?.gpus || []).map(g => g.model + (g.vram_gb ? ` · ${g.vram_gb} GB` : '')).join('；')], ['磁盘', disks.join('；')], ['网络地址', nets.join('、')],
-          ['客户端', row.client_version && row.client_version + (older(row.client_version) ? '（可更新到 ' + CLIENT + '：默认开放整个文件系统、显示 Claude 与 Codex 的额度）' : '')], ['证书到期', row.certificate_expires_at && time(row.certificate_expires_at) + '（在线时自动续期）'],
+          ['客户端', !mine && row.client_version], ['证书到期', row.certificate_expires_at && time(row.certificate_expires_at) + '（在线时自动续期）'],
           ['最后心跳', row.last_seen_at && time(row.last_seen_at)], ['登记时间', row.enrolled_at && time(row.enrolled_at)], ['设备 ID', row.id]];
+        if (mine) setTimeout(readClient);
         return (manages ? `<form data-rename>${input('名称', 'name', `required maxlength="100" value="${esc(row.name)}"`)}
             ${input('标签（用逗号分开）', 'labels', `maxlength="600" value="${esc((row.labels || []).join('，'))}" placeholder="例如：实验室，常开"`)}
             <div><button class="btn primary sm2">保存</button></div></form>` : '') +
           `<dl>${facts.filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` +
-          entries() +
+          (mine ? '<h4>客户端</h4><ul data-client></ul>' : '') + entries() +
           (mine ? `<div class="amdanger"><div><h4>解除配对</h4><span class="small muted">设备会断开并失去访问权限，之后需要重新配对。</span></div><button type="button" class="btn sm2 danger" data-unpair>解除配对</button></div>` : '');
       },
       async able() {
@@ -194,7 +213,15 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
       },
     };
     const ui = open(row.name, anchor, mine ? TABS : TABS.filter(([key]) => key === 'info' || key === 'able'), (_, key) => views[key]());
-    ui.body.addEventListener('change', async e => { if (ui.tab === 'files') await (await files).change(e) });
+    ui.body.addEventListener('change', async e => {
+      if (ui.tab === 'files') return void await (await files).change(e);
+      if (!e.target.matches('[data-client-auto]')) return;
+      const auto = e.target.checked;
+      const done = await ui.act(() => API.patch(path + '/client', { auto }), { 409: '设备不在线，连上后再试。', 503: '设备没有回答，稍后再试。' });
+      if (!ui.alive()) return;
+      if (done) { client = done; toast(auto ? '已打开自动更新' : '已关闭自动更新') }
+      drawClient(clientRows(client));
+    });
     ui.body.addEventListener('submit', async e => {
       e.preventDefault();
       if (ui.tab === 'files') return void (await files).submit(e.target);
@@ -231,6 +258,17 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
         if (!confirm('移除这条内网接入？经它连接的设备会断开，再用时需要重新接入。')) return;
         if (await ui.act(async () => { await API.req('DELETE', '/v1/devices/' + way.from.row.id + '/links/' + way.link.id); return true },
           { 503: '中转设备没有确认断开，请稍后再试。' }) && ui.alive()) { ways.splice(ways.indexOf(way), 1); toast('已移除'); refresh(); void ui.load() }
+        return;
+      }
+      if ('clientRead' in d) return void readClient();
+      if ('clientNow' in d) {
+        asking++;
+        b.disabled = true; b.textContent = '正在传…';
+        const done = await ui.act(() => API.post(path + '/client/update'), { 409: '设备不在线，连上后再试。', 503: '设备没有回答，稍后再试。' });
+        if (!ui.alive()) return;
+        if (done) client = done;
+        drawClient(clientRows(client));
+        if (done) { if (done.state === 'available' && !done.failed) toast('设备没有接收这次更新'); void readClient(30) }
         return;
       }
       if ('wholeDisk' in d) {

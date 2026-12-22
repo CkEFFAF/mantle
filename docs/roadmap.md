@@ -228,7 +228,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M7-03 | 首方插件 Experiments、Papers。🔶 #93 [实验比较与最佳运行工具](development/m7-experiment-tools.md)及 #95 [训练日志手动导入](development/m7-experiment-import.md)已实现。假设、自动摄取、编译器槽位、启动与 Papers 待完成 | m05、[插件规格](mantle/design/experiments-plugin-spec.md) |
 | M7-04 | 公开 API 收口、MCP 服务器、ACP 服务端。🔶 #114 [MCP 服务器](development/m7-mcp-server.md)已实现读取与记忆、记录写入；交互工具与 ACP 服务端待完成 | m06 |
 | M7-05 | 备份目的地、备份运行、恢复演练（预留迁移 0052）、导出与导入。🔶 #91、#121 [离线备份、校验与恢复](development/m7-backup-restore.md)已实现（迁移 0050a）。PR #132 [每周隔离演练](development/m7-backup-restore.md#每周隔离演练)覆盖合成旧库升级、原证书重连、撤销状态与回执。独立主机和真实设备待验收，实例定时备份与恢复、告警、用户导入导出待完成 | [m16](specs/modules/m16-backup-export.md) |
-| M7-06 | 升级流程、设备客户端分阶段更新、签名。🔶 PR #134 [只读升级预检](development/m7-upgrade-preflight.md)核对候选版本、数据库版本、本地备份、密钥和工作目录空间。PR #133 [迁移失败回滚演练](development/m7-migration-rollback.md)覆盖 `0050a` 和 `0050b` 的升级、带数据降级和再升级。维护模式、升级程序回退、旧版快照、签名和设备分批更新待完成 | [m15](specs/modules/m15-upgrades.md) |
+| M7-06 | 升级流程、设备客户端分阶段更新、签名。🔶 PR #134 [只读升级预检](development/m7-upgrade-preflight.md)核对候选版本、数据库版本、本地备份、密钥和工作目录空间。PR #133 [迁移失败回滚演练](development/m7-migration-rollback.md)覆盖 `0050a` 和 `0050b` 的升级、带数据降级和再升级。维护模式、升级程序回退、旧版快照和设备分批更新待完成。设备客户端签名、自动更新与退回见 W-22 | [m15](specs/modules/m15-upgrades.md) |
 | M7-07 | 每用户数据密钥（可选加密；原预留的 0053 已被 D-05 日常计划占用，届时取下一个空闲编号）。Q4 待定，须确认搜索取舍 | m16 |
 | M7-08 | 全面安全评审与修复 | 系统设计 §5 |
 | M7-09 | 🔶 [验收结果](releases/1.0/acceptance.md)、[发布说明草案](releases/1.0/release-notes.md)与[发布检查清单](releases/1.0/checklist.md)已整理。[设备空闲采样](development/m7-device-idle.md)已覆盖两种配置，Windows 和 Ubuntu 同步配置内存仍超标，发布待签收 | m29、m30 |
@@ -334,6 +334,8 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | W-19 | Bot 可设置执行 Agent、设备范围、权限模式与逐项权限、内置工具开关；界面用真实设备名 | 0011 §1.2 | 🔶 分支 `feat/research-learning-finish` |
 | W-20 | 设备上 Agent 的 5 小时与一周额度；顶栏常用入口；文件先选设备 | 0014 附录 C | 🔶 分支 `feat/research-learning-finish` |
 | W-21 | Bot 改动的文件、文件引用与弹窗（预览、批注、选区修改）；@设备指定工作位置；论文列表显示 pipeline 图 | 0015 §5.1–5.2、m33 §4.3 | 🔶 分支 `feat/research-learning-finish`；客户端 0.3.2 |
+| W-22 | 设备客户端自动更新：签名安装包走现有连接，空闲时换版，失败退回，网页上可看版本、立即更新和开关 | m15 §4 | 🔶 分支 `feat/research-learning-finish`；客户端 0.3.4 |
+| W-23 | 顶栏各入口独立的可拖动小窗、能真正提问的「问一句」、右键菜单 | m35 §6.2 | 🔶 分支 `feat/research-learning-finish` |
 | W-17 | 群聊协作（点名、所有人、Bot 间交接、唤醒标识）与对话记忆归属，和多人群合并 | 0015、0016 | 🔶 PR #144，并入 `feat/research-learning-finish`，已上线 |
 | W-18 | 文件面板（浏览、图标、预览 / 源代码、下载）；设备默认开放整个文件系统（客户端 0.3.0）；设备卡片精简 | m35 §6.1、0014 §3.1、`docs/development/m4-device-files.md` | 🔶 分支 `feat/research-learning-finish`，已上线 |
 

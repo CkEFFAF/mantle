@@ -24,6 +24,7 @@ from threading import Event, Lock, Thread
 from typing import Any
 
 from . import visual_tools
+from .launcher import python_command
 
 PROTOCOL_VERSION = "2025-06-18"
 MAX_LINE = 1024 * 1024
@@ -83,10 +84,11 @@ class ToolRelay:
 
     def server_spec(self) -> dict[str, Any]:
         """The ACP ``mcpServers`` entry that starts this module for the agent."""
+        command = python_command("mantle_device.mcp")
         return {
             "name": "mantle",
-            "command": sys.executable,
-            "args": ["-P", "-m", "mantle_device.mcp"],
+            "command": command[0],
+            "args": command[1:],
             "env": [
                 {"name": PORT_ENV, "value": str(self.port)},
                 {"name": TOKEN_ENV, "value": self.token},

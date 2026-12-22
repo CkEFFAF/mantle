@@ -152,6 +152,16 @@ try {
   await page.waitForFunction(() => !document.querySelector('.fp.open') || document.activeElement === document.body)
   if (await fp.locator('.fpback').isVisible()) await fp.locator('.fpback').click()
 
+  // Right click on a file and on a folder.
+  const menu = page.locator('#sidemenu'), offers = () => menu.getByRole('menuitem').allInnerTexts().then(all => all.map(x => x.trim()))
+  await fp.locator('.fprow', { hasText: 'train.py' }).click({ button: 'right' })
+  assert.deepEqual(await offers(), ['打开', '预览与批注', '下载', '让当前对话在这个文件夹工作', '复制路径', '复制名称'])
+  const [taken] = await Promise.all([page.waitForEvent('download'), menu.getByText('下载').click()])
+  assert.equal(taken.suggestedFilename(), 'train.py')
+  await fp.locator('.fprow', { hasText: 'data' }).first().click({ button: 'right' })
+  assert.deepEqual(await offers(), ['打开', '让当前对话在这个文件夹工作', '复制路径', '复制名称'])
+  await page.keyboard.press('Escape')
+
   // A link opens the place it leads to; going up, typing a path and searching below.
   await fp.locator('.fprow>button', { hasText: 'data' }).first().click()
   await fp.locator('.fpcrumb [aria-current]', { hasText: 'data' }).waitFor()

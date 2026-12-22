@@ -52,6 +52,7 @@ from .routes import (
     continuity,
     conversations,
     daily,
+    device_client,
     device_files,
     device_overview,
     device_proxy,
@@ -368,6 +369,7 @@ def create_app(
             app.include_router(guest.router)
         # Before the device routes, whose `/{device_id}` would take the word for an id.
         app.include_router(device_overview.router)
+        app.include_router(device_client.router)
         devices.install(app, config, clock, next_id)
         sharing.install(app)
         if config.device_endpoint is not None and config.device_auth == "challenge":

@@ -12,14 +12,17 @@ const projects = [hub,other].map((scope,i)=>({
   id:scope, parent_id:parent, owner_id:user, owner_kind:'user',kind:'project',
   status:'active',title:['光谱研究','代数研究'][i],settings:{},created_at:at,updated_at:at,
 }))
-const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css'],['/studio/desk.js','desk.js'],['/studio/desk.css','desk.css']])
+const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css'],['/studio/desk.js','desk.js'],['/studio/desk-windows.js','desk-windows.js'],['/studio/desk.css','desk.css']])
 const origin = 'https://mantle.invalid'
+// Somebody to ask from the small window.
+const helper = '00000099-0000-4000-8000-000000000001'
 const fixtures = {
+  '/v1/bots':[{id:helper,name:'研究伙伴',status:'active',role:'research',version:1,instructions:'',projects:[],runtime:{kind:'native'},model_profiles:{},allowed_devices:[],home_device:null}],
   '/v1/auth/session':{user_id:user,csrf_token:'fixture'},
   '/v1/me':{username:'fixture'},
   '/v1/workspaces/bootstrap':['research','daily','learning'].map(key=>{
     const scope_id = root+'/domain:'+key
-    return {key,title:key,scope_id,hub_id:scope_id+'/project:hub',bot_ids:[],group_id:null,created:[]}
+    return {key,title:key,scope_id,hub_id:scope_id+'/project:hub',bot_ids:key==='research'?[helper]:[],bots:[],group_id:null,created:[]}
   }),
   '/v1/daily/calendar':{events:[],marks:[]},
   '/v1/duties':{},

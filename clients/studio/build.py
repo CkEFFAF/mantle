@@ -212,7 +212,14 @@ def main() -> None:
         ("desk.css", "__DESK_CSS__"),
     ):
         text = (ROOT / "src" / name).read_text(encoding="utf-8")
+        if name == "side-tools.js":
+            menus = (ROOT / "src/right-click.js").read_text(encoding="utf-8")
+            (DIST / "right-click.js").write_text(menus, encoding="utf-8", newline="\n")
+            text = text.replace("__RIGHT_TAG__", tag(menus))
         if name == "desk.js":
+            windows = (ROOT / "src/desk-windows.js").read_text(encoding="utf-8")
+            (DIST / "desk-windows.js").write_text(windows, encoding="utf-8", newline="\n")
+            text = text.replace("__WINDOWS_TAG__", tag(windows))
             style = (ROOT / "src/agent-quota.css").read_text(encoding="utf-8")
             (DIST / "agent-quota.css").write_text(style, encoding="utf-8", newline="\n")
             quota = "\n".join(

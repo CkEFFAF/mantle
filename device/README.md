@@ -47,6 +47,17 @@ To update from a newer checkout, stop the client, then run the install command a
 uv tool install --reinstall --with ./packages/mantle-protocol ./device
 ```
 
+## Automatic updates
+
+From client 0.3.3 the server hands a newer client to the device over its existing connection. The client checks the signature, unpacks it under `client/` in its configuration directory and changes over when nothing is running. If the new version cannot start or connect within two minutes, the previous one comes back. The original installation is never changed.
+
+```sh
+mantle device update
+mantle device update --auto off
+```
+
+To publish a client, raise the version in `pyproject.toml`, `src/mantle_device/__init__.py` and `uv.lock`, run `release.py --key KEY --out DIR` and point the server's `MANTLE_DEVICE_CLIENT_DIR` at `DIR`. A release that needs a newer third-party package is refused by devices that lack it; those must be updated by hand.
+
 ## M3 local model
 
 To offer an on-device Ollama or llama.cpp model, set `MANTLE_DEVICE_LOCAL_MODEL_URL` to a numeric loopback address such as `http://127.0.0.1:11434`. Set `MANTLE_DEVICE_LOCAL_MODEL` to a model installed on the device, such as `qwen3:4b`. Restart the device client to advertise `model.complete` for the owner's background summary and memory jobs.

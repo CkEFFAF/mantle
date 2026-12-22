@@ -8,11 +8,14 @@ import sys
 from pathlib import Path
 from uuid import UUID
 
+from . import VERSION
 from .connection import connected_recently, run_device
 from .enrollment import enroll
-from .errors import DeviceError, OperationError
+from .errors import AlreadyRunning, DeviceError, OperationError
 from .inventory import collect_inventory, exclusions
+from .launcher import BUSY, NOT_CONNECTED, RESTART, State
 from .storage import Configuration
+from .update import NotConnected, RestartNeeded
 
 
 def _arguments() -> argparse.ArgumentParser:
@@ -53,6 +56,8 @@ def _arguments() -> argparse.ArgumentParser:
     grant.add_argument("--port", type=int, required=True, help="Unused loopback port on the target")
     sub.add_parser("disallow").add_argument("alias")
     sub.add_parser("list")
+    update = commands.add_parser("update", help="Show the client version and automatic updates")
+    update.add_argument("--auto", choices=("on", "off"), help="Install new versions by themselves")
     commands.add_parser("forget", help="Remove this device's local credentials")
     allow = commands.add_parser("allow", help="Let Mantle work inside a folder on this device")
     allow.add_argument("path", type=Path, nargs="?")
@@ -296,13 +301,26 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     for port in ports:
                         print(port)
+            case "update":
+                state = State(config.directory)
+                if args.auto:
+                    state.write(auto=args.auto == "on")
+                kept = state.read()
+                print(f"Client {VERSION}")
+                print(f"Automatic updates {'off' if kept.get('auto') is False else 'on'}")
+                if isinstance(failed := kept.get("failed"), dict):
+                    print(f"{failed.get('version')} did not work ({failed.get('reason')})")
             case "forget":
                 with config.running():
                     config.forget()
                 print("Local device credentials removed")
+    except RestartNeeded:
+        return RESTART
     except (OperationError, DeviceError) as error:
         print(f"mantle device: {error}", file=sys.stderr)
-        return 1
+        if args.command != "run":
+            return 1
+        return BUSY if isinstance(error, AlreadyRunning) else NOT_CONNECTED if isinstance(error, NotConnected) else 1  # fmt: skip
     except (OSError, EOFError):
         print("mantle device: the local device operation could not be completed", file=sys.stderr)
         return 1
@@ -312,4 +330,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from .launcher import main as launch
+
+    sys.exit(launch())

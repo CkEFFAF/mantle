@@ -409,6 +409,7 @@ class DeviceLinks:
                                 "transfer.direct.v1",
                                 "system.status.v1",
                                 "agent.quota.v1",
+                                "client.update.v1",
                                 "jobs.v1",
                                 "outbox",
                                 "guest.v1",
@@ -729,7 +730,7 @@ class DeviceLinks:
             run_id,
             lease_epoch if op == "agent.run" else None,
         )
-        if op not in ("relay.probe", "system.status"):
+        if op not in ("relay.probe", "system.status", "client.status"):
             session.last_work = self._clock.now()
         frame_id = -1
 

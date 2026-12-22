@@ -7,13 +7,16 @@ const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || '
 const id=n=>n.toString(16).padStart(8,'0')+'-0000-4000-8000-000000000000'
 const user=id(1), root='user:'+user, parent=root+'/domain:research', hub=parent+'/project:hub'
 const origin='https://mantle.invalid', cardsPath='/v1/usage/cards'
-const assets=new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css'],['/studio/desk.js','desk.js'],['/studio/desk.css','desk.css']])
+const assets=new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css'],['/studio/desk.js','desk.js'],['/studio/desk-windows.js','desk-windows.js'],['/studio/desk.css','desk.css']])
+// Somebody to ask from the small window.
+const helper = '00000099-0000-4000-8000-000000000001'
 const fixtures={
+  '/v1/bots':[{id:helper,name:'研究伙伴',status:'active',role:'research',version:1,instructions:'',projects:[],runtime:{kind:'native'},model_profiles:{},allowed_devices:[],home_device:null}],
   '/v1/auth/session':{user_id:user,csrf_token:'fixture'},
   '/v1/me':{username:'fixture',time_zone:'Asia/Shanghai'},
   '/v1/workspaces/bootstrap':['research','daily','learning'].map(key=>{
     const scope_id=root+'/domain:'+key
-    return {key,title:key,scope_id,hub_id:scope_id+'/project:hub',bot_ids:[],group_id:null,created:[]}
+    return {key,title:key,scope_id,hub_id:scope_id+'/project:hub',bot_ids:key==='research'?[helper]:[],bots:[],group_id:null,created:[]}
   }),
   '/v1/scopes':{items:[{id:hub,kind:'project',status:'active',parent_id:parent,owner_id:user,owner_kind:'user',title:'光谱研究'}],next_cursor:null},
   '/v1/daily/calendar':{events:[],marks:[]},'/v1/duties':{},'/v1/notifications':{items:[]},
@@ -139,7 +142,14 @@ try {
   await toggle.click()
   await pin('ds').first().waitFor()
   await win.locator('.xm-win-h [data-act=xmWin]').click()
+  // The pin opens a window of its own with these accounts and nothing else.
   await pin('oc').first().click()
+  const own=page.locator('[data-fwin=oc]')
+  assert.equal(await own.locator('[data-resource-card=oc]').count(),2)
+  assert.equal(await own.locator('[data-resource-card=ds]').count(),0)
+  assert.equal(await win.isVisible(),false)
+  await own.locator('[data-fwin-close]').click()
+  await page.locator('#xm [data-w="res"]').click()
   await ocOne.waitFor()
 
   await page.clock.setFixedTime(new Date(offAt))
@@ -183,14 +193,14 @@ try {
   await refresh.click()
   await pending
   await page.locator('#xm [data-w="ask"]').click()
-  const input=win.locator('#xmQ')
+  const input=page.locator('[data-fwin=ask] #xmQ')
   await input.fill('不要覆盖这条尚未发送的提问')
   release()
   await (await received).finished()
   await frame()
   assert.equal(await input.inputValue(),'不要覆盖这条尚未发送的提问')
-  await win.getByRole('button',{name:'现在跑什么最便宜？'}).click()
-  assert.match(await win.locator('.qa').innerText(),/低谷.*无法判断/)
+  assert.equal(await win.isVisible(),false)
+  assert.match(await pin('ds').first().innerText(),/低谷/)
   await noSamples()
   assert.ok(reads.length>=7)
   assert.deepEqual([...new Set(reads)],['Asia/Shanghai'])

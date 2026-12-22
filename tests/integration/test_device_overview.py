@@ -7,23 +7,27 @@ from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
 from time import perf_counter
+from typing import Any
 from uuid import UUID
 
 import psycopg
 import pytest
 from conftest import DatabaseUrls, psycopg_url
 from httpx2 import ASGITransport, AsyncClient
-from mantle_protocol import ResultPayload
+from mantle_protocol import ErrorCode as ProtocolError
+from mantle_protocol import ErrorPayload, ResultPayload
 from pydantic import SecretStr
 from test_device_links import _seed
 from test_device_store import DEVICE, OTHER, OWNER
 from test_device_store import registry_db as registry_db
 
+from mantle.auth.sessions import CSRF_HEADER
 from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
 from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.core.tenancy import TenantContext
 from mantle.gateway.app import create_app
+from mantle.gateway.client_updates import ClientRelease, ClientUpdates
 from mantle.substrate.agents import PostgresAgentStore
 from mantle.substrate.agents_protocol import Adapter
 from mantle.substrate.auth import PostgresAuthStore
@@ -80,7 +84,7 @@ async def test_overview_and_summary(
             assert (await owner.get(path)).status_code == 401
         auth = PostgresAuthStore(db)
 
-        async def login(client: AsyncClient, ctx: TenantContext) -> None:
+        async def login(client: AsyncClient, ctx: TenantContext) -> dict[str, str]:
             user = await auth.user_by_id(ctx.user_id)
             assert user is not None
             digest = await app.state.password_hasher.hash_new(
@@ -91,9 +95,10 @@ async def test_overview_and_summary(
                 "/v1/auth/login", json={"login": user.username, "password": PASSWORD}
             )
             assert reply.status_code == 200
+            return {CSRF_HEADER: reply.json()["csrf_token"], "Origin": origin}
 
-        await login(owner, OWNER)
-        await login(guest, OTHER)
+        token = await login(owner, OWNER)
+        theirs = await login(guest, OTHER)
 
         async def changed(client: AsyncClient, tag: str) -> tuple[bool, dict, str]:
             reply = await client.get(OVERVIEW, headers={"If-None-Match": tag})
@@ -214,6 +219,55 @@ async def test_overview_and_summary(
         other = await owner.get(quotas, params={"device_id": str(UUID(int=9))})
         assert other.json() == {"items": []}
         assert (await guest.get(quotas)).json() == {"items": []}
+
+        # The client itself: its version, the switch for automatic updates, and updating it now.
+        client_at = f"/v1/devices/{DEVICE}/client"
+        async with AsyncClient(base_url=origin, transport=transport) as nobody:
+            assert (await nobody.get(client_at)).status_code == 401
+        release = ClientRelease(version="9.0.0", manifest="bQ==", signature="cw==", wheels=())
+        links_now: Any = QuotaLinks()
+        app.state.client_updates = ClientUpdates(links_now, clock, lambda: DEVICE, release)
+        now_card = (await owner.get(client_at)).json()
+        assert (now_card["state"], now_card["latest"]) == ("manual", "9.0.0")
+        assert (await owner.post(client_at + "/update", headers=token)).status_code == 409
+        said: dict[str, Any] = {"version": "0.3.3", "auto": True}
+
+        async def client(owner_id: UUID, device_id: UUID, op: str, args: dict, **_: object):
+            assert (owner_id, device_id) == (OWNER.user_id, DEVICE)
+            if op == "client.update":
+                if "failed" in said:
+                    error = ErrorPayload(code=ProtocolError.STATE_CONFLICT, message="no")
+                    return ResultPayload(ok=False, error=error)
+                assert args["asked"] is True and args["version"] == "9.0.0"
+                said["waiting"] = "9.0.0"
+            said.update(args if op == "client.status" else {})
+            return ResultPayload(ok=True, data=said)
+
+        links_now.invoke = client
+        links_now.online = lambda who, _: (
+            frozenset({"client.update.v1"}) if who == OWNER.user_id else None
+        )
+        found = await owner.get(client_at)
+        assert found.headers["Cache-Control"] == "no-store"
+        assert (found.json()["state"], found.json()["auto"]) == ("available", True)
+        off = await owner.patch(client_at, json={"auto": False}, headers=token)
+        assert off.status_code == 200 and off.json()["auto"] is False
+        assert (await owner.patch(client_at, json={}, headers=token)).status_code == 422
+        said["failed"] = {"version": "9.0.0", "reason": "needs", "needs": "httpx 9", "at": 1}
+        now_card = (await owner.post(client_at + "/update", headers=token)).json()
+        assert (now_card["state"], now_card["failed"]["needs"]) == ("available", "httpx 9")
+        del said["failed"]
+        now_card = (await owner.post(client_at + "/update", headers=token)).json()
+        assert now_card["state"] == "waiting" and now_card["version"] == "0.3.3"
+        for reply in (
+            await guest.get(client_at),
+            await guest.patch(client_at, json={"auto": True}, headers=theirs),
+            await guest.post(client_at + "/update", headers=theirs),
+        ):
+            assert reply.status_code == 404
+        links_now.online = lambda *_: None
+        assert (await owner.get(client_at)).json()["state"] == "offline"
+        assert (await owner.post(client_at + "/update", headers=token)).status_code == 409
 
         # An older client cannot report its load; its NVIDIA cards are read with nvidia-smi.
         async with registry_db.tenant_transaction(OWNER) as conn:

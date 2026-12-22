@@ -26,6 +26,8 @@ const spaces = [space('research', '科研', 90, [bot]), space('learning', '学�
 let transfers = []
 const entry = (name, kind, size = 0) => ({ name, kind, size, mtime: 1766000000 })
 const disk = { '/home/me/lab': [entry('notes.txt', 'file', 5), entry('runs', 'dir')], '/home/me/lab/runs': [entry('model.pt', 'file', 3 * 2 ** 30)] }
+const client = { version: '0.3.3', latest: '0.3.4', state: 'available', auto: true, failed: { version: '0.3.4', reason: 'not_connected', needs: null } }
+let changing = 0
 let stepped = false, deleteAfter = null, lastAdmin = true
 const fixtures = () => ({ '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '/v1/me': { user_id: me, username: 'alice', delete_after: deleteAfter }, '/v1/notifications': { items: [] },
   '/v1/bots': [{ id: bot, name: '实验执行', status: 'active', role: 'research', version: 1, instructions: '', projects: [], runtime: { kind: 'native' }, model_profiles: {}, allowed_devices: [], home_device: null }],
@@ -62,12 +64,18 @@ try {
     if (path === '/v1/me/export') return route.fulfill({ body: 'PK', headers: { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="mantle-export.zip"' } })
     if (path === '/v1/devices/' + gpu + '/files') return reply({ path: url.searchParams.get('path'), entries: disk[url.searchParams.get('path')], next_cursor: null, truncated: false })
     if (path === '/v1/devices/' + gpu + '/files/content') return route.fulfill({ body: 'hello', headers: { 'X-File-Version': '1:2:5:3:4', 'X-File-Size': '5' } })
+    if (path === '/v1/devices/' + gpu + '/client' && verb === 'GET') {
+      if (changing && !--changing) Object.assign(client, { version: '0.3.4', state: 'current' })
+      return reply(client)
+    }
     if (path === '/v1/transfers/queue/recent') return reply({ items: transfers })
     if (verb === 'GET') return path === '/v1/devices/' + guest + '/capabilities' ? reply([]) : reply(fixtures()[path] ?? [])
     const body = request.postDataJSON()
     writes.push([verb, path + url.search, body])
     if (path === '/v1/auth/step-up') { stepped = body.password === 'right'; return route.fulfill({ status: stepped ? 204 : 401, headers: { 'X-CSRF-Token': 'after' } }) }
     if (/revoke$|\/invitations$|\/me\/(password|totp|passkeys)/.test(path) && !path.startsWith('/v1/grants/') && !stepped) return reply({ error: { code: 'step_up_required' } }, 401)
+    if (path === '/v1/devices/' + gpu + '/client') { Object.assign(client, body); return reply(client) }
+    if (path === '/v1/devices/' + gpu + '/client/update') { changing = 2; Object.assign(client, { state: 'waiting', failed: null }); return reply(client) }
     if (path === '/v1/devices/' + gpu && verb === 'PATCH') { Object.assign(own, body); return reply(own) }
     if (path.endsWith('/invoke')) return reply({ ok: true, data: { allowed: path.includes(gpu) ? ['/home/me/lab'] : ['D:\\data'] }, logs: [] })
     if (path === '/v1/transfers') { transfers = [{ id: id(80), source_device: body.from_device, source_path: body.from_path, dest_device: body.to_device, dest_path: body.to_path, status: 'running', route: 'direct_lan',
@@ -107,7 +115,18 @@ try {
   await drawer.getByText('lab-1').waitFor()
   const facts = await drawer.locator('dl').innerText()
   assert.match(facts, /\/home 可用 100 \/ 400 GiB/); assert.match(facts, /192\.0\.2\.9/); assert.doesNotMatch(facts, /snap|127\.0/)
+  // The client: a failed update says why, the switch and the button act, and the change over is followed.
+  const own3 = drawer.locator('[data-client]')
+  await own3.getByText('0.3.4 装好后连不上服务器，已退回 0.3.3').waitFor()
   await shot('device')
+  await own3.getByLabel('自动更新').click()
+  await page.getByText('已关闭自动更新').waitFor()
+  assert.deepEqual(wrote('/v1/devices/' + gpu + '/client').map(w => w[2]), [{ auto: false }])
+  assert.equal(await own3.getByLabel('自动更新').isChecked(), false)
+  await own3.getByRole('button', { name: '再试一次' }).click()
+  await own3.getByText('等手上的任务结束就换').waitFor()
+  assert.equal(await own3.getByRole('button').count(), 0)
+  await own3.getByText('已是最新').waitFor({ timeout: 9000 })
   await drawer.getByLabel('名称').fill('新名字')
   await drawer.getByLabel('标签').fill('甲，乙, 甲')
   await drawer.getByRole('button', { name: '保存' }).click()

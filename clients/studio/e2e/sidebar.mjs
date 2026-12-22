@@ -136,7 +136,7 @@ try {
   await page.mouse.move(700, 500)
   await tip.waitFor({ state: 'detached' })
   await agent.click()
-  const cards = page.locator('#xmWin [data-resource-card=agent]')
+  const cards = page.locator('[data-fwin=ag] [data-resource-card=agent]')
   assert.equal(await cards.count(), 2)
   assert.match(await cards.nth(0).innerText(), /Claude Code · VPS服务器\s*接近上限/)
   assert.match(await cards.nth(1).innerText(), /Codex · 工位[\s\S]*更新这台设备的 Mantle 客户端/)

@@ -114,6 +114,7 @@ async def test_same_validation_drafts_and_review_boundary(
         device_endpoint="local",
         device_auth="challenge",
         device_heartbeat_s=25,
+        device_client_dir=None,
         database_url=None,
     )
 

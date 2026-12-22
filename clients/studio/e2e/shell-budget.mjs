@@ -86,6 +86,12 @@ try {
   const desk = ['desk.js', 'desk.css'].reduce((total, name) => total + gzipSync(studioFile(name), { level: 9 }).length, 0)
   assert.ok(desk < 20000, 'resources, own panels and new workspaces ' + desk + ' gzip bytes')
 
+  // The top bar's windows and the right-click menus come with those two and have a small allowance each.
+  for (const [name, most] of [['desk-windows.js', 5000], ['right-click.js', 5000]]) {
+    const size = gzipSync(studioFile(name), { level: 9 }).length
+    assert.ok(size < most, name + ' ' + size + ' gzip bytes')
+  }
+
   const styled = page.waitForResponse(reply => reply.url().includes('/studio/group-chat.css'))
   await page.locator('#ask').focus()
   await styled

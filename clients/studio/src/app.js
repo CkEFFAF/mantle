@@ -138,15 +138,16 @@ function renderTop(){
   const w=WS[S.ws], n=pendCount();
   document.getElementById('top').innerHTML = `
     <span class="brand"><i>M</i><b>Mantle</b></span>
-    <div class="crumb"><h1>${esc(w.title)}</h1>${w.title===w.name?'':`<span class="muted small">${esc(w.name)}</span>`}${LIVE.on?automationSlot(S.ws,'top'):''}</div>${S.ws==='daily'&&LIVE.on&&DAILY.on&&!DAILY.real?'<span class="pill2" data-sample title="添加第一条自己的内容后，示例会全部换成你的数据">示例内容</span>':''}${S.ws==='learning'?learnTop():''}${LIVE.on?`<nav class="topnav"><button class="chip" data-side="files" aria-haspopup="menu">${ic('folder',15)}文件</button><button class="chip" data-act="xmWin" data-w="ask">${ic('chat',15)}问一句</button></nav>`:''}
+    <div class="crumb"><h1>${esc(w.title)}</h1>${w.title===w.name?'':`<span class="muted small">${esc(w.name)}</span>`}${LIVE.on?automationSlot(S.ws,'top'):''}</div>${S.ws==='daily'&&LIVE.on&&DAILY.on&&!DAILY.real?'<span class="pill2" data-sample title="添加第一条自己的内容后，示例会全部换成你的数据">示例内容</span>':''}${S.ws==='learning'?learnTop():''}${LIVE.on?`<nav class="topnav"><button class="chip" data-side="files" aria-haspopup="menu">${ic('folder',15)}文件</button><button class="chip" data-win="ask">${ic('chat',15)}问一句</button></nav>`:''}
     <button class="chip search" data-act="palette">${ic('search',15)}<span>搜索、打开、运行命令</span><kbd>⌘K</kbd></button>
     <div class="top-right">
       <button class="chip nextchip" data-act="ws" data-ws="daily" hidden></button>
-      ${n?`<button class="chip warn" data-act="openPending">${ic('bell',14)}待处理 <b>${n}</b></button>`:''}${S.tasks.length?`<button class="chip" data-act="openTasks"><span class="dot-run"></span>进行中 <b>${S.tasks.length}</b></button>`:''}
+      ${n?`<button class="chip warn" data-win="pending">${ic('bell',14)}待处理 <b>${n}</b></button>`:''}${S.tasks.length?`<button class="chip" data-win="tasks"><span class="dot-run"></span>进行中 <b>${S.tasks.length}</b></button>`:''}
       <span class="toppins">${resourceView?.pins()||''}</span>
       <select id="laySel" class="chip laysel" aria-label="切换布局">${Object.keys(PRESETS[S.ws]).map(n=>`<option ${S.layName[S.ws]===n?'selected':''}>${n}</option>`).join('')}${S.layName[S.ws]==='自定义'?'<option selected>自定义</option>':''}</select>
       <button class="chip" data-act="addPanelTop">${ic('plus',15)}面板</button>
     </div>`;
+  desk?.windows.all();
 }
 
 /* ---------- 左栏 ---------- */
@@ -312,7 +313,7 @@ P.pin='<path d="M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z"/>';
 P.more='<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>';
 P.pen='<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>';
 P.chart='<path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 5-6"/>';
-S.xm=false; S.xmWin=null; S.pins={ag:true,oc:true,gpu:true,...load('pins',{})}; S.xmQA=[];
+S.xm=false; S.xmWin=null; S.pins={ag:true,oc:true,gpu:true,...load('pins',{})};
 const apprCount=()=>S.pending.filter(p=>p.kind!=='info').length;
 const infoCount=()=>S.pending.filter(p=>p.kind==='info').length;
 let desk=null;   // desk.js; the face alone until it is here
@@ -355,16 +356,15 @@ function rdJump(id){const el=document.getElementById(id);if(!el)return;const bod
   if(body){const top=el.getBoundingClientRect().top-body.getBoundingClientRect().top+body.scrollTop-110;body.scrollTo({top,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'})}
   el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash');}
 /* 问谁：群聊 / 某个 bot / 小墨 */
-const ASK_TO=[['g','3DSSG 群聊','全员可见，谁合适谁回答'],['rp','研究伙伴','读论文、找依据'],['ex','实验员','和实验结果对照'],['cd','代码助手','怎么实现'],['xm','小墨 · 问一句','不进对话，直接答']];
+const ASK_TO=[['g','3DSSG 群聊','全员可见，谁合适谁回答'],['rp','研究伙伴','读论文、找依据'],['ex','实验员','和实验结果对照'],['cd','代码助手','怎么实现']];
 let askCtx=null;
 const quoteOf=b=>b.dataset.q||'';
 function openAsk(x,y,quote,kind){askCtx={quote,kind};const old=document.getElementById('askpop');if(old)old.remove();
   const d=document.createElement('div');d.id='askpop';d.className='ctxmenu';d.setAttribute('role','menu');
-  d.innerHTML=`<div class="small muted" style="padding:6px 10px 4px">把这${kind}发给…</div>`+ASK_TO.map(([id,n,sub])=>`<button role="menuitem" data-act="askTo" data-to="${id}">${id==='xm'?`<img src="${MASCOT}" alt="" width="22" height="32" style="margin:-4px 0">`:av(id,1)}<span style="flex:1;min-width:0"><b style="font-weight:500;display:block">${n}</b><span class="small muted">${sub}</span></span></button>`).join('');
+  d.innerHTML=`<div class="small muted" style="padding:6px 10px 4px">把这${kind}发给…</div>`+ASK_TO.map(([id,n,sub])=>`<button role="menuitem" data-act="askTo" data-to="${id}">${av(id,1)}<span style="flex:1;min-width:0"><b style="font-weight:500;display:block">${n}</b><span class="small muted">${sub}</span></span></button>`).join('');
   document.body.appendChild(d);const w=250,h=d.offsetHeight;d.style.left=Math.max(8,Math.min(innerWidth-w-8,x))+'px';d.style.top=Math.max(8,Math.min(innerHeight-h-8,y))+'px';
   d.querySelector('button').focus();}
 function sendAsk(to){if(!askCtx)return;const q=askCtx.quote.length>140?askCtx.quote.slice(0,140)+'…':askCtx.quote;document.getElementById('askpop')?.remove();
-  if(to==='xm'){S.xm=true;S.xmWin='ask';S.xmQA.push({me:1,text:'「'+q+'」这是什么意思？'},{text:'（原型）小墨会在这里直接回答，不写进任何对话。需要讨论时点右侧助手继续。'});renderXm();askCtx=null;return}
   const ws='research';S.ws=S.ws==='learning'?S.ws:ws;const conv=S.ws==='research'?to:(to==='g'?'g':'rp');
   S.conv[S.ws]=conv;S.asst=true;S.atab='chat';S.fs=null;const list=S.msgs[S.ws][conv]||(S.msgs[S.ws][conv]=[]);
   list.push({me:1,text:'「'+q+'」\n这里是什么意思？'});const by=conv==='g'?'rp':conv;render();
@@ -3371,7 +3371,6 @@ document.addEventListener('click',e=>{
     case 'side': S.side=!S.side; S.focus=false; save('side',S.side); render(); break;
     case 'asst': S.asst=!S.asst; S.focus=false; save('asst',S.asst); render(); break;
     case 'focus': S.focus=!S.focus; S.side=!S.focus; S.asst=!S.focus; save('side',S.side); save('asst',S.asst); render(); toast(S.focus?'专注模式：两侧已收起':'已退出专注模式'); break;
-    case 'usage': S.xm=true; S.xmWin='res'; renderXm(); break;
     case 'openPending': S.asst=true; S.atab='pending'; render(); break;
     case 'openChat': S.asst=true; S.atab='chat'; render(); break;
     case 'openTasks': S.asst=true; S.atab='tasks'; render(); break;

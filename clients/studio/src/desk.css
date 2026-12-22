@@ -62,3 +62,12 @@
 :is(.dicons,.dbots,.dpick) label:hover{border-color:var(--accent-line)}:is(.dicons,.dbots,.dpick) label:has(:checked){border-color:var(--accent);background:var(--accent-soft);color:var(--accent-ink)}:is(.dicons,.dbots,.dpick) label:has(:checked) svg{color:var(--accent)}:is(.dicons,.dbots,.dpick) label:has(:focus-visible){outline:2px solid var(--accent);outline-offset:1px}
 .rsc h5 .pinb{margin:-6px -8px -6px auto}.rnone{margin:0}.xm-win-h{gap:2px}
 .rpick{display:flex;align-items:center;gap:4px;border:1px solid var(--line2);border-radius:10px;padding:7px 6px 7px 11px;background:var(--panel)}.rpick label{flex:1;min-width:0;display:flex;align-items:center;gap:10px;cursor:pointer}.rpick input{width:16px;height:16px;margin:0;accent-color:var(--accent);flex:none}.rpick span{min-width:0;display:grid}.rpick :is(b,small){font-weight:500;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rpick small{font-size:12px;font-weight:400;color:var(--muted)}.rpick .iconbtn:disabled{opacity:.25}
+
+/* Windows of the top bar */
+.fwin{animation-name:fadeIn}@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+#fwins{position:fixed;inset:0;z-index:62;pointer-events:none}.fwin{right:auto;bottom:auto;pointer-events:auto;width:min(380px,calc(100vw - 32px));max-height:min(600px,calc(100vh - 90px));min-width:300px;min-height:140px;resize:both}.fwin:focus{outline:0}
+.xm-win-h{cursor:grab;touch-action:none;user-select:none}.xm-win-h button{cursor:pointer}.moving>.xm-win-h{cursor:grabbing}.xm-win-h:focus-visible{outline:2px solid var(--accent);outline-offset:-3px;border-radius:14px}
+.fwin .rsc .pinb{display:none}.fwin .rsc+.rsc{margin-top:0}.fwin .rsc>p{overflow-wrap:anywhere}.fwin [data-resource-gpu]{display:flex;flex-direction:column;gap:14px}
+.fwin>footer{padding:10px 14px 14px;border-top:1px solid var(--line2)}#xmAsk{display:flex;flex-direction:column;gap:8px}#xmAsk>div{display:flex;gap:8px;align-items:flex-end}#xmAsk textarea{flex:1;min-width:0;height:auto;padding:8px 10px;resize:none;line-height:1.5}#xmAsk select{height:32px;align-self:flex-start;max-width:100%}
+.qahint{margin:0;line-height:1.6}.qasug{display:flex;flex-direction:column;align-items:flex-start;gap:6px}.qasug .btn{font-weight:400;height:auto;min-height:30px;text-align:left;white-space:normal}.fwin .cvt{display:none}.fwin [data-fwin-close]{margin-right:2px}
+@media (max-width:760px){.fwin{left:12px;right:12px;width:auto;bottom:calc(var(--navh) + 12px);resize:none}.xm-win-h{cursor:default}}

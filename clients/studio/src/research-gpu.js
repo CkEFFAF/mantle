@@ -128,11 +128,12 @@ document.addEventListener('click',e=>{
     if (gpuCurrent(researchGpu)) void gpuLoad(researchGpu);
     if (e.target.closest('[data-gpu-refresh]')) resourceView?.read(true);
   }
-  if (!e.target.closest('#xmWin [data-gpu-open]')) return;
+  if (!e.target.closest('[data-gpu-open]')) return;
   const changed = S.ws!=='research';
   S.ws = 'research';
   S.xm = false;
   S.fs = S.addMenu = S.maxG = S.xmWin = null;
+  desk?.windows.close('gpu');
   openPanel('gpu');
   render();
   if (changed) void loadMessages(S.ws,S.conv[S.ws]);

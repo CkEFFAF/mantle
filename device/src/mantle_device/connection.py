@@ -77,6 +77,7 @@ from .features import advertised_features
 from .inventory import JsonObject, collect_inventory
 from .local_model import LocalModel
 from .storage import Configuration, Enrollment, PreviousCredential, _read, atomic_write
+from .update import TRIAL_S, ClientUpdate, NotConnected, RestartNeeded
 
 if TYPE_CHECKING:
     from .operations import Emit, Operations, ToolCall
@@ -115,7 +116,10 @@ _UNOPENED = _UnopenedService()
 class _ConnectionOperations:
     """Keep negotiated features available before loading the first operation."""
 
-    def __init__(self, directory: Path, via_port: int | None) -> None:
+    def __init__(
+        self, directory: Path, via_port: int | None, updates: ClientUpdate | None = None
+    ) -> None:
+        self.updates = updates or ClientUpdate(directory)
         self._directory = directory
         self._via_port = via_port
         self._local_model = LocalModel.from_environment()
@@ -139,6 +143,8 @@ class _ConnectionOperations:
     async def run(
         self, op: str, args: dict[str, Any], emit: "Emit", call: "ToolCall | None"
     ) -> object:
+        if op.startswith("client."):
+            return await self.updates.run(op, args)
         if self._operations is None:
             from .operations import Operations
 
@@ -332,19 +338,24 @@ async def _session(
     receiver = asyncio.create_task(
         _loop(wire, config, enrolled, heartbeat_s, collect, operations, running, None)
     )
+    updates = operations.updates if isinstance(operations, _ConnectionOperations) else None
+
+    def busy() -> bool:
+        return bool(running or (wire.journal and wire.journal.detached))
+
+    change = asyncio.create_task(updates.changeover(busy)) if updates else None
     try:
-        if flush:
-            ready, _ = await asyncio.wait((receiver, flush), return_when=asyncio.FIRST_COMPLETED)
-            if flush in ready:
-                await flush
+        watched = [task for task in (receiver, flush, change) if task]
+        ready, _ = await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
+        for task in ready:
+            await task
         await receiver
     finally:
         tasks = [
             job for job in running.values() if not wire.journal or job not in wire.journal.detached
         ]
         tasks.append(receiver)
-        if flush:
-            tasks.append(flush)
+        tasks += [task for task in (flush, change) if task]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -686,7 +697,11 @@ async def _run(
     active: UUID | None = None
     journal: Outbox | None = None
     operations: _ConnectionOperations | None = None
+    updates = ClientUpdate(config.directory)
     async with _only_client(config, via_port is not None):
+        if updates.replaced():
+            raise RestartNeeded("A newer client was installed")
+        trial = asyncio.get_running_loop().time() + TRIAL_S if updates.on_trial() else None
         try:
             while True:
                 enrolled = config.load()
@@ -717,7 +732,7 @@ async def _run(
                         if operations is None or active != enrolled.device_id:
                             if operations:
                                 operations.close_transfers()
-                            operations = _ConnectionOperations(config.directory, via_port)
+                            operations = _ConnectionOperations(config.directory, via_port, updates)
                             active = enrolled.device_id
                         heartbeat, granted = await _welcome(
                             wire,
@@ -741,6 +756,8 @@ async def _run(
                         accepted = True
                         enrolled = _activate_saved(config, enrolled)
                         delay = 1
+                        trial = None
+                        await asyncio.to_thread(updates.connected)
                         _status(config, online=True, heartbeat_s=heartbeat)
                         await _session(wire, config, enrolled, heartbeat, collect, operations)
                 except _Reconnect:
@@ -773,6 +790,8 @@ async def _run(
                 except ProtocolError:
                     raise DeviceError("The gateway violated the v4 device protocol") from None
                 _status(config, online=False)
+                if trial is not None and asyncio.get_running_loop().time() > trial:
+                    raise NotConnected("The new client could not connect")
                 await asyncio.sleep(min(60, delay * random.uniform(0.8, 1.2)))
                 delay = min(delay * 2, 60)
         finally:

@@ -15,10 +15,14 @@ export function mountQuotas({ LIVE, S, API, esc, pinb, paint }) {
   setInterval(() => { if (document.visibilityState === 'visible') read() }, 60000);
   function read(force) {
     const used = [...document.querySelectorAll('[data-quota-of]')].some(at => run(at.dataset.quotaOf));
-    if (used || S.pins.ag || document.querySelector('#xmWin [data-resource-body]')) void quotaRead(API, force === true);
+    if (used || S.pins.ag || document.querySelector('#xmWin [data-resource-body],[data-fwin=ag]')) void quotaRead(API, force === true);
   }
+  // One plan of an agent, who uses it and when it was read.
+  const users = q => (LIVE.bots || []).filter(b => b.runtime?.kind === 'acp' && b.runtime.device_id === q.device_id && b.runtime.agent === q.agent).map(b => b.name);
+  const detail = q => `<section class="rsc" data-resource-card="agent"><h5>${esc(title(q))}${near(q) ? ' <span class="pill warn">接近上限</span>' : ''}</h5>${quotaRows(q, esc)}
+    <p>${[users(q).length ? '使用它的 Bot：' + esc(users(q).join('、')) : '还没有 Bot 使用它', q.read_at && new Date(q.read_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) + ' 读取'].filter(Boolean).join(' · ')}</p></section>`;
   return {
-    badge, read,
+    badge, read, detail: () => items().map(detail).join(''),
     entries: () => items().map(q => ['agent:' + q.device_id + '|' + q.agent, title(q), '订阅额度 · 5 小时与一周', () => card(q)]),
     // With several agents the one closest to its limit speaks.
     pin() {

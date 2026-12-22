@@ -36,6 +36,7 @@ from mantle.substrate.paths import PostgresPathStore
 from mantle.substrate.sync import PostgresDeviceSync
 from mantle.substrate.sync_protocol import Report
 
+from .client_updates import ClientUpdates, load_release
 from .device_loads import LoadReader
 from .path_sampling import PathSampler
 from .readiness import DatabaseProvider
@@ -192,6 +193,8 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
     ids: IdSource = app.state.device_ids
     links = DeviceLinks(authority, clock, ids, heartbeat_s=config.device_heartbeat_s)
     app.state.device_links = links
+    release = await asyncio.to_thread(load_release, config.device_client_dir)
+    app.state.client_updates = ClientUpdates(links, clock, ids, release)
 
     async def resume(owner: UUID, device_id: UUID) -> None:
         if getattr(app.state, "supervision_clock", None) is None:
@@ -292,6 +295,7 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
             keeper = RelayKeeper(links, clock, ids, app.state.path_locks)
             app.state.relay_keeper = keeper
             loads = app.state.device_loads = LoadReader(links, clock, ids)
+            updates: ClientUpdates = app.state.client_updates
             while True:
                 await asyncio.sleep(10)
                 try:
@@ -305,6 +309,7 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
                             return await store.get(background_principal(owner).tenant(), device)
 
                         await loads.tick(find)
+                        await updates.tick(find)
                         await keeper.tick(PostgresPathStore(db))
                         await sampler.tick(PostgresPathStore(db))
                 except CONNECTION_ERRORS:
@@ -319,6 +324,7 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
                 with suppress(asyncio.CancelledError):
                     await sampling
                 await app.state.device_loads.close()
+            await app.state.client_updates.close()
             if (quotas := getattr(app.state, "agent_quotas", None)) is not None:
                 await quotas.close()
             if monitor is not None:

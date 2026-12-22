@@ -104,6 +104,13 @@ try {
   // Each paper shows its pipeline figure beside the title; one still being read has none yet.
   assert.deepEqual(await root.locator('.prow .prfig').evaluateAll(all => all.map(x => x.querySelector('img')?.getAttribute('src') || null)), ['/v1/papers/' + id(2) + '/media/' + id(71), null])
   if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/papers-list.png' })
+  // Right click on a paper: its reading status changes from the list, then the list is read again.
+  const menu = page.locator('#sidemenu')
+  await root.locator('.prow').first().click({ button: 'right' })
+  await menu.getByRole('menuitem', { name: '标为已读' }).click()
+  await page.getByText('没有成功').waitFor({ timeout: 300 }).then(() => assert.fail('status not saved'), () => {})
+  const marked = sent.splice(sent.findIndex(x => x[0] === 'PATCH'), 1)[0]
+  assert.deepEqual([marked[1], marked[2].reading_status], ['/' + id(2), 'read'])
   // The key for formula recognition is written, never shown.
   await root.locator('[data-pa="formulaKey"]').click()
   const dlg = page.locator('dialog.pdlg')

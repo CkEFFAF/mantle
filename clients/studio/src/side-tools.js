@@ -38,7 +38,7 @@ export function mountSide(host) {
       : items.length ? `<ul class="sdl">${items.map(deviceRow).join('')}</ul>`
         : `<button class="sdr" data-act="mOpen" data-s="account">${ic('plus', 14)}<span class="sdn">连接电脑或服务器</span></button>`;
     return `<div class="sec-label"><button data-side="fold" data-k="dev" aria-expanded="${!FOLD.dev}"><i>${ic('caret', 12, 2)}</i>设备 ${items?.length ? `<em>${on}/${items.length} 在线</em>` : ''}</button>${
-      active ? `<button data-act="openTasks" title="查看进行中的任务">${active} 项进行中</button>` : ''}</div>${FOLD.dev ? '' : list}`;
+      active ? `<button data-win="tasks" title="查看进行中的任务">${active} 项进行中</button>` : ''}</div>${FOLD.dev ? '' : list}`;
   }
   const RANK = { online: 0, unstable: 1, offline: 2 };
   function paintDevices() {
@@ -139,9 +139,8 @@ export function mountSide(host) {
   }
   const editBot = cid => document.querySelector(`#side .siderow [data-studio-bot="${cid}"]`)?.click();
   const inChat = (name, cid) => chatView().then(chat => chat[name](S.ws, cid)).catch(() => toast('群聊功能加载失败，请重试'));
-  function menu(button) {
-    document.getElementById('sidemenu')?.remove();
-    const cid = button.dataset.id, pinned = WS[S.ws].pins.includes(cid), acts = [];
+  function rowActs(cid) {
+    const pinned = WS[S.ws].pins.includes(cid), acts = [];
     const add = (icon, name, run) => acts.push({ icon, name, run });
     if (pinKey(S.ws, cid)) add('pin', pinned ? '取消置顶' : '置顶', () => pin(cid));
     if (pinned && WS[S.ws].pins[0] !== cid) add('left', '移到最前', () => pinAt(cid, WS[S.ws].pins[0]));
@@ -155,24 +154,25 @@ export function mountSide(host) {
       add(botOf(cid)?.status === 'paused' ? 'play' : 'pause', botOf(cid)?.status === 'paused' ? '恢复' : '暂停', () => pause(cid));
       add('x', '移出工作面', () => leave(cid));
     }
-    drop(button, acts);
+    return acts;
   }
+  const menu = button => drop(button, rowActs(button.dataset.id));
   // Files start with the question which device.
   async function filesMenu(button) {
     if (!items) items = await API.get('/v1/devices/pulse').then(r => r.items, () => null);
     if (!items?.length) return LIVE.files();
     drop(button, items.map(d => ({ icon: 'monitor', name: esc(d.name) + (d.health === 'offline' ? '<small>离线</small>' : ''), off: d.health === 'offline', run: () => LIVE.files(d.id) })));
   }
-  function drop(button, acts) {
+  function drop(button, acts, at = button.getBoundingClientRect()) {
     document.getElementById('sidemenu')?.remove();
-    const at = button.getBoundingClientRect(), box = document.createElement('div');
-    box.id = 'sidemenu'; box.className = 'sdmenu'; box.setAttribute('role', 'menu'); box.setAttribute('aria-label', button.getAttribute('aria-label'));
+    const had = button.hasAttribute('aria-expanded'), box = document.createElement('div');
+    box.id = 'sidemenu'; box.className = 'sdmenu'; box.setAttribute('role', 'menu'); box.setAttribute('aria-label', button.getAttribute('aria-label') || '操作');
     box.innerHTML = acts.map((a, i) => `<button role="menuitem" data-i="${i}"${a.off ? ' disabled' : ''}>${ic(a.icon, 15)}${a.name}</button>`).join('');
     document.body.appendChild(box);
     box.style.left = Math.min(at.left, innerWidth - box.offsetWidth - 8) + 'px';
     box.style.top = Math.max(8, Math.min(at.bottom + 4, innerHeight - box.offsetHeight - 8)) + 'px';
-    button.setAttribute('aria-expanded', 'true');
-    const close = () => { box.remove(); button.setAttribute('aria-expanded', 'false'); removeEventListener('pointerdown', away, true) };
+    if (had) button.setAttribute('aria-expanded', 'true');
+    const close = () => { box.remove(); if (had) button.setAttribute('aria-expanded', 'false'); removeEventListener('pointerdown', away, true) };
     const away = event => { if (!box.contains(event.target)) close() };
     addEventListener('pointerdown', away, true);
     box.addEventListener('click', event => { const b = event.target.closest('[data-i]'); if (b) { close(); acts[+b.dataset.i].run() } });
@@ -308,6 +308,7 @@ export function mountSide(host) {
     if (what === 'files') return void filesMenu(button);
     if (what === 'device') { const id = button.dataset.id; if (!open.delete(id)) open.add(id); paintDevices() }
   }
+  void import('/studio/right-click.js?v=__RIGHT_TAG__').then(m => m.rightClick({ ...host, drop, rowActs, devices: () => items || [], settings, until }), () => {});
   paintDevices(); void readDevices();
   return { act, slash, palette, devices: () => { paintDevices(); if (!FOLD.dev) void readDevices() } };
 }

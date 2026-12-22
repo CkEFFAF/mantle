@@ -13,6 +13,7 @@ AGENT_PATCH = "agent.patch.v1"
 TRANSFER_DIRECT = "transfer.direct.v1"
 SYSTEM_STATUS = "system.status.v1"
 AGENT_QUOTA = "agent.quota.v1"
+CLIENT_UPDATE = "client.update.v1"
 GUEST_IMAGE_ENV = "MANTLE_GUEST_IMAGE"
 
 FEATURES = (
@@ -37,6 +38,7 @@ FEATURES = (
     TRANSFER_DIRECT,
     SYSTEM_STATUS,
     AGENT_QUOTA,
+    CLIENT_UPDATE,
 )
 
 
