@@ -123,6 +123,7 @@ try {
   assert.match(await panel.innerText(),/待审批/)
   assert.equal(await panel.locator('input,button,img,script').count(),0)
   await settings.locator('[data-act=mOpen][data-s=bots]').click()
+  await settings.locator('.botc .abadge').first().waitFor()
   assert.deepEqual(await settings.locator('.botc .abadge i').allTextContents(),['1','1','1'])
   await settings.locator('[data-act=mOpen][data-s=auto]').click()
   delay=true

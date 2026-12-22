@@ -36,6 +36,7 @@ class InMemorySharingStore:
         self._uses: dict[UUID, int] = {}
         self._grants: dict[UUID, SharedGrant] = {}
         self._failures: dict[tuple[UUID, datetime], int] = {}
+        self.usernames: dict[UUID, str] = {}
 
     @asynccontextmanager
     async def _work(
@@ -315,6 +316,15 @@ class InMemorySharingStore:
             if grant.device_id == device_id and ctx.user_id in (grant.owner_id, grant.grantee_id)
         ]
         return deepcopy(sorted(visible, key=lambda grant: (grant.created_at, grant.id)))
+
+    async def grantee_names(self, ctx: TenantContext, device_id: UUID) -> dict[UUID, str]:
+        return {
+            grant.grantee_id: self.usernames[grant.grantee_id]
+            for grant in self._grants.values()
+            if grant.device_id == device_id
+            and grant.owner_id == ctx.user_id
+            and grant.grantee_id in self.usernames
+        }
 
     async def shared_devices(
         self,

@@ -94,6 +94,7 @@ class GrantReply(BaseModel):
     invitation_id: UUID
     owner_id: UUID
     grantee_id: UUID
+    grantee_name: str | None = None
     permissions: JsonObject
     status: GrantStatus
     starts_at: datetime | None
@@ -237,7 +238,13 @@ async def list_grants(
         if await registry.get(tenant, device_id) is None:
             raise unavailable_share()
     response.headers["Cache-Control"] = "no-store"
-    return [_reply(grant, _clock(request)) for grant in grants]
+    names = await store.grantee_names(tenant, device_id) if grants else {}
+    return [
+        _reply(grant, _clock(request)).model_copy(
+            update={"grantee_name": names.get(grant.grantee_id)}
+        )
+        for grant in grants
+    ]
 
 
 @router.patch("/grants/{grant_id}", openapi_extra=_RECENT, responses=_ERRORS)

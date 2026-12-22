@@ -90,7 +90,7 @@ settingsCache.swr(key, load, paint)   // 有缓存先 paint(旧值, {stale:true}
 **(a) 设备概览聚合接口**：`GET /v1/devices/overview`
 
 - 一次返回当前用户可见的全部设备：`{items:[{device, route, inventory_summary, gpu, current_job}], etag}`。
-- **落地说明（2026-12-22）**：`src/mantle/gateway/routes/device_overview.py`。ETag 放在响应头，不放在正文；在线设备的 `last_seen_at` 不计入 ETag，心跳正常时返回 304。`links` 随卡片返回（中继配对要用）。`gpu` 仍由现有的 GPU 面板数据提供，`current_job`、`flags: outdated`、「5 分钟内重连 ≥ 3 次」没有可靠的数据来源，未返回。每类设备最多 500 台。
+- **落地说明（2026-12-22）**：`src/mantle/gateway/routes/device_overview.py`。ETag 放在响应头，不放在正文；在线设备的 `last_seen_at` 不计入 ETag，心跳正常时返回 304。`links` 随卡片返回（中继配对要用）。`gpu` 仍由现有的 GPU 面板数据提供，`current_job` 见 §3.3；`flags: outdated`、「5 分钟内重连 ≥ 3 次」没有可靠的数据来源，未返回。每类设备最多 500 台。
 - 权限过滤在服务器端完成，规则沿用前端现有逻辑：共享设备没有 `device.manage` 权限时不返回清单；路线只对自己的设备计算。
 - `inventory_summary` 只包含卡片需要的字段：`os`、`gpus:[{model, vram_gb}]`、`ram_bytes`、`cpu_model`、`agents:[…]`、`engines:[…]`（0013 §8.1）。完整清单仍走 `/inventory`，在打开管理抽屉时按需读取。
 - 支持 `ETag` / `If-None-Match`，内容未变时返回 `304`。
@@ -146,7 +146,9 @@ settingsCache.swr(key, load, paint)   // 有缓存先 paint(旧值, {stale:true}
 - 加载时显示 3 张骨架卡片；没有设备时显示虚线框空状态，附配对说明。
 - ⚙ 展开详情：客户端版本、证书到期、最后心跳的绝对时间、设备 ID 前 8 位。
 
-### 3.2 管理抽屉（待开发）
+### 3.2 管理抽屉（已完成，两处除外）
+
+**落地说明（2026-12-22）**：`clients/studio/src/account-manage.js`，点 ⚙ 时才加载。五个页签都接正式接口，改密码、通行密钥、验证器、恢复码和会话也在同一个抽屉里，不再跳到旧网页。`GET /v1/devices/{id}/activity` 返回最近 50 条作业和连接记录，没有翻页；只有属主能看。共享给我的设备只显示「概览」和「能力」，且只读。未做：单独停用某项能力（现有策略没有对应的写接口）、「轮换证书」按钮（设备在线时自动续期）和更新提示（见 §3.4）。
 
 ⚙ 改为打开右侧抽屉，沿用模型页供应商抽屉的样式（`v6drf`）。抽屉分五个页签：
 
@@ -160,7 +162,9 @@ settingsCache.swr(key, load, paint)   // 有缓存先 paint(旧值, {stale:true}
 
 底部放「解除配对」：需要二次确认（m26 §4.7 step-up），完成后吊销证书，排队中的作业按放置规则改派，否则失败。**改派绝不回退到服务器进程**（AGENTS §7）。
 
-### 3.3 正在执行（待开发）
+### 3.3 正在执行（已完成基本版）
+
+**落地说明（2026-12-22）**：显示一条最近开始的运行中作业：实验、Bot 任务或文件传输。数据随概览刷新，`device.job` 实时事件和百分比待做；点击暂不跳转。
 
 卡片底部原来的「远程控制」行之上加一行「正在执行」，数据来自概览接口的 `current_job` 和 `device.job` 事件：
 
@@ -220,6 +224,6 @@ settingsCache.swr(key, load, paint)   // 有缓存先 paint(旧值, {stale:true}
 | UX-03 | 通用 `settingsCache`，推广到其余设置页与科研面板 | ✅ 仅会话内存，换账号、登出、401 即清；只有断网、429、5xx 才保留旧内容 |
 | UX-04 | `GET /v1/devices/overview` + ETag；`GET /v1/settings/summary` | ✅ 见 §2.4 |
 | UX-05 | `WS /v1/ws` 设备与设置事件，替代 30 秒轮询 | 🔶 `devices` 频道已接；`device.job`、`settings.changed` 待做 |
-| UX-06 | 设备管理抽屉五个页签、状态细化、正在执行 | ⬜ |
+| UX-06 | 设备管理抽屉五个页签、状态细化、正在执行 | 🔶 抽屉与正在执行已完成；单项能力停用、`outdated` 待做 |
 | W-10 | 设备远程控制（终端 / 浏览器 / 桌面 / USB 手机） | ⬜ 随设备协议升级 |
 | — | Caddy 静态资源 `immutable` 缓存头 | 配置已写入 `docs/deploy/studio.md`，待在服务器上应用 |

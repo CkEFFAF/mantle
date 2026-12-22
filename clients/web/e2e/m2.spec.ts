@@ -31,8 +31,8 @@ const bot: Schemas['BotReply'] = {
   executor: { kind: 'native' }, skills: [],
 }
 const chats: Schemas['ConversationReply'][] = [
-  { ...base, id: chatId, kind: 'direct', scope_id: `user:${user}`, title: 'Research planning', bot_ids: [botId], archived_at: null, last_message_at: now },
-  { ...base, id: otherId, kind: 'direct', scope_id: `user:${user}`, title: 'Notes', bot_ids: [botId], archived_at: null, last_message_at: null },
+  { ...base, id: chatId, kind: 'direct', scope_id: `user:${user}`, title: 'Research planning', bot_ids: [botId], archived_at: null, last_message_at: now, people: 1, shared: false },
+  { ...base, id: otherId, kind: 'direct', scope_id: `user:${user}`, title: 'Notes', bot_ids: [botId], archived_at: null, last_message_at: null, people: 1, shared: false },
 ]
 const prompt = 'Which task should I update?'
 const question: Message = {

@@ -67,8 +67,7 @@ assert.equal(q('.v5gpu span').title,'GPU 0 · 80%');
 groups = new Map();
 q('[data-account-gpu]').dispatchEvent(new dom.window.Event('mantle-gpu'));
 assert.equal(q('.v5gpu'), null);
-q('.v5dh button').click();
-assert.equal(q('#info-'+device).hidden, false);
+assert.equal(q('.v5dh button').dataset.manageDevice, device);
 assert.equal(q('a[href^="/devices"]'), null);
 const open = () => {
   q('[data-pair-open]').click();

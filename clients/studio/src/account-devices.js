@@ -2,7 +2,6 @@ import { bindPairing } from './device-pairing.js';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const UNAVAILABLE = '—';
-const SECURITY = '/settings/security';
 const OS_NAMES = new Map([['darwin', 'macOS'], ['windows', 'Windows'], ['linux', 'Linux']]);
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -119,10 +118,13 @@ export function watchDevices({ active, changed, linked }) {
   return stop;
 }
 
-function cardOf({ device: row, health, flags, route: node, links, inventory_summary: seen }) {
+const seenJob = job => job && nonempty(job.title) && ['task', 'experiment', 'transfer'].includes(job.kind) ? job : null;
+const JOBS = { task: '正在做', experiment: '正在跑实验', transfer: '正在传文件' };
+
+function cardOf({ device: row, health, flags, route: node, links, inventory_summary: seen, current_job }) {
   const relay = !row.shared_by && row.status === 'online' && node?.online && node.relay && Array.isArray(links);
   return {
-    row, node, health, flags: Array.isArray(flags) ? flags : [],
+    row, node, health, job: seenJob(current_job), flags: Array.isArray(flags) ? flags : [],
     // Checked again here, although the server already leaves it out.
     inventory: seen && canReadInventory(row) ? { data: {
       system: { family: seen.family, version: seen.os_version, architecture: seen.architecture },
@@ -219,20 +221,12 @@ function renderCard(device, { ic, esc }) {
     ? `<small class="dvseen" title="最后心跳 ${esc(dateTime.format(seen))}"> · 最后心跳 ${esc(relativeTime(seen))}</small>` : '';
   const kv = (label, value, title) => value
     ? `<dt>${label}</dt><dd title="${esc(title || value)}">${esc(value)}</dd>` : '';
-  const detail = [
-    row.client_version ? ['客户端', esc(row.client_version)] : null,
-    Number.isFinite(Date.parse(row.certificate_expires_at)) ? ['证书到期', esc(dateTime.format(Date.parse(row.certificate_expires_at)))] : null,
-    Number.isFinite(seen) ? ['最后心跳', esc(dateTime.format(seen))] : null,
-    ['设备 ID', `<code>${esc(row.id.slice(0, 8))}</code>`],
-  ].filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
-  return `<div class="v5dev dvcard ${online || unstable ? '' : 'off'}"><div class="v5dh"><span class="v5di${online ? ' on' : ''}">${ic(icon,16)}</span><div class="v5dn"><b title="${name}">${name}</b><span class="v4st ${online ? 'on' : unstable ? 'weak' : ''}"><i></i>${online ? '在线' : unstable ? '连接不稳' : '离线'}${seenText}</span></div><button class="iconbtn sm" type="button" aria-controls="info-${row.id}" aria-expanded="false" aria-label="管理 ${name}">${ic('gear',14)}</button></div>
+  return `<div class="v5dev dvcard ${online || unstable ? '' : 'off'}"><div class="v5dh"><span class="v5di${online ? ' on' : ''}">${ic(icon,16)}</span><div class="v5dn"><b title="${name}">${name}</b><span class="v4st ${online ? 'on' : unstable ? 'weak' : ''}"><i></i>${online ? '在线' : unstable ? '连接不稳' : '离线'}${seenText}</span></div><button class="iconbtn sm" type="button" id="manage-${row.id}" data-manage-device="${row.id}" aria-haspopup="dialog" aria-label="管理 ${name}">${ic('gear',14)}</button></div>
     <dl class="v5kv">${kv('系统', os || UNAVAILABLE)}${gpuLine ? kv('GPU', gpuLine, hw) : ''}${kv(gpuLine ? '主机' : '硬件', (gpuLine ? hostLine : hw) || UNAVAILABLE, hw)}<dt>网络</dt><dd>${route}</dd></dl>
-    <dl id="info-${row.id}" class="v5kv dvinfo" hidden>${detail}</dl>
     ${online && !row.shared_by ? '<div data-account-gpu="' + row.id + '"></div>' : ''}
+    ${device.job ? `<div class="dvjob" title="${esc(device.job.title)}">${ic('play',12)}<span>${JOBS[device.job.kind]} · ${esc(device.job.title)}</span></div>` : ''}
     ${tags.length ? `<div class="v5tags">${tags.map(tag => `<span class="pill2">${esc(tag)}</span>`).join('')}</div>` : ''}
-    ${device.links.map(link => `<button type="button" class="link small" data-pair-relay="${link.id}">中继配对 · ${esc(link.alias)}</button>`).join('')}
-    <div class="dvfoot"><span class="small muted">远程控制即将开放</span><span class="v8rem">${[['终端','term'],['浏览器','globe'],['桌面','monitor'],['USB 手机','phone']].map(([label, icon]) =>
-      `<button type="button" class="btn sm2" disabled title="此处暂不支持${label}远程控制" aria-label="${label}">${ic(icon,13)}</button>`).join('')}</span></div></div>`;
+    ${device.links.map(link => `<button type="button" class="link small" data-pair-relay="${link.id}">中继配对 · ${esc(link.alias)}</button>`).join('')}</div>`;
 }
 
 const skeletonCards = n => Array.from({ length: n }, () =>
@@ -245,7 +239,22 @@ export function installAccountDevices(shell) {
   let sequence = 0;
   // 本次会话内的内存缓存（不落盘）：再次打开设置时先画上次的结果，后台刷新后替换。换账号即作废。
   let cache = null;
-  const securityLink = label => `<a class="btn sm2" href="${SECURITY}">${label}</a>`;
+  const manage = (kind, label) => `<button type="button" class="btn sm2" id="manage-${kind}" data-manage-security="${kind}" aria-haspopup="dialog">${label}</button>`;
+  // The drawer loads on the first use.
+  let drawer = null;
+  const openDrawer = async (kind, ...args) => {
+    drawer ??= import('/studio/account-manage.js?v=__MANAGE_TAG__').then(module => {
+      if (!document.querySelector('link[data-account-manage]')) {
+        const css = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: '/studio/account-manage.css?v=__MANAGE_CSS__' });
+        css.dataset.accountManage = '';
+        document.head.append(css);
+      }
+      return module.mountManage({ ...shell, active: () => LIVE.on && S.mg.s === 'account', refresh: () => reread() });
+    });
+    try { (await drawer)[kind](...args); }
+    catch { drawer = null; shell.toast('没有加载出来，请重试'); }
+  };
+  let reread = () => {};
   const blocked = (label, classes = '') =>
     `<button class="btn sm2${classes}" type="button" disabled title="此处暂不支持${label}">${label}</button>`;
   SEC.account = () => {
@@ -279,7 +288,7 @@ export function installAccountDevices(shell) {
           owner: identity, live: LIVE, active, refresh: shell.renderMgmt,
           getRelay: id => currentLinks.find(link => link.id === id),
         });
-        passkeys.textContent = Array.isArray(mfa?.passkeys) ? `${mfa.passkeys.length} 个通行密钥` : '无法读取通行密钥';
+        passkeys.textContent = Array.isArray(mfa?.passkeys) ? `${mfa.passkeys.length} 个通行密钥` + (mfa.totp_enabled ? ' · 验证器已启用' : '') : '无法读取通行密钥';
         sessions.textContent = Array.isArray(signedIn) ? `${signedIn.length} 个有效会话` : '无法读取会话';
         devicePanel.querySelector?.('[data-account-refreshing]')?.remove();
         let painted;
@@ -289,28 +298,34 @@ export function installAccountDevices(shell) {
           if (items) items = [...items].sort(deviceOrder);
           cache = items ? { owner: identity, items, passkeys: passkeys.textContent, sessions: sessions.textContent } : null;
           total.textContent = items ? `在线 ${items.filter(device => device.row.status === 'online').length} / ${items.length}` : '';
-          const expanded = cards.querySelectorAll ? [...cards.querySelectorAll('button[aria-expanded=true]')].map(b => b.getAttribute('aria-controls')) : [];
           const focused = cards.contains?.(document.activeElement) ? document.activeElement : null;
           cards.innerHTML = items?.length ? items.map(device => renderCard(device, shell)).join('') :
             (items ? `<div class="dvempty" role="status"><b>暂无可用设备。</b><span class="small muted">在电脑或 GPU 服务器上安装 Mantle 设备客户端，运行 <code>mantle-device pair</code>，再点右上角「配对新设备」输入配对码。</span></div>`
               : `<p class="small" role="alert">设备加载失败，请重新打开设置。</p>`);
-          for (const button of cards.querySelectorAll?.('button[aria-controls]') || []) {
-            if (expanded.includes(button.getAttribute('aria-controls'))) button.click();
-          }
           if (focused) {
             for (const button of cards.querySelectorAll('button')) {
-              if (button.getAttribute('aria-controls') && button.getAttribute('aria-controls') === focused.getAttribute('aria-controls') ||
+              if (button.id && button.id === focused.id ||
                   button.dataset.pairRelay && button.dataset.pairRelay === focused.dataset.pairRelay) button.focus({preventScroll:true});
             }
           }
           bindGpu(cards, shell, active);
         }
         cards.onclick = event => {
-          const button = event.target.closest('button[aria-controls]');
-          if (!button || !active()) return;
-          const info = button.closest('.v5dev').querySelector('[id^="info-"]');
-          info.hidden = !info.hidden;
-          button.setAttribute('aria-expanded', String(!info.hidden));
+          const button = event.target.closest('button[data-manage-device]');
+          const chosen = button && active() && painted?.find(device => device.row.id === button.dataset.manageDevice);
+          if (chosen) void openDrawer('device', chosen, button);
+        };
+        panel.onclick = event => {
+          const button = event.target.closest('button[data-manage-security]');
+          if (button && active()) void openDrawer('security', button.dataset.manageSecurity, button);
+        };
+        reread = () => {
+          void update();
+          void Promise.all([optional(get, '/v1/me/mfa'), optional(get, '/v1/me/sessions')]).then(([mfaNow, sessionsNow]) => {
+            if (!active()) return;
+            if (Array.isArray(mfaNow?.passkeys)) passkeys.textContent = `${mfaNow.passkeys.length} 个通行密钥` + (mfaNow.totp_enabled ? ' · 验证器已启用' : '');
+            if (Array.isArray(sessionsNow)) sessions.textContent = `${sessionsNow.length} 个有效会话`;
+          }).catch(() => {});
         };
         paint(devices);
         // Changes arrive over the socket. The slow reread covers what it cannot tell: a device that
@@ -371,9 +386,9 @@ export function installAccountDevices(shell) {
     return mgH('账号与设备', '登录方式、已配对的设备和你的数据。') +
       `<div class="v4cols" data-account-devices="${revision}">` +
       sgroup('登录',
-        srow('密码', '', securityLink('修改')) +
-        srow('通行密钥', `<span data-account-passkeys>${warm ? esc(warm.passkeys) : '正在读取…'}</span>`, securityLink('管理')) +
-        srow('已登录的会话', `<span data-account-sessions>${warm ? esc(warm.sessions) : '正在读取…'}</span>`, securityLink('查看'))) +
+        srow('密码', '', manage('password', '修改')) +
+        srow('通行密钥与两步验证', `<span data-account-passkeys>${warm ? esc(warm.passkeys) : '正在读取…'}</span>`, manage('factors', '管理')) +
+        srow('已登录的会话', `<span data-account-sessions>${warm ? esc(warm.sessions) : '正在读取…'}</span>`, manage('sessions', '查看'))) +
       sgroup('数据',
         srow('导出全部数据', '对话、记忆、资料库、集合', blocked('导出')) +
         srow('删除账号', '需要再次验证身份，不可恢复', blocked('删除', ' danger'))) +

@@ -41,6 +41,7 @@ from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.daily import PostgresPlannerStore
 from mantle.substrate.database import Database, WrongDatabaseRole, check_database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
+from mantle.substrate.device_activity import PostgresDeviceActivity
 from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.episodes import PostgresEpisodeStore
@@ -58,6 +59,7 @@ from mantle.substrate.layouts import PostgresLayoutStore
 from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.learning_content import PostgresContentStore
 from mantle.substrate.learning_exam import PostgresExamStore
+from mantle.substrate.learning_exam_plans import PostgresExamPlanStore
 from mantle.substrate.learning_marks import PostgresMarkStore
 from mantle.substrate.learning_practice import PostgresPracticeStore
 from mantle.substrate.learning_research import PostgresLearningResearchStore
@@ -147,6 +149,10 @@ TENANT_DEVICE_QUERIES = {
     "PostgresAgentStore.start",
     "PostgresAgentStore.finish",
     "PostgresAgentStore.sessions",
+    # test_device_activity.py
+    "PostgresDeviceActivity.recent",
+    "PostgresDeviceActivity.link_changes",
+    "PostgresDeviceActivity.running",
     "PostgresPathStore.links",
     "PostgresPathStore.add",
     "PostgresPathStore.probe",
@@ -171,6 +177,7 @@ TENANT_SHARING_QUERIES = {
         "change",
         "revoke",
         "grants",
+        "grantee_names",
         "shared_devices",
         "shared_capabilities",
         "guest_history",
@@ -535,6 +542,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresTokenStore,
             PostgresDeviceRegistry,
             PostgresPathStore,
+            PostgresDeviceActivity,
+            PostgresExamPlanStore,
             PostgresAgentStore,
             PostgresDeviceSync,
             PostgresTransferStore,

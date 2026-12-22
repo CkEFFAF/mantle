@@ -64,7 +64,7 @@ class PersonReply(BaseModel):
     bots: list[RoomBotReply]
 
 
-class InvitationReply(BaseModel):
+class RoomInvitationReply(BaseModel):
     id: UUID
     title: str
     host_name: str
@@ -85,7 +85,7 @@ class MembersReply(BaseModel):
     host: bool
     """Whether the caller may invite, remove and rename."""
     people: list[PersonReply]
-    invitations: list[InvitationReply]
+    invitations: list[RoomInvitationReply]
 
 
 class CreateInvitation(BaseModel):
@@ -132,8 +132,8 @@ def _errors() -> Iterator[None]:
         ) from None
 
 
-def _invitation(item: ChatInvitation, code: str | None = None) -> InvitationReply:
-    return InvitationReply(
+def _invitation(item: ChatInvitation, code: str | None = None) -> RoomInvitationReply:
+    return RoomInvitationReply(
         id=item.id,
         title=item.title,
         host_name=item.host_name,
@@ -227,7 +227,7 @@ async def invite(
     response: Response,
     principal: BrowserPrincipal,
     stores: Stores,
-) -> InvitationReply:
+) -> RoomInvitationReply:
     response.headers["Cache-Control"] = "no-store"
     now = stores.clock.now()
     code = None if body.username else secrets.token_urlsafe(18)
@@ -260,7 +260,7 @@ async def revoke_invitation(
 @router.get("/v1/conversation-invitations", openapi_extra=_STANDARD, responses=_ERRORS)
 async def received_invitations(
     response: Response, principal: BrowserPrincipal, stores: Stores
-) -> list[InvitationReply]:
+) -> list[RoomInvitationReply]:
     """Invitations that name the caller."""
     response.headers["Cache-Control"] = "no-store"
     found = await stores.rooms.received(principal.tenant(), stores.clock.now())

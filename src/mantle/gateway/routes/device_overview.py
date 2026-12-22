@@ -10,6 +10,8 @@ from pydantic import BaseModel
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, JsonObject
 from mantle.core.settings import Settings
+from mantle.substrate.device_activity import PostgresDeviceActivity
+from mantle.substrate.device_activity_protocol import DeviceWork, WorkKind, WorkState
 from mantle.substrate.devices_protocol import Device
 from mantle.substrate.paths import PostgresPathStore
 from mantle.substrate.shares_protocol import SharedDevice
@@ -21,6 +23,7 @@ from .devices import (
     DeviceReply,
     RegistryDependency,
     SharedDeviceReply,
+    _get_device,
     _summary,
 )
 from .network import LinkView, NodeView, device_views, topology
@@ -50,6 +53,26 @@ class InventorySummary(BaseModel):
     agents: list[str] = []
 
 
+class WorkView(BaseModel):
+    id: UUID
+    kind: WorkKind
+    title: str
+    state: WorkState
+    started_at: datetime
+    ended_at: datetime | None
+    error_code: str | None
+
+
+class LinkChangeView(BaseModel):
+    at: datetime
+    online: bool
+
+
+class DeviceActivity(BaseModel):
+    items: list[WorkView]
+    connections: list[LinkChangeView]
+
+
 class DeviceCard(BaseModel):
     device: DeviceReply | SharedDeviceReply
     health: Health
@@ -57,6 +80,7 @@ class DeviceCard(BaseModel):
     route: NodeView | None
     links: list[LinkView]
     inventory_summary: InventorySummary | None
+    current_job: WorkView | None = None
 
 
 class DeviceOverview(BaseModel):
@@ -96,6 +120,18 @@ def summarize(data: JsonObject, excluded: tuple[str, ...]) -> InventorySummary:
         ram_bytes=None if ram is None else int(ram),
         cpu_model=_text(processor.get("model")),
         agents=[name for name in ("claude", "codex", "ollama") if agents.get(name) is True],
+    )
+
+
+def work_view(work: DeviceWork) -> WorkView:
+    return WorkView(
+        id=work.id,
+        kind=work.kind,
+        title=work.title[:200],
+        state=work.state,
+        started_at=work.started_at,
+        ended_at=work.ended_at,
+        error_code=work.error_code,
     )
 
 
@@ -148,11 +184,13 @@ async def device_overview(
     config: Settings = request.app.state.device_settings
     now = clock.now()
     own, shared = await visible_devices(principal, store, shares, now)
+    database = await identity_database(request)
+    running = await PostgresDeviceActivity(database).running(principal.tenant())
     graph = topology(
         request,
         principal.tenant(),
         device_views(request, principal.tenant(), own),
-        await PostgresPathStore(await identity_database(request)).links(principal.tenant()),
+        await PostgresPathStore(database).links(principal.tenant()),
     )
     routes = {node.id: node for node in graph.devices}
     cards = []
@@ -172,6 +210,7 @@ async def device_overview(
                 route=routes.get(row.id) if mine else None,
                 links=[link for link in graph.links if mine and link.from_device == row.id],
                 inventory_summary=summary,
+                current_job=work_view(running[row.id]) if mine and row.id in running else None,
             )
         )
     body = DeviceOverview(items=cards)
@@ -183,3 +222,25 @@ async def device_overview(
         for link in card["links"]:
             link.pop("last_probe_at", None)
     return tagged(request, body, basis)
+
+
+@router.get("/{device_id}/activity", responses=_READ_ERRORS)
+async def device_activity(
+    device_id: UUID,
+    request: Request,
+    response: Response,
+    principal: BrowserPrincipal,
+    store: RegistryDependency,
+) -> DeviceActivity:
+    """The owner's latest work on one device. Shared devices keep their guests' own job list."""
+    await _get_device(store, principal, device_id)
+    activity = PostgresDeviceActivity(await identity_database(request))
+    tenant = principal.tenant()
+    response.headers["Cache-Control"] = "no-store"
+    return DeviceActivity(
+        items=[work_view(row) for row in await activity.recent(tenant, device_id)],
+        connections=[
+            LinkChangeView(at=row.at, online=row.online)
+            for row in await activity.link_changes(tenant, device_id)
+        ],
+    )

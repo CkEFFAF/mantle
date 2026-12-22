@@ -101,7 +101,8 @@ test('renders genuine authorized cards, pagination, inventory, direct and relay 
   const ui = panelFor(t, { get: getFrom({}, calls), overview: { items: [
     card(direct, { family: 'windows', os_version: '11', architecture: 'AMD64', cpu_model: 'CPU <X>',
       ram_bytes: 16 * 2 ** 30, gpus: [{ model: 'GeForce RTX Z', vram_gb: 8 }], agents: ['codex'] }, [direct.id]),
-    card(relay, { family: 'linux', os_version: '6.1', architecture: 'aarch64', gpus: [], agents: [] }, [direct.id, relay.id]),
+    { ...card(relay, { family: 'linux', os_version: '6.1', architecture: 'aarch64', gpus: [], agents: [] }, [direct.id, relay.id]),
+      current_job: { kind: 'task', title: '表格 <1>', state: 'running' } },
     card(revoked), card(offline, null, []),
     // The summary must not show even if the server sent it by mistake.
     card(guest, { family: '不该看到的清单', gpus: [], agents: [] }),
@@ -113,7 +114,8 @@ test('renders genuine authorized cards, pagination, inventory, direct and relay 
   assert.match(markup, /<button [^>]*data-pair-open aria-expanded="false" aria-controls="account-pairing"[^>]*>.*配对新设备/);
   assert.match(markup, /id="account-pairing" data-pair-host hidden/);
   assert.doesNotMatch(markup, /href="\/devices/);
-  assert.equal([...markup.matchAll(/href="\/settings\/security"/g)].length, 3);
+  assert.equal([...markup.matchAll(/data-manage-security="(password|factors|sessions)"/g)].length, 3);
+  assert.doesNotMatch(markup, /href="\/settings\/security"/);
   assert.doesNotMatch(markup, /原型：|上次修改/);
   await setImmediate();
   assert.equal(ui.count.textContent, '在线 3 / 4');
@@ -122,7 +124,7 @@ test('renders genuine authorized cards, pagination, inventory, direct and relay 
   const html = ui.cards.innerHTML;
   assert.equal([...html.matchAll(/class="v5dev /g)].length, 4);
   assert.match(html, /笔记本 &quot;&lt;书&gt;&quot;/);
-  assert.match(html, new RegExp('aria-controls="info-' + direct.id + '" aria-expanded="false" aria-label="管理 笔记本 &quot;&lt;书&gt;&quot;"'));
+  assert.match(html, new RegExp('data-manage-device="' + direct.id + '" aria-haspopup="dialog" aria-label="管理 笔记本 &quot;&lt;书&gt;&quot;"'));
   assert.doesNotMatch(html, /href="\/devices/);
   assert.match(html, /在线<small class="dvseen" title="最后心跳 [^"]+"> · 最后心跳 (刚刚|\d+ (分钟|小时|天)前)/);
   assert.match(html, /Windows 11 AMD64/);
@@ -133,7 +135,8 @@ test('renders genuine authorized cards, pagination, inventory, direct and relay 
   assert.match(html, /<dt>网络<\/dt><dd>不可达<\/dd>/);
   assert.match(html, /共享机[\s\S]+<dt>网络<\/dt><dd>—<\/dd>[\s\S]+<span class="pill2">共享<\/span>/);
   assert.match(html, /class="pill2">Codex/);
-  assert.equal([...html.matchAll(/class="btn sm2" disabled title="此处暂不支持/g)].length, 16);
+  assert.doesNotMatch(html, / disabled/);
+  assert.match(html, /class="dvjob" title="表格 &lt;1&gt;">.*正在做 · 表格 &lt;1&gt;/);
   assert.doesNotMatch(html, /data-act="rvOpen"|撤销机|未知机|不该看到的清单|v5gpu|空闲|Ollama|192\.0\.2\.6/);
   assert.equal(calls.filter(path => path === '/v1/me').length, 2);
   assert.ok(!calls.some(path => path.startsWith('/v1/devices')));

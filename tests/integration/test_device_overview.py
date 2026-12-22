@@ -39,6 +39,7 @@ SUMMARY = "/v1/settings/summary"
 def extra(migrated_database: DatabaseUrls, registry_db: Database) -> Iterator[None]:
     yield
     with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+        conn.execute("DELETE FROM public.experiments WHERE owner_id = %s", (OWNER.user_id,))
         conn.execute("DELETE FROM public.usage_limits WHERE owner_id = %s", (OWNER.user_id,))
 
 
@@ -106,6 +107,31 @@ async def test_overview_and_summary(
         assert (await changed(owner, tag))[0] is False
         # Another account sees nothing of it.
         assert (await guest.get(OVERVIEW)).json() == {"items": []}
+
+        # Activity is the owner's alone.
+        activity = f"/v1/devices/{DEVICE}/activity"
+        assert card["current_job"] is None
+        found = await owner.get(activity)
+        assert found.json()["items"] == [] and found.headers["Cache-Control"] == "no-store"
+        assert (await guest.get(activity)).status_code == 404
+        async with AsyncClient(base_url=origin, transport=transport) as nobody:
+            assert (await nobody.get(activity)).status_code == 401
+        async with registry_db.tenant_transaction(OWNER) as conn:
+            await conn.execute(
+                """
+                INSERT INTO public.experiments (id, owner_kind, owner_id, project, name, status,
+                    config, summary, tags, device_id, created_at, updated_at, last_seen_at)
+                VALUES ($1, 'user', $2, 'p', 'edge-pool', 'running', '{}', '{}', '{}', $3, $4, $4,
+                        $4)
+                """,
+                UUID(int=1564),
+                OWNER.user_id,
+                DEVICE,
+                clock.now(),
+            )
+        came, body, tag = await changed(owner, tag)
+        assert came and body["items"][0]["current_job"]["title"] == "edge-pool"
+        assert (await owner.get(activity)).json()["items"][0]["state"] == "running"
 
         identity = await store.identity(DEVICE)
         assert identity is not None

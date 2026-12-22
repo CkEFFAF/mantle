@@ -2166,6 +2166,26 @@ export interface paths {
         patch: operations["edit_device_v1_devices__device_id__patch"];
         trace?: never;
     };
+    "/v1/devices/{device_id}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Device Activity
+         * @description The owner's latest work on one device. Shared devices keep their guests' own job list.
+         */
+        get: operations["device_activity_v1_devices__device_id__activity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/devices/{device_id}/agents": {
         parameters: {
             query?: never;
@@ -11649,8 +11669,16 @@ export interface components {
             /** Translated */
             translated: number;
         };
+        /** DeviceActivity */
+        DeviceActivity: {
+            /** Connections */
+            connections: components["schemas"]["LinkChangeView"][];
+            /** Items */
+            items: components["schemas"]["WorkView"][];
+        };
         /** DeviceCard */
         DeviceCard: {
+            current_job?: components["schemas"]["WorkView"] | null;
             /** Device */
             device: components["schemas"]["DeviceReply"] | components["schemas"]["SharedDeviceReply"];
             /** Flags */
@@ -13458,6 +13486,8 @@ export interface components {
              * Format: uuid
              */
             grantee_id: string;
+            /** Grantee Name */
+            grantee_name?: string | null;
             /**
              * Id
              * Format: uuid
@@ -14100,6 +14130,28 @@ export interface components {
             os_version?: string | null;
             /** Ram Bytes */
             ram_bytes?: number | null;
+        };
+        /** InvitationReply */
+        InvitationReply: {
+            /** Code */
+            code: string | null;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Link */
+            link: string | null;
+            /**
+             * Secret Shown
+             * @default false
+             */
+            secret_shown: boolean;
         };
         /** Invite */
         Invite: {
@@ -14745,6 +14797,16 @@ export interface components {
             undone_by: string | null;
         };
         LineageOperation: components["schemas"]["WriteAction"] | ("promote" | "demote" | "archive" | "edit" | "forget" | "undo") | ("share" | "propose" | "approve" | "reject");
+        /** LinkChangeView */
+        LinkChangeView: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Online */
+            online: boolean;
+        };
         /** LinkPatch */
         LinkPatch: {
             /** Note */
@@ -15129,7 +15191,7 @@ export interface components {
             /** Host */
             host: boolean;
             /** Invitations */
-            invitations: components["schemas"]["mantle__gateway__routes__rooms__InvitationReply"][];
+            invitations: components["schemas"]["RoomInvitationReply"][];
             /** People */
             people: components["schemas"]["PersonReply"][];
             /** Title */
@@ -17891,6 +17953,36 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** RoomInvitationReply */
+        RoomInvitationReply: {
+            /** Code */
+            code?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Host Name */
+            host_name: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Invitee Name */
+            invitee_name: string | null;
+            /** Max Uses */
+            max_uses: number;
+            /** Title */
+            title: string;
+            /** Uses */
+            uses: number;
+        };
         /** @enum {string} */
         RoutineAction: "schedule" | "collect" | "generate" | "confirm" | "send";
         /** RoutineDraftReply */
@@ -19882,6 +19974,31 @@ export interface components {
         WindowStatus: "ok" | "near" | "limited";
         /** @enum {string} */
         WindowUnit: "usd" | "cny" | "tokens" | "requests" | "percent";
+        /** @enum {string} */
+        WorkKind: "task" | "experiment" | "transfer";
+        /** @enum {string} */
+        WorkState: "running" | "waiting" | "paused" | "done" | "failed" | "cancelled";
+        /** WorkView */
+        WorkView: {
+            /** Ended At */
+            ended_at: string | null;
+            /** Error Code */
+            error_code: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            kind: components["schemas"]["WorkKind"];
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            state: components["schemas"]["WorkState"];
+            /** Title */
+            title: string;
+        };
         /** WorkflowChanges */
         WorkflowChanges: {
             /** Enabled */
@@ -21569,58 +21686,6 @@ export interface components {
             updated_at: string | null;
             /** Variant Id */
             variant_id: string | null;
-        };
-        /** InvitationReply */
-        mantle__gateway__routes__rooms__InvitationReply: {
-            /** Code */
-            code?: string | null;
-            /**
-             * Created At
-             * Format: date-time
-             */
-            created_at: string;
-            /**
-             * Expires At
-             * Format: date-time
-             */
-            expires_at: string;
-            /** Host Name */
-            host_name: string;
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /** Invitee Name */
-            invitee_name: string | null;
-            /** Max Uses */
-            max_uses: number;
-            /** Title */
-            title: string;
-            /** Uses */
-            uses: number;
-        };
-        /** InvitationReply */
-        mantle__gateway__routes__sharing__InvitationReply: {
-            /** Code */
-            code: string | null;
-            /**
-             * Expires At
-             * Format: date-time
-             */
-            expires_at: string;
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /** Link */
-            link: string | null;
-            /**
-             * Secret Shown
-             * @default false
-             */
-            secret_shown: boolean;
         };
         /** RunReply */
         mantle__gateway__routes__tasks__RunReply: {
@@ -27449,7 +27514,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["mantle__gateway__routes__rooms__InvitationReply"][];
+                    "application/json": components["schemas"]["RoomInvitationReply"][];
                 };
             };
             /** @description Authentication required */
@@ -28146,7 +28211,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["mantle__gateway__routes__rooms__InvitationReply"];
+                    "application/json": components["schemas"]["RoomInvitationReply"];
                 };
             };
             /** @description Authentication required */
@@ -33394,6 +33459,73 @@ export interface operations {
             };
         };
     };
+    device_activity_v1_devices__device_id__activity_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceActivity"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid device or paging parameters */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     agents_v1_devices__device_id__agents_get: {
         parameters: {
             query?: never;
@@ -34712,7 +34844,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["mantle__gateway__routes__sharing__InvitationReply"];
+                    "application/json": components["schemas"]["InvitationReply"];
                 };
             };
             /** @description Authentication or recent confirmation required */

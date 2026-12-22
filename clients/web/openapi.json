@@ -7725,8 +7725,42 @@
         "title": "DetailReply",
         "type": "object"
       },
+      "DeviceActivity": {
+        "properties": {
+          "connections": {
+            "items": {
+              "$ref": "#/components/schemas/LinkChangeView"
+            },
+            "title": "Connections",
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkView"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "connections"
+        ],
+        "title": "DeviceActivity",
+        "type": "object"
+      },
       "DeviceCard": {
         "properties": {
+          "current_job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "device": {
             "anyOf": [
               {
@@ -12667,6 +12701,17 @@
             "title": "Grantee Id",
             "type": "string"
           },
+          "grantee_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grantee Name"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -14467,6 +14512,55 @@
           }
         },
         "title": "InventorySummary",
+        "type": "object"
+      },
+      "InvitationReply": {
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link"
+          },
+          "secret_shown": {
+            "default": false,
+            "title": "Secret Shown",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "link",
+          "expires_at"
+        ],
+        "title": "InvitationReply",
         "type": "object"
       },
       "Invite": {
@@ -16304,6 +16398,25 @@
           }
         ]
       },
+      "LinkChangeView": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "online": {
+            "title": "Online",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "at",
+          "online"
+        ],
+        "title": "LinkChangeView",
+        "type": "object"
+      },
       "LinkPatch": {
         "additionalProperties": false,
         "properties": {
@@ -17489,7 +17602,7 @@
           },
           "invitations": {
             "items": {
-              "$ref": "#/components/schemas/mantle__gateway__routes__rooms__InvitationReply"
+              "$ref": "#/components/schemas/RoomInvitationReply"
             },
             "title": "Invitations",
             "type": "array"
@@ -25552,6 +25665,75 @@
         "title": "RoomBotReply",
         "type": "object"
       },
+      "RoomInvitationReply": {
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "host_name": {
+            "title": "Host Name",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "invitee_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invitee Name"
+          },
+          "max_uses": {
+            "title": "Max Uses",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "uses": {
+            "title": "Uses",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "host_name",
+          "invitee_name",
+          "created_at",
+          "expires_at",
+          "max_uses",
+          "uses"
+        ],
+        "title": "RoomInvitationReply",
+        "type": "object"
+      },
       "RoutineAction": {
         "enum": [
           "schedule",
@@ -31548,6 +31730,83 @@
         ],
         "type": "string"
       },
+      "WorkKind": {
+        "enum": [
+          "task",
+          "experiment",
+          "transfer"
+        ],
+        "type": "string"
+      },
+      "WorkState": {
+        "enum": [
+          "running",
+          "waiting",
+          "paused",
+          "done",
+          "failed",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "WorkView": {
+        "properties": {
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/WorkKind"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/WorkState"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "state",
+          "started_at",
+          "ended_at",
+          "error_code"
+        ],
+        "title": "WorkView",
+        "type": "object"
+      },
       "WorkflowChanges": {
         "additionalProperties": false,
         "properties": {
@@ -36512,124 +36771,6 @@
           "updated_at"
         ],
         "title": "RunReply",
-        "type": "object"
-      },
-      "mantle__gateway__routes__rooms__InvitationReply": {
-        "properties": {
-          "code": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Code"
-          },
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
-          "expires_at": {
-            "format": "date-time",
-            "title": "Expires At",
-            "type": "string"
-          },
-          "host_name": {
-            "title": "Host Name",
-            "type": "string"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "invitee_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Invitee Name"
-          },
-          "max_uses": {
-            "title": "Max Uses",
-            "type": "integer"
-          },
-          "title": {
-            "title": "Title",
-            "type": "string"
-          },
-          "uses": {
-            "title": "Uses",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "id",
-          "title",
-          "host_name",
-          "invitee_name",
-          "created_at",
-          "expires_at",
-          "max_uses",
-          "uses"
-        ],
-        "title": "InvitationReply",
-        "type": "object"
-      },
-      "mantle__gateway__routes__sharing__InvitationReply": {
-        "properties": {
-          "code": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Code"
-          },
-          "expires_at": {
-            "format": "date-time",
-            "title": "Expires At",
-            "type": "string"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "link": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Link"
-          },
-          "secret_shown": {
-            "default": false,
-            "title": "Secret Shown",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "id",
-          "code",
-          "link",
-          "expires_at"
-        ],
-        "title": "InvitationReply",
         "type": "object"
       },
       "mantle__gateway__routes__tasks__RunReply": {
@@ -44818,7 +44959,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/mantle__gateway__routes__rooms__InvitationReply"
+                    "$ref": "#/components/schemas/RoomInvitationReply"
                   },
                   "title": "Response Received Invitations V1 Conversation Invitations Get",
                   "type": "array"
@@ -45691,7 +45832,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/mantle__gateway__routes__rooms__InvitationReply"
+                  "$ref": "#/components/schemas/RoomInvitationReply"
                 }
               }
             },
@@ -52404,6 +52545,90 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/devices/{device_id}/activity": {
+      "get": {
+        "description": "The owner's latest work on one device. Shared devices keep their guests' own job list.",
+        "operationId": "device_activity_v1_devices__device_id__activity_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceActivity"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device access denied"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid device or paging parameters"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device storage unavailable"
+          }
+        },
+        "summary": "Device Activity",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
     "/v1/devices/{device_id}/agents": {
       "get": {
         "operationId": "agents_v1_devices__device_id__agents_get",
@@ -54241,7 +54466,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/mantle__gateway__routes__sharing__InvitationReply"
+                  "$ref": "#/components/schemas/InvitationReply"
                 }
               }
             },

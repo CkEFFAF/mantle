@@ -16,7 +16,8 @@ function liveAccountSection() {
       if (!current()) return;
       installAccountDevices({
         S, SEC: accountView, LIVE, mgH, sgroup, srow, ic, esc, renderMgmt,
-        liveGpuBind, gpuDisplay,
+        liveGpuBind, gpuDisplay, API, stepUp, toast,
+        bots: () => LIVE.bots || [],
       });
       renderMgmt();
     } catch {

@@ -42,7 +42,9 @@ def _sharing(stores: Stores) -> SharingStore:
         return PostgresSharingStore(stores.database, stores.events)
     assert isinstance(stores.devices, InMemoryDeviceRegistry)
     assert isinstance(stores.events, InMemoryEventLog)
-    return InMemorySharingStore(stores.devices, stores.events)
+    fake = InMemorySharingStore(stores.devices, stores.events)
+    fake.usernames = {OWNER.user_id: "b03_owner", OTHER.user_id: "b03_other"}
+    return fake
 
 
 async def test_invitation_is_single_use_and_grants_are_visible_only_to_parties(
@@ -78,6 +80,9 @@ async def test_invitation_is_single_use_and_grants_are_visible_only_to_parties(
     assert await sharing.grants(STRANGER, DEVICE) == []
     assert await sharing.grants(OTHER, DEVICE) == [grant]
     assert await sharing.grants(OWNER, DEVICE) == [grant]
+    # Only the owner learns who the device is shared with.
+    assert await sharing.grantee_names(OWNER, DEVICE) == {OTHER.user_id: "b03_other"}
+    assert await sharing.grantee_names(OTHER, DEVICE) == {}
     assert await sharing.confirm(OTHER, draft.id, None, True, now) is None
     assert await sharing.confirm(OWNER, draft.id, None, True, now) is not None
     (visible,) = await sharing.shared_devices(OTHER, now)

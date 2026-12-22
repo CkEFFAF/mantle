@@ -1,0 +1,298 @@
+// The side drawer of the account page: one device, or one way of signing in.
+const stamp = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+const time = value => Number.isFinite(Date.parse(value)) ? stamp.format(Date.parse(value)) : '—';
+const STATES = { running: '进行中', waiting: '等待中', paused: '已暂停', done: '完成', failed: '失败', cancelled: '已取消' };
+const KINDS = { task: 'Bot 任务', experiment: '实验', transfer: '文件传输' };
+const OPS = { 'files.read': '读取文件', 'files.write': '读写文件', shell: '运行命令', agent: '运行本地 Agent' };
+const ABILITIES = { 'files.v2': '浏览和读写文件', 'transfer.v1': '接收后台传输', 'relay.v1': '为内网设备中继', 'model.complete': '本地模型',
+  'proxy.ws.v1': '网页代理', 'jobs.v1': '后台作业', shell: '运行命令', 'gpu.worker': 'GPU 实验', 'paper.parse': '解析论文' };
+const HEALTH = { ok: '可用', degraded: '部分可用', unavailable: '不可用' };
+const PRESETS = { view: '只看状态', use: '可以运行任务', full: '完全使用' };
+const GRANTS = { pending_confirmation: '等你确认', active: '有效', rejected: '已拒绝', revoking: '正在收回', revoked: '已收回', expired: '已到期' };
+const PERMISSIONS = { 'device.view': '查看', 'files.read': '读文件', 'files.write': '写文件', exec: '运行命令', relay: '中继', 'device.manage': '管理' };
+const TABS = [['info', '概览'], ['able', '能力'], ['folders', '目录'], ['share', '共享'], ['work', '活动']];
+
+export const duration = (from, to) => {
+  const sec = Math.round((Date.parse(to) - Date.parse(from)) / 1000);
+  if (!(sec >= 0)) return '';
+  if (sec < 60) return sec + ' 秒';
+  if (sec < 3600) return Math.round(sec / 60) + ' 分钟';
+  return (sec / 3600).toFixed(1).replace('.0', '') + ' 小时';
+};
+const said = (error, table = {}) => error?.say || table[error?.status] || ({
+  403: '没有权限，请刷新后重试。', 404: '已不存在，请刷新。', 409: '状态已经变化，请刷新后重试。',
+  422: '填写的内容不符合要求。', 429: '操作太频繁，请稍后再试。', 503: '服务暂不可用，请稍后再试。',
+})[error?.status] || (error?.offline ? '网络断开，请稍后再试。' : '没有成功，请重试。');
+const b64 = buffer => btoa(Array.from(new Uint8Array(buffer), v => String.fromCharCode(v)).join(''))
+  .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+
+export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh, bots }) {
+  let drawer = null;
+  const input = (label, name, extra = '') => `<label class="amf">${label}<input class="field" name="${name}" ${extra}></label>`;
+  const select = (label, name, options) => `<label class="amf">${label}<select class="field" name="${name}">${options.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('')}</select></label>`;
+  const none = text => `<p class="small muted" style="margin:0">${text}</p>`;
+  const list = (rows, empty) => rows.length ? `<ul>${rows.join('')}</ul>` : none(empty);
+
+  function close() {
+    if (!drawer) return;
+    const { el, anchor } = drawer;
+    drawer = null;
+    el.remove();
+    const back = anchor?.isConnected ? anchor : anchor?.id && document.getElementById(anchor.id);
+    back?.focus?.({ preventScroll: true });
+  }
+  // Some requests need a fresh password. Ask once, then repeat the same request.
+  async function confirmed(run) {
+    try { return await run() }
+    catch (error) {
+      if (error?.code !== 'step_up_required') throw error;
+      if (!await stepUp()) throw Object.assign(new Error('cancelled'), { cancelled: true });
+      return run();
+    }
+  }
+  function open(title, anchor, tabs, show) {
+    drawer?.el.remove();
+    const el = document.createElement('aside');
+    el.className = 'amdr';
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-label', title);
+    el.innerHTML = `<header><b>${esc(title)}</b><button type="button" class="iconbtn sm" data-am-close aria-label="关闭" style="margin-left:auto">${ic('x', 16)}</button></header>
+      ${tabs ? `<div class="amtabs" role="tablist">${tabs.map(([key, name]) => `<button type="button" role="tab" data-am-tab="${key}">${name}</button>`).join('')}</div>` : ''}
+      <p class="amerr" role="alert" style="padding:10px 14px 0"></p><div class="ambody"></div>`;
+    document.querySelector('#mgmt .mgbox')?.append(el);
+    const mine = drawer = { el, anchor, turn: 0 };
+    const alive = () => drawer === mine && el.isConnected && active();
+    const ui = {
+      el, body: el.querySelector('.ambody'), alive, tab: tabs?.[0][0],
+      say(text) { el.querySelector('.amerr').textContent = text },
+      async load(key = ui.tab) {
+        const turn = ++mine.turn;
+        ui.tab = key;
+        for (const b of el.querySelectorAll('[data-am-tab]')) b.setAttribute('aria-selected', String(b.dataset.amTab === key));
+        ui.say('');
+        ui.body.innerHTML = none('正在读取…');
+        try {
+          const html = await show(ui, key);
+          if (alive() && turn === mine.turn) ui.body.innerHTML = html;
+        } catch (error) {
+          if (alive() && turn === mine.turn) { ui.body.innerHTML = ''; ui.say(said(error, { 403: '只有设备主人能查看。' })) }
+        }
+      },
+      // One change at a time; the drawer says what went wrong and keeps what was typed.
+      async act(run, table) {
+        if (el.getAttribute('aria-busy') === 'true') return;
+        el.setAttribute('aria-busy', 'true');
+        ui.say('');
+        try { return await confirmed(run) }
+        catch (error) { if (alive() && !error?.cancelled) ui.say(said(error, table)) }
+        finally { el.removeAttribute('aria-busy') }
+      },
+    };
+    el.addEventListener('keydown', e => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      close();
+    });
+    el.addEventListener('click', e => {
+      if (e.target.closest('[data-am-close]')) return close();
+      const tab = e.target.closest('[data-am-tab]');
+      if (tab) void ui.load(tab.dataset.amTab);
+    });
+    el.querySelector('[data-am-close]').focus({ preventScroll: true });
+    return ui;
+  }
+  const secretBox = (title, text, help) => `<div class="amcode"><h4>${title}</h4><code data-once>${esc(text)}</code><span class="small muted">${help}</span>
+    <div><button type="button" class="btn sm2" data-copy>复制</button></div></div>`;
+  async function copy(ui) {
+    try { await navigator.clipboard.writeText(ui.el.querySelector('[data-once]').textContent); toast('已复制') }
+    catch { ui.say('浏览器不允许复制，请手动选中。') }
+  }
+
+  function device(card, anchor) {
+    const row = card.row, path = '/v1/devices/' + row.id, mine = !row.shared_by;
+    const manages = mine || row.permissions?.['device.manage'] === true;
+    let once = '';
+    const views = {
+      async info() {
+        const seen = manages ? await API.get(path + '/inventory').catch(() => null) : null, d = seen?.data || {};
+        const disks = (d.storage?.mounts || []).filter(m => m?.size_bytes > 2 ** 33 && !String(m.device).startsWith('/dev/loop'))
+          .map(m => `${m.mount} 可用 ${Math.round(m.free_bytes / 2 ** 30)} / ${Math.round(m.size_bytes / 2 ** 30)} GiB`);
+        const nets = (d.network?.interfaces || []).flatMap(n => (n?.addresses || []).filter(a => /^\d+\./.test(a) && !/^(127|169\.254)\./.test(a)));
+        const facts = [['系统', [d.system?.family, d.system?.version, d.system?.architecture].filter(Boolean).join(' ')],
+          ['主机名', d.system?.hostname], ['处理器', d.processor_memory?.model], ['内存', d.processor_memory?.ram_bytes && Math.round(d.processor_memory.ram_bytes / 2 ** 30) + ' GiB'],
+          ['显卡', (d.accelerators?.gpus || []).map(g => g.model + (g.vram_gb ? ` · ${g.vram_gb} GB` : '')).join('；')], ['磁盘', disks.join('；')], ['网络地址', nets.join('、')],
+          ['客户端', row.client_version], ['证书到期', row.certificate_expires_at && time(row.certificate_expires_at) + '（在线时自动续期）'],
+          ['最后心跳', row.last_seen_at && time(row.last_seen_at)], ['登记时间', row.enrolled_at && time(row.enrolled_at)], ['设备 ID', row.id]];
+        return (manages ? `<form data-rename>${input('名称', 'name', `required maxlength="100" value="${esc(row.name)}"`)}
+            ${input('标签（用逗号分开）', 'labels', `maxlength="600" value="${esc((row.labels || []).join('，'))}" placeholder="例如：实验室，常开"`)}
+            <div><button class="btn primary sm2">保存</button></div></form>` : '') +
+          `<dl>${facts.filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` +
+          (mine ? `<div class="amdanger"><div><h4>解除配对</h4><span class="small muted">设备会断开并失去访问权限，之后需要重新配对。</span></div><button type="button" class="btn sm2 danger" data-unpair>解除配对</button></div>` : '');
+      },
+      async able() {
+        const ads = await API.get(path + '/capabilities');
+        const agents = mine ? await API.get(path + '/agents').catch(() => null) : null;
+        return '<h4>设备开放的能力</h4>' + list(ads.map(a => `<li><div>${esc(ABILITIES[a.capability] || a.capability)}<small>${esc(a.capability)} · 更新于 ${time(a.updated_at)}</small></div>
+            <span class="amst ${a.health === 'ok' ? 'running' : 'failed'}">${HEALTH[a.health] || '未知'}</span></li>`), '设备没有声明能力。客户端更新后会自动出现。') +
+          (agents ? '<h4>本地 Agent</h4>' + list(agents.items.map(a => `<li><div>${esc(a.adapter)}<small>${esc(a.version || '版本未知')}</small></div>
+            <span class="amst ${a.available && a.auth_status !== 'needs_login' ? 'running' : 'failed'}">${!a.available ? '不可用' : a.auth_status === 'needs_login' ? '需要在设备上登录' : '可用'}</span></li>`), '没有检测到 Claude Code、Codex 等本地 Agent。') : '') +
+          none('能力由设备上的客户端决定，在设备端修改。');
+      },
+      async folders() {
+        const grants = await API.get(path + '/folder-grants');
+        const who = bots();
+        return none('Bot 在这些目录里工作时不用每次问你。') +
+          list(grants.map(g => `<li><div>${esc(g.root)}<small>${OPS[g.op_class] || esc(g.op_class)} · ${esc(g.bot_id ? who.find(b => b.id === g.bot_id)?.name || '已停用的 Bot' : '所有 Bot')}${g.uses_left ? ` · 还能用 ${g.uses_left} 次` : ''}</small></div>
+            <button type="button" class="btn sm2" data-drop-folder="${g.id}">移除</button></li>`), '还没有允许的目录，Bot 每次访问都会先问你。') +
+          `<form data-add-folder><h4>添加目录</h4>${input('目录的完整路径', 'root', 'required maxlength="1024" placeholder="/home/me/project 或 D:\\work"')}
+            <div class="amrow">${select('允许做什么', 'op', Object.entries(OPS))}${select('哪个 Bot', 'bot', [['', '所有 Bot'], ...who.map(b => [b.id, b.name])])}</div>
+            <div><button class="btn primary sm2">添加</button></div></form>`;
+      },
+      async share() {
+        const grants = await API.get(path + '/grants');
+        const box = once; once = '';
+        return box + list(grants.map(g => `<li><div>${esc(g.grantee_name || '用户 ' + g.grantee_id.slice(0, 8))}<small>${esc(Object.keys(g.permissions).map(k => PERMISSIONS[k] || k).join('、'))}${g.ends_at ? ' · 到 ' + time(g.ends_at) : ''}</small></div>
+            <span class="amst ${g.status === 'active' ? 'running' : ''}">${GRANTS[g.status] || ''}</span>
+            ${g.status === 'pending_confirmation' ? `<button type="button" class="btn primary sm2" data-confirm-grant="${g.invitation_id}" data-who="${g.grantee_id}">同意</button><button type="button" class="btn sm2" data-reject-grant="${g.invitation_id}" data-who="${g.grantee_id}">拒绝</button>` : ''}
+            ${g.status === 'active' ? `<button type="button" class="btn sm2" data-drop-grant="${g.id}">收回</button>` : ''}</li>`), '这台设备只有你能用。') +
+          `<form data-invite><h4>邀请别人使用</h4><div class="amrow">${select('权限', 'preset', Object.entries(PRESETS))}${select('使用期限', 'days', [['', '不限'], ['1', '1 天'], ['7', '7 天'], ['30', '30 天']])}</div>
+            <div><button class="btn primary sm2">生成邀请码</button></div></form>`;
+      },
+      async work() {
+        const { items, connections } = await API.get(path + '/activity');
+        return '<h4>最近的任务</h4>' + list(items.map(w => `<li><div>${esc(w.title)}<small>${KINDS[w.kind]} · ${time(w.started_at)}${w.ended_at ? ' · 用时 ' + duration(w.started_at, w.ended_at) : ''}${w.error_code ? ' · ' + esc(w.error_code) : ''}</small></div>
+            <span class="amst ${w.state}">${STATES[w.state]}</span></li>`), '还没有在这台设备上运行过任务。') +
+          '<h4>连接记录</h4>' + list(connections.map(c => `<li><div>${time(c.at)}</div><span class="amst ${c.online ? 'running' : ''}">${c.online ? '上线' : '离线'}</span></li>`), '还没有连接记录。');
+      },
+    };
+    const ui = open(row.name, anchor, mine ? TABS : TABS.slice(0, 2), (_, key) => views[key]());
+    ui.body.addEventListener('submit', async e => {
+      e.preventDefault();
+      const form = e.target, data = new FormData(form), text = name => String(data.get(name) || '').trim();
+      if (form.matches('[data-rename]')) {
+        const labels = [...new Set(text('labels').split(/[,，]/).map(v => v.trim()).filter(Boolean))];
+        const done = await ui.act(async () => { Object.assign(row, await API.patch(path, { name: text('name'), labels })); return true });
+        if (!done || !ui.alive()) return;
+        ui.el.querySelector('header b').textContent = row.name;
+        toast('已保存');
+        refresh();
+      } else if (form.matches('[data-add-folder]')) {
+        const done = await ui.act(() => API.post(path + '/folder-grants', { root: text('root'), op_class: text('op'), bot_id: text('bot') || null }),
+          { 422: '请填写目录的完整路径。' });
+        if (done && ui.alive()) { toast('已添加'); void ui.load() }
+      } else if (form.matches('[data-invite]')) {
+        const days = Number(text('days'));
+        const done = await ui.act(() => API.post(path + '/invitations', { permissions: text('preset'),
+          access_ends_at: days ? new Date(Date.now() + days * 864e5).toISOString() : null }));
+        if (!done || !ui.alive()) return;
+        once = secretBox('邀请已生成', done.link || done.code, '只显示这一次，24 小时内有效。对方使用后，还要你在这里点「同意」。');
+        void ui.load();
+      }
+    });
+    ui.body.addEventListener('click', async e => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      const d = b.dataset, reload = done => { if (done !== undefined && ui.alive()) void ui.load() };
+      if ('copy' in d) return copy(ui);
+      if (d.dropFolder) return reload(await ui.act(() => API.req('DELETE', path + '/folder-grants/' + d.dropFolder)));
+      if (d.dropGrant) return reload(await ui.act(() => API.post('/v1/grants/' + d.dropGrant + '/revoke')));
+      const invitation = d.confirmGrant || d.rejectGrant;
+      if (invitation) return reload(await ui.act(() => API.post('/v1/invitations/' + invitation + '/confirm', { approve: !!d.confirmGrant, grantee_id: d.who })));
+      if ('unpair' in d) {
+        if (!confirm(`解除「${row.name}」的配对？正在这台设备上运行的任务会中断。`)) return;
+        if (await ui.act(async () => { await API.post(path + '/revoke'); return true }) && ui.alive()) { close(); toast('已解除配对'); refresh() }
+      }
+    });
+    void ui.load();
+  }
+
+  // A wrong current password is also a 401, which the shared client would treat as signed out.
+  async function changePassword(current, next) {
+    const reply = await fetch('/v1/me/password', { method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-CSRF-Token': await API.session() }, body: JSON.stringify({ current, new: next }) });
+    if (reply.ok) return true;
+    const code = await reply.json().then(b => b.error?.code, () => '');
+    throw Object.assign(new Error(code), { status: reply.status, code, say: code === 'unauthenticated' ? '当前密码不对。' : '' });
+  }
+  async function enroll(label) {
+    const options = await API.post('/v1/me/passkeys/options');
+    let made;
+    try { made = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options.public_key) }) }
+    catch { throw Object.assign(new Error('passkey'), { say: '没有创建通行密钥：操作被取消，或这台设备不支持。' }) }
+    return API.post('/v1/me/passkeys', { challenge_id: options.challenge_id, ...(label ? { label } : {}), credential: { id: made.id, rawId: b64(made.rawId), type: 'public-key',
+      response: { clientDataJSON: b64(made.response.clientDataJSON), attestationObject: b64(made.response.attestationObject) } } });
+  }
+  const passkeys = () => typeof PublicKeyCredential === 'function' && typeof PublicKeyCredential.parseCreationOptionsFromJSON === 'function';
+  const codesBox = codes => secretBox('恢复码', codes.join('\n'), '每个只能用一次，请存到安全的地方。关掉后不再显示。');
+
+  function security(kind, anchor) {
+    let once = '', seed = null;
+    const views = {
+      async password() {
+        return `<form data-password>${input('当前密码', 'current', 'type="password" autocomplete="current-password" required')}
+          ${input('新密码（至少 10 个字符）', 'next', 'type="password" autocomplete="new-password" minlength="10" required')}
+          ${input('再输一次新密码', 'again', 'type="password" autocomplete="new-password" minlength="10" required')}
+          <div><button class="btn primary sm2">修改密码</button></div></form>${none('修改后，其他设备上的登录会退出。')}`;
+      },
+      async factors() {
+        const mfa = await API.get('/v1/me/mfa'), box = once;
+        once = '';
+        return box + '<h4>通行密钥</h4>' + list(mfa.passkeys.map(k => `<li><div>${esc(k.label || '通行密钥')}<small>添加于 ${time(k.created_at)}${k.last_used_at ? ' · 上次使用 ' + time(k.last_used_at) : ''}</small></div>
+            <button type="button" class="btn sm2" data-drop-key="${k.id}">删除</button></li>`), '还没有通行密钥。用指纹、面容或安全密钥登录，不用输密码。') +
+          (passkeys() ? `<form data-add-key><div class="amrow">${input('名称', 'label', 'maxlength="100" placeholder="例如：我的笔记本"')}<button class="btn primary sm2">添加通行密钥</button></div></form>` : none('当前浏览器不支持添加通行密钥。')) +
+          '<h4>验证器 App</h4>' + (seed ? `<div class="amcode"><span class="small muted">在验证器 App 里手动输入这个密钥，或在手机上 <a class="link" href="${esc(seed.otpauth_uri)}">直接打开</a>。</span><code data-once>${esc(seed.secret)}</code><div><button type="button" class="btn sm2" data-copy>复制</button></div>
+            <form data-totp><div class="amrow">${input('App 显示的 6 位数字', 'code', 'inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" required')}<button class="btn primary sm2">确认</button></div></form></div>`
+            : mfa.totp_enabled ? `<ul><li><div>已启用<small>登录时要输入 6 位数字</small></div><button type="button" class="btn sm2" data-drop-totp>停用</button></li></ul>`
+              : `<div class="amrow">${none('登录时多输一次 6 位数字。')}<button type="button" class="btn sm2" data-add-totp>启用</button></div>`) +
+          (mfa.totp_enabled || mfa.passkeys.length ? `<h4>恢复码</h4><div class="amrow">${none('手机丢了也能登录。重新生成后旧的作废。')}<button type="button" class="btn sm2" data-codes>重新生成</button></div>` : '');
+      },
+      async sessions() {
+        const rows = await API.get('/v1/me/sessions');
+        return list(rows.map(s => `<li><div>${esc(browser(s.user_agent))}<small>${s.client_ip_prefix ? esc(s.client_ip_prefix) + ' · ' : ''}最近使用 ${time(s.last_seen_at)}</small></div>
+            ${s.current ? '<span class="amst running">当前</span>' : `<button type="button" class="btn sm2" data-drop-session="${s.id}">退出</button>`}</li>`), '没有有效会话。') +
+          (rows.length > 1 ? '<div><button type="button" class="btn sm2 danger" data-drop-others>退出其他所有会话</button></div>' : '');
+      },
+    };
+    const ui = open({ password: '修改密码', factors: '通行密钥与两步验证', sessions: '已登录的会话' }[kind], anchor, null, () => views[kind]());
+    const signedOn = reply => { if (reply?.csrf_token) LIVE.csrf = reply.csrf_token; if (reply?.recovery_codes?.length) once = codesBox(reply.recovery_codes); refresh(); void ui.load() };
+    ui.body.addEventListener('submit', async e => {
+      e.preventDefault();
+      const form = e.target, get = name => String(new FormData(form).get(name) || '');
+      if (form.matches('[data-password]')) {
+        if (get('next') !== get('again')) return ui.say('两次输入的新密码不一样。');
+        const done = await ui.act(() => changePassword(get('current'), get('next')), { 422: '新密码太常见，或和用户名、邮箱太像，请换一个。' });
+        if (done && ui.alive()) { LIVE.csrf = null; close(); toast('密码已修改'); refresh() }
+      } else if (form.matches('[data-add-key]')) {
+        const reply = await ui.act(() => enroll(get('label').trim()));
+        if (reply && ui.alive()) signedOn(reply);
+      } else if (form.matches('[data-totp]')) {
+        const reply = await ui.act(() => API.post('/v1/me/totp/confirm', { code: get('code') }), { 401: '数字不对，请等下一组再试。', 422: '数字不对，请等下一组再试。' });
+        if (reply && ui.alive()) { seed = null; signedOn(reply) }
+      }
+    });
+    ui.body.addEventListener('click', async e => {
+      const b = e.target.closest('button');
+      if (!b || b.form) return;
+      const d = b.dataset, remove = async (path, ask, table) => {
+        if (ask && !confirm(ask)) return;
+        if (await ui.act(async () => { await API.req('DELETE', path); return true }, table) && ui.alive()) { LIVE.csrf = null; refresh(); void ui.load() }
+      };
+      if ('copy' in d) return copy(ui);
+      if (d.dropKey) return remove('/v1/me/passkeys/' + d.dropKey, '删除这个通行密钥？');
+      if ('dropTotp' in d) return remove('/v1/me/totp', '停用验证器？之后登录只需要密码。');
+      if (d.dropSession) return remove('/v1/me/sessions/' + d.dropSession);
+      if ('dropOthers' in d) return remove('/v1/me/sessions?keep_current=true', '退出其他所有会话？');
+      if ('addTotp' in d) { const made = await ui.act(() => API.post('/v1/me/totp')); if (made && ui.alive()) { seed = made; void ui.load() } }
+      if ('codes' in d) { const made = await ui.act(() => API.post('/v1/me/recovery-codes')); if (made && ui.alive()) { once = codesBox(made.recovery_codes); void ui.load() } }
+    });
+    void ui.load();
+  }
+  return { device, security, close };
+}
+
+export function browser(agent) {
+  const text = String(agent || '');
+  const name = /Edg\//.test(text) ? 'Edge' : /OPR\//.test(text) ? 'Opera' : /Firefox\//.test(text) ? 'Firefox' : /Chrome\//.test(text) ? 'Chrome' : /Safari\//.test(text) ? 'Safari' : '';
+  const os = /iPhone|iPad/.test(text) ? 'iOS' : /Android/.test(text) ? 'Android' : /Windows/.test(text) ? 'Windows' : /Mac OS X/.test(text) ? 'macOS' : /Linux/.test(text) ? 'Linux' : '';
+  return [name, os].filter(Boolean).join(' · ') || text.slice(0, 60) || '未知浏览器';
+}
