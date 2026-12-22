@@ -15270,7 +15270,7 @@ export interface components {
             updated_at: string;
         };
         /** @enum {string} */
-        NoticeKind: "task.waiting" | "task.failed" | "task.done" | "message.question" | "approval.requested" | "memory.question" | "trigger.disabled" | "workflow.notice" | "research.notice" | "connector.tools_changed" | "digest.ready";
+        NoticeKind: "task.waiting" | "task.failed" | "task.done" | "message.question" | "approval.requested" | "memory.question" | "trigger.disabled" | "workflow.notice" | "research.notice" | "connector.tools_changed" | "learning.exam.due" | "digest.ready";
         /** NoticeReply */
         NoticeReply: {
             /**
@@ -15303,6 +15303,8 @@ export interface components {
             bot_id?: string | null;
             /** Connector Change Id */
             connector_change_id?: string | null;
+            /** Exam Plan Id */
+            exam_plan_id?: string | null;
             /** Conversation Id */
             conversation_id?: string | null;
             /** Digest Id */

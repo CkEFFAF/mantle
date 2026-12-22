@@ -100,6 +100,7 @@ def main() -> None:
         "learning-due.js",
         "learning-practice.js",
         "learning-quiz.js",
+        "learning-exam-plans.js",
         "learning-exam.js",
         "learning-overview.js",
         "learning-site.js",

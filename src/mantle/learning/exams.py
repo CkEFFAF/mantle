@@ -254,41 +254,20 @@ class Exams:
                     chosen.append(qid)
             book_id = previous.book_id
         else:
-            if book_id is None:
-                raise InvalidLearning("book_id")
-            pool = await self.store.questions(
-                ctx, book_id, chapter_idx=chapter_idx if kind == "chapter" else None
-            )
             if kind == "chapter":
+                if book_id is None:
+                    raise InvalidLearning("book_id")
                 if chapter_idx is None:
                     raise InvalidLearning("chapter_idx")
+                pool = await self.store.questions(ctx, book_id, chapter_idx=chapter_idx)
                 chosen = [q.id for q in pool][:5]
-            elif kind == "periodic":
-                # Manual periodic exams draw only existing due cards for this book.
-                due = {
-                    n.id: i
-                    for i, (n, card, _) in enumerate(await self.practice.due(ctx, None, 5000))
-                    if card is not None
-                }
-                eligible = [q for q in pool if q.node_id in due]
-                eligible.sort(key=lambda q: due[q.node_id] if q.node_id is not None else len(due))
-                chosen = [q.id for q in eligible[:6]]
-                if not chosen:
-                    raise InvalidLearning("due_questions")
             else:
-                levels = {m.node_id: m.level for m in await self.practice.mastery(ctx, None)}
-                plain = sorted(
-                    (q for q in pool if q.type != "case"),
-                    key=lambda q: (
-                        q.type not in preferred_types,
-                        levels.get(q.node_id, 0) if q.node_id else 5,
-                        str(q.id),
-                    ),
+                picked = await self.choose(
+                    ctx, kind, book_id, count if kind == "comprehensive" else 6, preferred_types
                 )
-                cases = [q for q in pool if q.type == "case"]
-                chosen = [q.id for q in plain][: max(1, count - (1 if cases else 0))] + [
-                    q.id for q in cases[:1]
-                ]
+                if not picked and kind == "periodic":
+                    raise InvalidLearning("due_questions")
+                chosen = [q.id for q in picked]
         if not chosen:
             raise InvalidLearning("questions")
         config: JsonObject = {"allow_hints": allow_hints, "count": len(chosen)}
@@ -304,6 +283,61 @@ class Exams:
             config["retry_of"] = str(retry_of)
         return await self.store.save_session(
             ctx, ExamSession(self._ids(), kind, tuple(chosen[:30]), book_id, config), self._now()
+        )
+
+    async def choose(
+        self,
+        ctx: TenantContext,
+        kind: Literal["comprehensive", "periodic"],
+        book_id: UUID | None,
+        count: int,
+        preferred_types: tuple[str, ...] = (),
+        *,
+        fill: bool = False,
+    ) -> list[Question]:
+        """Pick questions from one book, or from every book in use when ``book_id`` is None.
+
+        A periodic exam asks about points due for review. ``fill`` tops it up with the weakest
+        other points, so a sprint has something to ask every day.
+        """
+        pool = await (
+            self.store.all_questions(ctx) if book_id is None else self.store.questions(ctx, book_id)
+        )
+        levels = {m.node_id: m.level for m in await self.practice.mastery(ctx, None)}
+
+        def weakness(q: Question) -> tuple[bool, int, str]:
+            level = levels.get(q.node_id, 0) if q.node_id else 5
+            return q.type not in preferred_types, level, str(q.id)
+
+        plain = sorted((q for q in pool if q.type != "case"), key=weakness)
+        if kind == "comprehensive":
+            cases = [q for q in pool if q.type == "case"][:1]
+            return plain[: max(1, count - len(cases))] + cases
+        due = {
+            n.id: i
+            for i, (n, card, _) in enumerate(await self.practice.due(ctx, None, 5000))
+            if card is not None
+        }
+        ready = [(due[q.node_id], q) for q in pool if q.node_id in due and q.node_id is not None]
+        chosen = [q for _, q in sorted(ready, key=lambda pair: pair[0])][:count]
+        if fill:
+            taken = {q.id for q in chosen}
+            chosen += [q for q in plain if q.id not in taken][: count - len(chosen)]
+        return chosen
+
+    async def open(
+        self,
+        ctx: TenantContext,
+        kind: Literal["comprehensive", "periodic"],
+        book_id: UUID | None,
+        questions: list[Question],
+        config: JsonObject,
+    ) -> ExamSession:
+        ids = tuple(q.id for q in questions[:30])
+        return await self.store.save_session(
+            ctx,
+            ExamSession(self._ids(), kind, ids, book_id, {**config, "count": len(ids)}),
+            self._now(),
         )
 
     async def _running(
@@ -521,7 +555,11 @@ class Exams:
                     raise LearningConflict(session.version)
             value = earned_total / question.parts
             total += value
-            for bucket, key in ((by_type, question.type), (by_chapter, str(question.chapter_idx))):
+            # Chapter numbers repeat across books, so an exam over several books names both.
+            chapter = str(question.chapter_idx)
+            if session.book_id is None:
+                chapter = f"{question.book_id}:{chapter}"
+            for bucket, key in ((by_type, question.type), (by_chapter, chapter)):
                 bucket.setdefault(key, [0.0, 0.0])
                 bucket[key][0] += value
                 bucket[key][1] += 1

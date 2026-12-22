@@ -72,6 +72,12 @@ _CHANGE = """
 # A job can run after its subject has changed. Check it again inside the
 # transaction that holds the per-owner lock and completes the job.
 _LIVE = {
+    # Not when the user already started it, or turned the plan off.
+    "learning": """
+        SELECT 1 FROM public.learn_exam_plans
+        WHERE owner_id=$1 AND id=$2 AND enabled AND due_at IS NOT NULL
+        FOR SHARE
+    """,
     "connector": """
         SELECT 1 FROM public.connector_tool_changes
         WHERE owner_id=$1 AND owner_kind='user' AND id=$2 AND NOT acknowledged

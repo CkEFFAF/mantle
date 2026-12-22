@@ -1,6 +1,7 @@
 """Dispatch private duty jobs separately from low-latency chat routing."""
 
 import asyncio
+from contextlib import suppress
 from datetime import timedelta
 from uuid import UUID
 
@@ -34,6 +35,7 @@ from mantle.substrate.duties_protocol import (
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job, JobDraft
+from mantle.substrate.learning_exam_plans_protocol import EXAM_DUE
 from mantle.substrate.learning_protocol import LearningConflict, LearningNotFound
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.protocol import UnitOfWork
@@ -52,6 +54,7 @@ from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from .learning_duties import LearningDuties
 from .model_router import RouterCaller, process_router
+from .routes.learning_exam_plans import build_plans
 from .skills import duty_guidance
 
 
@@ -59,7 +62,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
     clock: Clock = app.state.supervision_clock
     ids: IdSource = app.state.supervision_ids
     events = PostgresEventLog(database, clock)
-    jobs = PostgresJobQueue(database, kinds=(DUTY_RUN, REMINDER_WAKE))
+    jobs = PostgresJobQueue(database, kinds=(DUTY_RUN, REMINDER_WAKE, EXAM_DUE))
     store = PostgresDutyStore(database, events)
     worker = Worker(jobs, clock, execution_seconds=630)
 
@@ -71,6 +74,19 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
     conversations = PostgresConversationStore(database, events)
     tasks = PostgresTaskStore(database, events)
     reminder_bots = PostgresBotStore(database, events)
+
+    @worker.job_handler(EXAM_DUE)
+    async def exam_due(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("An exam plan requires an owner")
+        ctx = background_principal(job.owner_id).tenant()
+        with suppress(LearningNotFound):  # The plan or its book was removed meanwhile.
+            await build_plans(database, clock, ids).fire(
+                ctx,
+                UUID(job.payload["plan"]),
+                int(job.payload["version"]),
+                int(job.payload["at"]),
+            )
 
     @worker.job_handler(REMINDER_WAKE)
     async def wake(job: Job) -> None:

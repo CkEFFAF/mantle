@@ -788,6 +788,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             f"PostgresExamStore.{op}"
             for op in (
                 "questions",
+                "all_questions",
                 "get_question",
                 "save_question",
                 "get_session",
@@ -798,6 +799,10 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "get_attempt",
                 "review_attempt",
             )
+        }
+        | {  # test_learning_exam_plans.py
+            f"PostgresExamPlanStore.{op}"
+            for op in ("list_plans", "get_plan", "save_plan", "fire", "clear_due")
         }
         | {"PostgresAutomationOverviewStore.overview"}  # test_automation_overview_store.py
         | {  # test_workspace_store.py

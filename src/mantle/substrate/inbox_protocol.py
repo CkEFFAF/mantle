@@ -28,6 +28,7 @@ type NoticeKind = Literal[
     "workflow.notice",
     "research.notice",
     "connector.tools_changed",
+    "learning.exam.due",
     "digest.ready",
 ]
 type Change = Literal["read", "unread", "snooze", "resume"]
@@ -96,6 +97,7 @@ class NoticeSource(Model):
     workflow_step_id: UUID | None = None
     research_firing_id: UUID | None = None
     connector_change_id: UUID | None = None
+    exam_plan_id: UUID | None = None
     event_id: int | None = None
 
 
@@ -148,6 +150,7 @@ class Intent(Model):
             or self.source.workflow_step_id
             or self.source.research_firing_id
             or self.source.connector_change_id
+            or self.source.exam_plan_id
             or self.source.digest_id
         )
         if target is None:

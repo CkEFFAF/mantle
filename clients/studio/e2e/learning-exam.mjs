@@ -25,7 +25,8 @@ try {
     '/v1/learning/graph':{nodes:[],memberships:[],links:[],suggestions:[]},
   }
   const files={'/':'index.html','/studio/app.css':'app.css','/studio/app.js':'app.js'}
-  let run,hold,conflict=false
+  let run,hold,conflict=false,plans=[]
+  const plan={at_time:'20:00',minutes:10,weekday:6,book_id:null,target_date:null,next_due_at:'2030-06-23T12:00:00Z',due_at:null,due_count:0}
   await page.route('**/*',async route=>{
     const req=route.request(),{origin,pathname:path,searchParams:q}=new URL(req.url())
     if (origin!=='https://mantle.invalid') return route.abort()
@@ -49,12 +50,26 @@ try {
           authors:[],review:'ok',version:1,revision:1}]})
       if (part==='questions') return ok(q.get('book')==='a'?(q.get('status')==='draft'?[draft]:qs):[])
       if (part==='exam/sessions') return ok(history)
+      if (part==='exam/plans') return ok(plans)
       if (part==='exam/sessions/'+run?.id) return ok(run)
       return ok(data[path]??[])
     }
     writes.push({part,body,csrf:req.headers()['x-csrf-token']})
     if (conflict) {conflict=false;return route.fulfill({status:409,json:{error:{message:'private-error'}}})}
     if (part==='questions/draft/status') return ok({...draft,status:'approved',version:3})
+    if (/^exam\/plans\/(quiz|sprint)$/.test(part)) {
+      const kind=part.split('/')[2],{version=0,...rest}=body
+      const saved={...plan,...rest,id:'plan-'+kind,kind,version:version+1}
+      plans=[...plans.filter(p=>p.kind!==kind),saved]
+      return ok(saved)
+    }
+    if (part==='exam/plans/plan-quiz/start') {
+      const q=(id,book)=>({...qs[0],...option('跨书题'+id),type:'single',body:option('跨书题'+id),id,book_id:book,hint_count:0})
+      plans=plans.map(p=>({...p,due_at:null,due_count:0}))
+      run={id:'cross',book_id:null,version:1,kind:'periodic',state:'running',question_count:2,config:{plan:'quiz',allow_hints:true},
+        questions:[q('x1','a'),q('x2','b')],progress:['x1','x2'].map(question_id=>({question_id,sub_idx:0,hints_used:0,tries:0,score:0,final:false}))}
+      return ok(run)
+    }
     if (part==='exam/sessions') {
       run={id:'test'+history.length,book_id:'a',version:1,kind:body.kind,state:'running',question_count:1,
         config:{chapter_idx:body.chapter_idx,allow_hints:body.allow_hints!==false},questions:qs,progress:[0,1].map(sub_idx=>({
@@ -139,6 +154,29 @@ try {
   await panel.locator('.qresult').waitFor()
   assert.ok(writes.at(-1).part.endsWith('/finish'))
   await tab('per')
+  const card=panel.locator('.pcard').first()
+  await card.getByText('还没有安排').waitFor()
+  await card.locator('summary').click()
+  await card.locator('[data-plan-field=weekday]').selectOption('daily')
+  await card.locator('[data-plan-field=at]').fill('07:30')
+  await card.locator('[data-exam=plan]').click();await has('已安排，下次')
+  const {time_zone,...planned}=writes.at(-1).body
+  assert.ok(time_zone)
+  assert.deepEqual(planned,{enabled:true,at_time:'07:30',minutes:10})
+  await panel.locator('.pcard').nth(2).locator('summary').click()
+  await panel.locator('.pcard').nth(2).locator('[data-exam=plan]').click();await has('请选择考试日期')
+  await panel.locator('[data-plan-field=date]').fill('2030-07-01')
+  await panel.locator('.pcard').nth(2).locator('[data-exam=plan]').click();await has('已安排，下次')
+  assert.equal(writes.at(-1).body.target_date,'2030-07-01')
+  assert.equal(writes.at(-1).body.book_id,'a')
+  plans=plans.map(p=>p.kind==='quiz'?{...p,due_at:'2030-06-16T12:00:00Z',due_count:2}:p)
+  await click('reload');await tab('per');await has('有 2 题在等你')
+  await click('planStart');await has('跨书题x1')
+  assert.equal(writes.at(-1).part,'exam/plans/plan-quiz/start')
+  await panel.locator('.qhead').getByText('教材a').waitFor()
+  await click('back');await tab('per')
+  assert.equal(await panel.getByText('有 2 题在等你').count(),0)
+  await panel.locator('summary').filter({hasText:'只安排一次'}).click()
   await panel.locator('[data-ex-field=when]').fill('2030-06-19T20:00')
   await click('schedule');await has('已在个人日历')
   assert.equal(writes.at(-1).body.kind,'study')

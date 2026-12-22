@@ -207,6 +207,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.learning_content_protocol",
     "mantle.** -> mantle.substrate.learning_practice_protocol",
     "mantle.** -> mantle.substrate.learning_exam_protocol",
+    "mantle.** -> mantle.substrate.learning_exam_plans_protocol",
     "mantle.** -> mantle.substrate.learning_marks_protocol",
     "mantle.** -> mantle.substrate.learning_research_protocol",
     "mantle.** -> mantle.substrate.automation_overview_protocol",

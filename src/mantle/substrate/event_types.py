@@ -116,6 +116,11 @@ class _LearningDuePayload(_UserPayload):
     count: int = Field(ge=1)
 
 
+class _ExamDuePayload(_UserPayload):
+    plan_id: UUID
+    count: int = Field(ge=1, le=30)
+
+
 class _MemoryRequestPayload(_UserPayload):
     bot_id: UUID
     run_id: UUID
@@ -505,6 +510,7 @@ _EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
         "memory.proposal.decided": _SpaceProposalPayload,
         "memory.maintained": _MaintainedPayload,
         "learning.review.due": _LearningDuePayload,
+        "learning.exam.due": _ExamDuePayload,
         "memory.sensitive_requested": _MemoryRequestPayload,
         "memory.sensitive_decided": _MemoryDecisionPayload,
         "memory.created": _MemoryPayload,

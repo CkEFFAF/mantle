@@ -58,6 +58,7 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "connector.changed",
         "bot.connector.changed",
         "connector.tools_changed",
+        "learning.exam.due",
         "user.registered",
         "user.verified",
         "user.approved",

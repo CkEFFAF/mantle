@@ -30,6 +30,13 @@ _QS = (
     "SELECT " + _Q + " FROM public.learn_questions WHERE owner_id=$1 AND book_id=$2"
     " AND status=ANY($3::text[]) AND ($4::integer IS NULL OR chapter_idx=$4) ORDER BY chapter_idx, created_at, id LIMIT 500"
 )
+_QS_ALL = (
+    "SELECT q.id,q.book_id,q.chapter_idx,q.node_id,q.type,q.body,q.answer,q.hints,q.explain,"
+    "q.status,q.source,q.version FROM public.learn_questions q JOIN public.learn_books b"
+    " ON b.owner_id=q.owner_id AND b.owner_kind=q.owner_kind AND b.id=q.book_id"
+    " WHERE q.owner_id=$1 AND q.status='approved' AND b.status<>'archived'"
+    " ORDER BY q.book_id, q.chapter_idx, q.created_at, q.id LIMIT 2000"
+)
 _Q_GET = "SELECT " + _Q + " FROM public.learn_questions WHERE owner_id=$1 AND id=$2"
 _Q_NEW = (
     "INSERT INTO public.learn_questions(owner_kind,owner_id,id,book_id,chapter_idx,node_id,type,body,"
@@ -169,6 +176,11 @@ class PostgresExamStore:
                 raise LearningNotFound
             rows = await conn.fetch(_QS, ctx.user_id, book_id, list(statuses), chapter_idx)
         return [_question(r) for r in rows]
+
+    @tenant_query
+    async def all_questions(self, ctx: TenantContext) -> list[Question]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            return [_question(r) for r in await conn.fetch(_QS_ALL, ctx.user_id)]
 
     @tenant_query
     async def get_question(self, ctx: TenantContext, question_id: UUID) -> Question:

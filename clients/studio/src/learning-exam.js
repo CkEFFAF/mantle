@@ -49,13 +49,18 @@ function examTime(m) {
   return `<span class="small muted" style="margin-left:auto">开始于 ${esc(new Date(s.started_at).toLocaleTimeString('zh-CN'))}</span>`;
 }
 function examNode(m,id) {
-  return LEARN.graphs.get(m.space)?.nodes.find(n=>n.id===id);
+  // An exam over several books also asks about points of other spaces.
+  for (const graph of [LEARN.graphs.get(m.space),...LEARN.graphs.values()]) {
+    const found=graph?.nodes.find(n=>n.id===id);
+    if (found) return found;
+  }
 }
 function examChapter(m,idx) {
   return m.chapters.find(c=>c.idx===idx);
 }
 function examTitle(m,s) {
   const name=examChapter(m,s.config?.chapter_idx)?.title;
+  if (s.config?.plan) return examPlanNames[s.config.plan]||'定期考核';
   return s.kind==='chapter' && name?name:examKind[s.kind]||'考核';
 }
 function checkExamQuestion(q,m,status) {
@@ -68,14 +73,17 @@ function checkExamQuestion(q,m,status) {
   return Array.isArray(subs) && subs.length>=2 && subs.length<=4 &&
     subs.every(c=>c && c.type!=='case' && Object.hasOwn(QT,c.type) && typeof c.q==='string');
 }
-const isExamSession=(s,m)=>readerId(s?.id) && s.book_id===m.bookId && Object.hasOwn(examKind,s.kind)
+const isExamSession=(s,m)=>readerId(s?.id) && (s.book_id===m.bookId || s.book_id===null && s.kind!=='chapter') && Object.hasOwn(examKind,s.kind)
   && validReaderVersion(s.version) && s.config && ['running','finished'].includes(s.state);
 function installRun(m,s,expected) {
   if (!isExamSession(s,m) || (expected && s.id!==expected)) throw Error();
   const parts=[];
   if (s.state==='running') {
     if (!Array.isArray(s.questions) || !s.questions.length || s.question_count!==s.questions.length ||
-        !Array.isArray(s.progress) || !s.questions.every(q=>checkExamQuestion(q,m,'approved') || checkExamQuestion(q,m,'retired'))) throw Error();
+        !Array.isArray(s.progress) || !s.questions.every(q=>{
+          const from=s.book_id===null && examBooks().some(b=>b.id===q?.book_id)?{bookId:q.book_id}:m;
+          return checkExamQuestion(q,from,'approved') || checkExamQuestion(q,from,'retired');
+        })) throw Error();
     for (const root of s.questions) {
       const subs=root.type==='case'?root.body.subs:null;
       for (const [idx,q] of (subs?subs.map(body=>({...root,body,type:body.type,hint_count:body.hint_count})):[root]).entries()) {
@@ -105,9 +113,9 @@ async function loadExamData(m,sessionId=null) {
   paintLiveExam(m);
   try {
     const root='/v1/learning/';
-    const [book,bank,history,session]=await Promise.all([
+    const [book,bank,history,session,plans]=await Promise.all([
       API.get(root+'books/'+m.bookId),API.get(root+'questions?book='+m.bookId+'&status=approved'),
-      API.get(realExamsUrl),sessionId?API.get(realExamsUrl+'/'+sessionId):null]);
+      API.get(realExamsUrl),sessionId?API.get(realExamsUrl+'/'+sessionId):null,examPlansRead()]);
     if (!examCurrent(m) || seq!==m.seq) return;
     await learningOwner(m.owner);
     if (!examCurrent(m) || seq!==m.seq) return;
@@ -116,6 +124,10 @@ async function loadExamData(m,sessionId=null) {
         !bank.every(q=>checkExamQuestion(q,m,'approved')) || !Array.isArray(history)) throw Error();
     m.chapters=book.chapters.sort((a,b)=>a.idx-b.idx);
     m.questions=bank; m.history=history.filter(s=>isExamSession(s,m));
+    m.plans=plans; m.planForms={};
+    // Opened from the reminder, or simply by chance while one waits: show it first.
+    if (m.opening && !sessionId && m.tab==='ch' && plans?.some(p=>p.enabled && p.due_at)) m.tab='per';
+    m.opening=false;
     m.drafts=null; m.paused=false;
     if (sessionId) installRun(m,session,sessionId);
     else m.run=null;
@@ -154,13 +166,13 @@ function runCard(m) {
     ${root.type==='case'?`<div class="qcase"><p class="qcaseh">${esc(root.body.q)}</p>
     <p style="white-space:pre-wrap">${esc(root.body.scenario)}</p><span class="small muted">第 ${part.idx+1} / ${root.body.subs.length} 小题</span></div>`:''}
     <div class="qcard ${done?progress.score>=.8?'ok':'bad':''}"><div class="qhead"><span class="qtype">${esc(examLabel(q.type))}</span>
-    <span class="small muted" style="margin-left:auto">${pos+1} / ${parts.length}</span></div>
+    ${m.run.book_id===null?`<span class="small muted">${esc(examBooks().find(b=>b.id===q.book_id)?.title||'')}</span>`:''}    <span class="small muted" style="margin-left:auto">${pos+1} / ${parts.length}</span></div>
     <p class="qq">${esc(q.body.q)}</p><div data-exam-controls style="overflow:auto">${liveQuestionHtml(q,form,off)}</div>
     <div class="qhints">${part.hints.map(h=>`<div class="qhint">${ic('bulb',14)}${esc(h)}</div>`).join('')}</div>
     ${done?`<div class="qres ${result?.correct?'ok':'bad'}"><b>${result?esc(result.feedback):'已提交'} · ${examPct(progress.score)}</b>
       ${result?.reveal?quizRevealHtml(q,result.reveal):''}
       ${examReviewHtml(part)}
-      ${readableChapterForExam(m,q.chapter_idx)?examBtn('read','回到原文章节',q.chapter_idx,'link small'):''}</div>`:
+      ${q.book_id===m.bookId && readableChapterForExam(m,q.chapter_idx)?examBtn('read','回到原文章节',q.chapter_idx,'link small'):''}</div>`:
       progress.tries?`<p class="small badc">${esc(result?.feedback||'已作答一次')}，还可再试一次</p>${examReviewHtml(part)}`:''}
     <div class="qfoot">${done?next:`${hint?examBtn('hint','提示 '+progress.hints_used+'/'+q.hint_count,'','btn sm2',off || progress.hints_used>=q.hint_count):''}
       ${examBtn('give','看答案 · 记 0 分','','btn sm2',off)}${examBtn('answer','提交','','btn primary sm2',off)}`}</div></div></div>`;
@@ -176,15 +188,20 @@ function examBars(rows,label) {
     return `<div class="rbar"><span>${esc(label(key))}</span><i><b style="width:${pct}"></b></i><em>${pct}</em></div>`;
   }).join('') || '<span class="small muted">暂无数据</span>';
 }
+function examReportChapter(m,key) {
+  const [book,idx]=key.includes(':')?key.split(':'):[m.bookId,key];
+  if (book===m.bookId) return examChapter(m,+idx)?.title||'跨章题';
+  return (examBooks().find(b=>b.id===book)?.title||'其他教材')+(+idx>=0?' · 第 '+(+idx+1)+' 章':'');
+}
 function liveExamReport(m) {
   const s=m.run,r=s.report,pct=Math.round(s.score*100),weak=(r.weak||[]).filter(id=>examNode(m,id));
-  const groups=[['按章',r.by_chapter,k=>examChapter(m,+k)?.title||'跨章题'],['按知识点',r.by_node,k=>examNode(m,k)?.label||'未关联'],['按题型',r.by_type,examLabel]];
+  const groups=[['按章',r.by_chapter,k=>examReportChapter(m,k)],['按知识点',r.by_node,k=>examNode(m,k)?.label||'未关联'],['按题型',r.by_type,examLabel]];
   return `<div class="qresult"><div class="qrh">
     <svg viewBox="0 0 80 80" class="ringsc" aria-label="得分 ${pct}%"><circle cx="40" cy="40" r="32" class="rbg"/>
     <circle cx="40" cy="40" r="32" class="rfg ${pct>=80?'good':pct>=60?'mid':'low'}" pathLength="100" stroke-dasharray="${pct} 100" transform="rotate(-90 40 40)"/>
     <text x="40" y="46" text-anchor="middle">${pct}</text></svg><div><b>${esc(examTitle(m,s))}</b>
     <p class="small muted">${s.question_count} 题 · ${esc(r.minutes)} 分钟 · 提示 ${esc(r.hints)} 次${r.timed_out?' · 限时结束':''}</p>
-    ${weak.length?'薄弱点 '+weak.map(id=>examBtn('node',esc(examNode(m,id).label),id,'link')).join('、'):''}</div></div>
+    ${weak.length?'薄弱点 '+weak.map(id=>LEARN.graphs.get(m.space)?.nodes.some(n=>n.id===id)?examBtn('node',esc(examNode(m,id).label),id,'link'):esc(examNode(m,id).label)).join('、'):''}</div></div>
     <div class="rgrid">${groups.map(([title,rows,label])=>`<div><b class="small">${title}</b>${examBars(rows,label)}</div>`).join('')}</div>
     <div class="qfoot">${s.score<1?examBtn('retry','只重做错题'):''}
       ${weak.length?examBtn('queue','薄弱点加入复习','','btn sm2',m.queued===s.id):''}
@@ -192,7 +209,7 @@ function liveExamReport(m) {
 }
 function liveExamDraft(q) {
   const parts=q.type==='case'?q.body.subs.map((body,i)=>({...q,body,type:body.type,answer:q.answer?.[i],explain:body.explain||''})):[q];
-  return `<details class="qcard"><summary>${esc(examLabel(q.type))} · ${esc(q.body.q)}</summary>
+  return `<details class="qcard" data-exam-draft="${esc(q.id)}" ${q.open?'open':''}><summary>${esc(examLabel(q.type))} · ${esc(q.body.q)}</summary>
     ${q.type==='case'?esc(q.body.scenario):''}
     ${parts.map(item=>`<p class="qq">${esc(item.body.q)}</p>${liveQuestionHtml(item,{},true)}
       ${quizRevealHtml(item,{answer:item.answer,explain:item.explain,outcomes:item.body.outcomes,points:item.body.points})}`).join('')}
@@ -227,19 +244,6 @@ function examComprehensive(m) {
     <label class="chk"><input type="checkbox" data-ex-field="timed" ${m.timed?'checked':''}>限时 20 分钟，到时未完成的题目计 0 分</label>
     <label class="chk"><input type="checkbox" data-ex-field="hints" ${m.hints?'checked':''}>允许提示，每次扣本题 15%</label>
     <div class="qfoot">${examBtn('comprehensive','开始综合考核','','btn primary sm2',!m.questions.length)}</div></div>`;
-}
-function examPeriodic(m) {
-  const previous=m.history.filter(s=>s.kind==='periodic' && s.state==='finished');
-  return `<div class="exset"><div class="pcards">
-    <div class="pcard due"><b>本周小测</b><span class="small muted">本书到期知识点 · 最多 6 题</span>${examBtn('periodic','现在就做','','btn primary sm2',!m.questions.length)}</div>
-    <div class="pcard"><b>月度综合</b><span class="small muted">跨章节复习 · 最多 16 题</span>${examBtn('monthly','开始综合考核','','btn sm2',!m.questions.length)}</div>
-    <div class="pcard"><b>考前冲刺</b><span class="small muted">先看最近一次的薄弱点</span>${examBtn('tab','查看记录','log')}</div></div>
-    <div class="exf"><select data-ex-field="plan" class="chip" aria-label="日程类型">${['本周小测','月度综合','考前冲刺'].map(plan=>`<option ${plan===m.plan?'selected':''}>${plan}</option>`).join('')}</select>
-    <input type="datetime-local" class="field" style="width:auto;max-width:100%" aria-label="考核时间" data-ex-field="when" value="${esc(m.when||'')}">
-    <select class="chip" aria-label="时长" data-ex-field="minutes">${[5,10,20].map(n=>`<option value="${n}" ${n===(m.minutes||10)?'selected':''}>${n} 分钟</option>`).join('')}</select>
-    ${examBtn('schedule','加入日历')}</div>
-    <p class="small muted">只创建一次学习日程，提前 10 分钟提醒。到时请手动开始考核。</p>
-    ${previous.length?examBars(Object.fromEntries(previous.slice(0,6).map(s=>[s.id,[s.score,1]])),id=>examDay(previous.find(s=>s.id===id).finished_at)):''}</div>`;
 }
 function examHistory(m) {
   return m.history.length?`<div style="overflow:auto"><table class="ptab"><thead><tr><th>日期</th><th>考核</th><th>题数</th><th>得分</th><th>薄弱点</th></tr></thead>
@@ -277,6 +281,7 @@ PANEL_EXTRA.exam=()=>{
   if (!examCurrent(liveExam)) {
     const b=books.find(x=>x.id===reader?.book?.id)||books.find(x=>x.space_id===S.lc)||books[0];
     const m=newExamState(b);
+    m.opening=true;
     queueMicrotask(()=>{if (examCurrent(m) && !m.seq) void loadExamData(m)});
   }
   return `<div class="pad exam" data-live-exam style="overflow-wrap:anywhere" ${liveExam.busy?'inert':''}>${examContent(liveExam)}</div>`;
@@ -330,6 +335,7 @@ function examStartBody(m,act,value) {
   if (act==='again') {
     const {kind,config:c}=m.run;
     if (kind==='chapter') return {...base,kind,chapter_idx:c.chapter_idx};
+    if (m.run.book_id===null) delete base.book_id;
     if (kind==='periodic') return {...base,kind};
     return {...base,kind,count:Math.max(4,Math.min(16,c.requested_count||c.count||8)),
       preferred_types:c.preferred_types||[],allow_hints:c.allow_hints!==false,timed:c.time_limit_seconds===1200};
@@ -452,6 +458,8 @@ async function examWrite(m,act,value) {
         all_day:false,remind_minutes:[10]});
       if (!readerId(event?.id)) throw Error();
       m.when='';m.notice='已在个人日历中创建一次学习日程';
+    } else if (act==='plan') {
+      await examPlanSave(m,value,valid);
     } else if (act==='queue') {
       const ids=[...new Set(m.run.report.weak.filter(k=>examNode(m,k)))];
       for (const node of ids) {
@@ -464,10 +472,12 @@ async function examWrite(m,act,value) {
       if (currentPractice()?.space===m.space) void reloadPractice(currentPractice());
     } else {
       const session=act==='finish'?await API.post(path+'/finish',{version:m.run.version}):
+        act==='planStart'?await API.post(examPlansUrl+'/'+value+'/start',{}):
         await API.post(realExamsUrl,examStartBody(m,act,value));
       await learningOwner(m.owner);
       if (!valid()) return;
       installRun(m,session,act==='finish'?id:null);
+      if (act==='planStart') m.plans=m.plans?.map(p=>p.id===value?{...p,due_at:null,due_count:0}:p);
       if (act==='finish' && currentPractice()?.space===m.space) void reloadPractice(currentPractice());
     }
   } catch (e) {
@@ -475,7 +485,7 @@ async function examWrite(m,act,value) {
     if ([401,403,404].includes(e.status)) {
       Object.assign(m,{run:null,parts:[],drafts:null,history:[],paused:true,error:'考核不可用，请刷新后核对'});
     } else if (e.status===422) {
-      m.error=act==='periodic'?'本书没有与到期知识点匹配的已采用题目':'请核对输入与可用题目后重试';
+      m.error=act==='planStart'?'现在没有可考的题目：先采用考题，或等知识点到期':act==='periodic'?'本书没有与到期知识点匹配的已采用题目':'请核对输入与可用题目后重试';
     } else {
       m.paused=true;
       m.error=e.status===409?'考核状态已变化，请刷新后继续':'未能确认结果，请先刷新核对，系统不会自动重发';
@@ -508,6 +518,7 @@ document.addEventListener('click',e=>{
   if (act==='reload') return void loadExamData(m,m.run?.id);
   if (m.loading||m.paused) return;
   if (act==='tab'||act==='back') {
+    m.opening=false;
     m.tab=act==='back'?m.tab:value;
     m.run=null;m.drafts=null;m.parts=[];
   } else if (act==='resume') {

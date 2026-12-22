@@ -35,6 +35,7 @@ _LABELS: dict[NoticeKind, tuple[Priority, str]] = {
     "workflow.notice": ("normal", "Workflow update"),
     "research.notice": ("normal", "Research update"),
     "connector.tools_changed": ("normal", "Connector tools changed"),
+    "learning.exam.due": ("normal", "A practice quiz is ready"),
     "trigger.disabled": ("high", "Trigger disabled after five failures"),
 }
 
@@ -218,6 +219,9 @@ class Attention:
             kind = "connector.tools_changed"
             body = "Review the updated tools in connector settings before enabling them."
             source = NoticeSource(connector_change_id=target)
+        elif entity == "learning":
+            kind = "learning.exam.due"
+            source = NoticeSource(exam_plan_id=target, event_id=event_id)
         elif entity == "research":
             kind = "research.notice"
             body = "A research rule has an update. Review it in your research workspace."

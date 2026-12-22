@@ -25,7 +25,7 @@ const priority = ['urgent', 'high', 'normal', 'low']
 const icons = {
   'task.done': CircleCheck, 'task.failed': CircleAlert, 'task.waiting': BellRing,
   'message.question': MessageCircleQuestion, 'approval.requested': ShieldCheck, 'memory.question': ListChecks,
-  'digest.ready': Inbox, 'trigger.disabled': ShieldCheck, 'workflow.notice': ListChecks, 'research.notice': FlaskConical, 'connector.tools_changed': ListChecks,
+  'digest.ready': Inbox, 'trigger.disabled': ShieldCheck, 'workflow.notice': ListChecks, 'research.notice': FlaskConical, 'connector.tools_changed': ListChecks, 'learning.exam.due': ListChecks,
 }
 
 function Destination({ row }: { row: Notice }) {
@@ -83,7 +83,7 @@ export function Entry({ row, view, label, user }: { row: Notice; view: View; lab
       <div className={styles.summary}>
         <h3>{!row.read_at && <span className={styles.dot} role="img" aria-label={t('inbox.new')} />}
           {row.kind === 'approval.requested' && row.title === 'Bot approval needed'
-            ? t('inbox.botApproval') : t(`inbox.kind.${row.kind.replace('.', '_')}`)}
+            ? t('inbox.botApproval') : t(`inbox.kind.${row.kind.replace(/\./g, '_')}`)}
         </h3>
         <time dateTime={row.updated_at}>{formatTime(row.updated_at, i18n.language, zone)}</time>
       </div>
