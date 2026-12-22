@@ -103,6 +103,7 @@ export function mount(root,{cache,active,uid,workspace,API,esc,mgH,spaces,bots})
     root.textContent='账号状态已变化，请重新打开设置。';
   });
   const compact=Array.from(document.head.querySelectorAll('style')).some(s=>s.textContent.includes('.v7sum{'));
+  const waiting=root.querySelector('.mgsk')?.outerHTML||'<p class="small muted ldg" role="status">正在读取用量…</p>';
   root.innerHTML=mgH('用量',(workspace?esc(workspace.title)+' · ':'')+'模型网关估算 · 按 UTC 自然日统计',
     `<select class="field" style="width:auto;height:32px" aria-label="时间范围">
       <option value="14d">最近 14 天</option><option value="month">本月</option></select>`)+
@@ -112,7 +113,7 @@ export function mount(root,{cache,active,uid,workspace,API,esc,mgH,spaces,bots})
     const seq=++serial,period=select.value;
     const path='/v1/usage/overview?period='+period+(workspace?'&workspace_id='+encodeURIComponent(workspace.id):'');
     try {
-      if (!cache.has(path)) panel.innerHTML='<p class="small muted ldg" role="status">正在读取用量…</p>';
+      if (!cache.has(path)) panel.innerHTML=waiting;
       await cache.swr(path,()=>session.read([path],workspace?[]:['/v1/usage/limits']),([data,limits])=>{
         if (!current() || seq!==serial) return;
         if (!validOverview(data,period,workspace)) throw Error();
@@ -120,7 +121,7 @@ export function mount(root,{cache,active,uid,workspace,API,esc,mgH,spaces,bots})
       },{force,root:panel,active:()=>current() && seq===serial,verify:session.verify});
     } catch {
       if (current() && seq===serial) {
-        panel.innerHTML='<p role="alert">暂时无法读取用量。<button class="link" type="button">重试</button></p>';
+        panel.innerHTML='<div class="mgerr" role="alert"><p>暂时无法读取用量。</p><button class="btn sm2" type="button">重试</button></div>';
         panel.querySelector('button').onclick=()=>read(true);
       }
     }

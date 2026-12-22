@@ -127,7 +127,7 @@ assert.ok(has('账号状态已变化') && !q('table,select,svg'));
 // CC's capture handler can clear the filter after render, before the loader microtask.
 actor=uid;
 root.id='mgmt';
-const loader=readFileSync(new URL('../src/usage-loader.js',import.meta.url),'utf8');
+const loader=['settings-wait.js','usage-loader.js'].map(f=>readFileSync(new URL('../src/'+f,import.meta.url),'utf8')).join('\n');
 const state={mg:{s:'usage',ws:'all'}};
 const live={on:true,uid,bots:[bot],spaces:{research:ws}};
 const section=win.eval('(SEC,S,LIVE,API,esc,mgH,loadModule,settingsCache)=>{'+

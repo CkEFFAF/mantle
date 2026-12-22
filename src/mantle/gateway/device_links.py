@@ -37,6 +37,7 @@ from mantle.substrate.sync_protocol import Report
 
 from .path_sampling import PathSampler
 from .readiness import DatabaseProvider
+from .relay_keeper import RelayKeeper
 
 DEVICE_PATH = "/device/v4"
 _LOG = logging.getLogger(__name__)
@@ -286,11 +287,13 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
 
         async def sample_routes() -> None:
             sampler = PathSampler(links, clock, ids, app.state.path_locks)
+            keeper = RelayKeeper(links, clock, ids, app.state.path_locks)
             while True:
                 await asyncio.sleep(10)
                 try:
                     db = await app.state.databases.get()
                     if db is not None:
+                        await keeper.tick(PostgresPathStore(db))
                         await sampler.tick(PostgresPathStore(db))
                 except CONNECTION_ERRORS:
                     _LOG.warning("Relay sampling storage unavailable")

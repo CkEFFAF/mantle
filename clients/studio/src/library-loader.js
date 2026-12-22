@@ -12,11 +12,11 @@ SEC.library=()=>{
     root.dataset.started='1';
     try {
       if (!uid || (filter && (!workspace?.id || workspace.scope_id!=='user:'+uid+'/domain:'+filter))) throw Error();
-      const {mount}=await import('/studio/library-settings.js?v=__LIBRARY_TAG__');
-      if (active()) mount(root,{cache:settingsCache.section(uid,'library',filter||'all'),active,uid,workspace,API,esc,mgH,ic});
+      const [{mount}]=await Promise.all([import('/studio/library-settings.js?v=__LIBRARY_TAG__'),settingsCss()]);
+      if (active()) mount(root,{cache:settingsCache.section(uid,'library',filter||'all'),active,uid,workspace,API,esc,mgH,ic,fileMark});
     } catch {
       if (active()) root.textContent='资料库暂不可用，请重新打开。';
     }
   });
-  return '<div data-library-settings><p class="small muted ldg" role="status">正在读取资料库…</p></div>';
+  return '<div class="mgcol" data-library-settings>'+waitPage('资料库','个人文件与工作面文件。','files','正在读取资料库…')+'</div>';
 };

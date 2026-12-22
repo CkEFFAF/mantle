@@ -18,5 +18,5 @@ SEC.usage=()=>{
       if (active()) root.textContent='用量暂不可用，请重新打开。';
     }
   });
-  return '<div data-usage><p class="small muted ldg" role="status">正在读取用量…</p></div>';
+  return '<div data-usage>'+waitPage('用量','模型调用、花费和上限。','chart','正在读取用量…')+'</div>';
 };

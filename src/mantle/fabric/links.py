@@ -546,6 +546,15 @@ class DeviceLinks:
             )
         return live
 
+    def relays(self) -> list[tuple[UUID, UUID, UUID]]:
+        """Owner, device and connection of every online device that can open a relay."""
+        now = self._clock.now()
+        return [
+            (session.identity.owner_id, device, session.link.connection_id)
+            for device, session in self._active.items()
+            if "relay.v1" in session.features and session.identity.expires_at > now
+        ]
+
     def _routed_session(self, target: RoutedDevice) -> _Session:
         session = self._active.get(target.target)
         if (

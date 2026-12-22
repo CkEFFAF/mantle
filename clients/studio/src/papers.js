@@ -1,7 +1,7 @@
 /* Paper reader: reading list, structured body, key points, comments, questions and notes
  * (m33 §1, 0013 §6). Account data stays in memory only and goes when the account changes. */
 export function installPapers(shell) {
-const {S, LIVE, API, esc, ic, uiState, toast, render, renderMain, openPanel, load, save, projects, project, isId} = shell;
+const {S, LIVE, API, esc, ic, uiState, toast, render, renderMain, openPanel, load, save, fileMark, projects, project, isId} = shell;
 const base = '/v1/papers';
 const CAT = {goal:['研究目标','goal'], contribution:['贡献','contrib'], method:['方法','method'],
   claim:['论断','claim'], observation:['观察','obs'], limitation:['局限','limit']};
@@ -58,7 +58,7 @@ function paint(kind = 'paper') {
   if (!root) return;
   if (kind === 'notes') return paintNotes(root);
   const d = doc();
-  if (!st.open) root.innerHTML = listHtml();
+  if (!st.open) root.innerHTML = root.shown = listHtml();
   else if (!d?.data) root.innerHTML = readerFrame(d, d?.error ?
     uiState('error', '论文没有打开', {hint:d.error, action:'<button class="btn sm2" data-pa="reload">重试</button>'}) :
     uiState('loading', '正在打开论文…', {lines:5}));
@@ -101,12 +101,25 @@ function paintList() {
   const root = roots.paper, search = root?.querySelector('[data-paper-search]');
   if (!root || st.open) return;
   const focus = search && document.activeElement === search ? search.selectionStart : null;
-  root.innerHTML = listHtml();
+  // A refresh that changed nothing must not take the search box away while someone types in it.
+  const html = listHtml();
+  if (root.shown === html && search) return;
+  root.innerHTML = html;
+  root.shown = html;
   if (focus !== null) { const s = root.querySelector('[data-paper-search]'); s?.focus(); s?.setSelectionRange(focus, focus) }
 }
 const state = p => p.parse_status === 'failed' ? '<span class="pill2 bad2">解析失败</span>' :
   p.parse_status !== 'ready' ? `<span class="pill2 queue">${STAGE[p.parse_stage] || '解析中'} ${Math.round(p.parse_progress * 100)}%</span>` :
   `<span class="pill2 ${p.reading_status === 'reading' ? 'run' : 'done'}">${STATUS[p.reading_status]}</span>`;
+function row(p) {
+  const ready = p.parse_status === 'ready', part = Math.round((ready ? p.progress : p.parse_progress) * 100);
+  const people = p.authors.slice(0, 3).join('、') + (p.authors.length > 3 ? ' 等' : '');
+  const notes = [p.keys && p.keys + ' 条重点', p.comments && p.comments + ' 条批注', p.read_at && '上次读 ' + when(p.read_at)].filter(Boolean).join(' · ');
+  return `<li><button class="prow" data-pa="open" data-id="${p.id}"><span class="prmain"><b>${esc(p.title)}</b>
+      <span class="small muted">${esc([people, p.venue, p.year, p.arxiv_id && 'arXiv:' + p.arxiv_id].filter(Boolean).join(' · ') || '还没有作者信息')}</span>
+      ${ready && (notes || p.proposed) ? `<span class="prmeta small muted">${p.proposed ? `<span class="pill2 f-open">${p.proposed} 条重点待确认</span>` : ''}${notes}</span>` : ''}</span>
+      <span class="prend">${p.parse_status !== 'failed' && part && !(ready && part >= 100) ? `<span class="prpart num"><i style="--p:${part}%"></i>${ready ? part + '%' : ''}</span>` : ''}${state(p)}</span></button></li>`;
+}
 function listHtml() {
   const add = `<button class="btn primary sm2" data-pa="import">${ic('plus', 14)}导入论文</button>`;
   if (!st.list) return `<div class="pad">${st.listError ? uiState('error', '论文列表没有加载出来', {action:'<button class="btn sm2" data-pa="relist">重试</button>'}) :
@@ -125,10 +138,7 @@ function listHtml() {
       ${scopes.length > 1 || st.scope ? `<select class="chip" data-paper-scope aria-label="按项目筛选"><option value="">所有项目</option>${scopes.map(s =>
         `<option value="${esc(s)}" ${s === st.scope ? 'selected' : ''}>${esc(projects.get(s) || '其他项目')}</option>`).join('')}</select>` : ''}</div>
     ${st.listError ? '<p class="small" role="alert">更新失败，显示的是上次读到的列表。</p>' : ''}
-    <ul>${rows.map(p => `<li><button class="prow" data-pa="open" data-id="${p.id}"><b>${esc(p.title)}</b>
-      <span class="small muted">${esc([p.authors.slice(0, 3).join('、') + (p.authors.length > 3 ? ' 等' : ''), p.venue, p.year, p.arxiv_id && 'arXiv:' + p.arxiv_id].filter(Boolean).join(' · ') || '还没有作者信息')}</span>
-      <span class="prmeta">${state(p)}${p.proposed ? `<span class="pill2 f-open">${p.proposed} 条重点待确认</span>` : ''}${p.keys ? `<span class="small muted">${p.keys} 条重点</span>` : ''}${p.comments ? `<span class="small muted">${p.comments} 条批注</span>` : ''}${p.read_at ? `<span class="small muted">${when(p.read_at)}</span>` : ''}</span>
-      <i class="prbar" style="--p:${Math.round((p.parse_status === 'ready' ? p.progress : p.parse_progress) * 100)}%"></i></button></li>`).join('') ||
+    <ul>${rows.map(row).join('') ||
       `<li>${uiState('empty', '没有符合条件的论文', {compact:true})}</li>`}</ul></div>`;
 }
 function parseHtml(p) {
@@ -748,47 +758,107 @@ async function patch(body) {
 }
 
 /* ---------- import ---------- */
+const ARXIV = /(?:^|arxiv\.org\/(?:abs|pdf|html)\/|arxiv:\s*)(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?\/\d{7})(?:v\d+)?(?:\.pdf)?\/?(?:[?#].*)?$/i;
+const PAPER_FILE = /\.(pdf|zip|tgz|tar|gz)$/i;
+const megabytes = n => n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
 function importDialog() {
-  let tab = 'link', files = null;
-  const el = dialog('导入论文', `<div class="stabs" role="tablist"></div><div data-body></div>
-    <label>归入项目<select class="field" name="scope"><option value="">不归入项目</option>${[...projects].map(([id, n]) => `<option value="${esc(id)}" ${id === project() ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
-    <p class="small" role="status"></p><footer><button class="btn primary">导入</button></footer>`, submit);
-  const body = el.querySelector('[data-body]'), say = t => { el.querySelector('[role=status]').textContent = t };
-  const LIB = /\.(pdf|zip|tgz|tar|gz)$/i;
-  const show = async () => {
-    el.querySelector('.stabs').innerHTML = [['link', 'arXiv 链接'], ['file', '上传文件'], ['library', '从资料库选']].map(([k, n]) => `<button type="button" role="tab" aria-selected="${k === tab}" data-tab="${k}">${n}</button>`).join('');
-    say('');
-    if (tab === 'link') { body.innerHTML = '<label>链接或编号<input class="field" name="link" maxlength="300" autocomplete="off" placeholder="https://arxiv.org/abs/1706.03762"></label><p class="small muted">优先用 LaTeX 源码解析，公式和表格最准。其他网站的论文请上传 PDF。</p>'; body.querySelector('input').focus() }
-    if (tab === 'file') body.innerHTML = '<label>PDF，或 LaTeX 源码压缩包<input type="file" name="file" accept=".pdf,.zip,.tgz,.gz,.tar"></label><p class="small muted">最大 50 MB。文件会存进资料库。</p>';
-    if (tab === 'library') {
-      body.innerHTML = uiState('loading', '正在读取资料库…', {compact:true});
-      try { files ??= (await API.get('/v1/library?limit=100&scope_id=' + encodeURIComponent('user:' + LIVE.uid))).items.filter(f => f.kind === 'file' && LIB.test(f.name)) }
-      catch { body.innerHTML = uiState('error', '资料库没有读出来', {compact:true}); return }
-      if (tab !== 'library') return;
-      body.innerHTML = files.length ? `<label>文件<select class="field" name="entry">${files.map(f => `<option value="${f.id}">${esc(f.name)}</option>`).join('')}</select></label>` : uiState('empty', '资料库里没有 PDF 或源码包', {compact:true});
-    }
+  let tab = 'link', link = '', file = null, files = null, query = '', entry = null, busy = false;
+  const el = dialog('导入论文', `<div class="seg2 pimpt" role="tablist">${[['link', 'link2', 'arXiv 链接'], ['file', 'upload', '上传文件'], ['library', 'cloud', '从资料库选']].map(([k, i, n]) =>
+      `<button type="button" role="tab" data-tab="${k}">${ic(i, 14)}${n}</button>`).join('')}</div>
+    <div class="pimp" data-body></div>
+    ${projects.size ? `<label class="pimpp">归入项目<select class="field" name="scope"><option value="">不归入项目</option>${[...projects].map(([id, n]) => `<option value="${esc(id)}" ${id === project() ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>` : ''}
+    <footer><span class="small" role="status"></span><button type="button" class="btn" data-cancel>取消</button><button class="btn primary" data-go>导入</button></footer>`, submit);
+  el.classList.add('pimport');
+  const body = el.querySelector('[data-body]'), go = el.querySelector('[data-go]'), status = el.querySelector('footer [role=status]');
+  const say = (t, bad) => { status.textContent = t; status.classList.toggle('bad', !!bad) };
+  const known = () => tab === 'link' ? st.list?.find(p => p.arxiv_id && p.arxiv_id.replace(/v\d+$/, '') === ARXIV.exec(link.trim())?.[1]) :
+    tab === 'library' ? st.list?.find(p => p.entry_id && p.entry_id === entry) : null;
+  const ready = () => tab === 'link' ? !!link.trim() : tab === 'file' ? !!file : !!entry;
+  const sync = () => { go.disabled = busy || !ready(); go.textContent = known() ? '打开已有' : '导入' };
+  const pick = f => {
+    if (!f) return;
+    if (!PAPER_FILE.test(f.name)) return say('只支持 PDF 和 LaTeX 源码包（zip、tar、tar.gz）', true);
+    if (f.size > 50e6) return say('文件超过 50 MB', true);
+    file = f; tab = 'file'; show();
   };
-  el.querySelector('.stabs').onclick = e => { const k = e.target.closest('[data-tab]')?.dataset.tab; if (k) { tab = k; void show() } };
+  function rows() {
+    const box = body.querySelector('[data-rows]'), q = query.trim().toLowerCase();
+    const found = files.filter(f => !q || f.name.toLowerCase().includes(q));
+    box.innerHTML = found.map(f => `<label class="pimpf"><input type="radio" name="entry" value="${f.id}" ${f.id === entry ? 'checked' : ''}>${fileMark(f.name)}
+      <span><b>${esc(f.name)}</b><small class="muted">${megabytes(f.size)}${f.updated_at ? ' · ' + when(f.updated_at) : ''}</small></span>${st.list?.some(p => p.entry_id === f.id) ? '<em class="pill2 done">已导入</em>' : ''}</label>`).join('') ||
+      uiState('empty', '没有匹配的文件', {compact:true});
+  }
+  async function show() {
+    for (const b of el.querySelectorAll('[data-tab]')) b.setAttribute('aria-selected', String(b.dataset.tab === tab)), b.setAttribute('aria-pressed', String(b.dataset.tab === tab));
+    say('');
+    if (tab === 'link') {
+      body.innerHTML = `<label>链接或编号<input class="field" name="link" maxlength="300" autocomplete="off" spellcheck="false" value="${esc(link)}" placeholder="https://arxiv.org/abs/1706.03762"></label>
+        <p class="small pimph" data-hint></p>`;
+      hint();
+      body.querySelector('input').focus();
+    }
+    if (tab === 'file') body.innerHTML = file ? `<div class="pimpf on">${fileMark(file.name)}<span><b>${esc(file.name)}</b><small class="muted">${megabytes(file.size)}</small></span>
+        <button type="button" class="iconbtn sm" data-unpick aria-label="换一个文件">${ic('x', 14)}</button></div><p class="small muted">文件会存进资料库。</p>` :
+      `<label class="pdrop"><input type="file" class="sr-only" name="file" accept=".pdf,.zip,.tgz,.gz,.tar">${ic('upload', 22)}<b>把文件拖到这里，或点击选择</b><small class="muted">PDF 或 LaTeX 源码包，最大 50 MB</small></label>`;
+    sync();
+    if (tab !== 'library') return;
+    if (!files) {
+      body.innerHTML = uiState('loading', '正在读取资料库…', {lines:4});
+      try { files = (await API.get('/v1/library?limit=100&scope_id=' + encodeURIComponent('user:' + LIVE.uid))).items.filter(f => f.kind === 'file' && PAPER_FILE.test(f.name)) }
+      catch { if (tab === 'library') body.innerHTML = uiState('error', '资料库没有读出来', {compact:true, action:'<button type="button" class="btn sm2" data-tab="library">重试</button>'}); return }
+      if (tab !== 'library' || !el.isConnected) return;
+    }
+    if (!files.length) { body.innerHTML = uiState('empty', '资料库里没有 PDF 或源码包', {compact:true, action:'<button type="button" class="btn sm2" data-tab="file">上传文件</button>'}); return }
+    body.innerHTML = `<input class="field" type="search" data-find value="${esc(query)}" placeholder="搜文件名" aria-label="搜索资料库里的论文"><div class="pimpl" data-rows></div>`;
+    rows();
+  }
+  function hint() {
+    const box = body.querySelector('[data-hint]'), code = ARXIV.exec(link.trim())?.[1], had = known();
+    box.classList.toggle('ok', !!code);
+    box.textContent = had ? `这篇已经在列表里：${had.title}` : code ? `已识别 arXiv:${code}，会优先用 LaTeX 源码解析，公式和表格最准。` :
+      link.trim() ? '没认出 arXiv 编号。DOI 或其他网站的论文，请下载 PDF 后用「上传文件」。' : '粘贴 arXiv 的摘要页、PDF 链接，或直接填编号。其他网站的论文请上传 PDF。';
+  }
+  el.addEventListener('click', e => {
+    if (busy) return;
+    if (e.target.closest('[data-cancel]')) return el.close();
+    if (e.target.closest('[data-unpick]')) { file = null; return void show() }
+    const k = e.target.closest('[data-tab]')?.dataset.tab;
+    if (k) { tab = k; void show() }
+  });
+  body.addEventListener('input', e => {
+    if (e.target.name === 'link') { link = e.target.value; say(''); hint() }
+    if ('find' in e.target.dataset) { query = e.target.value; rows() }
+    sync();
+  });
+  body.addEventListener('change', e => {
+    if (e.target.name === 'file') { const f = e.target.files[0]; e.target.value = ''; pick(f) }
+    if (e.target.name === 'entry') { entry = e.target.value; say(''); sync() }
+  });
+  el.addEventListener('dragover', e => { if (!busy && [...e.dataTransfer?.types || []].includes('Files')) { e.preventDefault(); el.classList.add('dropping') } });
+  el.addEventListener('dragleave', e => { if (!el.contains(e.relatedTarget)) el.classList.remove('dropping') });
+  el.addEventListener('drop', e => { el.classList.remove('dropping'); if (!busy && e.dataTransfer?.files.length) { e.preventDefault(); pick(e.dataTransfer.files[0]) } });
+  el.addEventListener('paste', e => { const f = e.clipboardData?.files[0]; if (!busy && f) { e.preventDefault(); pick(f) } });
   async function submit() {
-    const f = el.querySelector('form').elements, go = el.querySelector('footer .btn');
-    const body2 = {scope_id:f.scope.value || null};
-    if (tab === 'link') { body2.link = f.link.value.trim(); if (!body2.link) return f.link.focus() }
-    if (tab === 'library') { body2.entry_id = f.entry?.value; if (!body2.entry_id) return }
-    const file = tab === 'file' && f.file.files[0];
-    if (tab === 'file' && !file) return say('请选择文件');
-    if (file && (file.size > 50e6 || !LIB.test(file.name))) return say(file.size > 50e6 ? '文件超过 50 MB' : '只支持 PDF 和 LaTeX 源码包');
-    go.disabled = true;
+    if (busy || !ready()) return;
+    const had = known();
+    if (had) { el.close(); return void open(had.id) }
+    const made = {scope_id:el.querySelector('[name=scope]')?.value || null};
+    if (tab === 'link') made.link = link.trim();
+    if (tab === 'library') made.entry_id = entry;
+    busy = true; sync();
+    el.setAttribute('aria-busy', 'true');
     try {
-      if (file) body2.entry_id = await upload(file, say);
+      if (tab === 'file') made.entry_id = await upload(file, say);
       say('正在创建…');
-      const r = await send('POST', '', body2);
+      const r = await send('POST', '', made);
       el.close();
       if (!r.created) toast('这篇已经在列表里，直接打开');
       await readList();
       void open(r.paper.id);
     } catch (e) {
-      say(e.status === 422 && tab === 'link' ? '没认出 arXiv 编号。DOI 或其他网站的论文，请下载 PDF 后上传。' : e.status === 413 || e.status === 507 ? '资料库空间不够。' : '没有导入成功，请重试。');
-      go.disabled = false;
+      say(e.status === 422 && tab === 'link' ? '没认出 arXiv 编号。DOI 或其他网站的论文，请下载 PDF 后上传。' : e.status === 413 || e.status === 507 ? '资料库空间不够。' : '没有导入成功，请重试。', true);
+      busy = false; sync();
+      el.removeAttribute('aria-busy');
     }
   }
   void show();

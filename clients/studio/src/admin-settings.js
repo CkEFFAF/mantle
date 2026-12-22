@@ -17,6 +17,7 @@ const fail=e=>({404:'对象已不可用，请刷新后核对。',409:'状态已�
   429:'操作过于频繁，请稍后再试。',503:'服务暂不可用，请稍后刷新。'}[e?.status]||'未能确认结果，请先刷新核对。');
 
 export function mount(root,{cache,active,uid,API,stepUp,esc,ic,mgH,srow,sgroup,denied}) {
+  const waiting=root.innerHTML;
   let users=[],invites=[],next={},mail=null,mode=null,seq=0,stopped=false,busy=false,panel=null,confirm=null;
   const current=()=>!stopped && root.isConnected && active();
   function clearSecret() {
@@ -154,7 +155,7 @@ export function mount(root,{cache,active,uid,API,stepUp,esc,ic,mgH,srow,sgroup,d
     busy=true;
     panel=confirm=null;
     clearSecret();
-    if (!users.length && !cache.has('lists')) root.innerHTML='<p class="small muted ldg" role="status">正在读取用户和邀请…</p>';
+    if (!users.length && !cache.has('lists')) root.innerHTML = waiting;
     try {
       const path=k=>prefix+k+'?limit=50'+(kind?'&cursor='+next[k]:'');
       if (kind) {

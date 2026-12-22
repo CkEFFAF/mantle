@@ -6,7 +6,7 @@ function loadPapers() {
     .then(m => {
       paperRuntime = m.installPapers({
         S, LIVE, API, esc, ic, uiState, toast, render, renderMain, openPanel, load, save,
-        projects: researchProjects, project: liveResearchScope, isId: researchId,
+        fileMark, projects: researchProjects, project: liveResearchScope, isId: researchId,
       });
       return paperRuntime;
     }).catch(e => { paperLoad = null; paperFailed = true; throw e });

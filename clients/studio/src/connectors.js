@@ -157,10 +157,10 @@ export function mount(root,{cache,ws,active,API,spaces,esc,ic,mgH,sgroup,srow}) 
     const header=mgH('连接器（MCP）',support,
       rows?button(ic('plus',14)+'添加连接器','add','primary',ws!=='all'&&!workspaceId?'disabled':''):'');
     root.innerHTML=header+
-      (error?`<p class="small" role="alert">${esc(error)}</p>`:'')+
+      (error?rows?`<p class="small" role="alert">${esc(error)}</p>`:`<div class="mgerr" role="alert"><p>${esc(error)}</p>${busy?'':button('重试','reload')}</div>`:'')+
       (notice?`<p class="small muted" role="status">${esc(notice)}</p>`:'')+
       (busy?'<p class="small muted" role="status">正在处理…</p>':'')+
-      (!rows && !busy?button('重试','reload'):'')+
+      (!rows && !busy && !error?button('重试','reload'):'')+
       renderList()+(adding?renderAdd():detail?renderDetails():'');
     if (adding && local && !busy) {
       const form=root.querySelector('[data-connector-form="add"]');

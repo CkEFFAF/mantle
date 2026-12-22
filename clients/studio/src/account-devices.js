@@ -15,6 +15,7 @@ const relativeTime = (at, now = Date.now()) => {
 // 在线的在前，自己的在共享的前面，再按名称
 const deviceOrder = (a, b) => (a.row.status === 'online' ? 0 : 1) - (b.row.status === 'online' ? 0 : 1) ||
   (a.row.shared_by ? 1 : 0) - (b.row.shared_by ? 1 : 0) || a.row.name.localeCompare(b.row.name, 'zh-CN');
+const ALIAS = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/;
 const isId = value => typeof value === 'string' && UUID.test(value);
 const nonempty = value => typeof value === 'string' && value.trim();
 const hasSize = value => Number.isFinite(value) && value > 0;
@@ -123,8 +124,10 @@ const JOBS = { task: '正在做', experiment: '正在跑实验', transfer: '正�
 
 function cardOf({ device: row, health, flags, route: node, links, inventory_summary: seen, current_job }) {
   const relay = !row.shared_by && row.status === 'online' && node?.online && node.relay && Array.isArray(links);
+  const routes = !row.shared_by && Array.isArray(links) ? links.filter(link => link?.from_device === row.id && link.kind === 'ssh' &&
+    isId(link.id) && ALIAS.test(link.alias)) : [];
   return {
-    row, node, health, job: seenJob(current_job), flags: Array.isArray(flags) ? flags : [],
+    row, node, routes, health, job: seenJob(current_job), flags: Array.isArray(flags) ? flags : [],
     // Checked again here, although the server already leaves it out.
     inventory: seen && canReadInventory(row) ? { data: {
       system: { family: seen.family, version: seen.os_version, architecture: seen.architecture },
@@ -132,17 +135,24 @@ function cardOf({ device: row, health, flags, route: node, links, inventory_summ
       accelerators: { gpus: seen.gpus },
       agents_models: Object.fromEntries((seen.agents || []).map(name => [name, true])),
     } } : null,
-    links: relay ? links.filter(link => link?.from_device === row.id && link.to_device === null &&
-      link.kind === 'ssh' && isId(link.id) && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(link.alias)) : [],
+    links: relay ? routes.filter(link => link.to_device === null) : [],
   };
+}
+
+// Which device lets this one in, for a device that has no way out of its own network.
+function joinRoutes(items) {
+  for (const device of items) {
+    const from = items.find(other => other.routes?.some(link => link.to_device === device.row.id));
+    device.via = from ? { from, link: from.routes.find(link => link.to_device === device.row.id) } : null;
+  }
 }
 
 function routeLabel(device) {
   const { row, node } = device;
   if (row.shared_by || !Array.isArray(node?.path)) return UNAVAILABLE;
-  if (!node.path.length) return '不可达';
+  if (!node.path.length) return device.via ? '经「' + device.via.from.row.name + '」接入，未连通' : '不可达';
   if (node.online !== true || node.path.at(-1) !== row.id || !node.path.every(isId)) return UNAVAILABLE;
-  return node.path.length === 1 ? '直连' : '经中继';
+  return node.path.length === 1 ? '直连' : device.via ? '经「' + device.via.from.row.name + '」接入' : '经中继';
 }
 
 function inventoryFields(inventory) {
@@ -219,14 +229,19 @@ function renderCard(device, { ic, esc }) {
   }
   const seenText = Number.isFinite(seen)
     ? `<small class="dvseen" title="最后心跳 ${esc(dateTime.format(seen))}"> · 最后心跳 ${esc(relativeTime(seen))}</small>` : '';
+  // Offline behind another device: say which end is missing, and offer what can be done about it.
+  const via = !online && device.via, up = via && via.from.row.status === 'online';
+  const never = via && via.link.status === 'pending' && !via.link.last_probe_at;
+  const entry = !via ? '' : `<div class="dvvia">${ic('link2',13)}<span>${esc(never ? '已登记，还没有允许连接' : up ? '与「' + via.from.row.name + '」的通道断开，正在自动重连' : '经「' + via.from.row.name + '」接入，它离线了，上线后自动重连')}</span>
+    ${up ? never ? `<button type="button" class="btn sm2" data-pair-relay="${via.link.id}">完成接入</button>` : `<button type="button" class="btn sm2" id="reconnect-${row.id}" data-reconnect="${row.id}">立即重连</button>` : ''}</div>`;
   const kv = (label, value, title) => value
     ? `<dt>${label}</dt><dd title="${esc(title || value)}">${esc(value)}</dd>` : '';
   return `<div class="v5dev dvcard ${online || unstable ? '' : 'off'}"><div class="v5dh"><span class="v5di${online ? ' on' : ''}">${ic(icon,16)}</span><div class="v5dn"><b title="${name}">${name}</b><span class="v4st ${online ? 'on' : unstable ? 'weak' : ''}"><i></i>${online ? '在线' : unstable ? '连接不稳' : '离线'}${seenText}</span></div><button class="iconbtn sm" type="button" id="manage-${row.id}" data-manage-device="${row.id}" aria-haspopup="dialog" aria-label="管理 ${name}">${ic('gear',14)}</button></div>
-    <dl class="v5kv">${kv('系统', os || UNAVAILABLE)}${gpuLine ? kv('GPU', gpuLine, hw) : ''}${kv(gpuLine ? '主机' : '硬件', (gpuLine ? hostLine : hw) || UNAVAILABLE, hw)}<dt>网络</dt><dd>${route}</dd></dl>
+    <dl class="v5kv">${kv('系统', os || UNAVAILABLE)}${gpuLine ? kv('GPU', gpuLine, hw) : ''}${kv(gpuLine ? '主机' : '硬件', (gpuLine ? hostLine : hw) || UNAVAILABLE, hw)}<dt>网络</dt><dd>${esc(route)}</dd></dl>${entry}
     ${online && !row.shared_by ? '<div data-account-gpu="' + row.id + '"></div>' : ''}
     ${device.job ? `<div class="dvjob" title="${esc(device.job.title)}">${ic('play',12)}<span>${JOBS[device.job.kind]} · ${esc(device.job.title)}</span></div>` : ''}
     ${tags.length ? `<div class="v5tags">${tags.map(tag => `<span class="pill2">${esc(tag)}</span>`).join('')}</div>` : ''}
-    ${device.links.map(link => `<button type="button" class="link small" data-pair-relay="${link.id}">中继配对 · ${esc(link.alias)}</button>`).join('')}</div>`;
+    ${device.links.map(link => `<button type="button" class="link small" data-pair-relay="${link.id}">继续接入内网设备 · ${esc(link.alias)}</button>`).join('')}</div>`;
 }
 
 const skeletonCards = n => Array.from({ length: n }, () =>
@@ -249,7 +264,7 @@ export function installAccountDevices(shell) {
         css.dataset.accountManage = '';
         document.head.append(css);
       }
-      return module.mountManage({ ...shell, active: () => LIVE.on && S.mg.s === 'account', refresh: () => { paintClosing(); reread(); } });
+      return module.mountManage({ ...shell, names: id => cache?.items.find(device => device.row.id === id)?.row.name, active: () => LIVE.on && S.mg.s === 'account', refresh: () => { paintClosing(); reread(); } });
     });
     try { (await drawer)[kind](...args); }
     catch { drawer = null; shell.toast('没有加载出来，请重试'); }
@@ -291,7 +306,7 @@ export function installAccountDevices(shell) {
         let currentLinks = [];
         const detach = bindPairing(devicePanel, {
           owner: identity, live: LIVE, active, refresh: shell.renderMgmt,
-          getRelay: id => currentLinks.find(link => link.id === id),
+          getRelay: id => currentLinks.find(link => link.id === id), reread: () => void update(), devices: () => painted || [],
         });
         passkeys.textContent = Array.isArray(mfa?.passkeys) ? `${mfa.passkeys.length} 个通行密钥` + (mfa.totp_enabled ? ' · 验证器已启用' : '') : '无法读取通行密钥';
         sessions.textContent = Array.isArray(signedIn) ? `${signedIn.length} 个有效会话` : '无法读取会话';
@@ -299,13 +314,14 @@ export function installAccountDevices(shell) {
         let painted;
         function paint(items) {
           painted = items;
-          currentLinks = items?.flatMap(device => device.links) || [];
+          currentLinks = items?.flatMap(device => device.routes) || [];
+          if (items) joinRoutes(items);
           if (items) items = [...items].sort(deviceOrder);
           cache = items ? { owner: identity, items, passkeys: passkeys.textContent, sessions: sessions.textContent } : null;
           total.textContent = items ? `在线 ${items.filter(device => device.row.status === 'online').length} / ${items.length}` : '';
           const focused = cards.contains?.(document.activeElement) ? document.activeElement : null;
           cards.innerHTML = items?.length ? items.map(device => renderCard(device, shell)).join('') :
-            (items ? `<div class="dvempty" role="status"><b>暂无可用设备。</b><span class="small muted">在电脑或 GPU 服务器上安装 Mantle 设备客户端，运行 <code>mantle-device pair</code>，再点右上角「配对新设备」输入配对码。</span></div>`
+            (items ? `<div class="dvempty" role="status"><b>暂无可用设备。</b><span class="small muted">在电脑或 GPU 服务器上装好 Mantle 设备客户端，再点右上角「配对新设备」，把生成的命令拿到那台设备上运行。</span></div>`
               : `<p class="small" role="alert">设备加载失败，请重新打开设置。</p>`);
           if (focused) {
             for (const button of cards.querySelectorAll('button')) {
@@ -314,8 +330,12 @@ export function installAccountDevices(shell) {
             }
           }
           bindGpu(cards, shell, active);
+          detach?.changed?.();
         }
         cards.onclick = event => {
+          const again = event.target.closest('button[data-reconnect]');
+          const behind = again && active() && painted?.find(device => device.row.id === again.dataset.reconnect);
+          if (behind?.via) return void openDrawer('reconnect', behind.via, again);
           const button = event.target.closest('button[data-manage-device]');
           const chosen = button && active() && painted?.find(device => device.row.id === button.dataset.manageDevice);
           if (chosen) void openDrawer('device', chosen, button);

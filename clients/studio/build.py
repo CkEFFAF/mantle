@@ -42,12 +42,15 @@ def main() -> None:
     # Editable sources: the prototype markup stays the contract; script and styles come from src/ (which
     # started as exact copies of the prototype) plus the live data layer injected inside the same IIFE.
     css = (ROOT / "src/app.css").read_text(encoding="utf-8")
+    # Notes stay in the source; every first visit would download them otherwise.
+    css = re.sub(r"/\*.*?\*/\s*", "", css, flags=re.S)
     js = (ROOT / "src/app.js").read_text(encoding="utf-8")
     if "/*@LIVE@*/" not in js:
         raise SystemExit("src/app.js lost the /*@LIVE@*/ marker")
     layers = (
         "research-kept.js",
         "settings-cache.js",
+        "settings-wait.js",
         "live.js",
         "workspaces.js",
         "chat-loader.js",
@@ -155,6 +158,9 @@ def main() -> None:
     (DIST / "device-pairing.js").write_text(pairing, encoding="utf-8", newline="\n")
     (DIST / "account-devices.js").write_text(account, encoding="utf-8", newline="\n")
     live = live.replace("__ACCOUNT_TAG__", tag(account))
+    pages_css = (ROOT / "src/settings-pages.css").read_text(encoding="utf-8")
+    (DIST / "settings-pages.css").write_text(pages_css, encoding="utf-8", newline="\n")
+    live = live.replace("__PAGES_CSS__", tag(pages_css))
     chat_css = (ROOT / "src/group-chat.css").read_text(encoding="utf-8")
     for name, mark in (("group-chat.js", "__CHAT_TAG__"), ("bots-page.js", "__BOTS_TAG__")):
         text = (ROOT / "src" / name).read_text(encoding="utf-8")

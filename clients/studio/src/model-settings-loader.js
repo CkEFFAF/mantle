@@ -17,5 +17,5 @@ function liveModelsSection() {
       if (active()) root.textContent = '模型设置加载失败，请重新打开。';
     }
   });
-  return '<div data-live-models><span class="small muted ldg" role="status">正在读取模型配置…</span></div>';
+  return '<div data-live-models>' + waitPage('模型','供应商、模型和各项工作用哪个模型。','cards','正在读取模型配置…') + '</div>';
 }

@@ -34,6 +34,7 @@ const pending = (name, text) => `<label class="v5f"><span>${name}</span><input c
 
 export function mountModels(ctx) {
   const {root, owner, cache, live, esc, av, mgH, ic} = ctx;
+  const waiting = root.innerHTML;
   let revision = 0, drawer = null, busy = false, tab = 'cloud', stopped = false;
   let accounts = [], catalog = [], profiles = null, limits = null, usage = [], local = null;
   const probes = new Map();
@@ -84,7 +85,7 @@ export function mountModels(ctx) {
   async function load(note='', force=true) {
     const n = ++revision;
     close();
-    if (force ? !accounts.length : !cache.has('all')) root.innerHTML = '<p class="small muted ldg" role="status">正在读取模型配置…</p>';
+    if (force ? !accounts.length : !cache.has('all')) root.innerHTML = waiting;
     try {
       await cache.swr('all', async () => {
         await api.session();

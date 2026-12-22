@@ -28,6 +28,6 @@ function liveAdminSection() {
       if (active()) root.textContent='实例管理暂不可用，请重新打开。';
     }
   });
-  return '<div data-admin-settings><p role="status" class="small muted">正在核验管理员身份…</p></div>';
+  return '<div data-admin-settings>'+waitPage('用户与邀请','谁能使用这个实例。','rows','正在核验管理员身份…')+'</div>';
 }
 window.addEventListener('pagehide',()=>adminSettings.detach?.());

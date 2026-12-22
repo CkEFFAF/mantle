@@ -29,7 +29,7 @@ const said = (error, table = {}) => error?.say || table[error?.status] || ({
 const b64 = buffer => btoa(Array.from(new Uint8Array(buffer), v => String.fromCharCode(v)).join(''))
   .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 
-export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh, bots }) {
+export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh, bots, names = () => '' }) {
   let drawer = null;
   const input = (label, name, extra = '') => `<label class="amf">${label}<input class="field" name="${name}" ${extra}></label>`;
   const select = (label, name, options) => `<label class="amf">${label}<select class="field" name="${name}">${options.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('')}</select></label>`;
@@ -111,10 +111,27 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
     catch { ui.say('浏览器不允许复制，请手动选中。') }
   }
 
+  // Asks the relay to open the channel again, and says why when it will not.
+  async function reconnect({ link, from }, anchor) {
+    if (anchor) anchor.disabled = true;
+    try {
+      const seen = await confirmed(() => API.post('/v1/devices/' + from.row.id + '/links/' + link.id + '/connect'));
+      toast(seen.status === 'online' ? '已连接' : seen.status === 'pending' ? '通道已打开，设备几秒后上线' : `没有连上。请在「${from.row.name}」上检查能否免密运行 ssh ${link.alias}`);
+      refresh();
+    } catch (error) {
+      if (!error?.cancelled) toast(error?.status === 403 && error.code !== 'step_up_required' ? `「${from.row.name}」上没有允许这条接入，请在那里运行 mantle device relay allow` : said(error));
+    } finally { if (anchor?.isConnected) anchor.disabled = false }
+  }
+
   function device(card, anchor) {
     const row = card.row, path = '/v1/devices/' + row.id, mine = !row.shared_by;
     const manages = mine || row.permissions?.['device.manage'] === true;
     let once = '', files = null;
+    const entry = (link, title, up) => `<li><div>${esc(title)}<small>SSH 别名 ${esc(link.alias)} · ${link.status === 'online' ? '已连接' + (link.rtt_ms ? ' · ' + Math.round(link.rtt_ms) + ' ms' : '') : !link.to_device ? '还没有登记设备' : up ? '通道断开，会自动重连' : '中转设备离线'}</small></div>
+      ${up && link.to_device && link.status !== 'online' ? `<button type="button" class="btn sm2" data-relink="${link.id}">立即重连</button>` : ''}<button type="button" class="btn sm2" data-unlink="${link.id}">移除</button></li>`;
+    const ways = mine ? [...(card.via ? [card.via] : []), ...(card.routes || []).map(link => ({ link, from: card }))] : [];
+    const entries = () => !ways.length ? '' : '<h4>内网接入</h4>' + list(ways.map(({ link, from }) =>
+      entry(link, from === card ? '为 ' + (names(link.to_device) || '待登记的设备') + ' 中转' : '经 ' + from.row.name + ' 接入', from.row.status === 'online')), '');
     const views = {
       async files() {
         files ??= import('/studio/device-files.js?v=__FILES_TAG__').then(m => m.fileTab({ API, esc, volume, time, toast, row, ui }))
@@ -135,6 +152,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
             ${input('标签（用逗号分开）', 'labels', `maxlength="600" value="${esc((row.labels || []).join('，'))}" placeholder="例如：实验室，常开"`)}
             <div><button class="btn primary sm2">保存</button></div></form>` : '') +
           `<dl>${facts.filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` +
+          entries() +
           (mine ? `<div class="amdanger"><div><h4>解除配对</h4><span class="small muted">设备会断开并失去访问权限，之后需要重新配对。</span></div><button type="button" class="btn sm2 danger" data-unpair>解除配对</button></div>` : '');
       },
       async able() {
@@ -205,6 +223,14 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
       if (ui.tab === 'files') { if (b.type === 'button') await (await files).click(b); return }
       const d = b.dataset, reload = done => { if (done !== undefined && ui.alive()) void ui.load() };
       if ('copy' in d) return copy(ui);
+      const way = ways.find(w => w.link.id === (d.relink || d.unlink));
+      if (way && d.relink) { b.disabled = true; await reconnect(way); if (b.isConnected) b.disabled = false; return }
+      if (way) {
+        if (!confirm('移除这条内网接入？经它连接的设备会断开，再用时需要重新接入。')) return;
+        if (await ui.act(async () => { await API.req('DELETE', '/v1/devices/' + way.from.row.id + '/links/' + way.link.id); return true },
+          { 503: '中转设备没有确认断开，请稍后再试。' }) && ui.alive()) { ways.splice(ways.indexOf(way), 1); toast('已移除'); refresh(); void ui.load() }
+        return;
+      }
       if (d.dropFolder) return reload(await ui.act(() => API.req('DELETE', path + '/folder-grants/' + d.dropFolder)));
       if (d.dropGrant) return reload(await ui.act(() => API.post('/v1/grants/' + d.dropGrant + '/revoke')));
       const invitation = d.confirmGrant || d.rejectGrant;
@@ -330,7 +356,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
     });
     void ui.load();
   }
-  return { device, security, close };
+  return { device, security, close, reconnect };
 }
 
 export function browser(agent) {

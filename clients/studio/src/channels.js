@@ -63,6 +63,7 @@ function settings(c,removing) {
 }
 
 export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,stepUp,reloadWorkspaces}) {
+  const waiting=root.innerHTML;
   let config, prefs, open=null, removing=false, busy=false, stopped=false, seq=0;
   const active=()=>!stopped && mounted();
   const session=settingsSession(API,uid,active,()=>{
@@ -86,11 +87,11 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
   function personal() {
     const schedule=config.schedule,q=prefs.quiet_hours;
     return `<div class="mgrow">
-      <form class="mgcard" data-cform="prefs"><b>免打扰</b>
+      <form class="mgcard" data-cform="prefs"><b>免打扰与摘要</b>
       ${toggle('quiet','开启免打扰',q.enabled)}${hours(q)}
       <p class="small muted">紧急通知除外。工作面可单独指定时段。</p>
-      ${toggle('digest','接收摘要',prefs.digest.enabled)}${save('保存通知设置')}</form>
-      <form class="mgcard" data-cform="schedule"><b>每日摘要</b>
+      ${toggle('digest','接收每日摘要',prefs.digest.enabled)}${save('保存通知设置')}</form>
+      <form class="mgcard" data-cform="schedule"><b>摘要发送时间</b>
       ${field('zone','时区',schedule?.zone||q.time_zone,'text','maxlength="80"')}
       ${field('hour','发送小时（整点）',schedule?.hour??8,'number','min="0" max="23"')}
       ${field('away_hours','离开多久后汇总（小时）',schedule?.away_hours??6,'number','min="1" max="168"')}
@@ -135,7 +136,7 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
   }
   async function load(message='',focus=null,force=true) {
     const id=++seq;
-    if (!config && !cache.has('list')) root.innerHTML='<p class="small muted ldg" role="status">正在读取通道…</p>';
+    if (!config && !cache.has('list')) root.innerHTML = waiting;
     try {
       const paths=[endpoint,preferences];
       if (workspace) paths.push('/v1/settings/effective?workspace='+workspace.id);
