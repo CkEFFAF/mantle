@@ -9,7 +9,7 @@ SEC.channels=()=>{
     const active=()=>root.isConnected && LIVE.uid===uid && S.mg.s==='channels' && S.mg.ws===ws;
     try {
       if (ws!=='all' && !workspace?.id) throw Error();
-      const {mount}=await import('/studio/channels.js?v=__CHANNEL_TAG__');
+      const [{mount}]=await Promise.all([import('/studio/channels.js?v=__CHANNEL_TAG__'),settingsCss()]);
       if (active()) mount(root,{cache:settingsCache.section(uid,'channels',ws),active,uid,workspace,API,esc,ic,mgH,stepUp,reloadWorkspaces});
     } catch {
       if (active()) root.textContent='通道设置暂不可用，请重新打开。';

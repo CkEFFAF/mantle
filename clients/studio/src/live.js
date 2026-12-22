@@ -47,9 +47,25 @@ const tone = ['accent', 'teal', 'amber', 'violet', 'rose', 'gray'];
 const hhmm = iso => { const d = new Date(iso), n = new Date(); return d.toDateString() === n.toDateString() ? d.toTimeString().slice(0, 5) : (d.getMonth() + 1) + '/' + d.getDate() };
 const textOf = m => (m.content || []).map(p => p.type === 'text' ? p.text : p.type === 'choice' ? (p.prompt || '') : p.text || '').filter(Boolean).join('\n') || '（这条消息包含附件或交互内容）';
 
+// A device keeps one colour in this browser wherever it is named; the hues farthest apart go out first.
+const HUES = [212, 28, 285, 160, 345, 45, 188, 315, 100, 250];
+let hues;
+LIVE.hue = id => {
+  try { hues ??= JSON.parse(localStorage.mantleHues || '{}') } catch { hues = {} }
+  if (id && !(id in hues)) {
+    const used = Object.values(hues), times = h => used.filter(x => x === h).length;
+    hues[id] = HUES.reduce((a, b) => times(b) < times(a) ? b : a);
+    try { localStorage.mantleHues = JSON.stringify(hues) } catch {}
+  }
+  return hues[id] ?? 212;
+};
+LIVE.dev = (id, name, off) => `<span class="dvt${off ? ' off' : ''}" style="--h:${LIVE.hue(id)}"${off ? ' title="离线"' : ''}>${ic('monitor', 12)}${esc(name)}</span>`;
+// The mark of a coding agent that answers from a device.
+LIVE.agent = id => `<i class="agm ${esc((id || '').split('-')[0])}" title="本地 Agent"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="${/^claude/.test(id) ? 'M12 3v18M4 7.5l16 9M20 7.5l-16 9' : 'm5 7 5 5-5 5M13 18h6'}"/></svg></i>`;
+
 function botKey(bot) {
   const key = 'b' + bot.id.replace(/-/g, ''), h = [...key].reduce((n, c) => (n * 31 + c.charCodeAt()) >>> 0, 7);   // A look that stays with the bot.
-  BOT[key] = { n: bot.name, i: [...bot.name.trim()][0] || 'B', c: tone[h % 6] + ' s' + (h >> 4) % 5 };
+  BOT[key] = { n: bot.name, i: [...bot.name.trim()][0] || 'B', c: tone[h % 6] + ' s' + (h >> 4) % 5, m: bot.runtime?.kind === 'acp' ? LIVE.agent(bot.runtime.agent) : '' };
   LIVE.keyOf[bot.id] = key; LIVE.idOf[key] = bot.id; return key;
 }
 async function liveShell() {

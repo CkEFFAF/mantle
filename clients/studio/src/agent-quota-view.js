@@ -4,7 +4,7 @@ export function mountQuotas({ LIVE, S, API, esc, pinb, paint }) {
   const agentName = id => ({ claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', opencode: 'OpenCode' })[id.split('-')[0]] || id;
   const items = () => API.quotas?.items || [], title = q => agentName(q.agent) + ' · ' + q.device;
   const near = q => q.windows.some(w => !quotaGone(w) && w.used_percent >= 80);
-  const card = q => `<section class="rsc" data-resource-card="agent"><h5>${esc(title(q))}${near(q) ? ' <span class="pill warn">接近上限</span>' : ''}${pinb('ag')}</h5>${quotaRows(q, esc)}</section>`;
+  const card = q => `<section class="rsc" data-resource-card="agent"><h5>${LIVE.agent(q.agent)}${esc(agentName(q.agent))} ${LIVE.dev(q.device_id, q.device)}${near(q) ? ' <span class="pill warn">接近上限</span>' : ''}${pinb('ag')}</h5>${quotaRows(q, esc)}</section>`;
   // The bot of a conversation, when an agent on a device answers for it.
   const run = cid => { const r = LIVE.bots?.find(b => b.id === LIVE.idOf?.[cid])?.runtime; return r?.kind === 'acp' ? r : null };
   const badge = cid => { const r = run(cid); return r ? quotaRings(quotaFind(API, r.device_id, r.agent), esc) : '' };
@@ -19,7 +19,7 @@ export function mountQuotas({ LIVE, S, API, esc, pinb, paint }) {
   }
   // One plan of an agent, who uses it and when it was read.
   const users = q => (LIVE.bots || []).filter(b => b.runtime?.kind === 'acp' && b.runtime.device_id === q.device_id && b.runtime.agent === q.agent).map(b => b.name);
-  const detail = q => `<section class="rsc" data-resource-card="agent"><h5>${esc(title(q))}${near(q) ? ' <span class="pill warn">接近上限</span>' : ''}</h5>${quotaRows(q, esc)}
+  const detail = q => `<section class="rsc" data-resource-card="agent"><h5>${LIVE.agent(q.agent)}${esc(agentName(q.agent))} ${LIVE.dev(q.device_id, q.device)}${near(q) ? ' <span class="pill warn">接近上限</span>' : ''}</h5>${quotaRows(q, esc)}
     <p>${[users(q).length ? '使用它的 Bot：' + esc(users(q).join('、')) : '还没有 Bot 使用它', q.read_at && new Date(q.read_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) + ' 读取'].filter(Boolean).join(' · ')}</p></section>`;
   return {
     badge, read, detail: () => items().map(detail).join(''),

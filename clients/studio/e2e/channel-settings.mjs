@@ -83,15 +83,18 @@ function set(name,value,scope='') {
 }
 
 open();await settle();
-await action('new');
-set('kind','email');
+const kind=name=>click('[data-ch=new][data-kind='+name+']');
+const toggle=async(sel,on)=>{const x=q(sel);x.checked=on;x.dispatchEvent(new win.Event('change',{bubbles:true}));await wait(20)};
+const later=async(name,value)=>{set(name,value);await wait(q('[name="'+name+'"]').type==='time'?1600:40)};
+await kind('email');
 assert.match(main.textContent,/未配置邮件/);
 assert.ok(!find('[name=address]'));
-set('kind','qq');
+await kind('qq');
 assert.match(main.textContent,/允许的目标主机/);
-set('kind','web_push');
+await kind('web_push');
 assert.match(main.textContent,/不支持推送/);
-set('kind','telegram');
+await kind('telegram');
+assert.equal(q('[name=channelName]').value,'Telegram 私聊');
 set('channelName','研究提醒 <img>');
 set('address','100001');
 set('token','offline-only');
@@ -120,9 +123,8 @@ await submit('verify');
 assert.match(main.textContent,/已验证并启用/);
 await action('edit');
 set('minimum','urgent');
-await click('[name=enabled]');
 await submit('change');
-assert.deepEqual(writes.at(-1),['PATCH',endpoint+'/'+cid,{enabled:false,version:3,minimum:'urgent',kinds:null}]);
+assert.deepEqual(writes.at(-1),['PATCH',endpoint+'/'+cid,{enabled:true,version:3,minimum:'urgent',kinds:null}]);
 await action('edit');
 for (const box of main.querySelectorAll('[name=event]')) box.checked=false;
 const before=writes.length;
@@ -145,21 +147,36 @@ await action('test');
 await wait(260);
 assert.match(main.textContent,/没有送达/);
 delete config.items[0].last_result;
-open();await settle();
+// The switch of a row works at once and keeps the rest of the channel.
+await toggle('[name=enabled]',false);
+assert.deepEqual(writes.at(-1),['PATCH',endpoint+'/'+cid,{enabled:false,version:5,minimum:'urgent',kinds:['task.failed']}]);
 assert.match(main.textContent,/已暂停/);
+assert.ok(!find('[data-ch=test]'));
 await action('edit');
 assert.equal(q('[name=minimum]').value,'urgent');
-await click('[name=enabled]');
-await submit('change');
+await toggle('[name=enabled]',true);
 assert.match(main.textContent,/已连接/);
-set('start','22:30');
-await click('[name=digest]');
-await submit('prefs');
-assert.deepEqual(writes.at(-1),['PUT',settings,{version:4,digest:{enabled:true},channels:{in_app:true,minimum:'low'},
-  quiet_hours:{enabled:true,start:'22:30',end:'07:00',time_zone:'Asia/Shanghai'}}]);
-set('hour','9');
-set('away_hours','3');
-await submit('schedule');
+// Every change is kept without a button; quiet hours and the summary share one time zone.
+const since=writes.length;
+await later('start','22:30');
+await toggle('[name=digest]',true);
+assert.deepEqual(writes.slice(since),[
+  ['PUT',settings,{version:4,digest:{enabled:false},channels:{in_app:true,minimum:'low'},
+    quiet_hours:{enabled:true,start:'22:30',end:'07:00',time_zone:'Asia/Shanghai'}}],
+  ['PUT',endpoint+'/schedule',{zone:'Asia/Shanghai',hour:8,away_hours:6}],
+  ['PUT',settings,{version:5,digest:{enabled:true},channels:{in_app:true,minimum:'low'},
+    quiet_hours:{enabled:true,start:'22:30',end:'07:00',time_zone:'Asia/Shanghai'}}]]);
+await later('hour','9');
+await later('away_hours','3');
+assert.deepEqual(writes.at(-1),['PUT',endpoint+'/schedule',{zone:'Asia/Shanghai',hour:9,away_hours:3}]);
+await click('[data-tz]');
+await click('[data-zone="Asia/Tokyo"]');
+await wait(20);
+assert.equal(prefs.quiet_hours.time_zone,'Asia/Tokyo');
+assert.equal(config.schedule.zone,'Asia/Tokyo');
+await click('[data-tz]');
+await click('[data-zone="Asia/Shanghai"]');
+await wait(20);
 open();await settle();
 assert.equal(q('[name=hour]').value,'9');
 assert.equal(q('[name=away_hours]').value,'3');
@@ -172,13 +189,12 @@ config.items[0].last_result='sent';
 await action('refresh');
 assert.equal(find('.mgnav em'),null);
 fail=409;
-set('start','20:30');
-await submit('prefs');
+await later('start','20:30');
 assert.match(main.textContent,/设置已变化/);
 assert.equal(q('[name=start]').value,'22:30');
 fail=null;
 open(ws);await settle();
-assert.ok(!find('[data-ch=new],[data-cform=prefs],[data-ch=edit]'));
+assert.ok(!find('[data-ch=new],[data-cform=personal],[data-ch=edit]'));
 assert.equal(q('[name=mode]').value,'inherit');
 set('mode','pick');
 const count=writes.length;
@@ -218,7 +234,7 @@ await action('remove');
 assert.equal(config.items.length,1);
 await submit('remove');
 assert.equal(config.items.length,0);
-await action('new');
+await kind('telegram');
 set('channelName','新通道');
 set('token','in-memory');
 set('address','1000001');

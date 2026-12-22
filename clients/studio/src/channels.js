@@ -11,10 +11,10 @@ const validChannel=c=>validId(c.id) && Object.hasOwn(transports,c.kind) && Objec
   typeof c.name==='string' && (c.kinds==null || Array.isArray(c.kinds)) && typeof c.enabled==='boolean' && Number.isSafeInteger(c.version) && c.version>0;
 const connected=c=>c.enabled && !!c.verified_at;
 const button=(key,label)=>`<button class="btn sm2" type="button" data-ch="${key}">${label}</button>`;
+const hint={email:'发到邮箱',web_push:'这台电脑的浏览器弹窗',telegram:'由你自己的机器人私聊你',qq:'通过 OneBot 发给你',webhook:'推给你自己的服务'};
 const save=label=>`<button class="btn primary sm2" type="submit">${label}</button>`;
 const menu=(key,label,values,current)=>`<label class="exf">${label}<select class="field" name="${key}">
   ${Object.entries(values).map(([k,v])=>`<option value="${k}" ${current===k?'selected':''}>${v}</option>`).join('')}</select></label>`;
-const toggle=(key,label,on)=>`<label><input type="checkbox" name="${key}" ${on?'checked':''}> ${label}</label>`;
 const kindPicker=chosen=>`<fieldset class="exf" style="border:0;padding:0;margin:0"><legend>发送哪些事件</legend>
   <div class="v5tags">${Object.entries(events).map(([k,v])=>`<label class="v5ck"><input type="checkbox" name="event" value="${k}"
     ${!chosen || chosen.includes(k)?'checked':''}>${v}</label>`).join('')}</div></fieldset>`;
@@ -38,28 +38,29 @@ async function pushDestination(key,current) {
   if (!auth || !p256dh) throw Error();
   return {address:sub.endpoint,auth,p256dh};
 }
+// The kinds of channel, always in view: one click starts adding, and one that cannot be used says why.
+const picker=(config,kind)=>`<div class="chadd" role="group" aria-label="添加通道">${Object.entries(transports).map(([k,name])=>{
+  const blocked=reason(k,config);
+  return `<button type="button" data-ch="new" data-kind="${k}" aria-pressed="${kind===k}" ${blocked?'class="off"':''}>${config.icon(senders[k])}<span><b>${name}</b><small>${blocked||hint[k]}</small></span></button>`}).join('')}</div>`;
 function setup(config,kind) {
   const blocked=reason(kind,config);
-  const input=(name,label,type='text',max=60)=>`<label class="exf">${label}
-    <input class="field" name="${name}" type="${type}" maxlength="${max}" required autocomplete="off" spellcheck="false"></label>`;
-  const addresses={email:'收件地址',telegram:'私聊 ID',qq:'OneBot HTTPS 地址（/send_private_msg）',webhook:'HTTPS 回调地址'};
-  const fields=input('channelName','通道名称（公开显示，请勿填密钥）')+
-    (kind==='web_push'?'':input('address',addresses[kind],kind==='email'?'email':kind==='telegram'?'text':'url',3072))+
-    (kind==='qq'?input('recipient','接收人的 QQ 号','text',12):'')+
-    (['telegram','webhook','qq'].includes(kind)?input('token',kind==='webhook'?'签名密钥':'访问令牌','password',512):'')+
-    minimum('normal');
-  return `<form class="mgcard" data-cform="add" autocomplete="off">
-    ${menu('kind','通道类型',transports,kind)}
-    ${blocked?`<p class="small muted">${blocked}</p>`:fields+'<p class="small muted">目标和凭证加密保存。输入收到的 8 位验证码后才会启用。</p>'}
-    <div class="fgact">${blocked?'':save('发送验证码')}${button('close','取消')}</div></form>`;
+  if (blocked) return `<div class="chform"><p>${blocked}${kind==='web_push'?'换用已登录的桌面浏览器再试。':'配置好以后，这里就能添加。'}</p></div>`;
+  const input=(name,label,type='text',max=60,value='',tip='')=>`<label class="exf">${label}
+    <input class="field" name="${name}" type="${type}" maxlength="${max}" value="${value}" ${tip?`placeholder="${tip}"`:''} required autocomplete="off" spellcheck="false"></label>`;
+  const address={email:['收件地址','name@example.com'],telegram:['你的私聊 ID','给 @userinfobot 发消息可查到'],qq:['OneBot 地址','https://…/send_private_msg'],webhook:['回调地址','https://…']}[kind];
+  const fields=(address?input('address',address[0],kind==='email'?'email':kind==='telegram'?'text':'url',3072,'',address[1]):'')+
+    (kind==='qq'?input('recipient','你的 QQ 号','text',12):'')+
+    (['telegram','webhook','qq'].includes(kind)?input('token',kind==='webhook'?'签名密钥':kind==='telegram'?'机器人令牌（@BotFather 给的）':'访问令牌','password',512):'')+
+    input('channelName','显示名称','text',60,transports[kind])+minimum('normal');
+  return `<form class="chform" data-cform="add" data-kind="${kind}" autocomplete="off"><div class="chgrid">${fields}</div>
+    <div class="fgact">${save(kind==='web_push'?'允许并发送验证码':'发送验证码')}${button('close','取消')}<span class="small muted">填好后会收到 8 位验证码。地址和密钥加密保存。</span></div></form>`;
 }
 function settings(c,removing) {
   if (removing) return `<form data-cform="remove">解除绑定后将停止投递。${save('确认移除')}${button('edit','取消')}</form>`;
-  return (c.verified_at?`<form data-cform="change">${minimum(c.minimum)}${kindPicker(c.kinds)}${toggle('enabled','启用',c.enabled)}
-    <div class="fgact">${save('保存')}${button('test','发送测试')}</div></form>`:`<form data-cform="verify" autocomplete="off">
-    <label class="exf">验证码（10 分钟内有效）<input name="code" class="field" type="password" required minlength="8" maxlength="8" autocomplete="off"></label>
-    <div class="fgact">${save('验证并启用')}${button('resend','重新发送')}</div></form>`)+
-    `<div class="fgact">${button('remove','移除通道')}${button('close','收起')}</div>`;
+  return (c.verified_at?`<form data-cform="change">${minimum(c.minimum)}${kindPicker(c.kinds)}
+    <div class="fgact">${save('保存')}${button('close','收起')}${button('remove','移除通道')}</div></form>`:`<form data-cform="verify" autocomplete="off">
+    <label class="exf">验证码（10 分钟内有效）<input name="code" class="field" type="text" inputmode="numeric" required minlength="8" maxlength="8" autocomplete="off"></label>
+    <div class="fgact">${save('验证并启用')}${button('resend','重新发送')}${button('remove','移除通道')}</div></form>`);
 }
 
 export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,stepUp,reloadWorkspaces}) {
@@ -71,31 +72,37 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
     stopped=true;root.textContent='登录账号已变化，请重新打开设置。';
   });
   const say=message=>{if(active()) root.querySelector('[role=status]').textContent=message};
-  const field=(key,name,value,type='text',attrs='')=>`<label class="exf">${name}<input class="field" type="${type}"
-    value="${esc(String(value))}" required name="${key}" ${attrs}></label>`;
-  const hours=q=>`<div class="wrap">${field('start','开始',q.start,'time')}${field('end','结束',q.end,'time')}</div>${field('zone','时区',q.time_zone||q.tz,'text','maxlength="80"')}`;
+  const time=(key,name,value)=>`<input class="field" type="time" name="${key}" value="${esc(String(value))}" aria-label="${name}" required>`;
+  const hours=q=>`<span class="chtime">${time('start','开始',q.start)}<i>到</i>${time('end','结束',q.end)}</span>`;
+  const flip=(name,label,on)=>`<label class="switch"><input type="checkbox" name="${name}" aria-label="${label}" ${on?'checked':''}><span></span></label>`;
+  const line=(title,note,control)=>`<div class="chrow"><div><b>${title}</b><small>${note}</small></div><div class="chc2">${control}</div></div>`;
   function card(c) {
     const failed=c.last_result==='failed', state=!c.verified_at?'待验证':!c.enabled?'已暂停':failed?'发送失败':'已连接';
     const last={sent:'成功',retrying:'重试中',failed:'失败'}[c.last_result];
-    return `<div class="chc ${failed?'bad':connected(c)?'ok':'off'}" data-channel="${c.id}">
-      <div class="row">${ic(senders[c.kind],18)}<b>${esc(c.name)}</b>
-      <span class="pill2 ${failed?'bad2':connected(c)?'run':''}">${state}</span></div>
-      <span class="small muted">${transports[c.kind]} · 最低优先级 ${priorities[c.minimum]}${c.kinds?' · '+c.kinds.length+' 类事件':''}</span>
-      ${last?`<span class="small muted">最近发送：${last}</span>`:''}
-      ${workspace?'':open===c.id?settings(c,removing):`<div class="fgact">${button('edit',c.verified_at?ic('gear',13)+' 设置':'输入验证码')}</div>`}</div>`;
+    const facts=[transports[c.kind],c.minimum!=='normal'&&priorities[c.minimum]+'以上',c.kinds&&c.kinds.length+' 类事件',last&&'最近发送'+last].filter(Boolean).join(' · ');
+    return `<div class="chitem" data-channel="${c.id}"><div class="chrow"><span class="chico ${connected(c)&&!failed?'on':''}">${ic(senders[c.kind],17)}</span>
+      <div><b>${esc(c.name)}</b><small>${facts}</small></div><div class="chc2"><span class="pill2 ${failed?'bad2':connected(c)?'run':''}">${state}</span>
+      ${workspace?'':c.verified_at?`${c.enabled?button('test','发送测试'):''}${button('edit','设置')}${flip('enabled','启用 '+esc(c.name),c.enabled)}`:open===c.id?'':button('edit','输入验证码')}</div></div>
+      ${!workspace&&open===c.id?settings(c,removing):''}</div>`;
+  }
+  // One time zone for the person: quiet hours and the daily summary both follow it.
+  function zoneNow() {
+    const quiet=prefs.quiet_hours.time_zone;
+    return config.schedule?.zone && config.schedule.zone!=='UTC' ? config.schedule.zone : quiet && quiet!=='UTC' ? quiet : zoneHere();
+  }
+  const plan=()=>({zone:zoneNow(),hour:config.schedule?.hour??8,away_hours:config.schedule?.away_hours??6});
+  const span=n=>n%24?n+' 小时':n/24+' 天';
+  function choices(name,label,values,current) {
+    const all=values.includes(current)?values:[...values,current].sort((a,b)=>a-b);
+    return `<select class="field" name="${name}" aria-label="${label}">${all.map(v=>`<option value="${v}" ${v===current?'selected':''}>${name==='hour'?String(v).padStart(2,'0')+':00':span(v)}</option>`).join('')}</select>`;
   }
   function personal() {
-    const schedule=config.schedule,q=prefs.quiet_hours;
-    return `<div class="mgrow">
-      <form class="mgcard" data-cform="prefs"><b>免打扰与摘要</b>
-      ${toggle('quiet','开启免打扰',q.enabled)}${hours(q)}
-      <p class="small muted">紧急通知除外。工作面可单独指定时段。</p>
-      ${toggle('digest','接收每日摘要',prefs.digest.enabled)}${save('保存通知设置')}</form>
-      <form class="mgcard" data-cform="schedule"><b>摘要发送时间</b>
-      ${field('zone','时区',schedule?.zone||q.time_zone,'text','maxlength="80"')}
-      ${field('hour','发送小时（整点）',schedule?.hour??8,'number','min="0" max="23"')}
-      ${field('away_hours','离开多久后汇总（小时）',schedule?.away_hours??6,'number','min="1" max="168"')}
-      ${save('保存摘要时间')}</form></div>`;
+    const q=prefs.quiet_hours, now=plan(), digest=prefs.digest.enabled;
+    return `<h3 class="mg3">什么时候通知</h3><form class="chcard" data-cform="personal">
+      ${line('免打扰','这段时间只存进收件箱，紧急的照常发',(q.enabled?hours(q):'')+flip('quiet','免打扰',q.enabled))}
+      ${line('每日摘要','把没看的通知汇总成一条',(digest?`<span class="chtime"><i>每天</i>${choices('hour','每日摘要的时间',[...Array(24).keys()],now.hour)}</span>`:'')+flip('digest','每日摘要',digest))}
+      ${digest?line('离开后汇总','这么久没打开 Mantle，就提前汇总',choices('away_hours','离开多久后汇总',[1,3,6,12,24,48,168],now.away_hours)):''}
+      ${line('时区','免打扰和摘要都按这个时间算',zoneField(now.zone,esc))}</form>`;
   }
   function routing() {
     const data=workspace.settings, chosen=data[targetKey], custom=data[hoursKey];
@@ -105,14 +112,11 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
     if (stale) values.keep='有通道已失效，保留原配置';
     const mode=stale?'keep':chosen?.length?'pick':chosen?'none':'inherit';
     const quiet=custom||prefs.quiet_hours;
-    return `<form data-cform="workspace"><h3 class="mg3">消息发到哪里</h3>
-      ${menu('mode','外发通知',values,mode)}
-      <div class="tablewrap" data-targets><table class="ptab subt"><thead><tr><th scope="col">来自</th>
-      ${targets.map(c=>`<th scope="col" class="c">${esc(c.name)}</th>`).join('')}</tr></thead>
-      <tbody><tr><th scope="row">${esc(workspace.title)}</th>${targets.map(c=>`<td class="c">
-        <input type="checkbox" name="target" value="${c.id}" aria-label="发到 ${esc(c.name)}" ${chosen?.includes(c.id)?'checked':''}></td>`).join('')}</tr></tbody></table></div>
-      <div class="mgcard">${menu('custom','免打扰',{inherit:'沿用个人设置',set:'单独设置'},custom?'set':'inherit')}
-      <div data-hours>${hours(quiet)}</div><div class="fgact">${save('保存通知去向')}</div></div></form>`;
+    return `<form data-cform="workspace"><h3 class="mg3">这个工作面的通知</h3><div class="chcard">
+      ${line('外发到哪里','不选时按个人设置发',`<select class="field" name="mode" aria-label="外发通知">${Object.entries(values).map(([k,v])=>`<option value="${k}" ${mode===k?'selected':''}>${v}</option>`).join('')}</select>`)}
+      <div class="chpick" data-targets>${targets.map(c=>`<label><input type="checkbox" name="target" value="${c.id}" aria-label="发到 ${esc(c.name)}" ${chosen?.includes(c.id)?'checked':''}>${ic(senders[c.kind],15)}<span>${esc(c.name)}</span></label>`).join('')}</div>
+      ${line('免打扰','只影响这个工作面',`<select class="field" name="custom" aria-label="免打扰">${Object.entries({inherit:'沿用个人设置',set:'单独设置'}).map(([k,v])=>`<option value="${k}" ${(custom?'set':'inherit')===k?'selected':''}>${v}</option>`).join('')}</select>`)}
+      <div class="chrow chsub" data-hours>${hours(quiet)}${zoneField(custom?.tz||zoneNow(),esc)}</div></div><div class="fgact">${save('保存通知去向')}</div></form>`;
   }
   function visibility() {
     const form=root.querySelector('[data-cform=workspace]');
@@ -126,12 +130,13 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
   function render(message='') {
     if (!workspace) settingsBadge(root,'channels',
       config.items.filter(c=>c.last_result==='failed').length,'最近一次投递失败的通道');
-    const header=mgH(workspace?'通知去向':'通道',workspace?'工作面的选择与 Bot 权限、最低优先级同时生效。':'通道验证后可用于外发通知。工作面可另选通知去向。',
-      `<span class="fgact" style="margin:0">${button('refresh','刷新')}${workspace?'':button('new',ic('plus',14)+' 添加通道')}</span>`);
-    root.innerHTML=header+`<p role="status" class="small muted">${esc(message)}</p>`+
-      (!workspace && open && Object.hasOwn(transports,open)?setup(config,open):'')+
-      `<div class="chg">${config.items.map(card).join('')||'<p class="small muted">还没有外发通道，通知仍在收件箱中。</p>'}</div>`+
-      (workspace?routing():personal());
+    const adding=!workspace && Object.hasOwn(transports,open);
+    config.icon=name=>ic(name,17);
+    root.innerHTML=mgH(workspace?'通知去向':'通道',workspace?'选择这个工作面的通知发到哪里。':'通知总会进收件箱，也可以同时发到这些地方。',
+      `<span class="fgact" style="margin:0">${button('refresh','刷新')}</span>`)+
+      `<p role="status" class="small muted">${esc(message)}</p>`+
+      (config.items.length?`<div class="chcard">${config.items.map(card).join('')}</div>`:workspace?'<p class="small muted">还没有外发通道，先在全局「通道」里添加。</p>':'')+
+      (workspace?routing():(config.items.length?'<h3 class="mg3">再加一个</h3>':'')+picker(config,adding?open:null)+(adding?setup(config,open):'')+personal());
     visibility();
   }
   async function load(message='',focus=null,force=true) {
@@ -198,15 +203,18 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
         return;
       }
       if (workspace) return;
-      if (op==='prefs') {
-        const body={...prefs,digest:{enabled:node.elements.digest.checked},quiet_hours:{
-          enabled:node.elements.quiet.checked,start:value('start'),end:value('end'),time_zone:value('zone')}};
-        const saved=await write('PUT',preferences,body);
-        if (saved.version!==prefs.version+1) throw Error();
-      } else if (op==='schedule') {
-        await write('PUT',endpoint+'/schedule',{zone:value('zone'),hour:Number(value('hour')),away_hours:Number(value('away_hours'))});
+      if (op==='personal') {
+        // Every change is kept at once. The same time zone goes to both, whichever was touched.
+        const on=k=>node.elements.namedItem(k).checked, given=(k,old)=>node.elements.namedItem(k)?.value||old, q=prefs.quiet_hours, now=plan();
+        const zone=value('zone'), body={...prefs,digest:{enabled:on('digest')},quiet_hours:{enabled:on('quiet'),start:given('start',q.start),end:given('end',q.end),time_zone:zone}};
+        const next={zone,hour:Number(given('hour',now.hour)),away_hours:Number(given('away_hours',now.away_hours))};
+        if (JSON.stringify(body)!==JSON.stringify(prefs)) {
+          const saved=await write('PUT',preferences,body);
+          if (saved.version!==prefs.version+1) throw Error();
+        }
+        if (JSON.stringify(next)!==JSON.stringify(config.schedule)) await write('PUT',endpoint+'/schedule',next);
       } else if (op==='add') {
-        const kind=value('kind'), name=value('channelName'), minimum=value('minimum');
+        const kind=node.dataset.kind, name=value('channelName'), minimum=value('minimum');
         if (open!==kind || !Object.hasOwn(transports,kind) || reason(kind,config) || !name) {say('请检查通道类型和名称。');return}
         let destination;
         if (kind==='web_push') {
@@ -222,6 +230,11 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
         const added=await write('POST',endpoint,{kind,name,minimum,destination});
         if (!validChannel(added) || added.kind!==kind || added.verified_at) throw Error();
         focus=added.id;message='已请求发送验证码，请在 10 分钟内验证。';
+      } else if (op==='flip' && c?.verified_at) {
+        const enabled=node.querySelector('[name=enabled]').checked;
+        const saved=await write('PATCH',endpoint+'/'+c.id,{version:c.version,minimum:c.minimum,enabled,kinds:c.kinds??null});
+        if (saved.id!==c.id || saved.version!==c.version+1) throw Error();
+        message=enabled?'已启用。':'已暂停，不再往这里发。';focus=open;
       } else if (c && c.id===open) {
         const path=endpoint+'/'+c.id;
         if (op==='remove' && removing) {
@@ -230,7 +243,7 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
         } else if (op==='change' && c.verified_at) {
           const picked=[...node.querySelectorAll('[name=event]:checked')].map(f=>f.value);
           if (!picked.length) {say('请至少选择一类事件，或暂停这个通道。');return}
-          const saved=await write('PATCH',path,{version:c.version,minimum:value('minimum'),enabled:node.elements.enabled.checked,
+          const saved=await write('PATCH',path,{version:c.version,minimum:value('minimum'),enabled:c.enabled,
             kinds:picked.length===Object.keys(events).length?null:picked});
           if (saved.id!==c.id || saved.version!==c.version+1) throw Error();
         } else if ((op==='verify'||op==='resend') && !c.verified_at) {
@@ -242,7 +255,9 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
           message=op==='verify'?'通道已验证并启用。':'已请求重新发送验证码。';
         } else return;
       } else return;
+      const held=op==='personal' && document.activeElement?.name;
       if (current()) await load(message,focus);
+      if (held) root.querySelector(`.chcard [name="${held}"]`)?.focus();
     } catch (err) {
       if (!current()) return;
       if (workspace && [404,409].includes(err.status)) {
@@ -256,7 +271,7 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
   // The message leaves from a background job, so watch the channel until its result arrives.
   async function trial(node) {
     if (busy || !active()) return;
-    const c=config.items.find(item=>item.id===open);
+    const c=config.items.find(item=>item.id===node.closest('[data-channel]')?.dataset.channel);
     if (!c?.verified_at) return;
     const current=()=>active() && node.isConnected;
     busy=true;node.disabled=true;say('正在发送测试消息…');
@@ -280,9 +295,21 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
     event.preventDefault();
     if (event.target.dataset.cform) void mutate(event.target.dataset.cform,event.target);
   });
+  zonePicker(root,esc);
+  // A time is typed in two parts: keep it when the person moves on, or after a pause.
+  let typing, unsaved=null;
+  const keep=()=>{
+    clearTimeout(typing);
+    const form=unsaved;unsaved=null;
+    if (form?.isConnected && active() && !busy && form.reportValidity()) void mutate('personal',form);
+  };
+  root.addEventListener('focusout',event=>{if (unsaved && event.target.type==='time') setTimeout(()=>{if (root.querySelector('input[type=time]:focus')===null) keep()})});
   root.addEventListener('change',event=>{
     if (!active() || busy) return;
-    if (event.target.name==='kind') {open=event.target.value;render()}
+    const el=event.target, form=el.closest('[data-cform=personal]');
+    clearTimeout(typing);
+    if (form) {unsaved=form;typing=setTimeout(keep,el.type==='time'?1500:0)}
+    else if (el.name==='enabled') void mutate('flip',el.closest('[data-channel]'));
     else visibility();
   });
   root.addEventListener('click',event=>{
@@ -294,9 +321,10 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
     if (key==='test') return trial(el);
     if (key==='resend') return mutate('resend',el.closest('form'));
     const id=el.closest('[data-channel]')?.dataset.channel;
-    open=key==='new'?(config.smtp?'email':'telegram'):key==='close'?null:id;
+    open=key==='new'?(open===el.dataset.kind?null:el.dataset.kind):key==='close'?null:id;
     removing=key==='remove';
     render();
+    if (key==='new') root.querySelector('.chform .field')?.focus();
   });
   load('',null,false);
 }

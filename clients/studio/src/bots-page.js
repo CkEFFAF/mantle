@@ -25,15 +25,18 @@ export function mountBots(host) {
     if (now.running) return ['running', '运行中 ' + now.running, 'run'];
     return ['idle', '空闲', 'done'];
   }
+  const local = bot => bot.runtime?.kind && bot.runtime.kind !== 'native';
   function model(bot) {
-    if (bot.runtime?.kind && bot.runtime.kind !== 'native') return agentName(bot.runtime.agent || 'Agent');
+    if (local(bot)) return agentName(bot.runtime.agent || 'Agent');
     const own = Object.values(bot.model_profiles || {}).find(v => typeof v === 'string' || v?.model);
     return (typeof own === 'string' ? own : own?.model) || (extra?.chat ? extra.chat + '（默认）' : '默认模型');
   }
   function device(bot) {
-    const name = id => { const d = extra?.devices.get(id); return d ? d.name + (d.status === 'online' ? '' : '（离线）') : extra ? '已移除的设备' : '…' };
-    const only = bot.runtime?.device_id || bot.home_device, some = bot.allowed_devices || [];
-    return only ? name(only) : !some.length ? '我的全部设备' : some.length > 2 ? some.length + ' 台设备' : some.map(name).join('、');
+    const name = id => extra?.devices.get(id)?.name || '已移除的设备';
+    const tag = id => extra ? LIVE.dev(id, name(id), extra.devices.get(id)?.status !== 'online') : '…';
+    const only = bot.runtime?.device_id || bot.home_device, some = only ? [only] : bot.allowed_devices || [];
+    if (!some.length) return `<span title="设备">${ic('monitor', 12)} 我的全部设备</span>`;
+    return `<span class="bott" title="${esc('设备：' + some.map(name).join('、'))}">${some.slice(0, 2).map(tag).join('')}${some.length > 2 ? `<small>+${some.length - 2}</small>` : ''}</span>`;
   }
   function row(bot, scope) {
     const key = LIVE.keyOf[bot.id], [code, label, tone] = state(bot), { pending } = load(bot), name = esc(bot.name);
@@ -43,7 +46,7 @@ export function mountBots(host) {
     return `<div class="botc botr" data-state="${code}">
       <button type="button" class="botn" data-studio-bot="${esc(key)}" aria-haspopup="dialog" aria-label="编辑 ${name}">${av(key)}<span><b>${name}</b><small class="muted">${esc(extra?.roles.get(bot.role) || note || '自定义角色')}</small></span></button>
       <span class="botw"><span class="pill2 ${tone}">${label}</span>${pending ? `<span class="pill2 f-open">等你 ${pending}</span>` : ''}${automationSlot(scope || 'all', 'bot', bot.id)}</span>
-      <span class="botm small muted"><span title="模型">${ic('chat', 12)} ${esc(model(bot))}</span><span title="设备">${ic('monitor', 12)} ${esc(device(bot))}</span>${
+      <span class="botm small muted">${local(bot) ? `<span class="botx" title="由设备上的 ${esc(model(bot))} 回答">${LIVE.agent(bot.runtime.agent)}<b>${esc(model(bot))}</b><small>本地 Agent</small></span>` : `<span title="模型">${ic('chat', 12)} ${esc(model(bot))}</span>`}${device(bot)}${
         places.length ? `<span title="${'也在这些工作面'}">${ic('layers', 12)} ${places.join('、')}</span>` : ''}${scope && primary?.key === scope ? '<span>主工作面</span>' : ''}</span>
       <span class="bota">${spacesOf(bot).length ? `<button type="button" class="btn sm2" data-bot-chat="${esc(key)}" aria-label="和 ${name} 对话">对话</button>` : ''}<button type="button" class="btn sm2" data-studio-bot="${esc(key)}" aria-haspopup="dialog" aria-label="设置 ${name}">设置</button><button type="button" class="btn sm2" data-bot-toggle="${bot.id}" aria-label="${bot.status === 'paused' ? '恢复' : '暂停'} ${name}">${bot.status === 'paused' ? '恢复' : '暂停'}</button></span></div>`;
   }

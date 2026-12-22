@@ -100,6 +100,8 @@ kbd{font-family:var(--sans);font-size:11px;padding:1px 5px;border:1px solid var(
 .av.gray{background:var(--gray-soft);color:var(--fg)}
 .av.rose{background:var(--rose-soft);color:var(--rose)}.av.violet{background:var(--violet-soft);color:var(--violet)}
 .av.s1{border-radius:50%}.av.s2{border-radius:50% 50% 50% 18%}.av.s3{border-radius:46% 14%}.av.s4{border-radius:62% 38% 54% 46%/48% 60% 40% 52%}
+.dvt,.dvh{background:color-mix(in srgb,hsl(var(--h) 75% 50%) 15%,transparent)!important;color:color-mix(in srgb,hsl(var(--h) 80% 42%) 64%,var(--fg))!important}.dvt{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:1px 7px;border-radius:7px;font-size:12px;line-height:18px;overflow:hidden;white-space:nowrap}.dvt.off,.dvh.off{opacity:.75}
+.av:has(.agm){position:relative}.agm{display:inline-grid;place-items:center;width:15px;height:15px;flex:none;border-radius:5px;background:#3d4350;color:#fff}.agm.claude{background:#c6613f}.av .agm{position:absolute;right:-4px;bottom:-4px;box-shadow:0 0 0 2px var(--surface)}.av.sm .agm{width:12px;height:12px;right:-5px}
 .av.group{background:var(--surface);border:1px solid var(--line);color:var(--muted)}
 
 /* ---------- 顶栏 ---------- */
@@ -1567,11 +1569,9 @@ li.ust-li:hover{background:none}
 .xdoc h3 .btn,.xvdh .btn{font-weight:500;margin-left:6px}
 .mgtop>[data-cache-note]{margin-left:auto}
 #mgmt:is([data-s="channels"],[data-s="admin"],[data-s="memory"]) .mgh{margin-bottom:12px}
-#mgmt:is([data-s="channels"],[data-s="admin"]) .mgcard{display:grid;gap:12px;align-content:start}#mgmt:is([data-s="channels"],[data-s="admin"]) .mgcard:not(.mgrow .mgcard){margin-bottom:14px}
+#mgmt[data-s="admin"] .mgcard{display:grid;gap:12px;align-content:start}#mgmt[data-s="admin"] .mgcard:not(.mgrow .mgcard){margin-bottom:14px}
 #mgmt:is([data-s="channels"],[data-s="admin"]) .exf{flex-direction:column;align-items:stretch;gap:6px;font-size:13px;color:var(--muted)}#mgmt:is([data-s="channels"],[data-s="admin"]) .exf .field{color:var(--fg)}
-#mgmt:is([data-s="channels"],[data-s="admin"]) .mgcard .btn{justify-self:start}#mgmt[data-s="channels"] .mgcard .wrap{gap:12px}#mgmt[data-s="channels"] .chg{margin-bottom:14px}
-#mgmt[data-s="channels"] .chc:has(form){flex-wrap:wrap}#mgmt[data-s="channels"] .chc:has(form)>form,#mgmt[data-s="channels"] .chc:has(form)>.fgact{flex:1 0 100%;margin:0}
-#mgmt[data-s="channels"] .chc>form{display:grid;gap:12px;padding-top:12px;border-top:1px solid var(--line2)}#mgmt[data-s="channels"] .chc>form .field{max-width:320px}#mgmt[data-s="channels"] .chc .fgact{margin:0}
+#mgmt[data-s="admin"] .mgcard .btn{justify-self:start}
 #mgmt[data-s="channels"] .v5tags{display:flex;flex-wrap:wrap;gap:8px 16px;margin-top:6px}#mgmt[data-s="channels"] .v5ck{display:inline-flex;gap:6px;align-items:center;color:var(--fg)}
 #mgmt .v7u{display:flex;gap:10px;align-items:center}#mgmt .v7ua{display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:50%;background:var(--accent-soft);color:var(--accent);font-size:13px;font-weight:600;text-transform:uppercase}
 #mgmt[data-s="admin"] .sgbox>p{padding:0 14px}#mgmt[data-s="admin"] .sgroup{margin:18px 0 12px}
@@ -1593,7 +1593,6 @@ li.ust-li:hover{background:none}
 .fk-pdf{--fk:var(--rose)}.fk-sheet{--fk:var(--ok)}.fk-slides{--fk:var(--warn)}.fk-doc{--fk:var(--accent)}.fk-image{--fk:var(--teal)}.fk-media{--fk:var(--violet)}.fk-zip{--fk:var(--amber)}.fk-code{--fk:var(--accent-ink)}
 .mgerr{display:grid;gap:10px;justify-items:center;padding:40px 16px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--muted);font-size:13.5px;text-align:center}.mgerr p{margin:0}
 [data-memory-access]{display:flex;flex-direction:column;gap:14px}[data-memory-access] .mfilt{top:14px}[data-live-models]>.mgh{margin-bottom:16px}[data-connectors]>.mgerr,[data-usage] .mgerr{margin-top:16px}
-[data-notification-channels] .chg>p{padding:14px 16px;margin:0}[data-notification-channels] label:has(>input[type=checkbox]){display:flex;align-items:center;gap:8px}[data-notification-channels] input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;margin:0}[data-notification-channels] .mgcard{padding:16px 18px}
 .mbrowse aside .pill2{align-self:flex-start;width:fit-content}
 @media (max-width:760px){.mgtop{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}.mgtop>.scopetabs{grid-column:1/-1;grid-row:2;margin:0}.mgtop>.iconbtn{grid-column:2;grid-row:1}.mgtop>[data-cache-note]{display:none}}
 /* One look for every native drop-down. */

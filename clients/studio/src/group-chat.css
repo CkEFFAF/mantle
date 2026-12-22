@@ -35,7 +35,7 @@
 .mgin .botl{display:flex;flex-direction:column;gap:0;border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow:hidden}
 .mgin .botr{display:grid;grid-template-columns:minmax(160px,1.1fr) 132px minmax(150px,1.2fr) 176px;gap:6px 16px;align-items:center;padding:10px 14px;border:0;border-top:1px solid var(--line2);border-radius:0}.mgin .botr:first-child{border-top:0}.mgin .botr:hover{box-shadow:none;background:var(--gray-soft)}
 .botn{display:flex;gap:10px;align-items:center;text-align:left;min-width:0}.botn>span:last-child{min-width:0}.botn small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.botw{display:flex;gap:4px;flex-wrap:wrap;align-items:center;min-width:90px}.botm{display:flex;flex-direction:column;gap:1px;min-width:0}.botm>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.botm svg{vertical-align:-2px}.bota{display:flex;gap:6px;justify-content:flex-end}.botnone{padding:16px;margin:0}
+.botw{display:flex;gap:4px;flex-wrap:wrap;align-items:center;min-width:90px}.botm{display:flex;flex-direction:column;gap:1px;min-width:0}.botm>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.botm svg{vertical-align:-2px}.botm>.bott,.botm>.botx{display:flex;align-items:center;gap:5px}.botm .dvt{display:block;overflow:hidden;text-overflow:ellipsis}.botm .dvt svg{margin-right:4px}.botx b{color:var(--fg);font-weight:500}.bota{display:flex;gap:6px;justify-content:flex-end}.botnone{padding:16px;margin:0}
 @media (max-width:1000px){.mgin .botr{grid-template-columns:minmax(0,1fr) auto}.bota{justify-content:flex-end}}
 .sgroup+.sgroup:has(>.botl){margin-top:20px}
 /* describing a new bot */

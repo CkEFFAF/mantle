@@ -61,7 +61,7 @@ const BOT = {
   co:{n:'学习教练',i:'学',c:'teal'}, sc:{n:'日程助手',i:'日',c:'amber'}, lf:{n:'生活助理',i:'生',c:'amber'}
 };
 const botAttr = key => /^b[0-9a-f]{32}$/.test(key) ? ' data-studio-bot="'+key+'"' : '';
-const av = (id,sm)=> id==='g' ? `<span class="av group${sm?' sm':''}">${ic('chat',sm?13:15)}</span>` : `<span class="av ${BOT[id].c}${sm?' sm':''}"${botAttr(id)}>${esc(BOT[id].i)}</span>`;
+const av = (id,sm)=> id==='g' ? `<span class="av group${sm?' sm':''}">${ic('chat',sm?13:15)}</span>` : `<span class="av ${BOT[id].c}${sm?' sm':''}"${botAttr(id)}>${esc(BOT[id].i)}${BOT[id].m||''}</span>`;
 const WS = {
   research:{name:'科研', sub:'3DSSG · 论文与实验', icon:'book', title:'3DSSG 项目',
     convs:[{id:'g',name:'3DSSG 群聊',st:'研究伙伴、实验员、代码助手',members:['rp','ex','cd']},

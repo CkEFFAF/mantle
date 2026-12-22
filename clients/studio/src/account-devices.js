@@ -225,7 +225,7 @@ function bindGpu(root, shell, active) {
   if (panels.length) shell.liveGpuBind?.();
 }
 
-function renderCard(device, { ic, esc }) {
+function renderCard(device, { ic, esc, LIVE }) {
   const { row, inventory } = device;
   const { tags, gpus, plain, full } = inventoryFields(inventory);
   const online = row.status === 'online', unstable = device.health === 'unstable';
@@ -248,7 +248,7 @@ function renderCard(device, { ic, esc }) {
   const entry = !via ? '' : `<div class="dvvia">${ic('link2',13)}<span>${esc(never ? '已登记，还没有允许连接' : up ? !via.from.node?.relay ? '「' + via.from.row.name + '」现在不能中转：它需要装有 OpenSSH' :
       BLOCKED[via.link.blocked]?.(via) || '与「' + via.from.row.name + '」的通道断开，正在自动重连' : '经「' + via.from.row.name + '」接入，它离线了，上线后自动重连')}</span>
     ${up ? never ? `<button type="button" class="btn sm2" data-pair-relay="${via.link.id}">完成接入</button>` : `<button type="button" class="btn sm2" id="reconnect-${row.id}" data-reconnect="${row.id}">立即重连</button>` : ''}</div>`;
-  return `<div class="v5dev dvcard ${online || unstable ? '' : 'off'}"><div class="v5dh"><span class="v5di${online ? ' on' : ''}">${ic(icon,16)}</span><div class="v5dn"><b title="${name}">${name}</b><span class="v4st ${online ? 'on' : unstable ? 'weak' : ''}"><i></i>${online ? '在线' : unstable ? '连接不稳' : '离线'}${seenText}</span></div>${online && !row.shared_by ? `<button class="iconbtn sm" type="button" data-files-open="${row.id}" aria-label="浏览 ${name} 的文件" title="浏览文件">${ic('folder',14)}</button>` : ''}<button class="iconbtn sm" type="button" id="manage-${row.id}" data-manage-device="${row.id}" aria-haspopup="dialog" aria-label="管理 ${name}">${ic('gear',14)}</button></div>
+  return `<div class="v5dev dvcard ${online || unstable ? '' : 'off'}"><div class="v5dh"><span class="v5di dvh${online ? '' : ' off'}" style="--h:${LIVE.hue(row.id)}">${ic(icon,16)}</span><div class="v5dn"><b title="${name}">${name}</b><span class="v4st ${online ? 'on' : unstable ? 'weak' : ''}"><i></i>${online ? '在线' : unstable ? '连接不稳' : '离线'}${seenText}</span></div>${online && !row.shared_by ? `<button class="iconbtn sm" type="button" data-files-open="${row.id}" aria-label="浏览 ${name} 的文件" title="浏览文件">${ic('folder',14)}</button>` : ''}<button class="iconbtn sm" type="button" id="manage-${row.id}" data-manage-device="${row.id}" aria-haspopup="dialog" aria-label="管理 ${name}">${ic('gear',14)}</button></div>
     <div class="dvspec" title="${esc(full)}">${gpus.map(gpu => `<p><b>${esc(gpu.label)}</b>${gpu.memory ? `<span>${esc(gpu.memory)}</span>` : ''}</p>`).join('')}<small>${esc([plain || '还没有硬件信息', ['直连', UNAVAILABLE].includes(route) ? '' : route].filter(Boolean).join(' · '))}</small></div>${entry}
     ${online && !row.shared_by ? '<div data-account-gpu="' + row.id + '"></div>' : ''}
     ${device.job ? `<div class="dvjob" title="${esc(device.job.title)}">${ic('play',12)}<span>${JOBS[device.job.kind]} · ${esc(device.job.title)}</span></div>` : ''}

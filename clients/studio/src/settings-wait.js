@@ -23,7 +23,7 @@ function fileMark(name) {
   return `<span class="fmark fk-${FILE_KIND.get(ext)||'other'}" aria-hidden="true"><svg viewBox="0 0 28 34" width="28" height="34"><path class="pg" d="M4 1h14l9 9v20a3 3 0 0 1-3 3H4a3 3 0 0 1-3-3V4a3 3 0 0 1 3-3z"/><path class="fd" d="M18 1v6a3 3 0 0 0 3 3h6z"/></svg><b>${esc(label)}</b></span>`;
 }
 
-// Styles only the library and device pages need. Those pages wait for them, so nothing shows unstyled.
+// Styles only the library, channel and device pages need. Those pages wait for them, so nothing shows unstyled.
 let pagesCss=null;
 const settingsCss=()=>pagesCss??=new Promise(done=>{
   const link=Object.assign(document.createElement('link'),{rel:'stylesheet',href:'/studio/settings-pages.css?v=__PAGES_CSS__'});

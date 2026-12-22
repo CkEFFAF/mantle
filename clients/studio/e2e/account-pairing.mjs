@@ -9,7 +9,7 @@ const { document, location } = dom.window;
 Object.assign(globalThis, { document, location, WebSocket: undefined });
 const id = n => '10000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const owner = id(1), device = id(2);
-const LIVE = { on: true, uid: owner }, SEC = {}, S = {mg:{s:'account',ws:'all'}};
+const LIVE = { on: true, uid: owner, hue: () => 212 }, SEC = {}, S = {mg:{s:'account',ws:'all'}};
 const writes = [];
 let created = null;
 let verified = false, refresh = 0, wrongOwner = false;

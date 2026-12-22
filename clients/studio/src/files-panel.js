@@ -100,7 +100,7 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
     return `<div class="fpdevs"><h3>选择设备</h3><p>浏览、预览和下载这台设备上的文件</p><ul>${devices.map(d => {
       const about = cards.find(c => c.device.id === d.id)?.inventory_summary, on = d.status === 'online', last = load(store, {})?.folders?.[d.id];
       const system = { linux: 'Linux', windows: 'Windows', macos: 'macOS', darwin: 'macOS' }[about?.family?.toLowerCase()] || about?.family;
-      return `<li><button type="button" data-fp-enter="${d.id}"${on ? '' : ' disabled'}><span class="fpdi${on ? ' on' : ''}">${ic('monitor', 18)}</span><span><b>${esc(d.name)}</b><small>${[on ? '在线' : '离线', system && esc(system), last && on && '上次在 ' + esc(last)].filter(Boolean).join(' · ')}</small></span>${on ? '<i aria-hidden="true">›</i>' : ''}</button></li>`;
+      return `<li><button type="button" data-fp-enter="${d.id}"${on ? '' : ' disabled'}><span class="fpdi dvh${on ? '' : ' off'}" style="--h:${LIVE.hue(d.id)}">${ic('monitor', 18)}</span><span><b>${esc(d.name)}</b><small>${[on ? '在线' : '离线', system && esc(system), last && on && '上次在 ' + esc(last)].filter(Boolean).join(' · ')}</small></span>${on ? '<i aria-hidden="true">›</i>' : ''}</button></li>`;
     }).join('')}</ul></div>`;
   }
   function list() {

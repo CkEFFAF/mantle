@@ -309,7 +309,7 @@ export function mountChat(host) {
   const NOTE = { 'Is this about one of my tasks, or something new?': '这条消息是接着哪个任务说，还是一件新的事？', 'Start a new task': '开始新任务', Approve: '批准', Deny: '拒绝', 'Always allow': '以后都允许' };
   const zh = text => NOTE[text] || text;
   const count1 = i => i.added === undefined ? '' : `<em>${[i.added && `<b>+${i.added}</b>`, i.removed && `<s>−${i.removed}</s>`].filter(Boolean).join(' ')}</em>`;
-  const placed = b => `${ic('monitor', 13)} ${esc(b.name || '设备')}${b.path ? ` · ${esc(b.path)}` : ''}`;
+  const placed = b => `${LIVE.dev(b.device_id, b.name || '设备')}${b.path ? ` · ${esc(b.path)}` : ''}`;
   const unfolded = new Set();
   document.addEventListener('toggle', e => { const id = e.target.dataset?.changes; if (id) unfolded[e.target.open ? 'add' : 'delete'](id) }, true);
   function changed(m, b) {
@@ -461,7 +461,7 @@ export function mountChat(host) {
   }
   function paintOptions() {
     popup.hidden = !options.length;
-    popup.innerHTML = options.map((o, i) => `<button type="button" role="option" id="askAt${i}" aria-selected="${i === chosen}" data-at="${i}">${o.device ? `<span class="cvdv${o.device.status === 'online' ? ' on' : ''}">${ic('monitor', 14)}</span>` : o.key ? av(o.key, 1).replace(/ data-studio-bot="[^"]*"/, '') : letter(o.name)}<b>${esc(o.name)}</b><small class="muted">${esc(o.note)}</small></button>`).join('');
+    popup.innerHTML = options.map((o, i) => `<button type="button" role="option" id="askAt${i}" aria-selected="${i === chosen}" data-at="${i}">${o.device ? `<span class="cvdv dvh${o.device.status === 'online' ? '' : ' off'}" style="--h:${LIVE.hue(o.device.id)}">${ic('monitor', 14)}</span>` : o.key ? av(o.key, 1).replace(/ data-studio-bot="[^"]*"/, '') : letter(o.name)}<b>${esc(o.name)}</b><small class="muted">${esc(o.note)}</small></button>`).join('');
     if (options.length) input.setAttribute('aria-activedescendant', 'askAt' + chosen); else input.removeAttribute('aria-activedescendant');
   }
   function insert(name) {

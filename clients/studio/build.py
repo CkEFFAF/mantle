@@ -141,7 +141,13 @@ def main() -> None:
     chat = (ROOT / "src/chat-activity.js").read_text(encoding="utf-8")
     (DIST / "chat-activity.js").write_text(chat, encoding="utf-8", newline="\n")
     live = live.replace("__ACTS_TAG__", tag(chat))
-    channels = (ROOT / "src/channels.js").read_text(encoding="utf-8") + "\n" + session
+    channels = "\n".join(
+        [
+            (ROOT / "src/channels.js").read_text(encoding="utf-8"),
+            (ROOT / "src/zone-picker.js").read_text(encoding="utf-8"),
+            session,
+        ]
+    )
     (DIST / "channels.js").write_text(channels, encoding="utf-8", newline="\n")
     live = live.replace("__CHANNEL_TAG__", tag(channels))
     usage = (ROOT / "src/usage.js").read_text(encoding="utf-8") + "\n" + session

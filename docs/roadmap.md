@@ -336,6 +336,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | W-21 | Bot 改动的文件、文件引用与弹窗（预览、批注、选区修改）；@设备指定工作位置；论文列表显示 pipeline 图 | 0015 §5.1–5.2、m33 §4.3 | 🔶 分支 `feat/research-learning-finish`；客户端 0.3.2 |
 | W-22 | 设备客户端自动更新：签名安装包走现有连接，空闲时换版，失败退回，网页上可看版本、立即更新和开关 | m15 §4 | 🔶 分支 `feat/research-learning-finish`；客户端 0.3.4 |
 | W-23 | 顶栏各入口独立的可拖动小窗、能真正提问的「问一句」、右键菜单 | m35 §6.2 | 🔶 分支 `feat/research-learning-finish` |
+| W-24 | 通道页重做（磁贴添加、改动即存、可搜索时区）；设备固定颜色与本地 Agent 标识 | m35 §6.3 | 🔶 分支 `feat/research-learning-finish` |
 | W-17 | 群聊协作（点名、所有人、Bot 间交接、唤醒标识）与对话记忆归属，和多人群合并 | 0015、0016 | 🔶 PR #144，并入 `feat/research-learning-finish`，已上线 |
 | W-18 | 文件面板（浏览、图标、预览 / 源代码、下载）；设备默认开放整个文件系统（客户端 0.3.0）；设备卡片精简 | m35 §6.1、0014 §3.1、`docs/development/m4-device-files.md` | 🔶 分支 `feat/research-learning-finish`，已上线 |
 

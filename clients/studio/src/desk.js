@@ -119,7 +119,7 @@ export function mountDesk(host) {
     failed: 'nvidia-smi 没有给出读数，请在设备上运行一次看看。', unreachable: '连接中断，稍后会再试。' };
   const gpuWhy = d => d.health === 'offline' ? '设备离线' : d.pending ? '正在读取…' : WHY[d.load_error] || '还没有读数';
   function gpuCard(d) {
-    const all = d.load?.gpus || [], title = `<h5>${esc(d.name)}${all.length ? `<span class="pill ${all.every(busy) ? 'warn' : 'off'}">空闲 ${all.filter(g => !busy(g)).length}/${all.length}</span>` : ''}</h5>`;
+    const all = d.load?.gpus || [], title = `<h5>${LIVE.dev(d.id, d.name)}${all.length ? `<span class="pill ${all.every(busy) ? 'warn' : 'off'}">空闲 ${all.filter(g => !busy(g)).length}/${all.length}</span>` : ''}</h5>`;
     const line = g => `GPU ${g.index} · ${busy(g) ? '占用' : '空闲'} · ${Math.round(g.util_pct ?? 0)}%${g.mem_total_mb ? ` · ${gib(g.mem_used_mb || 0)} / ${gib(g.mem_total_mb)} GB` : ''}`;
     if (!all.length) return `<section class="rsc">${title}<span class="small muted">${esc(gpuNames(d))}</span><span class="small muted">${gpuWhy(d)}</span></section>`;
     const when = `<span class="small muted">${taken(d)}</span>`;

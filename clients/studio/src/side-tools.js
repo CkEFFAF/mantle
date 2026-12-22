@@ -30,7 +30,7 @@ export function mountSide(host) {
   function deviceRow(d) {
     const l = d.load, is = open.has(d.id);
     const right = l ? meter('GPU', gpuLoad(l)) + meter('CPU', percent(l.cpu_pct)) : `<span class="sdt">${d.job ? '运行任务中' : STATE[d.health]}</span>`;
-    return `<li><button class="sdr" data-side="device" data-id="${d.id}" aria-expanded="${is}" title="${esc(d.name)} · ${STATE[d.health]}"><i class="sdot ${d.health}"></i><span class="sdn">${esc(d.name)}</span>${right}</button>${is ? detail(d) : ''}</li>`;
+    return `<li><button class="sdr" data-side="device" data-id="${d.id}" aria-expanded="${is}" title="${esc(d.name)} · ${STATE[d.health]}"><i class="sdi dvh${d.health === 'offline' ? ' off' : ''}" style="--h:${LIVE.hue(d.id)}">${ic('monitor', 12)}<i class="sdot ${d.health}"></i></i><span class="sdn">${esc(d.name)}</span>${right}</button>${is ? detail(d) : ''}</li>`;
   }
   function deviceHtml() {
     const on = items?.filter(d => d.health !== 'offline').length, active = S.tasks.length;
