@@ -188,7 +188,8 @@ SEC.bots=()=>{
       ${member?`<span class="small muted">待处理 ${member.pending} · 运行中 ${member.running}</span>`:''}</div>`;
   }).join('');
   if (row?.key==='research' && S.mg.bot) return originalBots();
-  return mgH('Bot',row?'调整当前工作面中的成员和顺序。':'在对应工作面的设置中调整成员和主工作面。',row?manageMembers:'')+
+  return mgH('Bot',row?'调整当前工作面中的成员和顺序。':'在对应工作面的设置中调整成员和主工作面。',
+    `<span class="wrap">${row?manageMembers:''}<button class="btn primary sm2" data-bot-new>${ic('plus',14)}新建 Bot</button></span>`)+
     `<div class="botg">${cards || '暂无成员'}</div>`+
     (row?.key==='research'?'<div data-project-bots></div>':'');
 };
@@ -341,6 +342,51 @@ function createWorkspace() {
   },'workspace-new');
 }
 
+/* A new bot starts as a member of the workspace's hub project, then joins its roster and group chat. */
+async function createBot(row) {
+  const owner=LIVE.uid;
+  let templates;
+  try { templates=await API.get('/v1/role-templates') } catch { return toast('角色模板读取失败，请重试') }
+  if (owner!==LIVE.uid || !templates.length) return;
+  const spaces=Object.values(LIVE.spaces);
+  let made=null;
+  const modal=vModal('新建 Bot',`<label>名称<input class="field" name="name" required maxlength="80" placeholder="如 审稿人"></label>
+    <label>角色<select class="field" name="template">${templates.map(t=>`<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select></label>
+    <small class="muted" data-template-note></small>
+    <label>职责说明<textarea class="field kta" name="instructions" rows="4" maxlength="20000" placeholder="它负责什么、按什么标准做、什么时候来问你。留空就只用角色自带的说明。"></textarea></label>
+    <label>加入工作面<select class="field" name="space"><option value="">暂不加入</option>${spaces.map(w=>
+      `<option value="${esc(w.key)}" ${w.key===row?.key?'selected':''}>${esc(w.title)}</option>`).join('')}</select></label>
+    <small class="muted">模型、工具、设备和职能，创建后点它的头像设置。</small>`,'创建',async form=>{
+    const submit=form.querySelector('[type=submit]'), data=new FormData(form);
+    const space=LIVE.spaces?.[data.get('space')];
+    submit.disabled=true;
+    try {
+      // Joining may fail after the bot exists; a second try must not make another one.
+      made ??= await API.post('/v1/bots',{template:data.get('template'),name:data.get('name').trim(),
+        slug:'bot-'+crypto.randomUUID().slice(0,8),instructions:data.get('instructions').trim(),
+        projects:space?.hub_id?[space.hub_id]:[]});
+      if (owner!==LIVE.uid) return;
+      if (!space) { await reloadWorkspaces(); toast('Bot 已创建'); return }
+      await workspaceSave('PUT','/'+space.id+'/bots',{if_version:space.version,
+        bots:[...space.bots.map(({bot_id,primary})=>({bot_id,primary})),{bot_id:made.id,primary:true}]});
+      toast('Bot 已创建并加入'+space.title);
+    } catch (err) {
+      if (made) {
+        await reloadWorkspaces().catch(()=>{});
+        throw Error('Bot 已创建，但没能加入工作面。可以再试一次，或稍后用「调整成员」加入');
+      }
+      throw Error(err.status===422?'请检查名称和说明':err.status===409?'创建冲突，请重试':'没有创建成功，请重试');
+    } finally { submit.disabled=false }
+  },'bot-new');
+  const note=()=>{
+    const t=templates.find(t=>t.id===modal.querySelector('[name=template]').value);
+    const text=t.instructions.trim();
+    modal.querySelector('[data-template-note]').textContent=text.length>120?text.slice(0,120)+'…':text;
+  };
+  modal.querySelector('[name=template]').onchange=note;
+  note();
+}
+
 document.addEventListener('submit',async e=>{
   const form=e.target;
   if (!form.matches('[data-workspace-config]')) return;
@@ -367,6 +413,7 @@ document.addEventListener('click',async e=>{
   const k=button.closest('#side')?S.ws:S.mg.ws;
   const w=LIVE.spaces?.[k];
   if (button.matches('[data-workspace-add]')) return createWorkspace();
+  if (button.matches('[data-bot-new]')) return createBot(S.mg.ws==='all'?null:w);
   if (!w?.id) return;
   if (button.matches('[data-workspace-members]')) return editWorkspaceMembers(w);
   if (button.matches('[data-workspace-icon]')) {

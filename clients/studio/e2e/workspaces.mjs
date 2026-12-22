@@ -45,7 +45,7 @@ try {
       contentType:path==='/'?'text/html; charset=utf-8':path.endsWith('.css')?'text/css':'application/javascript',
     })
     const reply=(json,status=200)=>route.fulfill({json,status})
-    if (path in fixtures) return reply(fixtures[path])
+    if (path in fixtures && (verb==='GET' || path!=='/v1/bots')) return reply(fixtures[path])
     if (verb!=='GET' && req.headers()['x-csrf-token']!=='fixture') errors.push('missing CSRF')
     if (path==='/v1/workspaces/bootstrap' || path==='/v1/workspaces' && verb==='GET') {
       if (offline) return reply({},503)
@@ -75,6 +75,8 @@ try {
       {name:'未验证通道',id:id(86),verified_at:null,enabled:true},
     ]})
     if (path==='/v1/routing') return reply([{profile:'academic'}])
+    if (path==='/v1/role-templates') return reply([
+      {id:'writing',name:'写作 <img>',instructions:'按提纲写稿'},{id:'reviewer',name:'审校',instructions:'逐条核对'.repeat(40)}])
     if (verb==='GET') return reply([])
     const body=req.postDataJSON()
     writes.push({path,verb,body})
@@ -82,6 +84,11 @@ try {
       const created=make(body.key,body.title,16,99)
       rows.push(created)
       return reply(created,201)
+    }
+    if (path==='/v1/bots') {
+      const made={...bots[0],id:id(70+bots.length),name:body.name,projects:body.projects}
+      bots.push(made)
+      return reply(made,201)
     }
     const row=rows.find(r=>path==='/v1/workspaces/'+r.id || path==='/v1/workspaces/'+r.id+'/bots')
     if (!row) { errors.push(path); return reply({},404) }
@@ -266,6 +273,34 @@ try {
   await nav('c-lab-x').waitFor({state:'detached'})
   assert.equal(writes.at(-1).verb,'DELETE')
   assert.equal(await nav('learning').getAttribute('aria-current'),'true')
+  await close()
+  // Create a bot in a workspace. A failed join keeps the bot and does not create a second one.
+  await open()
+  await tab('research').click()
+  await menu.locator('.mgnav [data-s="bots"]').click()
+  await menu.locator('[data-bot-new]').click()
+  const making=page.locator('#bot-new')
+  assert.equal(await making.locator('img').count(),0)
+  assert.equal(await making.locator('[name=space]').inputValue(),'research')
+  await making.locator('[name=name]').fill(' 审稿人 <img> ')
+  await making.locator('[name=template]').selectOption('reviewer')
+  assert.ok((await making.locator('[data-template-note]').innerText()).endsWith('…'))
+  await making.locator('[name=instructions]').fill('只看证据')
+  const before=writes.length, total=bots.length, was=lab.bots.length
+  fail=true
+  await making.getByRole('button',{name:'创建'}).click()
+  await making.getByText(/没能加入工作面/).waitFor()
+  fail=false
+  await making.getByRole('button',{name:'创建'}).click()
+  await making.waitFor({state:'detached'})
+  assert.equal(bots.length,total+1)
+  const [made,...joins]=writes.slice(before)
+  assert.match(made.body.slug,/^bot-[0-9a-f]{8}$/)
+  assert.deepEqual({...made.body,slug:''},{template:'reviewer',name:'审稿人 <img>',slug:'',instructions:'只看证据',projects:[lab.hub_id]})
+  assert.equal(joins.length,2)
+  assert.deepEqual(joins.at(-1).body.bots.at(-1),{bot_id:bots.at(-1).id,primary:true})
+  assert.equal(lab.bots.length,was+1)
+  await menu.locator('.botc').getByText('审稿人 <img>').waitFor()
   await close()
   // A failed bootstrap and list cannot promote unrelated project bots into a workspace.
   offline=true
