@@ -15,7 +15,7 @@ SEC.usage=()=>{
       const {mount}=await import('/studio/usage.js?v=__USAGE_TAG__');
       if (active()) mount(root,{cache:settingsCache.section(uid,'usage',filter||'all'),active,uid,workspace,API,esc,mgH,spaces:Object.values(LIVE.spaces||{}),bots:LIVE.bots||[]});
     } catch {
-      if (active()) root.textContent='用量暂不可用，请重新打开。';
+      if (active()) root.innerHTML='<div class="mgerr" role="alert"><p>用量暂不可用，请重新打开。</p></div>';
     }
   });
   return '<div data-usage>'+waitPage('用量','模型调用、花费和上限。','chart','正在读取用量…')+'</div>';

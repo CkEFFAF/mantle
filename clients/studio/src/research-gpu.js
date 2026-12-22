@@ -184,7 +184,7 @@ function liveGpuPanel() {
   const body = [...groups.values()].map(cards=>`<section>
     <div class="row" style="flex-wrap:wrap"><b style="overflow-wrap:anywhere">${esc(cards[0].title)}</b>
       <span class="small muted num">${gpuCount(cards)}${cards[0].at?' · '+gpuTime(cards[0].at)+' 更新':''}</span></div>
-    <div style="overflow-x:auto"><div style="min-width:400px">${cards.map(c=>`<div class="gpurow">
+    <div class="gpurows"><div>${cards.map(c=>`<div class="gpurow">
       <b class="num">GPU ${c.index}</b>
       <span class="small" style="color:var(${c.state==='free'?'--ok':c.state==='me'?'--accent':'--muted'})">${gpuState[c.state]}</span>
       <span title="${esc(c.model)}" style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${esc(c.model)}</span>

@@ -49,7 +49,9 @@ def main() -> None:
     DIST.mkdir(parents=True)
     # Editable sources: the prototype markup stays the contract; script and styles come from src/ (which
     # started as exact copies of the prototype) plus the live data layer injected inside the same IIFE.
-    css = (ROOT / "src/app.css").read_text(encoding="utf-8")
+    css = "\n".join(
+        (ROOT / "src" / name).read_text(encoding="utf-8") for name in ("app.css", "phone.css")
+    )
     # Notes stay in the source; every first visit would download them otherwise.
     css = re.sub(r"/\*.*?\*/\s*", "", css, flags=re.S)
     js = (ROOT / "src/app.js").read_text(encoding="utf-8")
@@ -101,6 +103,7 @@ def main() -> None:
         "papers-loader.js",
         "files-loader.js",
         "learning-loader.js",
+        "phone.js",
     )
     learning_layers = (
         "learning-reader.js",

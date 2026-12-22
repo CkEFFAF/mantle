@@ -270,6 +270,16 @@ PANEL_EXTRA.bots = liveRulesPanel;
 PANEL_EXTRA.gpu = liveGpuPanel;
 PANEL_EXTRA.report = liveReportPanel;
 expTree = researchTree;
+function researchPicker() {
+  if (S.ws !== 'research' || researchProjects.size < 2) return null;
+  const select = document.createElement('select');
+  select.className = 'chip laysel';
+  select.dataset.researchProject = '';
+  select.setAttribute('aria-label','切换科研项目');
+  for (const [scope,label] of researchProjects) select.add(new Option(label,scope,false,scope === liveResearchScope()));
+  select.addEventListener('change',() => researchSelect(select.value));
+  return select;
+}
 const researchTopBase = renderTop;
 renderTop = function () {
   researchTopBase();
@@ -278,15 +288,8 @@ renderTop = function () {
   if (S.ws !== 'research') return;
   const title = document.querySelector('#top .crumb h1');
   if (!title || !researchProjects.size) return;
-  if (researchProjects.size > 1) {
-    const select = document.createElement('select');
-    select.className = 'chip laysel';
-    select.dataset.researchProject = '';
-    select.setAttribute('aria-label','切换科研项目');
-    for (const [scope,label] of researchProjects) select.add(new Option(label,scope,false,scope === liveResearchScope()));
-    select.addEventListener('change',() => researchSelect(select.value));
-    title.replaceChildren(select);
-  }
+  const select = researchPicker();
+  if (select) title.replaceChildren(select);
   if (researchIndexError) title.title = '项目列表加载失败，当前仅显示工作面项目';
 };
 const researchMainBase = renderMain;

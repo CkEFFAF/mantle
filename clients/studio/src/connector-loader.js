@@ -12,7 +12,7 @@ SEC.connectors=()=>{
       const {mount}=await import('/studio/connectors.js?v=__CONNECTOR_TAG__');
       if (active()) mount(root,{cache:settingsCache.section(uid,'connectors',ws),ws,active,API,spaces:LIVE.spaces,esc,ic,mgH,sgroup,srow});
     } catch {
-      if (active()) root.textContent='连接器面板加载失败，请重新打开设置。';
+      if (active()) root.innerHTML='<div class="mgerr" role="alert"><p>连接器面板加载失败，请重新打开设置。</p></div>';
     }
   });
   return '<div data-connectors>'+waiting+'</div>';

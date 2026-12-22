@@ -1,0 +1,69 @@
+/* Phones: one page at a time over a bar with five places. See phone.js. */
+#phnav,#phpage{display:none}
+@media (max-width:760px){
+  :root{--navh:calc(56px + env(safe-area-inset-bottom,0px))}
+  .app{height:100dvh;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+  #app>:is(.top,.side,.main,.asst){display:none}
+  .xm,.xm.free{display:none}
+
+  #phnav{position:fixed;inset:auto 0 0;z-index:39;height:var(--navh);box-sizing:border-box;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:0 4px env(safe-area-inset-bottom,0px);background:var(--panel);border-top:1px solid var(--line)}
+  #phnav button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:var(--muted);min-width:0}
+  #phnav .ic{position:relative;display:grid;place-items:center;width:48px;height:26px;border-radius:13px}
+  #phnav [aria-current]{color:var(--accent-ink);font-weight:600}#phnav [aria-current] .ic{background:var(--accent-soft)}
+  #phnav .badge{position:absolute;top:-4px;right:2px}#phnav .newdot{position:absolute;top:1px;right:9px}
+
+  /* Chat: the list is the page, a conversation opens over it and hides the bar. */
+  [data-ph=chat] #app>.side{display:flex;grid-row:1/-1;width:auto;border:0;box-sizing:border-box;padding:env(safe-area-inset-top,0px) 0 var(--navh)}
+  .side:not(.rail) .side-full,.side .side-full{display:flex!important}.side .rail-body,.side:not(.rail) .rail-body{display:none!important}
+  .side-foot,.side .pindrop,.side-head>[data-act=side],.ws.add,.side-mid>:not(.conv-list){display:none}
+  .side .ws-list{flex:1}.side .ws{flex:1}
+  .side .conv{min-height:52px}.side .siderow{padding-right:0}.cmore{opacity:1;top:14px}
+  .side .sec-label{min-height:36px}
+
+  .phover #app>.asst,[data-ph=review] #app>.asst{display:flex;position:fixed;inset:0;width:auto;z-index:40;border:0;box-shadow:none;padding-top:env(safe-area-inset-top,0px)}
+  [data-ph=review]:not(.phover) #app>.asst{bottom:var(--navh);z-index:30}
+  .phover{--navh:0px}.phover #phnav{display:none}
+  .asst-head>[data-act=asst]{order:-1;width:36px;height:36px}.asst-head>[data-act=asst] svg{transform:scaleX(-1)}
+  .asst-head{padding:8px 10px 8px 6px}
+  .atab:is([data-t=pending],[data-t=tasks]){display:none}
+  .atab{height:34px;min-width:38px}
+  [data-ph=review]:not(.phover) .asst-head{display:none}
+  [data-ph=review]:not(.phover) .asst .abody{padding-top:14px}
+  [data-ph=review]:not(.phover) #asstInner::before{content:"审核";flex:none;padding:14px 16px 8px;font-size:22px;font-weight:700}
+  .item .acts .btn{height:40px;flex:1}
+  .composer{padding-bottom:calc(10px + env(safe-area-inset-bottom,0px))}.composer .bar2>.small{visibility:hidden}
+  #ask,.fwin textarea,.fwin select{font-size:16px}
+  .sugs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.sugs button{flex:none}
+
+  /* Learning and single panels: no tabs, no splits. */
+  :is([data-ph=learn],[data-ph=panel]) #app>.top{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:0;padding:calc(8px + env(safe-area-inset-top,0px)) 12px 8px}
+  .top h1{margin:0;font-size:18px;min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .top>.iconbtn{width:36px;height:36px;margin-left:-6px}.phtools .laysel{max-width:42vw}.phtools{display:flex;align-items:center;gap:6px}
+  .phseg{flex:1 0 100%;display:flex;gap:2px;padding:3px;border-radius:10px;background:var(--gray-soft)}
+  .phseg button{flex:1;height:32px;border-radius:8px;color:var(--muted)}.phseg [aria-selected=true]{background:var(--surface);color:var(--fg);font-weight:600;box-shadow:0 1px 2px var(--shadow)}
+  :is([data-ph=learn],[data-ph=panel]) #app>.main{display:block;grid-row:2;box-sizing:border-box;padding-bottom:var(--navh)}
+  .main>.lay{padding:0;height:100%}.lay>.grp{height:100%;border:0;border-radius:0;box-shadow:none}.lay>.grp>.gtabs{display:none}
+
+  /* Watch and more. */
+  :is([data-ph=watch],[data-ph=more]) #app>#phpage{display:block;grid-row:1/-1;box-sizing:border-box;padding:env(safe-area-inset-top,0px) 16px calc(var(--navh) + 20px)}
+  .phhead{position:sticky;top:0;z-index:2;display:flex;align-items:center;margin:0 -16px;padding:12px 12px 8px 16px;background:var(--bg)}.phhead h1{flex:1;margin:0;font-size:22px}
+  #phpage h2{margin:20px 0 8px;font-size:13px;font-weight:600;color:var(--muted)}#phpage h2 em{font-style:normal}#phpage .phhead+h2{margin-top:4px}
+  #phpage .item{margin-bottom:8px}#phpage .top2 b{flex:1;min-width:0}
+  .phnone,.phnote{display:flex;align-items:center;gap:6px;margin:0;color:var(--muted);font-size:13px}.phnote{margin-top:20px}
+  .phnone{padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+  .phrows,#phpage .sdl{border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow:hidden}
+  .phrows>button{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:7px 14px;text-align:left;color:var(--muted)}.phrows>button+button{border-top:1px solid var(--line2)}
+  .phrows span{flex:1;min-width:0;display:grid}.phrows b{font-weight:500;color:var(--fg)}.phrows small{font-size:12px}
+  .phrows>button:active{background:var(--gray-soft)}
+  #phpage .sec-label{margin:20px 0 8px;padding:0}#phpage .sdl{margin:0;padding:0}#phpage .sdl>li+li{border-top:1px solid var(--line2)}#phpage .sdr{min-height:48px;padding:0 14px}
+  .phquota{display:grid;gap:10px}
+}
+@media (max-width:760px){
+  [data-ph-back] svg{transform:rotate(180deg)}
+  .toast{bottom:calc(var(--navh) + 14px);max-width:calc(100vw - 32px);box-sizing:border-box}
+  .phquota .pinb{display:none}
+  /* The three learning flows are the screen itself here, not a picture of a phone. */
+  #lmob .phone{position:fixed;inset:0;width:auto;box-sizing:border-box;border-radius:0;display:flex;flex-direction:column;background:var(--bg);padding:calc(10px + env(safe-area-inset-top,0px)) 0 calc(10px + env(safe-area-inset-bottom,0px))}
+  #lmob .phtabs{margin:0 14px 6px;background:var(--gray-soft)}#lmob .phtabs button{height:36px;color:var(--muted)}#lmob .phtabs button[aria-pressed=true]{background:var(--surface);color:var(--fg)}
+  #lmob .phscr{flex:1;min-height:0;overflow:auto;border-radius:0}
+}

@@ -171,7 +171,7 @@ export function mountDesk(host) {
     const devices = document.querySelector('#xmWin [data-resource-devices]');
     if (devices) devices.innerHTML = cards('gpu');
     if (!usage) return;
-    for (const list of document.querySelectorAll('#xmWin [data-resource-list]')) list.innerHTML = cards('acc');
+    for (const list of document.querySelectorAll('#xmWin [data-resource-list],#phpage [data-resource-list]')) list.innerHTML = cards('acc');
     for (const button of document.querySelectorAll('[data-resource-refresh]')) button.disabled = !!current()?.loading;
   }
   // The other model accounts have no quota card; the server's own count says what they used.
@@ -185,7 +185,7 @@ export function mountDesk(host) {
     } catch { return [] }
   }
   function usage(force = false) {
-    if (!LIVE.on || document.visibilityState !== 'visible' || !(Object.values(S.pins).some(Boolean) || document.querySelector('[data-resource-body],[data-live-gpu],.fwin'))) return;
+    if (!LIVE.on || document.visibilityState !== 'visible' || !(Object.values(S.pins).some(Boolean) || document.querySelector('[data-resource-body],#phpage [data-resource-list],[data-live-gpu],.fwin'))) return;
     void readPulse(force); quotas?.read(force);
     let s = current();
     if (!s) s = live = { owner: LIVE.uid, ds: [], oc: [], more: [], due: 0 };
@@ -204,7 +204,7 @@ export function mountDesk(host) {
       s.timer = setTimeout(() => { paint(true); usage() }, Math.max(100, s.due - now));
     });
   }
-  const resources = { badge: cid => quotas?.badge(cid) || '', cards: () => pulse.filter(d => d.load?.gpus?.length), pins: () => ['ag', 'ds', 'oc', 'gpu'].filter(k => S.pins[k] && filled(k)).map(pin).join(''), paint, usage, read: readPulse, notes: gpuNotes, busy: () => pulseBusy || pulseSoon && pulse.some(d => d.pending) };
+  const resources = { accounts: () => cards('acc'), badge: cid => quotas?.badge(cid) || '', cards: () => pulse.filter(d => d.load?.gpus?.length), pins: () => ['ag', 'ds', 'oc', 'gpu'].filter(k => S.pins[k] && filled(k)).map(pin).join(''), paint, usage, read: readPulse, notes: gpuNotes, busy: () => pulseBusy || pulseSoon && pulse.some(d => d.pending) };
   document.addEventListener('visibilitychange', () => usage('back'));
   const redo = () => { const b = document.querySelector('#xmWin [data-resource-body]'); if (b) b.innerHTML = tidy(); paint(true) };
   document.addEventListener('click', e => {

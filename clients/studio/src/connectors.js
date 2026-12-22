@@ -45,15 +45,15 @@ export function mount(root,{cache,ws,active,API,spaces,esc,ic,mgH,sgroup,srow}) 
   function renderList() {
     if (!rows) return '';
     const visible=ws==='all'?rows:rows.filter(row=>row.workspaces.includes(workspaceId));
-    return `<div class="tablewrap"><table class="ptab">
+    return `<div class="tablewrap sgbox"><table class="ptab stab">
       <thead><tr><th scope="col">连接器</th><th scope="col">方式</th><th scope="col" class="r">工具</th>
         <th scope="col">工作面</th><th scope="col">最近</th><th scope="col">状态</th></tr></thead>
       <tbody>${visible.map(row=>`<tr><th scope="row"><button type="button" class="link" data-connector-action="open"
         data-id="${esc(row.id)}" ${busy?'disabled':''}>${esc(row.name)}</button></th>
-        <td class="small">${row.transport==='device_stdio'?'设备 · '+esc(row.command_ref):'远程 · '+(row.auth_kind==='bearer'?'Bearer':'无认证')}</td><td class="r num">${row.tools.length}</td>
-        <td class="small">${row.workspaces.map(id=>esc(workspaces.find(w=>w.id===id)?.title || '工作面已不可用')).join('、') || '—'}</td>
-        <td class="small muted">${esc(dateLabel(row.checked_at))}</td>
-        <td><span class="pill2 ${row.status==='ok'?'run':row.status==='unreachable'||row.status==='auth_required'?'f-open':''}">${status(row.status)}</span></td>
+        <td class="small" data-l="方式">${row.transport==='device_stdio'?'设备 · '+esc(row.command_ref):'远程 · '+(row.auth_kind==='bearer'?'Bearer':'无认证')}</td><td class="r num" data-l="工具">${row.tools.length}</td>
+        <td class="small" data-l="工作面">${row.workspaces.map(id=>esc(workspaces.find(w=>w.id===id)?.title || '工作面已不可用')).join('、') || '—'}</td>
+        <td class="small muted" data-l="最近">${esc(dateLabel(row.checked_at))}</td>
+        <td data-l="状态"><span class="pill2 ${row.status==='ok'?'run':row.status==='unreachable'||row.status==='auth_required'?'f-open':''}">${status(row.status)}</span></td>
       </tr>`).join('') || '<tr><td colspan="6" class="small muted">此范围暂无连接器</td></tr>'}</tbody></table></div>`;
   }
 

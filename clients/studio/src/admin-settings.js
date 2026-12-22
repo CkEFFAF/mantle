@@ -80,7 +80,7 @@ export function mount(root,{cache,active,uid,API,stepUp,esc,ic,mgH,srow,sgroup,d
     return `<tr class="${u.status==='suspended'?'off':''}"><th scope="row"><span class="v7u">
       <span class="v7ua">${esc([...u.username][0]||'·')}</span><span><b>${label}</b>
       <small class="muted">${role}${u.status==='active'?'':' · '+statuses[u.status]}</small></span></span></th>
-      <td class="small muted">${u.last_seen_at?stamp(u.last_seen_at):'从未登录'}</td><td class="r">${control}</td></tr>${detail}`;
+      <td class="small muted" data-l="最近使用">${u.last_seen_at?stamp(u.last_seen_at):'从未登录'}</td><td class="r">${control}</td></tr>${detail}`;
   }
   function inviteRow(row) {
     const used=users.find(u=>u.id===row.used_by);

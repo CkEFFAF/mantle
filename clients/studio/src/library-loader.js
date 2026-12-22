@@ -15,7 +15,7 @@ SEC.library=()=>{
       const [{mount}]=await Promise.all([import('/studio/library-settings.js?v=__LIBRARY_TAG__'),settingsCss()]);
       if (active()) mount(root,{cache:settingsCache.section(uid,'library',filter||'all'),active,uid,workspace,API,esc,mgH,ic,fileMark,LIVE,uiState});
     } catch {
-      if (active()) root.textContent='资料库暂不可用，请重新打开。';
+      if (active()) root.innerHTML='<div class="mgerr" role="alert"><p>资料库暂不可用，请重新打开。</p></div>';
     }
   });
   return '<div class="mgcol" data-library-settings>'+waitPage('资料库','个人文件与工作面文件。','files','正在读取资料库…')+'</div>';

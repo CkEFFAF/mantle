@@ -22,7 +22,7 @@ SEC.memory=()=>{
       const module=await import('/studio/memory-access.js?v=__MEMORY_TAG__');
       if (active()) module.mount(root,{cache:settingsCache.section(uid,'memory',ws+(privateBot?'/'+privateBot.id:'')),ws,uid,privateBot,active,API,bots:LIVE.bots,stepUp,esc,ic,mgH,MKIND,TIER});
     } catch {
-      if (active()) root.textContent='记忆面板加载失败，请重新打开设置。';
+      if (active()) root.innerHTML='<div class="mgerr" role="alert"><p>记忆面板加载失败，请重新打开设置。</p></div>';
     }
   });
   return '<div data-memory-access>'+waitPage('记忆','Bot 记住的内容，以及谁能读取。','memory','正在读取记忆…')+'</div>';

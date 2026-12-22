@@ -15,6 +15,7 @@ const CSS = `
 #mdet .abody{padding-top:14px}
 #mdet .md-seg{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)} #mdet .md-seg::before,#mdet .md-seg::after{content:'';flex:1;border-top:1px solid var(--line2)}
 #mdet .cvt{display:none}
+#mdet textarea{display:block;width:100%;box-sizing:border-box}
 #mdet .warn{color:var(--warn)}
 #mdet .msg p,#mdet .md-why{white-space:pre-wrap;overflow-wrap:anywhere} #mdet .md-why{margin:0;line-height:1.6}
 #mdet footer{padding:10px 14px calc(12px + env(safe-area-inset-bottom,0px));border-top:1px solid var(--line2);font-size:12px;color:var(--muted)}

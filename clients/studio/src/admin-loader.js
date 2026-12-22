@@ -25,7 +25,7 @@ function liveAdminSection() {
       const dispose=mount(root,{cache:settingsCache.section(uid,'admin','all'),active,uid,API,stepUp,esc,ic,mgH,srow,sgroup,denied});
       adminSettings.detach=()=>{adminSettings.detach=null;dispose()};
     } catch {
-      if (active()) root.textContent='实例管理暂不可用，请重新打开。';
+      if (active()) root.innerHTML='<div class="mgerr" role="alert"><p>实例管理暂不可用，请重新打开。</p></div>';
     }
   });
   return '<div data-admin-settings>'+waitPage('用户与邀请','谁能使用这个实例。','rows','正在核验管理员身份…')+'</div>';

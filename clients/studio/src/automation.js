@@ -64,9 +64,9 @@ function automationOverview(data) {
     const name=r.bot_id?(BOT[automationBotKey(r.bot_id)]?.n || 'Bot'):'工作面';
     const next=r.enabled ? automationTime(r.next_fire_at) || (r.kind==='event'||r.kind==='webhook'?'等待事件':'—') : '—';
     return `<tr><td><span class="akind" style="--ac:var(${color})">${ic(icon,12,2)} ${label}</span></td>
-      <td><b>${esc(r.name)}</b><div class="small muted">${esc(name)}</div></td><td class="small">${origin}</td>
-      <td class="small">${next}</td><td class="small muted">${automationLast(r)}</td>
-      <td>${automationStatus(r)}</td></tr>`;
+      <td><b>${esc(r.name)}</b><div class="small muted">${esc(name)}</div></td><td class="small" data-l="来源">${origin}</td>
+      <td class="small" data-l="下次">${next}</td><td class="small muted" data-l="最近结果">${automationLast(r)}</td>
+      <td data-l="状态">${automationStatus(r)}</td></tr>`;
   }).join('');
   const last=automationLast(data.summary,true);
   const next=data.summary.next_fire_at;
@@ -75,7 +75,7 @@ function automationOverview(data) {
     <b class="num">${upcoming.filter(i=>Date.parse(i.next_fire_at)<+tomorrow).length}</b></div></div>
     ${paused?'<p class="small muted">本工作面已暂停自动触发，计划时间仍会显示。科研自提醒与服务器规则不受影响。</p>':''}
     <div class="mgcard"><b>接下来 24 小时</b> <span class="small muted">${esc(detail)}</span><div class="tl24">${timeline || '<span class="small muted">暂无已排定的运行</span>'}</div></div>`+
-    (rows?`<div class="tablewrap"><table class="ptab autot"><thead><tr>${['类型','内容 · Bot','来源','下次','最近结果','状态'].map(h=>'<th scope="col">'+h+'</th>').join('')}</tr></thead><tbody>${rows}</tbody></table></div>`:
+    (rows?`<div class="tablewrap sgbox"><table class="ptab stab autot"><thead><tr>${['类型','内容 · Bot','来源','下次','最近结果','状态'].map(h=>'<th scope="col">'+h+'</th>').join('')}</tr></thead><tbody>${rows}</tbody></table></div>`:
     uiState('empty','此范围暂无自动化记录。',{icon:'clock',hint:'Bot 的定时任务、提醒和事件唤醒会列在这里。'}));
 }
 function automationContent(scope,part,id,state) {
@@ -145,7 +145,7 @@ SEC.auto=()=>{
   if (!LIVE.on) return sampleAutomation();
   const scope=S.mg.ws;
   return mgH(scope==='all'?'全部自动化':'自动化',(scope==='all'?'全局去重，含未分配 Bot。':'')+
-    '只读总览 · 仅统计已启用项，按浏览器时区显示计划时间。暂停或预算不足时可能跳过。请在日常例程、科研规则或项目 Bot 中管理。',
+    '这里只看不改，修改请到日常例程、科研规则或对应的 Bot。暂停或预算不足时会跳过。',
     '<button class="btn sm2" data-automation-refresh>刷新</button>')+automationSlot(scope,'overview');
 };
 document.addEventListener('click',e=>{

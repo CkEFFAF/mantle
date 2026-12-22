@@ -136,6 +136,8 @@ const pendCount = ()=>S.pending.length;
 let resourceView = null;
 function renderTop(){
   const w=WS[S.ws], n=pendCount();
+  // Learning names the open book; before one is open there is only the workspace.
+  if(LIVE.on&&S.ws==='learning') w.title=grps(S.lay.learning).some(g=>g.act==='book')&&LIVE.bookTitle?.()||w.name;
   document.getElementById('top').innerHTML = `
     <span class="brand"><i>M</i><b>Mantle</b></span>
     <div class="crumb"><h1>${esc(w.title)}</h1>${w.title===w.name?'':`<span class="muted small">${esc(w.name)}</span>`}${LIVE.on?automationSlot(S.ws,'top'):''}</div>${S.ws==='daily'&&LIVE.on&&DAILY.on&&!DAILY.real?'<span class="pill2" data-sample title="添加第一条自己的内容后，示例会全部换成你的数据">示例内容</span>':''}${S.ws==='learning'?learnTop():''}${LIVE.on?`<nav class="topnav"><button class="chip" data-side="files" aria-haspopup="menu">${ic('folder',15)}文件</button><button class="chip" data-win="ask">${ic('chat',15)}问一句</button></nav>`:''}
@@ -1688,10 +1690,20 @@ function clampPop(el){if(!el||!el.getBoundingClientRect)return;const r=el.getBou
   const r2=el.getBoundingClientRect();if(r2.height>innerHeight-16){el.style.top='8px';el.style.maxHeight=(innerHeight-16)+'px';el.style.overflow='auto'}
   if(r2.right>innerWidth-8)el.style.left=Math.max(8,innerWidth-8-r2.width)+'px'}
 new MutationObserver(ms=>{for(const m of ms)for(const n of m.addedNodes){if(n.nodeType!==1)continue;if(n.classList.contains('ctxmenu')||n.id==='citepop')requestAnimationFrame(()=>clampPop(n))}}).observe(document.body,{childList:true});
+// A smaller browser window: open windows move back inside, menus measured for the old size close.
+addEventListener('resize',()=>{
+  if(S.addMenu){S.addMenu=null;renderMain()}
+  for(const el of document.body.children){
+    if(!el.style.left||el.id==='xmWin'||getComputedStyle(el).position!=='fixed')continue;
+    const r=el.getBoundingClientRect();if(!r.width)continue;
+    if(r.right>innerWidth-8)el.style.left=Math.max(8,innerWidth-8-r.width)+'px';
+    if(r.bottom>innerHeight-8&&el.style.top)el.style.top=Math.max(8,innerHeight-8-r.height)+'px';
+  }});
+new ResizeObserver(([e])=>e.target.classList.toggle('tight',e.contentRect.width<620&&innerWidth>760)).observe(document.getElementById('main'));
 const WSG={research:'科研',learning:'学习',daily:'日常'};
 function pgroupOrdered(){const cur=WSG[S.ws];return [...PGROUP].sort((a,b)=>(b[0]===cur)-(a[0]===cur))}
 function placeAddMenu(menu,btn){const r=btn.getBoundingClientRect();const below=innerHeight-r.bottom-14,above=r.top-14;const up=below<280&&above>below;
-  menu.style.marginTop='0';menu.style.maxHeight=Math.max(200,up?above:below)+'px';menu.style.overflowY='auto';
+  menu.style.marginTop='0';menu.style.boxSizing='border-box';menu.style.maxHeight=Math.max(200,(up?above:below)-6)+'px';menu.style.overflowY='auto';
   menu.style.left=Math.max(8,Math.min(innerWidth-218,r.right-210))+'px';
   if(up){menu.style.top='auto';menu.style.bottom=(innerHeight-r.top+6)+'px'}else{menu.style.top=(r.bottom+6)+'px';menu.style.bottom='auto'}}
 
@@ -2919,6 +2931,10 @@ SEC.auto=()=>{const by=k=>AUTO.filter(a=>a.k===k&&a.on).length;
  `<div class="mstats">${Object.entries(AK).map(([k,[n,i,c]])=>`<div class="mgst" style="--mc:var(${c})"><span class="mi">${ic(i,18)}</span><span class="small muted">${n}</span><b class="num">${by(k)}</b></div>`).join('')}<div class="mgst"><span class="small muted">今天还会运行</span><b class="num">${AUTO.filter(a=>a.on&&/今天/.test(a.next)).length}</b></div></div>
  <div class="mgcard"><b>接下来 24 小时</b><div class="tl24">${[['13:50','sc','组会提醒'],['15:30','co','今日复习'],['16:30','wk','每周台账（已运行）'],['21:00','sc','每日汇报'],['21:30','lf','带水提醒'],['08:00','nw','AI 热点'],['08:30','sc','每日简报'],['22:00','ex','GPU 2 空闲检查'],['23:10','ex','实验结束汇报（预计）']].filter(([,b])=>inWs(b)).map(([t,b,n])=>`<div class="t24"><span class="num small">${t}</span>${av(b,1)}<span class="small">${n}</span></div>`).join('')}</div></div>
  ${autoTable(AUTO)}<p class="small muted">事件来源：邮箱、日历、实验结束 / 崩溃、GPU 空闲、资料库文件变化、研究库文档修订、GitHub、对话中识别到的事。条件型任务每 5 分钟检查一次。</p>`};
+/* On a narrow window the settings list is one sliding row: keep the open page's tab in it. */
+function showMgmtTab(){const on=document.querySelector('#mgmt .mgnav [aria-current="true"]'),nav=on?.parentNode;
+  if(nav&&nav.scrollWidth>nav.clientWidth)nav.scrollLeft+=on.getBoundingClientRect().left-nav.getBoundingClientRect().left-(nav.clientWidth-on.offsetWidth)/2}
+addEventListener('resize',showMgmtTab);
 function renderMgmt(){
   adminSettings.detach?.();
   modelSettings.detach?.();
@@ -2931,6 +2947,7 @@ function renderMgmt(){
   d.innerHTML=mgShell(S.mg.s==='account'?liveAccountSection():S.mg.s==='models'?liveModelsSection():S.mg.s==='admin'?liveAdminSection():SEC[S.mg.s]());
   const m=d.querySelector('.mgmain');
   if(m&&d.dataset.s===S.mg.s)m.scrollTop=sc;
+  showMgmtTab();
   d.dataset.s=S.mg.s;
   void liveProjectBots()
 }

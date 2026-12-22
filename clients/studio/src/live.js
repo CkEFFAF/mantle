@@ -237,8 +237,8 @@ async function liveDaily() {
     API.get('/v1/daily/calendar?' + q).catch(() => null), API.get('/v1/daily/todos?state=all&limit=300').catch(() => null),
     API.get('/v1/daily/goals?tz=' + encodeURIComponent(DAILY.tz)).catch(() => null),
   ]);
-  if (!cal || !todos || !goals) return;   // 后端未就绪：保留示例
-  DAILY.on = true; DAILY.range = [from, to];
+  if (!cal || !todos || !goals) { if (!DAILY.on) { DAILY.failed = true; render() } return }
+  DAILY.on = true; DAILY.failed = false; DAILY.range = [from, to];
   const colls = await API.get('/v1/daily/collections').catch(() => null);
   VAULT.list = colls || [];
   DAILY.real = DAILY.real || cal.events.length + todos.length + goals.length + cal.marks.length + INBOX.length + VAULT.list.length > 0;
@@ -357,6 +357,30 @@ function newGoal() {
   const why = (prompt('为什么想做到？（可空）') || '').trim().slice(0, 300);
   dailyThen(API.post('/v1/daily/goals', { title: title.slice(0, 120), why }), '已建目标；可以在目标页加里程碑');
 }
+// Until the person's own data has been read, signed-in pages say so instead of showing the samples.
+const dailyUnread = () => LIVE.on && !DAILY.on;
+for (const id of ['cal', 'todo', 'goals', 'vault']) {
+  const panel = PANEL_EXTRA[id];
+  PANEL_EXTRA[id] = () => {
+    if (dailyUnread()) return DAILY.failed
+      ? uiState('error', '个人日常没有读取成功', { hint: '你的数据没有变化，请稍后重试。', action: '<button class="btn sm2" data-daily-retry>重试</button>' })
+      : uiState('loading', '正在读取…', { lines: 4 });
+    if (id === 'goals' && !GOALS.length) return uiState('empty', '还没有目标', { icon: 'target', hint: '写下想做到的事，再拆成里程碑和待办。', action: `<button class="btn primary sm2" data-act="gAdd">${ic('plus', 14)}新目标</button>` });
+    return panel();
+  };
+}
+const sampleNav = dailyNav;
+dailyNav = function () {
+  if (!dailyUnread()) return sampleNav();
+  const nav = document.createElement('template');
+  nav.innerHTML = sampleNav();
+  nav.content.querySelectorAll('.ltoday em,.navgoal').forEach(el => el.remove());
+  return nav.innerHTML;
+};
+document.addEventListener('click', e => {
+  if (!e.target.closest('[data-daily-retry]')) return;
+  DAILY.failed = false; render(); void liveDaily();
+});
 const _renderTopDaily = renderTop;
 renderTop = function () {
   _renderTopDaily();
@@ -988,6 +1012,7 @@ const DUTY_GOALS = { interview: '面试', research: '科研入门', work: '工�
 const DUTY_STATE = { queued: '排队', running: '进行中', waiting: '等待', paused: '已暂停',
   failed: '失败', cancelled: '已取消', done: '已完成', awaiting_approval: '等你批准', generating: '生成中' };
 const DUTY = { assigned: null, books: [], tasks: [], detail: null, busy: false, refresh: 0, failed: false };
+LIVE.bookTitle = () => DUTY.books.find(b => b.id === S.bk.id)?.title;
 const dutyBot = id => LIVE.bots.find(b => b.id === id && learnBots()?.bot_ids.includes(id));
 const dutyLabel = id => {
   const b = dutyBot(id);
@@ -1104,7 +1129,7 @@ async function startDutyBook(form) {
 function dutyShelfItem(b) {
   return `<li class="tli"><span class="tld">${esc(b.date)}</span><button class="tlc" data-act="bkOpen" data-id="${b.id}">
     ${coverSvg(b,128)}<span class="tlt"><span class="tlk"><b class="kind">${b.kind}</b><span class="sbadge">${DUTY_STATE[b.status] || '—'}</span></span>
-    <span class="tlh">${esc(b.title)}</span><span class="tlx">${esc(b.desc)}</span>
+    <span class="tlh">${esc(b.title)}</span>${b.desc?`<span class="tlx">${esc(b.desc)}</span>`:''}
     <span class="tlf"><span class="small muted">当前分工</span><span class="agrow">${dutyChips(dutyTeam()) || '未分配'}</span></span></span></button></li>`;
 }
 function dutyLog(t) {

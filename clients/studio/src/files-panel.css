@@ -17,7 +17,7 @@
 .fplist{flex:1;min-height:0;overflow:auto;padding:0 6px 12px}.fplist ul{list-style:none;margin:0;padding:0}
 .fphead,.fprow>button{display:grid;grid-template-columns:minmax(0,1fr) 76px 104px;gap:8px;align-items:center}
 .fphead{position:sticky;top:0;z-index:1;margin-right:32px;padding:4px 8px;background:var(--surface);font-size:12px}
-.fphead button{justify-self:start;color:var(--muted);padding:2px 0}.fphead button:nth-child(2){justify-self:end}.fphead [aria-pressed=true]{color:var(--fg);font-weight:600}
+.fphead button{white-space:nowrap;justify-self:start;color:var(--muted);padding:2px 0}.fphead button:nth-child(2){justify-self:end}.fphead [aria-pressed=true]{color:var(--fg);font-weight:600}
 .fprow{display:grid;grid-template-columns:minmax(0,1fr) 32px;align-items:center;border-radius:8px}.fprow:hover{background:var(--gray-soft)}.fprow.on{background:var(--accent-soft)}
 .fprow>button{padding:5px 8px;text-align:left;min-width:0;border-radius:8px}.fprow>button:disabled{opacity:.5}
 .fprow>a{opacity:0;color:var(--muted)}.fprow:hover>a,.fprow>a:focus-visible,.fprow.on>a{opacity:1}

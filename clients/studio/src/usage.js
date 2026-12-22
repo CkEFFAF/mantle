@@ -44,14 +44,14 @@ function chart(rows,unit) {
   const max=Math.max(...rows.map(r=>Number(r.cost[unit]??0)));
   const step=540/rows.length;
   return `<div class="mgcard"><b>每天花费（${label}）</b>
-    <svg class="ubar" role="img" viewBox="0 0 560 140" aria-label="每天花费（${label}）">${rows.map((r,i)=>{
+    <svg class="ubar" role="img" viewBox="0 0 560 140" aria-label="每天花费（${label}）"><path d="M10 120.5H550"/>${rows.map((r,i)=>{
       const v=r.cost[unit],x=10+(i+0.5)*step,h=max && v?Number(v)/max*100:0;
       const exact=v==null?(r.unpriced?'未计价':'—'):decimal(v);
       const top=v==null?'':exact.length<7?exact:Number(v).toPrecision(2);
       return `<g><title>${r.key} · ${exact} ${label} ${unknown(r)}</title>
-        <rect x="${x-step/3}" y="${120-h}" width="${step*2/3}" height="${h}" rx="3"/>
-        ${rows.length<=16 && top.length<=6?`<text x="${x}" y="${116-h}" text-anchor="middle">${top}</text>`:''}
-        <text x="${x}" y="136" text-anchor="middle" class="muted">${r.key.slice(-2)}</text></g>`;
+        <rect x="${x-Math.min(step/3,12)}" y="${120-h}" width="${Math.min(step*2/3,24)}" height="${h}" rx="3"/>
+        ${rows.length<=16 && top.length<=6?`<text${max && Number(v)===max?' class="pk"':''} x="${x}" y="${116-h}" text-anchor="middle">${top}</text>`:''}
+        <text x="${x}" y="136" text-anchor="middle" class="muted${i%3?' od':''}">${r.key.slice(-2)}</text></g>`;
     }).join('')}</svg></div>`;
 }
 
@@ -88,11 +88,11 @@ function limitTable(limits,esc) {
   const head='<h3 class="mg3">上限</h3>';
   if (!Array.isArray(limits) || !limits.every(limitValid)) return head+'<p role="status">暂时无法读取限额。</p>';
   if (!limits.length) return head+'<p class="small muted">尚未配置限额。</p>';
-  return head+`<div class="tablewrap"><table class="ptab"><thead><tr><th scope="col">范围</th>
+  return head+`<div class="tablewrap sgbox"><table class="ptab stab"><thead><tr><th scope="col">范围</th>
     <th scope="col" class="r">已用</th><th scope="col" class="r">上限</th><th scope="col">到上限时</th>
     </tr></thead><tbody>${limits.map(l=>`<tr><th scope="row">${esc(l.label)} · ${periods[l.period]}</th>
-      <td class="r num">${units(l.unit,l.spent)}</td><td class="r num">${units(l.unit,l.amount)}</td>
-      <td class="small">${actions[l.action]}</td></tr>`).join('')}</tbody></table></div>`;
+      <td class="r num" data-l="已用">${units(l.unit,l.spent)}</td><td class="r num" data-l="上限">${units(l.unit,l.amount)}</td>
+      <td class="small" data-l="到上限时">${actions[l.action]}</td></tr>`).join('')}</tbody></table></div>`;
 }
 
 export function mount(root,{cache,active,uid,workspace,API,esc,mgH,spaces,bots}) {

@@ -42,15 +42,16 @@ export function mountSide(host) {
   }
   const RANK = { online: 0, unstable: 1, offline: 2 };
   function paintDevices() {
-    const html = deviceHtml(), box = document.querySelector('#side [data-side-devices]');
-    if (LIVE.sideDevices === html && box?.childElementCount) return;
+    const html = deviceHtml();
+    for (const box of document.querySelectorAll('[data-side-devices]')) {
+      if (LIVE.sideDevices === html && box.childElementCount) continue;
+      const had = box.contains(document.activeElement) ? document.activeElement.dataset : null;
+      box.innerHTML = html;
+      if (had) box.querySelector(had.id ? `[data-id="${had.id}"]` : had.k ? `[data-k="${had.k}"]` : 'button')?.focus();
+    }
     LIVE.sideDevices = html;
-    if (!box) return;
-    const had = box.contains(document.activeElement) ? document.activeElement.dataset : null;
-    box.innerHTML = html;
-    if (had) box.querySelector(had.id ? `[data-id="${had.id}"]` : had.k ? `[data-k="${had.k}"]` : 'button')?.focus();
   }
-  const watching = () => LIVE.on && document.visibilityState === 'visible' && S.side && innerWidth > 960;
+  const watching = () => LIVE.on && document.visibilityState === 'visible' && (S.side && innerWidth > 960 || S.ph === 'watch' && innerWidth <= 760);
   async function readDevices() {
     clearTimeout(timer);
     if (watching()) {

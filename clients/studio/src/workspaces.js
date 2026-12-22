@@ -200,7 +200,7 @@ SEC.wsov=()=>{
   const row=LIVE.spaces?.[S.mg.ws];
   if (!row?.id) return LIVE.on && !LIVE.spaces ? mgH('工作面','加载失败，请刷新页面后重试。') : originalSpaceOverview();
   queueMicrotask(()=>loadWorkspaceDefaults(row));
-  const icon=Object.entries(workspaceIcons).map(([key,[glyph,label]])=>
+  const icon=Object.entries(workspaceIcons).filter(([key,[glyph]],i,all)=>key===row.icon || glyph!==workspaceIcons[row.icon]?.[0] && all.findIndex(x=>x[1][0]===glyph)===i).map(([key,[glyph,label]])=>
     `<button type="button" class="iconbtn" data-workspace-icon="${key}" title="${label}" aria-label="${label}" aria-pressed="${row.icon===key}">${ic(glyph,16)}</button>`).join('');
   const refresh='<button data-workspace-refresh class="btn sm2">刷新</button>';
   return mgH(esc(row.title),'工作面只调整默认选项和分组。隐藏后可在设置中重新显示。',refresh)+
@@ -320,7 +320,7 @@ async function loadWorkspaceDefaults(row) {
     box.replaceChildren(form);
     changed();
   } catch {
-    if (current()) box.textContent='默认设置暂不可用，请刷新后重试。';
+    if (current()) box.innerHTML='<div class="mgerr" role="alert"><p>默认设置暂不可用，请刷新后重试。</p></div>';
   }
 }
 

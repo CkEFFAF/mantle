@@ -156,7 +156,7 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
       },{force,lock:force,root,active:()=>active() && id===seq,verify:session.verify});
     } catch {
       if (active() && id===seq) settingsBadge(root,'channels',0);
-      if (active() && id===seq) root.innerHTML='<p role="status">无法读取最新通道，请刷新重试。</p>'+button('refresh','刷新');
+      if (active() && id===seq) root.innerHTML='<div class="mgerr" role="status"><p>无法读取最新通道，请刷新重试。</p>'+button('refresh','刷新')+'</div>';
     }
   }
   function failure(err,op) {
