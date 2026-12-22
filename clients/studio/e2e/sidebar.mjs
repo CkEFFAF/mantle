@@ -49,6 +49,9 @@ try {
     if (files.has(path)) return route.fulfill({ body: readFileSync(new URL('../dist/' + files.get(path), import.meta.url)), contentType: path === '/' ? 'text/html; charset=utf-8' : path.endsWith('.css') ? 'text/css' : 'application/javascript' })
     const reply = (json, status = 200) => route.fulfill({ json, status })
     if (path === '/v1/workspaces/bootstrap' || path === '/v1/workspaces') return reply(spaces)
+    if (path === '/v1/devices/overview') return reply({ items: [{ device: { id: id(70), name: 'VPS服务器', status: 'online' } }, { device: { id: id(71), name: '工位', status: 'offline' } }] })
+    if (path === '/v1/devices/' + id(70) + '/agents') return reply({ items: [{ adapter: 'claude', tier: 'acp', available: true, auth_status: 'unknown' }] })
+    if (path === '/v1/devices/' + id(70) + '/invoke') return reply({ ok: true, data: { home: '/home/me', allowed: ['/'] } })
     if (path === '/v1/devices/pulse') return devices ? reply({ items: devices }) : reply({}, 500)
     const [, , kind, key, part] = path.split('/')
     if (kind === 'conversations' && key && verb === 'GET') return part === 'members' ? membersFail ? reply({}, 500) : reply(members[key]) : reply(part === 'messages' ? [] : chats.find(c => c.id === key))
@@ -205,6 +208,10 @@ try {
   await making.locator('[name=instructions]').waitFor()
   assert.equal(await making.locator('[name=template]').inputValue(), 'reviewer')
   await making.getByText('要投哪个会议？').waitFor()
+  // Where it runs is chosen before it exists.
+  await making.locator('[data-execution]').selectOption({ label: 'Claude Code · VPS服务器' })
+  await making.locator('[name=cwd]').waitFor()
+  await page.waitForFunction(() => document.querySelector('#bot-new [name=cwd]').value === '/home/me')
   await shot('draft')
   await making.locator('[name=name]').fill('审稿搭档')
   await making.locator('[name=feedback]').fill('语气温和些'); await making.locator('[name=feedback]').press('Enter')
@@ -215,7 +222,10 @@ try {
   await making.getByRole('button', { name: '创建' }).click()
   await asst.locator('.asst-head').getByText('审稿搭档').waitFor()
   const made = writes.find(w => w.path === '/v1/bots').body
-  assert.deepEqual({ ...made, slug: '' }, { template: 'reviewer', name: '审稿搭档', slug: '', instructions: '逐段检查论证。', style: '温和', projects: [lab.hub_id] })
+  assert.deepEqual(made.executor, { kind: 'local_agent', device_id: id(70), agent: 'claude', cwd: '/home/me', fallback: 'wait' })
+  assert.deepEqual(made.placement, { home_device: id(70), allowed_devices: [] })
+  const { executor: _where, placement: _reach, ...card } = made
+  assert.deepEqual({ ...card, slug: '' }, { template: 'reviewer', name: '审稿搭档', slug: '', instructions: '逐段检查论证。', style: '温和', projects: [lab.hub_id] })
   assert.deepEqual(await page.locator('#sugs button').allInnerTexts(), plan.starters)
 
   // Many bots and a small window: the list scrolls, the device section and the links stay.

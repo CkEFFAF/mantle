@@ -2,7 +2,7 @@
 const actionLabels={
   read:'读取资料','memory.write':'写记忆','record.write':'写记录','files.write':'写文件',
   'external.send':'发消息到外部','device.exec':'执行设备命令','job.launch':'启动作业',
-  'job.move':'调整作业','trigger.create':'创建触发器','agent.elevate':'提升 Agent 权限',
+  'job.move':'调整作业','trigger.create':'创建触发器','agent.elevate':'调用设备上的 Agent',
   'share.outside_project':'跨项目共享',
   spend:'产生费用',delete:'删除','device.share':'共享设备',
   // Tools have a few classes of their own that no permission rule names.
@@ -55,31 +55,13 @@ function capabilitySections(report, bot, owner, esc) {
   if (local ? !uuid(executor.device_id) || !validText(executor.agent) || !['native','wait'].includes(executor.fallback)
             : executor.kind!=='native' || !validText(executor.profile)) throw Error();
   const machine=devices.find(d=>d.id===executor.device_id);
-  const execution=local?executor.agent+' · '+(machine?.name||'设备不可用'):'内置模型 · '+executor.profile;
-  const hosts=devices.map(d=>row(d.name,[d.preferred?'首选':'',d.allowed?'允许':'未在允许范围',d.online?'在线':'离线']
-    .filter(Boolean).join(' · '))).join('');
-  const placement=group('设备与执行', (hosts || note('没有已绑定的可用设备'))+
-    (local?note(executor.fallback==='native'?'已配置回退到内置模型，可能产生费用。':'本地 Agent 不可用时等待，不自动切换模型。'):''));
+  const execution=local?agentName(executor.agent)+' · '+(machine?.name||'设备不可用'):'内置模型 · '+executor.profile;
   const memberships=tags(workspaces.map(w=>w.title+(w.primary?' · 主工作面':'')),'未加入工作面');
-  const sourceLabels={explicit:'已配置',workspace:'工作面补充',default:'默认'};
-  const bySource=Object.entries(sourceLabels).map(([key,label])=>{
-    const list=tools.filter(t=>t.source===key).map(t=>{
-      const hint=labelOf(actionLabels,t.action_class);
-      return `<span class="pill2" title="${esc(hint)}" aria-label="${esc(t.name+' · '+hint)}">${esc(t.name)}</span>`;
-    });
-    return list.length?group(label,`<div class="v5tags">${list.join('')}</div>`):'';
-  }).join('');
-  const configured=(bot.tools||[]).filter(name=>!tools.some(t=>t.name===name));
-  const catalog=(bySource||note('暂无可预览的内置工具'))+
-    (configured.length?group('已配置，未在常规目录提供',tags(configured,'')):'')+
-    note(local?'以上为基础目录。Agent 实际可用工具由设备和当前任务决定。':'具体调用仍需核对任务范围和权限。');
   const mounted=tags(skills.map(s=>[s.name,labelOf(skillSource,s.source),s.pinned?'置顶':''].filter(Boolean).join(' · ')),'未挂载技能');
   const routes=connectors===null?note('当前无法预览外部工具策略。'):
     connectors.map(c=>row(c.name+' · '+c.tool,names.get(c.workspace_id)+' · '+labelOf(actionLabels,c.action_class)+
       (c.decision==='ask'?' · 需询问':''))).join('') ||
     note('当前没有符合条件的工具。');
-  const rules=Object.entries(permissions).map(([key,v])=>row(labelOf(actionLabels,key),decisions[v])).join('');
-  const policy=rules ? note('按 Bot 私有范围预览。设备、金额和任务条件可能收紧判定。')+rules : note('权限预览未启用。');
   const personal='user:'+owner;
   const scopeLabel=s=>s===personal?'个人 · 仅本层':s===bot.scope_id?'Bot 私有':s.slice(personal.length+1)
     .replace(/^domain:/,'工作面 · ').replace(/(^|\/)project:/g,' / 项目 · ').replace(/^ \/ /,'');
@@ -101,7 +83,7 @@ function capabilitySections(report, bot, owner, esc) {
     '<div data-activity>'+(report.automation_count!==null?row('已启用触发器与自提醒',String(report.automation_count)):'')+'</div>'+
     (report.pending!==null && report.running!==null?row('任务','待处理 '+report.pending+' · 运行中 '+report.running):'')+
     group('最近任务',recent_tasks.map(t=>row(markTime(t.created_at),labelOf(runLabels,t.status))).join('')||note('暂无任务记录'));
-  return {execution,memberships,placement,catalog,mounted,routes,policy,recall,run};
+  return {execution,memberships,mounted,routes,recall,run};
 }
 
 function scheduledRows(items,esc) {

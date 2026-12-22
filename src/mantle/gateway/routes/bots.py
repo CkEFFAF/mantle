@@ -2,12 +2,13 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StringConstraints
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.executor import in_placement, to_executor, to_runtime
@@ -28,6 +29,7 @@ from mantle.runtime.bot_capabilities import BotCapabilities, CapabilityService
 from mantle.runtime.model import ModelUnavailable, UsageLimitHit
 from mantle.runtime.permissions import ActionRequest, Amount, evaluate
 from mantle.runtime.research_policy import RESEARCH_READS, RESEARCH_WRITES
+from mantle.runtime.tools import SWITCHED_OFF
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.bots_protocol import (
     Bot,
@@ -150,11 +152,16 @@ class BotReply(BaseModel):
     style: str = ""
 
 
-class PlacementSettings(BaseModel):
+class Placement(BaseModel):
+    """Where a bot works: the preferred device, and the only devices it may use (none: all)."""
+
     model_config = ConfigDict(extra="forbid")
-    version: int = Field(ge=1)
     home_device: UUID | None
     allowed_devices: list[UUID] = Field(max_length=32)
+
+
+class PlacementSettings(Placement):
+    version: int = Field(ge=1)
 
 
 class NativeRuntime(BaseModel):
@@ -198,6 +205,7 @@ class CreateBot(BaseModel):
 
     template: TemplateId
     executor: Executor | None = None
+    placement: Placement | None = None
     name: Name
     slug: Slug
     projects: list[ProjectId] = Field(default_factory=list, max_length=50)
@@ -236,6 +244,10 @@ class UpdateBot(BaseModel):
     research_tools: list[str] | None = Field(
         default=None, max_length=len(RESEARCH_READS) + len(RESEARCH_WRITES)
     )
+    placement: Placement | None = None
+    permission_mode: Policy | None = None
+    tool_switches: dict[str, StrictBool] | None = Field(default=None, max_length=100)
+    """Built-in tools to turn on or off; the others stay as they are."""
 
 
 class PermissionMode(Policy):
@@ -434,6 +446,38 @@ async def _initial_home(
     return device
 
 
+async def _check_placement(
+    found: Stores, ctx: TenantContext, body: Placement, runtime: JsonObject
+) -> None:
+    ids = tuple(
+        dict.fromkeys(key for key in (body.home_device, *body.allowed_devices) if key is not None)
+    )
+    if len(set(body.allowed_devices)) != len(body.allowed_devices):
+        raise MantleError(ErrorCode.VALIDATION_FAILED, "Duplicate device", status_code=422)
+    if ids and len(await found.devices.placement_options(ctx, ids, found.clock.now())) != len(ids):
+        _not_found()
+    if runtime.get("kind") in ("acp", "local_agent"):
+        device = UUID(str(runtime["device_id"]))
+        if not in_placement(device, body.home_device, body.allowed_devices):
+            _invalid("Keep the current executor in placement or change the executor first")
+
+
+async def _switched(
+    request: Request, ctx: TenantContext, bot: Bot, switches: dict[str, bool]
+) -> tuple[str, ...]:
+    """The bot's tools after the switches. A default that is off is kept as ``-name``."""
+    registry = context_tool_registry(request.app, await identity_database(request))
+    if not switches.keys() <= {tool.name for tool in registry.switchable()}:
+        _invalid("Unknown tool")
+    tools = [t for t in bot.tools if t.removeprefix(SWITCHED_OFF) not in switches]
+    offered = await registry.available_for(ctx, replace(bot, tools=tools))
+    default = {tool.name for tool in offered}
+    for name, on in switches.items():
+        if on != (name in default):
+            tools.append(name if on else SWITCHED_OFF + name)
+    return tuple(tools)
+
+
 @router.post("/v1/bots/draft", openapi_extra=_READ, responses=_ERRORS)
 async def draft_bot(
     body: DescribeBot, request: Request, principal: BrowserPrincipal, found: Found
@@ -499,7 +543,13 @@ async def create_bot(
     await _check_projects(found, tenant, projects)
 
     runtime = await _execution(tenant, found, body.executor)
-    home = await _initial_home(request, principal, found, runtime)
+    if body.placement is not None:
+        await require_step_up(request, principal)
+        await _check_placement(found, tenant, body.placement, runtime or {})
+        home = body.placement.home_device
+    else:
+        home = await _initial_home(request, principal, found, runtime)
+    allowed = tuple(body.placement.allowed_devices) if body.placement else None
 
     async def create(work: UnitOfWork | None) -> WriteResponse:
         draft = BotDraft(
@@ -515,13 +565,14 @@ async def create_bot(
         try:
             bot = await found.bots.create(tenant, draft, found.clock.now(), work=work)
             moved = runtime if runtime != bot.runtime else None
-            if moved is not None or body.style:
+            if moved is not None or body.style or body.placement is not None:
                 bot = await found.bots.update(
                     tenant,
                     bot.id,
                     BotChanges(
                         runtime=moved,
-                        home_device=home if moved is not None else None,
+                        home_device=home,
+                        allowed_devices=allowed,
                         style=body.style or None,
                     ),
                     bot.version,
@@ -535,6 +586,8 @@ async def create_bot(
     payload = body.model_dump(mode="json")
     if body.executor is None:
         payload.pop("executor", None)
+    if body.placement is None:
+        payload.pop("placement", None)
     return await idem.execute(tenant, payload, create)
 
 
@@ -575,12 +628,24 @@ async def capabilities(
         _fail(error)
 
 
+def _mode(policy: Policy) -> JsonObject | None:
+    return _bounded(
+        policy.model_dump(mode="json", by_alias=True, exclude={"version"}, exclude_none=True)
+    )
+
+
 async def _update(
-    found: Found, principal: Principal, bot_id: UUID, changes: BotChanges, version: int | None
+    found: Found,
+    principal: Principal,
+    bot_id: UUID,
+    changes: BotChanges,
+    version: int | None,
+    *,
+    clear_home: bool = False,
 ) -> BotReply:
     try:
         bot = await found.bots.update(
-            principal.tenant(), bot_id, changes, version, found.clock.now()
+            principal.tenant(), bot_id, changes, version, found.clock.now(), clear_home=clear_home
         )
     except (BotNotFound, BotConflict, SkillNotFound) as error:
         _fail(error)
@@ -600,7 +665,13 @@ async def update_bot(
     if current is None:
         _not_found()
     tools = None
-    if body.research_tools is not None or body.propose_shared is not None:
+    if (
+        body.research_tools is not None
+        or body.propose_shared is not None
+        or body.placement is not None
+        or body.permission_mode is not None
+        or any((body.tool_switches or {}).values())
+    ):
         await require_step_up(request, principal)
     if body.research_tools is not None:
         grants = set(body.research_tools)
@@ -613,13 +684,21 @@ async def update_bot(
         current_tools = current.tools if tools is None else tools
         others = tuple(name for name in current_tools if name != "memory.propose_shared")
         tools = (*others, "memory.propose_shared") if body.propose_shared else others
+    if body.tool_switches:
+        base = current if tools is None else replace(current, tools=list(tools))
+        tools = await _switched(request, tenant, base, body.tool_switches)
     projects = None if body.projects is None else list(dict.fromkeys(body.projects))
     if projects is not None:
         await _check_projects(found, tenant, projects)
     if body.runtime is not None and body.executor is not None:
         _invalid("Choose one executor format")
     runtime = await _execution(tenant, found, body.executor or body.runtime)
-    home = await _initial_home(request, principal, found, runtime, current)
+    placement = body.placement
+    if placement is not None:
+        await _check_placement(found, tenant, placement, runtime or current.runtime)
+        home = placement.home_device
+    else:
+        home = await _initial_home(request, principal, found, runtime, current)
     skills = None
     if body.skills is not None:
         skills = tuple(SkillBinding(m.skill_id, m.builtin, m.pinned) for m in body.skills)
@@ -643,8 +722,11 @@ async def update_bot(
         night_policy=body.night_policy,
         runtime=runtime,
         home_device=home,
+        allowed_devices=None if placement is None else tuple(placement.allowed_devices),
+        permission_mode=None if body.permission_mode is None else _mode(body.permission_mode),
     )
-    return await _update(found, principal, bot_id, changes, body.version)
+    clear = placement is not None and placement.home_device is None
+    return await _update(found, principal, bot_id, changes, body.version, clear_home=clear)
 
 
 @router.get("/v1/bots/{bot_id}/permissions/preview", openapi_extra=_READ, responses=_ERRORS)
@@ -711,24 +793,12 @@ async def set_placement(
     if not request.app.state.action_permissions:
         _not_found()
     tenant = principal.tenant()
-    ids = tuple(
-        dict.fromkeys(key for key in (body.home_device, *body.allowed_devices) if key is not None)
-    )
-    if len(set(body.allowed_devices)) != len(body.allowed_devices):
-        raise MantleError(ErrorCode.VALIDATION_FAILED, "Duplicate device", status_code=422)
-    if ids and len(await found.devices.placement_options(tenant, ids, found.clock.now())) != len(
-        ids
-    ):
-        _not_found()
     current = await found.bots.get(tenant, bot_id)
     if current is None:
         _not_found()
     if current.version != body.version:
         _fail(BotConflict(current.version))
-    if current.runtime.get("kind") in ("acp", "local_agent"):
-        device = UUID(str(current.runtime["device_id"]))
-        if not in_placement(device, body.home_device, body.allowed_devices):
-            _invalid("Keep the current executor in placement or change the executor first")
+    await _check_placement(found, tenant, body, current.runtime)
     try:
         bot = await found.bots.update(
             tenant,
@@ -748,11 +818,8 @@ async def set_permission_mode(
     bot_id: UUID, body: PermissionMode, principal: RecentPrincipal, found: Found
 ) -> BotReply:
     """Any change to what a bot may do without asking needs a recent confirmation."""
-    mode: JsonObject = body.model_dump(
-        mode="json", by_alias=True, exclude={"version"}, exclude_none=True
-    )
     return await _update(
-        found, principal, bot_id, BotChanges(permission_mode=_bounded(mode)), body.version
+        found, principal, bot_id, BotChanges(permission_mode=_mode(body)), body.version
     )
 
 

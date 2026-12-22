@@ -58,6 +58,14 @@ ALLOWED_CLASSES: frozenset[str] = frozenset(
     }
 )
 HANDOFF = "bots.handoff"
+SWITCHED_OFF = "-"
+"""``-name`` in a bot's tools takes away a tool it would have by default."""
+
+
+def switched_off(bot: Bot, name: str) -> bool:
+    return SWITCHED_OFF + name in bot.tools
+
+
 ALWAYS_AVAILABLE = frozenset(
     {
         HANDOFF,
@@ -290,6 +298,17 @@ class ToolRegistry:
         if is_research_tool(tool.name):
             self._has_research = True
 
+    def switchable(self) -> list[Tool]:
+        """What an owner may give a bot or take away one by one. Research writes have their own
+        confirmation surface, and shared-memory proposals their own setting."""
+        return [
+            tool
+            for name, tool in sorted(self._tools.items())
+            if tool.action_class in ALLOWED_CLASSES
+            and not is_research_tool(name)
+            and name != PROPOSE_SHARED
+        ]
+
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
@@ -350,6 +369,7 @@ class ToolRegistry:
         if "experiments" in bot.sidebar:
             wanted |= EXPERIMENT_ANALYSIS
         wanted.update(name for name in WORKSPACE_TOOLS if tool_domain(name) in domains)
+        wanted.difference_update([name for name in wanted if switched_off(bot, name)])
         research = set[str]()
         if (
             self._has_research

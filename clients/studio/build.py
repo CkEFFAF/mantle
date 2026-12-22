@@ -176,6 +176,8 @@ def main() -> None:
     chat_css = (ROOT / "src/group-chat.css").read_text(encoding="utf-8")
     for name, mark in (("group-chat.js", "__CHAT_TAG__"), ("bots-page.js", "__BOTS_TAG__")):
         text = (ROOT / "src" / name).read_text(encoding="utf-8")
+        if name == "bots-page.js":
+            text += "\n" + (ROOT / "src/bot-controls.js").read_text(encoding="utf-8")
         (DIST / name).write_text(text, encoding="utf-8", newline="\n")
         live = live.replace(mark, tag(text))
     kb_css = (ROOT / "src/library-view.css").read_text(encoding="utf-8")
@@ -208,7 +210,8 @@ def main() -> None:
         (DIST / name).write_text(text, encoding="utf-8", newline="\n")
         live = live.replace(mark, tag(text))
     editor = (ROOT / "src/bot-editor.js").read_text(encoding="utf-8")
-    editor += "\n" + (ROOT / "src/bot-capabilities.js").read_text(encoding="utf-8")
+    controls = "\n" + (ROOT / "src/bot-controls.js").read_text(encoding="utf-8")
+    editor += controls + "\n" + (ROOT / "src/bot-capabilities.js").read_text(encoding="utf-8")
     (DIST / "bot-editor.js").write_text(editor, encoding="utf-8", newline="\n")
     live = live.replace("__BOT_EDITOR_TAG__", tag(editor))
     accounts = (ROOT / "src/model-accounts.js").read_text(encoding="utf-8")

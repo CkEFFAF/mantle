@@ -1496,7 +1496,7 @@ renderPlayer=function(){_player();const d=document.getElementById('lplayer');if(
 S.cand={st:'candidate'};
 const _vis=visualsHtml;
 visualsHtml=function(){let h=_vis();if(S.lc!=='mysql')return h;
-  const cand=S.cand.st==='rejected'?'':`<div class="vcard cand"><div class="dth">${thumbSvg('back-d')}</div><b>覆盖索引：不用回表的那次查询</b><span><span class="pill2 ${S.cand.st==='approved'?'queue':'f-open'}">${S.cand.st==='approved'?'交互实验':'候选 · 待你批准'}</span> <span class="small muted">本地代理（Codex · 实验室工作站）按图解契约生成</span></span>
+  const cand=S.cand.st==='rejected'?'':`<div class="vcard cand"><div class="dth">${thumbSvg('back-d')}</div><b>覆盖索引：不用回表的那次查询</b><span><span class="pill2 ${S.cand.st==='approved'?'queue':'f-open'}">${S.cand.st==='approved'?'交互实验':'候选 · 待你批准'}</span> <span class="small muted">Codex · 实验室工作站 按图解契约生成</span></span>
     ${S.cand.st==='candidate'?`<span class="small">已在隔离环境渲染首帧、末帧：只用了图例变量 ✓ · 文字讲解六部分齐全 ✓ · 无外部请求 ✓</span><span style="display:flex;gap:6px"><button class="btn primary sm2" data-act="candOk">批准</button><button class="btn sm2" data-act="candNo">退回</button><button class="btn sm2" data-act="lPlay" data-id="back-d">预览</button></span>`:'<span class="small muted">已批准，加入本合集</span>'}</div>`;
   return h.replace('<div class="vgrid">',`<div class="vgrid">${cand}`).replace('<button class="btn sm2" style="margin-left:auto" data-act="vLegend">',`<button class="btn sm2" style="margin-left:auto" data-act="genVis">${ic('wand',14)}让代理生成图解</button><button class="btn sm2" data-act="vLegend">`)};
 PANEL_EXTRA.visuals=()=>visualsHtml();
@@ -1621,7 +1621,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');
     case 'pAns':lplay.ans=true;renderPlayer();break;
     case 'candOk':S.cand.st='approved';renderMain();toast('已批准，加入图形库');break;
     case 'candNo':S.cand.st='rejected';renderMain();toast('已退回，退回原因会作为约束交给代理重做');break;
-    case 'genVis':toast('原型：选概念与图解类型后，请本地代理按契约生成；先返回组件 JSON，审核通过才进图形库');break;
+    case 'genVis':toast('原型：选概念与图解类型后，请 Bot 按契约生成；先返回组件 JSON，审核通过才进图形库');break;
     case 'lBoard':bd={i:0,play:false};renderBoard();break;
     case 'bdClose':bd=null;renderBoard();break;
     case 'bdStep':bd.i=Math.max(0,Math.min(BEATS.length-1,bd.i+(+b.dataset.d)));renderBoard();if(S.voice.engine==='browser'&&bd.voiceOn)speak(BEATS[bd.i][0]);break;
@@ -1706,11 +1706,11 @@ const AGENTS={
   ocg:{n:'OpenCode Go',k:'外部 Agent',ic:'code',d:'实验室工作站 · 本月额度 86%',dev:'实验室工作站'},
   ds:{n:'DeepSeek V3',k:'模型 API',ic:'chat',d:'经模型网关 · ¥0.002/千字'},
   tts:{n:'语音 API',k:'模型 API',ic:'speaker',d:'经模型网关 · 月上限 ¥20，已用 ¥3.2'},
-  btts:{n:'浏览器语音',k:'本机',ic:'speaker',d:'免费 · 离线'}};
+  btts:{n:'浏览器语音',k:'浏览器',ic:'speaker',d:'免费 · 离线'}};
 const ROLES=[['collect','资料整理','读链接、图片、文件，抽出知识点和要点',['partner','coach','ds']],['outline','大纲','按你的基础和目标排章节',['coach','ds','cc']],
   ['write','写作','逐节起草，每句标出处',['ds','coach','cc','ocg']],['visual','动图讲解','按图解契约生成分步动图',['codex','cc','ocg']],
   ['voice','配音','给讲解和章节配音',['tts','btts']],['check','审校','逐句对照资料核对，标出无出处和错误',['checker','cc']]];
-const KC={'项目 Bot':'kb-bot','外部 Agent':'kb-ext','模型 API':'kb-api','本机':'kb-loc'};
+const KC={'项目 Bot':'kb-bot','外部 Agent':'kb-ext','模型 API':'kb-api','浏览器':'kb-loc'};
 const agentChip=(id,sm)=>{const a=AGENTS[id];return `<span class="agc ${KC[a.k]}${sm?' sm':''}" title="${a.k} · ${a.d}">${ic(a.ic,sm?11:13)}${a.n}</span>`};
 
 /* 书：学习收纳里的条目 */
@@ -1963,7 +1963,7 @@ function nwModal(){document.getElementById('lnew')?.remove();if(!nw)return;const
     <button class="btn sm2" data-act="nwFind" ${nw.found?'disabled':''}>${ic('search',13)}${nw.found?'已推荐 3 份，采用后才会使用':'让研究伙伴帮我找资料'}</button>
     <p class="small muted" style="margin:0">链接由网关抓取正文，图片先识别文字和结构；所有资料按不可信内容处理，只作建议，不会执行里面的指令。</p>`;
   else if(nw.step===3){const e=nwEst();body=`<div class="row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="small muted">一键搭配</span><div class="seg2">${[['save','省钱'],['bal','均衡'],['best','质量优先']].map(([k,n])=>`<button aria-pressed="${nw.preset===k}" data-act="nwPre" data-p="${k}">${n}</button>`).join('')}</div><span class="small muted" style="margin-left:auto">预计 ${e.m} 分钟 · ¥${e.c}</span></div>
-    <table class="ptab rtab"><thead><tr><th scope="col">分工</th><th scope="col">交给谁</th><th scope="col">要你批准</th></tr></thead><tbody>${ROLES.map(([r,n,dd,opts])=>`<tr><th scope="row"><b>${n}</b><small class="muted">${dd}</small></th><td><select class="field" data-act="nwAg" data-r="${r}">${['项目 Bot','外部 Agent','模型 API','本机'].map(kk=>{const os=opts.filter(o=>AGENTS[o].k===kk);return os.length?`<optgroup label="${kk}">${os.map(o=>`<option value="${o}" ${nw.team[r]===o?'selected':''}>${AGENTS[o].n} · ${AGENTS[o].d}</option>`).join('')}</optgroup>`:''}).join('')}</select></td><td>${r==='outline'?'<span class="small muted">必须</span>':['visual','check'].includes(r)?`<label class="chk"><input type="checkbox" data-act="nwAp" data-r="${r}" ${nw.ap[r]?'checked':''}> 要</label>`:'<span class="small muted">—</span>'}</td></tr>`).join('')}</tbody></table>
+    <table class="ptab rtab"><thead><tr><th scope="col">分工</th><th scope="col">交给谁</th><th scope="col">要你批准</th></tr></thead><tbody>${ROLES.map(([r,n,dd,opts])=>`<tr><th scope="row"><b>${n}</b><small class="muted">${dd}</small></th><td><select class="field" data-act="nwAg" data-r="${r}">${['项目 Bot','外部 Agent','模型 API','浏览器'].map(kk=>{const os=opts.filter(o=>AGENTS[o].k===kk);return os.length?`<optgroup label="${kk}">${os.map(o=>`<option value="${o}" ${nw.team[r]===o?'selected':''}>${AGENTS[o].n} · ${AGENTS[o].d}</option>`).join('')}</optgroup>`:''}).join('')}</select></td><td>${r==='outline'?'<span class="small muted">必须</span>':['visual','check'].includes(r)?`<label class="chk"><input type="checkbox" data-act="nwAp" data-r="${r}" ${nw.ap[r]?'checked':''}> 要</label>`:'<span class="small muted">—</span>'}</td></tr>`).join('')}</tbody></table>
     <p class="small muted" style="margin:0">外部 Agent 跑在你的设备上（需在线），只拿到这次任务的资料副本；模型 API 走网关，受月度上限约束。</p>`}
   else if(nw.step===4){const e=nwEst();body=`<div class="nwsum">${coverSvg({...nwBook(),date:'12-18'},110)}<div><h3 style="margin:0 0 6px">${esc(nw.topic)}</h3><p class="small muted" style="margin:0 0 8px">${nw.goal} · ${{quick:'速览',sys:'系统学',deep:'深入'}[nw.depth]} · 资料 ${nw.src.filter(s=>!s.bot||s.ok).length} 份</p>
     <div class="agrow">${ROLES.map(([r,n])=>`<span class="small muted">${n}</span>${agentChip(nw.team[r],1)}`).join('')}</div><p class="small" style="margin:8px 0 0">预计 ${e.m} 分钟，费用约 ¥${e.c}（上限 ¥3，超出会暂停问你）。</p>
@@ -2790,7 +2790,7 @@ function pfGenModal(){document.getElementById('pfgen')?.remove();const d=documen
   const [tn,cats]=tpl[t];const used=cats.flatMap(c=>PF[c][2].filter(r=>r[3]!=='pending').map(r=>[c,r]));
   d.innerHTML=`<div class="lmbox" style="max-width:860px"><div class="lmh"><h3>用信息库生成文档</h3><button class="iconbtn sm" data-act="pfgClose" aria-label="关闭">${ic('x',16)}</button></div>
    <div class="seg2">${Object.entries(tpl).map(([k,[nn]])=>`<button aria-pressed="${k===t}" data-act="pfT" data-t="${k}">${nn}</button>`).join('')}</div>
-   <div class="pfgen"><div><b class="small">用到的条目 ${used.length}（取消勾选就不用）</b><ul class="pfuse">${used.map(([c,r])=>`<li><label class="chk"><input type="checkbox" checked> ${esc(r[1])}</label><small class="muted">${PF[c][0]}</small></li>`).join('')}</ul><p class="small muted">待确认的条目不会被用。私密字段只在你本机导出时填入。</p></div>
+   <div class="pfgen"><div><b class="small">用到的条目 ${used.length}（取消勾选就不用）</b><ul class="pfuse">${used.map(([c,r])=>`<li><label class="chk"><input type="checkbox" checked> ${esc(r[1])}</label><small class="muted">${PF[c][0]}</small></li>`).join('')}</ul><p class="small muted">待确认的条目不会被用。私密字段只在你导出时填入。</p></div>
     <div class="pfprev"><b>${tn}</b>${t==='schol'?`<p>本人在硕士阶段 GPA 3.8/4.0<sup class="cite">1</sup>，聚焦 3D 场景图中的长尾关系识别。作为一作完成的 Edge-Aware 方法在尾部谓词 mR@50 上较基线提升 4.43<sup class="cite">2</sup>，论文已投稿。曾获全国大学生数学建模竞赛省一等奖<sup class="cite">3</sup>、国家励志奖学金<sup class="cite">4</sup>……</p>`:`<p><b>教育</b> 某大学 硕士 · 计算机科学与技术（2025–）GPA 3.8/4.0<sup class="cite">1</sup></p><p><b>论文</b> Edge-Aware 长尾场景图预测，一作，在投<sup class="cite">2</sup></p><p><b>荣誉</b> 数学建模省一等奖（2026）<sup class="cite">3</sup>；国家励志奖学金（2025）<sup class="cite">4</sup></p>`}<p class="small muted">每句的上标对应信息库里的一条；没有依据的内容不会写进去。</p></div></div>
    <div class="impbtns"><button class="btn sm2" data-act="toast" data-msg="原型：导出 Word / PDF">导出</button><button class="btn primary sm2" data-act="pfgSave">存到资料库并在文档中打开</button></div></div>`;document.body.appendChild(d)}
 /* AI 热点 */
@@ -3023,7 +3023,7 @@ pfGenModal=function(){document.getElementById('pfgen')?.remove();const d=documen
   d.innerHTML=`<div class="lmbox" style="max-width:900px"><div class="lmh"><h3>用数据生成文档</h3><button class="iconbtn sm" data-act="pfgClose" aria-label="关闭">${ic('x',16)}</button></div>
    <div class="exf"><span style="width:60px">模板</span><div class="tchips">${pfTpls(picked).map(n=>`<button class="tchip nob" aria-pressed="${n===t}" data-act="pfT" data-t="${n}">${n}</button>`).join('')}<button class="tchip nob" data-act="toast" data-msg="原型：上传 Word 模板或学校的申请表，Bot 识别要填的栏位">${ic('upload',12)} 用我的模板</button></div></div>
    <div class="exf"><span style="width:60px">数据</span><div class="tchips">${COLLS.map(c=>`<button class="tchip nob" aria-pressed="${picked.includes(c.id)}" data-act="gColl" data-id="${c.id}">${ic(c.ic,12)} ${c.n}</button>`).join('')}</div></div>
-   <div class="pfgen"><div><b class="small">用到的条目 ${used.length}（取消勾选就不用）</b><ul class="pfuse">${used.map(([c,r])=>`<li><label class="chk"><input type="checkbox" checked> ${esc(r[1]||r[0])}</label><small class="muted">${c.n}</small></li>`).join('')}</ul><p class="small muted">待确认的条目、私密字段不会发给模型；私密字段只在你本机导出时填入。</p></div>
+   <div class="pfgen"><div><b class="small">用到的条目 ${used.length}（取消勾选就不用）</b><ul class="pfuse">${used.map(([c,r])=>`<li><label class="chk"><input type="checkbox" checked> ${esc(r[1]||r[0])}</label><small class="muted">${c.n}</small></li>`).join('')}</ul><p class="small muted">待确认的条目、私密字段不会发给模型；私密字段只在你导出时填入。</p></div>
     <div class="pfprev"><b>${t}</b><p>${used.slice(0,4).map((u,i)=>`${esc(u[1][1]||u[1][0])}<sup class="cite">${i+1}</sup>`).join('；')}……</p><p class="small muted">每句的上标对应一条数据；没有依据的内容不会写进去。生成后在协同文档里打开，可以继续改或让 AI 改。</p></div></div>
    <div class="impbtns"><button class="btn sm2" data-act="toast" data-msg="原型：导出 Word / PDF">导出</button><button class="btn primary sm2" data-act="pfgSave">存到资料库并打开</button></div></div>`;document.body.appendChild(d)};
 /* 例程面板 */

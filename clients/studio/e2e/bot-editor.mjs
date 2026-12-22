@@ -72,6 +72,7 @@ function report(bot) {
       {name:'workspace.docs',source:'workspace',action_class:'record.write'},
       // Classes of the built-in tools, and one a later server may add: the card still opens.
       {name:'task.create',source:'default',action_class:'task.write'},{name:'later.tool',source:'default',action_class:'later.class'}],
+    switches:['ask_user','memory.recall','device.run','records.put','later.tool'].map(name=>({name,action_class:'read',enabled:!bot.tools.includes('-'+name) && name!=='records.put' || bot.tools.includes(name)})),
     skills:[{name:'<img data-skill>',source:'builtin',pinned:true}],
     connectors:[...grants.values()].filter(g=>g.bot_id===bot.id).flatMap(g=>g.tools.map(tool=>({
       workspace_id:spaces[0].id,connector_id:g.connector_id,name:'外部笔记',tool,action_class:'read',decision:'ask',
@@ -129,16 +130,16 @@ win.fetch = async (url, opts={}) => {
   }
   const body = JSON.parse(opts.body);
   writes.push({path, method:opts.method, body, headers:opts.headers});
-  if ((action === 'placement' || body.executor && !bot.home_device && !bot.allowed_devices?.length) && !stepped) return Response.json({error:{code:'step_up_required'}},{status:401});
+  if ((body.placement || body.permission_mode || Object.values(body.tool_switches||{}).includes(true)) && !stepped) return Response.json({error:{code:'step_up_required'}},{status:401});
   if (failure) return Response.json({error:{code:'must not display'}}, {status:failure});
-  if (action === 'placement') Object.assign(bot, {home_device:body.home_device,allowed_devices:body.allowed_devices});
-  else if (action) bot.status = action === 'pause' ? 'paused' : 'active';
+  if (action) bot.status = action === 'pause' ? 'paused' : 'active';
   else {
-    const {executor,...rest}=body;
+    const {executor,placement,tool_switches,...rest}=body;
+    if (placement) Object.assign(rest,placement);
+    if (tool_switches) rest.tools=Object.entries(tool_switches).reduce((all,[n,on])=>[...all.filter(t=>t!==n&&t!=='-'+n),on?n:'-'+n],bot.tools);
     Object.assign(bot, rest);
     if (executor) {
       bot.runtime=executor.kind==='native'?{kind:'native'}:{...executor,kind:'acp'};
-      if (executor.device_id && !bot.home_device && !bot.allowed_devices?.length) bot.home_device=executor.device_id;
     }
   }
   bot.version++;
@@ -222,7 +223,7 @@ try {
   assert.equal(anchor(other).textContent, '研');
   await open();
   assert.equal(q('img[data-test], img[alt=test]'), null);
-  assert.ok(q('#botpop .v5row2 [data-execution][disabled]'));
+  assert.ok(q('#botpop [data-execution][disabled]'));
   assert.equal(q('#botpop [name=contact]').value,'all');
   assert.ok(q('#botpop [data-contact-kinds]').hidden);
   type(description(), '');
@@ -340,14 +341,15 @@ try {
   const preview=section=>q('#botpop [data-preview='+section+']').textContent;
   await open();
   assert.match(preview('memberships'),/research · 主工作面/);
-  assert.match(preview('catalog'),/工作面补充workspace.docs/);
-  assert.match(preview('catalog'),/task\.create[^]*later\.tool/);
-  assert.ok(q('#botpop [data-preview=catalog] [title=写记录]'));
+  // Every built-in tool is a switch, also one this page has no name for.
+  assert.match(q('#botpop [data-tools]').textContent,/向你提问.*查记忆.*写记录.*运行命令.*later\.tool/);
+  assert.equal(q('#botpop [data-tools] [value="records.put"]').checked,false);
   assert.equal(q('#botpop [data-activity-badge]').textContent,'3');
   assert.match(preview('mounted'),/<img data-skill> · 内置 · 置顶/);
   assert.equal(q('#botpop img[data-skill]'),null);
-  assert.match(preview('policy'),/共享设备禁止写记忆询问/);
-  assert.match(preview('policy'),/提升 Agent 权限询问调整作业禁止创建触发器询问跨项目共享禁止/);
+  assert.equal(q('#botpop [name=mode]').value,'ask_for_risky');
+  assert.match(q('#botpop [data-class="files.write"]').options[0].textContent,/先问我/);
+  assert.match(q('#botpop [data-class=read]').options[0].textContent,/允许/);
   assert.match(preview('run'),/教材编写.*自提醒3.*待处理 1 · 运行中 2.*已完成/);
   assert.match(preview('recall'),/7 条.*Bot 私有.*项目 · lab.*允许 · 2 条/);
   assert.ok(!preview('recall').includes(owner));
@@ -556,9 +558,10 @@ try {
   assert.match(q('#botpop [data-message]').textContent,/已核对 1 项授权.*已变更/);
   assert.ok(save().disabled);
   assert.equal(name().value,'部分操作失败');
+  devices.push({id:id(90),name:'VPS服务器',status:'online'},{id:id(91),name:'离线',status:'offline'});
   other.runtime = {kind:'acp',agent:'test'};
   await capabilities(other);
-  assert.match(grantBox().textContent,/暂未接入/);
+  assert.match(grantBox().textContent,/还没有允许/);
   assert.equal(checkboxes().length,0);
   other.runtime.device_id = id(90);
   other.home_device = other.runtime.device_id;
@@ -567,8 +570,7 @@ try {
   assert.equal(checkboxes().length,0);
   other.allowed_devices = [];
   await capabilities(other);
-  assert.equal(q('#botpop [data-execution]').selectedOptions[0].textContent,'test · 工作站');
-  assert.match(preview('placement'),/首选 · 允许 · 在线.*可能产生费用/);
+  assert.equal(q('#botpop [data-execution]').selectedOptions[0].textContent,'test · VPS服务器');
   assert.ok(checkboxes().length > 0);
   checkboxes()[0].click();
   other.allowed_devices = [id(91)];
@@ -630,7 +632,6 @@ try {
   assert.equal(grants.size,0);
   // Answering with Claude Code on a device: found by itself, asks for the password once, and can be undone.
   const thinker=bots[3];
-  devices.push({id:id(90),name:'VPS服务器',status:'online'},{id:id(91),name:'离线',status:'offline'});
   const runs=()=>q('#botpop [data-execution]'), cwd=()=>q('#botpop [name=cwd]');
   await open(thinker);
   await setImmediate();
@@ -663,17 +664,58 @@ try {
   save().click();
   await setImmediate();
   assert.equal(writes.at(-1).body.executor.kind,'native');
-  // Limited to another device: this one is added, the others stay.
+  // Limited to one device: choosing an agent elsewhere adds that device, in the same change.
   Object.assign(thinker,{home_device:null,allowed_devices:[id(91)]});
   await open(thinker);
   await setImmediate();
-  runs().value=id(90)+'|claude';
-  runs().dispatchEvent(new win.Event('change',{bubbles:true}));
+  const pick=(el,value)=>{el.value=value;el.dispatchEvent(new win.Event('change',{bubbles:true}))};
+  const hostBox=n=>q('#botpop [data-hosts] [value="'+id(n)+'"]');
+  assert.equal(q('#botpop [name=devices]').value,'pick');
+  assert.ok(hostBox(91).checked && !hostBox(90).checked);
+  pick(runs(),id(90)+'|claude');
   await setImmediate();
+  assert.ok(hostBox(90).checked && hostBox(90).disabled);
   save().click();
   await setImmediate();
-  assert.deepEqual(writes.slice(-2).map(w=>w.body.allowed_devices ?? w.body.executor.agent),[[id(91),id(90)],'claude']);
-  assert.equal(writes.at(-1).body.version,writes.at(-2).body.version+1);
+  assert.deepEqual(writes.at(-1).body.placement.allowed_devices.sort(),[id(90),id(91)]);
+  assert.equal(writes.at(-1).body.executor.agent,'claude');
+  assert.equal(thinker.runtime.device_id,id(90));
+  // Devices, mode, single actions and tools are one save; an untouched card has nothing to save.
+  Object.assign(thinker,{runtime:{kind:'native'},home_device:null,allowed_devices:[],permission_mode:{preset:'custom',rules:[
+    {class:'files.write',decision:'allow'},{class:'read',scope:'user:x/domain:y',decision:'deny'}]}});
+  await open(thinker);
+  await setImmediate();
+  assert.equal(q('#botpop [data-class="files.write"]').value,'allow');
+  assert.match(q('#botpop [data-policy]').textContent,/另有 1 条/);
+  pick(q('#botpop [name=devices]'),'pick');
+  save().click();
+  assert.match(q('#botpop [data-message]').textContent,/至少选一台/);
+  hostBox(90).checked=true;
+  q('#botpop [data-hosts]').dispatchEvent(new win.Event('change',{bubbles:true}));
+  pick(q('#botpop [name=home]'),id(90));
+  pick(q('#botpop [data-class="device.exec"]'),'deny');
+  q('#botpop [data-tools] [value="device.run"]').click();
+  q('#botpop [data-tools] [value="records.put"]').click();
+  const single=writes.length;
+  save().click();
+  await setImmediate();
+  assert.equal(writes.length,single+1);
+  const {placement:put,permission_mode:mode,tool_switches:switched}=writes.at(-1).body;
+  assert.deepEqual(put,{home_device:id(90),allowed_devices:[id(90)]});
+  assert.deepEqual(mode.rules,[{class:'read',scope:'user:x/domain:y',decision:'deny'},{class:'files.write',decision:'allow'},{class:'device.exec',decision:'deny'}]);
+  assert.deepEqual(switched,{'device.run':false,'records.put':true});
+  assert.ok(!q('#botpop'));
+  await open(thinker);
+  await setImmediate();
+  pick(q('#botpop [name=mode]'),'autopilot_within_limits');
+  save().click();
+  await setImmediate();
+  const {limits}=writes.at(-1).body.permission_mode;
+  assert.deepEqual([limits.usd_per_day,limits.gpu_hours_per_day,limits.allowed_devices],[5,8,[id(90)]]);
+  assert.match(limits.quiet_hours.join(),/^\d\d:\d\d,\d\d:\d\d$/);
+  await open(thinker);
+  await setImmediate();
+  assert.ok(save().disabled);
   console.log('PASS Studio stdio grants · target placement, stale save, reload and revoke');
   console.log('PASS Studio Bot connectors · scoped grants, replace, revoke, stale read, owner and policy checks');
 } finally {

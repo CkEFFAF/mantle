@@ -53,9 +53,15 @@ def build_device_tools(
     ledger: AgentStore | None = None,
     before_effect: Callable[[ToolContext, UUID, str], Awaitable[None]] | None = None,
 ) -> list[Tool]:
+    async def reachable(call: ToolContext) -> list[DeviceView]:
+        """The owner's devices, or only the ones the bot was limited to."""
+        found = await bridge.devices(call.tenant)
+        allowed = call.bot.allowed_devices
+        return [d for d in found if d.id in allowed] if allowed else list(found)
+
     async def find(call: ToolContext, raw: JsonValue) -> DeviceView:
         wanted = str(raw).strip().lower()
-        available = await bridge.devices(call.tenant)
+        available = await reachable(call)
         for device in available:
             if str(device.id) == wanted:
                 return device
@@ -205,9 +211,10 @@ def build_device_tools(
         )
 
     async def list_devices(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
-        found = await bridge.devices(call.tenant)
+        found = await reachable(call)
         lines = [
             f"- {d.name} ({d.id}) {'online' if d.online else 'offline'}"
+            + ("; preferred, use it unless told otherwise" if d.id == call.bot.home_device else "")
             + (f"; can: {', '.join(sorted(d.features))}" if d.features else "")
             for d in found
         ]

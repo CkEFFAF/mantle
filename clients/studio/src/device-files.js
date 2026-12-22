@@ -44,7 +44,7 @@ export function fileTab({ API, esc, volume, time, toast, row, ui }) {
         : e.kind === 'file' ? `<button type="button" class="btn sm2" data-pick="${esc(e.name)}" aria-label="选择 ${esc(e.name)}" aria-expanded="${open}">${open ? '收起' : '操作'}</button>` : ''}</li>${open ? sender() : ''}`;
   };
   const sender = () => `<li class="amsend"><form data-send>
-      ${picked.size > DOWNLOAD_MAX ? note('超过 512 MB，不能在浏览器里下载，请发送到设备。') : '<div><button type="button" class="btn sm2" data-download>下载到本机</button></div>'}
+      ${picked.size > DOWNLOAD_MAX ? note('超过 512 MB，不能在浏览器里下载，请发送到设备。') : '<div><button type="button" class="btn sm2" data-download>下载到浏览器</button></div>'}
       ${targets.length ? `<div class="amrow"><label class="amf">发送到<select class="field" name="device">${targets.map(d => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('')}</select></label>
         <label class="amf">同名文件<select class="field" name="conflict"><option value="rename">自动改名</option><option value="fail">不覆盖，停止</option><option value="overwrite">覆盖</option></select></label></div>
         <label class="amf">放到哪个目录<input class="field" name="folder" required maxlength="900" value="${esc(picked.folder || '')}" placeholder="正在读取…"></label>

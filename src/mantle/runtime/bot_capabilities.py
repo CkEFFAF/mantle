@@ -59,6 +59,13 @@ class ToolSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolSwitch:
+    name: str
+    action_class: str
+    enabled: bool
+
+
+@dataclass(frozen=True, slots=True)
 class MountedSkillPreview:
     name: str
     source: str
@@ -116,6 +123,7 @@ class BotCapabilities:
     status: str
     workspaces: tuple[WorkspaceSummary, ...]
     tools: tuple[ToolSummary, ...]
+    switches: tuple[ToolSwitch, ...]
     connectors: tuple[ConnectorPreview, ...] | None
     skills: tuple[MountedSkillPreview, ...]
     executor: Execution
@@ -275,6 +283,10 @@ class CapabilityService:
                     else "default",
                 )
                 for tool in tools
+            ),
+            switches=tuple(
+                ToolSwitch(tool.name, tool.action_class, any(t.name == tool.name for t in tools))
+                for tool in self.tools.switchable()
             ),
             connectors=connectors,
             skills=tuple(

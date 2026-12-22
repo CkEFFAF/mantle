@@ -10,6 +10,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from conftest import GLOBAL_ROOT, ROOT, DatabaseUrls, psycopg_url
+from isolated_postgres import isolated_database
 from psycopg.types.json import Jsonb
 
 from mantle.core.clock import SystemClock
@@ -311,14 +312,17 @@ async def test_a_user_can_confirm_memory_by_editing_its_content(stores: Stores) 
 
 @pytest.mark.integration
 def test_legacy_memory_tiers_and_expired_rows_survive_migration(
-    migrated_database: DatabaseUrls,
+    database_urls: DatabaseUrls, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = Config(str(ROOT / "alembic.ini"))
     first, second, third, fourth = (UUID(int=96_030 + i) for i in range(4))
     ids = [first, second, third, fourth]
-    url = psycopg_url(migrated_database.admin)
-    command.downgrade(config, "0038")
-    try:
+    # Its own database: undoing 0039 drops grants that later tests in a shared one rely on.
+    with isolated_database(database_urls) as own:
+        monkeypatch.setenv("MANTLE_MIGRATION_DATABASE_URL", own.owner)
+        url = own.admin
+        command.upgrade(config, "head")
+        command.downgrade(config, "0038")
         with psycopg.connect(url) as db:
             db.execute(
                 "INSERT INTO public.scopes (id, owner_kind, owner_id, kind) "
@@ -371,11 +375,7 @@ def test_legacy_memory_tiers_and_expired_rows_survive_migration(
                 "SELECT 1 FROM public.memory_search_terms WHERE memory_id = %s AND term = 'calibration'",
                 (second,),
             ).fetchone() == (1,)
-    finally:
         command.upgrade(config, "head")
-        with psycopg.connect(url) as db:
-            db.execute("DELETE FROM public.memory_items WHERE id = ANY(%s::uuid[])", (ids,))
-            db.execute("DELETE FROM public.scopes WHERE id = %s", (ALICE_ROOT,))
 
 
 async def test_group_memory_follows_group_roles(stores: Stores) -> None:

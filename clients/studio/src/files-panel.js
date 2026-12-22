@@ -171,7 +171,7 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
     if (f.kind === 'video') return void put(`<div class="fpmedia"><video src="${inline}" controls preload="metadata"></video></div>`);
     if (f.kind === 'audio') return void put(`<div class="fpmedia"><audio src="${inline}" controls preload="metadata"></audio></div>`);
     if (f.kind === 'pdf') return void put(`<iframe class="fpframe" src="${inline}" title="${esc(f.name)}"></iframe>`);
-    if (f.kind === 'binary') return void put(uiState('empty', OLD_OFFICE.has(f.ext) ? '旧版 Office 格式不能在这里预览' : '这类文件不能预览', { icon: 'file', hint: OLD_OFFICE.has(f.ext) ? '请下载后打开，或另存为 docx / xlsx / pptx。' : '可以下载到本机查看。' }));
+    if (f.kind === 'binary') return void put(uiState('empty', OLD_OFFICE.has(f.ext) ? '旧版 Office 格式不能在这里预览' : '这类文件不能预览', { icon: 'file', hint: OLD_OFFICE.has(f.ext) ? '请下载后打开，或另存为 docx / xlsx / pptx。' : '可以下载后查看。' }));
     put(uiState('loading', '正在读取文件…', { lines: 6 }));
     try { put(f.kind === 'office' ? await officeHtml(f, source, now) : await textHtml(f, source)) }
     catch (e) {
@@ -206,7 +206,7 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
         try { f.text = read(wide || 'utf-8') } catch { try { f.text = read('gb18030') } catch { f.text = new TextDecoder().decode(bytes) } }
       }
     }
-    if (f.text === null) return uiState('empty', '这是二进制文件，不能预览', { icon: 'file', hint: '可以下载到本机查看。' });
+    if (f.text === null) return uiState('empty', '这是二进制文件，不能预览', { icon: 'file', hint: '可以下载后查看。' });
     const note = f.cut ? `<p class="fpnote">文件较大，只显示开头 1 MB，完整内容请下载。</p>` : '';
     if (!f.text.trim()) return '<p class="fpnote">这是空文件。</p>';
     return note + (source || !RICH.has(f.ext) ? code(f.text, f.ext) : rich(f));

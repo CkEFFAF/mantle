@@ -1,0 +1,199 @@
+// Choosing where a bot runs, which devices it may use, what it may do and with which tools.
+// The build puts this text in the bot card and in the page that creates bots.
+const agentNames = {claude:'Claude Code',codex:'Codex',gemini:'Gemini CLI',opencode:'OpenCode'};
+const agentName = id => agentNames[id] || agentNames[id.split('-')[0]] || id;
+const isPath = value => /^(?:\/|[a-z]:[\\/])/i.test(value) && value.length <= 1024 && !/\0/.test(value) && !value.split(/[\\/]/).includes('..');
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// The owner's own devices, and the coding agents found on the ones that are online.
+async function ownHosts(API) {
+  const overview = await API.get('/v1/devices/overview').catch(() => null);
+  const hosts = (overview?.items || []).filter(i => i.device && !i.device.shared_by && !i.device.revoked_at)
+    .map(i => ({id:i.device.id,name:i.device.name,online:i.device.status === 'online'}))
+    .sort((a, b) => b.online - a.online || a.name.localeCompare(b.name, 'zh'));
+  const agents = (await Promise.all(hosts.filter(h => h.online).map(h => API.get('/v1/devices/' + h.id + '/agents').then(r => (r.items || [])
+    .filter(a => a.tier === 'acp' && a.available && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(a.adapter))
+    .map(a => ({device:h.id,name:h.name,agent:a.adapter,ready:a.auth_status !== 'needs_login'})), () => [])))).flat();
+  return {hosts,agents};
+}
+
+const executionFields = `<div class="v5f" data-agent hidden><span>工作目录（在那台设备上）</span><input class="field" name="cwd" autocomplete="off" spellcheck="false" placeholder="/home/me/project 或 D:\\work">
+  <label class="v5ck"><input type="checkbox" name="fallback">设备离线时改用内置模型</label></div>`;
+function executionPicker(target, bot, {agents,hosts}, {API, esc, changed}) {
+  const was = bot.runtime?.kind === 'acp' ? bot.runtime : null, mode = target.querySelector('[data-execution]'), more = target.querySelector('[data-agent]');
+  const now = was ? was.device_id + '|' + was.agent : 'native';
+  const hostName = id => hosts.find(h => h.id === id)?.name || '已移除的设备';
+  const option = row => `<option value="${esc(row.device + '|' + row.agent)}"${row.ready ? '' : ' disabled'}>${esc(agentName(row.agent) + ' · ' + row.name + (row.ready ? '' : '（要先在设备上登录）'))}</option>`;
+  mode.innerHTML = `<option value="native">内置模型</option>` +
+    (was && !agents.some(a => a.device + '|' + a.agent === now) ? option({device:was.device_id,agent:was.agent,name:hostName(was.device_id) + (hosts.some(h => h.id === was.device_id && !h.online) ? '（离线）' : ''),ready:true}) : '') +
+    agents.map(option).join('');
+  mode.value = now;
+  const cwd = more.querySelector('[name=cwd]'), fallback = more.querySelector('[name=fallback]');
+  cwd.value = was?.cwd || '';
+  fallback.checked = was?.fallback === 'native';
+  let typed = !!was, asked = '';
+  const paint = async () => {
+    const device = mode.value.split('|')[0];
+    more.hidden = mode.value === 'native';
+    changed();
+    if (more.hidden || typed || asked === device) return;
+    asked = device;
+    const reply = await API.post('/v1/devices/' + device + '/invoke', {op:'system.info',args:{},timeout_s:20}).catch(() => null);
+    const start = reply?.data?.home || reply?.data?.allowed?.[0];
+    if (!typed && mode.value.startsWith(device) && start) cwd.value = start;
+    changed();
+  };
+  mode.onchange = () => { if (!was || mode.value !== now) typed = false; void paint() };
+  cwd.oninput = () => { typed = true; changed() };
+  fallback.onchange = changed;
+  more.hidden = !was;
+  const value = () => {
+    const [device_id, agent] = mode.value.split('|');
+    return agent ? {kind:'local_agent',device_id,agent,cwd:cwd.value.trim(),fallback:fallback.checked ? 'native' : 'wait'} : {kind:'native',profile:'chat'};
+  };
+  return {
+    lock(on) { cwd.disabled = fallback.disabled = on; mode.disabled = on || mode.options.length < 2 },
+    device: () => mode.value === 'native' ? null : mode.value.split('|')[0],
+    bad: () => mode.value !== 'native' && !isPath(cwd.value.trim()) ? '请填写那台设备上的完整目录，例如 /home/me/project 或 D:\\work。' : '',
+    change() {
+      const next = value();
+      if (mode.value === now && (!was || next.cwd === (was.cwd || '') && next.fallback === (was.fallback || 'wait'))) return;
+      return next;
+    },
+  };
+}
+
+// The preferred device, and all devices or only some. A bot answered by an agent stays on that agent's device.
+function devicePicker(target, bot, {hosts}, {esc, changed, runsOn}) {
+  if (!hosts.length) {
+    target.innerHTML = '<div class="small muted">还没有配对设备。可在「设置 › 账号与设备」里添加。</div>';
+    return {lock() {},bad:() => '',change() {},allowed:() => []};
+  }
+  const known = id => hosts.some(h => h.id === id), first = (bot.allowed_devices || []).filter(known);
+  target.innerHTML = `<div class="v5row2"><label class="v5f"><span>能用哪些设备</span><select class="field" name="devices"><option value="all">我的全部设备</option><option value="pick">只用选中的</option></select></label>
+    <label class="v5f"><span>首选设备</span><select class="field" name="home"></select></label></div>
+    <div class="v5tags" data-hosts>${hosts.map(h => `<label class="v5ck"><input type="checkbox" value="${esc(h.id)}">${esc(h.name)}${h.online ? '' : '<span class="muted">（离线）</span>'}</label>`).join('')}</div>
+    <small class="muted" data-note></small>`;
+  const scope = target.querySelector('[name=devices]'), home = target.querySelector('[name=home]'), box = target.querySelector('[data-hosts]'), checks = [...box.querySelectorAll('input')];
+  scope.value = first.length ? 'pick' : 'all';
+  for (const c of checks) c.checked = first.includes(c.value);
+  let wanted = known(bot.home_device) ? bot.home_device : '', locked = false;
+  const allowed = () => scope.value === 'all' ? [] : checks.filter(c => c.checked).map(c => c.value);
+  function paint() {
+    const agent = runsOn(), picked = scope.value === 'pick';
+    box.hidden = !picked;
+    for (const c of checks) { if (picked && c.value === agent) c.checked = true; c.disabled = locked || c.value === agent }
+    const open = hosts.filter(h => !picked || checks.some(c => c.checked && c.value === h.id));
+    home.innerHTML = '<option value="">不指定</option>' + open.map(h => `<option value="${esc(h.id)}">${esc(h.name)}</option>`).join('');
+    const fixed = agent && !picked && known(agent);
+    home.value = fixed ? agent : open.some(h => h.id === wanted) ? wanted : '';
+    home.disabled = locked || !!fixed;
+    scope.disabled = locked;
+    target.querySelector('[data-note]').textContent = agent ? '它在「' + (hosts.find(h => h.id === agent)?.name || '已移除的设备') + '」上运行，这台始终可用。' :
+      '读写文件和运行命令仍按「能力与权限」询问。';
+  }
+  const value = () => ({home_device:home.value || null,allowed_devices:allowed()});
+  scope.onchange = box.onchange = () => { paint(); changed() };
+  home.onchange = () => { wanted = home.value; changed() };
+  paint();
+  const saved = value();
+  return {
+    paint,
+    lock(on) { locked = on; paint() },
+    allowed: () => allowed().length ? allowed() : hosts.map(h => h.id),
+    bad: () => scope.value === 'pick' && !allowed().length ? '至少选一台设备，或改成「我的全部设备」。' : '',
+    change() { const next = value(); return sameJson(next, saved) && !(scope.value === 'pick' && !next.allowed_devices.length) ? undefined : next },
+  };
+}
+
+const modeNames = {ask_every_time:'每一步都先问我',ask_for_risky:'有风险的先问我',autopilot_within_limits:'限额内自动做，不问'};
+const modeNotes = {ask_every_time:'没有单独设成「允许」的动作都会先问你。',ask_for_risky:'读取和做记录直接进行；写文件、运行命令、对外发送、花钱、删除先问你。',
+  autopilot_within_limits:'每天的花费和 GPU 时间到上限就停；安静时段不对外发送。'};
+// The classes the server asks about in the middle mode.
+const riskyClasses = new Set(['files.write','device.exec','trigger.create','agent.elevate','external.send','spend','delete','share.outside_project']);
+const policyClasses = ['read','memory.write','record.write','files.write','device.exec','agent.elevate','job.launch','job.move','trigger.create','external.send','share.outside_project','spend','delete'];
+const flipHour = (time, sign) => { // The server keeps quiet hours in UTC.
+  const [h, m] = time.split(':').map(Number), at = (h * 60 + m + sign * new Date().getTimezoneOffset() + 2880) % 1440;
+  return String(Math.floor(at / 60)).padStart(2,'0') + ':' + String(at % 60).padStart(2,'0');
+};
+function policyPicker(target, bot, {labels, esc, changed, allowed}) {
+  const mode = bot.permission_mode || {}, plain = r => r.class && r.scope == null && r.device == null && r.action == null && r.limit == null;
+  const rules = mode.rules || [], special = rules.filter(r => !plain(r)), general = {};
+  const strict = ['allow','ask','deny'];
+  for (const r of rules.filter(plain)) if (strict.indexOf(r.decision) > strict.indexOf(general[r.class])) general[r.class] = r.decision;
+  const limits = mode.limits || {usd_per_day:5,gpu_hours_per_day:8,quiet_hours:null};
+  const [from, to] = limits.quiet_hours ? limits.quiet_hours.map(t => flipHour(t,-1)) : ['23:00','07:00'];
+  target.innerHTML = `<label class="v5f"><span>权限模式</span><select class="field" name="mode">${Object.entries(modeNames).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select><small class="muted" data-mode-note></small></label>
+    <div class="v5row2" data-limits><label class="v5f"><span>每天最多花费（美元）</span><input class="field" name="usd" type="number" min="0" step="any" value="${esc(String(limits.usd_per_day))}"></label>
+      <label class="v5f"><span>每天最多 GPU 小时</span><input class="field" name="gpu" type="number" min="0" step="any" value="${esc(String(limits.gpu_hours_per_day))}"></label>
+      <label class="v5f"><span>安静时段从</span><input class="field" name="from" type="time" value="${from}"></label><label class="v5f"><span>到</span><input class="field" name="to" type="time" value="${to}"></label></div>
+    <details class="v5f" data-classes><summary>逐项设置</summary>${policyClasses.map(k => `<label class="v5perm small"><span>${esc(labels[k] || k)}</span><select class="field" data-class="${k}"><option value=""></option><option value="allow">允许</option><option value="ask">先问我</option><option value="deny">禁止</option></select></label>`).join('')}
+      ${special.length ? `<small class="muted">另有 ${special.length} 条针对项目、设备或科研动作的规则，照常保留。</small>` : ''}</details>`;
+  const q = s => target.querySelector(s), select = q('[name=mode]'), rows = [...target.querySelectorAll('[data-class]')];
+  select.value = Object.hasOwn(modeNames, mode.preset) ? mode.preset : 'ask_for_risky';
+  for (const row of rows) row.value = general[row.dataset.class] || '';
+  q('[data-classes]').open = Object.keys(general).length > 0;
+  const paint = () => {
+    q('[data-mode-note]').textContent = modeNotes[select.value];
+    q('[data-limits]').hidden = select.value !== 'autopilot_within_limits';
+    for (const row of rows) row.options[0].textContent = '按模式：' + (select.value === 'ask_every_time' || select.value === 'ask_for_risky' && riskyClasses.has(row.dataset.class) ? '先问我' : '允许');
+  };
+  const value = () => {
+    const chosen = rows.filter(r => r.value).map(r => ({class:r.dataset.class,decision:r.value}));
+    return {preset:select.value,rules:[...special,...chosen],
+      ...(select.value === 'autopilot_within_limits' ? {limits:{usd_per_day:Number(q('[name=usd]').value),gpu_hours_per_day:Number(q('[name=gpu]').value),
+        allowed_devices:allowed(),quiet_hours:[flipHour(q('[name=from]').value || '23:00',1),flipHour(q('[name=to]').value || '07:00',1)]}} : {})};
+  };
+  target.oninput = target.onchange = () => { paint(); changed() };
+  paint();
+  const saved = value();
+  return {
+    lock(on) { for (const el of target.querySelectorAll('select,input')) el.disabled = on },
+    bad() {
+      if (select.value !== 'autopilot_within_limits') return '';
+      if (['usd','gpu'].some(n => q(`[name=${n}]`).value === '' || !(Number(q(`[name=${n}]`).value) >= 0))) return '请填写每天的花费和 GPU 上限，可以是 0。';
+      return q('[name=from]').value === q('[name=to]').value ? '安静时段的开始和结束不能相同。' : '';
+    },
+    // The limits name the devices too, so they follow a change of devices.
+    change(moved) {
+      const next = value(), rest = v => ({...v,limits:v.limits && {...v.limits,allowed_devices:null}});
+      return sameJson(rest(next), rest(saved)) && !(moved && next.limits) ? undefined : next;
+    },
+  };
+}
+
+const toolGroups = [
+  ['提问与任务',{ask_user:'向你提问','tasks.update':'更新任务进度'}],
+  ['记忆与记录',{'memory.recall':'查记忆','memory.remember':'记住新内容','records.query':'查记录','records.get':'读记录','records.put':'写记录','refs.open':'打开引用'}],
+  ['设备',{'devices.list':'查看设备','device.ls':'看目录','device.read':'读文件','device.write':'写文件','device.run':'运行命令','device.agent':'调用设备上的 Agent','device.copy':'设备之间复制文件'}],
+  ['实验',{'experiments.list':'列出实验','experiments.get':'看实验详情','experiments.compare':'对比实验','experiments.best':'找最好结果','experiments.curve':'看曲线'}],
+  ['Bot 与群聊',{'bots.list':'查看 Bot','bots.create':'新建 Bot','bots.update':'修改 Bot','bots.handoff':'交接给其他 Bot','chats.list':'查看群聊','chats.create':'新建群聊','chats.update':'修改群聊'}],
+  ['论文',{'paper.search':'找论文','paper.read':'读论文','paper.key_points':'读重点和批注','paper.mark':'标重点','paper.translate':'存译文'}],
+  ['学习',{'learning.graph':'看知识图谱','learning.suggest':'提图谱建议','learning.chapter':'读章节','learning.section.write':'写小节','learning.question.write':'出题','learning.edit.suggest':'提修改建议','learning.visual.write':'做图解','learning.explain_from_known':'从已知讲解'}],
+  ['日常',{'daily.capture':'记到收件箱','daily.inbox.list':'看收件箱','daily.calendar.list':'看日历','daily.todos.list':'看待办','daily.collection.query':'查表格'}],
+];
+function toolPicker(target, switches, {esc, changed}) {
+  const known = new Set(toolGroups.flatMap(([, names]) => Object.keys(names)));
+  const groups = [...toolGroups,['其他',Object.fromEntries(switches.filter(s => !known.has(s.name)).map(s => [s.name,s.name]))]]
+    .map(([title, names]) => [title,Object.keys(names).map(n => switches.find(s => s.name === n)).filter(Boolean).map(s => ({...s,label:names[s.name]}))]).filter(([, list]) => list.length);
+  target.innerHTML = groups.map(([title, list]) => `<fieldset class="v5tools"><legend>${title}<button type="button" class="link small" data-all></button></legend>${list.map(s =>
+    `<label class="v5ck" title="${esc(s.name)}"><input type="checkbox" value="${esc(s.name)}" ${s.enabled ? 'checked' : ''}>${esc(s.label)}</label>`).join('')}</fieldset>`).join('');
+  const checks = [...target.querySelectorAll('input')];
+  const paint = () => { for (const f of target.querySelectorAll('fieldset')) f.querySelector('[data-all]').textContent = [...f.querySelectorAll('input')].every(i => i.checked) ? '全关' : '全开' };
+  target.onclick = e => {
+    const b = e.target.closest('[data-all]');
+    if (!b || b.disabled) return;
+    const list = [...b.closest('fieldset').querySelectorAll('input')], on = !list.every(i => i.checked);
+    for (const i of list) i.checked = on;
+    paint(); changed();
+  };
+  target.onchange = () => { paint(); changed() };
+  paint();
+  return {
+    lock(on) { for (const el of target.querySelectorAll('input,button')) el.disabled = on },
+    change() {
+      const next = checks.filter(c => c.checked !== switches.find(s => s.name === c.value).enabled).map(c => [c.value,c.checked]);
+      return next.length ? Object.fromEntries(next) : undefined;
+    },
+  };
+}

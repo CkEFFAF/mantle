@@ -46,6 +46,7 @@ from .tools import (
     ToolRegistry,
     ToolResult,
     check_arguments,
+    switched_off,
 )
 
 AGENT_TOOLS = (
@@ -508,6 +509,8 @@ class AgentToolCalls:
         M6's bounded subset of native defaults still needs its own live channel,
         policy, and device grants. A grant never adds an operation to that subset.
         """
+        if switched_off(bot, op):
+            return False
         if op in bot.tools or op in ALWAYS_AVAILABLE:
             return op != "memory.remember" or self._permissions is not None
         if op in EXPERIMENT_ANALYSIS:

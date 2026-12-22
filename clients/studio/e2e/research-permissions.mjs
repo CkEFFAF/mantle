@@ -78,7 +78,7 @@ try {
   assert.equal(await panel.locator('select').count(),13)
   assert.equal(await panel.locator('select[data-grant-tool="bot.remind"]').inputValue(),'deny')
   assert.equal(await panel.locator('img').count(),0)
-  assert.match(await panel.innerText(),/本地代理只读/)
+  assert.match(await panel.innerText(),/在设备上运行，只读/)
   assert.doesNotMatch(await panel.innerText(),/其他项目成员/)
   assert.equal(await field.inputValue(),'deny')
   await panel.locator('[data-grant-preview="'+tool+'"]').click()

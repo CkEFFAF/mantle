@@ -389,7 +389,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | --- | --- | --- |
 | `GET /v1/role-templates` | S | |
 | `GET /v1/bots` / `POST /v1/bots` | S, T:bots.* / S, I | 创建：`{template, name, slug, projects, model_profiles?, instructions?}` |
-| `GET/PATCH /v1/bots/{id}` | S, T:bots.* | 放宽权限模式需 S↑ |
+| `GET/PATCH /v1/bots/{id}` | S, T:bots.* | 改设备范围、权限模式或打开工具需 S↑（[0011 §1.2](specs/0011-bot-model.md)） |
 | `POST /v1/bots/{id}/pause` / `resume` | S | |
 | `GET /v1/bots/{id}/sidebar` | S | 侧栏聚合（m21） |
 | `GET /v1/bots/{id}/permissions/preview?action=` | S | 判定解释（M5） |

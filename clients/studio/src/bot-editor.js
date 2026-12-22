@@ -2,10 +2,6 @@
 // Form controls never become a generic serialization of the Bot or its grants.
 const tabs = [['ov','概况'], ['cap','能力与权限'], ['mem','记忆'], ['run','运行']];
 const states = { active:'已启用', paused:'已暂停', degraded:'运行受限' };
-const policies = {
-  ask_every_time:'每次询问', ask_for_risky:'高风险操作询问',
-  autopilot_within_limits:'限额内自动执行', custom:'自定义',
-};
 const errors = {
   401:'登录身份已变更，请重新登录。',
   403:'当前会话无权执行此操作，请重新打开卡片。',
@@ -114,7 +110,7 @@ function renderGrants(target, bot, spaces, catalog, rows) {
   }
   if ([...grants.keys()].some(id=>!seen.has(id))) throw Error();
   target.replaceChildren(content);
-  if (!groups.length) target.textContent = supported ? '暂无同一工作面内已启用的外部工具' : '本机 Agent 暂未接入，请核对设备授权';
+  if (!groups.length) target.textContent = supported ? '暂无同一工作面内已启用的外部工具' : '运行它的设备还没有允许外部工具';
   return groups;
 }
 
@@ -181,74 +177,35 @@ function contactPicker(target, bot, reply, changed) {
   };
 }
 
-// Where the bot thinks: a model of the account, or a coding agent on one of the owner's devices.
-const agentNames = {claude:'Claude Code',codex:'Codex',gemini:'Gemini CLI',opencode:'OpenCode'};
-const isPath = value => /^(?:\/|[a-z]:[\\/])/i.test(value) && value.length <= 1024 && !/\0/.test(value) && !value.split(/[\\/]/).includes('..');
-function executionPicker(target, bot, found, {API, esc, changed}) {
-  const was = bot.runtime?.kind === 'acp' ? bot.runtime : null, mode = target.querySelector('select'), more = target.querySelector('[data-agent]');
-  const now = was ? was.device_id + '|' + was.agent : 'native', keep = mode.options[0].textContent;
-  const local = found.filter(row => row.device + '|' + row.agent !== now);
-  mode.innerHTML = `<option value="${esc(now)}">${esc(keep)}</option>` + (was ? '<option value="native">内置模型</option>' : '') +
-    local.map(row => `<option value="${esc(row.device + '|' + row.agent)}"${row.ready ? '' : ' disabled'}>${esc((agentNames[row.agent] || row.agent) + ' · ' + row.name + (row.ready ? '' : '（要先在设备上登录）'))}</option>`).join('');
-  const cwd = more.querySelector('[name=cwd]'), fallback = more.querySelector('[name=fallback]');
-  cwd.value = was?.cwd || '';
-  fallback.checked = was?.fallback === 'native';
-  let typed = !!was, asked = '';
-  const paint = async () => {
-    const device = mode.value.split('|')[0];
-    more.hidden = mode.value === 'native';
-    changed();
-    if (more.hidden || typed || asked === device) return;
-    asked = device;
-    const reply = await API.post('/v1/devices/' + device + '/invoke', {op:'system.info',args:{},timeout_s:20}).catch(() => null);
-    const start = reply?.data?.home || reply?.data?.allowed?.[0];
-    if (!typed && mode.value.startsWith(device) && start) cwd.value = start;
-    changed();
-  };
-  mode.onchange = () => { if (!was || mode.value !== now) typed = false; void paint() };
-  cwd.oninput = () => { typed = true; changed() };
-  fallback.onchange = changed;
-  more.hidden = !was;
-  const value = () => {
-    const [device_id, agent] = mode.value.split('|');
-    return agent ? {kind:'local_agent',device_id,agent,cwd:cwd.value.trim(),fallback:fallback.checked ? 'native' : 'wait'} : {kind:'native',profile:'chat'};
-  };
-  return {
-    lock(on) { cwd.disabled = fallback.disabled = on; mode.disabled = on || mode.options.length < 2 },
-    bad: () => mode.value !== 'native' && !isPath(cwd.value.trim()),
-    change() {
-      const next = value();
-      if (mode.value === now && (!was || next.cwd === (was.cwd || '') && next.fallback === (was.fallback || 'wait'))) return;
-      return next;
-    },
-  };
-}
+// Fields the server answers in another form than they were sent.
+const kept = {
+  executor:(bot, chosen) => ranAs(bot.runtime, chosen),
+  placement:(bot, chosen) => (bot.home_device || null) === chosen.home_device && sameJson(bot.allowed_devices, chosen.allowed_devices),
+  permission_mode:(bot, chosen) => bot.permission_mode?.preset === chosen.preset && bot.permission_mode.rules?.length === chosen.rules.length,
+  tool_switches:(bot, chosen) => Array.isArray(bot.tools) && Object.entries(chosen).every(([name, on]) => !bot.tools.includes((on ? '-' : '') + name)),
+};
 const ranAs = (runtime, chosen) => chosen.kind === 'native' ? runtime?.kind === 'native' :
   ['device_id','agent'].every(k => runtime?.[k] === chosen[k]) && runtime.kind === 'acp';
 
 function fields(bot, esc) {
-  const runtime = bot.runtime?.kind === 'acp' ? '本机 Agent · ' + bot.runtime.agent : '内置模型';
+  const runtime = bot.runtime?.kind === 'acp' ? agentName(bot.runtime.agent || '') : '内置模型';
   const part = key => `<div data-preview="${key}" class="v5f small" style="overflow-wrap:anywhere">正在读取…</div>`;
   return `<div data-section="ov" role="tabpanel" class="v5pb">
     <label class="v5f"><span>名称</span><input class="field" name="name" required autocomplete="off"></label>
     <label class="v5f"><span>角色说明</span><textarea name="instructions" class="kta" rows="2"></textarea></label>
-    <div class="v5row2">
-      <label class="v5f"><span>执行方式</span><select class="field" data-execution disabled><option>${esc(runtime)}</option></select></label>
-      <label class="v5f"><span>说话风格</span><input class="field" name="style" maxlength="500" placeholder="例如：先说结论，少用术语" autocomplete="off"></label>
-    </div>
-    <div class="v5f" data-agent hidden><span>工作目录（在那台设备上）</span><input class="field" name="cwd" autocomplete="off" spellcheck="false" placeholder="/home/me/project 或 D:\\work">
-      <label class="v5ck"><input type="checkbox" name="fallback">设备离线时改用内置模型</label></div>
+    <label class="v5f"><span>说话风格</span><input class="field" name="style" maxlength="500" placeholder="例如：先说结论，少用术语" autocomplete="off"></label>
+    <label class="v5f"><span>执行方式</span><select class="field" data-execution disabled><option>${esc(runtime)}</option></select></label>
+    ${executionFields}
+    <div class="v5f" data-devices role="status"><span>设备</span><div class="small">正在读取…</div></div>
     <div class="v5f"><span>工作面</span>${part('memberships')}</div>
-    ${part('placement')}
     <div class="v5f"><span>能联系你的通道</span><div data-channels class="small" role="status">正在读取…</div></div>
   </div>
   <div data-section="cap" role="tabpanel" class="v5pb" hidden>
+    <div class="v5sec" data-policy></div>
+    <div class="v5f"><span>内置工具</span><div class="v5sec" data-tools><div class="small" role="status">正在读取…</div></div><small class="muted" data-tools-note></small></div>
     <div class="v5f"><span>技能</span>${part('mounted')}</div>
     <div class="v5f"><span>外部工具</span><div data-grants class="small" role="status">正在读取…</div></div>
     <details class="v5f"><summary>外部工具范围预览</summary>${part('routes')}</details>
-    <details class="v5f" open><summary>内置工具</summary>${part('catalog')}</details>
-    <div class="v5f"><span>权限模式</span>${policies[bot.permission_mode?.preset] || '待确认'}</div>
-    ${part('policy')}
   </div>
   <div data-section="mem" role="tabpanel" class="v5pb" hidden>
     ${part('recall')}
@@ -326,8 +283,10 @@ export function openBotEditor(ctx) {
     try { return await run() } catch (err) {
       if (err.code !== 'step_up_required') throw err;
       asking = true;
+      // The question sits under this card in the page's layers.
+      root.style.visibility = 'hidden';
       try { if (!await ctx.stepUp()) throw Object.assign(new Error(), {cancelled:true}) }
-      finally { setTimeout(() => { asking = false }) }
+      finally { root.style.visibility = ''; setTimeout(() => { asking = false }) }
       LIVE.csrf = await verifyOwner(owner, active);
       return run();
     }
@@ -382,7 +341,10 @@ export function openBotEditor(ctx) {
         scopes=report.workspaces.map(w=>({id:w.id,bot_ids:[bot.id]}));
         if (report.automation_count>0)
           q('[data-activity-badge]').innerHTML=`<span class="abadge" title="已启用触发器与自提醒"><i>${ic('grid',10)}${report.automation_count}</i></span>`;
-        q('[data-execution]').options[0].textContent=q('[data-execution]').title=view.execution;
+        if (!runs) q('[data-execution]').options[0].textContent=q('[data-execution]').title=view.execution;
+        if (report.switches?.length) tools=toolPicker(q('[data-tools]'),report.switches,{esc,changed:edited});
+        else q('[data-tools]').textContent='工具暂时读取不到，请重新打开卡片。';
+        if (report.executor.kind==='local_agent') q('[data-tools-note]').textContent='它由设备上的 Agent 运行，Agent 自带的工具不在这里，在那台设备上管理。';
         for (const node of root.querySelectorAll('[data-preview]')) node.innerHTML=view[node.dataset.preview];
         const memory=q('[data-private-memory]');
         if (memory) memory.onclick=async()=>{
@@ -408,20 +370,20 @@ export function openBotEditor(ctx) {
       controls();
       place();
     }
-    let runs=null;
-    async function loadAgents() {
-      const overview=await API.get('/v1/devices/overview').catch(()=>null);
-      const mine=(overview?.items || []).filter(i=>i.device?.status==='online' && !i.device.shared_by && !i.device.revoked_at);
-      const found=(await Promise.all(mine.map(i=>API.get('/v1/devices/'+i.device.id+'/agents').then(r=>(r.items || [])
-        .filter(a=>a.tier==='acp' && a.available && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(a.adapter))
-        .map(a=>({device:i.device.id,name:i.device.name,agent:a.adapter,ready:a.auth_status!=='needs_login'})),()=>[])))).flat();
+    let runs=null, hosts=null, tools=null;
+    const edited=()=>{if(active()){controls();place()}};
+    const policy=policyPicker(q('[data-policy]'),bot,{labels:actionLabels,esc,changed:edited,
+      allowed:()=>hosts?.allowed() || bot.permission_mode?.limits?.allowed_devices || []});
+    async function loadHosts() {
+      const found=await ownHosts(API);
       if (!active() || !q('[data-execution]')) return;
-      runs=executionPicker(q('[data-section=ov]'),bot,found,{API,esc,changed:()=>{if(active()){controls();place()}}});
+      runs=executionPicker(q('[data-section=ov]'),bot,found,{API,esc,changed(){hosts?.paint?.();edited()}});
+      hosts=devicePicker(q('[data-devices]'),bot,found,{esc,changed:edited,runsOn:()=>runs.device()});
       controls();
       place();
     }
     const preview=loadPreview();
-    void preview.then(()=>{if (active() && !locked) void loadAgents()});
+    void preview.then(()=>{if (active() && !locked) void loadHosts()});
     let contact=null;
     void (async()=>{
       let reply=null;
@@ -487,6 +449,10 @@ export function openBotEditor(ctx) {
       if (notify) patch.notify = notify;
       const executor = runs?.change();
       if (executor) patch.executor = executor;
+      const placement = hosts?.change(), mode = policy?.change(!!placement), switches = tools?.change();
+      if (placement) patch.placement = placement;
+      if (mode) patch.permission_mode = mode;
+      if (switches) patch.tool_switches = switches;
       return patch;
     }
     function controls() {
@@ -502,7 +468,7 @@ export function openBotEditor(ctx) {
       chat.disabled = busy || locked || !canChat();
       name.readOnly = instructions.readOnly = style.readOnly = busy || locked;
       contact?.lock(busy || locked);
-      runs?.lock(busy || locked);
+      for (const part of [runs,hosts,policy,tools]) part?.lock(busy || locked);
     }
     function select(tab) {
       if (tab === 'cap' && !requested) void loadGrants();
@@ -538,10 +504,9 @@ export function openBotEditor(ctx) {
         select('ov');
         return message('名称需为 1 至 80 个字符，角色说明最多 20000 个字符。');
       }
-      if (patch.executor && runs.bad()) {
-        select('ov');
-        return message('请填写那台设备上的完整目录，例如 /home/me/project 或 D:\\work。');
-      }
+      const wrong = patch.executor && runs.bad() || patch.placement && hosts.bad();
+      if (wrong) { select('ov'); return message(wrong) }
+      if (patch.permission_mode && policy.bad()) { select('cap'); return message(policy.bad()) }
       busy = true;
       controls();
       message('正在保存…');
@@ -564,20 +529,11 @@ export function openBotEditor(ctx) {
         if (profile || !edit) {
           LIVE.csrf = await verifyOwner(owner, active);
           if (!active()) return close();
-          const device = patch.executor?.device_id;
-          // A bot limited to certain devices has to be allowed on this one first.
-          if (device && (bot.home_device || bot.allowed_devices?.length) && !placedOn(bot, device)) {
-            const placed = await withPassword(() => API.req('PUT', path + '/placement', {version:patch.version, home_device:bot.home_device,
-              allowed_devices:[...new Set([...(bot.allowed_devices?.length ? bot.allowed_devices : [bot.home_device]), device])]}));
-            if (!valid(placed) || !placedOn(placed, device)) throw Error();
-            Object.assign(bot, {version:placed.version, home_device:placed.home_device, allowed_devices:placed.allowed_devices});
-            patch.version = placed.version;
-          }
           const result = edit ? await withPassword(() => API.patch(path, patch)) : await API.post(path + '/' + action);
           if (!valid(result) || result.version <= bot.version ||
               (edit && Object.keys(patch).some(k => k !== 'version' && (k === 'notify' ?
                 JSON.stringify(readContact(result.notify)) !== JSON.stringify(readContact(patch.notify)) :
-                k === 'executor' ? !ranAs(result.runtime, patch.executor) : result[k] !== patch[k]))) ||
+                kept[k] ? !kept[k](result, patch[k]) : result[k] !== patch[k]))) ||
               (!edit && result.status !== (paused ? 'active' : 'paused'))) throw Error();
         }
       } catch (err) {

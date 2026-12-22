@@ -10375,6 +10375,8 @@ export interface components {
             skills: components["schemas"]["MountedSkillPreview"][];
             /** Status */
             status: string;
+            /** Switches */
+            switches: components["schemas"]["ToolSwitch"][];
             /** Tools */
             tools: components["schemas"]["ToolSummary"][];
             /** Version */
@@ -11504,6 +11506,7 @@ export interface components {
             } | null;
             /** Name */
             name: string;
+            placement?: components["schemas"]["Placement"] | null;
             /** Projects */
             projects?: string[];
             /** Slug */
@@ -17156,6 +17159,16 @@ export interface components {
             position: number;
             ref: components["schemas"]["RefReply"];
         };
+        /**
+         * Placement
+         * @description Where a bot works: the preferred device, and the only devices it may use (none: all).
+         */
+        Placement: {
+            /** Allowed Devices */
+            allowed_devices: string[];
+            /** Home Device */
+            home_device: string | null;
+        };
         /** PlacementSettings */
         PlacementSettings: {
             /** Allowed Devices */
@@ -17238,6 +17251,20 @@ export interface components {
             t_ms: number;
             /** X */
             x: number;
+        };
+        /** Policy */
+        Policy: {
+            limits?: components["schemas"]["AutopilotLimits"] | null;
+            /**
+             * Preset
+             * @enum {string}
+             */
+            preset: "ask_every_time" | "ask_for_risky" | "autopilot_within_limits" | "custom";
+            /**
+             * Rules
+             * @default []
+             */
+            rules: components["schemas"]["PermissionRule"][];
         };
         Position: string;
         /** PostMessage */
@@ -19668,6 +19695,15 @@ export interface components {
             /** Source */
             source: string;
         };
+        /** ToolSwitch */
+        ToolSwitch: {
+            /** Action Class */
+            action_class: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Name */
+            name: string;
+        };
         /** TotpConfirmationReply */
         TotpConfirmationReply: {
             /** Csrf Token */
@@ -19942,6 +19978,8 @@ export interface components {
             notify?: {
                 [key: string]: components["schemas"]["JsonValue"];
             } | null;
+            permission_mode?: components["schemas"]["Policy"] | null;
+            placement?: components["schemas"]["Placement"] | null;
             /** Projects */
             projects?: string[] | null;
             /** Propose Shared */
@@ -19954,6 +19992,10 @@ export interface components {
             skills?: components["schemas"]["Mount"][] | null;
             /** Style */
             style?: string | null;
+            /** Tool Switches */
+            tool_switches?: {
+                [key: string]: boolean;
+            } | null;
             /** Version */
             version: number;
         };

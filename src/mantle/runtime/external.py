@@ -399,7 +399,7 @@ class ExternalRuntime:
             {**handle.task.progress, "executor_fallback": marker},
             fence=(run, self._clock.now()),
         )
-        why = "设备离线" if reason == "device_offline" else "未检测到本地 Agent"
+        why = "设备离线" if reason == "device_offline" else "设备上没有检测到这个 Agent"
         yield RunEvent(
             "message", f"{why}，已按你的设置切换到服务器模型，可能产生费用。", checkpoint
         )

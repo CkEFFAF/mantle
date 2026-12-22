@@ -2,7 +2,7 @@
  * Also creating bots, the workspace roster and the settings search. */
 export function mountBots(host) {
   const { LIVE, S, WS, BOT, GSEC2, WSEC2, adminGroups, API, esc, ic, av, toast, vModal, mgH, sgroup, srow, automationSlot,
-    workspaceSave, reloadWorkspaces, renderMgmt, busy, openChat } = host;
+    workspaceSave, reloadWorkspaces, renderMgmt, busy, openChat, stepUp } = host;
   const view = { q: '', state: 'all' };
   let extra = null, extraFor = null;
 
@@ -26,13 +26,14 @@ export function mountBots(host) {
     return ['idle', '空闲', 'done'];
   }
   function model(bot) {
-    if (bot.runtime?.kind && bot.runtime.kind !== 'native') return '本机 Agent' + (bot.runtime.agent ? ' · ' + bot.runtime.agent : '');
+    if (bot.runtime?.kind && bot.runtime.kind !== 'native') return agentName(bot.runtime.agent || 'Agent');
     const own = Object.values(bot.model_profiles || {}).find(v => typeof v === 'string' || v?.model);
     return (typeof own === 'string' ? own : own?.model) || (extra?.chat ? extra.chat + '（默认）' : '默认模型');
   }
   function device(bot) {
-    const d = extra?.devices.get(bot.home_device);
-    return bot.home_device ? (d ? d.name + (d.status === 'online' ? '' : ' · 离线') : '已指定设备') : bot.allowed_devices?.length ? bot.allowed_devices.length + ' 台可用' : '不使用设备';
+    const name = id => { const d = extra?.devices.get(id); return d ? d.name + (d.status === 'online' ? '' : '（离线）') : extra ? '已移除的设备' : '…' };
+    const only = bot.runtime?.device_id || bot.home_device, some = bot.allowed_devices || [];
+    return only ? name(only) : !some.length ? '我的全部设备' : some.length > 2 ? some.length + ' 台设备' : some.map(name).join('、');
   }
   function row(bot, scope) {
     const key = LIVE.keyOf[bot.id], [code, label, tone] = state(bot), { pending } = load(bot), name = esc(bot.name);
@@ -177,17 +178,26 @@ async function createBot(row,wish='') {
   try { templates=await API.get('/v1/role-templates') } catch { return toast('角色模板读取失败，请重试') }
   if (owner!==LIVE.uid || !templates.length) return;
   const spaces=Object.values(LIVE.spaces);
-  let made=null, plan=null, round=0;
+  let made=null, plan=null, round=0, runs=null, places=null, zone=null;
+  const where=()=>{ const executor=runs?.change(), placement=places?.change(); return {...(executor?{executor}:{}),...(placement?{placement}:{})} };
+  // Choosing devices needs a recent password; it is asked for once.
+  const sure=async run=>{ try { return await run() } catch (err) {
+    if (err.code!=='step_up_required') throw err;
+    if (!await stepUp()) throw Object.assign(Error(),{cancelled:true});
+    return run();
+  } };
   const modal=vModal('新建 Bot','<div data-build></div>','创建',async form=>{
     const submit=form.querySelector('[type=submit]'), data=new FormData(form);
     if (submit.hidden) return void draft();
     const space=LIVE.spaces?.[data.get('space')];
+    const wrong=runs?.change() && runs.bad() || places?.bad();
+    if (wrong) throw Error(wrong);
     submit.disabled=true;
     try {
       // Joining may fail after the bot exists; a second try must not make another one.
-      made ??= await API.post('/v1/bots',{template:data.get('template'),name:data.get('name').trim(),
+      made ??= await sure(()=>API.post('/v1/bots',{template:data.get('template'),name:data.get('name').trim(),
         slug:'bot-'+crypto.randomUUID().slice(0,8),instructions:data.get('instructions').trim(),style:data.get('style').trim(),
-        projects:space?.hub_id?[space.hub_id]:[]});
+        projects:space?.hub_id?[space.hub_id]:[],...where()}));
       if (owner!==LIVE.uid) return;
       if (!space) { await reloadWorkspaces(); toast('Bot 已创建'); return }
       await workspaceSave('PUT','/'+space.id+'/bots',{if_version:space.version,
@@ -201,7 +211,7 @@ async function createBot(row,wish='') {
         await reloadWorkspaces().catch(()=>{});
         throw Error('Bot 已创建，但没能加入工作面。可以再试一次，或稍后用「调整成员」加入');
       }
-      throw Error(err.status===422?'请检查名称和说明':err.status===409?'创建冲突，请重试':'没有创建成功，请重试');
+      throw Error(err.cancelled?'没有创建：需要先确认密码':err.status===422?'请检查名称和说明':err.status===409?'创建冲突，请重试':'没有创建成功，请重试');
     } finally { submit.disabled=false }
   },'bot-new');
   const form=modal.querySelector('form'), box=form.querySelector('[data-build]'), submit=form.querySelector('[type=submit]'), wrong=form.querySelector('[data-verr]');
@@ -213,7 +223,7 @@ async function createBot(row,wish='') {
       <div class="bbideas">${IDEAS.map(([name],i)=>`<button type="button" class="btn sm2" data-idea="${i}">${name}</button>`).join('')}</div>
       <div class="bbgo"><button type="button" class="btn primary" data-draft>${ic('wand',15)} 帮我搭好</button>
         <button type="button" class="link small" data-manual>自己填写</button>${row?.id && LIVE.bots.some(b=>!row.bot_ids.includes(b.id))?'<button type="button" class="link small" data-existing>从已有的 Bot 里加</button>':''}</div>
-      <small class="muted">AI 会起草名字、角色和工作说明，你看过、改过再创建。</small>`;
+      <small class="muted">AI 会起草名字、角色和工作说明。下一步可以修改，并选择用哪台设备、由谁执行。</small>`;
     field('wish').focus();
   }
   function waiting(text) {
@@ -250,11 +260,25 @@ async function createBot(row,wish='') {
         `<option value="${esc(w.key)}" ${w.key===at?'selected':''}>${esc(w.title)}</option>`).join('')}</select></label></div>
       <label>角色<select class="field" name="template">${templates.map(t=>`<option value="${esc(t.id)}" ${t.id===plan.template?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label>
       <small class="muted" data-template-note></small>
-      <label>工作说明<textarea class="field kta" name="instructions" rows="${drafted?10:4}" maxlength="20000" placeholder="它负责什么、按什么标准做、什么时候来问你。留空就只用角色自带的说明。">${esc(plan.instructions)}</textarea></label>
+      <label>工作说明<textarea class="field kta" name="instructions" rows="${drafted?5:4}" maxlength="20000" placeholder="它负责什么、按什么标准做、什么时候来问你。留空就只用角色自带的说明。">${esc(plan.instructions)}</textarea></label>
       <label>说话风格<input class="field" name="style" maxlength="500" placeholder="可以不填，如 简短直接" value="${esc(plan.style)}"></label>
+      <section data-where></section>
       ${drafted?`<section class="bbmore">${plan.questions.length?`<b>你可能还想说明</b><ul>${plan.questions.map(q=>`<li>${esc(q)}</li>`).join('')}</ul>`:''}
         <div><input class="field" name="feedback" maxlength="2000" aria-label="哪里要改" placeholder="哪里要改？如：只看实验部分，语气温和些"><button type="button" class="btn sm2" data-redraft>${ic('wand',13)} 让 AI 改</button></div></section>`:''}
-      <small class="muted">模型、工具、设备和运行方式，创建后点它的头像设置。</small>`;
+      <small class="muted">权限、工具和模型，创建后点它的头像设置。</small>`;
+    // Asking the model for changes draws the form again; where the bot runs stays as chosen.
+    if (!zone) {
+      zone=Object.assign(document.createElement('section'),{innerHTML:`<label class="v5f"><span>执行方式</span><select class="field" data-execution disabled><option>内置模型</option></select></label>
+        ${executionFields}<div data-devices><small class="muted">正在读取设备…</small></div>`});
+      zone.dataset.where='';
+      void ownHosts(API).then(found=>{
+        if (!modal.isConnected) return;
+        runs=executionPicker(zone,{},found,{API,esc,changed(){ places?.paint?.() }});
+        places=devicePicker(zone.querySelector('[data-devices]'),{},found,{esc,changed(){},runsOn:()=>runs.device()});
+        runs.lock(false);
+      });
+    }
+    box.querySelector('[data-where]').replaceWith(zone);
     const note=()=>{
       const text=templates.find(t=>t.id===field('template').value).instructions.trim();
       box.querySelector('[data-template-note]').textContent=text.length>120?text.slice(0,120)+'…':text;

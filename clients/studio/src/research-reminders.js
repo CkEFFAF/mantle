@@ -9,7 +9,7 @@ const reminderNative = b => b.executor?.kind==='native' && (!b.runtime || b.runt
 const projectBotAvatar = (b,sm=false) =>
   `<span class="av accent${sm?' sm':''}"${botAttr(LIVE.keyOf[b.id])}>${esc([...b.name.trim()][0]||'B')}</span>`;
 const projectBotMode = b => reminderNative(b)?'内置模型 · '+esc(b.model_profiles?.chat?.[0]?.model || '默认'):
-  ['local_agent','acp'].includes(b.executor?.kind)?'本地代理':'执行方式未知';
+  ['local_agent','acp'].includes(b.executor?.kind)?esc(agentAt(b.executor)):'执行方式未知';
 const projectBotStatus = b => ({active:'可用',paused:'已暂停',degraded:'受限'})[b.status];
 
 function projectBotDetail(b,tab,project) {

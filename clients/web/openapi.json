@@ -3254,6 +3254,13 @@
             "title": "Status",
             "type": "string"
           },
+          "switches": {
+            "items": {
+              "$ref": "#/components/schemas/ToolSwitch"
+            },
+            "title": "Switches",
+            "type": "array"
+          },
           "tools": {
             "items": {
               "$ref": "#/components/schemas/ToolSummary"
@@ -3279,6 +3286,7 @@
           "status",
           "workspaces",
           "tools",
+          "switches",
           "connectors",
           "skills",
           "executor",
@@ -6561,6 +6569,16 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "placement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Placement"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "projects": {
             "items": {
@@ -22795,6 +22813,39 @@
         "title": "PinReply",
         "type": "object"
       },
+      "Placement": {
+        "additionalProperties": false,
+        "description": "Where a bot works: the preferred device, and the only devices it may use (none: all).",
+        "properties": {
+          "allowed_devices": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Allowed Devices",
+            "type": "array"
+          },
+          "home_device": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home Device"
+          }
+        },
+        "required": [
+          "home_device",
+          "allowed_devices"
+        ],
+        "title": "Placement",
+        "type": "object"
+      },
       "PlacementSettings": {
         "additionalProperties": false,
         "properties": {
@@ -22826,9 +22877,9 @@
           }
         },
         "required": [
-          "version",
           "home_device",
-          "allowed_devices"
+          "allowed_devices",
+          "version"
         ],
         "title": "PlacementSettings",
         "type": "object"
@@ -23099,6 +23150,45 @@
           "t_ms"
         ],
         "title": "PointerSample",
+        "type": "object"
+      },
+      "Policy": {
+        "additionalProperties": false,
+        "properties": {
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutopilotLimits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preset": {
+            "enum": [
+              "ask_every_time",
+              "ask_for_risky",
+              "autopilot_within_limits",
+              "custom"
+            ],
+            "title": "Preset",
+            "type": "string"
+          },
+          "rules": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PermissionRule"
+            },
+            "maxItems": 100,
+            "title": "Rules",
+            "type": "array"
+          }
+        },
+        "required": [
+          "preset"
+        ],
+        "title": "Policy",
         "type": "object"
       },
       "Position": {
@@ -29876,6 +29966,29 @@
         "title": "ToolSummary",
         "type": "object"
       },
+      "ToolSwitch": {
+        "properties": {
+          "action_class": {
+            "title": "Action Class",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "action_class",
+          "enabled"
+        ],
+        "title": "ToolSwitch",
+        "type": "object"
+      },
       "TotpConfirmationReply": {
         "properties": {
           "csrf_token": {
@@ -30722,6 +30835,26 @@
             ],
             "title": "Notify"
           },
+          "permission_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Policy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "placement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Placement"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "projects": {
             "anyOf": [
               {
@@ -30816,6 +30949,21 @@
               }
             ],
             "title": "Style"
+          },
+          "tool_switches": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "maxProperties": 100,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Switches"
           },
           "version": {
             "minimum": 1.0,

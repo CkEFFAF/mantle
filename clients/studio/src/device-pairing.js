@@ -309,7 +309,7 @@ export function bindPairing(root, { owner, live, active, refresh, reread, getRel
       connect(box) {
         const target = this.relay.to_device;
         box.append(command('在「' + name(this.relay.from_device) + '」上运行，允许它连接这台设备', 'mantle device relay allow ' + this.relay.alias + ' --target ' + target + ' --port ' + PORT));
-        box.insertAdjacentHTML('beforeend', `<p class="small muted">${PORT} 是内网设备本机的空闲端口，被占用时换一个 1024 以上的。以后中转设备上线会自动重连。</p>`);
+        box.insertAdjacentHTML('beforeend', `<p class="small muted">${PORT} 是内网设备上的空闲端口，被占用时换一个 1024 以上的。以后中转设备上线会自动重连。</p>`);
         submit.textContent = '已运行，连接';
       },
       // Moves on by itself once the device behind the relay has enrolled.

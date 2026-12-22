@@ -145,7 +145,7 @@ SEC.auto=()=>{
   if (!LIVE.on) return sampleAutomation();
   const scope=S.mg.ws;
   return mgH(scope==='all'?'全部自动化':'自动化',(scope==='all'?'全局去重，含未分配 Bot。':'')+
-    '只读总览 · 仅统计已启用项，按本机时区显示计划时间。暂停或预算不足时可能跳过。请在日常例程、科研规则或项目 Bot 中管理。',
+    '只读总览 · 仅统计已启用项，按浏览器时区显示计划时间。暂停或预算不足时可能跳过。请在日常例程、科研规则或项目 Bot 中管理。',
     '<button class="btn sm2" data-automation-refresh>刷新</button>')+automationSlot(scope,'overview');
 };
 document.addEventListener('click',e=>{

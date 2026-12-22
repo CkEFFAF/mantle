@@ -3,7 +3,7 @@ const stamp = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle:
 const time = value => Number.isFinite(Date.parse(value)) ? stamp.format(Date.parse(value)) : '—';
 const STATES = { running: '进行中', waiting: '等待中', paused: '已暂停', done: '完成', failed: '失败', cancelled: '已取消' };
 const KINDS = { task: 'Bot 任务', experiment: '实验', transfer: '文件传输' };
-const OPS = { 'files.read': '读取文件', 'files.write': '读写文件', shell: '运行命令', agent: '运行本地 Agent' };
+const OPS = { 'files.read': '读取文件', 'files.write': '读写文件', shell: '运行命令', agent: '运行 Agent（Claude Code、Codex 等）' };
 const ABILITIES = { 'files.read': '浏览和读取文件', 'files.v2': '浏览和读写文件', 'shell.exec': '运行命令', 'compute.job': '后台作业', 'scheduler.slurm': 'Slurm 集群', 'desktop.view': '有桌面环境',
   'relay.v1': '为内网设备中继', 'model.complete': '本地模型', 'gpu.worker': 'GPU 实验', 'paper.parse': '解析论文' };
 const CLIENT = '0.3.0';
@@ -160,8 +160,8 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
         const agents = mine ? await API.get(path + '/agents').catch(() => null) : null;
         return '<h4>设备开放的能力</h4>' + list(ads.map(a => `<li><div>${esc(ABILITIES[a.capability] || a.capability)}<small>${esc(a.capability)} · 更新于 ${time(a.updated_at)}</small></div>
             <span class="amst ${a.health === 'ok' ? 'running' : 'failed'}">${HEALTH[a.health] || '未知'}</span></li>`), '设备没有声明能力。客户端更新后会自动出现。') +
-          (agents ? '<h4>本地 Agent</h4>' + list(agents.items.map(a => `<li><div>${esc(a.adapter)}<small>${esc(a.version || '版本未知')}</small></div>
-            <span class="amst ${a.available && a.auth_status !== 'needs_login' ? 'running' : 'failed'}">${!a.available ? '不可用' : a.auth_status === 'needs_login' ? '需要在设备上登录' : '可用'}</span></li>`), '没有检测到 Claude Code、Codex 等本地 Agent。') : '') +
+          (agents ? '<h4>这台设备上的 Agent</h4>' + list(agents.items.map(a => `<li><div>${esc(a.adapter)}<small>${esc(a.version || '版本未知')}</small></div>
+            <span class="amst ${a.available && a.auth_status !== 'needs_login' ? 'running' : 'failed'}">${!a.available ? '不可用' : a.auth_status === 'needs_login' ? '需要在设备上登录' : '可用'}</span></li>`), '这台设备上没有检测到 Claude Code、Codex 等 Agent。') : '') +
           none('能力由设备上的客户端决定，在设备端修改。');
       },
       async folders() {

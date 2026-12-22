@@ -976,7 +976,7 @@ const dutyLabel = id => {
   const b = dutyBot(id);
   if (!b) return id ? '当前工作面不可用' : '未分配';
   const primary = b.model_profiles?.chat?.[0]?.model;
-  const route = b.runtime?.kind === 'acp' ? '本机 Agent · ' + b.runtime.agent : '内置模型 · ' + (primary || '默认');
+  const route = b.runtime?.kind === 'acp' ? agentAt(b.runtime) : '内置模型 · ' + (primary || '默认');
   return b.name + ' · ' + route + (b.status === 'active' ? '' : '（不可用）');
 };
 function dutyOptions(id) {
@@ -1054,7 +1054,7 @@ function dutyWizardStep() {
     <tbody>${ROLES.map(([r,n,d]) => `<tr><th scope="row"><b>${n}</b><small class="muted">${d}</small></th>
     <td><select class="field" data-act="nwAg" data-r="${r}">${dutyOptions(nw.team[r])}</select></td>
     <td>${r === 'outline' ? '必须' : '—'}</td></tr>`).join('')}</tbody></table>
-    <p class="small muted">分工对所有学习空间生效。运行方式由所选 Bot 的配置决定，本机 Agent 离线时等待设备上线。</p>`;
+    <p class="small muted">分工对所有学习空间生效。运行方式由所选 Bot 的配置决定，在设备上运行的 Bot 会等设备上线。</p>`;
   return `<div class="nwsum">${coverSvg(dutyBook({ title: nw.topic, goal: nw.goalKey }),110)}<div><h3>${esc(nw.topic)}</h3>
     <p class="small muted">${nw.goal} · ${{quick:'速览',sys:'系统学',deep:'深入'}[nw.depth]} · 资料 ${nw.src.length} 份</p>
     <div class="agrow">${ROLES.map(([r,n]) => `<span class="small muted">${n}</span><span class="agc kb-bot sm">${esc(dutyLabel(nw.team[r]))}</span>`).join('')}</div>

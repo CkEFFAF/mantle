@@ -141,6 +141,8 @@ class InMemoryBotStore:
         changes: BotChanges,
         expected_version: int | None,
         now: datetime,
+        *,
+        clear_home: bool = False,
     ) -> Bot:
         async with self._work(ctx, None) as unit:
             current = await self.get(ctx, bot_id, work=unit)
@@ -151,6 +153,8 @@ class InMemoryBotStore:
             bot = replace(
                 apply_changes(current, changes), version=current.version + 1, updated_at=now
             )
+            if clear_home:
+                bot = replace(bot, home_device=None)
             if changes.skills is not None:
                 if self._skills is None or expected_version is None:
                     raise InvalidSkill

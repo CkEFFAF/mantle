@@ -31,7 +31,7 @@ function grantBot(raw,scope) {
   const native = raw.executor?.kind==='native' && (!raw.runtime || raw.runtime.kind==='native');
   const local = ['local_agent','acp'].includes(raw.executor?.kind);
   const unknown = raw.tools.some(t=>t.startsWith('research.') && !researchGrantNames.has(t));
-  const reason = local ? '本地代理只读' : !native || unknown ? '请核对工具版本' :
+  const reason = local ? '在设备上运行，只读' : !native || unknown ? '请核对工具版本' :
     raw.status!=='active' ? '未启用' : '';
   return {id:raw.id,name:raw.name,version:raw.version,projects:raw.projects.length,reason,
     tools:new Set(raw.tools.filter(n=>researchGrantNames.has(n)))};

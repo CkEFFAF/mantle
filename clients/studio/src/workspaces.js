@@ -81,6 +81,9 @@ async function installWorkspaces(spaces,tasks,early) {
   if (tasks) workspaceRunning=new Map(tasks.filter(t=>['running','queued','waiting','paused'].includes(t.status)).map(t=>[t.bot_id,t]));
   LIVE.bots=bots;
   LIVE.bots.forEach(botKey);
+  if (bots.some(b=>b.runtime?.device_id && !LIVE.hosts?.[b.runtime.device_id])) void API.get('/v1/devices').then(list=>{
+    if (Array.isArray(list)) { LIVE.hosts=Object.fromEntries(list.map(d=>[d.id,d.name])); render() }
+  },()=>{});
   for (const c of chats) {
     if (c.kind==='direct' && c.bot_ids?.length===1 && !c.archived_at && byId.has(c.bot_ids[0]))
       LIVE.direct[c.bot_ids[0]] ??= c.id;
@@ -150,6 +153,9 @@ async function installWorkspaces(spaces,tasks,early) {
     if (S.mg.s) S.mg.s='wsov';
   }
 }
+// An agent is always named with the device it runs on.
+const agentOf = r => ({ claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', opencode: 'OpenCode' })[r.agent?.split('-')[0]] || r.agent || 'Agent';
+const agentAt = r => agentOf(r) + (LIVE.hosts?.[r.device_id] ? ' · ' + LIVE.hosts[r.device_id] : '');
 async function reloadWorkspaces() {
   await installWorkspaces();
   if (DAILY.on) void liveRoutines().then(render);
@@ -211,7 +217,7 @@ SEC.wsov=()=>{
 };
 const botsPage=()=>(void chatView().catch(()=>{}),import('/studio/bots-page.js?v=__BOTS_TAG__').then(m=>LIVE.botsPage ??= m.mountBots({LIVE,S,WS,BOT,SEC,GSEC2,WSEC2,adminGroups,API,
   esc,ic,av,toast,vModal,mgH,sgroup,srow,uiState,automationSlot,workspaceSave,reloadWorkspaces,renderMgmt,settingsCache,
-  busy:()=>workspaceBusy,openChat(key,ws){S.mg.s=null;renderMgmt();if(ws)S.ws=ws;S.conv[S.ws]=key;S.asst=true;S.atab='chat';S.fs=null;render();void loadMessages(S.ws,key)}})));
+  stepUp,busy:()=>workspaceBusy,openChat(key,ws){S.mg.s=null;renderMgmt();if(ws)S.ws=ws;S.conv[S.ws]=key;S.asst=true;S.atab='chat';S.fs=null;render();void loadMessages(S.ws,key)}})));
 const botsAct=(name,...args)=>botsPage().then(p=>p[name](...args)).catch(()=>toast('页面加载失败，请重试'));
 SEC.bots=()=>{
   const row=LIVE.spaces?.[S.mg.ws];

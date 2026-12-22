@@ -200,6 +200,8 @@ class BotStore(Protocol):
         changes: BotChanges,
         expected_version: int | None,
         now: datetime,
+        *,
+        clear_home: bool = False,
     ) -> Bot:
         """Apply changes; ``expected_version`` None skips the check (pause and resume)."""
         ...

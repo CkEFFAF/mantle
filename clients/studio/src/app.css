@@ -737,7 +737,7 @@ sup.cmn.on{box-shadow:0 0 0 3px var(--amber-soft)}
 .vcard b{font-size:16px}.vdesc{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.6;color:var(--soft)}
 /* 播放器与图例弹窗 */
 .lmodal{position:fixed;inset:0;z-index:88;background:rgba(15,20,35,.45);display:flex;align-items:center;justify-content:center;padding:16px}
-.lmbox{width:min(760px,100%);max-height:calc(100vh - 32px);overflow:auto;background:var(--surface);border-radius:18px;box-shadow:0 20px 60px rgba(0,0,0,.3);padding:18px 20px;display:flex;flex-direction:column;gap:12px}
+.lmbox{box-sizing:border-box;width:min(760px,100%);max-height:calc(100vh - 32px);overflow:auto;background:var(--surface);border-radius:18px;box-shadow:0 20px 60px rgba(0,0,0,.3);padding:18px 20px;display:flex;flex-direction:column;gap:12px}
 .lmh{display:flex;align-items:center;gap:8px}.lmh h3{margin:0;font-size:20px;flex:1}
 .stagebox{border-radius:14px;background:var(--dbg);padding:12px;border:1px solid var(--line)}
 .pcap{margin:0;font-size:15px}
@@ -1427,6 +1427,10 @@ ol.mst{margin:0;padding:0;list-style:none;display:grid;gap:0}ol.mst li{display:g
 #botpop [data-save]{margin-left:auto}
 #botpop [data-message]:not(:empty){padding:6px 14px;color:var(--muted)}
 #botpop [hidden]{display:none}
+#botpop .v5sec{display:flex;flex-direction:column;gap:10px}.v5ck{display:inline-flex;gap:5px;align-items:center;font-size:13px;color:var(--fg)}#botpop [data-hosts],[data-where] [data-hosts]{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px}
+#botpop .v5perm .field{width:auto;min-width:142px;height:30px;font-size:12.5px}#botpop summary{font-size:13px;cursor:pointer}
+.v5tools{border:0;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:6px 10px}.v5tools legend{padding:0 0 5px;font-size:12.5px;font-weight:600}.v5tools legend .link{margin-left:8px;padding-right:4px;font-weight:400;overflow:visible}
+[data-where]{display:grid;gap:10px;padding:12px;border:1px solid var(--line);border-radius:12px}[data-where] .v5row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}[data-where] label.v5ck{display:inline-flex;margin-top:6px}
 /* Settings v2 provider cards and drawer, scoped for the standalone build. */
 #mgmt[data-s="models"] .v5tags{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center}
 #mgmt[data-s="models"] .v5f{display:flex;flex-direction:column;gap:5px;min-width:0}#mgmt[data-s="models"] .v5f>span{font-size:12px;color:var(--muted)}#mgmt[data-s="models"] .v5f .field{height:34px}

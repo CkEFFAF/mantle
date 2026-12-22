@@ -282,8 +282,34 @@ async def test_bot_http_journey(
             assert cleared.status_code == 200 and not cleared.json()["skills"]
             assert (await owner.get(report)).json()["skills"] == []
 
+            # Built-in tools, one by one: a default can be taken away and given back.
+            async def switch(**tools: bool) -> list[str]:
+                now = (await owner.get(path)).json()["version"]
+                done = await owner.patch(
+                    path,
+                    json={"version": now, "tool_switches": {k.replace("_", "."): v for k, v in tools.items()}},
+                    headers=headers,
+                )  # fmt: skip
+                assert done.status_code == 200, done.text
+                listed = (await owner.get(report)).json()
+                on = {t["name"] for t in listed["switches"] if t["enabled"]}
+                assert on == {t["name"] for t in listed["tools"]}
+                return sorted(on)
+
+            before = (await owner.get(path)).json()["tools"]
+            offered = await switch(device_run=False, records_put=True)
+            assert "device.run" not in offered and "records.put" in offered
+            assert "-device.run" in (await owner.get(path)).json()["tools"]
+            assert "device.run" in await switch(device_run=True, records_put=False)
+            assert (await owner.get(path)).json()["tools"] == before
+            revision = (await owner.get(path)).json()["version"]
+            for name in ("research.idea.create", "nothing", "-device.run"):
+                refused = await owner.patch(
+                    path, json={"version": revision, "tool_switches": {name: True}}, headers=headers
+                )
+                assert refused.status_code == 422
+
             # Research proposals require a fresh confirmation. No generic tool grants.
-            revision = cleared.json()["version"]
             grants = {"version": revision, "research_tools": ["research.idea.create"]}
             assert (
                 await stranger.patch(path, json=grants, headers=stranger_headers)

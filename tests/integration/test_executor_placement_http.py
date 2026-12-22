@@ -110,3 +110,39 @@ async def test_local_agent_placement_requires_step_up_and_keeps_selected_device(
         assert moved.json()["executor"] == other_agent
         assert moved.json()["home_device"] is None
         assert moved.json()["allowed_devices"] == both["allowed_devices"]
+
+        # Name, devices, executor and mode in one change; leaving the device takes one step too.
+        version = moved.json()["version"]
+        away = {"version": version, "placement": {"home_device": None, "allowed_devices": []}}
+        assert (await http.patch(path, json=away)).status_code == 422
+        gone = {**away, "placement": {"home_device": str(UUID(int=1)), "allowed_devices": []}}
+        assert (await http.patch(path, json=gone)).status_code == 404
+        home = {"home_device": str(LAPTOP), "allowed_devices": []}
+        mode = {"preset": "custom", "rules": [{"class": "files.write", "decision": "allow"}]}
+        change = {"version": version, "executor": local, "placement": home, "permission_mode": mode}
+        session(ALICE, False)
+        assert (await http.patch(path, json=change)).status_code == 401
+        del change["executor"], change["placement"]
+        assert (await http.patch(path, json=change)).status_code == 401
+        session(ALICE, True)
+        change |= {"executor": local, "placement": home}
+        back = await http.patch(path, json=change)
+        assert back.status_code == 200, back.text
+        assert (back.json()["home_device"], back.json()["allowed_devices"]) == (str(LAPTOP), [])
+        assert back.json()["permission_mode"]["rules"][0]["decision"] == "allow"
+        free = {
+            "version": back.json()["version"],
+            "executor": {"kind": "native"},
+            "placement": away["placement"],
+        }
+        assert (await http.patch(path, json=free)).json()["home_device"] is None
+        app.state.bot_ids = lambda: UUID(int=4594)
+        limited = {**body, "slug": "limited", "executor": None, "placement": both}
+        limited["placement"] = {"home_device": str(other), "allowed_devices": [str(other)]}
+        session(ALICE, False)
+        assert (await http.post("/v1/bots", json=limited)).status_code == 401
+        session(ALICE, True)
+        made = await http.post("/v1/bots", json=limited)
+        assert made.status_code == 201, made.text
+        assert made.json()["allowed_devices"] == [str(other)]
+        assert made.json()["home_device"] == str(other)
