@@ -357,7 +357,7 @@ async def test_the_arxiv_client_never_leaves_arxiv() -> None:
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(answer)) as client:
         with pytest.raises(FetchFailed, match="fetch_unavailable"):
             await fetch_arxiv("2004.03967", client=client, pause=0)
-    assert all("arxiv.org" in url for url in asked)
+    assert {httpx2.URL(url).host for url in asked} <= {"arxiv.org", "export.arxiv.org"}
 
     def missing(_request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(404)
