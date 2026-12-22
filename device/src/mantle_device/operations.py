@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from . import direct, files, guest, jobs, proxy, proxy_socket, relay
+from . import direct, files, guest, jobs, proxy, proxy_socket, relay, status
 from .acp import AgentError, agent_settings, available_agents, run_agent
 from .agents import catalog, patch, sandbox
 from .brief import BriefUnavailable
@@ -144,6 +144,8 @@ class Operations:
                 ) from None
         if op in ("files.list", "files.stat", "files.read", "files.search", "files.write"):
             return await asyncio.to_thread(self._files.run, op, args)
+        if op == "system.status":
+            return await asyncio.to_thread(status.read_status)
         if op.startswith("transfer."):
             return await self._direct.run(op, args, emit)
         if op.startswith("guest."):
