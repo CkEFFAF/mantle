@@ -113,6 +113,18 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
             evidence=_EVIDENCE,
         ),
     ),
+    "research.doc.draft": (
+        "Draft a project document in Markdown for the research library: kind domain explains the "
+        "field, a dataset or a method; kind manual describes how to do something here. Formulas "
+        "go between dollar signs; refer to archive entries by code, like [[F-01]]. State only "
+        "what you have read, and say where it comes from. At most 18000 characters.",
+        _object(
+            kind=_enum("domain", "manual"),
+            name=_text(200),
+            summary=_text(1000),
+            text=_text(18000),
+        ),
+    ),
     "research.finding.update": (
         "Suggest an evidence-backed finding status.",
         _object(

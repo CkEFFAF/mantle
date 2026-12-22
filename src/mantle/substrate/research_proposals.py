@@ -365,6 +365,11 @@ async def validate_proposal(
         _board(refs, args)
     elif tool == "research.snapshot.create":
         _snapshot(refs, args)
+    elif tool == "research.doc.draft":
+        if args.get("kind") not in ("domain", "manual"):
+            raise InvalidCandidate("kind")
+        for key in ("name", "summary", "text"):
+            _text(args.get(key))
     else:
         raise InvalidCandidate("tool")
     await refs.verify(conn, owner, scope)

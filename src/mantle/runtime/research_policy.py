@@ -12,6 +12,7 @@ from mantle.substrate.reminders_protocol import REMIND
 
 from .permissions import ActionRequest, evaluate
 
+DOC_DRAFT = "research.doc.draft"
 RESEARCH_READS = frozenset(
     {
         "research.ideas",
@@ -37,6 +38,8 @@ RESEARCH_WRITES: Mapping[str, ResearchAction] = MappingProxyType(
         "research.test_eval.request": ResearchAction.TEST_EVAL_REQUEST,
         "research.board.design": ResearchAction.ARCHIVE_WRITE,
         "research.snapshot.create": ResearchAction.ARCHIVE_WRITE,
+        # A draft waits for the owner; editing a document that exists stays DOC_EDIT.
+        DOC_DRAFT: ResearchAction.ARCHIVE_WRITE,
     }
 )
 
@@ -78,9 +81,9 @@ def research_project(bot: Bot, scope: str | None, owner: UUID, *, acp: bool = Fa
 
 
 def research_granted(bot: Bot, project: str, name: str) -> bool:
-    # Explicit grants for all proposals and legacy projects. Dedicated research
-    # projects automatically get the inspection tools (0011 §2) and bot.remind.
-    if name in RESEARCH_READS or name == REMIND:
+    # Explicit grants for the other proposals and legacy projects. Dedicated research
+    # projects automatically get the inspection tools (0011 §2), bot.remind and document drafts.
+    if name in RESEARCH_READS or name in (REMIND, DOC_DRAFT):
         # Self-reminders drive the bot-led loop (m32 §0.4), so they come with the project.
         return "/domain:research/" in project or name in bot.tools
     return name in RESEARCH_WRITES and name in bot.tools

@@ -30,6 +30,7 @@ WRITE_TOOLS = frozenset(
         "research.test_eval.request",
         "research.board.design",
         "research.snapshot.create",
+        "research.doc.draft",
     }
 )
 _PRIVATE_KEY = re.compile(

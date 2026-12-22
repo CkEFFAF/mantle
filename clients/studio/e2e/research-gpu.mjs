@@ -106,7 +106,7 @@ try {
   const denied=/PRIVATE|禁用卡|离线卡|撤销卡|共享卡|\/tmp|lab-a100|edge-pool-v2|idea-07|暂停|<img/
   await page.goto(origin+'/',{waitUntil:'domcontentloaded'})
   await select.waitFor()
-  await advance(11000)
+  await advance(31000)
   assert.deepEqual(requests,[])
   await tab('gpu').click()
   await panel.getByText('GPU 空闲 2/4',{exact:true}).waitFor()
@@ -131,7 +131,7 @@ try {
   // The pin alone keeps one poller, removing the last surface stops it.
   await tab('exprec').click()
   const tick=page.waitForResponse(gpuRequest)
-  await advance(11000)
+  await advance(31000)
   await (await tick).finished()
   await pin.click()
   await pinButton.click()

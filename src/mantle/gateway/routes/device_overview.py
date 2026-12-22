@@ -1,19 +1,17 @@
 """Everything the device cards show, in one request (spec 0014 §2.4)."""
 
 import asyncio
-import csv
-from contextlib import suppress
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from fastapi import APIRouter, Query, Request, Response
+from pydantic import BaseModel
 
 from mantle.core.principal import Principal
-from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.protocol import Clock, JsonObject
 from mantle.core.settings import Settings
-from mantle.fabric.links import DeviceLinks, DeviceUnavailable
+from mantle.fabric.links import DeviceLinks
 from mantle.substrate.device_activity import PostgresDeviceActivity
 from mantle.substrate.device_activity_protocol import DeviceWork, WorkKind, WorkState
 from mantle.substrate.devices_protocol import Device
@@ -24,6 +22,7 @@ from mantle.substrate.shares_protocol import SharedDevice
 
 from ..authentication import BrowserPrincipal, identity_database
 from ..conditional import tagged
+from ..device_loads import STATUS_FEATURE, DeviceLoad, GpuLoad, LoadReader, Trouble, way
 from .devices import (
     _READ_ERRORS,
     DeviceReply,
@@ -40,14 +39,6 @@ _PAGE = 100
 _MOST = 500
 _OFFLINE = timedelta(seconds=180)
 _CERTIFICATE = timedelta(days=14)
-_LOAD_FRESH = timedelta(seconds=8)
-_LOAD_TIMEOUT_S = 5.0
-_CARDS_FRESH = timedelta(seconds=30)
-_NVIDIA_SMI = (
-    "nvidia-smi",
-    "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu",
-    "--format=csv,noheader,nounits",
-)
 _SAMPLE = timedelta(minutes=2)
 
 type Health = Literal["online", "unstable", "offline"]
@@ -98,28 +89,6 @@ class DeviceCard(BaseModel):
     current_job: WorkView | None = None
 
 
-class GpuLoad(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-    index: int = Field(ge=0, le=255)
-    name: str = Field(default="", max_length=256)
-    util_pct: int | None = Field(default=None, ge=0, le=100)
-    mem_used_mb: int | None = Field(default=None, ge=0)
-    mem_total_mb: int | None = Field(default=None, ge=0)
-    temp_c: int | None = None
-
-
-class DeviceLoad(BaseModel):
-    """What the device client measured. The device wrote it, so it is checked and bounded."""
-
-    model_config = ConfigDict(extra="ignore")
-    cpu_pct: int | None = Field(default=None, ge=0, le=100)
-    mem_used_bytes: int | None = Field(default=None, ge=0, lt=2**53)
-    mem_total_bytes: int | None = Field(default=None, ge=0, lt=2**53)
-    disk_used_bytes: int | None = Field(default=None, ge=0, lt=2**53)
-    disk_total_bytes: int | None = Field(default=None, ge=0, lt=2**53)
-    gpus: list[GpuLoad] = Field(default_factory=list, max_length=64)
-
-
 class Pulse(BaseModel):
     id: UUID
     name: str
@@ -127,6 +96,10 @@ class Pulse(BaseModel):
     measured: bool
     """False when the client is too old to report how busy the device is."""
     load: DeviceLoad | None
+    load_at: datetime | None = None
+    load_error: Trouble | None = None
+    """Why the last attempt gave nothing new; an earlier ``load`` may still be there."""
+    pending: bool = False
     gpu_models: list[str]
     job: str | None
 
@@ -276,100 +249,6 @@ async def device_overview(
     return tagged(request, body, basis)
 
 
-def read_nvidia_smi(text: str) -> list[GpuLoad]:
-    """One card per line; a card that says ``[N/A]`` about something is kept without it."""
-    found = []
-    for row in csv.reader(text[-20_000:].splitlines(), skipinitialspace=True):
-        if len(row) != 6 or not row[0].isdigit():
-            continue
-        util, used, total, temp = (int(x) if x.isdigit() else None for x in row[2:])
-        with suppress(ValidationError):
-            found.append(
-                GpuLoad(
-                    index=int(row[0]),
-                    name=row[1][:256],
-                    util_pct=util,
-                    mem_used_mb=used,
-                    mem_total_mb=total,
-                    temp_c=temp,
-                )
-            )
-    return found[:64]
-
-
-class LoadReader:
-    """Asks devices how busy they are, at most once every few seconds however many tabs watch."""
-
-    def __init__(self, links: DeviceLinks, clock: Clock, ids: IdSource) -> None:
-        self._links, self._clock, self._ids = links, clock, ids
-        self._held: dict[UUID, tuple[datetime, DeviceLoad | None]] = {}
-        self._asking: dict[UUID, asyncio.Task[DeviceLoad | None]] = {}
-        self._folders: dict[UUID, str | None] = {}
-
-    async def _cards(self, owner: UUID, device: UUID) -> DeviceLoad | None:
-        """Clients before 0.2.2 cannot report their load, but they can run ``nvidia-smi``.
-
-        The command is fixed. It needs a folder the owner allowed, only as a place to start in.
-        """
-        if device not in self._folders:
-            info = await self._links.invoke(
-                owner, device, "system.info", {}, run_id=self._ids(), timeout_s=_LOAD_TIMEOUT_S
-            )
-            allowed = info.data.get("allowed") if isinstance(info.data, dict) else None
-            first = allowed[0] if isinstance(allowed, list) and allowed else None
-            self._folders[device] = first if isinstance(first, str) else None
-        folder = self._folders[device]
-        if folder is None:
-            return None
-        reply = await self._links.invoke(
-            owner,
-            device,
-            "shell.exec",
-            {"argv": [*_NVIDIA_SMI], "cwd": folder, "timeout_s": 4},
-            run_id=self._ids(),
-            timeout_s=_LOAD_TIMEOUT_S,
-        )
-        if not reply.ok or not isinstance(reply.data, dict) or reply.data.get("exit_code") != 0:
-            self._folders.pop(device, None)
-            return None
-        cards = read_nvidia_smi(str(reply.data.get("stdout_tail") or ""))
-        return DeviceLoad(gpus=cards) if cards else None
-
-    async def _ask(self, owner: UUID, device: UUID, *, direct: bool) -> DeviceLoad | None:
-        load: DeviceLoad | None
-        try:
-            if direct:
-                reply = await self._links.invoke(
-                    owner,
-                    device,
-                    "system.status",
-                    {},
-                    run_id=self._ids(),
-                    timeout_s=_LOAD_TIMEOUT_S,
-                )
-                load = DeviceLoad.model_validate(reply.data) if reply.ok else None
-            else:
-                load = await self._cards(owner, device)
-        except (DeviceUnavailable, TimeoutError, ValidationError):
-            load = None
-        self._held[device] = (self._clock.now(), load)
-        return load
-
-    async def read(self, owner: UUID, device: UUID, *, direct: bool = True) -> DeviceLoad | None:
-        held = self._held.get(device)
-        if held is not None and self._clock.now() - held[0] < (
-            _LOAD_FRESH if direct else _CARDS_FRESH
-        ):
-            return held[1]
-        task = self._asking.get(device)
-        if task is None:
-            task = self._asking[device] = asyncio.create_task(
-                self._ask(owner, device, direct=direct)
-            )
-            task.add_done_callback(lambda _: self._asking.pop(device, None))
-        return await asyncio.shield(task)
-
-
 def _reader(request: Request) -> LoadReader | None:
     links = getattr(request.app.state, "device_links", None)
     if links is None:
@@ -388,8 +267,9 @@ async def device_pulse(
     principal: BrowserPrincipal,
     store: RegistryDependency,
     shares: ShareStoreDependency,
+    fresh: Annotated[bool, Query()] = False,
 ) -> Pulses:
-    """How the owner's devices are doing right now, for the sidebar."""
+    """How busy the owner's devices were at the last reading; ``fresh`` asks for a new one."""
     response.headers["Cache-Control"] = "no-store"
     clock: Clock = request.app.state.device_clock
     config: Settings = request.app.state.device_settings
@@ -406,21 +286,23 @@ async def device_pulse(
     async def pulse(row: Device) -> Pulse:
         state = health(row, now, config.device_heartbeat_s)
         features = links.online(tenant.user_id, row.id) if links else None
-        measured = features is not None and "system.status.v1" in features
+        measured = features is not None and STATUS_FEATURE in features
         excluded = row.excluded or ()
         known = summarize(row.inventory or {}, tuple(excluded)).gpus
-        nvidia = any("nvidia" in (g.model or "").lower() for g in known)
-        load = None
-        if reader is not None and (measured or (features and "shell" in features and nvidia)):
-            load = await reader.read(tenant.user_id, row.id, direct=measured)
+        how = way(features, row)
+        reading = None
+        if reader is not None and how is not None:
+            reading = await reader.read(tenant.user_id, row.id, direct=how == "status", now=fresh)
+        load, at = (reading.load, reading.taken) if reading else (None, None)
         if load is None:
             # A research worker on the device samples its GPUs even with an older client.
-            fresh = [
+            sampled = [
                 g
                 for g in samples
                 if g.device_id == row.id and g.sampled_at and now - g.sampled_at < _SAMPLE
             ]
-            if fresh and state != "offline":
+            if sampled and state != "offline":
+                at = min(g.sampled_at for g in sampled if g.sampled_at)
                 load = DeviceLoad(
                     gpus=[
                         GpuLoad(
@@ -431,7 +313,7 @@ async def device_pulse(
                             mem_total_mb=g.mem_total_mb,
                             temp_c=g.temp_c,
                         )
-                        for g in fresh
+                        for g in sampled
                     ]
                 )
         if load is not None and excluded:
@@ -449,6 +331,9 @@ async def device_pulse(
             health=state,
             measured=measured,
             load=load,
+            load_at=at,
+            load_error=reading.trouble if reading else None,
+            pending=reader is not None and reader.pending(row.id),
             gpu_models=[g.model for g in known],
             job=running[row.id].title[:120] if row.id in running else None,
         )

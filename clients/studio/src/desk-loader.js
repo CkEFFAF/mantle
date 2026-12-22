@@ -6,7 +6,7 @@ const deskView=()=>deskLoading ??= import('/studio/desk.js?v=__DESK_TAG__').then
     renderMain:()=>renderMain(),renderMgmt,openPanel,saveLay,apprCount,infoCount,pendCount,researchId,loadMessages,reloadWorkspaces,workspaceSave,workspaceIcons,syncPanels,
     gpu:{mini:()=>liveGpuMini(),summary:()=>liveGpuSummary(),ready:()=>[...gpuDisplay().groups.values()].some(c=>!c[0].live),bind:()=>liveGpuBind(),repaint:()=>gpuPanels()}});
   resourceView=desk.resources;
-  renderXm(); if (LIVE.on) { renderTop(); desk.panels() }
+  renderXm(); if (LIVE.on) { renderTop(); desk.panels(); resourceView.usage() }
   return desk;
 }).catch(err=>{deskLoading=null;throw err});
 const deskAct=(name,...args)=>deskView().then(d=>d[name](...args)).catch(()=>toast('没有加载出来，请重试'));

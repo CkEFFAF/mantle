@@ -22,7 +22,7 @@ const fixtures = { '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '
   '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/scopes': { items: [], next_cursor: null }, '/v1/conversations': chats,
   '/v1/providers': [{ id: id(50), adapter: 'opencode_go', label: 'Go 订阅', status: 'ok' }, { id: id(51), adapter: 'openai_compat', label: '通义', status: 'ok' }],
   '/v1/usage': { items: [{ key: id(51), input_tokens: 1200, output_tokens: 300, requests: 8, errors: 1, cost: { cny: '12.5' } }] },
-  '/v1/devices/pulse': { items: [{ id: id(72), name: '笔记本', health: 'online', measured: false, load: null, gpu_models: ['NVIDIA GeForce RTX 3060'], job: null }, { id: id(71), name: '3090 服务器', health: 'online', measured: true, load: { cpu_pct: 12, gpus: [0, 1].map(index => ({ index, name: 'RTX 3090', util_pct: index ? 2 : 97, mem_used_mb: index ? 100 : 20480, mem_total_mb: 24576 })) }, gpu_models: ['RTX 3090'], job: null }] } }
+  '/v1/devices/pulse': { items: [{ id: id(72), name: '笔记本', health: 'online', measured: false, load: null, load_error: 'no_folder', gpu_models: ['NVIDIA GeForce RTX 3060'], job: null }, { id: id(71), name: '3090 服务器', health: 'online', measured: true, load_at: '2026-12-22T03:05:00Z', load: { cpu_pct: 12, gpus: [0, 1].map(index => ({ index, name: 'RTX 3090', util_pct: index ? 2 : 97, mem_used_mb: index ? 100 : 20480, mem_total_mb: 24576 })) }, gpu_models: ['RTX 3090'], job: null }] } }
 const origin = 'https://mantle.invalid'
 const files = new Map([['/', 'index.html'], ['/studio/boot.js', 'boot.js'], ['/studio/app.js', 'app.js'], ['/studio/app.css', 'app.css'], ['/studio/papers.js', 'papers.js'], ['/studio/papers.css', 'papers.css']])
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
@@ -102,7 +102,8 @@ try {
   assert.doesNotMatch(await win.innerText(), /DeepSeek|暂无账户数据/)   // An account nobody connected takes no space.
   await win.getByText('¥12.50').waitFor()   // An account without a quota shows what it cost this month.
   assert.match((await win.locator('.rsc').filter({ hasText: '3090 服务器' }).innerText()).replace(/\s+/g, ' '), /空闲 1\/2 GPU 0 97% ?显存 20 \/ 24 GB GPU 1 2%/)
-  await win.getByText('暂时没有取到占用').waitFor()   // A device that has a card but no reading says so.
+  await win.getByText('mantle device allow').waitFor()   // A device without a reading says what to do about it.
+  await win.getByText(/\d\d:05 更新/).waitFor()
   const area = await win.boundingBox()
   assert.ok(area.x >= 0 && area.y >= 0 && area.x + area.width <= 1600 && area.y + area.height <= 900)
   await shot('resources')
@@ -166,6 +167,43 @@ try {
   await page.locator('[data-upanel] textarea').fill('先投三家')
   await page.locator('[data-upanel]').getByText('已保存').waitFor()
   await shot('space')
+  // The GPU panel reads the devices by itself, without the resource window ever being open.
+  const alone = await context.newPage()
+  alone.setDefaultTimeout(6000)
+  alone.on('pageerror', error => errors.push(error.message))
+  const asked = []
+  let slow = 1
+  await alone.route('**/*', async route => {
+    const url = new URL(route.request().url()), path = url.pathname
+    if (url.origin !== origin) return route.abort()
+    const asset = fulfillLearningAsset(route)
+    if (asset) return asset
+    if (files.has(path)) return route.fulfill({ body: readFileSync(new URL('../dist/' + files.get(path), import.meta.url)), contentType: path === '/' ? 'text/html; charset=utf-8' : path.endsWith('.css') ? 'text/css' : 'application/javascript' })
+    if (path === '/v1/devices/pulse') {
+      asked.push(url.search)
+      const items = fixtures[path].items.map(d => slow > 0 && d.load ? { ...d, load: null, load_at: null, pending: true } : d)
+      slow--
+      return route.fulfill({ json: { items } })
+    }
+    return route.fulfill({ json: path === '/v1/workspaces/bootstrap' || path === '/v1/workspaces' ? spaces : fixtures[path] ?? [] })
+  })
+  await alone.goto(origin + '/')
+  await alone.locator('#side .siderow').first().waitFor()
+  await alone.keyboard.press('Control+k')
+  await alone.locator('#palette').getByRole('option').first().waitFor()
+  await alone.keyboard.type('GPU')
+  await alone.locator('#palette').getByRole('option', { name: /GPU/ }).first().click()
+  const gpus = alone.locator('[data-live-gpu]')
+  await gpus.getByText('GPU 空闲 1/2').waitFor()   // The late answer arrives without a click.
+  await gpus.getByText(/空闲 1\/2 · \d\d:05 更新/).waitFor()
+  await gpus.getByText('mantle device allow').waitFor()
+  assert.equal(await alone.locator('#xmWin').isVisible(), false)
+  const renewed = alone.waitForRequest(r => r.url().endsWith('/v1/devices/pulse?fresh=true'))
+  await gpus.locator('[data-gpu-refresh]').click()
+  await renewed
+  await gpus.locator('[data-gpu-refresh]:enabled').waitFor()
+  if (shots) await alone.screenshot({ path: shots + '/gpu-panel.png' })
+  await alone.close()
   assert.deepEqual(errors, [])
   console.log('PASS Studio desk: quotas, blank chat, dragged pins, movable pet, own panels and new workspaces')
 } finally { await browser.close() }

@@ -174,7 +174,7 @@ function libraryLoad() {
   libraryWait ??= import('/studio/library-view.js?v=__KB_TAG__').then(m => m.mountLibrary({API,LIVE,S,libraryChip,libraryTitle,esc,ic,hlq,uiState,toast,
     researchId,researchRevision,liveResearchScope,liveResearchVariant,researchProjects,activateLearning,
     library:() => researchLibrary,learning:() => learningRuntime,chaptersPath:learningResearchPath + 'chapters?project_id=',
-    libraryKinds,libraryStates,libraryChecks,libraryTypes,libraryCurrent,libraryKey,libraryDoc,libraryRead,libraryFetch,libraryPaint}))
+    libraryKinds,libraryStates,libraryChecks,libraryTypes,libraryCurrent,libraryKey,libraryDoc,libraryRead,libraryFetch,libraryPaint,stepUp:() => stepUp(),variants:() => researchCurrent?.scope===liveResearchScope() ? researchCurrent : null}))
     .then(view => { libraryView = view; libraryFailed = false }, () => { libraryWait = null; libraryFailed = true }).then(libraryPaint);
 }
 kbList = () => libraryView && libraryCurrent(researchLibrary) ? libraryView.list(researchLibrary) : '';

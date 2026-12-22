@@ -556,6 +556,15 @@ class DeviceLinks:
             if "relay.v1" in session.features and session.identity.expires_at > now
         ]
 
+    def connected(self) -> list[tuple[UUID, UUID, frozenset[str]]]:
+        """Owner, device and features of every online device."""
+        now = self._clock.now()
+        return [
+            (session.identity.owner_id, device, session.features)
+            for device, session in self._active.items()
+            if session.identity.expires_at > now
+        ]
+
     def _routed_session(self, target: RoutedDevice) -> _Session:
         session = self._active.get(target.target)
         if (

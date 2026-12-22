@@ -1,12 +1,27 @@
 """Accepting a bot proposal runs it through the owner's services (m32 §4.21)."""
 
+from asyncio import Semaphore
 from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
 
-from mantle.gateway.routes import research, research_auto, research_findings, research_queue
+from mantle.core.fakes import FakeClock
+from mantle.core.ids import UUID7Source
+from mantle.files.objects import LocalBlobs, Staging
+from mantle.files.service import Library
+from mantle.gateway.routes import (
+    library,
+    research,
+    research_auto,
+    research_findings,
+    research_queue,
+    research_rules,
+)
 from mantle.gateway.routes.research_apply import NotApplied, apply_candidate
+from mantle.substrate.library_fakes import FakeLibraryStore, FakeLibraryUnit
 from mantle.substrate.research_candidates_protocol import Candidate
 from tests.unit.test_research_services import ME, SCOPE, Lab
 
@@ -97,3 +112,52 @@ async def test_manual_missing_and_foreign_proposals_stay_pending(lab: Lab) -> No
         )
     with pytest.raises(NotApplied, match="不支持"):
         await apply_candidate(None, ME, _row("research.unknown"))  # type: ignore[arg-type]
+
+
+async def test_a_drafted_document_is_saved_and_registered(
+    lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(datetime(2026, 12, 22, tzinfo=UTC))
+    store = FakeLibraryStore()
+    store.data[ME.user_id] = FakeLibraryUnit({SCOPE}, ME.user_id)
+    files = Library(
+        store,
+        LocalBlobs(tmp_path),
+        Staging(tmp_path),
+        ME,
+        clock,
+        UUID7Source(clock),
+        50_000_000,
+    )
+
+    class Saved:  # The rule store accepts what the library really holds.
+        def __contains__(self, key: tuple[UUID, UUID]) -> bool:
+            return key[1] in store.data[key[0]].rows
+
+    lab.rule_store.entries = Saved()  # type: ignore[assignment]
+
+    async def give(value):  # noqa: ANN001
+        return value
+
+    monkeypatch.setattr(library, "library_for", lambda request, ctx: give(files))
+    monkeypatch.setattr(research_rules, "rules", lambda request: give(lab.rules))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(library_slots=Semaphore())))
+    draft = {
+        "kind": "domain",
+        "name": "3DSSG 训练/验证",
+        "summary": "训练与验证场景数",
+        "text": "# 说明\r\n训练 1061 个场景",
+    }
+    made = await apply_candidate(request, ME, _row("research.doc.draft", **draft))  # type: ignore[arg-type]
+    doc = await lab.rules.store.get_doc(ME, UUID(made["doc_id"]))
+    assert (doc.code, doc.kind, doc.summary) == ("D-01", "domain", "训练与验证场景数")
+    assert made["code"] == "D-01"
+    item = await files.get(doc.entry_id)
+    assert (item.name, item.scope_id) == ("3DSSG 训练／验证.md", SCOPE)
+    with pytest.raises(NotApplied, match="名称或正文"):
+        await apply_candidate(
+            request,  # type: ignore[arg-type]
+            ME,
+            _row("research.doc.draft", **{**draft, "name": "."}),
+        )
+    assert len(await lab.rules.store.docs(ME, SCOPE)) == 1

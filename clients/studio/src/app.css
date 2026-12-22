@@ -1276,7 +1276,7 @@ ol.mst{margin:0;padding:0;list-style:none;display:grid;gap:0}ol.mst li{display:g
 .addmenu button{display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;border-radius:8px;text-align:left}
 .addmenu button:hover{background:var(--gray-soft)}
 .drop{position:absolute;z-index:20;pointer-events:none;border:2px dashed var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);border-radius:12px;display:flex;align-items:center;justify-content:center;color:var(--accent-ink);font-size:13px;font-weight:600}
-.gpurow{display:grid;grid-template-columns:56px 64px minmax(0,1fr) 90px 104px;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line2);font-size:13px}
+.gpurow{display:grid;grid-template-columns:48px 52px minmax(0,1fr) 72px 150px;gap:8px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line2);font-size:13px}
 .laysel{padding:0 8px;font:inherit;color:inherit;cursor:pointer}
 @media (max-width: 760px){
   .lay{overflow:auto}

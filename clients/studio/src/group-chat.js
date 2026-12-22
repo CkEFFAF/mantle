@@ -186,7 +186,30 @@ export function mountChat(host) {
   }
 
   // New chats and joining -------------------------------------------------------------------
-  const botPicks = (on = []) => LIVE.bots.length ? `<fieldset class="cvpick"><legend>带上我的 Bot</legend>${LIVE.bots.map(b => `<label><input type="checkbox" name="bot" value="${b.id}" ${on.includes(b.id) ? 'checked' : ''}>${esc(b.name)}</label>`).join('')}</fieldset>` : '';
+  // Bots are picked by face; those of this workspace come first.
+  function botPicks(on = []) {
+    if (!LIVE.bots.length) return '';
+    const near = new Set(LIVE.spaces?.[S.ws]?.bot_ids || []);
+    const face = b => LIVE.keyOf[b.id] ? av(LIVE.keyOf[b.id], 1).replace(/ data-studio-bot="[^"]*"/, '') : letter(b.name);
+    const tile = b => `<label class="cvpk"><input type="checkbox" name="bot" value="${b.id}" aria-label="${esc(b.name)}" ${on.includes(b.id) ? 'checked' : ''}>${face(b)}<span>${esc(b.name)}</span><i>${ic('check', 12, 2.5)}</i></label>`;
+    const part = (name, rows) => rows.length ? `${name ? `<p>${name}</p>` : ''}<div>${rows.map(tile).join('')}</div>` : '';
+    const mine = LIVE.bots.filter(b => near.has(b.id)), rest = LIVE.bots.filter(b => !near.has(b.id));
+    return `<fieldset class="cvpick"><legend>我的 Bot <em data-picked></em></legend><button type="button" class="link small" data-pick-all></button>${
+      mine.length && rest.length ? part('这个工作面', mine) + part('其他', rest) : part('', LIVE.bots)}</fieldset>`;
+  }
+  function pickable(modal, changed) {
+    const boxes = [...modal.querySelectorAll('[name=bot]')], all = modal.querySelector('[data-pick-all]');
+    if (!all) return;
+    const count = () => {
+      const n = boxes.filter(b => b.checked).length;
+      modal.querySelector('[data-picked]').textContent = n ? `已选 ${n}` : '可以不选';
+      all.textContent = n ? '清空' : '全选';
+      changed?.();
+    };
+    all.onclick = () => { const to = !boxes.some(b => b.checked); boxes.forEach((b, i) => { b.checked = to && i < 20 }); count() };
+    modal.querySelector('.cvpick').addEventListener('change', count);
+    count();
+  }
   const picked = f => [...f.querySelectorAll('[name=bot]:checked')].map(x => x.value).slice(0, 20);
   async function open(id, tab = 'chat') {
     await reloadWorkspaces();
@@ -197,14 +220,14 @@ export function mountChat(host) {
     renderSide(); renderAsst(); void loadMessages(S.ws, target);
   }
   // Without a name the chat is called after its bots.
-  const nameFor = f => f.elements.title.value.trim() || picked(f).map(id => LIVE.bots.find(b => b.id === id).name).slice(0, 3).join('、').slice(0, 80) || '新群聊';
+  const nameFor = (f, own = f.elements.title.value.trim()) => own || picked(f).map(id => LIVE.bots.find(b => b.id === id).name).slice(0, 3).join('、').slice(0, 80) || '新群聊';
   function newRoom(title = '') {
     const space = LIVE.spaces?.[S.ws];
     let made = null;
-    vModal('新建群聊', `<label>群名<input class="field" name="title" maxlength="80" placeholder="可以不填，默认用 Bot 的名字" value="${esc(title)}"></label>
+    const modal = vModal('新建群聊', `<label>群名<input class="field" name="title" maxlength="80" value="${esc(title)}"></label>
       ${botPicks(space?.bot_ids || [])}
-      <label>邀请谁<input class="field" name="people" autocomplete="off" placeholder="用户名，多个用逗号隔开（可以之后再邀请）"></label>
-      ${space?.hub_id ? `<label class="cvsw"><span>放在「${esc(space.title)}」工作面<small class="muted">关闭后在所有工作面都能看到这个群</small></span><span class="switch"><input type="checkbox" name="here" checked aria-label="放在当前工作面"><span></span></span></label>` : ''}`, '建群', async f => {
+      <label><span>邀请其他人 <small class="muted">选填，建好后也能邀请</small></span><input class="field" name="people" autocomplete="off" placeholder="输入用户名，多个用逗号隔开"></label>
+      ${space?.hub_id ? `<label class="cvsw"><span>只放在「${esc(space.title)}」工作面<small class="muted">关闭后，所有工作面都能看到这个群</small></span><span class="switch"><input type="checkbox" name="here" checked aria-label="放在当前工作面"><span></span></span></label>` : ''}`, '建群', async f => {
       const names = f.elements.people.value.split(/[,，、\s]+/).filter(Boolean), submit = f.querySelector('[type=submit]');
       submit.disabled = true;
       try {
@@ -215,18 +238,19 @@ export function mountChat(host) {
         toast(missing.length ? '群已建好，没找到用户：' + missing.join('、') : names.length ? '群已建好，已发出邀请' : '群已建好');
       } catch (error) { throw Error(say(error, { 422: '请检查群名', 404: '选中的 Bot 或工作面已变化，请刷新' })) }
       finally { submit.disabled = false }
-    }, 'chat-new');
+    }, 'chat-new'), form = modal.querySelector('form');
+    pickable(modal, () => { form.elements.title.placeholder = '不填就叫「' + nameFor(form, '') + '」' });
   }
   const bring = () => `${botPicks()}<label class="cvsw"><span>允许群里的人 @ 它们<small class="muted">请求由你的 Bot 完成，用你的额度；之后可以在成员里关掉</small></span><span class="switch"><input type="checkbox" name="open" checked aria-label="允许群里的人 @ 它们"><span></span></span></label>`;
   const brought = f => { const bot_ids = picked(f); return { bot_ids, bots_open: bot_ids.length > 0 && f.elements.open.checked } };
   const joinError = error => Error(say(error, { 404: '邀请已失效、用完或撤回，请对方重新邀请', 409: '群已满员，或尝试次数过多，请稍后再试', 422: '请重新选择要带的 Bot' }));
   function join(code = '') {
-    vModal('用邀请加入群聊', `<label>邀请链接或邀请码<input class="field" name="code" required maxlength="300" autocomplete="off" value="${esc(code)}"></label>${bring()}`, '加入', async f => {
+    pickable(vModal('用邀请加入群聊', `<label>邀请链接或邀请码<input class="field" name="code" required maxlength="300" autocomplete="off" value="${esc(code)}"></label>${bring()}`, '加入', async f => {
       const raw = f.elements.code.value.trim(), found = /#join=([^&\s]+)/.exec(raw);
       let reply;
       try { reply = await API.post('/v1/conversation-invitations/accept', { code: found ? decodeURIComponent(found[1]) : raw, ...brought(f) }) } catch (error) { throw joinError(error) }
       await open(reply.conversation_id, 'people'); toast('已加入群聊');
-    }, 'chat-join');
+    }, 'chat-join'));
   }
   function showInvites() {
     const next = invites[0];
@@ -237,6 +261,7 @@ export function mountChat(host) {
       invites = invites.filter(i => i !== next); LIVE.invites = invites.length;
       await open(reply.conversation_id); toast('已加入群聊');
     }, 'chat-invite');
+    pickable(modal);
     modal.querySelector('[data-decline]').onclick = async () => {
       try { await API.post(`/v1/conversation-invitations/${next.id}/decline`) } catch (error) { if (error.status !== 404) return toast(say(error)) }
       modal.remove(); invites = invites.filter(i => i !== next); LIVE.invites = invites.length; renderSide();

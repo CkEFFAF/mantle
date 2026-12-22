@@ -14,6 +14,8 @@ from fastapi import Request
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.files.documents import Documents
+from mantle.substrate.library_protocol import Duplicate, LibraryError, QuotaExceeded
 from mantle.substrate.research_candidates_protocol import Candidate
 
 MANUAL = {
@@ -32,13 +34,21 @@ def _id(value: Any) -> UUID:
         raise NotApplied("提案里的编号无效") from None
 
 
+def _filename(title: str) -> str:
+    """A title as a file name: no path separators, and room left for the suffix."""
+    name = " ".join(title.replace("/", "／").replace("\\", "＼").split())
+    return name.encode()[:240].decode("utf-8", "ignore").strip()
+
+
 async def apply_candidate(request: Request, ctx: TenantContext, row: Candidate) -> dict[str, Any]:
     """Run the proposal; return what was created or changed (ids only)."""
+    from .library import library_for
     from .research import archive as build_archive
     from .research_auto import engine as build_engine
     from .research_boards import boards as build_boards
     from .research_findings import findings as build_findings
     from .research_queue import queues as build_queues
+    from .research_rules import rules as build_rules
 
     p: Any = row.proposal
     scope = row.scope_id
@@ -178,6 +188,24 @@ async def apply_candidate(request: Request, ctx: TenantContext, row: Candidate) 
             service = await build_boards(request)
             snap = await service.freeze(ctx, scope, p["kind"], p["spec"])
             return {"snapshot_id": str(snap.id), "code": snap.code}
+        if row.tool == "research.doc.draft":
+            docs = Documents(await library_for(request, ctx))
+            text = str(p["text"]).replace("\r\n", "\n").replace("\x00", "")
+            try:
+                async with request.app.state.library_slots:
+                    plan = await docs.create(scope, _filename(str(p["name"])), "markdown", text)
+                entry, _ = await docs.publish(plan)
+            except LibraryError as error:
+                why = {
+                    QuotaExceeded: "资料空间不够",
+                    Duplicate: "资料里已有同名文档，请让 Bot 换个名字",
+                }
+                raise NotApplied(why.get(type(error), "文档名称或正文不符合要求")) from None
+            rules = await build_rules(request)
+            doc = await rules.register_doc(
+                ctx, scope, entry.id, p["kind"], summary=str(p["summary"])[:1000]
+            )
+            return {"doc_id": str(doc.id), "code": doc.code}
     except NotApplied:
         raise
     except KeyError:

@@ -2211,7 +2211,7 @@ export interface paths {
         };
         /**
          * Device Pulse
-         * @description How the owner's devices are doing right now, for the sidebar.
+         * @description How busy the owner's devices were at the last reading; ``fresh`` asks for a new one.
          */
         get: operations["device_pulse_v1_devices_pulse_get"];
         put?: never;
@@ -17422,10 +17422,18 @@ export interface components {
             /** Job */
             job: string | null;
             load: components["schemas"]["DeviceLoad"] | null;
+            /** Load At */
+            load_at?: string | null;
+            load_error?: components["schemas"]["Trouble"] | null;
             /** Measured */
             measured: boolean;
             /** Name */
             name: string;
+            /**
+             * Pending
+             * @default false
+             */
+            pending: boolean;
         };
         /** Pulses */
         Pulses: {
@@ -19788,6 +19796,8 @@ export interface components {
             priority: number;
             title: components["schemas"]["Title"];
         };
+        /** @enum {string} */
+        Trouble: "no_folder" | "refused" | "no_tool" | "slow" | "failed" | "unreachable";
         /** @enum {string} */
         TrustLevel: "trusted" | "internal" | "untrusted";
         /** @enum {string} */
@@ -33942,7 +33952,9 @@ export interface operations {
     };
     device_pulse_v1_devices_pulse_get: {
         parameters: {
-            query?: never;
+            query?: {
+                fresh?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;

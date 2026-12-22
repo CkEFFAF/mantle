@@ -19,8 +19,66 @@ function mark(row) {
   const label = row.type==='claim' ? libraryChecks.get(row.status) : row.type==='finding' ? libraryStates.get(row.status) : row.onboarding ? 'Bot 必读' : '';
   return label ? `<span class="kbs ${row.type==='doc'?'bot':tones[row.status] || ''}">${label}</span>` : '';
 }
+/* ---------- documents a Bot drafted, waiting for a decision (m32 §4.21) ---------- */
+async function readDrafts(state) {
+  state.drafts = [];
+  try {
+    const rows = await API.get('/v1/research/candidates?scope=' + encodeURIComponent(state.scope) + '&status=pending');
+    if (!libraryCurrent(state) || !Array.isArray(rows)) return;
+    state.drafts = rows.filter(c => c.scope_id===state.scope && c.tool==='research.doc.draft' && researchId(c.id));
+    if (state.drafts.length) libraryPaint();
+  } catch { /* The proposals page reads them too. */ }
+}
+const author = c => LIVE.bots?.find(b => b.id===c.bot_id)?.name || 'Bot';
+const draftOf = state => state?.drafts?.find(c => 'draft:' + c.id===state.selected);
+const when = at => new Date(at).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+const draftRows = state => state.drafts?.length ? `<div class="kbh">${ic('bell',13)}待你确认<span class="num">${state.drafts.length}</span></div>` + state.drafts.map(c =>
+  `<button class="kbi${state.selected==='draft:' + c.id?' on':''}" data-kb="draft" data-id="${c.id}"><span class="kbl"><span class="kbid">${when(c.created_at)}</span><span class="kbs warn">草稿</span></span><span class="kbt">${esc(c.title || author(c) + ' 起草的文档')}</span></button>`).join('') : '';
+async function openDraft(state,id) {
+  const c = state.drafts?.find(x => x.id===id);
+  if (!c) return;
+  state.selected = 'draft:' + id; state.notice = ''; libraryPaint();
+  if (c.proposal) return;
+  try {
+    const d = await API.get('/v1/research/candidates/' + id + '?scope=' + encodeURIComponent(state.scope)), p = d.proposal;
+    if (d.id!==id || ![p?.name,p?.text,p?.summary].every(v => typeof v==='string')) throw Error();
+    Object.assign(c,{proposal:p,version:d.version,title:p.name,failed:false});
+  } catch { c.failed = true }
+  if (libraryCurrent(state)) libraryPaint();
+}
+function draftView(state,c) {
+  const p = c.proposal, off = !p || c.busy ? 'disabled' : '';
+  return `<div class="xdoc"><div class="xcrumb small muted">${esc(author(c))} 起草 · ${when(c.created_at)}</div>
+    <div class="xhead"><h2>${esc(c.title || '文档草稿')}</h2>${p?`<span class="pill2">${p.kind==='manual'?'实验手册':'领域文档'}</span>`:''}<span class="xhact">
+    ${state.rows.size?'':`<button class="btn sm2" data-kb="undraft">返回</button>`}<button class="btn sm2" data-kb="drop" data-id="${c.id}" ${off}>不要</button>
+    <button class="btn primary sm2" data-kb="keep" data-id="${c.id}" ${off}>${c.busy?'正在保存…':'存进研究库'}</button></span></div>
+    ${c.note?`<div class="xcta" role="alert">${esc(c.note)}</div>`:''}
+    ${p?`<div class="small muted">${esc(p.summary)}</div><div class="xbody kbmd">${markdown(p.text,byCode(state))}</div>`:
+      c.failed?uiState('error','草稿没有读到',{action:`<button class="btn sm2" data-kb="draft" data-id="${c.id}">重试</button>`}):uiState('loading','正在读取草稿…',{lines:4})}</div>`;
+}
+async function decideDraft(state,id,keep) {
+  const c = state.drafts?.find(x => x.id===id);
+  if (!c?.proposal || c.busy || !keep && !confirm('不要这份草稿？它不会存进研究库。')) return;
+  c.busy = true; c.note = ''; libraryPaint();
+  const send = () => API.post(`/v1/research/candidates/${id}/${keep?'apply':'decide'}`,{scope:state.scope,version:c.version,...(keep?{}:{status:'rejected'})});
+  try {
+    const reply = await send().catch(async error => {
+      if (error.code!=='step_up_required') throw error;
+      if (!await h.stepUp()) throw {cancelled:true};
+      return send();
+    });
+    toast(keep ? '已存进研究库' : '已删掉草稿');
+    if (libraryCurrent(state)) await libraryFetch(state.scope,keep ? 'doc:' + reply.applied.doc_id : null);
+  } catch (error) {
+    c.busy = false;
+    c.note = error.cancelled ? '' : error.status===409 ? '这份草稿已经处理过了，请刷新。' : error.status===422 ? error.details?.reason || '没有存进去：名称或正文不符合要求。' : '没有成功，请重试。';
+    if (libraryCurrent(state)) libraryPaint();
+  }
+}
 function list(state) {
-  if (state.error || !state.rows.size) return '';
+  if (state.error) return '';
+  if (!state.loading && !state.drafts) void readDrafts(state);
+  if (!state.rows.size) return draftRows(state);
   const q = S.xq.kb.trim().toLowerCase(), all = [...state.rows.values()];
   const rows = all.filter(row => [row.code,row.title,row.text,row.anchor,row.verified ? row.summary : '',libraryKinds.get(row.kind),
     libraryStates.get(row.status),libraryChecks.get(row.status)].join(' ').toLowerCase().includes(q));
@@ -28,7 +86,7 @@ function list(state) {
   if (only!=='all' && !have.some(([key]) => key===only)) only = 'all';
   const chips = have.length > 1 ? `<div class="kbf" role="group" aria-label="筛选">${[['all','全部'],...have.map(g => [g[0],g[3]])].map(([key,label]) =>
     `<button data-kb="only" data-id="${key}" aria-pressed="${only===key}">${label}</button>`).join('')}</div>` : '';
-  return chips + (groups.map(([key,label,icon]) => {
+  return draftRows(state) + chips + (groups.map(([key,label,icon]) => {
     const items = only==='all' || only===key ? rows.filter(row => row.group===key) : [];
     return items.length ? `<div class="kbh">${ic(icon,13)}${label}<span class="num">${items.length}</span></div>` + items.map(row =>
       `<button class="kbi${state.selected===libraryKey(row)?' on':''}" data-library-entry="${libraryKey(row)}"><span class="kbl">
@@ -184,7 +242,8 @@ const seg = (name,rows,value,busy) => `<div class="seg2" role="group" aria-label
 
 function start(state,refresh,notice) {
   return `<div class="xdoc">${notice}<div class="kb0"><header><h2>当前项目尚无研究资料。</h2>
-    <p>从下面任选一类开始。正文里写 [[D-01]]、[[F-01]] 这样的编号，就会互相链接。实验员跑完实验后也会提议发现，你确认后会出现在这里。</p></header>
+    <p>从下面任选一类开始。正文里写 [[D-01]]、[[F-01]] 这样的编号，就会互相链接。也可以在对话里让研究伙伴起草一份，写好后会出现在这里等你确认。</p></header>
+    ${state.drafts?.length?`<div class="kbdraft">${draftRows(state)}</div>`:''}
     <div class="kbcards">${groups.map(([key,label,icon,,about]) => `<button data-kb="new" data-id="${key}"><b>${ic(icon,17)}${label}</b><span>${about}</span><em>${ic('plus',13)}新建</em></button>`).join('')}</div>
     <div>${refresh}</div></div></div>`;
 }
@@ -193,6 +252,8 @@ function detail(state) {
   const refresh = `<button class="btn sm2" data-library-refresh ${busy?'disabled':''} title="刷新" aria-label="刷新">${ic('refresh',14)}${row?'':'刷新'}</button>`;
   const notice = state?.notice ? `<div class="xcta" role="alert">${esc(state.notice)}</div>` : '';
   if (!row) {
+    const draft = draftOf(state);
+    if (draft) return draftView(state,draft);
     if (state && !state.loading && !state.error && !state.rows.size) return start(state,refresh,notice);
     const view = !h.liveResearchScope() ? uiState('pick','请选择科研项目',{icon:'flask'}) :
       !state || state.loading && !state.rows.size ? uiState('loading','正在读取研究库…',{lines:5}) :
@@ -314,13 +375,18 @@ function docForm(state,row,kind) {
       return 'doc:' + (await API.post('/v1/research/docs',{scope:state.scope,entry_id:made.id,kind:manual?'manual':'domain',...extra})).id;
     },row ? '' : kind);
 }
+// Experiments of this project a finding can rest on; "used by" on the variant then leads back here.
+function proofs() {
+  const research = h.variants?.(), rows = research?.variants ? [...research.variants.values()] : [];
+  return rows.length ? field('依据的实验',select('proof',[['','不关联'],...rows.map(v => [v.id,esc(`${research.ideas.get(v.idea_id)?.slug || ''} / ${v.slug} · ${v.title}`)])],''),'选填，之后能从这个变体反查到发现') : '';
+}
 function findingForm(state,row) {
   form(state,row ? '编辑发现' : '新建发现',
-    `<div class="two">${field('标题',input('title',row?.title || '',200,'required placeholder="一句话说清看到了什么"'))}${field('类型',select('kind',libraryKinds,row?.kind || 'phenomenon'))}</div>` +
+    `<div class="two">${field('标题',input('title',row?.title || '',200,'required placeholder="一句话说清看到了什么"'))}${field('类型',select('kind',libraryKinds,row?.kind || 'phenomenon'))}</div>` + (row ? '' : proofs()) +
     writer('描述',row?.text || '',20000),
     async v => {
       const body = {kind:v.kind,title:must(v.title),body:v.text};
-      const saved = row ? await API.patch('/v1/research/findings/' + row.id,{version:row.version,...body}) : await API.post('/v1/research/findings',{scope:state.scope,...body});
+      const saved = row ? await API.patch('/v1/research/findings/' + row.id,{version:row.version,...body}) : await API.post('/v1/research/findings',{scope:state.scope,...body,...(v.proof ? {evidence:[{kind:'variant',id:v.proof}]} : {})});
       return 'finding:' + saved.id;
     },row ? '' : 'finding');
 }
@@ -340,6 +406,9 @@ function act(button,state,row) {
   const {kb,id,libraryCheck,libraryState,libraryChapter} = button.dataset;
   if (button.hasAttribute('data-library-study') || libraryChapter!==undefined) return void study(state,row,libraryChapter);
   if (libraryCheck || libraryState) return void save(state,row,libraryCheck || libraryState);
+  if (kb==='draft') return void openDraft(state,id);
+  if (kb==='keep' || kb==='drop') return void decideDraft(state,id,kb==='keep');
+  if (kb==='undraft') { state.selected = null; return libraryPaint() }
   if (kb==='only') { only = id; return libraryPaint() }
   if (kb==='new') return void create(state,id);
   if (kb==='edit' && row) return row.type==='finding' ? findingForm(state,row) : row.type==='claim' ? claimForm(state,row) : docForm(state,row);

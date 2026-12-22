@@ -23709,6 +23709,28 @@
               }
             ]
           },
+          "load_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Load At"
+          },
+          "load_error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Trouble"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "measured": {
             "title": "Measured",
             "type": "boolean"
@@ -23716,6 +23738,11 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "pending": {
+            "default": false,
+            "title": "Pending",
+            "type": "boolean"
           }
         },
         "required": [
@@ -30327,6 +30354,17 @@
         "title": "TriggerTemplate",
         "type": "object"
       },
+      "Trouble": {
+        "enum": [
+          "no_folder",
+          "refused",
+          "no_tool",
+          "slow",
+          "failed",
+          "unreachable"
+        ],
+        "type": "string"
+      },
       "TrustLevel": {
         "enum": [
           "trusted",
@@ -30577,7 +30615,7 @@
                 "items": {
                   "type": "string"
                 },
-                "maxItems": 19,
+                "maxItems": 20,
                 "type": "array"
               },
               {
@@ -53232,8 +53270,20 @@
     },
     "/v1/devices/pulse": {
       "get": {
-        "description": "How the owner's devices are doing right now, for the sidebar.",
+        "description": "How busy the owner's devices were at the last reading; ``fresh`` asks for a new one.",
         "operationId": "device_pulse_v1_devices_pulse_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "fresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Fresh",
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

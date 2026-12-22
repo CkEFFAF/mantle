@@ -107,20 +107,31 @@ export function mountDesk(host) {
   const gpuSummary = () => { const all = gpu.ready() ? [] : cells(); return all.length ? `GPU 空闲 ${all.filter(g => !busy(g)).length}/${all.length}` : gpu.summary() };
   const gpuNames = d => { const names = d.load?.gpus?.map(g => g.name).filter(Boolean) || [], list = names.length ? names : d.gpu_models || []; return [...new Set(list)].map(n => { const k = list.filter(x => x === n).length; return n.replace(/^NVIDIA (GeForce )?/, '') + (k > 1 ? ' ×' + k : '') }).join('、') };
   const gib = mb => (mb / 1024).toFixed(mb < 10240 ? 1 : 0);
+  const clockOf = at => new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  const taken = d => (d.load_at ? clockOf(d.load_at) + ' 更新' : '') + (d.load_error ? '，之后没有读到新的' : '');
+  const WHY = { no_folder: '这台设备还没有允许任何文件夹，旧版客户端因此不能读取显卡。在设备上运行 <code>mantle device allow 文件夹路径</code>，或把客户端更新到 0.2.2，然后点刷新。',
+    refused: '设备拒绝了这次读取，请检查它允许的文件夹。', no_tool: '设备上没有找到 nvidia-smi。', slow: '设备没有及时回答，稍后会再试。',
+    failed: 'nvidia-smi 没有给出读数，请在设备上运行一次看看。', unreachable: '连接中断，稍后会再试。' };
+  const gpuWhy = d => d.health === 'offline' ? '设备离线' : d.pending ? '正在读取…' : WHY[d.load_error] || '还没有读数';
   function gpuCard(d) {
     const all = d.load?.gpus || [], title = `<h5>${esc(d.name)}${all.length ? `<span class="pill ${all.every(busy) ? 'warn' : 'off'}">空闲 ${all.filter(g => !busy(g)).length}/${all.length}</span>` : ''}</h5>`;
     const line = g => `GPU ${g.index} · ${busy(g) ? '占用' : '空闲'} · ${Math.round(g.util_pct ?? 0)}%${g.mem_total_mb ? ` · ${gib(g.mem_used_mb || 0)} / ${gib(g.mem_total_mb)} GB` : ''}`;
-    if (!all.length) return `<section class="rsc">${title}<span class="small muted">${esc(gpuNames(d))}</span><span class="small muted">${d.health === 'offline' ? '设备离线' : '暂时没有取到占用'}</span></section>`;
-    if (all.length < 4) return `<section class="rsc">${title}${all.map(g => `<div class="rwin" title="${line(g)}"><div class="row"><span>${all.length > 1 ? 'GPU ' + g.index : esc(gpuNames(d))}</span><span class="num"><b>${Math.round(g.util_pct ?? 0)}%</b>${g.mem_total_mb ? `<em>显存 ${gib(g.mem_used_mb || 0)} / ${gib(g.mem_total_mb)} GB</em>` : ''}</span></div><div class="bar"><i style="width:${g.mem_total_mb ? Math.min(100, (g.mem_used_mb || 0) / g.mem_total_mb * 100) : g.util_pct ?? 0}%"></i></div></div>`).join('')}</section>`;
-    return `<section class="rsc">${title}<div class="gpus" style="--n:${Math.min(8, all.length)}">${all.map(g => `<span class="g-${busy(g) ? 'other' : 'free'}" title="${line(g)}" aria-label="${line(g)}"><b>${+g.index}</b><i style="--v:${Math.min(100, Math.max(g.util_pct ?? 0, g.mem_total_mb ? (g.mem_used_mb || 0) / g.mem_total_mb * 100 : 0))}%"></i></span>`).join('')}</div><span class="small muted">${esc(gpuNames(d))}</span></section>`;
+    if (!all.length) return `<section class="rsc">${title}<span class="small muted">${esc(gpuNames(d))}</span><span class="small muted">${gpuWhy(d)}</span></section>`;
+    const when = `<span class="small muted">${taken(d)}</span>`;
+    if (all.length < 4) return `<section class="rsc">${title}${all.map(g => `<div class="rwin" title="${line(g)}"><div class="row"><span>${all.length > 1 ? 'GPU ' + g.index : esc(gpuNames(d))}</span><span class="num"><b>${Math.round(g.util_pct ?? 0)}%</b>${g.mem_total_mb ? `<em>显存 ${gib(g.mem_used_mb || 0)} / ${gib(g.mem_total_mb)} GB</em>` : ''}</span></div><div class="bar"><i style="width:${g.mem_total_mb ? Math.min(100, (g.mem_used_mb || 0) / g.mem_total_mb * 100) : g.util_pct ?? 0}%"></i></div></div>`).join('')}${when}</section>`;
+    return `<section class="rsc">${title}<div class="gpus" style="--n:${Math.min(8, all.length)}">${all.map(g => `<span class="g-${busy(g) ? 'other' : 'free'}" title="${line(g)}" aria-label="${line(g)}"><b>${+g.index}</b><i style="--v:${Math.min(100, Math.max(g.util_pct ?? 0, g.mem_total_mb ? (g.mem_used_mb || 0) / g.mem_total_mb * 100 : 0))}%"></i></span>`).join('')}</div><span class="small muted">${esc(gpuNames(d))}</span>${when}</section>`;
   }
-  let pulseBusy = false;
+  const gpuNotes = () => pulse.filter(d => d.gpu_models?.length && !d.load?.gpus?.length).map(d => `<section><b style="overflow-wrap:anywhere">${esc(d.name)}</b> <span class="small muted">${esc(gpuNames(d))}</span><p class="small muted" style="margin:4px 0 0">${gpuWhy(d)}</p></section>`).join('');
+  let pulseBusy = false, pulseSoon = null, pulseTries = 0;
   async function readPulse(force) {
-    if (!document.querySelector('[data-resource-gpu],[data-live-gpu]') || !force && Date.now() - pulseAt < 15000) return;
-    pulseAt = Date.now(); pulseBusy = true;
-    const reply = await API.get('/v1/devices/pulse').catch(() => null);
-    pulseBusy = false;
+    if (!document.querySelector('[data-resource-gpu],[data-live-gpu]') || pulseBusy || !force && Date.now() - pulseAt < 15000) return;
+    clearTimeout(pulseSoon); pulseBusy = true;
+    if (force === true) { pulseTries = 0; if (pulseAt) { paint(); gpu.repaint() } }
+    const reply = await API.get('/v1/devices/pulse' + (force === true ? '?fresh=true' : '')).catch(() => null);
+    pulseBusy = false; pulseAt = Date.now();
     if (Array.isArray(reply?.items)) pulse = reply.items;
+    // A slow device answers after the page has its reply; look again shortly.
+    if (pulse.some(d => d.pending) && pulseTries++ < 8) pulseSoon = setTimeout(() => readPulse('again'), 3000); else { pulseTries = 0; pulseSoon = null }
     paint(); gpu.repaint();
   }
 
@@ -188,8 +199,8 @@ export function mountDesk(host) {
       s.timer = setTimeout(() => { paint(true); usage() }, Math.max(100, s.due - now));
     });
   }
-  const resources = { cards: () => pulse.filter(d => d.load?.gpus?.length), pins: () => ['ds', 'oc', 'gpu'].filter(k => S.pins[k]).map(pin).join(''), paint, usage };
-  document.addEventListener('visibilitychange', () => usage(true));
+  const resources = { cards: () => pulse.filter(d => d.load?.gpus?.length), pins: () => ['ds', 'oc', 'gpu'].filter(k => S.pins[k]).map(pin).join(''), paint, usage, read: readPulse, notes: gpuNotes, busy: () => pulseBusy || pulseSoon && pulse.some(d => d.pending) };
+  document.addEventListener('visibilitychange', () => usage('back'));
   const redo = () => { const b = document.querySelector('#xmWin [data-resource-body]'); if (b) b.innerHTML = tidy(); paint(true) };
   document.addEventListener('click', e => {
     if (e.target.closest('[data-resource-refresh]')) usage(true);

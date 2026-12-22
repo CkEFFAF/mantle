@@ -124,7 +124,7 @@ async function attributes() {
   await page.waitForTimeout(50)
   // The message is seen again whenever the page changes while it shows, for example still loading.
   assert.deepEqual([...new Set(await page.evaluate(() => window.said.splice(0)))], ['原型：对照'], 'detector works')
-  await page.evaluate(() => document.getElementById('control').remove())
+  await page.evaluate(() => document.getElementById('control')?.remove())
   await page.locator('#side [data-act="ws"][data-ws="learning"]').first().evaluate(b => b.click())
   await page.waitForTimeout(400)
   await scan('learning')

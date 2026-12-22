@@ -115,6 +115,12 @@ def _tools() -> dict[str, JsonObject]:
                 "metrics": [{"key": "m", "label": "Accuracy"}],
             },
         },
+        "research.doc.draft": {
+            "kind": "domain",
+            "name": "3DSSG",
+            "summary": "数据集划分",
+            "text": "# 3DSSG",
+        },
     }
 
 
@@ -146,7 +152,7 @@ async def _validate(
         await validate_proposal(conn, ctx, scope, "research." + name, args)
 
 
-async def test_all_twelve_only_validate_without_applying_operations(db: Database) -> None:
+async def test_every_tool_only_validate_without_applying_operations(db: Database) -> None:
     tools = _tools()
     assert set(tools) == WRITE_TOOLS
     async with db.tenant_transaction(ME) as conn:
@@ -172,7 +178,7 @@ async def test_every_referenced_object_requires_owner_and_identical_project(db: 
         short = tool.removeprefix("research.")
         with pytest.raises(CandidateNotFound):
             await _validate(db, short, args, ctx=THEM)
-        if short != "idea.create":
+        if short not in ("idea.create", "doc.draft"):  # These refer to nothing that exists.
             for owner, scope in ((ME, OTHER), (THEM, THEIR_SCOPE)):
                 with pytest.raises(CandidateNotFound):
                     await _validate(db, short, args, ctx=owner, scope=scope)

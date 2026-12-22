@@ -6,10 +6,10 @@ from uuid import UUID
 
 import pytest
 
+from mantle.gateway.device_loads import read_nvidia_smi
 from mantle.gateway.routes.device_overview import (
     InventorySummary,
     health,
-    read_nvidia_smi,
     summarize,
 )
 from mantle.substrate.shares_protocol import SharedDevice

@@ -75,6 +75,12 @@ EXAMPLES: dict[str, JsonObject] = {
     "research.test_eval.request": {"variant_id": ID, "run_id": ID, "reason": "private evidence"},
     "research.board.design": {"board_id": ID, "version": 1, "definition": {"charts": []}},
     "research.snapshot.create": {"kind": "table", "spec": {"rows": [ID]}},
+    "research.doc.draft": {
+        "kind": "domain",
+        "name": "3DSSG",
+        "summary": "数据集划分",
+        "text": "# 3DSSG\n训练集 $n=1061$",
+    },
 }
 
 
@@ -246,7 +252,7 @@ async def test_fail_closed_when_ungranted_external_wrong_class_or_no_invocation(
     assert not ToolRegistry(list(world.tools.values())).for_bot(ctx.bot)
     unnamed = replace(ctx, bot=replace(ctx.bot, tools=[]))
     # Dedicated research projects come with the reads and self-reminders (m32 §0.4).
-    assert world.offered(unnamed) == RESEARCH_READS | {"bot.remind"}
+    assert world.offered(unnamed) == RESEARCH_READS | {"bot.remind", "research.doc.draft"}
     legacy = f"{ROOT}/project:demo"
     old = replace(
         unnamed,

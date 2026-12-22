@@ -30,11 +30,13 @@ from mantle.fabric.links import DeviceLinks, DeviceSocket, SocketClosed
 from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.devices import PostgresDeviceRegistry, device_link_notifications
+from mantle.substrate.devices_protocol import Device
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.paths import PostgresPathStore
 from mantle.substrate.sync import PostgresDeviceSync
 from mantle.substrate.sync_protocol import Report
 
+from .device_loads import LoadReader
 from .path_sampling import PathSampler
 from .readiness import DatabaseProvider
 from .relay_keeper import RelayKeeper
@@ -289,11 +291,20 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
             sampler = PathSampler(links, clock, ids, app.state.path_locks)
             keeper = RelayKeeper(links, clock, ids, app.state.path_locks)
             app.state.relay_keeper = keeper
+            loads = app.state.device_loads = LoadReader(links, clock, ids)
             while True:
                 await asyncio.sleep(10)
                 try:
                     db = await app.state.databases.get()
                     if db is not None:
+                        registry = PostgresDeviceRegistry(db, PostgresEventLog(db, clock))
+
+                        async def find(
+                            owner: UUID, device: UUID, store: PostgresDeviceRegistry = registry
+                        ) -> Device | None:
+                            return await store.get(background_principal(owner).tenant(), device)
+
+                        await loads.tick(find)
                         await keeper.tick(PostgresPathStore(db))
                         await sampler.tick(PostgresPathStore(db))
                 except CONNECTION_ERRORS:
@@ -307,6 +318,7 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
                 sampling.cancel()
                 with suppress(asyncio.CancelledError):
                     await sampling
+                await app.state.device_loads.close()
             if monitor is not None:
                 monitor.cancel()
                 with suppress(asyncio.CancelledError):

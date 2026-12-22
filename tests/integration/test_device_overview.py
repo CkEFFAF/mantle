@@ -197,6 +197,17 @@ async def test_overview_and_summary(
         assert now_card["load"]["gpus"][0]["mem_used_mb"] == 2048
         assert [op for op, _ in asked] == ["system.info", "shell.exec"]
         assert asked[1][1]["argv"][0] == "nvidia-smi" and asked[1][1]["cwd"] == "/data"
+        assert now_card["load_at"] and now_card["load_error"] is None and not now_card["pending"]
+
+        # A failure keeps the last reading and says why there is nothing newer.
+        async def closed(owner_id: UUID, device_id: UUID, op: str, args: dict, **_: object):
+            return ResultPayload(ok=True, data={"allowed": []})
+
+        app.state.device_loads._folders.clear()
+        app.state.device_links.invoke = closed
+        clock.advance(timedelta(seconds=5))
+        (now_card,) = (await owner.get(PULSE + "?fresh=true")).json()["items"]
+        assert now_card["load_error"] == "no_folder" and now_card["load"]["gpus"]
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             conn.execute(
                 "UPDATE public.devices SET inventory = %s WHERE id = %s",

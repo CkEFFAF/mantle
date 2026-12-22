@@ -1,7 +1,7 @@
 /* m32 §§4.5–4.6. One read-only projection for the GPU tab, the assistant
  * and its pin. A worker reports at least once a minute; expire after two
  * heartbeats even if the next network read never completes. */
-const gpuLifetime = 120000, gpuInterval = 10000;
+const gpuLifetime = 120000, gpuInterval = 30000;
 let researchGpu = null;
 const gpuVisible = () => document.visibilityState === 'visible' &&
   !!document.querySelector('[data-live-gpu],[data-resource-gpu],[data-account-gpu]');
@@ -113,6 +113,8 @@ async function gpuLoad(s) {
 }
 function liveGpuBind(clock=Date) {
   const scope = liveResearchScope();
+  // What the devices measured comes with the resource view.
+  if (LIVE.on && !resourceView && gpuVisible()) void deskView().catch(()=>{});
   if (!LIVE.on || !scope || !scope.startsWith('user:'+LIVE.uid+'/domain:research/project:') ||
       !researchProjects.has(scope) || !gpuVisible()) { liveGpuReset(); return }
   if (gpuCurrent(researchGpu)) return;
@@ -122,8 +124,10 @@ function liveGpuBind(clock=Date) {
 }
 document.addEventListener('visibilitychange',()=>liveGpuBind());
 document.addEventListener('click',e=>{
-  if (e.target.closest('[data-live-gpu] [data-gpu-refresh],[data-resource-refresh]') && gpuCurrent(researchGpu))
-    void gpuLoad(researchGpu);
+  if (e.target.closest('[data-live-gpu] [data-gpu-refresh],[data-resource-refresh]')) {
+    if (gpuCurrent(researchGpu)) void gpuLoad(researchGpu);
+    if (e.target.closest('[data-gpu-refresh]')) resourceView?.read(true);
+  }
   if (!e.target.closest('#xmWin [data-gpu-open]')) return;
   const changed = S.ws!=='research';
   S.ws = 'research';
@@ -134,11 +138,11 @@ document.addEventListener('click',e=>{
   if (changed) void loadMessages(S.ws,S.conv[S.ws]);
 });
 
-// Without samples from experiments, the panel shows what the devices themselves report.
+// Devices without samples from an experiment show what they themselves reported.
 function gpuFromDevices(groups) {
-  if (!groups.size) for (const d of resourceView?.cards() || []) groups.set(d.id, d.load.gpus.map(g => {
+  for (const d of resourceView?.cards() || []) if (!groups.has(d.id)) groups.set(d.id, d.load.gpus.map(g => {
     const used = g.mem_used_mb || 0, util = g.util_pct ?? 0;
-    return {device:d.id,title:gpuLabel(d.name,'设备'),index:g.index,model:gpuLabel(g.name,'GPU'),state:util>=10||used>1500?'other':'free',util,used,total:g.mem_total_mb||0,live:true};
+    return {device:d.id,title:gpuLabel(d.name,'设备'),index:g.index,model:gpuLabel(g.name,'GPU'),state:util>=10||used>1500?'other':'free',util,used,total:g.mem_total_mb||0,live:true,at:d.load_at};
   }));
   return groups;
 }
@@ -155,6 +159,7 @@ function gpuDisplay() {
   const message = s.loading?'正在读取 GPU 状态…':s.failed?'GPU 状态不可用':'暂无在线设备的有效 GPU 采样';
   return {groups,message};
 }
+const gpuTime = at => new Date(at).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
 const gpuState = {me:'项目占用',free:'空闲',other:'占用'};
 const gpuCount = cards => '空闲 '+cards.filter(c=>c.state==='free').length+'/'+cards.length;
 const gpuMemory = c => (c.used/1024).toFixed(1)+' / '+(c.total/1024).toFixed(1)+' GiB';
@@ -177,18 +182,19 @@ function liveGpuPanel() {
   const {groups,message} = gpuDisplay();
   const body = [...groups.values()].map(cards=>`<section>
     <div class="row" style="flex-wrap:wrap"><b style="overflow-wrap:anywhere">${esc(cards[0].title)}</b>
-      <span class="small muted num">${gpuCount(cards)}</span></div>
-    <div style="overflow-x:auto"><div style="min-width:460px">${cards.map(c=>`<div class="gpurow">
+      <span class="small muted num">${gpuCount(cards)}${cards[0].at?' · '+gpuTime(cards[0].at)+' 更新':''}</span></div>
+    <div style="overflow-x:auto"><div style="min-width:400px">${cards.map(c=>`<div class="gpurow">
       <b class="num">GPU ${c.index}</b>
       <span class="small" style="color:var(${c.state==='free'?'--ok':c.state==='me'?'--accent':'--muted'})">${gpuState[c.state]}</span>
       <span title="${esc(c.model)}" style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${esc(c.model)}</span>
       <span class="bar"><i style="width:${c.util}%;background:var(${c.state==='me'?'--accent':'--faint'})"></i></span>
       <span class="small num" style="text-align:right">${c.util}% · ${gpuMemory(c)}</span></div>`).join('')}</div></div>
   </section>`).join('');
+  const notes = resourceView?.notes() || '', busy = !!researchGpu?.loading || !!resourceView?.busy();
   return `<div class="pad" data-live-gpu style="display:grid;grid-template-columns:minmax(0,1fr);gap:12px">
     <div class="row" style="flex-wrap:wrap"><b>${liveGpuSummary()}</b>
-      <button class="btn sm2" data-gpu-refresh ${gpuCurrent(researchGpu)&&!researchGpu.loading?'':'disabled'}>${ic('refresh',14)}刷新</button>
-    </div>${body||gpuEmpty(message)}</div>`;
+      <button class="btn sm2" data-gpu-refresh ${busy?'disabled':''}>${ic('refresh',14)}${busy?'读取中':'刷新'}</button>
+    </div>${body||notes?body+notes:gpuEmpty(message)}</div>`;
 }
 function gpuEmpty(message) {
   if (message.startsWith('正在读取')) return uiState('loading',message,{lines:3});

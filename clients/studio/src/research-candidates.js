@@ -7,6 +7,7 @@ const candidateTools = {
   'research.finding.update': '更新发现状态', 'research.claim.update': '核验论断', 'research.queue.submit': '提交到队列',
   'research.queue.reorder': '调整队列顺序', 'research.run.stop': '停止运行', 'research.baseline.register': '登记基线',
   'research.test_eval.request': '申请测试集评测', 'research.board.design': '修改看板', 'research.snapshot.create': '冻结快照',
+  'research.doc.draft': '起草文档',
 };
 function candidateValue(v, depth = 0) {
   if (v === null || typeof v !== 'object') return `<span>${esc(String(v)).slice(0, 2000)}</span>`;

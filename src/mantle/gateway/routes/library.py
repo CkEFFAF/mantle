@@ -17,6 +17,7 @@ from mantle.core.grants import GrantOperation
 from mantle.core.principal import PrincipalKind
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.settings import Settings
+from mantle.core.tenancy import TenantContext
 from mantle.files.objects import Staging, backend
 from mantle.files.service import Library, LibraryOverview, byte_range
 from mantle.substrate.library import PostgresLibraryStore
@@ -174,17 +175,24 @@ def _fail(error: LibraryError) -> NoReturn:
 
 
 async def open_library(request: Request, principal: CurrentPrincipal) -> Library:
+    via: Literal["session", "pat"] = "pat" if principal.kind is PrincipalKind.PAT else "session"
+    return await library_for(request, principal.tenant(), via)
+
+
+async def library_for(
+    request: Request, ctx: TenantContext, via: Literal["session", "pat"] = "session"
+) -> Library:
     state = request.app.state
     db = await identity_database(request)
     return Library(
         PostgresLibraryStore(db, state.library_clock),
         state.library_objects,
         state.library_staging,
-        principal.tenant(),
+        ctx,
         state.library_clock,
         state.library_ids,
         state.library_quota,
-        "pat" if principal.kind is PrincipalKind.PAT else "session",
+        via,
     )
 
 

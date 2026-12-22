@@ -10,7 +10,8 @@ const researchProposals = new Map([
   ['test_eval.request','申请测试集评测'],
 ].map(([tool,label,action])=>['research.'+tool,{label,action:'research.'+(action||tool)}]));
 researchProposals.set('bot.remind',{label:'Bot 自提醒',action:'research.archive.write'});
-const researchGrantNames = new Set([...researchReadTools,...researchProposals.keys()]);
+// Drafting a document comes with the project, like the readers; the owner decides on each draft.
+const researchGrantNames = new Set([...researchReadTools,'research.doc.draft',...researchProposals.keys()]);
 let researchPermissions = null;
 
 function livePermissionsReset() { researchPermissions = null }
@@ -65,7 +66,7 @@ function livePermissionsPanel() {
   if (!s || s.scope!==liveResearchScope() || s.owner!==LIVE.uid || s.loading)
     return wrap('<p class="muted" role="status">正在读取项目成员…</p>');
   const bots = [...s.bots.values()], draft=s.draft;
-  const header=`<div class="qhead" style="padding:0;flex-wrap:wrap"><span class="small muted">本项目默认提供想法、变体、搜索和反向链接查询。提案须由你确认。</span>
+  const header=`<div class="qhead" style="padding:0;flex-wrap:wrap"><span class="small muted">本项目默认提供想法、变体、搜索和反向链接查询，也可以起草文档。提案和草稿都由你确认。</span>
     <button class="btn sm2" data-grant-refresh ${draft?'disabled':''}>刷新</button></div>
     <p class="small" role="status">${esc(s.message)}</p>`;
   if (!bots.length) return wrap(header+(s.message?'':'<p class="muted">项目暂无 Bot。</p>'));

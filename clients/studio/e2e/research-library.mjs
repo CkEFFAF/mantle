@@ -31,8 +31,12 @@ const setup = `
       const url = new URL(path,'https://mantle.invalid')
       if (url.pathname.startsWith('/v1/research/')) {
         const scope = url.searchParams.get('scope')
+        if (scope===other && url.pathname==='/v1/research/candidates') return fixture.drafts ?? []
+        if (scope===other && url.pathname.startsWith('/v1/research/candidates/')) return {...fixture.drafts[0],proposal:{kind:'domain',
+          name:'3DSSG 划分',summary:'训练与验证场景数',text:'# 说明\\n训练 **1061** 个 <img src=x>'}}
         if (scope===other) return fixture.made ? url.pathname.endsWith('/docs') ? [fixture.made] : [] : []
         if (scope!==hub) throw new Error('scope')
+        if (url.pathname==='/v1/research/candidates') return []
         if (url.pathname==='/v1/research/queue') return {scope_id:hub,revision:0,queued:[],running:[],recent:[]}
         if (url.pathname==='/v1/research/docs') return docs
         if (url.pathname==='/v1/research/findings') return [fixture.invalid?{...finding,scope_id:other}:finding]
@@ -58,6 +62,13 @@ const setup = `
           fixture.made = {id:id(41),scope_id:body.scope,version:1,code:'D-01',entry_id:body.entry_id,kind:body.kind,summary:body.summary}
           return fixture.made
         }
+        if (path==='/v1/research/findings') return {id:id(42)}
+        if (path.endsWith('/apply')) {
+          if (!fixture.applied++) throw {status:422,details:{reason:'资料里已有同名文档，请让 Bot 换个名字'}}
+          fixture.drafts = []
+          return {applied:{doc_id:id(41),code:'D-01'}}
+        }
+        if (path.endsWith('/decide')) { fixture.drafts = []; return {} }
         throw new Error('post')
       }
       fixture.links.push({path,body})
@@ -102,7 +113,7 @@ const view = read('../src/library-view.js').replace('export function','function'
   const learningResearchPath = '', researchProjects = new Map(), researchRevision = () => true, activateLearning = null
   let learningRuntime = null
   libraryLoad = () => { libraryView ??= mountLibrary({API,LIVE,S,libraryChip,libraryTitle,esc,ic,hlq,uiState,toast,researchId,researchRevision,liveResearchScope,
-    liveResearchVariant,researchProjects,activateLearning,library:()=>researchLibrary,learning:()=>learningRuntime,chaptersPath:'',
+    liveResearchVariant,researchProjects,activateLearning,library:()=>researchLibrary,learning:()=>learningRuntime,chaptersPath:'',variants:()=>({ideas:new Map([[9,{slug:'light'}]]),variants:new Map([[1,{id:'v-1',idea_id:9,slug:'rgb',title:'仅颜色'}]])}),
     libraryKinds,libraryStates,libraryChecks,libraryTypes,libraryCurrent,libraryKey,libraryDoc,libraryRead,libraryFetch,libraryPaint}) }
 `
 const js = read('../src/app.js').replace('/*@LIVE@*/',()=>
@@ -216,6 +227,39 @@ try {
   assert.deepEqual(await page.evaluate(()=>fixture.writes.map(w=>[w.method,w.path.split('/').at(-1),w.body.text ?? w.body.kind])),
     [['POST','documents','先查显存'],['POST','docs','manual'],['PUT','text','先查显存。'],['POST','docs','manual']])
   await panel.locator('.kbi').waitFor()
+
+  // A Bot's draft waits in the library; it is read as a page and kept or dropped here.
+  const drafted = () => page.evaluate(()=>{ fixture.applied=0; fixture.writes=[]; fixture.drafts=[{id:'0000004b-0000-4000-8000-000000000000',scope_id:fixture.scope,
+    bot_id:'b',tool:'research.doc.draft',status:'pending',version:1,created_at:'2026-12-22T03:00:00Z'}] })
+  await drafted(); await refresh()
+  await panel.getByText('待你确认').waitFor()
+  await panel.locator('[data-kb=draft]').click()
+  await panel.getByRole('heading',{name:'3DSSG 划分'}).waitFor()
+  assert.equal(await panel.locator('.kbmd b').innerText(),'1061')
+  assert.equal(await panel.locator('.kbmd img').count(),0)
+  if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS + '/draft.png'})
+  await panel.getByRole('button',{name:'存进研究库'}).click()
+  await panel.getByText('资料里已有同名文档').waitFor()   // A draft that cannot be kept stays, with the reason.
+  await panel.getByRole('button',{name:'存进研究库'}).click()
+  await panel.getByText('待你确认').waitFor({state:'detached'})
+  await panel.locator('.kbi.on').waitFor()
+  assert.deepEqual(await page.evaluate(()=>fixture.writes.at(-1).body),{scope:await page.evaluate(()=>fixture.scope),version:1})
+  await drafted(); await refresh()
+  await panel.locator('[data-kb=draft]').click()
+  page.once('dialog',d => d.accept())
+  await panel.getByRole('button',{name:'不要'}).click()
+  await panel.getByText('待你确认').waitFor({state:'detached'})
+  assert.deepEqual(await page.evaluate(()=>[fixture.writes.at(-1).path.split('/').at(-1),fixture.writes.at(-1).body.status]),['decide','rejected'])
+
+  // A new finding can name the experiment it rests on.
+  await panel.locator('[data-kb=new]').first().click()
+  await dialog.locator('[data-make=finding]').click()
+  await dialog.locator('[name=title]').fill('颜色更稳')
+  await dialog.locator('[name=proof]').selectOption({label:'light / rgb · 仅颜色'})
+  if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS + '/finding.png'})
+  await dialog.getByRole('button',{name:'保存'}).click()
+  await dialog.waitFor({state:'detached'})
+  assert.deepEqual(await page.evaluate(()=>fixture.writes.at(-1).body.evidence),[{kind:'variant',id:'v-1'}])
   assert.deepEqual(errors,[])
   console.log('PASS research library: snapshots, Markdown, forms, links, manual, search, conflicts, project isolation')
 } finally {
