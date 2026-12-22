@@ -486,6 +486,9 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 ## 6. 部署方法（线上服务器）
 
+- **当前线上（2026-12-22）**：`mantle-cloud:studio-0105-01402f6`，迁移头 `0105`，静态根 `/var/www/mantle-studio-0105-01402f6`（资料库分布式存放、Agent 模型选择、实验看板重做、界面间距与图示）。上一版 `studio-0104-0e564dc` / `0104`。有文件只存在设备上时，降级到 0104 会被迁移拒绝，须先取回原件。
+- **设备客户端 0.3.5**：0.3.3 起自动更新；VPS服务器与云服务器已自动升到 0.3.5，其余仍是 0.3.0 或更早，须手动装一次（`/root/mantle-build-client-0.3.5/`，Linux 运行 `sh update-client.sh`，Windows 用 pip 装两个 wheel）。客户端签名私钥在开发机 `~/.local/share/mantle-release/client-signing.key`，不进仓库；丢失后已装设备不再接受更新，须备份。
+- **发布脚本**在开发机 `~/.local/share/mantle-tools/`：`e2e4.sh`（浏览器套件）、`half.sh`（单测）、`it.sh`（服务器集成）、`ship2.sh 旧版本 迁移头 降级目标`（打包、上传、演练），随后在服务器运行 `cutover.sh 新版本 旧版本`。备份测试需要 `pg_dump`，在服务器用 `/root/mantle-itest/pg.sh` 运行；`test_events_store` 须单独运行。
 - 2026-12-22 起线上运行 `mantle-cloud:studio-0104-a53b762`，迁移头 `0104`（Bot 改动的文件与弹窗、@设备、论文列表 pipeline 图，见 [0015 §5.1](../specs/0015-group-collaboration.md)）。上一版 `studio-0104-3663245`（Agent 额度、顶栏入口、Bot 设备与权限设置）。
 - 设备客户端 0.3.2 安装包和 `update-client.sh` 在服务器 `/root/mantle-build-client-0.3.2/`。云服务器和 VPS服务器已更新，其余设备待更新后才有逐行差异与 Agent 额度。集成分片并行时 `test_events_store` 会受其他库的事务影响，须单独复跑。
 - 开发机也登记为设备「VPS服务器」（账号 `workspace`，脚本 `~/.local/bin/mantle-vps start|stop|status`，日志 `~/.local/state/mantle-vps/log`）。Claude 适配器为 `~/.local/share/mantle-agents` 里的 `@agentclientprotocol/claude-agent-acp`，经 `CLAUDE_CODE_EXECUTABLE` 使用该机 CLI。开机自启须由账号本人加 crontab。
