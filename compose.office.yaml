@@ -14,7 +14,7 @@ services:
         condition: service_started
 
   office-preview:
-    image: gotenberg/gotenberg:9.8.0@sha256:5467aaf0bb2a8b296b589a388bc7fd2a0b245fd71e63a64bb42baba63cbf3914
+    image: gotenberg/gotenberg:9.16.0@sha256:bb1516dc41ef6cfdea4a38101db56613d21238c6e7bd4cc0066c054a83634c1d
     networks: [office-preview]
     mem_limit: 1g
     cpus: 2
