@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import httpx2
+
 from mantle.core.protocol import IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.papers_protocol import (
@@ -40,6 +42,7 @@ from mantle.substrate.papers_protocol import (
 )
 
 from .arxiv import Fetched, FetchFailed, fetch_arxiv
+from .formulas import SECONDS, Formula, KeyRejected, read_formulas, simpletex
 from .paper_blocks import Unreadable, build, check
 from .paper_worker import load
 
@@ -138,8 +141,17 @@ def _collect(folder: Path) -> Output:
 # Where each worker stage sits on the one progress bar the reader sees.
 _SPAN: dict[str, tuple[Stage, float, float]] = {
     "extract": ("extract", 0.25, 0.6),
-    "structure": ("structure", 0.6, 0.95),
+    "structure": ("structure", 0.6, 0.8),
 }
+
+
+type Recognize = Callable[[bytes, str], Awaitable[Formula | None]]
+"""(picture, the reader's key) → the formula; raises ``KeyRejected``."""
+
+
+async def recognize_formula(picture: bytes, key: str) -> Formula | None:
+    async with httpx2.AsyncClient(timeout=SECONDS, follow_redirects=False) as client:
+        return await simpletex(picture, key, client=client)
 
 
 @dataclass
@@ -150,6 +162,7 @@ class Papers:
     load_file: LoadFile | None = None
     fetch: Fetch = fetch_arxiv
     engine: Engine = run_engine
+    recognize: Recognize = recognize_formula
 
     async def add(
         self,
@@ -231,6 +244,7 @@ class Papers:
             attempts = [a for a in raw if isinstance(a, dict)][:10] if isinstance(raw, list) else []
             if error := output.data.get("error"):
                 raise Unreadable(str(error))
+            attempts += await self._formulas(ctx, output, note)
             await note("save", 0.96)
             parsed = self._parsed(output, paper)
         except (Unreadable, FetchFailed) as error:
@@ -250,6 +264,44 @@ class Papers:
         if attempts:
             attempts[-1] = {**attempts[-1], "seconds": seconds}
         await self.store.finish(ctx, paper_id, parsed, self.now(), attempts=tuple(attempts))
+
+    async def _formulas(
+        self, ctx: TenantContext, output: Output, note: Callable[[Stage, float], Awaitable[None]]
+    ) -> list[JsonObject]:
+        """Turn the pictures of displayed formulas into LaTeX when the reader has a key for it."""
+        items = output.data.get("items")
+        found = {
+            str(x["image"]): x
+            for x in (items if isinstance(items, list) else [])
+            if isinstance(x, dict) and x.get("kind") == "equation" and not x.get("latex")
+            if x.get("image") is not None and str(x["image"]) in output.images
+        }
+        key = await self.store.formula_key(ctx) if found else None
+        if key is None:
+            return []
+        last = 0.8
+
+        async def done(n: int, total: int) -> None:
+            nonlocal last
+            if (at := round(0.8 + 0.15 * n / total, 2)) - last >= 0.03:
+                last = at
+                await note("structure", at)
+
+        try:
+            read = await read_formulas(
+                {
+                    k: (output.images[k], str(x["number"]) if x.get("number") else None)
+                    for k, x in found.items()
+                },
+                lambda picture: self.recognize(picture, key),
+                done,
+            )
+        except KeyRejected:
+            return [{"route": "formulas", "result": "key_rejected", "total": len(found)}]
+        for k, formula in read.items():
+            found[k]["latex"] = formula.latex
+            found[k]["confidence"] = round(formula.confidence, 2)
+        return [{"route": "formulas", "result": "ok", "done": len(read), "total": len(found)}]
 
     def _parsed(self, output: Output, paper: Paper) -> Parsed:
         try:

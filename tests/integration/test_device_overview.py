@@ -166,6 +166,42 @@ async def test_overview_and_summary(
         assert now_card["measured"] and now_card["load"]["cpu_pct"] == 12
         assert now_card["load"]["gpus"][0]["util_pct"] == 97 and "extra" not in str(now_card)
         assert asked == [(OWNER.user_id, DEVICE, "system.status")]
+
+        # An older client cannot report its load; its NVIDIA cards are read with nvidia-smi.
+        async with registry_db.tenant_transaction(OWNER) as conn:
+            had = await conn.fetchval("SELECT inventory FROM public.devices WHERE id = $1", DEVICE)
+        gpus = {"accelerators": {"gpus": [{"model": "NVIDIA GeForce RTX 3090"}]}}
+        with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            conn.execute(
+                "UPDATE public.devices SET inventory = %s WHERE id = %s", (json.dumps(gpus), DEVICE)
+            )
+
+        async def old(owner_id: UUID, device_id: UUID, op: str, args: dict, **_: object):
+            asked.append((op, args))
+            if op == "system.info":
+                return ResultPayload(ok=True, data={"allowed": ["/data"]})
+            line = "0, NVIDIA GeForce RTX 3090, 61, 2048, 24576, 70\n"
+            return ResultPayload(ok=True, data={"exit_code": 0, "stdout_tail": line})
+
+        class OldLinks(Links):
+            invoke = staticmethod(old)
+
+            def online(self, owner_id: UUID, device_id: UUID) -> frozenset[str]:
+                return frozenset({"shell"})
+
+        asked.clear()
+        app.state.device_links, app.state.device_loads = OldLinks(), None
+        for _ in range(2):
+            (now_card,) = (await owner.get(PULSE)).json()["items"]
+        assert now_card["measured"] is False and now_card["load"]["cpu_pct"] is None
+        assert now_card["load"]["gpus"][0]["mem_used_mb"] == 2048
+        assert [op for op, _ in asked] == ["system.info", "shell.exec"]
+        assert asked[1][1]["argv"][0] == "nvidia-smi" and asked[1][1]["cwd"] == "/data"
+        with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            conn.execute(
+                "UPDATE public.devices SET inventory = %s WHERE id = %s",
+                (had if isinstance(had, str) else json.dumps(had), DEVICE),
+            )
         del app.state.device_links
         # A steady heartbeat is no news; a late one is.
         clock.advance(timedelta(seconds=20))

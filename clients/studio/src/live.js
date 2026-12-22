@@ -1117,9 +1117,9 @@ function dutyForge() {
         chapters.some(c => c.id === t.subject.chapter_id)));
       const state = task?.status === 'running' ? 'run' : task?.status === 'done' ? 'done' : 'queue';
       return `<li class="lane ${state}"><span class="lnum">${state === 'done' ? ic('check',14) : state === 'run' ? '<span class="dotpulse"></span>' : lane + 1}</span>
-        <div class="lmain"><div class="row"><b>${n}</b><span class="pill2">${DUTY_STATE[task?.status] || (team[r] ? '已分配' : '未分配')}</span>
+        <div class="lmain"><div class="row"><span class="lduty"><b>${n}</b><small class="muted">${d}</small></span>${task ? `<span class="pill2">${DUTY_STATE[task.status] || '—'}</span>` : ''}
         <label class="agsel"><span class="sr-only">${n}由谁做</span><select data-act="fgAgent" data-r="${r}">${dutyOptions(team[r])}</select></label></div>
-        <p class="small muted">${d}</p>${r === 'outline' ? chapters.filter(c => c.status === 'outline').map(dutyOutline).join('') : ''}</div></li>`;
+        ${r === 'outline' ? chapters.filter(c => c.status === 'outline').map(dutyOutline).join('') : ''}</div></li>`;
     }).join('')}</ol>
     <div class="rcard"><b>${ic('history',14)} 协作记录 · 全部学习空间</b><ul class="fglog">${DUTY.tasks.map(dutyLog).join('') || '<li>暂无协作记录</li>'}</ul>
     <p class="small muted">点击 Bot 可引用到私聊草稿。反馈只记录到该 Bot 的记忆，批准大纲需单独操作。</p></div></div>`;

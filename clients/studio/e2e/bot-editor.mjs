@@ -68,7 +68,9 @@ function report(bot) {
       {kind:'native',profile:'chat'},
     devices:agent?[{id:host,name:'工作站',preferred:true,allowed:true,online:true}]:[],
     tools:[{name:'read',source:'explicit',action_class:'read'},
-      {name:'workspace.docs',source:'workspace',action_class:'record.write'}],
+      {name:'workspace.docs',source:'workspace',action_class:'record.write'},
+      // Classes of the built-in tools, and one a later server may add: the card still opens.
+      {name:'task.create',source:'default',action_class:'task.write'},{name:'later.tool',source:'default',action_class:'later.class'}],
     skills:[{name:'<img data-skill>',source:'builtin',pinned:true}],
     connectors:[...grants.values()].filter(g=>g.bot_id===bot.id).flatMap(g=>g.tools.map(tool=>({
       workspace_id:spaces[0].id,connector_id:g.connector_id,name:'外部笔记',tool,action_class:'read',decision:'ask',
@@ -324,6 +326,7 @@ try {
   await open();
   assert.match(preview('memberships'),/research · 主工作面/);
   assert.match(preview('catalog'),/工作面补充workspace.docs/);
+  assert.match(preview('catalog'),/task\.create[^]*later\.tool/);
   assert.ok(q('#botpop [data-preview=catalog] [title=写记录]'));
   assert.equal(q('#botpop [data-activity-badge]').textContent,'3');
   assert.match(preview('mounted'),/<img data-skill> · 内置 · 置顶/);

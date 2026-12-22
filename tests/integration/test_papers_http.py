@@ -43,6 +43,7 @@ def clean(migrated_database: DatabaseUrls, group_db: Database) -> Iterator[None]
             "DELETE FROM public.tasks WHERE owner_id = ANY(%s::uuid[])",
             "DELETE FROM public.conversations WHERE owner_id = ANY(%s::uuid[])",
             "DELETE FROM public.bots WHERE owner_id = ANY(%s::uuid[])",
+            "DELETE FROM public.paper_settings WHERE owner_id = ANY(%s::uuid[])",
             "DELETE FROM public.papers WHERE owner_id = ANY(%s::uuid[])",
             "DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[]) AND kind = 'agent'",
             "DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[]) AND kind = 'project'",
@@ -95,15 +96,33 @@ async def test_papers_over_http(
         AsyncClient(base_url=origin, transport=transport) as stranger,
         asyncio.timeout(60),
     ):
-        while await app.state.databases.get() is None:
+        while (db := await app.state.databases.get()) is None:
             await asyncio.sleep(0.01)
+        db.action_keys = app.state.secrets.data_key  # Otherwise given only with m4 or m5.
         link = {"link": "https://arxiv.org/abs/2004.03967"}
+        formula = "/v1/papers/formula-key"
+        assert (await owner.get(formula)).status_code == 401
+        assert (await owner.put(formula, json={"key": None})).status_code == 401
         assert (await owner.get("/v1/papers")).status_code == 401
         assert (await owner.post("/v1/papers", json=link)).status_code == 401
         mine, theirs = await login(owner, OWNER), await login(stranger, STRANGER)
         assert (await owner.post("/v1/papers", json=link)).status_code == 403
         for bad in ({}, {"link": "nope"}, {"entry_id": str(uuid4())}, {**link, "x": 1}):
             assert (await owner.post("/v1/papers", json=bad, headers=mine)).status_code == 422
+        key = "synthetic-formula-key-0001"
+        assert (await owner.put(formula, json={"key": key})).status_code == 403
+        for wrong in ({}, {"key": "short"}, {"key": key + " x"}, {"key": key, "x": 1}):
+            reply = await owner.put(formula, json=wrong, headers=mine)
+            assert reply.status_code == 422 and key not in reply.text
+        saved = await owner.put(formula, json={"key": f" {key} "}, headers=mine)
+        assert saved.json() == {"configured": True}
+        assert (await owner.get(formula)).json() == {"configured": True}
+        assert (await stranger.get(formula)).json() == {"configured": False}
+        assert (await stranger.put(formula, json={"key": None}, headers=theirs)).status_code == 200
+        assert (await owner.get(formula)).json() == {"configured": True}
+        assert (await owner.put(formula, json={"key": None}, headers=mine)).json() == {
+            "configured": False
+        }
         made = await owner.post("/v1/papers", json=link, headers=mine)
         assert made.status_code == 201 and made.json()["paper"]["parse_status"] == "pending"
         again = await owner.post("/v1/papers", json=link, headers=mine)

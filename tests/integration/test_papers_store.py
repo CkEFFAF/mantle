@@ -9,10 +9,12 @@ from uuid import UUID
 import psycopg
 import pytest
 from conftest import DatabaseUrls, psycopg_url
+from pydantic import SecretBytes
 from test_group_store import OWNER, STRANGER
 from test_group_store import group_db as group_db
 
 from mantle.core.clock import SystemClock
+from mantle.core.secrets import KeyRing
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
@@ -82,6 +84,10 @@ async def papers_db(group_db: Database, migrated_database: DatabaseUrls) -> Asyn
                 "DELETE FROM public.papers WHERE owner_id=ANY(%s::uuid[])", ([OWNER, STRANGER],)
             )
             conn.execute("DELETE FROM admin.jobs WHERE kind='paper.parse'")
+            conn.execute(
+                "DELETE FROM public.paper_settings WHERE owner_id=ANY(%s::uuid[])",
+                ([OWNER, STRANGER],),
+            )
 
 
 @pytest.fixture(params=("fake", pytest.param("postgres", marks=pytest.mark.integration)))
@@ -275,6 +281,35 @@ async def test_marks_are_checked_versioned_and_private(store: PaperStore) -> Non
     assert [m.id for m in await store.marks(ME, key)] == [note.id]
     await store.delete_mark(ME, note.id)
     assert await store.marks(ME, key) == []
+
+
+async def test_the_formula_key_is_private_and_sealed(
+    store: PaperStore, request: pytest.FixtureRequest
+) -> None:
+    db = None
+    if isinstance(store, PostgresPaperStore):
+        db = request.getfixturevalue("papers_db")
+        db.action_keys = KeyRing(SecretBytes(b"k" * 32), {})
+    try:
+        assert await store.formula_key(ME) is None
+        await store.save_formula_key(ME, "synthetic-formula-key-1", NOW)
+        await store.save_formula_key(ME, "synthetic-formula-key-2", NOW)
+        assert await store.formula_key(ME) == "synthetic-formula-key-2"
+        assert await store.formula_key(THEM) is None
+        await store.save_formula_key(THEM, None, NOW)
+        assert await store.formula_key(ME) == "synthetic-formula-key-2"
+        if db is not None:
+            async with db.tenant_transaction(ME) as conn:
+                kept = str(await conn.fetchval("SELECT formula_key FROM public.paper_settings"))
+            assert "synthetic" not in kept
+            ring, db.action_keys = db.action_keys, KeyRing(SecretBytes(b"o" * 32), {})
+            assert await store.formula_key(ME) is None  # Another instance key: ask again.
+            db.action_keys = ring
+        await store.save_formula_key(ME, None, NOW)
+        assert await store.formula_key(ME) is None
+    finally:
+        if db is not None:
+            db.action_keys = None
 
 
 async def test_queue_order_edit_and_reading_state(store: PaperStore) -> None:

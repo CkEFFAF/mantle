@@ -65,7 +65,7 @@ EXPORTED: Mapping[str, str] = MappingProxyType(
 
 NOT_EXPORTED: Mapping[str, str] = MappingProxyType(
     {
-        "access_tokens token_grants device_enrollment_tokens device_invitations chat_invitations": (
+        "access_tokens token_grants paper_settings device_enrollment_tokens device_invitations chat_invitations": (
             "sign-in and invitation secrets"
         ),
         "groups group_members": "belongs to the group, not to one person",

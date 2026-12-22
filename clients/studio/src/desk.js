@@ -36,11 +36,11 @@ export function mountDesk(host) {
       if (!['opencode_go', 'deepseek'].includes(row?.kind)) continue;
       if (!researchId(row.account_id) || seen.has(row.account_id) || typeof row.label !== 'string') throw new Error();
       seen.add(row.account_id);
-      if (row.kind === 'opencode_go') { oc.push({ label: row.label, windows: usageWindows(row.windows) }); continue }
+      if (row.kind === 'opencode_go') { oc.push({ id: row.account_id, label: row.label, windows: usageWindows(row.windows) }); continue }
       const hours = Array.isArray(row.hours) && row.hours.length === 24 && row.hours.every(h => priceNames.has(h)) ? row.hours : [];
       const balances = (row.balances || []).filter(b => typeof b?.currency === 'string' && /^[a-z]{3}$/i.test(b.currency) && typeof b.total === 'string' && /^-?\d{1,18}(\.\d+)?$/.test(b.total))
         .map(b => ({ currency: b.currency.toUpperCase(), total: b.total, at: time(b.observed_at) }));
-      ds.push({ label: row.label, hours, balances, period: row.period, next: row.next_switch_at, days: /^\d+(\.\d+)?$/.test(row.days_left) ? Math.round(+row.days_left) : null });
+      ds.push({ id: row.account_id, label: row.label, hours, balances, period: row.period, next: row.next_switch_at, days: /^\d+(\.\d+)?$/.test(row.days_left) ? Math.round(+row.days_left) : null });
     }
     return { ds, oc };
   }
@@ -54,49 +54,74 @@ export function mountDesk(host) {
   const money = b => `${b.currency === 'CNY' ? '¥' : b.currency === 'USD' ? '$' : ''}${b.total} ${b.currency}`;
   function priceCard(card) {
     const known = period(card) !== '未更新' && card.next, other = card.period === 'peak' ? '低谷' : '高峰';
-    return `<section class="rsc" data-resource-card="ds"><h5>${esc(card.label)} <span class="pill ${card.period === 'peak' ? 'warn' : 'off'}">${period(card)}</span></h5>
+    return `<section class="rsc" data-resource-card="ds"><h5>${esc(card.label)} <span class="pill ${card.period === 'peak' ? 'warn' : 'off'}">${period(card)}</span>${pinb('ds')}</h5>
       ${known ? `<div class="rbig"><b class="num">${esc(left(card.next))}</b><span class="muted">后切换为${other}（${esc(time(card.next, { hour: '2-digit', minute: '2-digit' }))}）</span></div>` : ''}
       ${strip(card)}${card.hours.length ? '<div class="row small muted"><span>0:00</span><span>橙色 = 高峰</span><span>24:00</span></div>' : ''}
       ${card.balances.map(b => `<div class="row" title="更新于 ${esc(b.at)}"><span class="muted">余额</span><span class="num">${money(b)}${card.days != null ? ` · 约 ${card.days} 天` : ''}</span></div>`).join('') || '<span class="small muted">暂无余额数据</span>'}</section>`;
   }
   function goCard(card) {
     const near = card.windows.some(w => w.warn && !expired(w.reset));
-    return `<section class="rsc" data-resource-card="oc"><h5>${esc(card.label)}${near ? ' <span class="pill warn">接近上限</span>' : ''}</h5>${card.windows.map(w => {
+    return `<section class="rsc" data-resource-card="oc"><h5>${esc(card.label)}${near ? ' <span class="pill warn">接近上限</span>' : ''}${pinb('oc')}</h5>${card.windows.map(w => {
       const gone = w.percent == null || expired(w.reset);
       return `<div class="rwin${w.warn && !gone ? ' warn' : ''}"${w.observed ? ` title="更新于 ${esc(time(w.observed))}"` : ''}><div class="row"><span>${w.label}</span><span class="num${gone ? ' small muted' : ''}">${
         w.percent == null ? '暂无数据' : gone ? '已重置，等新数据' : `<b>${w.percent}%</b>${w.reset ? `<em>${esc(left(w.reset))}后重置</em>` : ''}`}</span></div><div class="bar ${w.warn && !gone ? 'warn' : ''}"><i style="width:${gone ? 0 : Math.min(100, w.percent)}%"></i></div></div>`;
     }).join('') || '<span class="small muted">暂无窗口数据</span>'}</section>`;
   }
-  // No account yet: the card itself, drawn faintly, with the way to fill it.
-  const ghostCard = key => `<div class="rghost" aria-hidden="true">${key === 'ds' ? `<span class="strip">${'<i></i>'.repeat(24)}</span><i></i><i></i>` : goWindows.map(w => `<div class="row"><span>${w[1]}</span><span>—</span></div><div class="bar"><i></i></div>`).join('')}</div>
-    <div class="row"><span class="small muted">暂无账户数据</span><button class="btn sm2" data-act="mOpen" data-s="models">接入账户</button></div>`;
-  function cards(key) {
-    const s = current(), list = s?.[key];
-    if (list?.length) return list.map(key === 'ds' ? priceCard : goCard).join('');
-    if (s?.failed) return uiAuto('读取失败', { compact: true, icon: 'chart' });
-    return !s || s.loading && !s.read ? uiAuto('正在读取…', { compact: true }) : ghostCard(key);
+  // Accounts without a quota of their own: what they cost and carried since the month began.
+  function plainCard(a) {
+    const u = a.usage, cost = Object.entries(u?.cost || {}).filter(([, v]) => +v > 0).map(([k, v]) => `${k === 'cny' ? '¥' : k === 'usd' ? '$' : ''}${(+v).toFixed(2)}${['cny', 'usd'].includes(k) ? '' : ' ' + k.toUpperCase()}`).join(' + ');
+    return `<section class="rsc" data-resource-card="acc"><h5>${esc(a.label)}${a.status === 'ok' || a.status === 'unchecked' ? '' : ' <span class="pill warn">需要检查</span>'}</h5>
+      <div class="rbig"><b class="num">${cost || (u ? big((u.input_tokens || 0) + (u.output_tokens || 0)) : '0')}</b><span class="muted">${cost ? '本月估算费用' : 'token · 本月'}</span></div>${u ? `<div class="row small muted"><span>${u.requests} 次请求${u.errors ? ` · ${u.errors} 次失败` : ''}</span></div>` : ''}</section>`;
   }
+  const big = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
+  // What the panel shows and in which order is the user's own choice, kept in this browser.
+  let choice = load('res.view', null), editing = false;
+  if (!choice || typeof choice.off !== 'object' || !Array.isArray(choice.order)) choice = { off: {}, order: [] };
+  const gpuDevices = () => gpu.ready() ? [] : pulse.filter(d => d.load?.gpus?.length || d.gpu_models?.length);
+  function entries() {
+    const s = current() || { ds: [], oc: [], more: [] };
+    const all = [...s.oc.map(c => ['acc:' + c.id, c.label, 'OpenCode Go · 订阅额度', () => goCard(c)]), ...s.ds.map(c => ['acc:' + c.id, c.label, 'DeepSeek · 余额与时段', () => priceCard(c)]),
+      ...(s.more || []).map(a => ['acc:' + a.id, a.label, (ADAPTER[a.adapter] || a.adapter) + ' · 本月用量', () => plainCard(a)]),
+      ...(gpu.ready() ? [['gpu', '项目 GPU', '当前科研项目', () => `<section class="rsc">${gpu.mini()}</section>`]] : gpuDevices().map(d => ['dev:' + d.id, d.name, gpuNames(d), () => gpuCard(d)]))]
+      .map(([key, name, kind, draw]) => ({ key, name, kind, draw, gpu: !key.startsWith('acc:') }));
+    const at = e => { const i = choice.order.indexOf(e.key); return i < 0 ? 1e3 : i };
+    return all.map((e, i) => [e, i]).sort((a, b) => at(a[0]) - at(b[0]) || a[1] - b[1]).map(x => x[0]);
+  }
+  const ADAPTER = { anthropic: 'Anthropic', openai: 'OpenAI', openai_compat: '兼容接口' };
+  function cards(kind) {
+    const s = current(), mine = entries().filter(e => e.gpu === (kind === 'gpu')), shown = mine.filter(e => !choice.off[e.key]);
+    if (kind === 'gpu') return shown.map(e => e.draw()).join('') || (mine.length ? '' : pulseAt && !pulseBusy ? `<p class="small muted rnone">${gpu.ready() ? '' : '没有带 GPU 的设备在线。'}</p>` : uiAuto('正在读取…', { compact: true }));
+    if (s?.failed) return uiAuto('读取失败', { compact: true, icon: 'chart' });
+    if (!s || s.loading && !s.read) return uiAuto('正在读取…', { compact: true });
+    return shown.map(e => e.draw()).join('') || (mine.length ? '' : '<div class="row"><span class="small muted">暂无账户数据</span><button class="btn sm2" data-act="mOpen" data-s="models">接入账户</button></div>');
+  }
+  const chooser = () => `<p class="small muted">勾选要显示的内容，用箭头调整顺序。</p>${[[false, '模型提供商'], [true, 'GPU 设备']].map(([g, name]) => {
+    const all = entries().filter(e => e.gpu === g);
+    return `<section class="xm-sec"><h4>${name}</h4>${all.map((e, i) => `<div class="rpick"><label><input type="checkbox" data-res-show="${e.key}" ${choice.off[e.key] ? '' : 'checked'}><span><b>${esc(e.name)}</b><small>${esc(e.kind)}</small></span></label>
+      <button class="iconbtn sm" data-res-up="${e.key}" ${i ? '' : 'disabled'} aria-label="上移 ${esc(e.name)}">${ic('up', 14)}</button></div>`).join('') || `<p class="small muted rnone">${g ? '没有发现带 GPU 的设备。' : '还没有接入模型账户。'}</p>`}${g ? '' : '<button class="link" data-act="mOpen" data-s="models" style="align-self:flex-start">接入或管理账户</button>'}</section>`;
+  }).join('')}`;
 
   // GPU: the project's own feed knows who uses a card; without one, what the devices measured last.
   const busy = g => (g.util_pct ?? 0) >= 10 || (g.mem_used_mb ?? 0) > 1500;
-  const cells = () => pulse.flatMap(d => (d.load?.gpus || []).map(g => ({ ...g, on: d.name })));
+  const cells = () => pulse.filter(d => !choice.off['dev:' + d.id]).flatMap(d => d.load?.gpus || []);
   const gpuSummary = () => { const all = gpu.ready() ? [] : cells(); return all.length ? `GPU 空闲 ${all.filter(g => !busy(g)).length}/${all.length}` : gpu.summary() };
-  function gpuBody() {
-    if (gpu.ready() || !cells().length) return gpu.mini();
-    return pulse.filter(d => d.load?.gpus?.length).map(d => {
-      const all = d.load.gpus, free = all.filter(g => !busy(g)).length;
-      return `<div class="row small"><b style="overflow-wrap:anywhere">${esc(d.name)}</b><span class="muted num">空闲 ${free}/${all.length}</span></div><div class="gpus" style="--n:${Math.max(4, Math.min(8, all.length))}">${all.map(g => {
-        const label = `GPU ${g.index} · ${busy(g) ? '占用' : '空闲'} · ${Math.round(g.util_pct ?? 0)}%${g.mem_total_mb ? ` · ${((g.mem_used_mb || 0) / 1024).toFixed(1)} / ${(g.mem_total_mb / 1024).toFixed(0)} GB` : ''}`;
-        return `<span class="g-${busy(g) ? 'other' : 'free'}" title="${label}" aria-label="${label}"><b>${+g.index}</b><i style="--v:${Math.min(100, g.util_pct ?? 0)}%"></i></span>`;
-      }).join('')}</div>`;
-    }).join('') + '<div class="row"><span class="small muted">实线 = 占用，虚线 = 空闲</span><button class="link" data-gpu-open>GPU 详情</button></div>';
+  const gpuNames = d => { const names = d.load?.gpus?.map(g => g.name).filter(Boolean) || [], list = names.length ? names : d.gpu_models || []; return [...new Set(list)].map(n => { const k = list.filter(x => x === n).length; return n.replace(/^NVIDIA (GeForce )?/, '') + (k > 1 ? ' ×' + k : '') }).join('、') };
+  const gib = mb => (mb / 1024).toFixed(mb < 10240 ? 1 : 0);
+  function gpuCard(d) {
+    const all = d.load?.gpus || [], title = `<h5>${esc(d.name)}${all.length ? `<span class="pill ${all.every(busy) ? 'warn' : 'off'}">空闲 ${all.filter(g => !busy(g)).length}/${all.length}</span>` : ''}</h5>`;
+    const line = g => `GPU ${g.index} · ${busy(g) ? '占用' : '空闲'} · ${Math.round(g.util_pct ?? 0)}%${g.mem_total_mb ? ` · ${gib(g.mem_used_mb || 0)} / ${gib(g.mem_total_mb)} GB` : ''}`;
+    if (!all.length) return `<section class="rsc">${title}<span class="small muted">${esc(gpuNames(d))}</span><span class="small muted">${d.health === 'offline' ? '设备离线' : '暂时没有取到占用'}</span></section>`;
+    if (all.length < 4) return `<section class="rsc">${title}${all.map(g => `<div class="rwin" title="${line(g)}"><div class="row"><span>${all.length > 1 ? 'GPU ' + g.index : esc(gpuNames(d))}</span><span class="num"><b>${Math.round(g.util_pct ?? 0)}%</b>${g.mem_total_mb ? `<em>显存 ${gib(g.mem_used_mb || 0)} / ${gib(g.mem_total_mb)} GB</em>` : ''}</span></div><div class="bar"><i style="width:${g.mem_total_mb ? Math.min(100, (g.mem_used_mb || 0) / g.mem_total_mb * 100) : g.util_pct ?? 0}%"></i></div></div>`).join('')}</section>`;
+    return `<section class="rsc">${title}<div class="gpus" style="--n:${Math.min(8, all.length)}">${all.map(g => `<span class="g-${busy(g) ? 'other' : 'free'}" title="${line(g)}" aria-label="${line(g)}"><b>${+g.index}</b><i style="--v:${Math.min(100, Math.max(g.util_pct ?? 0, g.mem_total_mb ? (g.mem_used_mb || 0) / g.mem_total_mb * 100 : 0))}%"></i></span>`).join('')}</div><span class="small muted">${esc(gpuNames(d))}</span></section>`;
   }
+  let pulseBusy = false;
   async function readPulse(force) {
-    if (!document.querySelector('[data-resource-gpu]') || !force && Date.now() - pulseAt < 15000) return;
-    pulseAt = Date.now();
+    if (!document.querySelector('[data-resource-gpu],[data-live-gpu]') || !force && Date.now() - pulseAt < 15000) return;
+    pulseAt = Date.now(); pulseBusy = true;
     const reply = await API.get('/v1/devices/pulse').catch(() => null);
-    if (!Array.isArray(reply?.items)) return;
-    pulse = reply.items; paint();
+    pulseBusy = false;
+    if (Array.isArray(reply?.items)) pulse = reply.items;
+    paint(); gpu.repaint();
   }
 
   function pin(key) {
@@ -115,10 +140,9 @@ export function mountDesk(host) {
     } else { label = gpuSummary(); content = `<span class="small">${esc(label)}</span>` }
     return `<button class="chip rpin" data-act="xmWin" data-w="res" data-resource-pin="${key}" ${key === 'gpu' ? 'data-resource-gpu' : ''} title="${esc(label)}" aria-label="${esc(label)}">${content}</button>`;
   }
-  const body = pinb => `<div class="xm-win-b scroll"><div class="row small muted"><span>点图钉可以钉到顶栏</span><button class="btn sm2" data-resource-refresh>${ic('refresh', 13)}刷新</button></div>
-    <section class="xm-sec"><h4>DeepSeek · 直连 API ${pinb('ds')}</h4><div data-resource-list="ds">${cards('ds')}</div></section>
-    <section class="xm-sec"><h4>OpenCode Go · 订阅 ${pinb('oc')}</h4><div data-resource-list="oc">${cards('oc')}</div></section>
-    <section class="xm-sec"><h4>GPU ${pinb('gpu')}</h4><div data-resource-gpu data-resource-devices>${gpuBody()}</div></section></div>`;
+  const tidy = () => editing ? chooser() : `<section class="xm-sec"><h4>模型提供商</h4><div data-resource-list="acc">${cards('acc')}</div></section>
+    <section class="xm-sec"><h4>GPU ${pinb('gpu')}</h4><div data-resource-gpu data-resource-devices>${cards('gpu')}</div><button class="link" data-gpu-open style="align-self:flex-start">GPU 详情</button></section>`;
+  const body = () => `<div class="xm-win-b scroll" data-resource-body>${tidy()}</div>`;
   function paint(usage = false) {
     for (const old of document.querySelectorAll('#top [data-resource-pin]')) {
       const key = old.dataset.resourcePin;
@@ -128,23 +152,34 @@ export function mountDesk(host) {
       if (focused) document.querySelector(`[data-resource-pin="${key}"]`)?.focus({ preventScroll: true });
     }
     const devices = document.querySelector('#xmWin [data-resource-devices]');
-    if (devices) devices.innerHTML = gpuBody();
+    if (devices) devices.innerHTML = cards('gpu');
     if (!usage) return;
-    for (const list of document.querySelectorAll('#xmWin [data-resource-list]')) list.innerHTML = cards(list.dataset.resourceList);
+    for (const list of document.querySelectorAll('#xmWin [data-resource-list]')) list.innerHTML = cards('acc');
     const button = document.querySelector('#xmWin [data-resource-refresh]');
     if (button) button.disabled = !!current()?.loading;
   }
+  // The other model accounts have no quota card; the server's own count says what they used.
+  async function others(known) {
+    try {
+      const rest = (await API.get('/v1/providers')).filter(a => researchId(a?.id) && typeof a.label === 'string' && !known.some(k => k.id === a.id) && !['opencode_go', 'deepseek'].includes(a.adapter));
+      if (!rest.length) return [];
+      const now = new Date(), from = new Date(now.getFullYear(), now.getMonth(), 1);
+      const used = await API.get('/v1/usage?' + new URLSearchParams({ group_by: 'provider', from: from.toISOString(), to: new Date(+now + 1000).toISOString() })).catch(() => null);
+      return rest.map(a => ({ id: a.id, label: a.label, adapter: a.adapter, status: a.status, usage: used?.items?.find(u => u.key === a.id) }));
+    } catch { return [] }
+  }
   function usage(force = false) {
-    if (!LIVE.on || document.visibilityState !== 'visible' || !document.querySelector('[data-resource-list],[data-resource-pin]')) return;
+    if (!LIVE.on || document.visibilityState !== 'visible' || !document.querySelector('[data-resource-body],[data-resource-pin],[data-live-gpu]')) return;
     void readPulse(force);
     let s = current();
-    if (!s) s = live = { owner: LIVE.uid, ds: [], oc: [], due: 0 };
+    if (!s) s = live = { owner: LIVE.uid, ds: [], oc: [], more: [], due: 0 };
     if (s.loading || !force && Date.now() < s.due) return;
     s.loading = true; clearTimeout(s.timer);
     if (force) paint(true);
-    void API.get('/v1/usage/cards?' + new URLSearchParams({ tz: zone(), ...(force ? { fresh: 'true' } : {}) })).then(rows => {
-      if (s === current()) Object.assign(s, readCards(rows), { failed: false });
-    }).catch(() => { s.ds = []; s.oc = []; s.failed = true }).finally(() => {
+    void API.get('/v1/usage/cards?' + new URLSearchParams({ tz: zone(), ...(force ? { fresh: 'true' } : {}) })).then(async rows => {
+      const read = readCards(rows);
+      if (s === current()) Object.assign(s, read, { failed: false }, { more: await others([...read.ds, ...read.oc]) });
+    }).catch(() => { s.ds = []; s.oc = []; s.more = []; s.failed = true }).finally(() => {
       if (s !== current()) return;
       s.loading = false; s.read = true;
       paint(true);
@@ -153,9 +188,23 @@ export function mountDesk(host) {
       s.timer = setTimeout(() => { paint(true); usage() }, Math.max(100, s.due - now));
     });
   }
-  const resources = { pins: () => ['ds', 'oc', 'gpu'].filter(k => S.pins[k]).map(pin).join(''), paint, usage };
+  const resources = { cards: () => pulse.filter(d => d.load?.gpus?.length), pins: () => ['ds', 'oc', 'gpu'].filter(k => S.pins[k]).map(pin).join(''), paint, usage };
   document.addEventListener('visibilitychange', () => usage(true));
-  document.addEventListener('click', e => { if (e.target.closest('[data-resource-refresh]')) usage(true) });
+  const redo = () => { const b = document.querySelector('#xmWin [data-resource-body]'); if (b) b.innerHTML = tidy(); paint(true) };
+  document.addEventListener('click', e => {
+    if (e.target.closest('[data-resource-refresh]')) usage(true);
+    if (e.target.closest('[data-res-edit]')) { editing = !editing; pet(); if (!editing) usage() }
+    const up = e.target.closest('[data-res-up]')?.dataset.resUp;
+    if (!up) return;
+    const all = entries(), i = all.findIndex(x => x.key === up), above = all.findLastIndex((x, n) => n < i && x.gpu === all[i].gpu);
+    if (above >= 0) { all.splice(above, 0, ...all.splice(i, 1)); choice.order = all.map(x => x.key); save('res.view', choice); redo(); document.querySelector(`#xmWin [data-res-up="${up}"]`)?.focus() }
+  });
+  document.addEventListener('change', e => {
+    const key = e.target.dataset?.resShow;
+    if (!key) return;
+    if (e.target.checked) delete choice.off[key]; else choice.off[key] = 1;
+    save('res.view', choice); paint(true); gpu.repaint();
+  });
 
   // 小墨 --------------------------------------------------------------------------------------
   const BUBS = [['ask', '问一句', 'chat'], ['res', '资源', 'gauge'], ['focus', '专注', 'focus'], ['appr', '审批', 'check'], ['note', '通知', 'bell'], ['more', '更多', 'plus']];
@@ -215,7 +264,7 @@ export function mountDesk(host) {
   const pinb = k => `<button class="pinb" data-act="pin" data-k="${k}" aria-pressed="${!!S.pins[k]}" aria-label="${S.pins[k] ? '从顶栏取下' : '钉到顶栏'}" title="${S.pins[k] ? '从顶栏取下' : '钉到顶栏'}">${ic('pin', 15)}</button>`;
   const acts = p => `<div class="acts">${p.acts.map(([l, cls], i) => `<button class="btn ${cls}" data-act="resolve" data-id="${p.id}" data-i="${i}">${l}</button>`).join('')}</div>`;
   const WINDOWS = {
-    res: () => head('资源') + body(pinb),
+    res: () => head('资源').replace('<button class="iconbtn"', `${editing ? '' : `<button class="iconbtn" data-resource-refresh aria-label="刷新" title="刷新">${ic('refresh', 15)}</button>`}<button class="btn sm2 ${editing ? 'primary' : ''}" data-res-edit>${editing ? '完成' : '自定义'}</button><button class="iconbtn"`) + body(),
     appr() {
       const items = S.pending.filter(p => p.kind !== 'info');
       return head('审批与审阅') + `<div class="xm-win-b scroll">${items.map(p => `<div class="item"><div class="top2">${av(p.by, 1)}<span class="kind ${p.kind}">${p.k}</span><span class="small muted">${esc(BOT[p.by]?.n || '群聊')} · ${esc(WS[p.ws]?.name || '工作面')}</span></div>

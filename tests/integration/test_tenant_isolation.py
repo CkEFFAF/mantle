@@ -905,6 +905,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "notes",
                 "reading_state",
                 "save_reading_state",
+                "formula_key",
+                "save_formula_key",
             )
         }
         | {  # test_learning_visuals_store.py

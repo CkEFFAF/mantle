@@ -16,6 +16,7 @@ import pypdfium2 as pdfium  # type: ignore[import-untyped]
 import pypdfium2.raw as raw  # type: ignore[import-untyped]
 
 from .paper_blocks import Raw, RawPaper, Unreadable
+from .paper_inline import Glyph, bare, mark, stored
 
 MAX_PAGES = 300
 SCALE = 2.4
@@ -48,6 +49,7 @@ class Line:
     column: int = 0
     lead: float = 0  # The first letter's size: a superscript mark is not a section number.
     top: float = 0  # The largest letter: small capitals hide a heading's real size.
+    rich: str = ""  # The text with its variables marked (paper_inline).
 
     @property
     def height(self) -> float:
@@ -64,6 +66,7 @@ class _Char:
     box: Box
     size: float
     font: int
+    base: float
 
 
 def _chars(page: pdfium.PdfPage, height: float, fonts: dict[str, int]) -> list[_Char]:
@@ -95,7 +98,11 @@ def _chars(page: pdfium.PdfPage, height: float, fonts: dict[str, int]) -> list[_
             length = raw.FPDFText_GetFontInfo(handle, i, buffer, 256, ctypes.byref(flags))
             name = buffer.raw[: max(0, length - 1)].decode("latin-1") if length else ""
             code = 0x2D if raw.FPDFText_IsHyphen(handle, i) == 1 else code
-            out.append(_Char(chr(code), box, round(size, 1), fonts.setdefault(name, len(fonts))))
+            across, up = ctypes.c_double(), ctypes.c_double()
+            found = raw.FPDFText_GetCharOrigin(handle, i, ctypes.byref(across), ctypes.byref(up))
+            base = height - up.value if found else box[3] - 0.2 * size
+            font = fonts.setdefault(name, len(fonts))
+            out.append(_Char(chr(code), box, round(size, 1), font, base))
     finally:
         text.close()
     return out
@@ -113,6 +120,7 @@ def _lines(page: int, chars: list[_Char], fonts: list[str]) -> list[Line]:
     typical = Counter(c.size for c in solid).most_common(1)[0][0] or 10
     rows: list[list[_Char]] = []
     current: list[_Char] = []
+    level: _Char | None = None  # The last letter of ordinary size.
     for c in chars:
         if not c.c.strip():
             continue
@@ -123,11 +131,16 @@ def _lines(page: int, chars: list[_Char], fonts: list[str]) -> list[Line]:
                 min(last.box[3], c.box[3]) - max(last.box[1], c.box[1])
                 > 0.3 * min(last.box[3] - last.box[1], c.box[3] - c.box[1])
             )
+            if not same and level is not None and max(c.size, last.size) <= level.size:
+                # A subscript under a superscript misses it, but not the letter both belong to.
+                same = level.box[1] - 1 <= middle <= level.box[3] + 1 and c.box[0] > level.box[0]
             gap = c.box[0] - last.box[2]
             if not same or gap > 1.6 * typical or gap < -3 * typical:
                 rows.append(current)
-                current = []
+                current, level = [], None
         current.append(c)
+        if level is None or c.size >= 0.86 * level.size:
+            level = c
     rows.append(current)
     out = []
     for row in rows:
@@ -156,6 +169,12 @@ def _lines(page: int, chars: list[_Char], fonts: list[str]) -> list[Line]:
                 math,
                 top=max(c.size for c in letters),
                 lead=row[0].size,
+                rich=mark(
+                    [Glyph(c.c, c.box[0], c.box[2], c.base, c.size, fonts[c.font]) for c in row],
+                    text,
+                )
+                .translate(_LIGATURES)
+                .strip(),
             )
         )
     return _join(out, typical)
@@ -180,6 +199,7 @@ def _join(lines: list[Line], typical: float) -> list[Line]:
                 if len(line.text) > len(last.text):
                     last.size, last.bold = line.size, line.bold
                 last.text += space + line.text
+                last.rich += space + line.rich
                 last.top = max(last.top, line.top)
                 last.box = (min(last.box[0], line.box[0]), min(last.box[1], line.box[1]),
                             max(last.box[2], line.box[2]), max(last.box[3], line.box[3]))  # fmt: skip
@@ -371,9 +391,7 @@ class _Reader:
         for x in items:
             if x.kind in ("para", "reference"):
                 x.text = re.sub(r"\s+", " ", x.text).strip()
-            # In stored text a dollar opens a formula; this route has none.
-            x.text = x.text.replace("$", "\\$")
-            x.caption = x.caption.replace("$", "\\$")
+            x.text, x.caption = stored(x.text), stored(x.caption)
         paper.items = [x for x in items if x.kind != "para" or re.search(r"\w{2}", x.text)]
         return paper
 
@@ -471,12 +489,12 @@ class _Reader:
             return
         if open_para is None or open_para.kind != "para" or open_para.bbox is None:
             items.append(
-                Raw("para", text, page=p.number, bbox=line.box, confidence=self._trust(line))
+                Raw("para", line.rich, page=p.number, bbox=line.box, confidence=self._trust(line))
             )
             return
         same_place = open_para.page == p.number and open_para.bbox[3] <= line.box[3] + 2
         gap = line.box[1] - open_para.bbox[3] if same_place else 0
-        ended = bool(_ENDS.search(open_para.text))
+        ended = bool(_ENDS.search(bare(open_para.text)))
         bullet = bool(re.match(r"^(?:[•◦▪–·]|\d{1,2}[.)]|\([a-z\d]\))\s", text))
         short = same_place and right - open_para.bbox[2] > 0  # replaced below
         short = self._last_right < right - 25
@@ -489,7 +507,7 @@ class _Reader:
         )
         if new and not (not ended and not same_place and not bullet):
             items.append(
-                Raw("para", text, page=p.number, bbox=line.box, confidence=self._trust(line))
+                Raw("para", line.rich, page=p.number, bbox=line.box, confidence=self._trust(line))
             )
         else:
             self._append(open_para, line)
@@ -510,10 +528,11 @@ class _Reader:
 
     @staticmethod
     def _append(item: Raw, line: Line) -> None:
-        if re.search(r"[a-z]-$", item.text) and line.text[:1].islower():
-            item.text = item.text[:-1] + line.text
+        text = line.rich if item.kind == "para" else line.text
+        if re.search(r"[a-z]-$", item.text) and text[:1].islower():
+            item.text = item.text[:-1] + text
         else:
-            item.text += " " + line.text
+            item.text += " " + text
         if item.page == line.page and item.bbox is not None and line.box[1] >= item.bbox[1] - 2:
             item.bbox = _union(item.bbox, line.box)
 
@@ -551,7 +570,9 @@ class _Reader:
                 region = below if below and (not above or below[1] - box[3] < 25) else above
                 if below and above and (above[3] - above[1]) > 1.6 * (below[3] - below[1]):
                     region = above if box[1] - above[3] < below[1] - box[3] else below
-            text = caption[0].text[m.end() :]
+            first, cut = caption[0], m.end()
+            # The name of a figure holds no variable, so both forms begin alike.
+            text = (first.rich if first.rich[:cut] == first.text[:cut] else first.text)[cut:]
             whole = Raw("para", text)
             for x in caption[1:]:
                 self._append(whole, x)
@@ -602,7 +623,14 @@ class _Reader:
                         number = found[2]
                 taken.update(id(x) for x in group)
                 left, right = self._span(p, line, box)
-                region = (left, box[1] - 4, right, box[3] + 4)
+                own = {id(x) for x in group}
+                beside = [
+                    x.box for x in lines if id(x) not in own and x.box[0] < right > left < x.box[2]
+                ]
+                # A little air around it, but no strip of the lines above and below.
+                top = max((b[3] for b in beside if b[3] <= box[1] + 5), default=box[1] - 4)
+                foot = min((b[1] for b in beside if b[1] >= box[3] - 5), default=box[3] + 4)
+                region = (left, max(box[1] - 4, top - 1), right, min(box[3] + 4, foot + 1))
                 out.append(
                     (
                         n,

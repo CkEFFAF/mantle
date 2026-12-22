@@ -23,8 +23,8 @@ const papers = [paper(2, 'Small Paper ' + evil), paper(3, 'Waiting Paper', { par
   parse_stage: 'extract', parse_progress: .4, structure_version: 0 })]
 const blocks = [
   block(0, 'heading', 's-1', 'Method', { section_no: '1', level: 1 }),
-  block(1, 'para', 's-1.p1', 'We minimise $x^2$ as in Eq. (1) ' + evil, { translation: '我们最小化 $x^2$。' + evil }),
-  block(2, 'equation', 'eq-1', '', { latex: 'E = mc^2', number: '1' }),
+  block(1, 'para', 's-1.p1', 'We minimise $x^2$ as in Eq. (1) ' + evil, { translation: '我们最小化 $x^2$ 和 $p_{\\theta}$。' + evil }),
+  block(2, 'equation', 'eq-1', '', { latex: 'E = mc^2', number: '1', media_id: id(70) }),
   block(3, 'para', 's-1.p2', 'A second paragraph nobody has translated.'),
 ]
 const mark = (n, kind, more) => ({ id: id(n), paper_id: id(2), anchor: 's-1.p1', kind, start: 0, end: 11, quote: 'We minimise',
@@ -43,8 +43,15 @@ try {
   const page = await browser.newPage({ offline: true, serviceWorkers: 'block', viewport: { width: 1600, height: 1000 } })
   page.setDefaultTimeout(6500)
   const errors = [], sent = []
-  let down = false
+  let down = false, keyed = false
   page.on('pageerror', e => errors.push(e.message))
+  // A browser add-on that puts its own button over any selection.
+  await page.addInitScript(() => document.addEventListener('mouseup', () => {
+    window.addon = (window.addon || 0) + 1
+    document.documentElement.append(document.createElement('addon-bar'))
+  }))
+  const thread = id(80), talk = []
+  const say = (author_kind, text) => { talk.push({ id: id(81 + talk.length), author_kind, status: 'complete', content: [{ type: 'text', text }] }); return talk.at(-1) }
   await page.route('**/*', async route => {
     const r = route.request(), url = new URL(r.url()), path = url.pathname
     if (url.origin !== origin) return route.abort()
@@ -54,11 +61,20 @@ try {
       return route.fulfill({ body: readFileSync(file), contentType: type[name.split('.').pop()],
         headers: name === 'index.html' ? { 'Content-Security-Policy': csp } : {} })
     }
+    if (path.startsWith('/v1/conversations/' + thread)) {
+      if (r.method() === 'GET') return route.fulfill({ json: talk })
+      sent.push([r.method(), path, r.postDataJSON()])
+      if (path.endsWith('/keep')) return route.fulfill({ json: {} })
+      const m = say('user', r.postDataJSON().content[0].text)
+      say('bot', '再看 s-1.p2。')
+      return route.fulfill({ status: 201, json: m })
+    }
     if (!path.startsWith('/v1/papers')) return route.fulfill({ json: json[path] ?? [] })
     if (down) return route.fulfill({ status: 503, json: { error: { code: 'unavailable' } } })
     const rest = path.slice('/v1/papers'.length), body = r.postDataJSON?.()
     if (r.method() !== 'GET') sent.push([r.method(), rest, body])
     if (rest === '') return route.fulfill({ json: papers.map(row) })
+    if (rest === '/formula-key') { if (r.method() === 'PUT') { if (body.key === 'bad') return route.fulfill({ status: 422, json: {} }); keyed = !!body.key } return route.fulfill({ json: { configured: keyed } }) }
     if (rest === '/notes') return route.fulfill({ json: [] })
     if (!rest.startsWith('/' + id(2))) return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } })
     const sub = rest.slice(37)
@@ -68,6 +84,12 @@ try {
     if (sub === '/marks' && r.method() === 'GET') return route.fulfill({ json: marks })
     if (sub === '/marks') { marks.push(mark(21, 'comment', body)); return route.fulfill({ status: 201, json: marks.at(-1) }) }
     if (sub === '/marks/' + id(20)) { Object.assign(marks[0], body, { version: 2 }); return route.fulfill({ json: marks[0] }) }
+    if (sub.startsWith('/media/')) return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="40"/>' })
+    if (sub === '/ask') {
+      const m = say('user', `关于《Small Paper》 ${body.anchor}「${body.quote}」：${body.question}`)
+      say('bot', '**要点**：\n- 最小化 $x^2$ ' + evil + '\n- 依据 s-1.p1\n\n$$E = mc^2$$')
+      return route.fulfill({ json: { conversation_id: thread, message_id: m.id } })
+    }
     if (sub === '/delegate') {
       papers[0] = { ...papers[0], assist: { translate: { status: 'running', done: 1, total: 2, bot: '论文解析员', at: new Date().toISOString() } } }
       return route.fulfill({ status: 202, json: papers[0] })
@@ -79,6 +101,21 @@ try {
   const root = page.locator('[data-papers="paper"]')
   await root.getByText('2 篇').waitFor()
   await root.getByText('提取文字与图表 40%').waitFor()
+  // The key for formula recognition is written, never shown.
+  await root.locator('[data-pa="formulaKey"]').click()
+  const dlg = page.locator('dialog.pdlg')
+  await dlg.locator('[name=key]').fill('bad')
+  await dlg.locator('.primary').click()
+  await dlg.getByText('重新复制').waitFor()
+  await dlg.locator('[name=key]').fill('synthetic-formula-key')
+  await dlg.locator('.primary').click()
+  await dlg.waitFor({ state: 'detached' })
+  await root.locator('[data-pa="formulaKey"]').click()
+  await dlg.getByText('已保存，填写新的会替换').waitFor()
+  assert.equal(await dlg.locator('[name=key]').inputValue(), '')
+  await dlg.locator('[data-drop]').click()
+  await dlg.waitFor({ state: 'detached' })
+  assert.deepEqual(sent.filter(x => x[1] === '/formula-key').map(x => x[2].key), ['bad', 'synthetic-formula-key', null])
   await root.locator('[data-paper-search]').fill('small')
   assert.equal(await root.locator('.prow').count(), 1)
   await root.locator('.prow').click()
@@ -121,12 +158,94 @@ try {
   const asked = sent.filter(x => x[1].endsWith('/delegate') && x[2].task === 'translate')
   assert.equal(asked.length, 2)
   assert.equal(asked[1][2].whole, true)
+  // The formula is text to select; its picture and its LaTeX are both at hand.
+  await root.locator('#p-eq-1').hover()
+  await root.locator('#p-eq-1 [data-pa="picture"]').click()
+  await root.locator('#p-eq-1 .eqimg img').waitFor()
+  await root.locator('#p-eq-1 [data-pa="picture"]').click()
+  await root.locator('#p-eq-1 .katex-display').waitFor()
+
+  // Selecting text: only the reader's own bar shows, whatever an add-on tries.
+  const shot = name => process.env.SHOTS && page.screenshot({ path: process.env.SHOTS + '/' + name + '.png' })
+  await page.locator('[data-act=fsOn][data-pid=paper]').last().click()
+  const chat = page.locator('.pchat')
+  await chat.waitFor()
+  assert.equal(await chat.evaluate(x => x.classList.contains('float')), false)
+  await chat.getByText('问问这篇论文').waitFor()
+  await shot('paper-chat-empty')
+  const select = async where => {
+    const at = await root.locator(where).evaluate(x => { const r = document.createRange(); r.selectNodeContents(x); const all = [...r.getClientRects()].filter(b => b.width > 8); return [all[0].left + 1, all[0].top + all[0].height / 2, all.at(-1).right - 1, all.at(-1).top + all.at(-1).height / 2] })
+    await page.mouse.move(at[0], at[1]); await page.mouse.down(); await page.mouse.move(at[2], at[3], { steps: 6 }); await page.mouse.up()
+  }
+  const heard = await page.evaluate(() => window.addon || 0)
+  await select('[data-text="s-1.p2"]')
+  const bar = page.locator('#ppick')
+  await bar.waitFor()
+  assert.equal(await page.evaluate(() => window.addon || 0), heard)
+  await page.evaluate(() => { document.documentElement.append(document.createElement('addon-late')); document.body.append(document.createElement('addon-body')) })
+  await page.waitForFunction(() => ['addon-late', 'addon-body'].every(x => getComputedStyle(document.querySelector(x)).display === 'none'))
+  await shot('paper-select')
+  await bar.locator('[data-v="ask"]').click()
+  assert.equal(await page.locator('#askans').count(), 0)
+  await chat.locator('.pcrefs').getByText('A second paragraph').waitFor()
+  await page.waitForFunction(() => !document.querySelector('[data-outsider]'))
+
+  // A formula in the translation reaches the question as LaTeX, not as the pieces it is drawn from.
+  await select('#p-s-1\\.p1 .zh .pm:last-of-type')
+  await bar.locator('[data-v="ask"]').click()
+  assert.equal(await chat.locator('.pcrefs .pcq').count(), 2)
+  await chat.locator('textarea').fill('为什么')
+  await chat.locator('textarea').press('Enter')
+  await chat.locator('.pca li .katex').waitFor()
+  const asked1 = sent.find(x => x[1].endsWith('/ask'))[2]
+  assert.equal(asked1.anchor, 's-1.p2'); assert.equal(asked1.quote, 'A second paragraph nobody has translated.')
+  assert.match(asked1.question, /^为什么\n> s-1\.p1「\$p_\{\\theta\}\$」$/)
+  assert.equal(await chat.locator('.pca img').count(), 0)
+  await chat.locator('.pca .katex-display').waitFor()
+  await shot('paper-chat')
+
+  // Later questions stay in the same thread; the answer points back into the text.
+  await chat.locator('textarea').fill('还有呢')
+  await chat.locator('.send').click()
+  await chat.locator('.pca').nth(1).locator('.pref').click()
+  assert.deepEqual(sent.find(x => x[1] === '/v1/conversations/' + thread + '/messages')[2], { content: [{ type: 'text', text: '还有呢' }] })
+  await chat.locator('[data-v="keep"]').click()
+  await chat.getByText('已存为会话').waitFor()
+
+  // The same chat as a window: dragged by its head, sized from its corner, and back beside the text.
+  await chat.locator('[data-v="mode"]').click()
+  const from = await chat.boundingBox(), hold = [from.x + from.width * .55, from.y + 20]
+  await page.mouse.move(...hold); await page.mouse.down(); await page.mouse.move(hold[0] - 200, hold[1] - 120, { steps: 5 }); await page.mouse.up()
+  const moved = await chat.boundingBox()
+  assert.ok(Math.abs(moved.x - from.x + 200) < 3 && Math.abs(moved.y - from.y + 120) < 3, JSON.stringify([from, moved]))
+  await shot('paper-float')
+  await chat.locator('textarea').fill('半句话')
+  await root.locator('[data-pa="zh"]').click()
+  assert.equal(await chat.locator('textarea').inputValue(), '半句话')
+  await root.locator('[data-pa="zh"]').click()
+  await chat.locator('[data-v="mode"]').click()
+  assert.equal(await chat.evaluate(x => x.parentElement.className), 'rbody')
+  await chat.locator('[data-v="close"]').click()
+  assert.equal(await chat.count(), 0)
+  await root.locator('[data-pa="chat"]').click()
+  assert.equal(await chat.locator('.pca').count(), 2)
+  await page.locator('[data-act=fsOff][data-pid=paper]').click()
+  assert.equal(await chat.count(), 0)
 
   // Leaving and returning keeps the reader; an outage keeps the last text on screen.
   down = true
   await page.locator('.ws-list [data-ws="daily"]').click()
   await page.locator('.ws-list [data-ws="research"]').click()
   await root.getByText('我们最小化').waitFor()
+  down = false
+  // After a reload the thread is still there.
+  await page.reload()
+  await root.locator('.prow').first().click()
+  await root.locator('.katex').first().waitFor()
+  await root.locator('[data-pa="chat"]').click()
+  await chat.locator('.pca').nth(1).waitFor()
+  assert.deepEqual(await chat.locator('.pcme p').allTextContents(), ['为什么', '还有呢'])
+  assert.equal(await chat.locator('.pcme .pcq').count(), 2)
   assert.equal(await page.evaluate(() => window.hacked), undefined)
   assert.deepEqual(errors, [])
   console.log('Paper reader browser checks passed')

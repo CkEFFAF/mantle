@@ -5,6 +5,8 @@ const actionLabels={
   'job.move':'调整作业','trigger.create':'创建触发器','agent.elevate':'提升 Agent 权限',
   'share.outside_project':'跨项目共享',
   spend:'产生费用',delete:'删除','device.share':'共享设备',
+  // Tools have a few classes of their own that no permission rule names.
+  'task.write':'写任务',ask:'向你提问','files.read':'读文件',agent:'调用 Agent',network:'访问网络',
 };
 const skillSource={builtin:'内置',user:'个人',imported:'导入'};
 const dutyLabels={
@@ -33,16 +35,16 @@ function capabilitySections(report, bot, owner, esc) {
   const names=new Map(workspaces.map(w=>[w.id,w.title]));
   check(devices,d=>uuid(d.id) && validText(d.name) &&
     [d.preferred,d.allowed,d.online].every(b=>typeof b==='boolean'));
-  check(tools,t=>validText(t.name) && Object.hasOwn(actionLabels,t.action_class) &&
+  check(tools,t=>validText(t.name) && validText(t.action_class) &&
     ['explicit','workspace','default'].includes(t.source));
-  check(skills,s=>validText(s.name) && Object.hasOwn(skillSource,s.source) && typeof s.pinned==='boolean');
+  check(skills,s=>validText(s.name) && validText(s.source) && typeof s.pinned==='boolean');
   check(duties,validText);
-  check(recent_tasks,t=>checkDate(t.created_at) && Object.hasOwn(runLabels,t.status));
+  check(recent_tasks,t=>checkDate(t.created_at) && validText(t.status));
   if (connectors!==null) check(connectors,c=>names.has(c.workspace_id) && uuid(c.connector_id) &&
-    validText(c.tool) && validText(c.name) && Object.hasOwn(actionLabels,c.action_class) &&
+    validText(c.tool) && validText(c.name) && validText(c.action_class) &&
     [null,'allow','ask'].includes(c.decision));
   if (!permissions || Array.isArray(permissions) || typeof permissions!=='object' ||
-      !Object.entries(permissions).every(([k,v])=>Object.hasOwn(actionLabels,k) && ['allow','ask','deny'].includes(v)) ||
+      !Object.values(permissions).every(v=>['allow','ask','deny'].includes(v)) ||
       ![report.pending,report.running,report.automation_count].every(n=>n===null || count(n))) throw Error();
 
   const note=s=>`<div class="small muted">${esc(s)}</div>`;
@@ -62,7 +64,7 @@ function capabilitySections(report, bot, owner, esc) {
   const sourceLabels={explicit:'已配置',workspace:'工作面补充',default:'默认'};
   const bySource=Object.entries(sourceLabels).map(([key,label])=>{
     const list=tools.filter(t=>t.source===key).map(t=>{
-      const hint=actionLabels[t.action_class];
+      const hint=labelOf(actionLabels,t.action_class);
       return `<span class="pill2" title="${esc(hint)}" aria-label="${esc(t.name+' · '+hint)}">${esc(t.name)}</span>`;
     });
     return list.length?group(label,`<div class="v5tags">${list.join('')}</div>`):'';
@@ -71,12 +73,12 @@ function capabilitySections(report, bot, owner, esc) {
   const catalog=(bySource||note('暂无可预览的内置工具'))+
     (configured.length?group('已配置，未在常规目录提供',tags(configured,'')):'')+
     note(local?'以上为基础目录。Agent 实际可用工具由设备和当前任务决定。':'具体调用仍需核对任务范围和权限。');
-  const mounted=tags(skills.map(s=>[s.name,skillSource[s.source],s.pinned?'置顶':''].filter(Boolean).join(' · ')),'未挂载技能');
+  const mounted=tags(skills.map(s=>[s.name,labelOf(skillSource,s.source),s.pinned?'置顶':''].filter(Boolean).join(' · ')),'未挂载技能');
   const routes=connectors===null?note('当前无法预览外部工具策略。'):
-    connectors.map(c=>row(c.name+' · '+c.tool,names.get(c.workspace_id)+' · '+actionLabels[c.action_class]+
+    connectors.map(c=>row(c.name+' · '+c.tool,names.get(c.workspace_id)+' · '+labelOf(actionLabels,c.action_class)+
       (c.decision==='ask'?' · 需询问':''))).join('') ||
     note('当前没有符合条件的工具。');
-  const rules=Object.entries(permissions).map(([key,v])=>row(actionLabels[key],decisions[v])).join('');
+  const rules=Object.entries(permissions).map(([key,v])=>row(labelOf(actionLabels,key),decisions[v])).join('');
   const policy=rules ? note('按 Bot 私有范围预览。设备、金额和任务条件可能收紧判定。')+rules : note('权限预览未启用。');
   const personal='user:'+owner;
   const scopeLabel=s=>s===personal?'个人 · 仅本层':s===bot.scope_id?'Bot 私有':s.slice(personal.length+1)
@@ -87,18 +89,18 @@ function capabilitySections(report, bot, owner, esc) {
       throw Object.assign(new Error(),{status:409});
     check(memory.scopes,s=>(s.workspace_id===null || names.has(s.workspace_id)) &&
       Array.isArray(s.roots) && s.roots.every(r=>r===personal || (validText(r) && r.startsWith(personal+'/'))));
-    check(memory.recent,r=>checkDate(r.at) && Object.hasOwn(decisions,r.decision) && count(r.hits));
+    check(memory.recent,r=>checkDate(r.at) && validText(r.decision) && count(r.hits));
     const roots=memory.scopes.map(s=>group(s.workspace_id?names.get(s.workspace_id):'默认范围',
       tags(s.roots.map(scopeLabel),'当前没有可直接读取的范围'))).join('');
     recall=group('自己的记忆',row('有效记录',memory.private_count+' 条')+
       '<button type="button" class="link small" data-private-memory>在记忆里查看 →</button>')+
       group('能读的记忆',(roots||note('权限预览未启用。'))+note('每条记忆还受读者限制与敏感审批约束。'))+
-      group('最近召回',memory.recent.map(r=>row(markTime(r.at),decisions[r.decision]+' · '+r.hits+' 条')).join('')||note('暂无召回记录'));
+      group('最近召回',memory.recent.map(r=>row(markTime(r.at),labelOf(decisions,r.decision)+' · '+r.hits+' 条')).join('')||note('暂无召回记录'));
   }
   const run=group('职能',tags(duties.map(d=>labelOf(dutyLabels,d)),'未分配职能'))+
     '<div data-activity>'+(report.automation_count!==null?row('已启用触发器与自提醒',String(report.automation_count)):'')+'</div>'+
     (report.pending!==null && report.running!==null?row('任务','待处理 '+report.pending+' · 运行中 '+report.running):'')+
-    group('最近任务',recent_tasks.map(t=>row(markTime(t.created_at),runLabels[t.status])).join('')||note('暂无任务记录'));
+    group('最近任务',recent_tasks.map(t=>row(markTime(t.created_at),labelOf(runLabels,t.status))).join('')||note('暂无任务记录'));
   return {execution,memberships,placement,catalog,mounted,routes,policy,recall,run};
 }
 

@@ -46,7 +46,14 @@ from .papers_protocol import (
 )
 from .protocol import Owner
 from .registry import tenant_query
+from .sealed_json import Unavailable, seal, unseal
 
+_K_GET = "SELECT formula_key FROM public.paper_settings WHERE owner_id=$1"
+_K_SET = (
+    "INSERT INTO public.paper_settings(owner_kind,owner_id,formula_key,updated_at)"
+    " VALUES ('user',$1,$2,$3) ON CONFLICT (owner_id,owner_kind)"
+    " DO UPDATE SET formula_key=EXCLUDED.formula_key,updated_at=EXCLUDED.updated_at"
+)
 _P = (
     "p.id,p.title,p.scope_id,p.entry_id,p.authors,p.venue,p.year,p.arxiv_id,p.doi,p.source_sha256,"
     "p.page_count,p.parse_status,p.parse_stage,p.parse_progress,p.parse_error,p.parse_attempts,"
@@ -892,3 +899,24 @@ class PostgresPaperStore:
                 _S_SET, ctx.user_id, paper_id, state.last_anchor, state.progress, now
             )
             await conn.execute(_STARTED, ctx.user_id, paper_id)
+
+    @tenant_query
+    async def formula_key(self, ctx: TenantContext) -> str | None:
+        async with self._db.tenant_transaction(ctx) as conn:
+            sealed = await conn.fetchval(_K_GET, ctx.user_id)
+        if sealed is None:
+            return None
+        try:
+            return str(unseal(self._db.action_keys, sealed, _key_aad(ctx))["key"])
+        except (Unavailable, KeyError):
+            return None  # The instance key changed; the reader has to enter it again.
+
+    @tenant_query
+    async def save_formula_key(self, ctx: TenantContext, key: str | None, now: datetime) -> None:
+        sealed = key and seal(self._db.action_keys, {"key": key}, _key_aad(ctx), 1024)
+        async with self._db.tenant_transaction(ctx) as conn:
+            await conn.execute(_K_SET, ctx.user_id, sealed or None, now)
+
+
+def _key_aad(ctx: TenantContext) -> bytes:
+    return b"paper-formula-key:" + ctx.user_id.bytes

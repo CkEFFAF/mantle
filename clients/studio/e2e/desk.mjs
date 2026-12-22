@@ -20,7 +20,9 @@ const quota = (kind, percent_used, hours) => ({ kind, percent_used, status: 'ok'
 const card = { account_id: id(50), kind: 'opencode_go', label: 'Go 订阅', windows: [quota('rolling_5h', '23', 3), quota('weekly', '41', 70), quota('monthly', '12', 400)], daily: {}, by_model: [] }
 const fixtures = { '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '/v1/me': { username: 'alice' }, '/v1/bots': bots, '/v1/notifications': { items: [] }, '/v1/usage/cards': [card],
   '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/scopes': { items: [], next_cursor: null }, '/v1/conversations': chats,
-  '/v1/devices/pulse': { items: [{ id: id(71), name: '3090 服务器', health: 'online', measured: true, load: { cpu_pct: 12, gpus: [0, 1].map(index => ({ index, name: 'RTX 3090', util_pct: index ? 2 : 97, mem_used_mb: index ? 100 : 20480, mem_total_mb: 24576 })) }, gpu_models: ['RTX 3090'], job: null }] } }
+  '/v1/providers': [{ id: id(50), adapter: 'opencode_go', label: 'Go 订阅', status: 'ok' }, { id: id(51), adapter: 'openai_compat', label: '通义', status: 'ok' }],
+  '/v1/usage': { items: [{ key: id(51), input_tokens: 1200, output_tokens: 300, requests: 8, errors: 1, cost: { cny: '12.5' } }] },
+  '/v1/devices/pulse': { items: [{ id: id(72), name: '笔记本', health: 'online', measured: false, load: null, gpu_models: ['NVIDIA GeForce RTX 3060'], job: null }, { id: id(71), name: '3090 服务器', health: 'online', measured: true, load: { cpu_pct: 12, gpus: [0, 1].map(index => ({ index, name: 'RTX 3090', util_pct: index ? 2 : 97, mem_used_mb: index ? 100 : 20480, mem_total_mb: 24576 })) }, gpu_models: ['RTX 3090'], job: null }] } }
 const origin = 'https://mantle.invalid'
 const files = new Map([['/', 'index.html'], ['/studio/boot.js', 'boot.js'], ['/studio/app.js', 'app.js'], ['/studio/app.css', 'app.css'], ['/studio/papers.js', 'papers.js'], ['/studio/papers.css', 'papers.css']])
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
@@ -97,11 +99,28 @@ try {
   const win = page.locator('#xmWin')
   await win.getByText('3090 服务器').waitFor()
   assert.equal(await win.locator('[data-resource-card=oc] .rwin').count(), 3)
-  await win.getByText('暂无账户数据').waitFor()   // DeepSeek: the card is drawn faintly, with a way to connect one.
-  await win.getByRole('button', { name: '接入账户' }).waitFor()
+  assert.doesNotMatch(await win.innerText(), /DeepSeek|暂无账户数据/)   // An account nobody connected takes no space.
+  await win.getByText('¥12.50').waitFor()   // An account without a quota shows what it cost this month.
+  assert.match((await win.locator('.rsc').filter({ hasText: '3090 服务器' }).innerText()).replace(/\s+/g, ' '), /空闲 1\/2 GPU 0 97% ?显存 20 \/ 24 GB GPU 1 2%/)
+  await win.getByText('暂时没有取到占用').waitFor()   // A device that has a card but no reading says so.
   const area = await win.boundingBox()
   assert.ok(area.x >= 0 && area.y >= 0 && area.x + area.width <= 1600 && area.y + area.height <= 900)
   await shot('resources')
+  // The panel holds what its owner wants: providers and devices can be hidden and put in order.
+  await win.locator('[data-res-edit]').click()
+  await win.getByRole('checkbox', { name: /Go 订阅/ }).uncheck()
+  await win.getByRole('checkbox', { name: /笔记本/ }).uncheck()
+  await win.locator('.rpick').filter({ hasText: '通义' }).locator('[data-res-up]').click()
+  assert.match(await win.locator('.rpick b').first().innerText(), /通义/)
+  await shot('resources-edit')
+  await win.locator('[data-res-edit]').click()
+  await win.getByText('¥12.50').waitFor()
+  assert.equal(await win.locator('[data-resource-card=oc]').count(), 0)
+  assert.equal(await win.getByText('笔记本').count(), 0)
+  await win.locator('[data-res-edit]').click()
+  await win.getByRole('checkbox', { name: /Go 订阅/ }).check()
+  await win.locator('[data-res-edit]').click()
+  await win.locator('[data-resource-card=oc]').waitFor()
   await page.keyboard.press('Escape')
   await face.focus(); await page.keyboard.press('ArrowLeft')
   assert.ok((await at())[0] < moved[0])

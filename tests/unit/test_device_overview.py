@@ -6,7 +6,12 @@ from uuid import UUID
 
 import pytest
 
-from mantle.gateway.routes.device_overview import InventorySummary, health, summarize
+from mantle.gateway.routes.device_overview import (
+    InventorySummary,
+    health,
+    read_nvidia_smi,
+    summarize,
+)
 from mantle.substrate.shares_protocol import SharedDevice
 
 NOW = datetime(2026, 12, 22, tzinfo=UTC)
@@ -48,3 +53,18 @@ def test_summary_survives_a_malformed_inventory() -> None:
     found = summarize(data, ())
     assert [(gpu.model, gpu.vram_gb) for gpu in found.gpus] == [("T4", None)]
     assert found.family is None and found.ram_bytes is None and found.agents == []
+
+
+def test_nvidia_smi_output_is_read_line_by_line() -> None:
+    found = read_nvidia_smi(
+        "0, NVIDIA GeForce RTX 3090, 97, 20480, 24576, 71\n"
+        "1, NVIDIA A2, [N/A], [N/A], 15356, 40\n"
+        "999, Broken, 5, 1, 2, 3\n"
+        "2, Odd, 300, 1, 2, 3\n"
+        "NVIDIA-SMI has failed\n"
+    )
+    assert [(g.index, g.util_pct, g.mem_used_mb) for g in found] == [
+        (0, 97, 20480),
+        (1, None, None),
+    ]
+    assert read_nvidia_smi("") == []

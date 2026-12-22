@@ -6,7 +6,7 @@ from typing import Annotated, Literal, NoReturn
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, StringConstraints
 
 from mantle.auth.throttle import AttemptLimits
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
@@ -15,6 +15,7 @@ from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
 from mantle.files.objects import BlobStore, Staging, backend
 from mantle.files.service import Library
+from mantle.research.formulas import valid_token
 from mantle.research.papers import Papers, SourceFile, question_text, select
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.bots import PostgresBotStore
@@ -228,6 +229,14 @@ class ReadingBody(_Body):
     progress: float = Field(ge=0, le=1)
 
 
+class FormulaKeyBody(_Body):
+    key: SecretStr | None = Field(max_length=200)
+
+
+class FormulaKeyReply(BaseModel):
+    configured: bool
+
+
 class AskBody(_Body):
     bot_id: UUID
     anchor: Anchor
@@ -432,6 +441,30 @@ async def create_paper(
     if not created:
         response.status_code = 200
     return CreatedReply(paper=paper_reply(paper), created=created)
+
+
+@router.get("/formula-key", openapi_extra=_RW, responses=_ERRORS)
+async def formula_key(principal: BrowserPrincipal, service: Service) -> FormulaKeyReply:
+    """Whether displayed formulas of a PDF are read as LaTeX. The key itself never comes back."""
+    return FormulaKeyReply(
+        configured=await service.store.formula_key(principal.tenant()) is not None
+    )
+
+
+@router.put("/formula-key", openapi_extra=_RW, responses=_ERRORS)
+async def save_formula_key(
+    body: FormulaKeyBody, principal: BrowserPrincipal, service: Service
+) -> FormulaKeyReply:
+    key = body.key.get_secret_value().strip() if body.key else None
+    if key is not None and not valid_token(key):
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED,
+            "The key is not valid",
+            status_code=422,
+            details={"reason": "key"},
+        )
+    await service.store.save_formula_key(principal.tenant(), key, service.now())
+    return FormulaKeyReply(configured=key is not None)
 
 
 @router.get("/notes", openapi_extra=_RW, responses=_ERRORS)

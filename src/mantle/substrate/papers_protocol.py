@@ -418,3 +418,11 @@ class PaperStore(Protocol):
     async def save_reading_state(
         self, ctx: TenantContext, paper_id: UUID, state: ReadingState, now: datetime
     ) -> None: ...
+
+    async def formula_key(self, ctx: TenantContext) -> str | None:
+        """The reader's own key for formula recognition, if there is a usable one."""
+        ...
+
+    async def save_formula_key(self, ctx: TenantContext, key: str | None, now: datetime) -> None:
+        """Keep the key sealed, or forget it."""
+        ...

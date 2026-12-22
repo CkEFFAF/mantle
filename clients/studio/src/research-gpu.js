@@ -63,9 +63,10 @@ function gpuPaint() {
   for (const panel of document.querySelectorAll('[data-account-gpu]')) {
     panel.dispatchEvent(new Event('mantle-gpu'));
   }
-  for (const panel of document.querySelectorAll('[data-live-gpu]')) panel.outerHTML = liveGpuPanel();
+  gpuPanels();
   resourceView?.paint();
 }
+function gpuPanels() { for (const panel of document.querySelectorAll('[data-live-gpu]')) panel.outerHTML = liveGpuPanel() }
 function liveGpuReset() {
   if (!researchGpu) return;
   clearTimeout(researchGpu.timer);
@@ -133,15 +134,24 @@ document.addEventListener('click',e=>{
   if (changed) void loadMessages(S.ws,S.conv[S.ws]);
 });
 
+// Without samples from experiments, the panel shows what the devices themselves report.
+function gpuFromDevices(groups) {
+  if (!groups.size) for (const d of resourceView?.cards() || []) groups.set(d.id, d.load.gpus.map(g => {
+    const used = g.mem_used_mb || 0, util = g.util_pct ?? 0;
+    return {device:d.id,title:gpuLabel(d.name,'设备'),index:g.index,model:gpuLabel(g.name,'GPU'),state:util>=10||used>1500?'other':'free',util,used,total:g.mem_total_mb||0,live:true};
+  }));
+  return groups;
+}
 function gpuDisplay() {
   const s = researchGpu, groups = new Map();
-  if (!gpuCurrent(s)) return {groups,message:liveResearchScope()?'正在读取 GPU 状态…':'请选择科研项目'};
+  if (!gpuCurrent(s)) return {groups:gpuFromDevices(groups),message:liveResearchScope()?'正在读取 GPU 状态…':'请选择科研项目'};
   const now = s.clock.now();
   for (const c of s.cards) {
     if (c.expires<=now) continue;
     if (!groups.has(c.device)) groups.set(c.device,[]);
     groups.get(c.device).push(c);
   }
+  gpuFromDevices(groups);
   const message = s.loading?'正在读取 GPU 状态…':s.failed?'GPU 状态不可用':'暂无在线设备的有效 GPU 采样';
   return {groups,message};
 }

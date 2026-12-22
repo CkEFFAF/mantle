@@ -52,6 +52,7 @@ class InMemoryPaperStore:
         self._text: dict[tuple[UUID, UUID, str, str], tuple[str, str]] = {}
         self._marks: dict[_Key, Mark] = {}
         self._state: dict[_Key, ReadingState] = {}
+        self._keys: dict[UUID, str] = {}
 
     def _of(self, ctx: TenantContext, paper_id: UUID) -> Paper:
         paper = self._papers.get((ctx.user_id, paper_id))
@@ -431,3 +432,12 @@ class InMemoryPaperStore:
             self._papers[ctx.user_id, paper_id] = replace(
                 paper, reading_status="reading", version=paper.version + 1
             )
+
+    async def formula_key(self, ctx: TenantContext) -> str | None:
+        return self._keys.get(ctx.user_id)
+
+    async def save_formula_key(self, ctx: TenantContext, key: str | None, now: datetime) -> None:
+        if key is None:
+            self._keys.pop(ctx.user_id, None)
+        else:
+            self._keys[ctx.user_id] = key
