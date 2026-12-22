@@ -25,6 +25,7 @@ from .learning_protocol import LearningConflict, LearningNotFound
 class InMemoryExamStore:
     def __init__(self, books: set[tuple[UUID, UUID]] | None = None) -> None:
         self.books = books if books is not None else set()
+        self.archived: set[tuple[UUID, UUID]] = set()
         self._questions: dict[tuple[UUID, UUID], Question] = {}
         self._sessions: dict[tuple[UUID, UUID], ExamSession] = {}
         self._attempts: dict[tuple[UUID, UUID, UUID, int], Attempt] = {}
@@ -47,6 +48,16 @@ class InMemoryExamStore:
             and q.status in statuses
             and (chapter_idx is None or q.chapter_idx == chapter_idx)
         ]
+
+    async def all_questions(self, ctx: TenantContext) -> list[Question]:
+        found = [
+            q
+            for (owner, _), q in self._questions.items()
+            if owner == ctx.user_id
+            and q.status == "approved"
+            and (owner, q.book_id) not in self.archived
+        ]
+        return sorted(found, key=lambda q: (q.book_id, q.chapter_idx))
 
     async def get_question(self, ctx: TenantContext, question_id: UUID) -> Question:
         found = self._questions.get((ctx.user_id, question_id))

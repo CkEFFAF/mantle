@@ -80,7 +80,9 @@ async def test_auto_firing_is_unique_and_private(auto: AutoStore) -> None:
         await auto.record(THEM, f, NOW)
     with pytest.raises(AutoNotFound):
         await auto.delete_rule(THEM, rule.id)
-    await auto.delete_rule(ME, rule.id)
+    with pytest.raises(AutoConflict):
+        await auto.delete_rule(ME, rule.id, expected=99)
+    await auto.delete_rule(ME, rule.id, expected=2)
     assert await auto.firings(ME) == []
 
 

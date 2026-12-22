@@ -166,7 +166,7 @@ function readerEditRows(r,k,j) {
     return `<div class="myadd" data-eid="${x.id}"><b class="small">你的补充 · 草稿</b>
       <p style="white-space:pre-wrap">${esc(x.text)}</p>
       ${body?'':`<span class="small muted">${!current?'原文已变化':!draft?'本章已定稿':'不符合正文段落限制'}</span>`}
-      ${editActions([body && ['body','加进正文'],['note','只作笔记'],['delete','删除草稿']],off)}</div>`;
+      ${editActions([body && ['body','加进正文'],['note','只作笔记'],current && polishAt(s,j)>=0 && ['polish','请 Bot 润色'],['delete','删除草稿']],off)}</div>`;
   }).join('');
   if (form?.k!==k || form.j!==j) return edits+adds;
   const add=form.mode==='add', type=s.blocks[j].t;
@@ -178,6 +178,8 @@ function readerEditRows(r,k,j) {
     <textarea class="kta edta" data-edraft rows="5" ${m.busy?'disabled':''}>${esc(form.text)}</textarea></label>
     ${editActions([!m.error && ['save',add?'保存草稿':'完成修改'],['cancel','取消']],m.busy)}</div>${edits}${adds}`;
 }
+// A question needs a sentence to point at. Use the paragraph the addition follows.
+const polishAt=(s,j)=>{ for (let i=j;i>=0;i--) if (s.blocks[i]?.t==='p') return i; return s.blocks.findIndex(b=>b.t==='p') };
 async function refreshReaderEdits(r) {
   const m=r?.edits;
   if (!editCurrent(r,m) || S.ws!=='learning' || m.loading || m.busy || m.form ||
@@ -286,6 +288,17 @@ document.addEventListener('click',e=>{
       sid:line.sid,quote:markText(line.text),offset:0});
   }
   if (editBlocked(r,m)) return;
+  if (act==='card') {
+    const title=s.title||r.chapter.title;
+    return openReaderCard(r,k,j,el.getBoundingClientRect(),title,markText(b.text));
+  }
+  if (act==='polish') {
+    const x=m.rows.get(k)?.additions.find(row=>row.id===id && row.state==='draft'), at=polishAt(s,j);
+    if (!x || at<0 || m.form) return;
+    const line=s.blocks[at].s[0];
+    return openReaderQuestion(r,k,j,el,{chapter_id:r.chapter.id,section_id:s.id,block_idx:at,sid:line.sid,offset:0,quote:markText(line.text)},
+      {draft:'请润色我的这段补充，不要增加新的事实，只返回润色后的文字：'+x.text.replace(/\s*\n\s*/g,' '),polish:true});
+  }
   if (act==='ai' && !m.form) return openReaderRewrite(r,k,j,el);
   if (act==='edit' || act==='add') return openReaderEdit(r,k,j,act);
   if (act==='again') {

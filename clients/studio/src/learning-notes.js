@@ -85,7 +85,8 @@ async function writeNote(n,remove=false) {
     toast('请输入 1 至 120 字的标题，正文最多 20000 字'); return;
   }
   if (remove && !confirm('确定删除这条学习笔记吗？此操作无法撤销。')) return;
-  if (!remove && old?.public && !confirm('这是公开笔记，确认保存修改吗？')) return;
+  if (!remove && old && edit.public && !confirm(old.public?'这是公开笔记，确认保存修改吗？':
+    '标为公开后，发布公开站时可以选择带上这条笔记。确认吗？')) return;
   n.busy = n.saving = true; n.error = '';
   paintNotes(n);
   try {
@@ -93,7 +94,7 @@ async function writeNote(n,remove=false) {
     if (!noteResponse(n)) return;
     const path = old ? notePath+'/'+old.id : notePath;
     const saved = remove ? await API.req('DELETE',path+'?version='+old.version) :
-      old ? await API.patch(path,{version:old.version,title,body}) :
+      old ? await API.patch(path,{version:old.version,title,body,...(edit.public!==old.public?{public:edit.public}:{})}) :
       await API.post(path,{space_id:n.space,title,body,origin:edit.origin});
     if (!noteResponse(n)) return;
     await learningOwner(n.owner);
@@ -127,10 +128,11 @@ function notesBody(n) {
   const row = n.items.get(n.selected), edit = n.edit;
   const off = n.busy ? 'disabled' : '';
   if (n.failed || (n.busy && !n.saving)) return n.failed ?
-    '<button class="btn sm2" data-note="reload">刷新</button>' : '正在读取笔记…';
+    '<button class="btn sm2" data-note="reload">刷新</button>' : uiState('loading','正在读取笔记…',{lines:4});
   if (edit) return `<div class="chm">${noteMeta(edit)}</div>
     <label class="small muted">标题<input class="field" data-note-title value="${esc(edit.title)}" ${off}></label>
     <label class="small muted">笔记正文<textarea class="kta" data-note-body rows="8" ${off}>${esc(edit.body)}</textarea></label>
+    ${row?`<label class="chk small"><input type="checkbox" data-note-public ${edit.public?'checked':''} ${off}> 可用于公开站（发布时还要再选一次）</label>`:''}
     <div class="chend"><button class="btn primary sm2" data-note="save" ${n.conflict?'disabled':off}>保存</button>
       <button class="btn sm2" data-note="cancel" ${off}>取消</button></div>
     ${n.conflict && row ? `<details class="lcard"><summary>最新版本 · ${esc(row.title)}</summary>
@@ -169,6 +171,7 @@ document.addEventListener('visibilitychange',()=>{
 });
 document.addEventListener('change',e=>{
   const n = liveNotes, el = e.target;
+  if (el.matches('[data-live-notes] [data-note-public]') && currentNotes(n) && n.edit && !n.busy) { n.edit.public = el.checked; return }
   if (!el.matches('[data-live-notes] [data-note-space]') || !currentNotes(n)) return;
   if (!noteSpace(el.value) || !leaveNotes()) { el.value = n.space; return }
   startNotes(el.value); paintNotes(liveNotes);

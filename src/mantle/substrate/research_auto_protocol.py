@@ -155,7 +155,9 @@ class AutoStore(Protocol):
         self, ctx: TenantContext, rule: AutoRule, now: datetime, *, expected: int | None = None
     ) -> AutoRule: ...
 
-    async def delete_rule(self, ctx: TenantContext, rule_id: UUID) -> None: ...
+    async def delete_rule(
+        self, ctx: TenantContext, rule_id: UUID, *, expected: int | None = None
+    ) -> None: ...
 
     async def record(self, ctx: TenantContext, firing: Firing, now: datetime) -> Firing | None:
         """Store a firing; None when the dedupe key was already used."""

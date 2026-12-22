@@ -62,6 +62,9 @@ function noticeItems(rows) {
     if (n.kind==='connector.tools_changed') {
       if (!researchId(n.source?.connector_change_id) || firing!=null) continue;
       items.push({...item,by:'g',ws:S.ws,title:'连接器工具已变化',body:'请在设置的「连接器」中核对变更，再决定是否启用。'});
+    } else if (n.kind==='learning.exam.due') {
+      items.push({...item,by:'g',ws:'learning',title:'定期考核到时间了',body:'题目已经备好，在考核中心的「定期考核」里开始。',
+        open:'learning/exam',acts:[['去考核','primary','已打开考核中心'],['知道了','','已标为已读']]});
     } else if (n.kind==='research.notice' || firing!=null) {
       if (n.kind!=='research.notice' || !researchId(firing) || firings.has(firing)) continue;
       items.push({...item,by:'g',ws:'research',firing});
@@ -156,6 +159,7 @@ async function liveNoticesResolve(p,i) {
     // A poll begun before this acknowledgement must not restore the old row.
     liveInbox.version++;
     noticesPaint();
+    if (p.open && i===0) location.hash = p.open;
     if (!p.firing || project===noticeProject) toast(p.acts[i][2]);
   } catch (err) {
     if (!p.firing || project===noticeProject)

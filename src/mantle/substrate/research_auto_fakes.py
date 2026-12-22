@@ -56,9 +56,15 @@ class InMemoryAutoStore:
         self._rules[key] = saved
         return saved
 
-    async def delete_rule(self, ctx: TenantContext, rule_id: UUID) -> None:
-        if self._rules.pop((ctx.user_id, rule_id), None) is None:
+    async def delete_rule(
+        self, ctx: TenantContext, rule_id: UUID, *, expected: int | None = None
+    ) -> None:
+        old = self._rules.get((ctx.user_id, rule_id))
+        if old is None:
             raise AutoNotFound
+        if expected is not None and old.version != expected:
+            raise AutoConflict(old.version)
+        del self._rules[ctx.user_id, rule_id]
         for key in [
             k for k, f in self._firings.items() if k[0] == ctx.user_id and f.rule_id == rule_id
         ]:

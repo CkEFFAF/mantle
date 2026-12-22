@@ -16,7 +16,7 @@ const button=(key,title,primary=false)=>`<button type="button" class="btn sm2${p
 const fail=e=>({404:'对象已不可用，请刷新后核对。',409:'状态已变化，请刷新后核对。',422:'输入无效，请核对到期时间。',
   429:'操作过于频繁，请稍后再试。',503:'服务暂不可用，请稍后刷新。'}[e?.status]||'未能确认结果，请先刷新核对。');
 
-export function mount(root,{active,uid,API,stepUp,esc,ic,mgH,srow,sgroup,denied}) {
+export function mount(root,{cache,active,uid,API,stepUp,esc,ic,mgH,srow,sgroup,denied}) {
   let users=[],invites=[],next={},mail=null,mode=null,seq=0,stopped=false,busy=false,panel=null,confirm=null;
   const current=()=>!stopped && root.isConnected && active();
   function clearSecret() {
@@ -142,30 +142,34 @@ export function mount(root,{active,uid,API,stepUp,esc,ic,mgH,srow,sgroup,denied}
     clearSecret();
     root.innerHTML=`<p role="alert">${reading?'读取实例管理失败，请重试。':fail(e)}</p>${button('refresh','刷新')}`;
   }
-  async function load(note='',kind=null) {
+  async function load(note='',kind=null,force=true) {
     if (!current()) return;
     const id=++seq;
     busy=true;
     panel=confirm=null;
     clearSecret();
-    root.textContent='正在读取用户和邀请…';
+    if (!users.length && !cache.has('lists')) root.innerHTML='<p class="small muted ldg" role="status">正在读取用户和邀请…</p>';
     try {
-      await authorize();
       const path=k=>prefix+k+'?limit=50'+(kind?'&cursor='+next[k]:'');
       if (kind) {
+        await authorize();
         const page=await session.get(path(kind));
         if (kind==='users') users=checked(page,kind,users);
         else invites=checked(page,kind,invites);
         next[kind]=page.next_cursor;
-      } else {
-        const [u,i,config]=await session.read([path('users'),path('invites')],['/v1/auth/config']);
+        if (id===seq && current()) render(note);
+      } else await cache.swr('lists',async()=>{
+        await authorize();
+        return session.read([path('users'),path('invites')],['/v1/auth/config']);
+      },([u,i,config])=>{
+        if (id!==seq || !current()) return;
         users=checked(u,'users');
         invites=checked(i,'invites');
         next={users:u.next_cursor,invites:i.next_cursor};
         mail=typeof config?.mail_enabled==='boolean'?config.mail_enabled:null;
         mode=config?.registration_mode;
-      }
-      if (id===seq && current()) render(note);
+        render(note);
+      },{force,lock:force,root,active:()=>id===seq && current(),verify:authorize});
     } catch(e) {if (id===seq) failed(e,true)}
     finally {if (id===seq) busy=false}
   }
@@ -257,6 +261,6 @@ export function mount(root,{active,uid,API,stepUp,esc,ic,mgH,srow,sgroup,denied}
     render();
     root.querySelector('[data-confirm], [data-invite], [data-disclosure]')?.scrollIntoView?.({block:'nearest'});
   };
-  void load();
+  void load('',null,false);
   return detach;
 }

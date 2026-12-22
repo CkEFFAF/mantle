@@ -1,4 +1,5 @@
 // Offline settings checks. No network, browser UI, credentials or device access.
+import { emptySection } from './settings-cache.mjs'
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -65,7 +66,7 @@ win.fetch=async(path,options)=>{
 };
 const open=async(workspace=null)=>{
   scoped=!!workspace;
-  await mount(root,{...base,workspace,API});
+  await mount(root,{cache:emptySection(dom.window),...base,workspace,API});
 };
 const detail='[data-files="'+row.id+'"]';
 async function upload() {

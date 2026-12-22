@@ -54,6 +54,9 @@ _RESEARCH_SCOPE = """
       AND (r.scope_id=w.scope_id OR starts_with(r.scope_id,w.scope_id || '/'))
     WHERE f.owner_id=$1 AND f.id=$2
 """
+_LEARNING_SCOPE = """
+    SELECT settings FROM public.workspaces WHERE owner_id=$1 AND key='learning'
+"""
 _MEMORY_SCOPE = """
     SELECT w.settings FROM public.memory_questions q
     JOIN public.memory_items m ON m.owner_id=q.owner_id AND m.id=q.existing_memory_id
@@ -75,6 +78,9 @@ async def notification_scope(
     if source.connector_change_id:
         # Configuration changes belong to the owner, never a workspace's external channels.
         return None, blocked
+    if source.exam_plan_id:
+        row = await conn.fetchrow(_LEARNING_SCOPE, user)
+        return None, WorkspaceNotifications.parse(row["settings"] or {} if row else {})
     if source.research_firing_id or source.question_id:
         if source.research_firing_id:
             row = await conn.fetchrow(_RESEARCH_SCOPE, user, source.research_firing_id)

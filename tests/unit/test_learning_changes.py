@@ -256,3 +256,45 @@ async def test_suggestion_cannot_mutate_nested_original_or_bypass_size_limits(ma
     assert (
         await marks.file(ME, SECTION, extra.id, "note", expected_revision=full.revision)
     ).note_id
+
+
+async def test_a_comment_can_be_reworded_and_a_bot_answer_is_signed(marks: Marks) -> None:
+    anchor: JsonObject = {
+        "chapter_id": str(CHAPTER),
+        "section_id": str(SECTION),
+        "block_idx": 0,
+        "sid": "s_cd",
+        "quote": "第二句",
+        "offset": 0,
+    }
+    marks.store.books.add((ME.user_id, BOOK))  # type: ignore[attr-defined]
+    made = await marks.annotate(ME, BOOK, anchor, "comment", expected_revision=1, body="原话")
+    replied = await marks.reply(ME, BOOK, made.id, "答" * 1500, 1, bot=(UUID(int=77), "学习教练"))
+    assert replied.replies[0]["who"] == f"bot:{UUID(int=77)}"
+    assert replied.replies[0]["name"] == "学习教练"
+    with pytest.raises(InvalidLearning):  # Only an answer may be that long.
+        await marks.reply(ME, BOOK, made.id, "我" * 1500, 2)
+    changed = await marks.rewrite_comment(ME, BOOK, made.id, " 新的话 ", 2)
+    assert (changed.body, changed.version, changed.replies) == ("新的话", 3, replied.replies)
+    for body, expected, error in (
+        ("过期", 2, LearningConflict),
+        (" ", 3, InvalidLearning),
+        ("x" * 2001, 3, InvalidLearning),
+    ):
+        with pytest.raises(error):
+            await marks.rewrite_comment(ME, BOOK, made.id, body, expected)
+    with pytest.raises(LearningNotFound):
+        await marks.rewrite_comment(OTHER, BOOK, made.id, "别人", 3)
+    plain = await marks.annotate(ME, BOOK, anchor, "highlight", expected_revision=1)
+    with pytest.raises(InvalidLearning):
+        await marks.rewrite_comment(ME, BOOK, plain.id, "勾画没有文字", 1)
+
+
+async def test_keeping_one_version_drops_the_others_of_the_same_writer(marks: Marks) -> None:
+    first, second = [
+        await marks.suggest(ME, SECTION, 1, text, source="agent:Writer") for text in ("一", "二")
+    ]
+    own = await marks.suggest(ME, SECTION, 1, "我的")
+    await marks.decide(ME, second.id, "keep", expected_revision=1)
+    states = {e.id: e.state for e in await marks.store.edits(ME, SECTION)}
+    assert states == {first.id: "dismissed", second.id: "kept", own.id: "pending"}

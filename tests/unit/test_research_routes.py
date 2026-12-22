@@ -265,6 +265,12 @@ async def test_rule_and_event_roundtrip_without_network(
     api.browser(OTHER)
     for path in ["stop-rules/" + stop.json()["id"], "auto/rules/" + rule.json()["id"]]:
         assert (await client.delete(path)).status_code == 404
+        assert (await client.delete(path, params={"version": 1})).status_code == 404
+    api.browser()
+    for path in ["stop-rules/" + stop.json()["id"], "auto/rules/" + rule.json()["id"]]:
+        assert (await client.delete(path, params={"version": 0})).status_code == 422
+        assert (await client.delete(path, params={"version": 99})).status_code == 409
+        assert (await client.delete(path, params={"version": 1})).status_code == 204
 
 
 async def test_scope_filters_and_writes_hide_foreign_owner_without_partial_ingestion(

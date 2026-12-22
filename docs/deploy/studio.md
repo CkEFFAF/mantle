@@ -10,7 +10,30 @@ redir /studio /studio/ 308
 handle_path /studio/* {
     root * /var/www/mantle-studio
     header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob: data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
-    header Cache-Control "no-cache"
+    # 带版本的静态文件长期缓存；`file` 排除不存在的文件，否则回退的首页会被缓存一年。
+    @versioned {
+        query v=*
+        path *.js *.css *.woff2 *.webp *.svg
+        file
+    }
+    @katex {
+        path /katex-*
+        file
+    }
+    @fresh {
+        not {
+            query v=*
+            path *.js *.css *.woff2 *.webp *.svg
+            file
+        }
+        not {
+            path /katex-*
+            file
+        }
+    }
+    header @versioned Cache-Control "public, max-age=31536000, immutable"
+    header @katex Cache-Control "public, max-age=31536000, immutable"
+    header @fresh Cache-Control "no-cache"
     header X-Content-Type-Options "nosniff"
     header Referrer-Policy "no-referrer"
     encode zstd gzip

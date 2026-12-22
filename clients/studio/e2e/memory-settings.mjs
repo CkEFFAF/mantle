@@ -1,4 +1,5 @@
 // Exercise the shipped lazy module offline, including tab switches and stale sessions.
+import { emptySection } from './settings-cache.mjs'
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -110,7 +111,7 @@ async function open(ws='all', bot) {
   main.id='mgmt';
   main.innerHTML='<section></section><nav class="mgnav"><button data-s="memory"></button></nav>';
   const root=main.firstChild;
-  mount(root,{ws,uid,privateBot:bot,active:()=>root.isConnected,API,bots:[],esc,ic:()=>'',mgH:(a,b,c)=>a+b+c,
+  mount(root,{cache:emptySection(dom.window),ws,uid,privateBot:bot,active:()=>root.isConnected,API,bots:[],esc,ic:()=>'',mgH:(a,b,c)=>a+b+c,
     stepUp:async()=>{stepped=true;if (simulateAccountSwitch) account=editor;return true},
     MKIND:{fact:'事实',knowledge:'知识'},TIER:{confirmed:['已确认','run']}});
   await settle();

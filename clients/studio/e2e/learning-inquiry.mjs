@@ -68,6 +68,8 @@ try {
       const id=reply(threads.get(conv[1]),body.content[0].text)
       return route.fulfill({status:201,json:{id}})
     }
+    if (path==='/v1/learning/nodes') return route.fulfill({status:201,json:{id:uid(77),label:body.label,gist:body.gist}})
+    if (path.endsWith('/enqueue')) return route.fulfill({json:{node_id:uid(77),due_at:'2030-01-01T00:00:00Z',reps:0}})
     if (conv) return route.fulfill({json:{id:conv[1],kind:'project'}})
     if (path===rewrite) {
       edits.push({id:'new',section_id:'sec',section_revision:2,block_idx:0,original,edited:'归一化总是提高 10.5% 的准确率',source:'bot',
@@ -134,6 +136,14 @@ try {
   await pop.locator('.ansa').waitFor()
   assert.equal(writes.at(-1).path,ask)
   assert.equal(writes.length,7)
+  await act('card')
+  assert.equal(await pop.locator('[name=label]').inputValue(),'保留输入')
+  await pop.locator('[name=gist]').fill('先减再除')
+  await pop.locator('button[type=submit]').click()
+  await pop.waitFor({state:'detached'})
+  assert.deepEqual(writes.splice(-2).map(w=>[w.path,w.body]),[
+    ['/v1/learning/nodes',{label:'保留输入',gist:'先减再除',space_id:'space'}],
+    ['/v1/learning/review/'+uid(77)+'/enqueue',{}]])
   await tool('ai')
   assert.equal(await pop.locator('[name=bot]').inputValue(),'writer')
   await pop.locator('[name=method]').selectOption('5')

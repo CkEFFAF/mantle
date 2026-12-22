@@ -1,5 +1,5 @@
 // The parent settings view owns the account and the workspace selection.
-export function mount(root,{ws,uid,privateBot,active:mounted,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}) {
+export function mount(root,{cache,ws,uid,privateBot,active:mounted,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}) {
   let rows=[], grants=[], selected=null, cursor=null, tab='browse', seq=0, busy=false;
   let spaces=[], group=null, sharedId=null, preview=null, creating=false, stopped=false;
   const active=()=>!stopped && mounted();
@@ -81,7 +81,7 @@ export function mount(root,{ws,uid,privateBot,active:mounted,API,bots,stepUp,esc
       tab==='maint'?mountMemoryMaintenance(panel,context):
       tab==='audit'?mountAudit(root.querySelector('[data-memory-audit]'),{uid,active,API:session,names,esc,initial:group?.space}):null;
   }
-  async function load(more=false,message='') {
+  async function load(more=false,message='',force=true) {
     const id=++seq;
     preview=group=null; creating=false;
     const p=new URLSearchParams();
@@ -92,7 +92,8 @@ export function mount(root,{ws,uid,privateBot,active:mounted,API,bots,stepUp,esc
     try {
       const optional=ws==='all' && !privateBot?[api+'/spaces']:[];
       if (ws==='all' && tab==='pending') optional.push(api+'/questions?limit=50');
-      const [data,list=[],pending=[]]=await session.read([api+'/access?'+p],optional);
+      const read=()=>session.read([api+'/access?'+p],optional);
+      const paint=([data,list=[],pending=[]])=>{
       if (id!==seq || !active()) return;
       if (privateBot && (!auditUuid(privateBot.id) || !privateBot.scope.startsWith('user:'+uid+'/agent:') ||
           data.items.some(m=>m.scope_id!==privateBot.scope) ||
@@ -107,6 +108,9 @@ export function mount(root,{ws,uid,privateBot,active:mounted,API,bots,stepUp,esc
       grants=privateBot && more?grants.concat(data.grants):data.grants; cursor=data.next_cursor;
       selected=tab==='browse'?rows.find(m=>m.id===selected?.id)||rows[0]:null;
       render(message);
+      };
+      if (more) paint(await read());
+      else await cache.swr(tab+'?'+p,read,paint,{force,always:true,root,active:()=>id===seq && active(),verify:session.verify});
     } catch {
       if (id===seq && active()) {
         rows=[]; grants=[]; selected=cursor=spaces=questions=null;
@@ -210,7 +214,7 @@ export function mount(root,{ws,uid,privateBot,active:mounted,API,bots,stepUp,esc
       return;
     }
     const {space,sharedId:item}=button.dataset;
-    if (space==='me') {tab='browse';group=null;preview=null;creating=false;render();return load()}
+    if (space==='me') {tab='browse';group=null;preview=null;creating=false;render();return load(false,'',false)}
     if (space && spaces?.some(s=>s.group_id===space)) return openGroup(space);
     if (op==='new-space'||op==='cancel-space') {
       ++seq; preview=null; creating=op==='new-space';render();
@@ -251,13 +255,13 @@ export function mount(root,{ws,uid,privateBot,active:mounted,API,bots,stepUp,esc
       filters.q=root.querySelector('[name=q]').value.trim();
       if(kind!==undefined) filters.kind=kind;
       if(tier!==undefined) filters.tier=tier;
-      return load();
+      return load(false,'',false);
     }
     if (op==='refresh' || op==='more') return load(op==='more');
     if (op==='browse'||op==='pending') {
       tab=op; selected=group=preview=null;creating=false;
       render();
-      return load();
+      return load(false,'',false);
     }
     if (memId) {++seq;preview=null;selected=rows.find(m=>m.id===memId);return render()}
     const m=selected;
@@ -322,7 +326,7 @@ export function mount(root,{ws,uid,privateBot,active:mounted,API,bots,stepUp,esc
       if(current()) await load(false,err.status===409||err.status===404?'记录已变化，请重新核对。':'操作未完成，请刷新后重试。');
     } finally {busy=button.disabled=false}
   });
-  load();
+  load(false,'',false);
 }
 
 const auditOps={recall:'召回',read:'读取',write:'写入',edit:'编辑',share:'分享',propose:'提议',approve:'批准',

@@ -103,6 +103,7 @@ try {
       attachments.push({id:good.id,from:path.startsWith(ideaPath)?'idea':'variant',kind:'asset',rel:'embeds'})
       return reply({id:id(31)},201)
     }
+    if (method==='GET' && path===ideaPath) return reply({id:ideaPath.split('/').pop(),scope_id:hub,outgoing:[]})
     if (path.startsWith('/v1/library') || path.startsWith('/v1/devices') || path.includes('/uploads') ||
        path.startsWith(ideaPath) || path.startsWith(variantPath)) errors.push(method+' '+path)
     return reply([])

@@ -113,11 +113,18 @@ class _Check(_Shape):
     issues: list[_Issue] = Field(max_length=80)
 
 
+class _Option(_Shape):
+    edited: str = Field(min_length=1, max_length=4000, pattern=r"\S")
+    reason: str = Field(default="", max_length=300)
+
+
 class _Rewrite(_Shape):
     section_id: _Id
     block_idx: int = Field(ge=0, lt=MAX_BLOCKS)
     edited: str = Field(min_length=1, max_length=4000, pattern=r"\S")
     reason: str = Field(default="", max_length=300)
+    alternatives: list[_Option] = Field(default_factory=list, max_length=2)
+    """Up to two more versions of the same block, for the user to choose from."""
 
 
 class _Voice(_Shape):
@@ -214,7 +221,8 @@ DUTIES = {
         "section_id",
         _Rewrite,
         "根据反馈提出针对本节一个块的改写建议。指定 block_idx 时只改所给块，原样返回其编号。"
-        "保留原意与出处，段落每句一行，列表每项一行。",
+        "保留原意与出处，段落每句一行，列表每项一行。"
+        "有明显不同的写法时，把另外 1–2 个放进 alternatives，各写一句理由；没有就留空，不要凑数。",
         ("learning.chapter", "learning.edit.suggest"),
     ),
     # 0007 §2 / 0009 LS-3-3, LS-5-8, LS-5-9: the learning coach judges explanations and
@@ -416,8 +424,11 @@ def validate_output(duty: str, subject: JsonObject, data: JsonObject, output: Js
             else:
                 block = _records(data, "blocks")[draft.block_idx]
             limits = {"p": 300, "sum": 120, "note": 200, "ans30": 300, "list": 4000}
-            if len(draft.edited) > limits.get(str(block["t"]), 0):
+            options = [draft.edited, *(o.edited for o in draft.alternatives)]
+            if any(len(text) > limits.get(str(block["t"]), 0) for text in options):
                 raise InvalidLearning("edited")
+            if len({text.strip() for text in options}) != len(options):
+                raise InvalidLearning("alternatives")
         elif isinstance(draft, _FeynmanCheck | _Grade):
             text = str(data.get("text", ""))
             rings = draft.rings if isinstance(draft, _FeynmanCheck) else draft.points

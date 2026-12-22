@@ -4,7 +4,7 @@ let reader = null;
 const readableChapter = ch => ['draft','final'].includes(ch.status);
 const readerId = id => typeof id === 'string' && /^[a-z0-9-]{1,64}$/i.test(id);
 const readerBack = `<button class="btn sm2" data-act="bkBack">${ic('left',14)}返回收纳</button>`;
-const readerUnavailable = text => `<div class="empty">${text} ${readerBack}</div>`;
+const readerUnavailable = text => uiAuto(text,{icon:'book',lines:5,action:/^正在/.test(text)?'':readerBack});
 function closeReader() {
   closeReaderPop();
   closeReaderMarks();
@@ -206,7 +206,7 @@ function readerBlock(b,r,k,j) {
       return `${label}<sup class="cite"><button data-act="readerCite" data-i="${i-1}" aria-label="出处 ${i}">${i}</button></sup>`;
     }).join('')}</p>`;
     case 'sum': case 'ans30':
-      return `<div class="lsum"><b>${b.t==='sum'?'小结':'面试怎么答（30 秒）'}</b><span>${readerText(b.text)}</span></div>`;
+      return `<div class="lsum"><b>${b.t==='sum'?'小结':'面试怎么答（30 秒）'}</b><span>${readerText(b.text)}</span>${b.t==='ans30'?'<button class="link small" data-eact="card">存为面试卡片</button>':''}</div>`;
     case 'note': return `<div class="bnote">${ic('help',15)}<span>易错：${readerText(b.text)}</span></div>`;
     case 'list': return `<ol>${b.items.map(t=>`<li>${readerText(t)}</li>`).join('')}</ol>`;
     case 'flow': return blockHtml(['flow',{t:esc(b.title),steps:b.steps.map(pair=>pair.map(esc))}]);
@@ -244,7 +244,7 @@ function liveReaderHtml() {
   if (S.ws!=='learning' || !activeReader(r)) return readerUnavailable('请从学习收纳打开一本书。');
   const {book:b, chapters, chapter:ch, sections} = r, i = S.bk.ch;
   const forge = `<button class="btn sm2" data-act="goForge" data-id="${b.id}">${ic('wand',14)}生成工坊</button>`;
-  if (!ch) return sections ? `<div class="empty">暂无可阅读的章节 ${forge} ${readerBack}</div>` : readerUnavailable('正在读取书籍…');
+  if (!ch) return sections ? uiState('empty','暂无可阅读的章节',{icon:'book',action:forge+' '+readerBack}) : readerUnavailable('正在读取书籍…');
   const parts = sections || [], count = parts.filter(s=>s.read_at).length;
   const draft = parts.length && ch.status==='draft';
   const move = j => chapters[j] ? `<button class="btn sm2 ${j>i?'primary':''}" data-act="bkCh" data-i="${j}">${j<i?'← ':''}${esc(chapters[j].title)}${j>i?' →':''}</button>` : '<span></span>';
@@ -273,7 +273,7 @@ function liveReaderHtml() {
           ${draft ? '' : ({ok:'已采纳',wrong:'有误',pending:'未审核'})[s.review]}</span>
           ${readerSectionMarks(r,k)}${readerEditStatus(r,k)}<label class="chk small" style="margin-left:auto"><input type="checkbox" data-act="secRead" data-i="${k}" ${s.read_at?'checked disabled':r.saving?'disabled':''}> ${r.marking===s.id?'保存中…':'读完了'}</label></div>
         ${draft ? reviewControls(r,s,k) : ''}</section>`).join('') ||
-        `<div class="genph">${sections ? '本章暂无正文' : '正在读取章节…'} ${forge}</div>`}</div>
+        `<div class="genph">${sections ? '本章暂无正文 '+forge : uiState('loading','正在读取章节…',{lines:5})}</div>`}</div>
       ${draft ? reviewFooter(r) : ''}<section class="bend"><div class="qbox"><div class="qboxh"><h2>${ic('medal',18)} 本章考核</h2><button class="link small" data-reader-exam>考核中心 →</button></div>${parts.length?'<div data-chapter-quiz><button class="btn sm2" data-reader-quiz>查看本章考题与进度</button></div>':''}</div><div class="bnav">${move(i-1)}${nodes.length?'<button class="btn sm2" data-reader-review>进入复习</button>':''}${move(i+1)}</div></section></article>
     <aside class="bkrail">${readerMarkRail(r)}<div class="rcard"><b>本章知识点</b><ul class="rnodes">${nodes.map(n=>`<li>${esc(n.label)}</li>`).join('')||'<li>暂无知识点</li>'}</ul></div>
       <div class="rcard"><b>学习空间资料 ${sources.length}</b>${learningMaterials(b.space_id,sources,'rsrc')}</div>
@@ -286,10 +286,22 @@ document.addEventListener('click',e=>{
     openLiveSite(reader.book.id);
 });
 
+// These three were separate panels in an old layout. Say where the same thing lives now.
+const oldPanel = id => {
+  if (id==='kmap') return uiState('empty','还没有知识网',{icon:'graph',hint:'新建学习空间并导入一份资料，抽取出的知识点会出现在这里。'});
+  const [text,panel,label] = {course:['章节已并入阅读器','book','打开阅读器'],topics:['话题已并入知识网','kmap','打开知识网'],
+    cards:['卡片已并入知识网的「复习到期」','kmap','去复习']}[id];
+  return uiState('empty',text,{icon:'book',action:`<button class="btn sm2" data-old-panel="${panel}" data-mode="${id==='cards'?'review':''}">${label}</button>`});
+};
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-old-panel]');
+  if (!b || !LIVE.on) return;
+  if (b.dataset.mode && realCourse()) km().mode=b.dataset.mode;
+  openPanel(b.dataset.oldPanel); render();
+});
 for (const id of ['course','topics','cards','kmap']) {
   const example = PANEL_EXTRA[id];
-  PANEL_EXTRA[id] = () => !LIVE.on || (id === 'kmap' && realCourse()) ? example() :
-    readerUnavailable(id === 'kmap' ? '暂无可用的知识网。' : '此面板尚未接入学习数据。');
+  PANEL_EXTRA[id] = () => !LIVE.on || (id === 'kmap' && realCourse()) ? example() : oldPanel(id);
 }
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-live-book] [data-act]');

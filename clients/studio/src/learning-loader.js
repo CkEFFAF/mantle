@@ -26,7 +26,7 @@ function loadLearning() {
     learningLoad = import(attempt ? path + '?retry=' + attempt : path).then(({installLearning}) => {
       learningRuntime = installLearning({
         S, WS, CTX, SUGS, LEARN, LIVE, API, PANEL_EXTRA, BOTN, KEY,
-        esc, ic, lk, uid, render, renderMain, renderSide, openPanel, toast,
+        esc, ic, lk, uid, render, renderMain, renderSide, openPanel, toast, uiState, uiAuto,
         syncDraftRoom, loadMessages, textOf, stepped, researchId, researchProjects,
         learningResearchPath, researchRevision, ent, goKey, answerFor, openAnswer,
         fillAns, renderAns, answerState,
@@ -74,12 +74,12 @@ function learnNav() {
   return learningRuntime?.learnNav() || '';
 }
 
-const loadingLearning = '<div class="empty"><p role="status">正在读取学习工作面…</p></div>';
+const loadingLearning = uiState('loading','正在读取学习工作面…',{lines:5});
 for (const panel of learningPanels) {
   PANEL_EXTRA[panel] = () => {
     requestLearning();
     if (!learningLoadFailed) return loadingLearning;
-    return '<div class="empty"><p role="status">学习工作面加载失败</p><button class="btn sm2" data-act="retryLearning">重试</button></div>';
+    return uiState('error','学习工作面加载失败',{action:'<button class="btn sm2" data-act="retryLearning">重试</button>'});
   };
 }
 

@@ -1,4 +1,5 @@
 // Offline only. No real registrations, notifications, prompts or credentials.
+import { emptySection } from './settings-cache.mjs'
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -64,7 +65,7 @@ function open(workspace=null) {
   main.id='mgmt';
   main.innerHTML='<section></section><nav class="mgnav"><button data-s="channels"></button></nav>';
   const root=main.firstChild;
-  mount(root,{active:()=>root.isConnected,uid,workspace,API,esc,ic:()=>'',mgH:(t,d,actions)=>t+actions,
+  mount(root,{cache:emptySection(dom.window),active:()=>root.isConnected,uid,workspace,API,esc,ic:()=>'',mgH:(t,d,actions)=>t+actions,
     stepUp:async()=>{renew=false;if(swap) account=id(9);return true},
     reloadWorkspaces:async()=>open(activeWorkspace)});
 }

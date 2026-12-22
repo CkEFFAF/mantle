@@ -5,6 +5,7 @@ const rqChanged = q => q.draft.some((row, i) => row.id !== q.queued[i].id);
 const rqNatural = n => Number.isSafeInteger(n) && n >= 0;
 
 function liveQueueReset() {
+  if (rq && rq.revision !== null && !rq.saving && !rqChanged(rq)) keepResearch(rq.scope,'queue',rq);
   rq = null;
   rqPaint();
 }
@@ -54,7 +55,10 @@ function rqFail(q, error, message) {
 
 async function liveQueueLoad(scope) {
   if (!scope || scope !== liveResearchScope()) return;
-  if (!rq || rq.scope !== scope) rq = { scope, revision: null, queued: [], draft: [], request: 0 };
+  if (!rq || rq.scope !== scope) {
+    rq = { scope, revision: null, queued: [], draft: [], request: 0, ...keptResearch(scope,'queue') };
+    if (rq.revision !== null) { Object.assign(rq,{error:'',blocked:false,previous:null,drag:null}); rqPaint() }
+  }
   const q = rq;
   if (q.saving) return;
   const request = ++q.request;
@@ -148,7 +152,7 @@ function liveQueuePanel() {
     ${q ? `<button class="iconbtn sm" data-rq="refresh" aria-label="刷新队列" ${q.saving?'disabled':''}>${ic('refresh',14)}</button>` : ''}</div>
     ${q?.error ? `<div class="qgrp" role="alert">${esc(q.error)}</div>` : ''}${html}</div>`;
   if (!q || q.revision === null) return shell(q?.error ? '' :
-    `<div class="qgrp" role="status">${liveResearchScope()?'正在读取队列…':'请选择科研项目'}</div>`);
+    `<div style="padding:0 14px">${liveResearchScope()?uiState('loading','正在读取队列…',{lines:4}):uiState('pick','请选择科研项目',{icon:'flask'})}</div>`);
   const changed = rqChanged(q), lock = q.saving || q.blocked || !!q.previous;
   const count = new Map();
   for (const row of q.queued) count.set(row.variant, (count.get(row.variant) || 0) + 1);

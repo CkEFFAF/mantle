@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { installAccountDevices } from '../src/account-devices.js';
+import { installAccountDevices, watchDevices } from '../src/account-devices.js';
 
 const id = n => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const owner = id(1);
 const safe = value => String(value).replace(/[&<>"]/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;',
 })[char]);
-const page = (items, next_cursor = null) => ({ items, next_cursor });
+const OVERVIEW = '/v1/devices/overview';
+const card = (device, seen, path, links = []) => ({
+  device, links, flags: [], health: device.status, inventory_summary: seen || null,
+  route: path ? { id: device.id, online: device.status === 'online', relay: false, path } : null,
+});
 const own = (deviceId, name, status = 'online') => ({ id: deviceId, name, status, revoked_at: null });
 const shared = (deviceId, name, manage = false) => ({
   id: deviceId, name, status: 'online', shared_by: id(2),
@@ -35,7 +39,16 @@ function panelFor(t, options = {}) {
   const SEC = { account: () => '<p>prototype cards</p>' };
   let mounted = null;
   const document = { querySelector: selector => selector === mounted && panel.isConnected ? panel : null };
-  t.mock.method(globalThis, 'fetch', options.fetch || (() => assert.fail('Network was called')));
+  t.mock.method(globalThis, 'fetch', options.fetch || (async (path, request) => {
+    assert.equal(path, OVERVIEW);
+    assert.equal(request.method, 'GET');
+    assert.equal(request.cache, 'no-store');
+    let found = options.overview;
+    if (typeof found === 'function') found = await found(request);
+    if (found instanceof Response) return found;
+    if (found instanceof Error) return new Response('private server message', { status: found.status });
+    return Response.json(found);
+  }));
   Object.defineProperty(globalThis, 'document', { configurable: true, value: document });
   t.after(() => { delete globalThis.document; });
   installAccountDevices({
@@ -85,28 +98,15 @@ test('renders genuine authorized cards, pagination, inventory, direct and relay 
   const guest = shared(id(6), '共享机');
   const revoked = { ...own(id(7), '撤销机'), revoked_at: '2026-12-21T14:00:00Z' };
   const calls = [];
-  const ui = panelFor(t, { get: getFrom({
-    '/v1/devices?limit=100': page([direct, relay, revoked], id(7)),
-    ['/v1/devices?limit=100&cursor=' + id(7)]: page([offline, guest, { id: '../admin', name: '未知机' }]),
-    '/v1/devices/graph': { devices: [
-      { id: direct.id, online: true, path: [direct.id] },
-      { id: relay.id, online: true, path: [direct.id, relay.id] },
-      { id: offline.id, online: false, path: [] },
-      { id: guest.id, online: true, path: [guest.id] },
-    ], links: [] },
-    [`/v1/devices/${direct.id}/inventory`]: { data: {
-      system: { family: 'windows', version: '11', architecture: 'AMD64' },
-      processor_memory: { model: 'CPU <X>', ram_bytes: 16 * 2 ** 30 },
-      accelerators: { gpus: [{ model: 'GeForce RTX Z', vram_gb: 8 }] },
-      agents_models: { codex: true, ollama: false },
-      network: { interfaces: [{ name: 'eth0', addresses: ['192.0.2.6'] }] },
-    }, excluded: [] },
-    [`/v1/devices/${relay.id}/inventory`]: { data: {
-      system: { family: 'linux', version: '6.1', architecture: 'aarch64' },
-      agents_models: { ollama: true },
-    }, excluded: ['agents_models'] },
-    [`/v1/devices/${offline.id}/inventory`]: http(503),
-  }, calls) });
+  const ui = panelFor(t, { get: getFrom({}, calls), overview: { items: [
+    card(direct, { family: 'windows', os_version: '11', architecture: 'AMD64', cpu_model: 'CPU <X>',
+      ram_bytes: 16 * 2 ** 30, gpus: [{ model: 'GeForce RTX Z', vram_gb: 8 }], agents: ['codex'] }, [direct.id]),
+    card(relay, { family: 'linux', os_version: '6.1', architecture: 'aarch64', gpus: [], agents: [] }, [direct.id, relay.id]),
+    card(revoked), card(offline, null, []),
+    // The summary must not show even if the server sent it by mistake.
+    card(guest, { family: '不该看到的清单', gpus: [], agents: [] }),
+    card({ id: '../admin', name: '未知机' }),
+  ] } });
   const markup = ui.render();
   assert.match(markup, /账号与设备/);
   assert.match(markup, /class="v4cols"/);
@@ -124,7 +124,7 @@ test('renders genuine authorized cards, pagination, inventory, direct and relay 
   assert.match(html, /笔记本 &quot;&lt;书&gt;&quot;/);
   assert.match(html, new RegExp('aria-controls="info-' + direct.id + '" aria-expanded="false" aria-label="管理 笔记本 &quot;&lt;书&gt;&quot;"'));
   assert.doesNotMatch(html, /href="\/devices/);
-  assert.match(html, /在线<small> · 最后心跳 /);
+  assert.match(html, /在线<small class="dvseen" title="最后心跳 [^"]+"> · 最后心跳 (刚刚|\d+ (分钟|小时|天)前)/);
   assert.match(html, /Windows 11 AMD64/);
   assert.match(html, /Linux 6\.1 aarch64/);
   assert.match(html, /GeForce RTX Z · 8 GB · 16 GiB 内存 · CPU &lt;X&gt;/);
@@ -134,56 +134,59 @@ test('renders genuine authorized cards, pagination, inventory, direct and relay 
   assert.match(html, /共享机[\s\S]+<dt>网络<\/dt><dd>—<\/dd>[\s\S]+<span class="pill2">共享<\/span>/);
   assert.match(html, /class="pill2">Codex/);
   assert.equal([...html.matchAll(/class="btn sm2" disabled title="此处暂不支持/g)].length, 16);
-  assert.doesNotMatch(html, /data-act="rvOpen"|撤销机|未知机|v5gpu|空闲|Ollama|192\.0\.2\.6/);
+  assert.doesNotMatch(html, /data-act="rvOpen"|撤销机|未知机|不该看到的清单|v5gpu|空闲|Ollama|192\.0\.2\.6/);
   assert.equal(calls.filter(path => path === '/v1/me').length, 2);
-  assert.ok(!calls.some(path => path.includes(guest.id) || path.endsWith(revoked.id + '/inventory')));
+  assert.ok(!calls.some(path => path.startsWith('/v1/devices')));
 });
 
-test('refreshes permissions after enrichment and removes newly revoked shares and inventory', async t => {
-  const downgrade = shared(id(3), '仅可查看', true);
-  const removed = shared(id(4), '旧授权');
-  const managed = shared(id(5), '仍可管理', true);
-  let read = 0;
-  const calls = [];
-  const ui = panelFor(t, { get: getFrom({
-    '/v1/devices?limit=100': () => page(++read === 1 ? [downgrade, removed, managed] :
-      [shared(downgrade.id, downgrade.name), managed]),
-    [`/v1/devices/${downgrade.id}/inventory`]: { data: { system: { family: '已撤权资料' } } },
-    [`/v1/devices/${managed.id}/inventory`]: { data: { system: { family: 'linux' } } },
-  }, calls) });
-  ui.render();
-  await setImmediate();
-  assert.match(ui.cards.innerHTML, /仅可查看/);
-  assert.match(ui.cards.innerHTML, /仍可管理[\s\S]+Linux[\s\S]+共享 · 可管理/);
-  assert.doesNotMatch(ui.cards.innerHTML, /已撤权资料|旧授权|private server message/);
-  assert.equal(ui.count.textContent, '在线 2 / 2');
-  assert.equal(read, 2);
-  assert.ok(!calls.includes('/v1/devices/graph'));
-  assert.ok(!calls.some(path => path.includes(removed.id)));
-});
-
-test('distinguishes an unavailable page, a broken cursor and an empty account', async t => {
-  let outcome = http(503);
-  const get = getFrom({});
-  const calls = [];
-  const ui = panelFor(t, { get: async path => {
-    if (!path.startsWith('/v1/devices?')) return get(path);
-    calls.push(path);
-    if (outcome instanceof Error) throw outcome;
-    return outcome;
+test('asks again with the last tag, keeps cards on 304 and drops what a later answer leaves out', async t => {
+  const downgrade = shared(id(3), '会被降权', true), removed = shared(id(4), '旧授权');
+  const tags = [];
+  const ui = panelFor(t, { get: getFrom({}), overview: request => {
+    tags.push(request.headers['If-None-Match']);
+    if (tags.length === 2) return new Response(null, { status: 304 });
+    return Response.json({ items: tags.length === 1
+      ? [card(downgrade, { family: 'linux', gpus: [], agents: [] }), card(removed)]
+      : [card(shared(downgrade.id, downgrade.name), { family: 'linux', gpus: [], agents: [] })] },
+    { headers: { ETag: 'W/"' + tags.length + '"' } });
   } });
+  ui.LIVE.uid = owner;
+  for (const expected of [/会被降权[\s\S]+旧授权/, /会被降权[\s\S]+旧授权/]) {
+    ui.render();
+    await setImmediate(); await setImmediate();
+    assert.match(ui.cards.innerHTML, expected);
+    assert.match(ui.cards.innerHTML, /Linux[\s\S]+共享 · 可管理/);
+    assert.equal(ui.count.textContent, '在线 2 / 2');
+  }
   ui.render();
-  await setImmediate();
-  assert.match(ui.cards.innerHTML, /设备加载失败/);
-  assert.equal(ui.sessions.textContent, '2 个有效会话');
-  outcome = page([], owner);
+  await setImmediate(); await setImmediate();
+  assert.doesNotMatch(ui.cards.innerHTML, /旧授权|Linux|可管理/);
+  assert.deepEqual(tags.slice(1), ['W/"1"', 'W/"1"']);
+});
+
+test('shows a late heartbeat and a certificate about to end', async t => {
+  const late = { ...own(id(3), '慢机', 'offline'), last_seen_at: new Date(Date.now() - 12e4).toISOString(),
+    certificate_expires_at: new Date(Date.now() + 5 * 864e5 - 1e4).toISOString() };
+  const ui = panelFor(t, { get: getFrom({}), overview: { items: [{ ...card(late), health: 'unstable', flags: ['cert_expiring'] }] } });
   ui.render();
-  await setImmediate();
-  assert.match(ui.cards.innerHTML, /设备加载失败/);
-  assert.equal(calls.length, 3);
-  outcome = page([]);
+  await setImmediate(); await setImmediate();
+  assert.match(ui.cards.innerHTML, /连接不稳[\s\S]+证书 5 天后到期/);
+});
+
+test('distinguishes an unavailable list, a malformed answer and an empty account', async t => {
+  let outcome = http(503);
+  const ui = panelFor(t, { get: getFrom({}), overview: () => outcome });
+  for (const bad of [outcome, { items: null }]) {
+    outcome = bad;
+    ui.render();
+    await setImmediate(); await setImmediate();
+    assert.match(ui.cards.innerHTML, /设备加载失败/);
+    assert.doesNotMatch(ui.cards.innerHTML, /private server message/);
+    assert.equal(ui.sessions.textContent, '2 个有效会话');
+  }
+  outcome = { items: [] };
   ui.render();
-  await setImmediate();
+  await setImmediate(); await setImmediate();
   assert.match(ui.cards.innerHTML, /暂无可用设备/);
   assert.equal(ui.count.textContent, '在线 0 / 0');
 });
@@ -192,11 +195,7 @@ test('same-origin fallback uses only authenticated GET requests and verifies the
   let identityCount = 0;
   const calls = [];
   const device = own(id(9), '私有数据');
-  const get = getFrom({
-    '/v1/devices?limit=100': page([device]),
-    '/v1/devices/graph': http(404),
-    [`/v1/devices/${device.id}/inventory`]: http(503),
-  });
+  const get = getFrom({ [OVERVIEW]: { items: [card(device)] } });
   const ui = panelFor(t, { fetch: async (path, request) => {
     calls.push(path);
     assert.match(path, /^\/v1\//);
@@ -239,20 +238,63 @@ test('does not publish an earlier load after settings or account switches', asyn
   const pending = new Promise(resolve => { releaseDevices = resolve; });
   const calls = [];
   const get = getFrom({}, calls);
-  const ui = panelFor(t, { get: path => {
-    if (path.startsWith('/v1/devices?')) return pending;
-    return get(path);
-  } });
+  const ui = panelFor(t, { get, overview: () => pending });
   ui.render();
   await setImmediate();
   ui.S.mg.ws = 'research';
   ui.S.mg.s = 'bots';
   ui.LIVE.uid = id(97);
   ui.panel.isConnected = false;
-  releaseDevices(page([own(id(96), '过期设备')]));
+  releaseDevices({ items: [card(own(id(96), '过期设备'))] });
   await setImmediate();
   assert.equal(ui.cards.innerHTML, undefined);
   assert.equal(ui.cards.textContent, undefined);
   assert.equal(ui.sessions.textContent, undefined);
   assert.equal(calls.filter(path => path === '/v1/me').length, 1);
+});
+
+test('device hints reread once per burst, reconnect, and end with the page', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sockets = [];
+  class Socket {
+    constructor(url) { this.url = String(url); this.sent = []; sockets.push(this); }
+    send(text) { this.sent.push(JSON.parse(text)); }
+    close() { this.closed = true; }
+    say(frame) { this.onmessage({ data: JSON.stringify(frame) }); }
+  }
+  globalThis.WebSocket = Socket;
+  globalThis.location = { href: 'https://mantle.invalid/studio/', protocol: 'https:' };
+  t.after(() => { delete globalThis.WebSocket; delete globalThis.location; });
+  let open = true, reads = 0;
+  const states = [];
+  const start = () => watchDevices({ active: () => open, changed: () => { reads++; }, linked: on => states.push(on) });
+  start();
+  const [first] = sockets;
+  assert.equal(first.url, 'wss://mantle.invalid/v1/ws');
+  first.onopen();
+  assert.deepEqual(first.sent, [{ op: 'subscribe', channels: [{ name: 'devices' }] }]);
+  first.say({ op: 'subscribed', ch: 'devices', seq: '1.1' });
+  first.say({ ch: 'devices', type: 'device.online', data: { device_id: id(5) } });
+  first.say({ ch: 'devices', type: 'device.inventory_changed', data: { device_id: id(5) } });
+  first.say({ ch: 'transfers', type: 'transfer.progress' });
+  t.mock.timers.tick(250);
+  assert.equal(reads, 1);
+  first.say({ op: 'resync', ch: 'devices' });
+  assert.equal(first.sent.length, 2);
+
+  first.onclose({ code: 1006 });
+  t.mock.timers.tick(1000);
+  assert.equal(sockets.length, 2);
+  assert.deepEqual(states, [true, false]);
+  // Signed out elsewhere: never try again.
+  sockets[1].onclose({ code: 4401 });
+  t.mock.timers.tick(120000);
+  assert.equal(sockets.length, 2);
+
+  start();
+  open = false;
+  sockets[2].say({ ch: 'devices', type: 'device.offline', data: { device_id: id(5) } });
+  t.mock.timers.tick(1000);
+  assert.ok(sockets[2].closed);
+  assert.equal(reads, 1);
 });

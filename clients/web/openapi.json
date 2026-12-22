@@ -1020,6 +1020,10 @@
         "title": "Allowed",
         "type": "object"
       },
+      "Anchor": {
+        "pattern": "^[a-z][a-z0-9.-]{0,79}$",
+        "type": "string"
+      },
       "AnnotationBody": {
         "additionalProperties": false,
         "properties": {
@@ -1533,42 +1537,6 @@
         "maxItems": 64,
         "minItems": 1,
         "type": "array"
-      },
-      "AskBody": {
-        "additionalProperties": false,
-        "properties": {
-          "anchor": {
-            "$ref": "#/components/schemas/mantle__core__protocol__JsonObject__2"
-          },
-          "book_id": {
-            "format": "uuid",
-            "title": "Book Id",
-            "type": "string"
-          },
-          "bot_id": {
-            "format": "uuid",
-            "title": "Bot Id",
-            "type": "string"
-          },
-          "expected_revision": {
-            "maximum": 2147483647.0,
-            "minimum": 1.0,
-            "title": "Expected Revision",
-            "type": "integer"
-          },
-          "question": {
-            "$ref": "#/components/schemas/Question"
-          }
-        },
-        "required": [
-          "bot_id",
-          "book_id",
-          "expected_revision",
-          "anchor",
-          "question"
-        ],
-        "title": "AskBody",
-        "type": "object"
       },
       "AskReply": {
         "properties": {
@@ -2561,6 +2529,153 @@
           }
         },
         "title": "BindingConditions",
+        "type": "object"
+      },
+      "BlockReply": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "title": "Anchor",
+            "type": "string"
+          },
+          "caption": {
+            "title": "Caption",
+            "type": "string"
+          },
+          "cells": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "latex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latex"
+          },
+          "level": {
+            "title": "Level",
+            "type": "integer"
+          },
+          "media_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media Id"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "section_no": {
+            "title": "Section No",
+            "type": "string"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "translation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Translation"
+          }
+        },
+        "required": [
+          "seq",
+          "kind",
+          "anchor",
+          "text",
+          "section_no",
+          "level",
+          "latex",
+          "page",
+          "number",
+          "caption",
+          "cells",
+          "media_id",
+          "confidence"
+        ],
+        "title": "BlockReply",
+        "type": "object"
+      },
+      "BlocksReply": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BlockReply"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next"
+          },
+          "structure_version": {
+            "title": "Structure Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "structure_version",
+          "items",
+          "next"
+        ],
+        "title": "BlocksReply",
         "type": "object"
       },
       "BoardBody": {
@@ -3955,6 +4070,17 @@
         "title": "CatalogFile",
         "type": "object"
       },
+      "Category": {
+        "enum": [
+          "goal",
+          "contribution",
+          "method",
+          "claim",
+          "observation",
+          "limitation"
+        ],
+        "type": "string"
+      },
       "CellSelection": {
         "additionalProperties": false,
         "properties": {
@@ -4976,6 +5102,29 @@
           "version"
         ],
         "title": "CollectionReply",
+        "type": "object"
+      },
+      "CommentBody": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "body"
+        ],
+        "title": "CommentBody",
         "type": "object"
       },
       "CommentPage": {
@@ -6038,36 +6187,6 @@
         "title": "CreateAccount",
         "type": "object"
       },
-      "CreateBody": {
-        "additionalProperties": false,
-        "properties": {
-          "body": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/JsonValue"
-            },
-            "title": "Body",
-            "type": "object"
-          },
-          "scope": {
-            "maxLength": 1024,
-            "minLength": 3,
-            "title": "Scope",
-            "type": "string"
-          },
-          "type": {
-            "pattern": "^[a-z][a-z0-9_.]{0,63}$",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "scope",
-          "type",
-          "body"
-        ],
-        "title": "CreateBody",
-        "type": "object"
-      },
       "CreateBot": {
         "additionalProperties": false,
         "properties": {
@@ -6952,132 +7071,6 @@
         "title": "CreateWorkspace",
         "type": "object"
       },
-      "CreatedReply": {
-        "properties": {
-          "bot_id": {
-            "format": "uuid",
-            "title": "Bot Id",
-            "type": "string"
-          },
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
-          },
-          "failure_streak": {
-            "title": "Failure Streak",
-            "type": "integer"
-          },
-          "fire_count": {
-            "title": "Fire Count",
-            "type": "integer"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/TriggerKind"
-          },
-          "last_fired_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Fired At"
-          },
-          "last_result": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/mantle__substrate__triggers_protocol__Outcome"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "next_fire_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next Fire At"
-          },
-          "secret_shown": {
-            "default": false,
-            "title": "Secret Shown",
-            "type": "boolean"
-          },
-          "spec": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/JsonValue"
-            },
-            "title": "Spec",
-            "type": "object"
-          },
-          "task_template": {
-            "$ref": "#/components/schemas/TriggerTemplate"
-          },
-          "updated_at": {
-            "format": "date-time",
-            "title": "Updated At",
-            "type": "string"
-          },
-          "version": {
-            "title": "Version",
-            "type": "integer"
-          },
-          "webhook_secret": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Webhook Secret"
-          }
-        },
-        "required": [
-          "id",
-          "bot_id",
-          "kind",
-          "name",
-          "spec",
-          "task_template",
-          "enabled",
-          "version",
-          "fire_count",
-          "failure_streak",
-          "last_fired_at",
-          "last_result",
-          "next_fire_at",
-          "created_at",
-          "updated_at"
-        ],
-        "title": "CreatedReply",
-        "type": "object"
-      },
       "CreatedTokenReply": {
         "properties": {
           "created_at": {
@@ -7379,6 +7372,30 @@
         "title": "DeepSeekCard",
         "type": "object"
       },
+      "DelegateBody": {
+        "additionalProperties": false,
+        "properties": {
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "task": {
+            "enum": [
+              "keys",
+              "translate"
+            ],
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bot_id",
+          "task"
+        ],
+        "title": "DelegateBody",
+        "type": "object"
+      },
       "DeliveredBody": {
         "additionalProperties": false,
         "properties": {
@@ -7554,6 +7571,122 @@
           }
         },
         "title": "Destination",
+        "type": "object"
+      },
+      "DetailReply": {
+        "additionalProperties": false,
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/BlockReply"
+            },
+            "title": "Artifacts",
+            "type": "array"
+          },
+          "blocks": {
+            "title": "Blocks",
+            "type": "integer"
+          },
+          "headings": {
+            "items": {
+              "$ref": "#/components/schemas/BlockReply"
+            },
+            "title": "Headings",
+            "type": "array"
+          },
+          "paper": {
+            "$ref": "#/components/schemas/PaperReply"
+          },
+          "reading": {
+            "$ref": "#/components/schemas/ReadingReply"
+          },
+          "text_chars": {
+            "title": "Text Chars",
+            "type": "integer"
+          },
+          "translatable": {
+            "title": "Translatable",
+            "type": "integer"
+          },
+          "translated": {
+            "title": "Translated",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "paper",
+          "headings",
+          "artifacts",
+          "blocks",
+          "text_chars",
+          "reading",
+          "translated",
+          "translatable"
+        ],
+        "title": "DetailReply",
+        "type": "object"
+      },
+      "DeviceCard": {
+        "properties": {
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceReply"
+              },
+              {
+                "$ref": "#/components/schemas/SharedDeviceReply"
+              }
+            ],
+            "title": "Device"
+          },
+          "flags": {
+            "items": {
+              "const": "cert_expiring",
+              "type": "string"
+            },
+            "title": "Flags",
+            "type": "array"
+          },
+          "health": {
+            "$ref": "#/components/schemas/Health"
+          },
+          "inventory_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InventorySummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/LinkView"
+            },
+            "title": "Links",
+            "type": "array"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "device",
+          "health",
+          "flags",
+          "route",
+          "links",
+          "inventory_summary"
+        ],
+        "title": "DeviceCard",
         "type": "object"
       },
       "DeviceEventPage": {
@@ -8089,6 +8222,22 @@
           "steps"
         ],
         "title": "DeviceJob",
+        "type": "object"
+      },
+      "DeviceOverview": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceCard"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "DeviceOverview",
         "type": "object"
       },
       "DevicePage": {
@@ -9039,54 +9188,6 @@
           "body"
         ],
         "title": "Edit",
-        "type": "object"
-      },
-      "EditBody": {
-        "additionalProperties": false,
-        "properties": {
-          "block_idx": {
-            "maximum": 63.0,
-            "minimum": 0.0,
-            "title": "Block Idx",
-            "type": "integer"
-          },
-          "edited": {
-            "maxLength": 4000,
-            "minLength": 1,
-            "title": "Edited",
-            "type": "string"
-          },
-          "expected_revision": {
-            "maximum": 2147483647.0,
-            "minimum": 1.0,
-            "title": "Expected Revision",
-            "type": "integer"
-          },
-          "instruction": {
-            "anyOf": [
-              {
-                "maxLength": 207,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Instruction"
-          },
-          "reason": {
-            "default": "",
-            "maxLength": 300,
-            "title": "Reason",
-            "type": "string"
-          }
-        },
-        "required": [
-          "expected_revision",
-          "block_idx",
-          "edited"
-        ],
-        "title": "EditBody",
         "type": "object"
       },
       "EditDevice": {
@@ -12198,6 +12299,31 @@
         "title": "GpuBody",
         "type": "object"
       },
+      "GpuModel": {
+        "properties": {
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "vram_gb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vram Gb"
+          }
+        },
+        "required": [
+          "model",
+          "vram_gb"
+        ],
+        "title": "GpuModel",
+        "type": "object"
+      },
       "GpuReply": {
         "additionalProperties": false,
         "properties": {
@@ -12812,6 +12938,14 @@
         "title": "Handoff",
         "type": "object"
       },
+      "Health": {
+        "enum": [
+          "online",
+          "unstable",
+          "offline"
+        ],
+        "type": "string"
+      },
       "HealthResponse": {
         "properties": {
           "status": {
@@ -12927,6 +13061,41 @@
           "created_at"
         ],
         "title": "HistoryItem",
+        "type": "object"
+      },
+      "HitReply": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "title": "Anchor",
+            "type": "string"
+          },
+          "excerpt": {
+            "title": "Excerpt",
+            "type": "string"
+          },
+          "paper_id": {
+            "format": "uuid",
+            "title": "Paper Id",
+            "type": "string"
+          },
+          "section_no": {
+            "title": "Section No",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "paper_id",
+          "title",
+          "anchor",
+          "section_no",
+          "excerpt"
+        ],
+        "title": "HitReply",
         "type": "object"
       },
       "HostSummary": {
@@ -14122,6 +14291,83 @@
           "version"
         ],
         "title": "InterviewReply",
+        "type": "object"
+      },
+      "InventorySummary": {
+        "properties": {
+          "agents": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
+          "architecture": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Architecture"
+          },
+          "cpu_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Model"
+          },
+          "family": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Family"
+          },
+          "gpus": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/GpuModel"
+            },
+            "title": "Gpus",
+            "type": "array"
+          },
+          "os_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Os Version"
+          },
+          "ram_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Bytes"
+          }
+        },
+        "title": "InventorySummary",
         "type": "object"
       },
       "InvitationReply": {
@@ -16610,6 +16856,14 @@
         "title": "ManagedUser",
         "type": "object"
       },
+      "MapMode": {
+        "enum": [
+          "none",
+          "partial",
+          "all"
+        ],
+        "type": "string"
+      },
       "MappingOptions": {
         "additionalProperties": false,
         "properties": {
@@ -16655,6 +16909,312 @@
           }
         },
         "title": "MappingOptions",
+        "type": "object"
+      },
+      "MarkBody": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "$ref": "#/components/schemas/Anchor"
+          },
+          "body": {
+            "$ref": "#/components/schemas/mantle__gateway__routes__papers__Clean__5",
+            "default": ""
+          },
+          "category": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Category"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "end": {
+            "anyOf": [
+              {
+                "maximum": 20000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MarkKind"
+          },
+          "quote": {
+            "$ref": "#/components/schemas/mantle__gateway__routes__papers__Clean__3",
+            "default": ""
+          },
+          "start": {
+            "anyOf": [
+              {
+                "maximum": 20000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/mantle__gateway__routes__papers__Clean__4",
+            "default": ""
+          }
+        },
+        "required": [
+          "anchor",
+          "kind"
+        ],
+        "title": "MarkBody",
+        "type": "object"
+      },
+      "MarkEditBody": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/mantle__gateway__routes__papers__Clean__5"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "category": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Category"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "accepted",
+                  "rejected"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/mantle__gateway__routes__papers__Clean__4"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "MarkEditBody",
+        "type": "object"
+      },
+      "MarkKind": {
+        "enum": [
+          "key",
+          "highlight",
+          "comment"
+        ],
+        "type": "string"
+      },
+      "MarkReply": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "title": "Anchor",
+            "type": "string"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "created_by": {
+            "$ref": "#/components/schemas/JsonObject-Output"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "orphaned": {
+            "title": "Orphaned",
+            "type": "boolean"
+          },
+          "paper_id": {
+            "format": "uuid",
+            "title": "Paper Id",
+            "type": "string"
+          },
+          "quote": {
+            "title": "Quote",
+            "type": "string"
+          },
+          "replies": {
+            "items": {
+              "$ref": "#/components/schemas/MarkReplyReply"
+            },
+            "title": "Replies",
+            "type": "array"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "paper_id",
+          "anchor",
+          "kind",
+          "start",
+          "end",
+          "quote",
+          "category",
+          "summary",
+          "body",
+          "status",
+          "created_by",
+          "orphaned",
+          "version",
+          "created_at",
+          "updated_at",
+          "replies"
+        ],
+        "title": "MarkReply",
+        "type": "object"
+      },
+      "MarkReplyReply": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/JsonObject-Output"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "author",
+          "body",
+          "created_at"
+        ],
+        "title": "MarkReplyReply",
         "type": "object"
       },
       "MarksBody": {
@@ -18980,6 +19540,17 @@
             ],
             "title": "Body"
           },
+          "public": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public"
+          },
           "title": {
             "anyOf": [
               {
@@ -19003,64 +19574,6 @@
           "version"
         ],
         "title": "NotePatch",
-        "type": "object"
-      },
-      "NoteReply": {
-        "additionalProperties": false,
-        "properties": {
-          "body": {
-            "title": "Body",
-            "type": "string"
-          },
-          "created_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Created At"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "origin": {
-            "$ref": "#/components/schemas/NoteFrom"
-          },
-          "public": {
-            "title": "Public",
-            "type": "boolean"
-          },
-          "space_id": {
-            "format": "uuid",
-            "title": "Space Id",
-            "type": "string"
-          },
-          "title": {
-            "title": "Title",
-            "type": "string"
-          },
-          "version": {
-            "title": "Version",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "id",
-          "space_id",
-          "title",
-          "body",
-          "origin",
-          "public",
-          "version",
-          "created_at"
-        ],
-        "title": "NoteReply",
         "type": "object"
       },
       "NotesBody": {
@@ -19273,6 +19786,7 @@
           "workflow.notice",
           "research.notice",
           "connector.tools_changed",
+          "learning.exam.due",
           "digest.ready"
         ],
         "type": "string"
@@ -19400,6 +19914,18 @@
               }
             ],
             "title": "Event Id"
+          },
+          "exam_plan_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exam Plan Id"
           },
           "message_id": {
             "anyOf": [
@@ -20432,6 +20958,435 @@
         "title": "PanelUsage",
         "type": "object"
       },
+      "PaperReply": {
+        "additionalProperties": false,
+        "properties": {
+          "arxiv_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arxiv Id"
+          },
+          "assist": {
+            "$ref": "#/components/schemas/JsonObject-Output"
+          },
+          "authors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Authors",
+            "type": "array"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "doi": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doi"
+          },
+          "entry_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entry Id"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "page_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Count"
+          },
+          "parse_attempts": {
+            "items": {
+              "$ref": "#/components/schemas/JsonObject-Output"
+            },
+            "title": "Parse Attempts",
+            "type": "array"
+          },
+          "parse_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parse Error"
+          },
+          "parse_progress": {
+            "title": "Parse Progress",
+            "type": "number"
+          },
+          "parse_stage": {
+            "title": "Parse Stage",
+            "type": "string"
+          },
+          "parse_status": {
+            "title": "Parse Status",
+            "type": "string"
+          },
+          "parser": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parser"
+          },
+          "reading_status": {
+            "title": "Reading Status",
+            "type": "string"
+          },
+          "scope_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Id"
+          },
+          "structure_version": {
+            "title": "Structure Version",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "venue": {
+            "title": "Venue",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "authors",
+          "venue",
+          "year",
+          "arxiv_id",
+          "doi",
+          "entry_id",
+          "scope_id",
+          "page_count",
+          "parse_status",
+          "parse_stage",
+          "parse_progress",
+          "parse_error",
+          "parse_attempts",
+          "parser",
+          "structure_version",
+          "assist",
+          "reading_status",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "PaperReply",
+        "type": "object"
+      },
+      "PaperRowReply": {
+        "additionalProperties": false,
+        "properties": {
+          "arxiv_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arxiv Id"
+          },
+          "assist": {
+            "$ref": "#/components/schemas/JsonObject-Output"
+          },
+          "authors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Authors",
+            "type": "array"
+          },
+          "comments": {
+            "title": "Comments",
+            "type": "integer"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "doi": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doi"
+          },
+          "entry_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entry Id"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "keys": {
+            "title": "Keys",
+            "type": "integer"
+          },
+          "page_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Count"
+          },
+          "parse_attempts": {
+            "items": {
+              "$ref": "#/components/schemas/JsonObject-Output"
+            },
+            "title": "Parse Attempts",
+            "type": "array"
+          },
+          "parse_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parse Error"
+          },
+          "parse_progress": {
+            "title": "Parse Progress",
+            "type": "number"
+          },
+          "parse_stage": {
+            "title": "Parse Stage",
+            "type": "string"
+          },
+          "parse_status": {
+            "title": "Parse Status",
+            "type": "string"
+          },
+          "parser": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parser"
+          },
+          "progress": {
+            "title": "Progress",
+            "type": "number"
+          },
+          "proposed": {
+            "title": "Proposed",
+            "type": "integer"
+          },
+          "read_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read At"
+          },
+          "reading_status": {
+            "title": "Reading Status",
+            "type": "string"
+          },
+          "scope_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Id"
+          },
+          "structure_version": {
+            "title": "Structure Version",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "venue": {
+            "title": "Venue",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "authors",
+          "venue",
+          "year",
+          "arxiv_id",
+          "doi",
+          "entry_id",
+          "scope_id",
+          "page_count",
+          "parse_status",
+          "parse_stage",
+          "parse_progress",
+          "parse_error",
+          "parse_attempts",
+          "parser",
+          "structure_version",
+          "assist",
+          "reading_status",
+          "version",
+          "created_at",
+          "updated_at",
+          "progress",
+          "read_at",
+          "keys",
+          "proposed",
+          "comments"
+        ],
+        "title": "PaperRowReply",
+        "type": "object"
+      },
       "ParallelNode-Input": {
         "additionalProperties": false,
         "properties": {
@@ -20964,6 +21919,216 @@
           "allowed_devices"
         ],
         "title": "PlacementSettings",
+        "type": "object"
+      },
+      "PlanBody": {
+        "additionalProperties": false,
+        "properties": {
+          "at_time": {
+            "maxLength": 5,
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+            "title": "At Time",
+            "type": "string"
+          },
+          "book_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Id"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "minutes": {
+            "default": 10,
+            "enum": [
+              5,
+              10,
+              20
+            ],
+            "title": "Minutes",
+            "type": "integer"
+          },
+          "target_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Date"
+          },
+          "time_zone": {
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^[a-zA-Z0-9_+/-]+$",
+            "title": "Time Zone",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "weekday": {
+            "anyOf": [
+              {
+                "maximum": 6.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weekday"
+          }
+        },
+        "required": [
+          "enabled",
+          "at_time",
+          "time_zone"
+        ],
+        "title": "PlanBody",
+        "type": "object"
+      },
+      "PlanKind": {
+        "enum": [
+          "quiz",
+          "monthly",
+          "sprint"
+        ],
+        "type": "string"
+      },
+      "PlanReply": {
+        "additionalProperties": false,
+        "properties": {
+          "at_time": {
+            "title": "At Time",
+            "type": "string"
+          },
+          "book_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Id"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "due_count": {
+            "title": "Due Count",
+            "type": "integer"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PlanKind"
+          },
+          "minutes": {
+            "title": "Minutes",
+            "type": "integer"
+          },
+          "next_due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Due At"
+          },
+          "target_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Date"
+          },
+          "time_zone": {
+            "title": "Time Zone",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "weekday": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weekday"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "enabled",
+          "at_time",
+          "time_zone",
+          "minutes",
+          "weekday",
+          "book_id",
+          "target_date",
+          "next_due_at",
+          "due_at",
+          "due_count",
+          "version"
+        ],
+        "title": "PlanReply",
         "type": "object"
       },
       "PointBody": {
@@ -21714,6 +22879,15 @@
             "title": "Keep Unsourced",
             "type": "boolean"
           },
+          "map": {
+            "$ref": "#/components/schemas/MapMode",
+            "default": "none"
+          },
+          "notes": {
+            "default": false,
+            "title": "Notes",
+            "type": "boolean"
+          },
           "preview_digest": {
             "pattern": "^[0-9a-f]{64}$",
             "title": "Preview Digest",
@@ -21731,7 +22905,7 @@
         "type": "number"
       },
       "Question": {
-        "maxLength": 1000,
+        "maxLength": 2400,
         "minLength": 1,
         "pattern": "^[^\\x00]+$",
         "type": "string"
@@ -22223,6 +23397,75 @@
         },
         "title": "ReadersBody",
         "type": "object"
+      },
+      "ReadingBody": {
+        "additionalProperties": false,
+        "properties": {
+          "last_anchor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ],
+            "default": "",
+            "title": "Last Anchor"
+          },
+          "progress": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Progress",
+            "type": "number"
+          }
+        },
+        "required": [
+          "progress"
+        ],
+        "title": "ReadingBody",
+        "type": "object"
+      },
+      "ReadingReply": {
+        "additionalProperties": false,
+        "properties": {
+          "last_anchor": {
+            "title": "Last Anchor",
+            "type": "string"
+          },
+          "progress": {
+            "title": "Progress",
+            "type": "number"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "last_anchor",
+          "progress",
+          "updated_at"
+        ],
+        "title": "ReadingReply",
+        "type": "object"
+      },
+      "ReadingStatus": {
+        "enum": [
+          "unread",
+          "reading",
+          "read"
+        ],
+        "type": "string"
       },
       "RecallBody": {
         "additionalProperties": false,
@@ -23206,28 +24449,6 @@
         "title": "Reply",
         "type": "object"
       },
-      "ReplyBody": {
-        "additionalProperties": false,
-        "properties": {
-          "text": {
-            "maxLength": 1000,
-            "minLength": 1,
-            "title": "Text",
-            "type": "string"
-          },
-          "version": {
-            "minimum": 1.0,
-            "title": "Version",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "version",
-          "text"
-        ],
-        "title": "ReplyBody",
-        "type": "object"
-      },
       "ReplyOutcome": {
         "properties": {
           "approval_id": {
@@ -24016,6 +25237,30 @@
           "candidates"
         ],
         "title": "ReviewRequest",
+        "type": "object"
+      },
+      "ReviewedBody": {
+        "additionalProperties": false,
+        "properties": {
+          "map": {
+            "$ref": "#/components/schemas/MapMode",
+            "default": "none"
+          },
+          "notes": {
+            "default": false,
+            "title": "Notes",
+            "type": "boolean"
+          },
+          "preview_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Preview Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "preview_digest"
+        ],
+        "title": "ReviewedBody",
         "type": "object"
       },
       "Revision": {
@@ -25108,6 +26353,46 @@
         "title": "SettingsReply",
         "type": "object"
       },
+      "SettingsSummary": {
+        "properties": {
+          "channels_failing": {
+            "title": "Channels Failing",
+            "type": "integer"
+          },
+          "devices_online": {
+            "title": "Devices Online",
+            "type": "integer"
+          },
+          "devices_total": {
+            "title": "Devices Total",
+            "type": "integer"
+          },
+          "model_accounts_invalid": {
+            "title": "Model Accounts Invalid",
+            "type": "integer"
+          },
+          "usage_pct": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage Pct"
+          }
+        },
+        "required": [
+          "devices_online",
+          "devices_total",
+          "model_accounts_invalid",
+          "channels_failing",
+          "usage_pct"
+        ],
+        "title": "SettingsSummary",
+        "type": "object"
+      },
       "SharePreview": {
         "properties": {
           "approval": {
@@ -25597,7 +26882,8 @@
             "default": "paste",
             "enum": [
               "paste",
-              "conversation"
+              "conversation",
+              "paper"
             ],
             "title": "Kind",
             "type": "string"
@@ -27009,6 +28295,33 @@
           "start"
         ],
         "title": "TextSelection",
+        "type": "object"
+      },
+      "ThreadReply": {
+        "additionalProperties": false,
+        "properties": {
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "conversation_id": {
+            "format": "uuid",
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "message_id": {
+            "format": "uuid",
+            "title": "Message Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bot_id",
+          "conversation_id",
+          "message_id"
+        ],
+        "title": "ThreadReply",
         "type": "object"
       },
       "Tier": {
@@ -32270,6 +33583,64 @@
         "title": "ApproveBody",
         "type": "object"
       },
+      "mantle__gateway__routes__learning_content__NoteReply": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/NoteFrom"
+          },
+          "public": {
+            "title": "Public",
+            "type": "boolean"
+          },
+          "space_id": {
+            "format": "uuid",
+            "title": "Space Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "space_id",
+          "title",
+          "body",
+          "origin",
+          "public",
+          "version",
+          "created_at"
+        ],
+        "title": "NoteReply",
+        "type": "object"
+      },
       "mantle__gateway__routes__learning_content__TaskReply": {
         "additionalProperties": false,
         "properties": {
@@ -32550,6 +33921,42 @@
         "title": "StartBody",
         "type": "object"
       },
+      "mantle__gateway__routes__learning_inquiry__AskBody": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "$ref": "#/components/schemas/mantle__core__protocol__JsonObject__2"
+          },
+          "book_id": {
+            "format": "uuid",
+            "title": "Book Id",
+            "type": "string"
+          },
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "expected_revision": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "question": {
+            "$ref": "#/components/schemas/Question"
+          }
+        },
+        "required": [
+          "bot_id",
+          "book_id",
+          "expected_revision",
+          "anchor",
+          "question"
+        ],
+        "title": "AskBody",
+        "type": "object"
+      },
       "mantle__gateway__routes__learning_marks__DecideBody": {
         "additionalProperties": false,
         "properties": {
@@ -32574,6 +33981,94 @@
           "action"
         ],
         "title": "DecideBody",
+        "type": "object"
+      },
+      "mantle__gateway__routes__learning_marks__EditBody": {
+        "additionalProperties": false,
+        "properties": {
+          "block_idx": {
+            "maximum": 63.0,
+            "minimum": 0.0,
+            "title": "Block Idx",
+            "type": "integer"
+          },
+          "edited": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Edited",
+            "type": "string"
+          },
+          "expected_revision": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "instruction": {
+            "anyOf": [
+              {
+                "maxLength": 207,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instruction"
+          },
+          "reason": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "block_idx",
+          "edited"
+        ],
+        "title": "EditBody",
+        "type": "object"
+      },
+      "mantle__gateway__routes__learning_marks__ReplyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "message_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Id"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "ReplyBody",
         "type": "object"
       },
       "mantle__gateway__routes__learning_practice__AnswerBody": {
@@ -32858,6 +34353,430 @@
           "alias"
         ],
         "title": "LinkBody",
+        "type": "object"
+      },
+      "mantle__gateway__routes__papers__AskBody": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "$ref": "#/components/schemas/Anchor"
+          },
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "maximum": 20000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "question": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "pattern": "^[^\\x00]+$",
+            "title": "Question",
+            "type": "string"
+          },
+          "quote": {
+            "$ref": "#/components/schemas/mantle__gateway__routes__papers__Clean__3",
+            "default": ""
+          },
+          "start": {
+            "anyOf": [
+              {
+                "maximum": 20000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          }
+        },
+        "required": [
+          "bot_id",
+          "anchor",
+          "question"
+        ],
+        "title": "AskBody",
+        "type": "object"
+      },
+      "mantle__gateway__routes__papers__Clean__1": {
+        "maxLength": 500,
+        "minLength": 1,
+        "pattern": "^[^\\x00]*$",
+        "type": "string"
+      },
+      "mantle__gateway__routes__papers__Clean__2": {
+        "maxLength": 200,
+        "pattern": "^[^\\x00]*$",
+        "type": "string"
+      },
+      "mantle__gateway__routes__papers__Clean__3": {
+        "maxLength": 2000,
+        "pattern": "^[^\\x00]*$",
+        "type": "string"
+      },
+      "mantle__gateway__routes__papers__Clean__4": {
+        "maxLength": 300,
+        "pattern": "^[^\\x00]*$",
+        "type": "string"
+      },
+      "mantle__gateway__routes__papers__Clean__5": {
+        "maxLength": 8000,
+        "pattern": "^[^\\x00]*$",
+        "type": "string"
+      },
+      "mantle__gateway__routes__papers__Clean__6": {
+        "maxLength": 4000,
+        "minLength": 1,
+        "pattern": "^[^\\x00]*$",
+        "type": "string"
+      },
+      "mantle__gateway__routes__papers__CreateBody": {
+        "additionalProperties": false,
+        "properties": {
+          "entry_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entry Id"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link"
+          },
+          "scope_id": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Id"
+          }
+        },
+        "title": "CreateBody",
+        "type": "object"
+      },
+      "mantle__gateway__routes__papers__CreatedReply": {
+        "additionalProperties": false,
+        "properties": {
+          "created": {
+            "title": "Created",
+            "type": "boolean"
+          },
+          "paper": {
+            "$ref": "#/components/schemas/PaperReply"
+          }
+        },
+        "required": [
+          "paper",
+          "created"
+        ],
+        "title": "CreatedReply",
+        "type": "object"
+      },
+      "mantle__gateway__routes__papers__EditBody": {
+        "additionalProperties": false,
+        "properties": {
+          "authors": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/mantle__gateway__routes__papers__Clean__2"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Authors"
+          },
+          "reading_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReadingStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scope_id": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/mantle__gateway__routes__papers__Clean__1"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "venue": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/mantle__gateway__routes__papers__Clean__2"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "maximum": 2200.0,
+                "minimum": 1500.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "EditBody",
+        "type": "object"
+      },
+      "mantle__gateway__routes__papers__NoteReply": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "title": "Anchor",
+            "type": "string"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "created_by": {
+            "$ref": "#/components/schemas/JsonObject-Output"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "orphaned": {
+            "title": "Orphaned",
+            "type": "boolean"
+          },
+          "paper_id": {
+            "format": "uuid",
+            "title": "Paper Id",
+            "type": "string"
+          },
+          "paper_title": {
+            "title": "Paper Title",
+            "type": "string"
+          },
+          "quote": {
+            "title": "Quote",
+            "type": "string"
+          },
+          "replies": {
+            "items": {
+              "$ref": "#/components/schemas/MarkReplyReply"
+            },
+            "title": "Replies",
+            "type": "array"
+          },
+          "section_no": {
+            "title": "Section No",
+            "type": "string"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "paper_id",
+          "anchor",
+          "kind",
+          "start",
+          "end",
+          "quote",
+          "category",
+          "summary",
+          "body",
+          "status",
+          "created_by",
+          "orphaned",
+          "version",
+          "created_at",
+          "updated_at",
+          "replies",
+          "paper_title",
+          "section_no"
+        ],
+        "title": "NoteReply",
+        "type": "object"
+      },
+      "mantle__gateway__routes__papers__ReplyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "$ref": "#/components/schemas/mantle__gateway__routes__papers__Clean__6"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "title": "ReplyBody",
+        "type": "object"
+      },
+      "mantle__gateway__routes__records__CreateBody": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Body",
+            "type": "object"
+          },
+          "scope": {
+            "maxLength": 1024,
+            "minLength": 3,
+            "title": "Scope",
+            "type": "string"
+          },
+          "type": {
+            "pattern": "^[a-z][a-z0-9_.]{0,63}$",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "type",
+          "body"
+        ],
+        "title": "CreateBody",
         "type": "object"
       },
       "mantle__gateway__routes__records__LinkReply": {
@@ -34631,6 +36550,132 @@
           "updated_at"
         ],
         "title": "TaskReply",
+        "type": "object"
+      },
+      "mantle__gateway__routes__triggers__CreatedReply": {
+        "properties": {
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "failure_streak": {
+            "title": "Failure Streak",
+            "type": "integer"
+          },
+          "fire_count": {
+            "title": "Fire Count",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TriggerKind"
+          },
+          "last_fired_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Fired At"
+          },
+          "last_result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/mantle__substrate__triggers_protocol__Outcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "next_fire_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Fire At"
+          },
+          "secret_shown": {
+            "default": false,
+            "title": "Secret Shown",
+            "type": "boolean"
+          },
+          "spec": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Spec",
+            "type": "object"
+          },
+          "task_template": {
+            "$ref": "#/components/schemas/TriggerTemplate"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "webhook_secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Webhook Secret"
+          }
+        },
+        "required": [
+          "id",
+          "bot_id",
+          "kind",
+          "name",
+          "spec",
+          "task_template",
+          "enabled",
+          "version",
+          "fire_count",
+          "failure_streak",
+          "last_fired_at",
+          "last_result",
+          "next_fire_at",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "CreatedReply",
         "type": "object"
       },
       "mantle__gateway__search_coordinator__Kind": {
@@ -48900,6 +50945,77 @@
         ]
       }
     },
+    "/v1/devices/overview": {
+      "get": {
+        "operationId": "device_overview_v1_devices_overview_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device access denied"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid device or paging parameters"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device storage unavailable"
+          }
+        },
+        "summary": "Device Overview",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
     "/v1/devices/{device_id}": {
       "get": {
         "operationId": "get_device_v1_devices__device_id__get",
@@ -57150,7 +59266,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AskBody"
+                "$ref": "#/components/schemas/mantle__gateway__routes__learning_inquiry__AskBody"
               }
             }
           },
@@ -57673,6 +59789,110 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/learning/books/{book_id}/annotations/{annotation_id}": {
+      "patch": {
+        "operationId": "rewrite_comment_v1_learning_books__book_id__annotations__annotation_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Book Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "annotation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Annotation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommentBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Already decided, or the text moved on"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Rewrite Comment",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/learning/books/{book_id}/annotations/{annotation_id}/replies": {
       "post": {
         "operationId": "reply_v1_learning_books__book_id__annotations__annotation_id__replies_post",
@@ -57702,7 +59922,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ReplyBody"
+                "$ref": "#/components/schemas/mantle__gateway__routes__learning_marks__ReplyBody"
               }
             }
           },
@@ -57854,7 +60074,7 @@
                 }
               }
             },
-            "description": "No finalized chapters to publish"
+            "description": "Nothing to publish, or too much for one site"
           }
         },
         "summary": "Take Down",
@@ -57936,7 +60156,7 @@
                 }
               }
             },
-            "description": "No finalized chapters to publish"
+            "description": "Nothing to publish, or too much for one site"
           }
         },
         "summary": "Site Status",
@@ -58028,10 +60248,100 @@
                 }
               }
             },
-            "description": "No finalized chapters to publish"
+            "description": "Nothing to publish, or too much for one site"
           }
         },
         "summary": "Publish Site",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/learning/books/{book_id}/site/export": {
+      "post": {
+        "operationId": "export_site_v1_learning_books__book_id__site_export_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewedBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {}
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication or recent confirmation required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Site unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Preview has changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Nothing to publish, or too much for one site"
+          }
+        },
+        "summary": "Export Site",
         "tags": [
           "learning"
         ],
@@ -58050,6 +60360,25 @@
               "format": "uuid",
               "title": "Book Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "notes",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Notes",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "map",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/MapMode",
+              "default": "none"
             }
           }
         ],
@@ -58112,7 +60441,7 @@
                 }
               }
             },
-            "description": "No finalized chapters to publish"
+            "description": "Nothing to publish, or too much for one site"
           }
         },
         "summary": "Preview Site",
@@ -58566,6 +60895,264 @@
           }
         },
         "summary": "Decide Edit",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/learning/exam/plans": {
+      "get": {
+        "operationId": "list_plans_v1_learning_exam_plans_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PlanReply"
+                  },
+                  "title": "Response List Plans V1 Learning Exam Plans Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Exam state changed, time expired, already answered, or hints not allowed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "List Plans",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/learning/exam/plans/{kind}": {
+      "put": {
+        "operationId": "save_plan_v1_learning_exam_plans__kind__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "quiz",
+                "monthly",
+                "sprint"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Exam state changed, time expired, already answered, or hints not allowed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Save Plan",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/learning/exam/plans/{plan_id}/start": {
+      "post": {
+        "operationId": "start_plan_v1_learning_exam_plans__plan_id__start_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Plan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/mantle__gateway__routes__learning_exams__SessionReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Exam state changed, time expired, already answered, or hints not allowed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Start Plan",
         "tags": [
           "learning"
         ],
@@ -60619,7 +63206,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/NoteReply"
+                    "$ref": "#/components/schemas/mantle__gateway__routes__learning_content__NoteReply"
                   },
                   "title": "Response List Notes V1 Learning Notes Get",
                   "type": "array"
@@ -60702,7 +63289,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NoteReply"
+                  "$ref": "#/components/schemas/mantle__gateway__routes__learning_content__NoteReply"
                 }
               }
             },
@@ -60882,7 +63469,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NoteReply"
+                  "$ref": "#/components/schemas/mantle__gateway__routes__learning_content__NoteReply"
                 }
               }
             },
@@ -62343,7 +64930,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EditBody"
+                "$ref": "#/components/schemas/mantle__gateway__routes__learning_marks__EditBody"
               }
             }
           },
@@ -72631,6 +75218,1708 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/papers": {
+      "get": {
+        "operationId": "list_papers_v1_papers_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "scope_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 1024,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scope Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ReadingStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 200,
+              "title": "Q",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PaperRowReply"
+                  },
+                  "title": "Response List Papers V1 Papers Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "List Papers",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      },
+      "post": {
+        "operationId": "create_paper_v1_papers_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/mantle__gateway__routes__papers__CreateBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/mantle__gateway__routes__papers__CreatedReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Create Paper",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/papers/notes": {
+      "get": {
+        "operationId": "list_notes_v1_papers_notes_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "scope_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 1024,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scope Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/mantle__gateway__routes__papers__NoteReply"
+                  },
+                  "title": "Response List Notes V1 Papers Notes Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "List Notes",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/papers/search": {
+      "get": {
+        "operationId": "search_papers_v1_papers_search_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Q",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/HitReply"
+                  },
+                  "title": "Response Search Papers V1 Papers Search Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Search Papers",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/papers/{paper_id}": {
+      "delete": {
+        "operationId": "delete_paper_v1_papers__paper_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Delete Paper",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      },
+      "get": {
+        "operationId": "get_paper_v1_papers__paper_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DetailReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Get Paper",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      },
+      "patch": {
+        "operationId": "edit_paper_v1_papers__paper_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/mantle__gateway__routes__papers__EditBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaperReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Edit Paper",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/papers/{paper_id}/ask": {
+      "post": {
+        "operationId": "ask_v1_papers__paper_id__ask_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/mantle__gateway__routes__papers__AskBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          }
+        },
+        "summary": "Ask",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/papers/{paper_id}/blocks": {
+      "get": {
+        "operationId": "list_blocks_v1_papers__paper_id__blocks_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Start",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 400,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lang",
+            "required": false,
+            "schema": {
+              "const": "zh",
+              "default": "zh",
+              "title": "Lang",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlocksReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "List Blocks",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/papers/{paper_id}/delegate": {
+      "post": {
+        "description": "Ask a bot for the key points or the translation. Progress is in the paper's ``assist``.",
+        "operationId": "delegate_v1_papers__paper_id__delegate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DelegateBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaperReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          }
+        },
+        "summary": "Delegate",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/papers/{paper_id}/marks": {
+      "get": {
+        "operationId": "list_marks_v1_papers__paper_id__marks_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MarkReply"
+                  },
+                  "title": "Response List Marks V1 Papers  Paper Id  Marks Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "List Marks",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      },
+      "post": {
+        "operationId": "add_mark_v1_papers__paper_id__marks_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarkReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Add Mark",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/papers/{paper_id}/marks/{mark_id}": {
+      "delete": {
+        "operationId": "delete_mark_v1_papers__paper_id__marks__mark_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "mark_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Mark Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Delete Mark",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      },
+      "patch": {
+        "operationId": "edit_mark_v1_papers__paper_id__marks__mark_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "mark_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Mark Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkEditBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarkReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Edit Mark",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/papers/{paper_id}/marks/{mark_id}/replies": {
+      "post": {
+        "operationId": "reply_v1_papers__paper_id__marks__mark_id__replies_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "mark_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Mark Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/mantle__gateway__routes__papers__ReplyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarkReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Reply",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/papers/{paper_id}/media/{media_id}": {
+      "get": {
+        "operationId": "get_media_v1_papers__paper_id__media__media_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "media_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Media Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/webp": {}
+            },
+            "description": "Successful Response"
+          },
+          "304": {
+            "description": "Unchanged"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Get Media",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/papers/{paper_id}/reading-state": {
+      "put": {
+        "operationId": "save_reading_v1_papers__paper_id__reading_state_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadingBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Save Reading",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/papers/{paper_id}/reparse": {
+      "post": {
+        "operationId": "reparse_v1_papers__paper_id__reparse_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaperReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Reparse",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/pins": {
       "delete": {
         "operationId": "unpin_ref_v1_pins_delete",
@@ -73469,7 +77758,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateBody"
+                "$ref": "#/components/schemas/mantle__gateway__routes__records__CreateBody"
               }
             }
           },
@@ -75441,6 +79730,24 @@
               "format": "uuid",
               "title": "Rule Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
             }
           }
         ],
@@ -83989,6 +88296,24 @@
               "title": "Rule Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
+            }
           }
         ],
         "responses": {
@@ -87445,6 +91770,77 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/settings/summary": {
+      "get": {
+        "operationId": "settings_summary_v1_settings_summary_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device access denied"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid device or paging parameters"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device storage unavailable"
+          }
+        },
+        "summary": "Settings Summary",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
     "/v1/skills": {
       "get": {
         "description": "Address built-ins by name and personal skills by UUID.",
@@ -90486,7 +94882,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CreatedReply"
+                  "$ref": "#/components/schemas/mantle__gateway__routes__triggers__CreatedReply"
                 }
               }
             },

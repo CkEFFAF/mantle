@@ -488,6 +488,30 @@ async def test_rewrite_only_grants_one_block_and_only_writes_a_pending_draft() -
     assert await service.library.content.get_section(ME, section.id) == section
 
 
+async def test_rewrite_offers_up_to_three_different_versions() -> None:
+    service, section, target = await _rewrite_setup()
+    data = await service.prepare(ME, _REWRITE, target, _PIN)
+    draft: JsonObject = {**target, "block_idx": 1, "edited": "One"}
+    options: list[JsonValue] = [{"edited": "Two", "reason": "更短"}, {"edited": "Three"}]
+    for bad in (
+        [{"edited": "One "}],
+        [*options, {"edited": "Four"}],
+        [{"edited": "长" * 201}],
+        [{"edited": " "}],
+    ):
+        with pytest.raises(InvalidLearning):
+            await service.write(
+                ME, _REWRITE, target, data, {**draft, "alternatives": bad}, "Writer"
+            )
+    await service.write(ME, _REWRITE, target, data, {**draft, "alternatives": options}, "Writer")
+    rows = await service.marks.store.edits(ME, section.id)
+    assert {(e.edited, e.reason, e.state) for e in rows} == {
+        ("One", "", "pending"),
+        ("Two", "更短", "pending"),
+        ("Three", "", "pending"),
+    }
+
+
 @pytest.mark.parametrize("change", ["unassigned", "paused", "moved", "stale", "final"])
 async def test_rewrite_rechecks_ownership_and_revision_before_appending(change: str) -> None:
     service, section, target = await _rewrite_setup()

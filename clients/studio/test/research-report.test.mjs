@@ -33,6 +33,7 @@ function setup() {
     document: { querySelectorAll: selector => selector === '[data-live-report]' ? [host] : [] },
     navigator: { clipboard: { writeText: async text => copied.push(text) } },
     esc: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
+    uiState: (kind, text) => '<div class="ust ust-' + kind + '">' + page.esc(text) + '</div>',
     ic: () => '', toast: message => notices.push(message),
     button: name => host.querySelector('[data-report-' + name + ']'),
     period: value => page.button('period').onchange({ target: { value } }),

@@ -9,7 +9,7 @@ const browser=await chromium.launch({executablePath:process.env.CHROME,headless:
 try {
   const page=await browser.newPage({offline:true,serviceWorkers:'block',viewport:{width:1540,height:900}})
   page.setDefaultTimeout(6000)
-  const writes=[], errors=[], external=[], slugs=[]
+  const queries=[], exported=[], writes=[], errors=[], external=[], slugs=[]
   page.on('pageerror',e=>{errors.push(e.message);console.error(e.stack)})
   const attack='<img src="https://bad.invalid" onerror="throw Error(1)">'
   const api='/v1/learning/books/', root=api+'a/site', path='/v1/public/learning/'
@@ -72,6 +72,9 @@ try {
     if (method==='GET') {
       if (pathname===root) return route.fulfill({json:status})
       if (pathname===root+'/preview' && noFinal) return fail('validation_failed',422)
+      if (pathname===root+'/preview') queries.push(searchParams.toString())
+      if (pathname===root+'/preview' && searchParams.get('notes')==='true') return route.fulfill({json:{preview_digest:'c'.repeat(64),manifest:{...preview.manifest,
+        notes:[{title:'公开笔记'+attack,body:'正文'}],map:{nodes:[{label:'索引',sense:'目录'},{label:'树',sense:''}],links:[{src:1,dst:0,type:'part'}]}}}})
       if (pathname===root+'/preview') return route.fulfill({json:bad?
         {...preview,manifest:{...preview.manifest,unexpected:'do-not-leak'}}:preview})
       if (pathname===api+'b/site') return route.fulfill({json:{live:false}})
@@ -82,6 +85,11 @@ try {
       assert.equal(req.headers()['x-csrf-token'],'fixture')
       step=false;stepCount++
       return route.fulfill({status:204,headers:{'X-CSRF-Token':'fixture'}})
+    }
+    if (pathname===root+'/export') {
+      assert.equal(req.headers()['x-csrf-token'],'fixture')
+      exported.push(req.postDataJSON())
+      return route.fulfill({body:Buffer.from('PK'),contentType:'application/zip'})
     }
     if (method!=='GET' && pathname.startsWith(api)) {
       assert.equal(pathname,root)
@@ -149,6 +157,26 @@ try {
   assert.doesNotMatch(previewText,/未公开的内容|私有简介/)
   assert.match(await modal.innerText(),/未自动核验版权/)
   assert.equal(await act('publish').isDisabled(),true)
+  assert.equal(await act('export').isDisabled(),true)
+  // Extras are private until chosen, and each choice needs a new preview and review.
+  await modal.locator('[data-site-map]').selectOption('all')
+  await page.waitForFunction(()=>document.querySelector('[data-site-map]')?.value==='all')
+  await modal.locator('[data-site-notes]').check()
+  await modal.getByText('公开笔记 1 条').waitFor()
+  assert.match(await modal.locator('.pubin').innerText(),/组成 → 索引/)
+  assert.equal(await modal.locator('img,script').count(),0)
+  assert.ok(!(await review.isChecked()))
+  await review.check()
+  const saved=page.waitForEvent('download')
+  await act('export').click()
+  assert.equal((await saved).suggestedFilename(),'mantle-site.zip')
+  await modal.getByText(/已导出静态站/).waitFor()
+  assert.deepEqual(exported,[{preview_digest:'c'.repeat(64),notes:true,map:'all'}])
+  await modal.locator('[data-site-notes]').uncheck()
+  await review.waitFor()
+  await modal.locator('[data-site-map]').selectOption('none')
+  await review.waitFor()
+  assert.deepEqual([...new Set(queries)],['','notes=false&map=all','notes=true&map=all'])
   await ask()
   await act('cancel').click()
   assert.deepEqual(writes,[])

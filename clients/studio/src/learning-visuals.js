@@ -129,7 +129,7 @@ function liveVisualsPanel(list) {
     <button class="iconbtn sm" aria-label="刷新图形库" title="刷新图形库" data-vis="reload" ${off}>${ic('repeat',14)}</button></div>`;
   let body;
   if (list.failed) body='<div class="kempty">图形库载入失败。<button class="btn sm2" data-vis="reload">重试</button></div>';
-  else if (!list.rows) body='<div class="kempty">正在读取图形库…</div>';
+  else if (!list.rows) body=uiState('loading','正在读取图形库…',{lines:4});
   else if (detail) body=visualTile(list,detail,skin,true);
   else {
     const subset = k=>rows.filter(v=>k==='all' || v.kind===k);
@@ -138,7 +138,7 @@ function liveVisualsPanel(list) {
       `<button aria-pressed="${list.filter===k}" data-vis="filter" data-k="${k}">${label} ${subset(k).length}</button>`).join('')}</div>
       <div class="vgrid" style="grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr))">
       ${filtered.slice(0,list.limit).map(v=>visualTile(list,v,skin)).join('')}</div>
-      ${filtered.length?'':'<div class="kempty">暂无图解</div>'}
+      ${filtered.length?'':uiState('empty','暂无图解',{icon:'image',hint:'在教材里点「生成图解」，审核通过后会收进这里。'})}
       ${filtered.length>list.limit?'<button class="btn sm2" data-vis="more">显示更多</button>':''}`;
   }
   return `<div class="pad vis ${dark?'dark-board':''}" data-live-visuals="${list.serial}">${heading}${body}</div>`;

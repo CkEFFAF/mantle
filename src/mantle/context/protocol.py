@@ -75,6 +75,8 @@ class CompileRequest:
     output_tokens: int
     query_trust: TrustLevel = "trusted"
     query_source: RefId = "message:current"
+    # What the task carries beyond the message: a passage, a record digest, the steps to follow.
+    brief: str = ""
     tool_tokens: int = 0
     blocks: frozenset[ContextBlock] = frozenset(("stable", "recalled", "conversation"))
     exclude_ids: frozenset[UUID] = frozenset()

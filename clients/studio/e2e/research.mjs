@@ -226,6 +226,7 @@ try {
       snap={...snap,id:id(26),version_no:2,cells:[next]}
       return reply(snap)
     }
+    if (method==='GET' && path==='/v1/research/ideas/'+idea.id) return reply({...idea,outgoing:[],backlinks:{groups:{},totals:{}}})
     if (path.startsWith('/v1/research/')) unexpected.push(method + ' ' + url.pathname + url.search)
     return reply([])
   })

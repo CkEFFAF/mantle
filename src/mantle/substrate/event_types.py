@@ -116,6 +116,11 @@ class _LearningDuePayload(_UserPayload):
     count: int = Field(ge=1)
 
 
+class _ExamDuePayload(_UserPayload):
+    plan_id: UUID
+    count: int = Field(ge=1, le=30)
+
+
 class _MemoryRequestPayload(_UserPayload):
     bot_id: UUID
     run_id: UUID
@@ -380,6 +385,17 @@ class _ResearchPayload(BaseModel):
     id: UUID
 
 
+class _PaperParsePayload(_ResearchPayload):
+    status: Literal["pending", "parsing", "ready", "failed"]
+    stage: Literal["queued", "fetch", "extract", "structure", "save"]
+    progress: float = Field(ge=0, le=1)
+
+
+class _PaperAssistPayload(_ResearchPayload):
+    task: Literal["keys", "translate"]
+    status: Literal["running", "done", "failed"]
+
+
 class _EndedResearchRun(_ResearchPayload):
     end_reason: Literal[
         "finished", "failed", "crashed", "stopped_by_user", "stopped_by_rule", "stopped_by_bot"
@@ -494,6 +510,7 @@ _EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
         "memory.proposal.decided": _SpaceProposalPayload,
         "memory.maintained": _MaintainedPayload,
         "learning.review.due": _LearningDuePayload,
+        "learning.exam.due": _ExamDuePayload,
         "memory.sensitive_requested": _MemoryRequestPayload,
         "memory.sensitive_decided": _MemoryDecisionPayload,
         "memory.created": _MemoryPayload,
@@ -581,6 +598,8 @@ _EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
         "research.candidate.changed": _ResearchPayload,
         "research.reminder.changed": _ResearchPayload,
         "research.snapshot.stale": _ResearchPayload,
+        "paper.assist.updated": _PaperAssistPayload,
+        "paper.parse.updated": _PaperParsePayload,
         "summary.created": _SummaryPayload,
     }
 )

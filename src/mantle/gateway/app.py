@@ -52,6 +52,7 @@ from .routes import (
     conversations,
     daily,
     device_files,
+    device_overview,
     device_proxy,
     device_sync,
     devices,
@@ -77,6 +78,7 @@ from .routes import (
     network,
     office,
     panels,
+    papers,
     passkeys,
     protected_memory,
     providers,
@@ -88,6 +90,7 @@ from .routes import (
     routing,
     scopes,
     search,
+    settings_summary,
     sharing,
     skills,
     slider,
@@ -360,6 +363,8 @@ def create_app(
             app.include_router(transfers.router)
             app.include_router(device_sync.router)
             app.include_router(guest.router)
+        # Before the device routes, whose `/{device_id}` would take the word for an id.
+        app.include_router(device_overview.router)
         devices.install(app, config, clock, next_id)
         sharing.install(app)
         if config.device_endpoint is not None and config.device_auth == "challenge":
@@ -378,6 +383,7 @@ def create_app(
             search.install(app, clock=clock, expanded="m4" in config.features)
             providers.install(app, clock=clock, ids=next_id)
             usage.install(app, clock=clock, ids=next_id)
+            app.include_router(settings_summary.router)
             routing.install(app, clock=clock)
             bots.install(app, clock=clock, ids=next_id)
             skills.install(app, clock=clock, ids=next_id)
@@ -399,6 +405,7 @@ def create_app(
             learning.install(app, clock=clock, ids=next_id)
             app.include_router(duties.router)
             research.install(app, clock=clock, ids=next_id)
+            papers.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
                 episodes.install(app)
                 evaluations.install(app)

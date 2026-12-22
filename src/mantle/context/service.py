@@ -74,7 +74,11 @@ class ContextCompiler:
         )
         stable = self._stable(request)
         current = (
-            (self._render("user", request.query, request.query_trust, request.query_source),)
+            tuple(
+                self._render("user", text, request.query_trust, request.query_source)
+                for text in (request.brief, request.query)
+                if text or text is request.query
+            )
             if "conversation" in request.blocks
             else ()
         )

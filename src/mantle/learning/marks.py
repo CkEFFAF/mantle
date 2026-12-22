@@ -6,6 +6,7 @@ revision and applies the decision with the new body or private note atomically.
 
 import re
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime
 from typing import Literal
@@ -17,6 +18,8 @@ from mantle.substrate.learning_content_protocol import ContentStore, Section
 from mantle.substrate.learning_marks_protocol import Addition, Annotation, Edit, MarkKind, MarkStore
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 
+# A bot answers at more length than a margin note.
+MAX_ANSWER = 4000
 INSTRUCTIONS = ("plain", "short", "example", "fix", "comments")
 
 
@@ -118,19 +121,47 @@ class Marks:
             self._now(),
         )
 
-    async def reply(
-        self, ctx: TenantContext, book_id: UUID, annotation_id: UUID, text: str, expected: int
+    async def _annotation(
+        self, ctx: TenantContext, book_id: UUID, annotation_id: UUID
     ) -> Annotation:
-        if not text.strip() or len(text) > 1000:
-            raise InvalidLearning("text")
-        found = next(
-            (a for a in await self.store.annotations(ctx, book_id) if a.id == annotation_id), None
-        )
+        rows = await self.store.annotations(ctx, book_id)
+        found = next((a for a in rows if a.id == annotation_id), None)
         if found is None:
             raise LearningNotFound
+        return found
+
+    async def rewrite_comment(
+        self, ctx: TenantContext, book_id: UUID, annotation_id: UUID, body: str, expected: int
+    ) -> Annotation:
+        """Change the words of a comment. Its passage and its replies stay."""
+        if not body.strip() or len(body) > 2000 or "\x00" in body:
+            raise InvalidLearning("body")
+        found = await self._annotation(ctx, book_id, annotation_id)
+        if found.kind != "comment":
+            raise InvalidLearning("kind")
+        return await self.store.save_annotation(
+            ctx, replace(found, body=body.strip()), self._now(), expected=expected
+        )
+
+    async def reply(
+        self,
+        ctx: TenantContext,
+        book_id: UUID,
+        annotation_id: UUID,
+        text: str,
+        expected: int,
+        *,
+        bot: tuple[UUID, str] | None = None,
+    ) -> Annotation:
+        """Add a reply. ``bot`` is the verified id and name whose answer the user files here."""
+        if not text.strip() or len(text) > (MAX_ANSWER if bot else 1000):
+            raise InvalidLearning("text")
+        found = await self._annotation(ctx, book_id, annotation_id)
         if len(found.replies) >= 50:
             raise InvalidLearning("replies")
         reply: JsonObject = {"who": "me", "text": text, "at": self._now().isoformat()}
+        if bot is not None:
+            reply |= {"who": f"bot:{bot[0]}", "name": bot[1]}
         return await self.store.save_annotation(
             ctx, replace(found, replies=(*found.replies, reply)), self._now(), expected=expected
         )
@@ -208,7 +239,7 @@ class Marks:
         if action != "dismiss" and edit.section_revision != expected_revision:
             raise LearningConflict(expected_revision)
         now = self._now()
-        return await self.store.save_edit(
+        saved = await self.store.save_edit(
             ctx,
             replace(
                 edit,
@@ -222,6 +253,22 @@ class Marks:
             now,
             expected_revision=expected_revision,
         )
+        if action == "keep" and edit.source != "user":
+            await self._drop_candidates(ctx, edit)
+        return saved
+
+    async def _drop_candidates(self, ctx: TenantContext, kept: Edit) -> None:
+        """The other versions offered for the same text can no longer be kept."""
+        for other in await self.store.edits(ctx, kept.section_id):
+            if other.state == "pending" and (
+                other.source,
+                other.block_idx,
+                other.section_revision,
+            ) == (kept.source, kept.block_idx, kept.section_revision):
+                with suppress(LearningConflict, LearningNotFound):
+                    await self.store.save_edit(
+                        ctx, replace(other, state="dismissed", decided_at=self._now()), self._now()
+                    )
 
     async def add(
         self,

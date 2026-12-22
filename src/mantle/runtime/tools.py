@@ -87,6 +87,11 @@ WORKSPACE_TOOLS = frozenset(
         "learning.edit.suggest",
         "learning.visual.write",
         "learning.explain_from_known",
+        "paper.search",
+        "paper.read",
+        "paper.key_points",
+        "paper.mark",
+        "paper.translate",
     }
 )
 """Defaults for members of the corresponding domain. Membership never grants access to
@@ -94,6 +99,12 @@ a project. Explicit tool grants still go through the normal permission engine.""
 EXPERIMENT_ANALYSIS = frozenset({"experiments.compare", "experiments.best", "experiments.curve"})
 """Offered to bots with the experiments panel (or that list them), so other bots' prompts
 do not pay for their schemas."""
+
+
+def tool_domain(name: str) -> str:
+    """The workspace a default tool belongs to. Papers live in the research workspace."""
+    head = name.partition(".")[0]
+    return "research" if head == "paper" else head
 
 
 class ToolError(Exception):
@@ -298,7 +309,7 @@ class ToolRegistry:
         """A membership can be removed while the model is generating an invocation."""
         if name in bot.tools or (name not in WORKSPACE_TOOLS and name not in RESEARCH_READS):
             return
-        if not await self.has_domain(ctx, bot, name.partition(".")[0]):
+        if not await self.has_domain(ctx, bot, tool_domain(name)):
             raise ToolError("The workspace tool is no longer available.")
 
     def for_bot(
@@ -328,7 +339,7 @@ class ToolRegistry:
             wanted.remove(PROPOSE_SHARED)
         if "experiments" in bot.sidebar:
             wanted |= EXPERIMENT_ANALYSIS
-        wanted.update(name for name in WORKSPACE_TOOLS if name.partition(".")[0] in domains)
+        wanted.update(name for name in WORKSPACE_TOOLS if tool_domain(name) in domains)
         research = set[str]()
         if (
             self._has_research

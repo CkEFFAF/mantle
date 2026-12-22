@@ -165,6 +165,10 @@ class ExamStore(Protocol):
         chapter_idx: int | None = None,
     ) -> list[Question]: ...
 
+    async def all_questions(self, ctx: TenantContext) -> list[Question]:
+        """Approved questions of every book that is not archived, for exams across books."""
+        ...
+
     async def get_question(self, ctx: TenantContext, question_id: UUID) -> Question: ...
 
     async def save_question(

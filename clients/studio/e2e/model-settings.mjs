@@ -1,4 +1,5 @@
 // Offline DOM tests. No remote providers, device connections or user accounts.
+import { emptySection } from './settings-cache.mjs'
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { setImmediate } from 'node:timers/promises';
@@ -104,7 +105,7 @@ for (const unsafe of ['http://127.0.0.1','https://key@host.invalid','https://hos
 assert.ok(!simpleChat({version:1,bindings:[{conditions:{avoid_peak:true}}]}));
 assert.ok(!simpleChat({version:1,bindings:[{},{}]}));
 assert.ok(accountEdit(shared,'X','','').error);
-let detach = mountModels(ctx);
+let detach = mountModels({...ctx,cache:emptySection(dom.window)});
 try {
   await setImmediate();
   assert.match(ctx.root.textContent,/滚动 5 小时 · 33%/);
@@ -224,7 +225,7 @@ try {
   assert.match(ctx.root.textContent,/登录状态/);
   session.user_id=owner;
   detach();
-  detach=mountModels(ctx);
+  detach=mountModels({...ctx,cache:emptySection(dom.window)});
   await setImmediate();
   verify=true;
   open();
@@ -239,7 +240,7 @@ try {
   session.user_id=owner;
   verify=false;
   detach();
-  detach=mountModels(ctx);
+  detach=mountModels({...ctx,cache:emptySection(dom.window)});
   await setImmediate();
   open();
   type('apiKey','dummy-fixture-credential');

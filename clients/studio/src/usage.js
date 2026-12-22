@@ -95,7 +95,7 @@ function limitTable(limits,esc) {
       <td class="small">${actions[l.action]}</td></tr>`).join('')}</tbody></table></div>`;
 }
 
-export function mount(root,{active,uid,workspace,API,esc,mgH,spaces,bots}) {
+export function mount(root,{cache,active,uid,workspace,API,esc,mgH,spaces,bots}) {
   let serial=0,expired=false;
   const current=()=>!expired && active() && root.isConnected;
   const session=settingsSession(API,uid,current,()=>{
@@ -108,22 +108,23 @@ export function mount(root,{active,uid,workspace,API,esc,mgH,spaces,bots}) {
       <option value="14d">最近 14 天</option><option value="month">本月</option></select>`)+
     '<div data-figures></div>';
   const select=root.querySelector('select'),panel=root.querySelector('[data-figures]');
-  async function read() {
+  async function read(force=false) {
     const seq=++serial,period=select.value;
-    panel.innerHTML='<p role="status">正在读取用量…</p>';
     const path='/v1/usage/overview?period='+period+(workspace?'&workspace_id='+encodeURIComponent(workspace.id):'');
     try {
-      const [data,limits]=await session.read([path],workspace?[]:['/v1/usage/limits']);
-      if (!current() || seq!==serial) return;
-      if (!validOverview(data,period,workspace)) throw Error();
-      panel.innerHTML=summary(data,compact)+breakdown(data,spaces,bots,esc)+(workspace?'':limitTable(limits,esc));
+      if (!cache.has(path)) panel.innerHTML='<p class="small muted ldg" role="status">正在读取用量…</p>';
+      await cache.swr(path,()=>session.read([path],workspace?[]:['/v1/usage/limits']),([data,limits])=>{
+        if (!current() || seq!==serial) return;
+        if (!validOverview(data,period,workspace)) throw Error();
+        panel.innerHTML=summary(data,compact)+breakdown(data,spaces,bots,esc)+(workspace?'':limitTable(limits,esc));
+      },{force,root:panel,active:()=>current() && seq===serial,verify:session.verify});
     } catch {
       if (current() && seq===serial) {
         panel.innerHTML='<p role="alert">暂时无法读取用量。<button class="link" type="button">重试</button></p>';
-        panel.querySelector('button').onclick=read;
+        panel.querySelector('button').onclick=()=>read(true);
       }
     }
   }
-  select.onchange=read;
+  select.onchange=()=>read();
   return read();
 }

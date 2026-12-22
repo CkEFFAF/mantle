@@ -66,6 +66,21 @@ CLOSE_TOO_MANY = 4429
 CLOSE_POLICY = 1008
 CLOSE_TRY_LATER = 1013
 
+# What can change a device card (spec 0014 §2.4). Grants are written to both users' streams.
+DEVICE_EVENTS = frozenset(
+    {
+        "device.enrolled",
+        "device.online",
+        "device.offline",
+        "device.inventory_changed",
+        "device.updated",
+        "device.revoked",
+        "grant.created",
+        "grant.changed",
+        "grant.revoked",
+    }
+)
+
 type Frame = dict[str, object]
 type Authenticate = Callable[[], Awaitable[Principal | None]]
 type ChannelCheck = Callable[[Principal, str], Awaitable[bool]]
@@ -111,6 +126,8 @@ def channel_matches(channel: str, event: StreamEvent) -> bool:
             and "/project:" in scope_id
             and channel == f"research:{scope_id}"
         )
+    if channel == "devices":
+        return event.event.owner.kind == "user" and event.event.type in DEVICE_EVENTS
     if event.event.type.startswith("notification."):
         return channel == "notifications" and event.event.owner.kind == "user"
     if event.event.type == "message.delta" and not channel.startswith("conversation:"):
@@ -150,6 +167,14 @@ def frame(channel: str, stream: StreamEvent) -> Frame:
             "seq": stream.position.encode(),
             "type": event.type,
             "data": {"id": event.payload.get("id", event.id)},
+        }
+    if channel == "devices":
+        # A hint to reread the overview: no names, permissions or inventory.
+        return {
+            "ch": channel,
+            "seq": stream.position.encode(),
+            "type": event.type,
+            "data": {"device_id": event.payload.get("device_id")},
         }
     return {
         "ch": channel,
@@ -849,6 +874,9 @@ def install(app: FastAPI, config: Settings) -> None:
             if channel == "transfers":
                 enabled = {"m1", "m2", "m6"} <= config.features
                 return enabled and principal.kind is PrincipalKind.SESSION
+            if channel == "devices":
+                # The same callers as GET /v1/devices/overview.
+                return "m1" in config.features and principal.kind is PrincipalKind.SESSION
             if channel.startswith("document:"):
                 if documents is None:
                     return False

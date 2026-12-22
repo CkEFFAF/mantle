@@ -68,7 +68,9 @@ function liveCodePanel() {
     const reason = state?.error || code?.error ? '代码引用加载失败' :
       !LIVE.on || state?.loading || (state && !code) || code?.busy ? '正在读取代码引用…' :
       !state ? '请选择科研项目' : code.index === -1 ? '此变体暂无可核实的代码引用' : omitted || '当前项目的实验变体还没有代码引用';
-    return `<div class="xcode" data-live-code><div class="xpath"><span role="status">${reason}</span>${refresh}${codeBack()}</div>${codeCardsHtml(code)}</div>`;
+    const loading = reason === '正在读取代码引用…', failed = reason === '代码引用加载失败';
+    const view = uiState(loading ? 'loading' : failed ? 'error' : 'empty', reason, {icon:'code',compact:true});
+    return `<div class="xcode" data-live-code><div class="xpath">${view}${refresh}${codeBack()}</div>${codeCardsHtml(code)}</div>`;
   }
   const tabs = files.map((f,i)=>`<button data-code-tab="${i}" aria-pressed="${i===code.index}" title="${esc(f.name)} · ${esc(f.path)} · ${f.commit}">
     ${ic('code',13)}${esc(f.path.split('/').pop())} · ${f.commit.slice(0,8)}</button>`).join('');

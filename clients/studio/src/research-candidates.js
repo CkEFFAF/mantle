@@ -16,14 +16,14 @@ function candidateValue(v, depth = 0) {
 }
 function liveCandidatesPanel() {
   const s = liveCandidates;
-  if (!s || s.scope !== liveResearchScope()) return '<div data-live-candidates class="small muted">正在读取 Bot 提案…</div>';
+  if (!s || s.scope !== liveResearchScope()) return '<div data-live-candidates>'+uiAuto('正在读取 Bot 提案…')+'</div>';
   if (s.error) return `<div data-live-candidates role="alert">${esc(s.error)}</div>`;
   const rows = s.items.map(c => {
     const open = s.open === c.id, detail = s.details.get(c.id);
     return `<div class="rrun" data-cand="${c.id}"><div class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
       <b>${esc(candidateTools[c.tool] || c.tool)}</b><span class="small muted">Bot ${esc(c.bot_id.slice(0, 8))} · ${esc(new Date(c.created_at).toLocaleString('zh-CN'))}</span>
       <button class="btn sm2" data-cand-open style="margin-left:auto">${open ? '收起' : '查看'}</button></div>
-      ${open ? `<div class="pad">${detail ? candidateValue(detail.proposal) : '正在读取…'}
+      ${open ? `<div class="pad">${detail ? candidateValue(detail.proposal) : uiAuto('正在读取提案…',{compact:true})}
         <div class="wrap"><button class="btn primary sm2" data-cand-apply ${detail ? '' : 'disabled'}>采纳并执行</button>
         <button class="btn sm2" data-cand-accept ${detail ? '' : 'disabled'}>只采纳为草稿</button>
         <button class="btn sm2" data-cand-reject ${detail ? '' : 'disabled'}>拒绝</button>

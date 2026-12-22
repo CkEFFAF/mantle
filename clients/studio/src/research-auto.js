@@ -139,6 +139,11 @@ async function raPerform(state,op,rule) {
       if (!updated || updated.enabled===rule.enabled || updated.version<=rule.version) throw new Error('version');
       state.rules.set(rule.id,updated);
       state.notice = updated.enabled ? '规则已启用。' : '规则已停用。';
+    } else if (op==='remove') {
+      await API.req('DELETE',raBase+'rules/'+rule.id+'?version='+rule.version);
+      if (!raCurrent(state)) return;
+      state.rules.delete(rule.id);
+      state.notice = '规则已删除。';
     } else if (op==='replay') {
       const rows = await API.post(raBase+'rules/'+rule.id+'/dry-run'+state.query+'&limit=200');
       state.detail = {id:rule.id,replay:raReplay(rows,rule)};
@@ -153,10 +158,10 @@ async function raPerform(state,op,rule) {
       return;
     }
     state.error = e.status===403 ? '当前账号没有此操作的权限。' :
-      (op==='install' || op==='toggle') ? '未能确认保存结果，请刷新核对。' : '无法读取结果，请刷新后重试。';
-    if (op==='install' || op==='toggle') state.rules = null;
+      ['install','toggle','remove'].includes(op) ? '未能确认保存结果，请刷新核对。' : '无法读取结果，请刷新后重试。';
+    if (['install','toggle','remove'].includes(op)) state.rules = null;
   } finally {
-    if (op==='install' || op==='toggle') automationRefresh();
+    if (['install','toggle','remove'].includes(op)) automationRefresh();
     state.busy = false;
     raPaint(state);
   }
@@ -174,6 +179,11 @@ function raDetail(state,r) {
   if (item?.id!==r.id) return '';
   const close = raButton(state,'close','收起',r.id);
   const cancel = raButton(state,'close','取消',r.id);
+  if (item.remove) {
+    return `<div class="xcta" role="group" aria-label="确认删除">
+      <div>删除这条规则和它的触发记录，不可恢复。只想暂停的话，用「停用」。</div>
+      <div class="darow">${cancel}${raButton(state,'remove','确认删除',r.id,true)}</div></div>`;
+  }
   if (item.confirm) {
     return `<div class="xcta" role="group" aria-label="确认更改">
       <div>${r.enabled ? '停用后不再处理后续事件。' : '启用后，后续匹配事件将按上述动作自动处理。'}</div>
@@ -200,7 +210,7 @@ function raCard(state,r) {
     <div class="darow"><b>${esc(r.name)}</b><span class="rst ${r.enabled?'ok':''}">${r.enabled?'已启用':'已停用'}</span>
       <span class="small muted">${r.cooldown_s?'冷却 '+r.cooldown_s+' 秒 · ':''}每日最多 ${r.max_per_day} 次</span></div>
     ${raDescription(r)}
-    <div class="darow">${raButton(state,'replay','试运行',r.id)}${raButton(state,'history','最近触发',r.id)}${action}</div>
+    <div class="darow">${raButton(state,'replay','试运行',r.id)}${raButton(state,'history','最近触发',r.id)}${action}${raButton(state,'askRemove','删除',r.id)}</div>
     ${raDetail(state,r)}</section>`;
 }
 function raInstall(state) {
@@ -219,7 +229,7 @@ function raInstall(state) {
 }
 function liveAutoPanel() {
   const s = raCurrent(researchAuto) ? researchAuto : null;
-  if (!s) return `<div data-live-auto class="small muted">${liveResearchScope()?'正在读取自动处理规则…':'请选择科研项目。'}</div>`;
+  if (!s) return `<div data-live-auto>${uiAuto(liveResearchScope()?'正在读取自动处理规则…':'请选择科研项目。')}</div>`;
   const rules = s.rules ? [...s.rules.values()] : [];
   const tools = `<div class="darow">${s.rules?`<span class="small muted">已启用 ${rules.filter(r=>r.enabled).length} / ${rules.length}</span>`:''}
     ${s.rules && !s.templates ? raButton(s,'templates','内置模板') : ''}${raButton(s,'refresh','刷新')}</div>`;
@@ -250,7 +260,11 @@ document.addEventListener('click',event=>{
     state.detail = {id:rule.id,confirm:true};
     state.error = state.notice = '';
     raPaint(state);
-  } else if (op==='replay' || op==='history' || (op==='toggle' && state.detail?.confirm && state.detail.id===rule.id)) {
+  } else if (op==='askRemove') {
+    state.detail = {id:rule.id,remove:true};
+    state.error = state.notice = '';
+    raPaint(state);
+  } else if (op==='replay' || op==='history' || (op==='remove' && state.detail?.remove && state.detail.id===rule.id) || (op==='toggle' && state.detail?.confirm && state.detail.id===rule.id)) {
     void raPerform(state,op,rule);
   }
 });

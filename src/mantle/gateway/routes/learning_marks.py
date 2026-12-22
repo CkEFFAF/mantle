@@ -1,17 +1,20 @@
 """Annotations, edit suggestions and additions over HTTP (m31 §3.2, §4.7; L-06)."""
 
 from datetime import datetime
-from typing import Annotated, Literal, NoReturn
+from typing import Annotated, Literal, NoReturn, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.learning.marks import Marks
+from mantle.learning.marks import MAX_ANSWER, Marks
+from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.database import Database
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.learning_content import PostgresContentStore
 from mantle.substrate.learning_marks import PostgresMarkStore
 from mantle.substrate.learning_marks_protocol import Addition, Annotation, Edit
@@ -60,7 +63,20 @@ class AnnotationBody(_Body):
 
 class ReplyBody(_Body):
     version: int = Field(ge=1)
-    text: str = Field(min_length=1, max_length=1000)
+    text: str | None = Field(default=None, min_length=1, max_length=1000)
+    message_id: UUID | None = None
+    """File a bot's finished answer instead: its text and author are read from the message."""
+
+    @model_validator(mode="after")
+    def one_source(self) -> Self:
+        if (self.text is None) == (self.message_id is None):
+            raise ValueError("Send a text or a message_id")
+        return self
+
+
+class CommentBody(_Body):
+    version: int = Field(ge=1, le=2147483647, strict=True)
+    body: str = Field(min_length=1, max_length=2000)
 
 
 class EditReply(_Body):
@@ -238,12 +254,51 @@ async def reply(
     book_id: UUID,
     annotation_id: UUID,
     body: ReplyBody,
+    request: Request,
+    principal: BrowserPrincipal,
+    service: Service,
+) -> AnnotationReply:
+    ctx = principal.tenant()
+    try:
+        text, bot = body.text or "", None
+        if body.message_id is not None:
+            text, bot = await _answer(request, ctx, body.message_id)
+        return _annotation(
+            await service.reply(ctx, book_id, annotation_id, text, body.version, bot=bot)
+        )
+    except _HANDLED as error:
+        _fail(error)
+
+
+async def _answer(
+    request: Request, ctx: TenantContext, message_id: UUID
+) -> tuple[str, tuple[UUID, str]]:
+    db = await identity_database(request)
+    events = PostgresEventLog(db, request.app.state.learning_clock)
+    message = await PostgresConversationStore(db, events).get_message(ctx, message_id)
+    if message is None or message.author_kind != "bot" or message.author_id is None:
+        raise LearningNotFound
+    if message.status != "complete":
+        raise LearningConflict(1)
+    bot = await PostgresBotStore(db, events).get(ctx, message.author_id)
+    if bot is None:
+        raise LearningNotFound
+    return message.text[:MAX_ANSWER], (bot.id, bot.name)
+
+
+@router.patch("/books/{book_id}/annotations/{annotation_id}", openapi_extra=_RW, responses=_ERRORS)
+async def rewrite_comment(
+    book_id: UUID,
+    annotation_id: UUID,
+    body: CommentBody,
     principal: BrowserPrincipal,
     service: Service,
 ) -> AnnotationReply:
     try:
         return _annotation(
-            await service.reply(principal.tenant(), book_id, annotation_id, body.text, body.version)
+            await service.rewrite_comment(
+                principal.tenant(), book_id, annotation_id, body.body, body.version
+            )
         )
     except _HANDLED as error:
         _fail(error)

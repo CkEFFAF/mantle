@@ -1,4 +1,5 @@
 // Offline Studio settings checks. No real providers, accounts, or browser permissions.
+import { emptySection, settingsCache } from './settings-cache.mjs'
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -44,7 +45,7 @@ const API={async get(path) {
   throw Error('unexpected');
 }};
 const q=s=>root.querySelector(s),all=s=>root.querySelectorAll(s),has=s=>root.textContent.includes(s);
-const show=()=>mount(root,{active:()=>true,uid,workspace:scoped?ws:null,API,spaces:[ws],bots:[bot],
+const show=()=>mount(root,{cache:emptySection(dom.window),active:()=>true,uid,workspace:scoped?ws:null,API,spaces:[ws],bots:[bot],
   esc:s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),
   mgH:(title,description,actions)=>title+description+actions});
 const change=async period=>{
@@ -129,9 +130,9 @@ root.id='mgmt';
 const loader=readFileSync(new URL('../src/usage-loader.js',import.meta.url),'utf8');
 const state={mg:{s:'usage',ws:'all'}};
 const live={on:true,uid,bots:[bot],spaces:{research:ws}};
-const section=win.eval('(SEC,S,LIVE,API,esc,mgH,loadModule)=>{'+
+const section=win.eval('(SEC,S,LIVE,API,esc,mgH,loadModule,settingsCache)=>{'+
   loader.replace('await import(', 'await loadModule(')+';return SEC.usage}').call(null,
-  {usage:()=>'demo'},state,live,API,s=>String(s),(t,d,ctl)=>ctl,async()=>({mount}));
+  {usage:()=>'demo'},state,live,API,s=>String(s),(t,d,ctl)=>ctl,async()=>({mount}),settingsCache(dom.window));
 root.innerHTML=section();
 state.mg.filter=null;
 await settle();

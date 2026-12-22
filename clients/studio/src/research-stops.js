@@ -145,7 +145,7 @@ function stopForm(s) {
 }
 function liveStopsPanel() {
   const s = liveStops;
-  if (!stopCurrent(s)) return `<div data-live-stops class="small muted">${liveResearchScope()?'正在读取止损规则…':'请选择科研项目'}</div>`;
+  if (!stopCurrent(s)) return `<div data-live-stops>${uiAuto(liveResearchScope()?'正在读取止损规则…':'请选择科研项目')}</div>`;
   const busy = s.loading || s.saving;
   const rows = s.rows.map(row=>`<div class="aud" data-stop-id="${row.id}" style="flex-wrap:wrap">
     <div class="audm" style="flex:1 1 155px;overflow-wrap:anywhere">
@@ -153,6 +153,8 @@ function liveStopsPanel() {
       <span class="small muted">${esc(stopRange(row.applies_to))} · v${row.version}</span>
     </div>
     <div class="bopts">
+      ${s.removing===row.id?`<span class="small">删除后不可恢复</span><button class="link" data-stop-action="keep" ${busy?'disabled':''}>取消</button><button class="link" style="color:var(--rose)" data-stop-action="remove" ${busy?'disabled':''}>确认删除</button>`:
+        `<button class="link" data-stop-action="ask" ${busy||s.draft?'disabled':''}>删除</button>`}
       <button class="link" data-stop-action="edit" ${busy||s.draft?'disabled':''}>编辑</button>
       <label class="switch" title="${row.enabled?'停用规则':'启用规则'}"><input type="checkbox" data-stop-action="toggle"
         role="switch" aria-checked="${row.enabled}" aria-label="${esc(row.code)} 止损规则" ${row.enabled?'checked':''}
@@ -160,14 +162,15 @@ function liveStopsPanel() {
     </div></div>`).join('');
   return `<div data-live-stops style="display:grid;gap:10px;grid-template-columns:minmax(0,1fr)">
     <div class="bopts">
-      <span class="small muted" style="margin-right:auto">${s.loading?'正在读取止损规则…':s.failed?'读取止损规则失败':'已启用 '+s.rows.filter(r=>r.enabled).length+' / '+s.rows.length}</span>
+      <span class="small muted" style="margin-right:auto">${s.loading?'':s.failed?'读取止损规则失败':'已启用 '+s.rows.filter(r=>r.enabled).length+' / '+s.rows.length}</span>
       <button class="btn sm2" data-stop-action="refresh" ${busy?'disabled':''}>${ic('refresh',14)}刷新</button>
       ${s.draft?'':`<button class="btn sm2 primary" data-stop-action="add" ${busy||s.failed?'disabled':''}>新建规则</button>`}
     </div>
     <span class="small muted">SDK 启动时加载已启用的规则。修改对下次启动生效，不会中断正在运行的实验。</span>
     ${s.notice?`<div class="bwarn" role="status">${esc(s.notice)}</div>`:''}
     ${s.draft ? stopForm(s) : ''}
-    ${rows || (s.failed || s.loading || s.draft ? '' : '<span class="small muted">本项目暂无止损规则</span>')}
+    ${rows || (s.failed || s.draft ? '' : s.loading ? uiState('loading','正在读取止损规则…',{lines:3}) :
+      uiState('empty','本项目暂无止损规则',{icon:'shield',hint:'例如「验证集 mR@50 连续 5 轮不升就停」。点「新建规则」添加。'}))}
   </div>`;
 }
 function stopPayload(s) {
@@ -235,6 +238,30 @@ async function stopWrite(s,row,changes) {
     if (stopCurrent(s)) stopRepaint();
   }
 }
+// The version shown on screen goes with the delete, so a rule changed elsewhere survives it.
+async function stopRemove(s,row) {
+  s.saving = true;
+  s.notice = '';
+  stopRepaint();
+  try {
+    await API.req('DELETE',stopPath+'/'+row.id+'?version='+row.version);
+    if (!stopCurrent(s)) return;
+    s.rows = s.rows.filter(r=>r.id!==row.id);
+    s.notice = '已删除 '+row.code+'。';
+  } catch (err) {
+    if (!stopCurrent(s)) return;
+    if (err.status===409 || err.status===404) {
+      s.notice = '规则已变化，未删除。请核对最新列表。';
+      s.saving = false;
+      await stopReload(s);
+    } else if (err.status===403 || err.status===401) s.notice = '没有删除权限，请确认登录状态和项目权限。';
+    else { s.notice = '无法确认是否删除，请刷新并核对列表后再操作。'; s.failed = true }
+  } finally {
+    s.removing = null;
+    s.saving = false;
+    if (stopCurrent(s)) stopRepaint();
+  }
+}
 function stopInput(event) {
   const s = liveStops, field = event.target;
   if (!stopCurrent(s) || !s.draft || s.saving || s.loading || s.draft.conflict ||
@@ -270,6 +297,9 @@ document.addEventListener('click',event=>{
   const id = btn.closest('[data-stop-id]')?.dataset.stopId;
   const row = s.rows.find(r=>r.id===id);
   if (!row) return;
+  if (action==='ask' || action==='keep') { s.removing = action==='ask' ? id : null; s.notice = ''; stopRepaint(); return }
+  if (action==='remove' && s.removing===id) { void stopRemove(s,row); return }
+  s.removing = null;
   if (action==='edit') stopEdit(s,row);
   if (action==='toggle') void stopWrite(s,row,{enabled:!row.enabled});
 });

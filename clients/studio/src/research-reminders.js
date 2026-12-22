@@ -29,7 +29,7 @@ function projectBotDetail(b,tab,project) {
   } else if (tab==='perm') {
     const labels = b.tools.map(t=>researchProposals.get(t)?.label).filter(Boolean);
     body = srow('科研提案','实际调用还需通过权限检查。可在 Bot 管理中调整。',esc(labels.join('、') || '无'));
-  } else body = '<div data-live-reminders>正在读取自提醒…</div>';
+  } else body = '<div data-live-reminders>'+uiAuto('正在读取自提醒…')+'</div>';
   return heading+`<div class="mtb" style="overflow-wrap:anywhere">${body}</div>`;
 }
 
@@ -79,7 +79,7 @@ async function liveProjectBots(message='') {
   if (!current() || !researchProjects.has(scope) || !scope.startsWith('user:'+owner+'/domain:research/project:')) {
     panel.textContent='请先选择科研项目。'; return;
   }
-  panel.textContent='正在读取项目 Bot…';
+  panel.innerHTML=uiAuto('正在读取项目 Bot…',{compact:true});
   const project = esc(researchProjects.get(scope));
   let target = panel;
   try {

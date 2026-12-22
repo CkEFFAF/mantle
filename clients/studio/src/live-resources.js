@@ -104,7 +104,7 @@ function liveResourcePins() {
 function resourceCardsBody(key) {
   const s=currentResources(), cards=s?.[key];
   if (cards?.length) return cards.map(key==='ds'?priceCard:goCard).join('');
-  return `<p class="small muted">${s?.failed?'读取失败':s?.loading?'正在读取…':'暂无账户数据'}</p>`;
+  return uiAuto(s?.failed?'读取失败':s?.loading?'正在读取…':'暂无账户数据',{compact:true,icon:'chart'});
 }
 function liveResourceBody(pin) {
   return `<div class="xm-win-b scroll">

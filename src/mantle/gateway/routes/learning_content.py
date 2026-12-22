@@ -173,6 +173,8 @@ class NotePatch(_Body):
     version: int = Field(ge=1)
     title: str | None = Field(default=None, min_length=1, max_length=120)
     body: str | None = Field(default=None, max_length=20000)
+    public: bool | None = None
+    """May appear on a site of the same space, once its owner publishes with notes."""
 
 
 class TaskReply(_Body):
@@ -472,6 +474,7 @@ async def update_note(
             current,
             title=body.title.strip() if body.title is not None else current.title,
             body=body.body if body.body is not None else current.body,
+            public=body.public if body.public is not None else current.public,
         )
         return _note(
             await service.content.save_note(ctx, changed, service.now(), expected=body.version)

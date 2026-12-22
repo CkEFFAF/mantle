@@ -73,6 +73,7 @@ from mantle.substrate.memory_spaces import PostgresMemorySpaceStore
 from mantle.substrate.memory_writer import PostgresMemoryWriterStore
 from mantle.substrate.nightly import PostgresNightStore
 from mantle.substrate.panels import PostgresPanelStore
+from mantle.substrate.papers import PostgresPaperStore
 from mantle.substrate.paths import PostgresPathStore
 from mantle.substrate.protected_memory import PostgresProtectedMemory
 from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
@@ -562,6 +563,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresPracticeStore,
             PostgresExamStore,
             PostgresMarkStore,
+            PostgresPaperStore,
             PostgresVisualStore,
             PostgresSiteStore,
             PostgresResearchStore,
@@ -786,6 +788,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             f"PostgresExamStore.{op}"
             for op in (
                 "questions",
+                "all_questions",
                 "get_question",
                 "save_question",
                 "get_session",
@@ -796,6 +799,10 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "get_attempt",
                 "review_attempt",
             )
+        }
+        | {  # test_learning_exam_plans.py
+            f"PostgresExamPlanStore.{op}"
+            for op in ("list_plans", "get_plan", "save_plan", "fire", "clear_due")
         }
         | {"PostgresAutomationOverviewStore.overview"}  # test_automation_overview_store.py
         | {  # test_workspace_store.py
@@ -831,6 +838,36 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "file_addition",
                 "changes",
                 "delete_addition",
+            )
+        }
+        | {  # test_papers_store.py
+            f"PostgresPaperStore.{op}"
+            for op in (
+                "papers",
+                "get",
+                "add",
+                "update",
+                "delete",
+                "requeue",
+                "progress",
+                "assist",
+                "finish",
+                "outline",
+                "blocks",
+                "find_blocks",
+                "media",
+                "search",
+                "translations",
+                "translated",
+                "save_translations",
+                "marks",
+                "save_mark",
+                "get_mark",
+                "delete_mark",
+                "add_reply",
+                "notes",
+                "reading_state",
+                "save_reading_state",
             )
         }
         | {  # test_learning_visuals_store.py

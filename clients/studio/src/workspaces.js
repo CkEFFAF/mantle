@@ -33,13 +33,18 @@ function prepareCustom(row) {
 function removeWorkspace(k) {
   for (const map of [WS,DOMAIN,WSB,SUGS,CTX,PRESETS,S.lay,S.layName,S.conv,S.msgs,LIVE.hub,LIVE.scope,LIVE.group]) delete map[k];
 }
-async function installWorkspaces(spaces,tasks) {
+const workspaceRoster = () => Promise.all([API.get('/v1/bots'),API.get('/v1/conversations?limit=80').catch(()=>[])]).catch(()=>null);
+async function installWorkspaces(spaces,tasks,early) {
   const rev=++workspaceRevision;
   if (!spaces) spaces=await API.get('/v1/workspaces');
   if (!Array.isArray(spaces) || builtins.some(key=>!spaces.some(w=>w.key===key))) throw Error();
-  const [allBots,chats]=await Promise.all([
-    API.get('/v1/bots'),API.get('/v1/conversations?limit=80').catch(()=>[]),
-  ]);
+  // Read alongside the bootstrap to save a round trip. A first visit creates bots and rooms meanwhile.
+  let roster=await early;
+  const complete=roster && spaces.every(w=>(!w.group_id || roster[1].some(c=>c.id===w.group_id)) &&
+    w.bot_ids?.every(id=>roster[0].some(b=>b.id===id)));
+  if (!complete) roster=await workspaceRoster();
+  if (!roster) throw Error();
+  const [allBots,chats]=roster;
   if (rev!==workspaceRevision) return;
   const bots=allBots.filter(b=>b.status!=='deleted');
   const byId=new Map(bots.map(b=>[b.id,b]));

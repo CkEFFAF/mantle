@@ -136,7 +136,7 @@ try {
   assert.equal(await page.locator('.bkcard').count(),0)
   deny = null
   await page.evaluate(()=>location.hash='learning/exam')
-  await page.getByText('此面板尚未接入学习数据。',{exact:false}).waitFor()
+  await page.getByText('本书暂无已采用的考题',{exact:false}).waitFor()
   assert.doesNotMatch(await page.locator('#main').innerText(),/MySQL|Transformer|答案/)
   await page.evaluate(()=>location.hash='learning/shelf')
   await page.setViewportSize({width:1680,height:940})

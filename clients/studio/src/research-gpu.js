@@ -178,5 +178,11 @@ function liveGpuPanel() {
   return `<div class="pad" data-live-gpu style="display:grid;grid-template-columns:minmax(0,1fr);gap:12px">
     <div class="row" style="flex-wrap:wrap"><b>${liveGpuSummary()}</b>
       <button class="btn sm2" data-gpu-refresh ${gpuCurrent(researchGpu)&&!researchGpu.loading?'':'disabled'}>${ic('refresh',14)}刷新</button>
-    </div>${body||`<div class="small muted" role="status">${message}</div>`}</div>`;
+    </div>${body||gpuEmpty(message)}</div>`;
+}
+function gpuEmpty(message) {
+  if (message.startsWith('正在读取')) return uiState('loading',message,{lines:3});
+  if (message === '请选择科研项目') return uiState('pick',message,{icon:'flask'});
+  if (message === 'GPU 状态不可用') return uiState('error',message);
+  return uiState('empty',message,{icon:'monitor',hint:'设备客户端在线并上报 GPU 采样后，这里显示每张卡的占用与显存。'});
 }

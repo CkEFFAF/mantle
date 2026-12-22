@@ -6,6 +6,16 @@ const SECURITY = '/settings/security';
 const OS_NAMES = new Map([['darwin', 'macOS'], ['windows', 'Windows'], ['linux', 'Linux']]);
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 
+const relativeTime = (at, now = Date.now()) => {
+  const sec = Math.max(0, Math.round((now - at) / 1000));
+  if (sec < 45) return '刚刚';
+  if (sec < 3600) return Math.round(sec / 60) + ' 分钟前';
+  if (sec < 86400) return Math.round(sec / 3600) + ' 小时前';
+  return Math.round(sec / 86400) + ' 天前';
+};
+// 在线的在前，自己的在共享的前面，再按名称
+const deviceOrder = (a, b) => (a.row.status === 'online' ? 0 : 1) - (b.row.status === 'online' ? 0 : 1) ||
+  (a.row.shared_by ? 1 : 0) - (b.row.shared_by ? 1 : 0) || a.row.name.localeCompare(b.row.name, 'zh-CN');
 const isId = value => typeof value === 'string' && UUID.test(value);
 const nonempty = value => typeof value === 'string' && value.trim();
 const hasSize = value => Number.isFinite(value) && value > 0;
@@ -41,62 +51,88 @@ async function optional(get, path) {
   }
 }
 
-async function deviceList(get, active) {
-  const rows = new Map();
-  const cursors = new Set();
-  let cursor = null;
-  do {
-    if (!active()) return [];
-    const query = new URLSearchParams({ limit: '100' });
-    if (cursor) query.set('cursor', cursor);
-    const page = await get('/v1/devices?' + query);
-    if (!Array.isArray(page?.items)) throw new Error('Invalid device page');
-    for (const row of page.items) {
-      if (isId(row?.id) && nonempty(row.name)) rows.set(row.id, row);
-    }
-    cursor = page.next_cursor;
-    if (cursor != null && (!isId(cursor) || cursors.has(cursor))) {
-      throw new Error('Invalid device cursor');
-    }
-    cursors.add(cursor);
-  } while (cursor);
-  return [...rows.values()].filter(row => !row.revoked_at);
-}
+const overviewHeld = { owner: null, etag: '', devices: null };
 
-async function loadDevices(get, active) {
+// One request for every card. Unchanged answers come back as 304 and keep the devices in hand.
+async function loadDevices(owner) {
+  if (overviewHeld.owner !== owner) Object.assign(overviewHeld, { owner, etag: '', devices: null });
+  const headers = { Accept: 'application/json' };
+  if (overviewHeld.etag) headers['If-None-Match'] = overviewHeld.etag;
   try {
-    const rows = await deviceList(get, active);
-    if (!rows.length || !active()) return [];
-    const graph = rows.some(row => !row.shared_by) ? await optional(get, '/v1/devices/graph') : null;
-    const nodes = new Map(Array.isArray(graph?.devices)
-      ? graph.devices.filter(node => isId(node?.id)).map(node => [node.id, node])
-      : []);
-    const readable = rows.filter(canReadInventory);
-    const inventories = new Map();
-    // Inventory is one request per eligible device. Bound concurrent requests on large lists.
-    for (let offset = 0; offset < readable.length && active(); offset += 8) {
-      await Promise.all(readable.slice(offset, offset + 8).map(async row => {
-        const inventory = await optional(get, '/v1/devices/' + row.id + '/inventory');
-        inventories.set(row.id, { sharedBy: row.shared_by, inventory });
-      }));
-    }
-    // Ownership and share permissions can change while topology and inventory are loading.
-    const current = await deviceList(get, active);
-    return current.map(row => {
-      const received = inventories.get(row.id);
-      const inventory = received && received.sharedBy === row.shared_by && canReadInventory(row)
-        ? received.inventory : null;
-      const node = nodes.get(row.id);
-      const links = !row.shared_by && row.status === 'online' && node?.online && node.relay &&
-          Array.isArray(graph?.links) ? graph.links.filter(link =>
-          link?.from_device === row.id && link.to_device === null && link.kind === 'ssh' &&
-          isId(link.id) && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(link.alias)) : [];
-      return { row, inventory, node, links };
+    const response = await fetch('/v1/devices/overview', {
+      method: 'GET', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error', headers,
     });
+    if (response.status === 304 && overviewHeld.devices) return overviewHeld.devices;
+    if (!response.ok) throw Object.assign(new Error('Request failed'), { status: response.status });
+    const body = await response.json();
+    if (!Array.isArray(body?.items)) throw new Error('Invalid device overview');
+    const devices = body.items.filter(item => isId(item?.device?.id) && nonempty(item.device.name) && !item.device.revoked_at).map(cardOf);
+    if (overviewHeld.owner === owner) Object.assign(overviewHeld, { etag: response.headers.get('ETag') || '', devices });
+    return devices;
   } catch (error) {
     if (error?.status === 401) throw error;
     return null;
   }
+}
+
+// Tells the page when a card may have changed. The cards themselves always come from the overview.
+export function watchDevices({ active, changed, linked }) {
+  if (typeof WebSocket !== 'function') return () => {};
+  let socket = null, retry = null, soon = null, attempts = 0, stopped = false;
+  const stop = () => {
+    stopped = true;
+    clearTimeout(retry);
+    clearTimeout(soon);
+    if (socket) { socket.onopen = socket.onmessage = socket.onclose = null; socket.close(); socket = null; }
+  };
+  // A device coming back sends several events at once: read once for all of them.
+  const hint = () => { clearTimeout(soon); soon = setTimeout(() => { if (!stopped && active()) changed(); }, 250); };
+  const again = () => {
+    socket = null;
+    linked(false);
+    if (stopped) return;
+    if (!active()) return stop();
+    retry = setTimeout(open, Math.min(1000 * 2 ** attempts++, 30000));
+  };
+  function open() {
+    if (stopped) return;
+    if (!active()) return stop();
+    const endpoint = new URL('/v1/ws', location.href);
+    endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    let current;
+    try { current = socket = new WebSocket(endpoint); } catch { return again(); }
+    const send = () => current.send(JSON.stringify({ op: 'subscribe', channels: [{ name: 'devices' }] }));
+    current.onopen = send;
+    current.onclose = ({ code }) => { if ([4401, 4403, 1008].includes(code)) { linked(false); stop(); } else again(); };
+    current.onmessage = event => {
+      if (!active()) return stop();
+      let frame;
+      try { frame = JSON.parse(event.data); } catch { return; }
+      if (frame?.ch !== 'devices') return;
+      if (frame.op === 'subscribed') { attempts = 0; linked(true); hint(); }
+      else if (frame.op === 'resync') send();
+      else if (frame.op) { linked(false); stop(); }
+      else hint();
+    };
+  }
+  open();
+  return stop;
+}
+
+function cardOf({ device: row, health, flags, route: node, links, inventory_summary: seen }) {
+  const relay = !row.shared_by && row.status === 'online' && node?.online && node.relay && Array.isArray(links);
+  return {
+    row, node, health, flags: Array.isArray(flags) ? flags : [],
+    // Checked again here, although the server already leaves it out.
+    inventory: seen && canReadInventory(row) ? { data: {
+      system: { family: seen.family, version: seen.os_version, architecture: seen.architecture },
+      processor_memory: { ram_bytes: seen.ram_bytes, model: seen.cpu_model },
+      accelerators: { gpus: seen.gpus },
+      agents_models: Object.fromEntries((seen.agents || []).map(name => [name, true])),
+    } } : null,
+    links: relay ? links.filter(link => link?.from_device === row.id && link.to_device === null &&
+      link.kind === 'ssh' && isId(link.id) && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(link.alias)) : [],
+  };
 }
 
 function routeLabel(device) {
@@ -109,8 +145,7 @@ function routeLabel(device) {
 
 function inventoryFields(inventory) {
   const data = inventory?.data;
-  const excluded = new Set(Array.isArray(inventory?.excluded) ? inventory.excluded : []);
-  const category = key => excluded.has(key) ? null : data?.[key];
+  const category = key => data?.[key];
   const system = category('system');
   const processor = category('processor_memory');
   const accelerators = category('accelerators')?.gpus;
@@ -130,7 +165,9 @@ function inventoryFields(inventory) {
   for (const name of gpu) grouped.set(name, (grouped.get(name) || 0) + 1);
   const models = [...grouped].map(([name, count]) => count > 1 ? count + ' × ' + name : name);
   const hw = [...models, ram, nonempty(processor?.model)].filter(Boolean).join(' · ');
-  return { os, hw, tags };
+  const gpuLine = models.join(' · ');
+  const hostLine = [ram, nonempty(processor?.model)].filter(Boolean).join(' · ');
+  return { os, hw, tags, gpuLine, hostLine };
 }
 
 function bindGpu(root, shell, active) {
@@ -166,27 +203,48 @@ function bindGpu(root, shell, active) {
 
 function renderCard(device, { ic, esc }) {
   const { row, inventory } = device;
-  const { os, hw, tags } = inventoryFields(inventory);
-  const online = row.status === 'online';
+  const { os, hw, tags, gpuLine, hostLine } = inventoryFields(inventory);
+  const online = row.status === 'online', unstable = device.health === 'unstable';
   const seen = typeof row.last_seen_at === 'string' ? Date.parse(row.last_seen_at) : NaN;
   const name = esc(row.name);
+  const route = routeLabel(device);
+  const family = inventory?.data?.system?.family;
+  const icon = gpuLine ? 'bolt' : family === 'linux' ? 'db' : 'monitor';
   if (row.shared_by) tags.unshift(row.permissions?.['device.manage'] === true ? '共享 · 可管理' : '共享');
-  return `<div class="v5dev ${online ? '' : 'off'}"><div class="v5dh"><span class="v5di">${ic('monitor',16)}</span><div class="v5dn"><b>${name}</b><span class="v4st ${online ? 'on' : ''}"><i></i>${online ? '在线' : '离线'}${Number.isFinite(seen) ? '<small> · 最后心跳 ' + esc(dateTime.format(seen)) + '</small>' : ''}</span></div><button class="iconbtn sm" type="button" aria-controls="info-${row.id}" aria-expanded="false" aria-label="管理 ${name}">${ic('gear',14)}</button></div>
-    <dl class="v5kv"><dt>系统</dt><dd title="${esc(os)}">${esc(os || UNAVAILABLE)}</dd><dt>硬件</dt><dd title="${esc(hw)}">${esc(hw || UNAVAILABLE)}</dd><dt>网络</dt><dd>${routeLabel(device)}</dd><dt>仓库</dt><dd>${UNAVAILABLE}</dd></dl>
-    <div id="info-${row.id}" class="small muted" hidden>${esc(hw || os || row.name)}${row.client_version ? '<br>客户端 ' + esc(row.client_version) : ''}${Number.isFinite(Date.parse(row.certificate_expires_at)) ? '<br>证书到期 ' + esc(dateTime.format(Date.parse(row.certificate_expires_at))) : ''}</div>
+  if (device.flags.includes('cert_expiring')) {
+    const days = Math.ceil((Date.parse(row.certificate_expires_at) - Date.now()) / 86400000);
+    if (Number.isFinite(days)) tags.unshift(days > 0 ? '证书 ' + days + ' 天后到期' : '证书已到期');
+  }
+  const seenText = Number.isFinite(seen)
+    ? `<small class="dvseen" title="最后心跳 ${esc(dateTime.format(seen))}"> · 最后心跳 ${esc(relativeTime(seen))}</small>` : '';
+  const kv = (label, value, title) => value
+    ? `<dt>${label}</dt><dd title="${esc(title || value)}">${esc(value)}</dd>` : '';
+  const detail = [
+    row.client_version ? ['客户端', esc(row.client_version)] : null,
+    Number.isFinite(Date.parse(row.certificate_expires_at)) ? ['证书到期', esc(dateTime.format(Date.parse(row.certificate_expires_at)))] : null,
+    Number.isFinite(seen) ? ['最后心跳', esc(dateTime.format(seen))] : null,
+    ['设备 ID', `<code>${esc(row.id.slice(0, 8))}</code>`],
+  ].filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+  return `<div class="v5dev dvcard ${online || unstable ? '' : 'off'}"><div class="v5dh"><span class="v5di${online ? ' on' : ''}">${ic(icon,16)}</span><div class="v5dn"><b title="${name}">${name}</b><span class="v4st ${online ? 'on' : unstable ? 'weak' : ''}"><i></i>${online ? '在线' : unstable ? '连接不稳' : '离线'}${seenText}</span></div><button class="iconbtn sm" type="button" aria-controls="info-${row.id}" aria-expanded="false" aria-label="管理 ${name}">${ic('gear',14)}</button></div>
+    <dl class="v5kv">${kv('系统', os || UNAVAILABLE)}${gpuLine ? kv('GPU', gpuLine, hw) : ''}${kv(gpuLine ? '主机' : '硬件', (gpuLine ? hostLine : hw) || UNAVAILABLE, hw)}<dt>网络</dt><dd>${route}</dd></dl>
+    <dl id="info-${row.id}" class="v5kv dvinfo" hidden>${detail}</dl>
     ${online && !row.shared_by ? '<div data-account-gpu="' + row.id + '"></div>' : ''}
-    <div class="v5tags">${tags.map(tag => `<span class="pill2">${esc(tag)}</span>`).join('')}</div>
+    ${tags.length ? `<div class="v5tags">${tags.map(tag => `<span class="pill2">${esc(tag)}</span>`).join('')}</div>` : ''}
     ${device.links.map(link => `<button type="button" class="link small" data-pair-relay="${link.id}">中继配对 · ${esc(link.alias)}</button>`).join('')}
-    <div class="v8rem">${[['终端','term'],['浏览器','globe'],['桌面','monitor'],['USB 手机','phone']].map(([label, icon]) =>
-      `<button type="button" class="btn sm2" disabled title="此处暂不支持${label}远程控制">${ic(icon,13)}${label}</button>`).join('')}</div>
-    <div class="v5job small muted">远程控制暂不可用</div></div>`;
+    <div class="dvfoot"><span class="small muted">远程控制即将开放</span><span class="v8rem">${[['终端','term'],['浏览器','globe'],['桌面','monitor'],['USB 手机','phone']].map(([label, icon]) =>
+      `<button type="button" class="btn sm2" disabled title="此处暂不支持${label}远程控制" aria-label="${label}">${ic(icon,13)}</button>`).join('')}</span></div></div>`;
 }
 
+const skeletonCards = n => Array.from({ length: n }, () =>
+  '<div class="v5dev dvskel" aria-hidden="true"><div class="v5dh"><span class="v5di"></span><div class="v5dn"><i></i><i></i></div></div><i></i><i></i><i></i></div>').join('');
+
 export function installAccountDevices(shell) {
-  const { S, SEC, LIVE, API, mgH, sgroup, srow, ic } = shell;
+  const { S, SEC, LIVE, API, mgH, sgroup, srow, ic, esc } = shell;
   const prototype = SEC.account;
   const get = API?.get ? path => API.get(path) : browserGet;
   let sequence = 0;
+  // 本次会话内的内存缓存（不落盘）：再次打开设置时先画上次的结果，后台刷新后替换。换账号即作废。
+  let cache = null;
   const securityLink = label => `<a class="btn sm2" href="${SECURITY}">${label}</a>`;
   const blocked = (label, classes = '') =>
     `<button class="btn sm2${classes}" type="button" disabled title="此处暂不支持${label}">${label}</button>`;
@@ -211,7 +269,7 @@ export function installAccountDevices(shell) {
         const [mfa, signedIn, devices] = await Promise.all([
           optional(get, '/v1/me/mfa'),
           optional(get, '/v1/me/sessions'),
-          loadDevices(get, active),
+          loadDevices(identity),
         ]);
         if (!active()) return;
         await verifyIdentity(get, identity);
@@ -223,13 +281,19 @@ export function installAccountDevices(shell) {
         });
         passkeys.textContent = Array.isArray(mfa?.passkeys) ? `${mfa.passkeys.length} 个通行密钥` : '无法读取通行密钥';
         sessions.textContent = Array.isArray(signedIn) ? `${signedIn.length} 个有效会话` : '无法读取会话';
+        devicePanel.querySelector?.('[data-account-refreshing]')?.remove();
+        let painted;
         function paint(items) {
+          painted = items;
           currentLinks = items?.flatMap(device => device.links) || [];
+          if (items) items = [...items].sort(deviceOrder);
+          cache = items ? { owner: identity, items, passkeys: passkeys.textContent, sessions: sessions.textContent } : null;
           total.textContent = items ? `在线 ${items.filter(device => device.row.status === 'online').length} / ${items.length}` : '';
           const expanded = cards.querySelectorAll ? [...cards.querySelectorAll('button[aria-expanded=true]')].map(b => b.getAttribute('aria-controls')) : [];
           const focused = cards.contains?.(document.activeElement) ? document.activeElement : null;
           cards.innerHTML = items?.length ? items.map(device => renderCard(device, shell)).join('') :
-            `<p class="small muted" role="status">${items ? '暂无可用设备。' : '设备加载失败，请重新打开设置。'}</p>`;
+            (items ? `<div class="dvempty" role="status"><b>暂无可用设备。</b><span class="small muted">在电脑或 GPU 服务器上安装 Mantle 设备客户端，运行 <code>mantle-device pair</code>，再点右上角「配对新设备」输入配对码。</span></div>`
+              : `<p class="small" role="alert">设备加载失败，请重新打开设置。</p>`);
           for (const button of cards.querySelectorAll?.('button[aria-controls]') || []) {
             if (expanded.includes(button.getAttribute('aria-controls'))) button.click();
           }
@@ -249,31 +313,52 @@ export function installAccountDevices(shell) {
           button.setAttribute('aria-expanded', String(!info.hidden));
         };
         paint(devices);
-        let timer;
-        const schedule = () => { timer = setTimeout(update, 30000); };
+        // Changes arrive over the socket. The slow reread covers what it cannot tell: a device that
+        // went silent, and shared devices going on or off line. Both are usually a 304.
+        let timer, live = false, reading = false, missed = false;
+        const schedule = () => { clearTimeout(timer); timer = setTimeout(update, live ? 120000 : 60000); };
         async function update() {
           if (!active()) return;
+          if (reading) { missed = true; return; }
           if (document.visibilityState === 'visible') {
+            reading = true;
             try {
               await verifyIdentity(get, identity);
-              const rows = await loadDevices(get, active);
+              const rows = await loadDevices(identity);
               if (!active()) return;
               await verifyIdentity(get, identity);
-              if (active()) paint(rows);
+              if (active() && (!rows || rows !== painted)) paint(rows);
             } catch {
               if (active()) {
+                unwatch();
+                document.removeEventListener?.('visibilitychange', shown);
                 detach?.();
                 devicePanel.querySelector('[data-pair-open]').disabled = true;
                 paint(null);
                 passkeys.textContent = sessions.textContent = '请刷新后重试';
               }
               return;
+            } finally {
+              reading = false;
             }
-          }
-          if (active()) schedule();
+          } else missed = true;
+          if (!active()) return;
+          if (missed && document.visibilityState === 'visible') { missed = false; void update(); return; }
+          schedule();
         }
-        SEC.detachPairing = () => { clearTimeout(timer); detach?.(); };
-        if (document.visibilityState) schedule();
+        let unwatch = () => {};
+        const shown = () => { if (missed && document.visibilityState === 'visible') { missed = false; void update(); } };
+        SEC.detachPairing = () => {
+          clearTimeout(timer);
+          unwatch();
+          document.removeEventListener?.('visibilitychange', shown);
+          detach?.();
+        };
+        if (document.visibilityState) {
+          document.addEventListener?.('visibilitychange', shown);
+          unwatch = watchDevices({ active, changed: update, linked: on => { live = on; schedule(); } });
+          schedule();
+        }
       } catch (error) {
         if (!active()) return;
         passkeys.textContent = '无法读取通行密钥';
@@ -282,17 +367,19 @@ export function installAccountDevices(shell) {
         cards.textContent = error?.status === 401 ? '请重新登录后查看设备。' : '设备加载失败，请重新打开设置。';
       }
     });
+    const warm = cache?.owner === owner ? cache : null;
     return mgH('账号与设备', '登录方式、已配对的设备和你的数据。') +
       `<div class="v4cols" data-account-devices="${revision}">` +
       sgroup('登录',
         srow('密码', '', securityLink('修改')) +
-        srow('通行密钥', '<span data-account-passkeys>正在读取…</span>', securityLink('管理')) +
-        srow('已登录的会话', '<span data-account-sessions>正在读取…</span>', securityLink('查看'))) +
+        srow('通行密钥', `<span data-account-passkeys>${warm ? esc(warm.passkeys) : '正在读取…'}</span>`, securityLink('管理')) +
+        srow('已登录的会话', `<span data-account-sessions>${warm ? esc(warm.sessions) : '正在读取…'}</span>`, securityLink('查看'))) +
       sgroup('数据',
         srow('导出全部数据', '对话、记忆、资料库、集合', blocked('导出')) +
         srow('删除账号', '需要再次验证身份，不可恢复', blocked('删除', ' danger'))) +
-      `</div><section class="sgroup"><h3 style="display:flex;align-items:center;gap:8px">设备 <span class="small muted" style="font-weight:400" data-account-device-count></span><button type="button" class="link small" style="margin-left:auto" data-pair-open aria-expanded="false" aria-controls="account-pairing" disabled>${ic('plus',12)} 配对新设备</button></h3>
+      `</div><section class="sgroup"><h3 style="display:flex;align-items:center;gap:8px">设备 <span class="small muted dvcount" style="font-weight:400" data-account-device-count>${warm ? `在线 ${warm.items.filter(d => d.row.status === 'online').length} / ${warm.items.length}` : ''}</span>${warm ? '<span class="small muted dvsync" data-account-refreshing>正在更新…</span>' : ''}<button type="button" class="link small" style="margin-left:auto" data-pair-open aria-expanded="false" aria-controls="account-pairing" disabled>${ic('plus',12)} 配对新设备</button></h3>
        <div id="account-pairing" data-pair-host hidden></div>
-       <div class="v5devs" data-account-device-cards aria-live="polite"><p class="small muted" role="status">正在读取设备…</p></div></section>`;
+       <div class="v5devs" data-account-device-cards aria-live="polite">${warm ? warm.items.map(device => renderCard(device, shell)).join('')
+         : `<p class="sr-only" role="status">正在读取设备…</p>${skeletonCards(3)}`}</div></section>`;
   };
 }

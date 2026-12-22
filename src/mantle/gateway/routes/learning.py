@@ -565,7 +565,7 @@ class SourceReply(_Body):
 class SourceBody(_Body):
     title: str = Field(min_length=1, max_length=200)
     text: str = Field(min_length=1, max_length=200_000)
-    kind: Literal["paste", "conversation"] = "paste"
+    kind: Literal["paste", "conversation", "paper"] = "paste"
     space_id: UUID | None = None
     extract_with: UUID | None = None
     """Run extraction without a chat turn. A legacy chat ID only verifies membership."""
@@ -760,8 +760,10 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     from .learning_practice import router as practice_router
 
     app.include_router(practice_router)
+    from .learning_exam_plans import router as exam_plans_router
     from .learning_exams import router as exams_router
 
+    app.include_router(exam_plans_router)
     app.include_router(exams_router)
     from .learning_marks import router as marks_router
 

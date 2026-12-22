@@ -31,6 +31,7 @@ from mantle.gateway.model_router import RouterCaller
 from mantle.runtime.model import ModelCall, ModelPiece, ModelReply
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.conversations_protocol import Summary
+from mantle.substrate.devices_protocol import device_event
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import EventPosition
 
@@ -254,6 +255,28 @@ async def test_events_reach_subscribed_sockets(
                 assert mine["type"] == event_type
                 assert mine["data"]["owner_id"] == str(bob_id)
                 assert mine["data"]["scope_id"] == owned_project["id"]
+
+
+@pytest.mark.integration
+async def test_device_changes_reach_only_their_owner(
+    migrated_database: DatabaseUrls, server: tuple[str, Any]
+) -> None:
+    async with AsyncClient(trust_env=False) as http:
+        alice, bob = await _login_users(migrated_database, server, http)
+        alice_id, bob_id = USERS
+        database = await server[1].state.databases.get()
+        log = PostgresEventLog(database, SystemClock())
+        subscribe = json.dumps({"op": "subscribe", "channels": [{"name": "devices"}]})
+        async with alice.socket() as mine, bob.socket() as theirs:
+            for ws in (mine, theirs):
+                await ws.send(subscribe)
+                await _next(ws, "subscribed")
+            for owner, device in ((alice_id, UUID(int=2501)), (bob_id, UUID(int=2502))):
+                await log.append(TenantContext(owner), device_event(owner, "device.online", device))
+            for ws, device in ((mine, UUID(int=2501)), (theirs, UUID(int=2502))):
+                hint = json.loads(await asyncio.wait_for(ws.recv(), 10))
+                assert hint["type"] == "device.online"
+                assert hint["data"] == {"device_id": str(device)}
 
 
 @pytest.mark.integration

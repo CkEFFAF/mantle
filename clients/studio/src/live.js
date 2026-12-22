@@ -4,30 +4,41 @@
  * 工作面名单来自 /v1/workspaces。项目授权另行判断，不在客户端从项目路径推断成员。
  * 群聊仅使用服务端为当前名单匹配的项目群。
  */
-const LIVE = { on: false, spaces: null, hub: {}, uid: null, me: null, csrf: null, bots: [], keyOf: {}, idOf: {}, scope: {}, group: {}, direct: {}, loaded: {}, polling: null };
+const LIVE = { on: false, spaces: null, hub: {}, uid: null, me: null, csrf: null, bots: [], keyOf: {}, idOf: {}, scope: {}, group: {}, direct: {}, loaded: {}, failed: {}, polling: null };
 S.pending = []; S.tasks = [];
 const API = {
   async session() {
     if (LIVE.csrf) return LIVE.csrf;
+    const boot = window.MANTLE_SESSION; window.MANTLE_SESSION = null;
+    const first = boot && await boot;
+    if (LIVE.csrf) return LIVE.csrf;
+    if (first?.csrf_token && !LIVE.uid) { LIVE.csrf = first.csrf_token; LIVE.uid = first.user_id; return LIVE.csrf }
     const r = await fetch('/v1/auth/session', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-    if (r.status === 401) { location.replace('/login'); throw new Error('auth') }
+    if (r.status === 401) { settingsCache.drop(); location.replace('/login'); throw new Error('auth') }
     const s = await r.json();
-    if (LIVE.uid && s.user_id !== LIVE.uid) { location.reload(); throw new Error('auth') }
+    if (LIVE.uid && s.user_id !== LIVE.uid) { settingsCache.drop(); location.reload(); throw new Error('auth') }
     LIVE.csrf = s.csrf_token; LIVE.uid = s.user_id; return LIVE.csrf;
   },
   async req(method, path, body) {
     const h = { Accept: 'application/json' };
     if (method !== 'GET') { h['X-CSRF-Token'] = await API.session(); h['Content-Type'] = 'application/json'; h['Idempotency-Key'] = crypto.randomUUID() }
-    const r = await fetch(path, { method, credentials: 'same-origin', headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await fetch(path, { method, credentials: 'same-origin', headers: h, body: body === undefined ? undefined : JSON.stringify(body) })
+      .catch(() => { throw Object.assign(new Error('network'), { offline: true }) });
     if (r.status === 401) {
       let code = ''; try { code = (await r.clone().json()).error?.code || '' } catch (e) {}
       if (code === 'step_up_required') throw Object.assign(new Error(code), { status: 401, code });
-      location.replace('/login'); throw new Error('auth');
+      settingsCache.drop(); location.replace('/login'); throw new Error('auth');
     }
     if (r.headers.get('X-Mantle-CSRF-Refresh') === 'required') { LIVE.csrf = null }
     if (!r.ok) { let code = ''; try { code = (await r.json()).error?.code || '' } catch (e) {} throw Object.assign(new Error(code || ('HTTP ' + r.status)), { status: r.status, code }) }
     if (method!=='GET' && path.startsWith('/v1/triggers')) automationRefresh();
-    return r.status === 204 ? null : r.json();
+    if (method !== 'GET') settingsCache.expire();
+    if (r.status === 204) return null;
+    if (r.headers.get('Content-Type') === 'application/zip') return r.blob();
+    const data = await r.json();
+    // Another tab may have signed in as someone else.
+    if (path === '/v1/auth/session' && data?.user_id !== LIVE.uid) settingsCache.drop();
+    return data;
   },
   get: p => API.req('GET', p), post: (p, b) => API.req('POST', p, b ?? {}), patch: (p, b) => API.req('PATCH', p, b),
 };
@@ -43,13 +54,14 @@ function botKey(bot, i) {
 }
 async function liveShell() {
   try { await API.session() } catch { return }
+  const roster = workspaceRoster();
   const [me, tasks, spaces] = await Promise.all([
     API.get('/v1/me').catch(() => null), API.get('/v1/tasks?limit=100').catch(() => []),
     API.post('/v1/workspaces/bootstrap').catch(() => null),
   ]);
   LIVE.me = me;
   try {
-    await installWorkspaces(spaces,tasks);
+    await installWorkspaces(spaces,tasks,roster);
   } catch {
     workspaceUnavailable();
   }
@@ -61,8 +73,8 @@ async function liveShell() {
   livePanelStart();
   updateLearning();
   void liveResearchStart();
-  await livePending();
   render();
+  void livePending();
   if (!S.mg.s && new URLSearchParams(location.search).get('settings') === 'account') {
     if (typeof loadSettings === 'function') await loadSettings();
     if (!S.mg.s) Object.assign(S.mg, {s:'account', ws:'all', bot:null});
@@ -83,10 +95,13 @@ async function loadMessages(ws, cid) {
   const id = convId(ws, cid), room = workspaceRoom(ws,cid);
   if (!id) { S.msgs[ws][cid] = S.msgs[ws][cid] || []; if (S.ws === ws) renderAsst(); return }
   const rows = await API.get('/v1/conversations/' + id + '/messages?limit=40').catch(() => null);
-  if (!rows || !WS[ws]?.convs.some(c => c.id === cid) || workspaceRoom(ws,cid)!==room || id!==convId(ws,cid)) return;
-  S.msgs[ws][cid] = rows.map(m => m.author_kind === 'user' ? { me: 1, text: textOf(m) }
+  if (!WS[ws]?.convs.some(c => c.id === cid) || workspaceRoom(ws,cid)!==room || id!==convId(ws,cid)) return;
+  const key = ws + ':' + cid, was = JSON.stringify(S.msgs[ws][cid]) + !!LIVE.failed[key];
+  LIVE.failed[key] = !rows && !S.msgs[ws][cid];
+  if (rows) S.msgs[ws][cid] = rows.map(m => m.author_kind === 'user' ? { me: 1, text: textOf(m) }
     : { by: LIVE.keyOf[m.author_id] || (WS[ws].convs[0].members[0] || cid), t: hhmm(m.created_at), text: textOf(m) + (m.status === 'streaming' ? ' …' : '') });
-  LIVE.loaded[ws + ':' + cid] = rows.some(m => m.status === 'streaming' || m.status === 'pending');
+  // An unchanged poll must not redraw: it would drop the reader's selection and scroll position.
+  if (was === JSON.stringify(S.msgs[ws][cid]) + LIVE.failed[key]) return;
   if (S.ws === ws && S.conv[ws] === cid) renderAsst();
 }
 function poll(ws, cid, until) {
@@ -1088,7 +1103,7 @@ function dutyOutline(c) {
     <button class="btn primary sm2" data-act="dutyApprove" data-id="${c.id}" data-version="${c.version}" ${pending ? 'disabled' : ''}>${pending ? '等待 Bot 提交大纲' : writer ? '批准大纲，开始写' : '批准大纲'}</button></div></div>`;
 }
 function dutyForge() {
-  if (!DUTY.assigned || DUTY.failed) return `<div class="empty">${DUTY.failed ? '加载分工失败，请重新打开' : '正在加载分工'}</div>`;
+  if (!DUTY.assigned || DUTY.failed) return DUTY.failed ? uiState('error','加载分工失败，请重新打开') : uiState('loading','正在加载分工',{lines:5});
   const b = DUTY.books.find(book => book.id === S.bk.job);
   const chapters = DUTY.detail?.book.id === b?.id ? DUTY.detail?.chapters || [] : [];
   const team = dutyTeam();
@@ -1096,11 +1111,11 @@ function dutyForge() {
     `<button aria-pressed="${book.id === b?.id}" data-act="fgJob" data-id="${book.id}">${esc(book.title)} <span class="small muted">${DUTY_STATE[book.status] || '—'}</span></button>`).join('')}</div>
     ${b ? `<div class="fghead">${coverSvg(b,70)}<div><b class="fgt">${esc(b.title)}</b><p class="small muted">${DUTY_STATE[b.status] || '—'}</p></div>
       ${chapters.some(readableChapter) ? `<button class="btn primary sm2" data-act="bkOpen" data-id="${esc(b.id)}" data-read>阅读已生成章节</button>` : ''}</div>` : ''}
-    <ol class="lanes">${ROLES.map(([r,n,d]) => {
+    <ol class="lanes">${ROLES.map(([r,n,d], lane) => {
       const task = DUTY.tasks.find(t => t.duty === DUTY_ROLES[r] && ((b && t.subject.space_id === b.space_id) ||
         chapters.some(c => c.id === t.subject.chapter_id)));
       const state = task?.status === 'running' ? 'run' : task?.status === 'done' ? 'done' : 'queue';
-      return `<li class="lane ${state}"><span class="lnum">${state === 'done' ? ic('check',14) : state === 'run' ? '<span class="dotpulse"></span>' : ''}</span>
+      return `<li class="lane ${state}"><span class="lnum">${state === 'done' ? ic('check',14) : state === 'run' ? '<span class="dotpulse"></span>' : lane + 1}</span>
         <div class="lmain"><div class="row"><b>${n}</b><span class="pill2">${DUTY_STATE[task?.status] || (team[r] ? '已分配' : '未分配')}</span>
         <label class="agsel"><span class="sr-only">${n}由谁做</span><select data-act="fgAgent" data-r="${r}">${dutyOptions(team[r])}</select></label></div>
         <p class="small muted">${d}</p>${r === 'outline' ? chapters.filter(c => c.status === 'outline').map(dutyOutline).join('') : ''}</div></li>`;

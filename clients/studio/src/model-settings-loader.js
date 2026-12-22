@@ -11,11 +11,11 @@ function liveModelsSection() {
     try {
       const { mountModels } = await import('/studio/model-settings.js?v=__MODEL_SETTINGS_TAG__');
       if (!active()) return;
-      const detach = mountModels({root, owner, active, live:LIVE, mgH, av, ic, esc});
+      const detach = mountModels({cache:settingsCache.section(owner,'models','all'), root, owner, active, live:LIVE, mgH, av, ic, esc});
       modelSettings.detach = () => { detach(); modelSettings.detach = null };
     } catch {
       if (active()) root.textContent = '模型设置加载失败，请重新打开。';
     }
   });
-  return '<div data-live-models><span class="small muted" role="status">正在读取模型配置…</span></div>';
+  return '<div data-live-models><span class="small muted ldg" role="status">正在读取模型配置…</span></div>';
 }

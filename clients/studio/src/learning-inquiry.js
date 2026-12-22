@@ -55,7 +55,7 @@ function readerResponders() {
     b.slug===slug && dutyBot(b.id) && b.status==='active' &&
     domain && b.projects?.some(x=>x===domain || x.startsWith(domain+'/')))).filter(Boolean);
 }
-function openReaderQuestion(r,k,j,element,chosen) {
+function openReaderQuestion(r,k,j,element,chosen,{draft='',reply=null,polish=false}={}) {
   const s=r.sections[k], b=s.blocks[j], first=b.s?.[0];
   if (!chosen && !first?.sid) return;
   const p=startReaderPop(r,k,j,element,'就地问答');
@@ -65,6 +65,7 @@ function openReaderQuestion(r,k,j,element,chosen) {
   p.quote=p.anchor.kind==='visual' ? (b.caption||'图解')+' · 第 '+(p.anchor.step+1)+' 步' : p.anchor.quote;
   p.bots=readerResponders();
   p.bot=p.bots[0]?.id;
+  Object.assign(p,{draft,reply,polish});
   renderReaderQuestion(p);
 }
 function renderReaderQuestion(p) {
@@ -79,10 +80,12 @@ function renderReaderQuestion(p) {
     ${busy?'<div class="muted"><span class="dotpulse"></span> 正在回答…</div>':''}
     ${!bot?'<span>学习工作面暂无可用的学习教练、研究伙伴或审校 Bot。</span>':''}
     ${p.error?`<span role="alert">${esc(p.error)}</span>`:''}</div>
-    <form class="ansf"><input class="field" style="min-width:0" maxlength="1000" autocomplete="off" aria-label="问题" placeholder="${history.length?'追问…':'这里是什么意思？'}" ${off}>
+    <form class="ansf"><input class="field" style="min-width:0" maxlength="2400" autocomplete="off" aria-label="问题" placeholder="${history.length?'追问…':'这里是什么意思？'}" ${off}>
     <button class="send" type="submit" aria-label="提问" ${off}>${ic('up',15,2)}</button></form>
-    ${p.thread&&!busy?`<div class="ansact">${history.length?`<button class="btn sm2" data-qact="mark">存为批注</button>
-    <button class="btn sm2" data-qact="note">存为笔记</button>`:''}${p.kept?'<span class="small muted">已转存为会话</span>':
+    ${p.thread&&!busy?`<div class="ansact">${history.length?`${p.reply?'<button class="btn primary sm2" data-qact="reply">写进批注的回复</button>':
+      p.polish?'<button class="btn primary sm2" data-qact="add">用作补充草稿</button>':'<button class="btn sm2" data-qact="mark">存为批注</button>'}
+    <button class="btn sm2" data-qact="note">存为笔记</button>
+    <button class="btn sm2" data-qact="card">做成复习卡</button>`:''}${p.kept?'<span class="small muted">已转存为会话</span>':
     '<button class="btn sm2" data-qact="keep">转存为会话</button>'}</div>`:''}`;
   const input=box.querySelector('input');
   input.value=p.draft;
@@ -109,7 +112,7 @@ async function awaitReaderReply(p,after) {
     const reply=mine<0?null:rows.slice(mine+1).find(m=>m.author_kind==='bot' && m.author_id===p.bot);
     if (reply?.status==='complete') {
       const text=textOf(reply);
-      if (text.trim()) return text;
+      if (text.trim()) return {text,id:reply.id};
       throw Error();
     }
     if (reply?.status==='failed' || reply?.status==='redacted') throw Error();
@@ -142,7 +145,7 @@ async function submitQuestion(p) {
     if (answer===null || !currentReaderPop(p)) return;
     await learningOwner(p.r.owner);
     if (!currentReaderPop(p)) return;
-    p.history.push({question,answer});
+    p.history.push({question,answer:answer.text,message:answer.id});
   } catch (e) {
     if (!currentReaderPop(p)) return;
     if ([401,403,404].includes(e.status)) { closeReaderPop(); return readerFailure(p.r) }
@@ -168,7 +171,16 @@ function transferReaderAnswer(p,action) {
   const turn=p.history.at(-1);
   if (!turn) return;
   const text=turn.question+'\n'+turn.answer, r=p.r;
-  if (action==='mark') {
+  if (action==='reply') {
+    const row=p.reply;
+    closeReaderPop();
+    void writeReaderMark(r,r.marks,{anchor:row.anchor,reply:row,message:turn.message});
+  } else if (action==='add') {
+    const {k,j}=p;
+    closeReaderPop(); openReaderEdit(r,k,j,'add',turn.answer.slice(0,2000));
+  } else if (action==='card') {
+    openReaderCard(r,p.k,p.j,p.rect,turn.question,turn.answer);
+  } else if (action==='mark') {
     if (!mayAddMark(r.marks)) return;
     const {figure_id,...anchor}=p.anchor;
     closeReaderPop(); markForm(r.marks,anchor,turn.answer);
@@ -185,6 +197,45 @@ function transferReaderAnswer(p,action) {
     input.value+=(input.value?'\n':'')+p.quote+'\n'+text;
     input.focus();
     void loadMessages('learning',cid).catch(()=>toast('消息加载失败，草稿已保留'));
+  }
+}
+// A review card is a point of the space: the question is its name, the answer its gist.
+// Adding it to the queue records no rating, so it says nothing about mastery.
+function openReaderCard(r,k,j,rect,question,answer) {
+  const p=startReaderPop(r,k,j,rect,'做成复习卡');
+  if (!p) return;
+  p.box.innerHTML=`<div class="ansh"><b style="flex:1">做成复习卡</b>${readerPopExit}</div>
+    <form class="ansb"><label>正面 · 问题<input class="field" name="label" maxlength="60" required autocomplete="off" style="width:100%"></label>
+      <label>背面 · 答案（最多 400 字）<textarea class="cmta" name="gist" maxlength="400" rows="6" required></textarea></label>
+      <span class="small muted">会作为知识点放进本书的学习空间，并加入今天的复习。</span><span role="status"></span>
+      <button class="btn primary sm2" type="submit" style="align-self:flex-start">加入复习</button></form>`;
+  const form=p.box.querySelector('form'), field=n=>form.elements.namedItem(n);
+  field('label').value=[...question.trim()].slice(0,60).join('');
+  field('gist').value=[...answer.trim()].slice(0,400).join('');
+  form.onsubmit=e=>{ e.preventDefault(); void saveReaderCard(p,form,field('label').value.trim(),field('gist').value.trim()) };
+  placeReaderPop(p);
+  field('label').focus({preventScroll:true});
+}
+async function saveReaderCard(p,form,label,gist) {
+  const status=form.querySelector('[role=status]'), lock=off=>{ for (const el of form.elements) el.disabled=off };
+  if (p.busy || !currentReaderPop(p)) return;
+  if (!label || !gist) { status.textContent='请填写问题和答案'; return }
+  p.busy=true; lock(true); status.textContent='正在保存…';
+  try {
+    await learningOwner(p.r.owner);
+    if (!currentReaderPop(p)) return;
+    // Kept across a retry: a point that exists already must not be created twice.
+    p.card??=await API.post('/v1/learning/nodes',{label,gist,space_id:p.r.book.space_id});
+    if (!readerId(p.card?.id)) throw Error();
+    await API.post('/v1/learning/review/'+p.card.id+'/enqueue',{});
+    if (!currentReaderPop(p)) return;
+    LEARN.graphs.delete(p.r.book.space_id);
+    closeReaderPop(); toast('已加入复习');
+  } catch (e) {
+    if (!currentReaderPop(p)) return;
+    p.busy=false; lock(false);
+    status.textContent=p.card?'卡片已建好，但没能加入复习，请重试。':e.status===409?'已有同名知识点，请换个问法。':
+      e.status===422?'请检查长度和内容。':'没能确认保存结果，请先到复习里核对。';
   }
 }
 // Targeted rewrite uses the assigned duty and existing draft review flow.
