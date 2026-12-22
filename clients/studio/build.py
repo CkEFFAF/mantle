@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT.parent.parent / "docs/design/prototypes/research-workspace.html"
 DIST = ROOT / "dist"
+KATEX = "0.19.1"  # vendor/katex-<version>: the MIT npm package's script, style and woff2 fonts.
 
 
 LEARNING_BLOCK = re.compile(r"/\*@START_LEARNING@\*/(.*?)/\*@END_LEARNING@\*/", re.S)
@@ -82,6 +83,7 @@ def main() -> None:
         "research-gpu.js",
         "live-resources.js",
         "research.js",
+        "papers-loader.js",
         "learning-loader.js",
     )
     learning_layers = (
@@ -147,6 +149,13 @@ def main() -> None:
     (DIST / "model-accounts.js").write_text(accounts, encoding="utf-8", newline="\n")
     (DIST / "model-settings.js").write_text(models, encoding="utf-8", newline="\n")
     live = live.replace("__MODEL_SETTINGS_TAG__", tag(models))
+    papers_css = (ROOT / "src/papers.css").read_text(encoding="utf-8")
+    papers = (ROOT / "src/papers.js").read_text(encoding="utf-8")
+    papers = papers.replace("__KATEX__", KATEX).replace("__PAPERS_CSS__", tag(papers_css))
+    (DIST / "papers.js").write_text(papers, encoding="utf-8", newline="\n")
+    (DIST / "papers.css").write_text(papers_css, encoding="utf-8", newline="\n")
+    live = live.replace("__PAPERS_TAG__", tag(papers))
+    shutil.copytree(ROOT / f"vendor/katex-{KATEX}", DIST / f"katex-{KATEX}")
     js, learning_prototype = split_learning(js)
     live, learning_live = split_learning(live)
     if not learning_prototype or not learning_live:
@@ -181,7 +190,7 @@ def main() -> None:
     )
     body = page
     (DIST / "index.html").write_text(body, encoding="utf-8")
-    print("built", sum(f.stat().st_size for f in DIST.iterdir()), "bytes")
+    print("built", sum(f.stat().st_size for f in DIST.rglob("*") if f.is_file()), "bytes")
 
 
 if __name__ == "__main__":

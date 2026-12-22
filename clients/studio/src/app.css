@@ -32,7 +32,7 @@
 
 [hidden]{display:none!important}
 html,body{height:100%}
-body{background:var(--bg);color:var(--fg);font-family:var(--sans);font-size:14px;line-height:1.55}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--sans);font-size:14px;line-height:1.55}
 button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
 input,textarea{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
@@ -1302,7 +1302,7 @@ ol.mst{margin:0;padding:0;list-style:none;display:grid;gap:0}ol.mst li{display:g
 /* 窄屏：左栏固定为图标栏，助手变成浮层 */
 @media (max-width: 960px){
   .side{width:60px}
-  .side:not(.rail) .side-full{display:none}
+  .side:not(.rail) .side-full{display:none !important}
   .side:not(.rail) .rail-body{display:flex !important}
   .asst:not(.closed){position:fixed;right:0;top:0;bottom:0;width:min(400px,100%);z-index:40;box-shadow:-12px 0 32px var(--shadow);padding-top:env(safe-area-inset-top,0px)}
   .search span,.search kbd{display:none} .search{width:auto}
@@ -1534,3 +1534,28 @@ li.ust-li:hover{background:none}
 #mgmt[data-s="account"] .dvskel .v5dn{gap:7px}#mgmt[data-s="account"] .dvskel .v5dn i:first-child{width:55%;height:13px}#mgmt[data-s="account"] .dvskel .v5dn i:last-child{width:35%}
 #mgmt[data-s="account"] .dvskel>i:nth-of-type(1){width:90%}#mgmt[data-s="account"] .dvskel>i:nth-of-type(2){width:75%}#mgmt[data-s="account"] .dvskel>i:nth-of-type(3){width:60%}
 @media (prefers-reduced-motion:reduce){#mgmt[data-s="account"] .dvskel i,#mgmt[data-s="account"] .dvskel .v5di,#mgmt[data-s="account"] .dvsync::before{animation:none}}
+
+/* Phones: workspaces and the assistant's shortcuts share one bar at the bottom, so a panel gets
+   the whole width. The chat still opens over everything. */
+@media (max-width:760px){
+  :root{--navh:calc(58px + env(safe-area-inset-bottom,0px))}
+  .app{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+  .main{padding-bottom:var(--navh);box-sizing:border-box}
+  .side,.side.rail{position:fixed;left:0;right:0;bottom:0;z-index:35;width:auto;height:var(--navh);box-sizing:border-box;border:0;border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}
+  .side .rail-body{flex-direction:row !important;gap:0;padding:0 202px 0 4px;overflow:auto hidden;scrollbar-width:none}
+  .rail-body>[data-act="side"],.rail-body>.rail-sep,.rail-body>.rail-conv{display:none}
+  .rail-ws{width:46px;padding:3px 0}.rail-ws .ic{height:28px}
+  .rail-body>[data-act="cmdk"]{margin:0 0 0 auto !important}
+  .asst.closed{position:fixed;right:0;bottom:0;z-index:36;width:154px;height:var(--navh);box-sizing:border-box;border:0;border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}
+  .asst.closed #asstInner{height:100%}
+  .asst-rail{flex-direction:row;justify-content:space-around;gap:0;padding:0;height:100%}
+  .asst-rail button{min-width:46px;padding:4px 2px}.asst-rail button[aria-label="展开助手"]{display:none}
+  /* Docked in the bar: floating over a phone screen it would cover the panel's own buttons. */
+  .xm{bottom:calc(env(safe-area-inset-bottom,0px) + 3px);right:158px;z-index:37;width:38px;height:54px}.xm-face{border-radius:12px;filter:none}.xm-face img{width:38px}.xm-face .badge{display:none}
+  .asst:not(.closed)~*,.asst:not(.closed){--navh:0px}
+  .app:has(.asst:not(.closed))~.xm{display:none}
+  .xm-win{bottom:calc(var(--navh) + 12px);max-height:calc(100dvh - var(--navh) - 90px)}
+  .main>.lay{padding:6px}
+}
+/* Room to scroll the last buttons clear of 小墨, which floats over the bottom right corner. */
+@media (min-width:761px){.gbody.scroll::after{content:"";display:block;flex:none;height:88px}}

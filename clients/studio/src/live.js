@@ -4,7 +4,7 @@
  * 工作面名单来自 /v1/workspaces。项目授权另行判断，不在客户端从项目路径推断成员。
  * 群聊仅使用服务端为当前名单匹配的项目群。
  */
-const LIVE = { on: false, spaces: null, hub: {}, uid: null, me: null, csrf: null, bots: [], keyOf: {}, idOf: {}, scope: {}, group: {}, direct: {}, loaded: {}, polling: null };
+const LIVE = { on: false, spaces: null, hub: {}, uid: null, me: null, csrf: null, bots: [], keyOf: {}, idOf: {}, scope: {}, group: {}, direct: {}, loaded: {}, failed: {}, polling: null };
 S.pending = []; S.tasks = [];
 const API = {
   async session() {
@@ -83,10 +83,13 @@ async function loadMessages(ws, cid) {
   const id = convId(ws, cid), room = workspaceRoom(ws,cid);
   if (!id) { S.msgs[ws][cid] = S.msgs[ws][cid] || []; if (S.ws === ws) renderAsst(); return }
   const rows = await API.get('/v1/conversations/' + id + '/messages?limit=40').catch(() => null);
-  if (!rows || !WS[ws]?.convs.some(c => c.id === cid) || workspaceRoom(ws,cid)!==room || id!==convId(ws,cid)) return;
-  S.msgs[ws][cid] = rows.map(m => m.author_kind === 'user' ? { me: 1, text: textOf(m) }
+  if (!WS[ws]?.convs.some(c => c.id === cid) || workspaceRoom(ws,cid)!==room || id!==convId(ws,cid)) return;
+  const key = ws + ':' + cid, was = JSON.stringify(S.msgs[ws][cid]) + !!LIVE.failed[key];
+  LIVE.failed[key] = !rows && !S.msgs[ws][cid];
+  if (rows) S.msgs[ws][cid] = rows.map(m => m.author_kind === 'user' ? { me: 1, text: textOf(m) }
     : { by: LIVE.keyOf[m.author_id] || (WS[ws].convs[0].members[0] || cid), t: hhmm(m.created_at), text: textOf(m) + (m.status === 'streaming' ? ' …' : '') });
-  LIVE.loaded[ws + ':' + cid] = rows.some(m => m.status === 'streaming' || m.status === 'pending');
+  // An unchanged poll must not redraw: it would drop the reader's selection and scroll position.
+  if (was === JSON.stringify(S.msgs[ws][cid]) + LIVE.failed[key]) return;
   if (S.ws === ws && S.conv[ws] === cid) renderAsst();
 }
 function poll(ws, cid, until) {

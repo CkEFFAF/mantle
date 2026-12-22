@@ -13,6 +13,9 @@ const files = new Map([
   ['/studio/app.css', ['app.css', 'text/css']],
   ['/studio/boot.js', ['boot.js', 'application/javascript']],
   ['/studio/app.js', ['app.js', 'application/javascript']],
+  // The default research layout shows the paper list, so its module counts toward the first screen.
+  ['/studio/papers.js', ['papers.js', 'application/javascript']],
+  ['/studio/papers.css', ['papers.css', 'text/css']],
 ])
 const studioFile = name => readFileSync(new URL('../dist/' + name, import.meta.url))
 const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
