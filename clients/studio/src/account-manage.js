@@ -6,7 +6,7 @@ const KINDS = { task: 'Bot 任务', experiment: '实验', transfer: '文件传�
 const OPS = { 'files.read': '读取文件', 'files.write': '读写文件', shell: '运行命令', agent: '运行本地 Agent' };
 const ABILITIES = { 'files.read': '浏览和读取文件', 'files.v2': '浏览和读写文件', 'shell.exec': '运行命令', 'compute.job': '后台作业', 'scheduler.slurm': 'Slurm 集群', 'desktop.view': '有桌面环境',
   'relay.v1': '为内网设备中继', 'model.complete': '本地模型', 'gpu.worker': 'GPU 实验', 'paper.parse': '解析论文' };
-const CLIENT = '0.2.0';
+const CLIENT = '0.2.1';
 const older = version => { const [a, b] = [version, CLIENT].map(v => v.split('.').map(Number)), i = a.findIndex((n, k) => n !== b[k]); return i >= 0 && a[i] < b[i] };
 const HEALTH = { ok: '可用', degraded: '部分可用', unavailable: '不可用' };
 const PRESETS = { view: '只看状态', use: '可以运行任务', full: '完全使用' };
@@ -146,7 +146,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
         const facts = [['系统', [d.system?.family, d.system?.version, d.system?.architecture].filter(Boolean).join(' ')],
           ['主机名', d.system?.hostname], ['处理器', d.processor_memory?.model], ['内存', d.processor_memory?.ram_bytes && Math.round(d.processor_memory.ram_bytes / 2 ** 30) + ' GiB'],
           ['显卡', (d.accelerators?.gpus || []).map(g => g.model + (g.vram_gb ? ` · ${g.vram_gb} GB` : '')).join('；')], ['磁盘', disks.join('；')], ['网络地址', nets.join('、')],
-          ['客户端', row.client_version && row.client_version + (older(row.client_version) ? '（可更新到 ' + CLIENT + '：支持设备直传）' : '')], ['证书到期', row.certificate_expires_at && time(row.certificate_expires_at) + '（在线时自动续期）'],
+          ['客户端', row.client_version && row.client_version + (older(row.client_version) ? '（可更新到 ' + CLIENT + '：设备直传、内网设备断线自动恢复）' : '')], ['证书到期', row.certificate_expires_at && time(row.certificate_expires_at) + '（在线时自动续期）'],
           ['最后心跳', row.last_seen_at && time(row.last_seen_at)], ['登记时间', row.enrolled_at && time(row.enrolled_at)], ['设备 ID', row.id]];
         return (manages ? `<form data-rename>${input('名称', 'name', `required maxlength="100" value="${esc(row.name)}"`)}
             ${input('标签（用逗号分开）', 'labels', `maxlength="600" value="${esc((row.labels || []).join('，'))}" placeholder="例如：实验室，常开"`)}

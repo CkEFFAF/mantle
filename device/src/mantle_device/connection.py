@@ -2,11 +2,14 @@
 
 import asyncio
 import json
+import os
 import random
+import select
 import ssl
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
@@ -69,7 +72,7 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
 from . import VERSION
 from .enrollment import _url, make_csr, tls_context, verify_certificate
-from .errors import DeviceError, OperationError
+from .errors import AlreadyRunning, DeviceError, OperationError
 from .features import advertised_features
 from .inventory import JsonObject, collect_inventory
 from .local_model import LocalModel
@@ -608,6 +611,42 @@ def _failure(code: str, message: str) -> ResultPayload:
     )
 
 
+def _channel_open(parent: int) -> bool:
+    """Whether the SSH session that started this process still exists.
+
+    Without a terminal, sshd leaves the command running when the connection drops.
+    """
+    if os.name == "nt":
+        return True
+    if os.getppid() != parent:
+        return False
+    try:
+        poll = select.poll()
+        poll.register(sys.__stdout__ or 1, 0)
+        return not any(event & (select.POLLERR | select.POLLHUP) for _, event in poll.poll(0))
+    except (OSError, ValueError):
+        return True  # No usable output to ask about; the parent is still there.
+
+
+@asynccontextmanager
+async def _only_client(config: Configuration, wait: bool) -> AsyncIterator[None]:
+    """Hold the one-client lock. Behind a relay, wait for it instead of leaving.
+
+    Leaving would close the forward, and a client left over from an earlier channel needs that
+    forward to come back. While this process waits, either of the two can serve the device.
+    """
+    with ExitStack() as held:
+        while True:
+            try:
+                held.enter_context(config.running())
+                break
+            except AlreadyRunning:
+                if not wait:
+                    raise
+                await asyncio.sleep(2)
+        yield
+
+
 async def run_device(
     config: Configuration,
     *,
@@ -620,11 +659,34 @@ async def run_device(
         via_port is not None and not 1024 <= via_port <= 65535
     ):
         raise DeviceError("A relay requires a link ID and unprivileged port")
+    client = asyncio.create_task(_run(config, collect, via_port, via_link, expected_device))
+    try:
+        if via_port is not None:
+            parent = os.getppid()
+            while _channel_open(parent):
+                done, _ = await asyncio.wait((client,), timeout=2)
+                if done:
+                    break
+            else:
+                return
+        await client
+    finally:
+        client.cancel()
+        await asyncio.gather(client, return_exceptions=True)
+
+
+async def _run(
+    config: Configuration,
+    collect: Callable[[tuple[str, ...]], JsonObject],
+    via_port: int | None,
+    via_link: UUID | None,
+    expected_device: UUID | None,
+) -> None:
     delay = 1
     active: UUID | None = None
     journal: Outbox | None = None
     operations: _ConnectionOperations | None = None
-    with config.running():
+    async with _only_client(config, via_port is not None):
         try:
             while True:
                 enrolled = config.load()
