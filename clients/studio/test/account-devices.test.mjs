@@ -124,7 +124,7 @@ test('renders genuine authorized cards, pagination, inventory, direct and relay 
   assert.match(html, /笔记本 &quot;&lt;书&gt;&quot;/);
   assert.match(html, new RegExp('aria-controls="info-' + direct.id + '" aria-expanded="false" aria-label="管理 笔记本 &quot;&lt;书&gt;&quot;"'));
   assert.doesNotMatch(html, /href="\/devices/);
-  assert.match(html, /在线<small> · 最后心跳 /);
+  assert.match(html, /在线<small class="dvseen" title="最后心跳 [^"]+"> · 最后心跳 (刚刚|\d+ (分钟|小时|天)前)/);
   assert.match(html, /Windows 11 AMD64/);
   assert.match(html, /Linux 6\.1 aarch64/);
   assert.match(html, /GeForce RTX Z · 8 GB · 16 GiB 内存 · CPU &lt;X&gt;/);

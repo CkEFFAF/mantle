@@ -19,6 +19,25 @@ const P = {
   x:'<path d="M18 6 6 18M6 6l12 12"/>'
 };
 const ic = (n,s=16,w=1.75)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n]}</svg>`;
+/* 空状态与加载态的统一外观（科研面板等）。文字原样保留在 .ust-t 里，读屏与测试按文字定位。
+ * loading：延迟 150 ms 再出现骨架，快速返回时不闪；empty / pick / error：图标 + 一句话 + 可选提示与按钮。 */
+P.term ||= '<path d="m4 17 6-6-6-6M12 19h8"/>';
+/* 按文案自动选外观：「正在…」= 加载，含「失败 / 不可用」= 出错，其余 = 空状态 */
+function uiAuto(text, opt = {}) {
+  const t = String(text);
+  const kind = /^(正在|读取[^失]*…$)/.test(t) ? 'loading' : /失败|不可用|无法读取/.test(t) ? 'error' : 'empty';
+  return uiState(kind, t, opt);
+}
+function uiState(kind, text, opt = {}) {
+  const c = opt.compact ? ' ust-c' : '';
+  if (kind === 'loading') {
+    const lines = '<i></i>'.repeat(opt.lines || 3);
+    return `<div class="ust ust-loading${c}" role="status" aria-busy="true"><div class="ust-sk" aria-hidden="true">${lines}</div><span class="ust-t">${esc(text)}</span></div>`;
+  }
+  const icon = opt.icon || {error:'help', pick:'target'}[kind] || 'inbox';
+  const hint = opt.hint ? `<span class="ust-hint">${esc(opt.hint)}</span>` : '';
+  return `<div class="ust ust-${kind}${c}" role="${kind === 'error' ? 'alert' : 'status'}"><span class="ust-ic" aria-hidden="true">${ic(icon, opt.compact ? 15 : 20)}</span><span class="ust-t">${esc(text)}</span>${hint}${opt.action || ''}</div>`;
+}
 document.querySelectorAll('[data-icon]').forEach(b=>b.innerHTML=ic(b.dataset.icon));
 const esc = s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
@@ -1981,7 +2000,7 @@ PANEL_EXTRA.shelf=()=>{const f=S.bk.filter,q=S.bk.q.trim();const shelf=LIVE.on?D
      const st=b.status==='gen'?`<span class="sbadge gen"><span class="dotpulse"></span>${b.badge} ${jobPct(b.id)}%</span>`:b.status==='approve'?`<span class="sbadge appr">${b.badge}</span>`:`<span class="sbadge">${b.badge}</span>`;
      return mon+`<li class="tli"><span class="tld">${b.date}</span><button class="tlc" data-act="bkOpen" data-id="${b.id}" aria-label="打开 ${esc(b.title)}">${coverSvg(b,128)}<span class="tlt"><span class="tlk"><b class="kind k-${b.kind}">${b.kind}</b>${st}</span><span class="tlh">${esc(b.title)}</span><span class="tlx">${esc(b.desc)}</span>
        <span class="tlf">${b.status==='done'||b.status==='gen'?`<span class="small muted">${(CONTENT[b.id]||[]).length} 章 · 读 ${p.r}/${p.all} 节${b.listen?' · 听完约 '+b.listen+' 分钟':''}</span>${ls.length?`<span class="mbar sm">${[0,1,2,3,4].map(l=>{const v=ls.filter(x=>x===l).length;return v?`<span class="lv${l}" style="flex:${v}">${LV[l][0]}</span>`:''}).join('')}</span>`:''}`:`<span class="small muted">大纲 ${COURSES[b.course].trunk.length} 章 · 资料 ${SRCS[b.id].length} 份</span>`}
-       <span class="agrow">${[...new Set(Object.values(b.team))].slice(0,4).map(a=>agentChip(a,1)).join('')}</span></span></span></button></li>`}).join('')||`<li class="empty">${LIVE.on&&DUTY.failed?'书架加载失败，请重新打开':LIVE.on&&!DUTY.assigned?'正在读取书架…':'没有符合的内容'}</li>`}</ol></div>`};
+       <span class="agrow">${[...new Set(Object.values(b.team))].slice(0,4).map(a=>agentChip(a,1)).join('')}</span></span></span></button></li>`}).join('')||`<li class="ust-li">${uiAuto(LIVE.on&&DUTY.failed?'书架加载失败，请重新打开':LIVE.on&&!DUTY.assigned?'正在读取书架…':'没有符合的内容',{icon:'book'})}</li>`}</ol></div>`};
 
 /* 学习内容阅读器 */
 let curSrc=[];
@@ -3199,7 +3218,7 @@ PANEL_EXTRA.inbox=()=>{
    <div class="tchips">${Object.entries(IK).map(([k,[n,i]])=>`<button class="tchip nob" data-in-kind="${k}" aria-pressed="${!filter||filter===k}">${ic(i,12)} ${n} ${by(k)}</button>`).join('')}</div>
    <ul class="inl">${items.map(it=>`<li><span class="ink">${ic(IK[it.kind][1],15)}</span><span class="inm"><b>${esc(it.text)}</b>${it.quote?`<q>${esc(it.quote)}</q>`:''}<small class="muted">${it.by?av(it.by,1)+' '+esc(BOT[it.by].n)+' · ':''}${esc(it.src)}</small></span>
      <label class="sr-only" for="to-${esc(it.id)}">放到</label><select id="to-${esc(it.id)}" class="field inTo"><option value="${it.to}">${esc(it.destination())}</option></select>
-     <span class="inb"><button class="btn sm2" data-act="inEdit" data-id="${esc(it.id)}" ${busy?'disabled':''}>编辑</button><button class="btn primary sm2" data-act="inOk" data-id="${esc(it.id)}" ${busy?'disabled':''}>放进去</button><button class="iconbtn sm" data-act="inNo" data-id="${esc(it.id)}" aria-label="不要" ${busy?'disabled':''}>${ic('x',13)}</button></span></li>`).join('')||`<li class="muted" role="status">${esc(empty)}${retry?'<button class="btn sm2" data-in-retry>重试</button>':''}</li>`}</ul>
+     <span class="inb"><button class="btn sm2" data-act="inEdit" data-id="${esc(it.id)}" ${busy?'disabled':''}>编辑</button><button class="btn primary sm2" data-act="inOk" data-id="${esc(it.id)}" ${busy?'disabled':''}>放进去</button><button class="iconbtn sm" data-act="inNo" data-id="${esc(it.id)}" aria-label="不要" ${busy?'disabled':''}>${ic('x',13)}</button></span></li>`).join('')||`<li class="ust-li">${uiAuto(empty,{icon:'inbox',action:retry?'<button class="btn sm2" data-in-retry>重试</button>':'',hint:notice?'':'Bot 捕获到的待办、链接、文件会先放到这里，等你确认去处。'})}</li>`}</ul>
    ${footer?`<p class="small muted">${esc(footer)}</p>`:''}</div>`;
 };
 /* 集合面板 */

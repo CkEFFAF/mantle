@@ -217,10 +217,11 @@ function researchArchive() {
   const state = researchCurrent, idea = state?.ideas.get(state.selected), v = state?.variants.get(state.variant);
   const refresh = `<button class="btn sm2" data-research-refresh>${ic('refresh',14)}刷新</button>`;
   if (!idea || state.loading || state.error) {
-    const text = !LIVE.on || state?.loading ? '正在读取实验记录…' :
-      !state ? (researchIndexError ? '科研项目加载失败' : '暂无可用科研项目') :
-      state.error ? '实验记录加载失败' : '项目中还没有实验记录';
-    return `<div class="pad" data-live-archive><div class="row"><b>实验记录</b>${refresh}</div><p role="status" class="small muted">${text}</p></div>`;
+    const view = !LIVE.on || state?.loading ? uiState('loading','正在读取实验记录…',{lines:5}) :
+      !state ? (researchIndexError ? uiState('error','科研项目加载失败') : uiState('pick','暂无可用科研项目',{icon:'flask'})) :
+      state.error ? uiState('error','实验记录加载失败') :
+      uiState('empty','项目中还没有实验记录',{icon:'flask',hint:'实验员用 SDK 登记想法与变体后，这里会按想法 → 变体谱系展示改动、配置、运行与结论。'});
+    return `<div class="pad" data-live-archive><div class="row"><b>实验记录</b>${refresh}</div>${view}</div>`;
   }
   const parent = state.variants.get(v?.parent_id);
   const doc = `<div class="xdoc" data-live-archive>

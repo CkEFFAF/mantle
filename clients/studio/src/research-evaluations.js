@@ -44,7 +44,7 @@ function testReviewValid(row,s) {
 }
 function testReviewMarkup(s) {
   const r=s.row;
-  if (s.loading) return '<span class="small muted">读取评测记录…</span>';
+  if (s.loading) return uiState('loading','读取评测记录…',{compact:true});
   if (s.error) return '';
   if (s.intent) {
     const label={request:'申请测试集评测',approve:'批准该次评测',reject:'拒绝该次评测'}[s.intent];

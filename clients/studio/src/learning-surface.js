@@ -3,7 +3,7 @@
 export function installLearning(shell) {
 const {
   S, WS, SUGS, CTX, LEARN, LIVE, API, PANEL_EXTRA, BOTN, KEY,
-  esc, ic, lk, uid, render, renderMain, renderSide, openPanel, toast,
+  esc, ic, lk, uid, render, renderMain, renderSide, openPanel, toast, uiState, uiAuto,
   syncDraftRoom, loadMessages, textOf, stepped, researchId, researchProjects,
   learningResearchPath, researchRevision, fillAns, renderAns, answerState,
 } = shell;

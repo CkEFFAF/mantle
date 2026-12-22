@@ -153,7 +153,7 @@ function paintResearchImport(s) {
   s.host.innerHTML=`<label class="small">科研项目<select class="field" data-project>
     <option value="">请选择项目</option>${projects.map(([id,name])=>
       `<option value="${esc(id)}" ${s.project===id?'selected':''}>${esc(name)}</option>`).join('')}</select></label>
-    ${s.error?`<p role="alert">${s.error}</p>`:s.loading?'<p role="status">正在读取研究库…</p>':
+    ${s.error?uiState('error',s.error):s.loading?uiState('loading','正在读取研究库…',{lines:3}):
       !projects.length?'<p class="small muted">暂无可用科研项目，请稍后重试。</p>':
       !s.project?'':s.items.map((m,i)=>`<label class="chk" style="overflow-wrap:anywhere">
         <input type="radio" name="material" value="${i}" ${m===selected?'checked':''}>

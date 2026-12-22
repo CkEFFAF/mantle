@@ -47,8 +47,8 @@ function liveMastery(id) {
   return m?{lv:m.level,chk:m.checks.map(x=>[x.level,esc(x.label),x.ok])}:{lv:null,chk:[]};
 }
 function practiceContents(p,mode) {
-  if (p.error) return '<div class="kempty">复习进度读取失败。<button class="link" data-study-retry>重试</button></div>';
-  if (!p.loaded || p.loading) return '<div class="kempty" role="status">正在读取学习进度…</div>';
+  if (p.error) return uiState('error','复习进度读取失败。',{action:'<button class="btn sm2" data-study-retry>重试</button>'});
+  if (!p.loaded || p.loading) return uiState('loading','正在读取学习进度…',{lines:4});
   return mode==='review'?liveDueHtml(p):livePracticeHtml(p,mode);
 }
 function practicePanel(mode) {

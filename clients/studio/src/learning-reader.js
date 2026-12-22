@@ -4,7 +4,7 @@ let reader = null;
 const readableChapter = ch => ['draft','final'].includes(ch.status);
 const readerId = id => typeof id === 'string' && /^[a-z0-9-]{1,64}$/i.test(id);
 const readerBack = `<button class="btn sm2" data-act="bkBack">${ic('left',14)}返回收纳</button>`;
-const readerUnavailable = text => `<div class="empty">${text} ${readerBack}</div>`;
+const readerUnavailable = text => uiAuto(text,{icon:'book',lines:5,action:/^正在/.test(text)?'':readerBack});
 function closeReader() {
   closeReaderPop();
   closeReaderMarks();
@@ -244,7 +244,7 @@ function liveReaderHtml() {
   if (S.ws!=='learning' || !activeReader(r)) return readerUnavailable('请从学习收纳打开一本书。');
   const {book:b, chapters, chapter:ch, sections} = r, i = S.bk.ch;
   const forge = `<button class="btn sm2" data-act="goForge" data-id="${b.id}">${ic('wand',14)}生成工坊</button>`;
-  if (!ch) return sections ? `<div class="empty">暂无可阅读的章节 ${forge} ${readerBack}</div>` : readerUnavailable('正在读取书籍…');
+  if (!ch) return sections ? uiState('empty','暂无可阅读的章节',{icon:'book',action:forge+' '+readerBack}) : readerUnavailable('正在读取书籍…');
   const parts = sections || [], count = parts.filter(s=>s.read_at).length;
   const draft = parts.length && ch.status==='draft';
   const move = j => chapters[j] ? `<button class="btn sm2 ${j>i?'primary':''}" data-act="bkCh" data-i="${j}">${j<i?'← ':''}${esc(chapters[j].title)}${j>i?' →':''}</button>` : '<span></span>';
