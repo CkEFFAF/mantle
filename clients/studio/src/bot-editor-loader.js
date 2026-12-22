@@ -17,7 +17,7 @@ window.addEventListener('click', async event => {
     const { openBotEditor } = await import('/studio/bot-editor.js?v=__BOT_EDITOR_TAG__');
     if (rev !== botOpenRevision || !available() || !anchor.isConnected) return;
     openBotEditor({
-      anchor, key, id, owner, available, LIVE, API, esc, ic, av, toast, reloadWorkspaces,
+      anchor, key, id, owner, available, LIVE, API, esc, ic, av, toast, stepUp, reloadWorkspaces,
       canChat: () => WS[S.ws]?.convs.some(c => c.id === key),
       automation(data) {
         automationCheck(data,'all',LIVE.spaces);

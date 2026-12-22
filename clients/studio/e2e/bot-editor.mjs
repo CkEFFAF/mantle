@@ -56,7 +56,8 @@ const connector = {
 const isolated = {...connector, id:id(51), name:'跨工作面', workspaces:[spaces[1].id]};
 const connectors = [connector, isolated];
 const grants = new Map(), grantWrites = [];
-const memoryRequests = [];
+const memoryRequests = [], devices = [];
+let stepped = false;
 let holdPreview;
 function report(bot) {
   const agent=bot.runtime.kind==='acp', host=bot.runtime.device_id || id(80);
@@ -96,6 +97,11 @@ win.fetch = async (url, opts={}) => {
     catalogs++;
     return Response.json({items:connectors});
   }
+  if (path === '/v1/devices/overview') return Response.json({items:devices.map(device=>({device}))});
+  if (path === '/v1/devices/'+id(90)+'/agents') return Response.json({items:[{adapter:'claude',tier:'acp',available:true,auth_status:'unknown'},
+    {adapter:'codex',tier:'acp',available:false,auth_status:'unknown'},{adapter:'gemini',tier:'acp',available:true,auth_status:'needs_login'}]});
+  if (path === '/v1/devices/'+id(90)+'/invoke') return Response.json({ok:true,data:{home:'/home/me',allowed:['/']}});
+  if (path === '/v1/auth/step-up') {stepped=JSON.parse(opts.body).password==='right'; return new Response(null,{status:stepped?204:401,headers:{'X-CSRF-Token':'after'}})}
   if (!path.startsWith('/v1/bots/')) return Response.json(fixtures[path] ?? []);
   const [, , , botID, action, cid] = path.split('/');
   const bot = bots.find(b=>b.id===botID);
@@ -123,9 +129,18 @@ win.fetch = async (url, opts={}) => {
   }
   const body = JSON.parse(opts.body);
   writes.push({path, method:opts.method, body, headers:opts.headers});
+  if ((action === 'placement' || body.executor && !bot.home_device && !bot.allowed_devices?.length) && !stepped) return Response.json({error:{code:'step_up_required'}},{status:401});
   if (failure) return Response.json({error:{code:'must not display'}}, {status:failure});
-  if (action) bot.status = action === 'pause' ? 'paused' : 'active';
-  else Object.assign(bot, body);
+  if (action === 'placement') Object.assign(bot, {home_device:body.home_device,allowed_devices:body.allowed_devices});
+  else if (action) bot.status = action === 'pause' ? 'paused' : 'active';
+  else {
+    const {executor,...rest}=body;
+    Object.assign(bot, rest);
+    if (executor) {
+      bot.runtime=executor.kind==='native'?{kind:'native'}:{...executor,kind:'acp'};
+      if (executor.device_id && !bot.home_device && !bot.allowed_devices?.length) bot.home_device=executor.device_id;
+    }
+  }
   bot.version++;
   return Response.json(bot);
 };
@@ -207,7 +222,7 @@ try {
   assert.equal(anchor(other).textContent, '研');
   await open();
   assert.equal(q('img[data-test], img[alt=test]'), null);
-  assert.ok(q('#botpop .v5row2 input[disabled]'));
+  assert.ok(q('#botpop .v5row2 [data-execution][disabled]'));
   assert.equal(q('#botpop [name=contact]').value,'all');
   assert.ok(q('#botpop [data-contact-kinds]').hidden);
   type(description(), '');
@@ -552,7 +567,7 @@ try {
   assert.equal(checkboxes().length,0);
   other.allowed_devices = [];
   await capabilities(other);
-  assert.equal(q('#botpop [data-execution]').value,'test · 工作站');
+  assert.equal(q('#botpop [data-execution]').selectedOptions[0].textContent,'test · 工作站');
   assert.match(preview('placement'),/首选 · 允许 · 在线.*可能产生费用/);
   assert.ok(checkboxes().length > 0);
   checkboxes()[0].click();
@@ -613,6 +628,52 @@ try {
   await setImmediate();
   assert.equal(grantWrites.at(-1).method,'DELETE');
   assert.equal(grants.size,0);
+  // Answering with Claude Code on a device: found by itself, asks for the password once, and can be undone.
+  const thinker=bots[3];
+  devices.push({id:id(90),name:'VPS服务器',status:'online'},{id:id(91),name:'离线',status:'offline'});
+  const runs=()=>q('#botpop [data-execution]'), cwd=()=>q('#botpop [name=cwd]');
+  await open(thinker);
+  await setImmediate();
+  assert.deepEqual([...runs().options].map(o=>[o.textContent,o.disabled]).slice(1),[['Claude Code · VPS服务器',false],['Gemini CLI · VPS服务器（要先在设备上登录）',true]]);
+  assert.ok(cwd().closest('[data-agent]').hidden);
+  runs().value=id(90)+'|claude';
+  runs().dispatchEvent(new win.Event('change',{bubbles:true}));
+  await setImmediate();
+  assert.equal(cwd().value,'/home/me');
+  type(cwd(),'relative');
+  const runWrites=writes.length;
+  save().click();
+  assert.match(q('#botpop [data-message]').textContent,/完整目录/);
+  assert.equal(writes.length,runWrites);
+  type(cwd(),'/srv/notes');
+  save().click();
+  await setImmediate();
+  q('#vstep [name=pw]').value='right';
+  q('#vstep form').requestSubmit();
+  await setImmediate();
+  await setImmediate();
+  assert.deepEqual(writes.at(-1).body.executor,{kind:'local_agent',device_id:id(90),agent:'claude',cwd:'/srv/notes',fallback:'wait'});
+  assert.ok(!q('#botpop'));
+  await open(thinker);
+  await setImmediate();
+  assert.equal(cwd().value,'/srv/notes');
+  assert.ok(save().disabled);
+  runs().value='native';
+  runs().dispatchEvent(new win.Event('change',{bubbles:true}));
+  save().click();
+  await setImmediate();
+  assert.equal(writes.at(-1).body.executor.kind,'native');
+  // Limited to another device: this one is added, the others stay.
+  Object.assign(thinker,{home_device:null,allowed_devices:[id(91)]});
+  await open(thinker);
+  await setImmediate();
+  runs().value=id(90)+'|claude';
+  runs().dispatchEvent(new win.Event('change',{bubbles:true}));
+  await setImmediate();
+  save().click();
+  await setImmediate();
+  assert.deepEqual(writes.slice(-2).map(w=>w.body.allowed_devices ?? w.body.executor.agent),[[id(91),id(90)],'claude']);
+  assert.equal(writes.at(-1).body.version,writes.at(-2).body.version+1);
   console.log('PASS Studio stdio grants · target placement, stale save, reload and revoke');
   console.log('PASS Studio Bot connectors · scoped grants, replace, revoke, stale read, owner and policy checks');
 } finally {

@@ -230,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
                 folder = args.path.expanduser().resolve()
                 if not folder.is_dir():
                     raise DeviceError("Allow an existing folder")
-                config.directory.mkdir(parents=True, exist_ok=True)
+                config.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
                 limited = chose_folders(config.directory)
                 previous = allowed_roots(config.directory) if limited else []
                 set_allowed(config.directory, [*previous, folder])
@@ -262,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
                 from .acp import available_agents, configured_agents, set_agent
                 from .agents import catalog, sandbox
 
-                config.directory.mkdir(parents=True, exist_ok=True)
+                config.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
                 if args.agent_command == "add":
                     argv = [a for a in args.argv if a != "--"]
                     if not argv:

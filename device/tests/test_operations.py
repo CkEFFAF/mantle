@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -753,3 +754,16 @@ async def test_compute_requires_negotiation_and_lease(
         assert sent[-1].p.data["exit_code"] == 0
     else:
         assert len(sent) == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+def test_settings_made_before_enrollment_leave_a_private_directory(tmp_path: Path) -> None:
+    from mantle_device.storage import prepare_directory
+
+    for name, args in {
+        "agent": ["agent", "add", "claude", "--", "true"],
+        "allow": ["allow", str(tmp_path)],
+    }.items():
+        directory = tmp_path / name
+        assert main(["--config-dir", str(directory), "device", *args]) == 0
+        prepare_directory(directory)

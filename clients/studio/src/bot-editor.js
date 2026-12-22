@@ -181,6 +181,51 @@ function contactPicker(target, bot, reply, changed) {
   };
 }
 
+// Where the bot thinks: a model of the account, or a coding agent on one of the owner's devices.
+const agentNames = {claude:'Claude Code',codex:'Codex',gemini:'Gemini CLI',opencode:'OpenCode'};
+const isPath = value => /^(?:\/|[a-z]:[\\/])/i.test(value) && value.length <= 1024 && !/\0/.test(value) && !value.split(/[\\/]/).includes('..');
+function executionPicker(target, bot, found, {API, esc, changed}) {
+  const was = bot.runtime?.kind === 'acp' ? bot.runtime : null, mode = target.querySelector('select'), more = target.querySelector('[data-agent]');
+  const now = was ? was.device_id + '|' + was.agent : 'native', keep = mode.options[0].textContent;
+  const local = found.filter(row => row.device + '|' + row.agent !== now);
+  mode.innerHTML = `<option value="${esc(now)}">${esc(keep)}</option>` + (was ? '<option value="native">内置模型</option>' : '') +
+    local.map(row => `<option value="${esc(row.device + '|' + row.agent)}"${row.ready ? '' : ' disabled'}>${esc((agentNames[row.agent] || row.agent) + ' · ' + row.name + (row.ready ? '' : '（要先在设备上登录）'))}</option>`).join('');
+  const cwd = more.querySelector('[name=cwd]'), fallback = more.querySelector('[name=fallback]');
+  cwd.value = was?.cwd || '';
+  fallback.checked = was?.fallback === 'native';
+  let typed = !!was, asked = '';
+  const paint = async () => {
+    const device = mode.value.split('|')[0];
+    more.hidden = mode.value === 'native';
+    changed();
+    if (more.hidden || typed || asked === device) return;
+    asked = device;
+    const reply = await API.post('/v1/devices/' + device + '/invoke', {op:'system.info',args:{},timeout_s:20}).catch(() => null);
+    const start = reply?.data?.home || reply?.data?.allowed?.[0];
+    if (!typed && mode.value.startsWith(device) && start) cwd.value = start;
+    changed();
+  };
+  mode.onchange = () => { if (!was || mode.value !== now) typed = false; void paint() };
+  cwd.oninput = () => { typed = true; changed() };
+  fallback.onchange = changed;
+  more.hidden = !was;
+  const value = () => {
+    const [device_id, agent] = mode.value.split('|');
+    return agent ? {kind:'local_agent',device_id,agent,cwd:cwd.value.trim(),fallback:fallback.checked ? 'native' : 'wait'} : {kind:'native',profile:'chat'};
+  };
+  return {
+    lock(on) { cwd.disabled = fallback.disabled = on; mode.disabled = on || mode.options.length < 2 },
+    bad: () => mode.value !== 'native' && !isPath(cwd.value.trim()),
+    change() {
+      const next = value();
+      if (mode.value === now && (!was || next.cwd === (was.cwd || '') && next.fallback === (was.fallback || 'wait'))) return;
+      return next;
+    },
+  };
+}
+const ranAs = (runtime, chosen) => chosen.kind === 'native' ? runtime?.kind === 'native' :
+  ['device_id','agent'].every(k => runtime?.[k] === chosen[k]) && runtime.kind === 'acp';
+
 function fields(bot, esc) {
   const runtime = bot.runtime?.kind === 'acp' ? '本机 Agent · ' + bot.runtime.agent : '内置模型';
   const part = key => `<div data-preview="${key}" class="v5f small" style="overflow-wrap:anywhere">正在读取…</div>`;
@@ -188,9 +233,11 @@ function fields(bot, esc) {
     <label class="v5f"><span>名称</span><input class="field" name="name" required autocomplete="off"></label>
     <label class="v5f"><span>角色说明</span><textarea name="instructions" class="kta" rows="2"></textarea></label>
     <div class="v5row2">
-      <label class="v5f"><span>执行方式</span><input class="field" data-execution disabled value="${esc(runtime)}"></label>
+      <label class="v5f"><span>执行方式</span><select class="field" data-execution disabled><option>${esc(runtime)}</option></select></label>
       <label class="v5f"><span>说话风格</span><input class="field" name="style" maxlength="500" placeholder="例如：先说结论，少用术语" autocomplete="off"></label>
     </div>
+    <div class="v5f" data-agent hidden><span>工作目录（在那台设备上）</span><input class="field" name="cwd" autocomplete="off" spellcheck="false" placeholder="/home/me/project 或 D:\\work">
+      <label class="v5ck"><input type="checkbox" name="fallback">设备离线时改用内置模型</label></div>
     <div class="v5f"><span>工作面</span>${part('memberships')}</div>
     ${part('placement')}
     <div class="v5f"><span>能联系你的通道</span><div data-channels class="small" role="status">正在读取…</div></div>
@@ -248,13 +295,15 @@ export function openBotEditor(ctx) {
     close();
     anchor.closest('button')?.focus({preventScroll:true});
   }
+  let asking = false;
   function escape(event) {
+    if (asking) return;
     if (event.key !== 'Escape' || event.isComposing) return;
     event.stopImmediatePropagation();
     event.preventDefault();
     dismiss();
   }
-  function outside(event) { if (!root.contains(event.target)) close() }
+  function outside(event) { if (!asking && !root.contains(event.target)) close() }
   async function visibility() {
     if (document.hidden) {root.style.display='none';return}
     try {
@@ -272,6 +321,17 @@ export function openBotEditor(ctx) {
   place();
   q('[data-close]').focus({preventScroll:true});
   const message = text => { q('[data-message]').textContent = text; place() };
+  // A change that needs a recent password asks for it once; the card stays open behind the question.
+  async function withPassword(run) {
+    try { return await run() } catch (err) {
+      if (err.code !== 'step_up_required') throw err;
+      asking = true;
+      try { if (!await ctx.stepUp()) throw Object.assign(new Error(), {cancelled:true}) }
+      finally { setTimeout(() => { asking = false }) }
+      LIVE.csrf = await verifyOwner(owner, active);
+      return run();
+    }
+  }
   const path = '/v1/bots/' + id;
   const valid = b => b?.id === id && Number.isSafeInteger(b.version) && b.version >= 1 &&
     typeof b.name === 'string' && typeof b.instructions === 'string';
@@ -322,8 +382,7 @@ export function openBotEditor(ctx) {
         scopes=report.workspaces.map(w=>({id:w.id,bot_ids:[bot.id]}));
         if (report.automation_count>0)
           q('[data-activity-badge]').innerHTML=`<span class="abadge" title="已启用触发器与自提醒"><i>${ic('grid',10)}${report.automation_count}</i></span>`;
-        q('[data-execution]').value=view.execution;
-        q('[data-execution]').title=view.execution;
+        q('[data-execution]').options[0].textContent=q('[data-execution]').title=view.execution;
         for (const node of root.querySelectorAll('[data-preview]')) node.innerHTML=view[node.dataset.preview];
         const memory=q('[data-private-memory]');
         if (memory) memory.onclick=async()=>{
@@ -349,7 +408,20 @@ export function openBotEditor(ctx) {
       controls();
       place();
     }
+    let runs=null;
+    async function loadAgents() {
+      const overview=await API.get('/v1/devices/overview').catch(()=>null);
+      const mine=(overview?.items || []).filter(i=>i.device?.status==='online' && !i.device.shared_by && !i.device.revoked_at);
+      const found=(await Promise.all(mine.map(i=>API.get('/v1/devices/'+i.device.id+'/agents').then(r=>(r.items || [])
+        .filter(a=>a.tier==='acp' && a.available && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(a.adapter))
+        .map(a=>({device:i.device.id,name:i.device.name,agent:a.adapter,ready:a.auth_status!=='needs_login'})),()=>[])))).flat();
+      if (!active() || !q('[data-execution]')) return;
+      runs=executionPicker(q('[data-section=ov]'),bot,found,{API,esc,changed:()=>{if(active()){controls();place()}}});
+      controls();
+      place();
+    }
     const preview=loadPreview();
+    void preview.then(()=>{if (active() && !locked) void loadAgents()});
     let contact=null;
     void (async()=>{
       let reply=null;
@@ -413,6 +485,8 @@ export function openBotEditor(ctx) {
       if (style.value.trim() !== original.style) patch.style = style.value.trim();
       const notify = contact?.change();
       if (notify) patch.notify = notify;
+      const executor = runs?.change();
+      if (executor) patch.executor = executor;
       return patch;
     }
     function controls() {
@@ -428,6 +502,7 @@ export function openBotEditor(ctx) {
       chat.disabled = busy || locked || !canChat();
       name.readOnly = instructions.readOnly = style.readOnly = busy || locked;
       contact?.lock(busy || locked);
+      runs?.lock(busy || locked);
     }
     function select(tab) {
       if (tab === 'cap' && !requested) void loadGrants();
@@ -463,6 +538,10 @@ export function openBotEditor(ctx) {
         select('ov');
         return message('名称需为 1 至 80 个字符，角色说明最多 20000 个字符。');
       }
+      if (patch.executor && runs.bad()) {
+        select('ov');
+        return message('请填写那台设备上的完整目录，例如 /home/me/project 或 D:\\work。');
+      }
       busy = true;
       controls();
       message('正在保存…');
@@ -485,14 +564,29 @@ export function openBotEditor(ctx) {
         if (profile || !edit) {
           LIVE.csrf = await verifyOwner(owner, active);
           if (!active()) return close();
-          const result = edit ? await API.patch(path, patch) : await API.post(path + '/' + action);
+          const device = patch.executor?.device_id;
+          // A bot limited to certain devices has to be allowed on this one first.
+          if (device && (bot.home_device || bot.allowed_devices?.length) && !placedOn(bot, device)) {
+            const placed = await withPassword(() => API.req('PUT', path + '/placement', {version:patch.version, home_device:bot.home_device,
+              allowed_devices:[...new Set([...(bot.allowed_devices?.length ? bot.allowed_devices : [bot.home_device]), device])]}));
+            if (!valid(placed) || !placedOn(placed, device)) throw Error();
+            Object.assign(bot, {version:placed.version, home_device:placed.home_device, allowed_devices:placed.allowed_devices});
+            patch.version = placed.version;
+          }
+          const result = edit ? await withPassword(() => API.patch(path, patch)) : await API.post(path + '/' + action);
           if (!valid(result) || result.version <= bot.version ||
               (edit && Object.keys(patch).some(k => k !== 'version' && (k === 'notify' ?
-                JSON.stringify(readContact(result.notify)) !== JSON.stringify(readContact(patch.notify)) : result[k] !== patch[k]))) ||
+                JSON.stringify(readContact(result.notify)) !== JSON.stringify(readContact(patch.notify)) :
+                k === 'executor' ? !ranAs(result.runtime, patch.executor) : result[k] !== patch[k]))) ||
               (!edit && result.status !== (paused ? 'active' : 'paused'))) throw Error();
         }
       } catch (err) {
         if (!root.isConnected) return;
+        if (err.cancelled || err.offline) {
+          busy = false;
+          controls();
+          return message(err.cancelled ? '没有保存：需要先确认密码。' : '网络不通，请重试。');
+        }
         if (!active() || err.status === 401) {
           close();
           ctx.toast(errors[401]);

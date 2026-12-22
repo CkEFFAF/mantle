@@ -92,7 +92,7 @@ def local_target(directory: Path, port: int, args: dict[str, Any]) -> str:
 def set_ports(
     directory: Path, ports: list[int], *, configure: tuple[int, bool] | None = None
 ) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = directory / _CONFIG
     staged = target.with_suffix(".tmp")
     mounted = _mounted(directory).intersection(ports)

@@ -89,7 +89,7 @@ def configure(directory: Path, alias: str, port: int | None, target: UUID | None
         if target is None:
             raise ValueError("Target is required")
         entries[alias] = (port, str(target))
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if (permit := pending(directory)) and permit.alias == alias:
         (directory / "relay-enrollment.json").unlink(missing_ok=True)
     atomic_write(directory / "relays.json", json.dumps(entries).encode())
