@@ -2174,6 +2174,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/devices/agent-quotas": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Agent Quotas
+         * @description Plan usage of the agents on the owner's connected devices, or on one of them.
+         */
+        get: operations["agent_quotas_v1_devices_agent_quotas_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/devices/enroll": {
         parameters: {
             query?: never;
@@ -9700,6 +9720,39 @@ export interface components {
             items: components["schemas"]["Installed"][];
             /** Sessions */
             sessions: components["schemas"]["SessionView"][];
+        };
+        /**
+         * AgentQuota
+         * @description What one agent says about its plan; ``trouble`` tells why there is nothing newer.
+         */
+        AgentQuota: {
+            /** Agent */
+            agent: string;
+            /** Device */
+            device: string;
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
+            /**
+             * Pending
+             * @default false
+             */
+            pending: boolean;
+            /** Read At */
+            read_at?: string | null;
+            trouble?: components["schemas"]["QuotaTrouble"] | null;
+            /**
+             * Windows
+             * @default []
+             */
+            windows: components["schemas"]["QuotaWindow"][];
+        };
+        /** AgentQuotas */
+        AgentQuotas: {
+            /** Items */
+            items: components["schemas"]["AgentQuota"][];
         };
         /** Allowed */
         Allowed: {
@@ -17684,6 +17737,24 @@ export interface components {
              * @default UTC
              */
             time_zone: string;
+        };
+        /** @enum {string} */
+        QuotaTrouble: "old_client" | "unsupported" | "slow" | "failed" | "unreachable";
+        /**
+         * QuotaWindow
+         * @description One limit of a plan. ``minutes`` is its length: 300 is five hours, 10080 a week.
+         */
+        QuotaWindow: {
+            /** Label */
+            label: string;
+            /** Minutes */
+            minutes: number | null;
+            /** Pool */
+            pool: string;
+            /** Resets At */
+            resets_at: string | null;
+            /** Used Percent */
+            used_percent: number;
         };
         /** RateBody */
         RateBody: {
@@ -34000,6 +34071,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DevicePage"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid device or paging parameters */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    agent_quotas_v1_devices_agent_quotas_get: {
+        parameters: {
+            query?: {
+                device_id?: string | null;
+                fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentQuotas"];
                 };
             };
             /** @description Authentication required */

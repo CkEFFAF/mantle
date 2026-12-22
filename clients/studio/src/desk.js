@@ -77,13 +77,16 @@ export function mountDesk(host) {
   // What the panel shows and in which order is the user's own choice, kept in this browser.
   let choice = load('res.view', null), editing = false;
   if (!choice || typeof choice.off !== 'object' || !Array.isArray(choice.order)) choice = { off: {}, order: [] };
+  // Coding agents on the devices and what is left of their plans (agent-quota-view.js).
+  let quotas = null;
+  void import('/studio/agent-quota-view.js?v=__QUOTA_TAG__').then(m => { quotas = m.mountQuotas({ LIVE, S, API, esc, pinb, paint }); usage() }, () => {});
   const gpuDevices = () => gpu.ready() ? [] : pulse.filter(d => d.load?.gpus?.length || d.gpu_models?.length);
   function entries() {
     const s = current() || { ds: [], oc: [], more: [] };
-    const all = [...s.oc.map(c => ['acc:' + c.id, c.label, 'OpenCode Go · 订阅额度', () => goCard(c)]), ...s.ds.map(c => ['acc:' + c.id, c.label, 'DeepSeek · 余额与时段', () => priceCard(c)]),
+    const all = [...(quotas?.entries() || []), ...s.oc.map(c => ['acc:' + c.id, c.label, 'OpenCode Go · 订阅额度', () => goCard(c)]), ...s.ds.map(c => ['acc:' + c.id, c.label, 'DeepSeek · 余额与时段', () => priceCard(c)]),
       ...(s.more || []).map(a => ['acc:' + a.id, a.label, (ADAPTER[a.adapter] || a.adapter) + ' · 本月用量', () => plainCard(a)]),
       ...(gpu.ready() ? [['gpu', '项目 GPU', '当前科研项目', () => `<section class="rsc">${gpu.mini()}</section>`]] : gpuDevices().map(d => ['dev:' + d.id, d.name, gpuNames(d), () => gpuCard(d)]))]
-      .map(([key, name, kind, draw]) => ({ key, name, kind, draw, gpu: !key.startsWith('acc:') }));
+      .map(([key, name, kind, draw]) => ({ key, name, kind, draw, gpu: !/^(acc|agent):/.test(key) }));
     const at = e => { const i = choice.order.indexOf(e.key); return i < 0 ? 1e3 : i };
     return all.map((e, i) => [e, i]).sort((a, b) => at(a[0]) - at(b[0]) || a[1] - b[1]).map(x => x[0]);
   }
@@ -95,7 +98,7 @@ export function mountDesk(host) {
     if (!s || s.loading && !s.read) return uiAuto('正在读取…', { compact: true });
     return shown.map(e => e.draw()).join('') || (mine.length ? '' : '<div class="row"><span class="small muted">暂无账户数据</span><button class="btn sm2" data-act="mOpen" data-s="models">接入账户</button></div>');
   }
-  const chooser = () => `<p class="small muted">勾选要显示的内容，用箭头调整顺序。</p>${[[false, '模型提供商'], [true, 'GPU 设备']].map(([g, name]) => {
+  const chooser = () => `<p class="small muted">勾选要显示的内容，用箭头调整顺序。</p>${[[false, '额度与模型'], [true, 'GPU 设备']].map(([g, name]) => {
     const all = entries().filter(e => e.gpu === g);
     return `<section class="xm-sec"><h4>${name}</h4>${all.map((e, i) => `<div class="rpick"><label><input type="checkbox" data-res-show="${e.key}" ${choice.off[e.key] ? '' : 'checked'}><span><b>${esc(e.name)}</b><small>${esc(e.kind)}</small></span></label>
       <button class="iconbtn sm" data-res-up="${e.key}" ${i ? '' : 'disabled'} aria-label="上移 ${esc(e.name)}">${ic('up', 14)}</button></div>`).join('') || `<p class="small muted rnone">${g ? '没有发现带 GPU 的设备。' : '还没有接入模型账户。'}</p>`}${g ? '' : '<button class="link" data-act="mOpen" data-s="models" style="align-self:flex-start">接入或管理账户</button>'}</section>`;
@@ -124,7 +127,7 @@ export function mountDesk(host) {
   const gpuNotes = () => pulse.filter(d => d.gpu_models?.length && !d.load?.gpus?.length).map(d => `<section><b style="overflow-wrap:anywhere">${esc(d.name)}</b> <span class="small muted">${esc(gpuNames(d))}</span><p class="small muted" style="margin:4px 0 0">${gpuWhy(d)}</p></section>`).join('');
   let pulseBusy = false, pulseSoon = null, pulseTries = 0;
   async function readPulse(force) {
-    if (!document.querySelector('[data-resource-gpu],[data-live-gpu]') || pulseBusy || !force && Date.now() - pulseAt < 15000) return;
+    if (!(S.pins.gpu || document.querySelector('[data-resource-gpu],[data-live-gpu]')) || pulseBusy || !force && Date.now() - pulseAt < 15000) return;
     clearTimeout(pulseSoon); pulseBusy = true;
     if (force === true) { pulseTries = 0; if (pulseAt) { paint(); gpu.repaint() } }
     const reply = await API.get('/v1/devices/pulse' + (force === true ? '?fresh=true' : '')).catch(() => null);
@@ -135,6 +138,9 @@ export function mountDesk(host) {
     paint(); gpu.repaint();
   }
 
+  // A pin without anything to say stays away from the bar; one that had readings stays and says when they stop.
+  let gpuSeen = false;
+  const filled = k => k === 'ag' ? quotas?.entries().length : k === 'gpu' ? gpuSeen ||= !!(gpu.ready() || cells().length) : current()?.[k]?.length;
   function pin(key) {
     const s = current();
     let label, content;
@@ -148,20 +154,17 @@ export function mountDesk(host) {
       const show = best?.windows.map(w => ({ ...w, text: w.percent == null || expired(w.reset) ? '—' : w.percent + '%' })) || [];
       label = 'OpenCode Go · ' + (best?.label || '') + ' · ' + (show.map(w => w.label + ' ' + w.text).join('，') || '还没有额度数据');
       content = '<b class="small">Go</b>' + (show.length ? show.map(w => `<span class="q3${w.warn && w.text !== '—' ? ' warn' : ''}" style="--v:${w.text === '—' ? 0 : w.percent}%"><small>${w.tag}</small>${w.text}</span>`).join('') : '<span class="small muted">—</span>');
+    } else if (key === 'ag') {
+      [label, content] = quotas?.pin() || ['Agent 额度', '<b class="small">Agent</b><span class="small muted">—</span>'];
     } else { label = gpuSummary(); content = `<span class="small">${esc(label)}</span>` }
     return `<button class="chip rpin" data-act="xmWin" data-w="res" data-resource-pin="${key}" ${key === 'gpu' ? 'data-resource-gpu' : ''} title="${esc(label)}" aria-label="${esc(label)}">${content}</button>`;
   }
-  const tidy = () => editing ? chooser() : `<section class="xm-sec"><h4>模型提供商</h4><div data-resource-list="acc">${cards('acc')}</div></section>
+  const tidy = () => editing ? chooser() : `<section class="xm-sec"><h4>额度与模型</h4><div data-resource-list="acc">${cards('acc')}</div></section>
     <section class="xm-sec"><h4>GPU ${pinb('gpu')}</h4><div data-resource-gpu data-resource-devices>${cards('gpu')}</div><button class="link" data-gpu-open style="align-self:flex-start">GPU 详情</button></section>`;
   const body = () => `<div class="xm-win-b scroll" data-resource-body>${tidy()}</div>`;
   function paint(usage = false) {
-    for (const old of document.querySelectorAll('#top [data-resource-pin]')) {
-      const key = old.dataset.resourcePin;
-      if (!usage && key !== 'gpu') continue;
-      const focused = document.activeElement === old;
-      old.outerHTML = pin(key);
-      if (focused) document.querySelector(`[data-resource-pin="${key}"]`)?.focus({ preventScroll: true });
-    }
+    const bar = document.querySelector('#top .toppins'), had = bar?.contains(document.activeElement) && document.activeElement.dataset.resourcePin;
+    if (bar) { bar.innerHTML = resources.pins(); if (had) bar.querySelector(`[data-resource-pin="${had}"]`)?.focus({ preventScroll: true }) }
     const devices = document.querySelector('#xmWin [data-resource-devices]');
     if (devices) devices.innerHTML = cards('gpu');
     if (!usage) return;
@@ -180,8 +183,8 @@ export function mountDesk(host) {
     } catch { return [] }
   }
   function usage(force = false) {
-    if (!LIVE.on || document.visibilityState !== 'visible' || !document.querySelector('[data-resource-body],[data-resource-pin],[data-live-gpu]')) return;
-    void readPulse(force);
+    if (!LIVE.on || document.visibilityState !== 'visible' || !(Object.values(S.pins).some(Boolean) || document.querySelector('[data-resource-body],[data-live-gpu]'))) return;
+    void readPulse(force); quotas?.read(force);
     let s = current();
     if (!s) s = live = { owner: LIVE.uid, ds: [], oc: [], more: [], due: 0 };
     if (s.loading || !force && Date.now() < s.due) return;
@@ -199,7 +202,7 @@ export function mountDesk(host) {
       s.timer = setTimeout(() => { paint(true); usage() }, Math.max(100, s.due - now));
     });
   }
-  const resources = { cards: () => pulse.filter(d => d.load?.gpus?.length), pins: () => ['ds', 'oc', 'gpu'].filter(k => S.pins[k]).map(pin).join(''), paint, usage, read: readPulse, notes: gpuNotes, busy: () => pulseBusy || pulseSoon && pulse.some(d => d.pending) };
+  const resources = { badge: cid => quotas?.badge(cid) || '', cards: () => pulse.filter(d => d.load?.gpus?.length), pins: () => ['ag', 'ds', 'oc', 'gpu'].filter(k => S.pins[k] && filled(k)).map(pin).join(''), paint, usage, read: readPulse, notes: gpuNotes, busy: () => pulseBusy || pulseSoon && pulse.some(d => d.pending) };
   document.addEventListener('visibilitychange', () => usage('back'));
   const redo = () => { const b = document.querySelector('#xmWin [data-resource-body]'); if (b) b.innerHTML = tidy(); paint(true) };
   document.addEventListener('click', e => {

@@ -332,6 +332,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | W-15 | 界面第四轮（0103）：论文常驻对话（分栏 / 浮窗）、选区屏蔽插件、行内变量与 SimpleTex 公式识别、可自定义资源面板、旧客户端 GPU 采样；修复 Bot 详情打不开、日历与目标页样式冲突 | m33 §4.4、0013 §4.4、m27 §4.5、0014 附录 B | ✅ |
 | W-16 | 研究库重做与 Bot 起草文档（0104）；GPU 定时读数、失败原因与刷新；新建群聊窗口重做 | 0008 §3、0014、m32 §4.21 | 🔶 分支 `feat/research-learning-finish` |
 | W-19 | Bot 可设置执行 Agent、设备范围、权限模式与逐项权限、内置工具开关；界面用真实设备名 | 0011 §1.2 | 🔶 分支 `feat/research-learning-finish` |
+| W-20 | 设备上 Agent 的 5 小时与一周额度；顶栏常用入口；文件先选设备 | 0014 附录 C | 🔶 分支 `feat/research-learning-finish` |
 | W-17 | 群聊协作（点名、所有人、Bot 间交接、唤醒标识）与对话记忆归属，和多人群合并 | 0015、0016 | 🔶 PR #144，并入 `feat/research-learning-finish`，已上线 |
 | W-18 | 文件面板（浏览、图标、预览 / 源代码、下载）；设备默认开放整个文件系统（客户端 0.3.0）；设备卡片精简 | m35 §6.1、0014 §3.1、`docs/development/m4-device-files.md` | 🔶 分支 `feat/research-learning-finish`，已上线 |
 

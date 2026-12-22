@@ -177,7 +177,8 @@ def main() -> None:
     for name, mark in (("group-chat.js", "__CHAT_TAG__"), ("bots-page.js", "__BOTS_TAG__")):
         text = (ROOT / "src" / name).read_text(encoding="utf-8")
         if name == "bots-page.js":
-            text += "\n" + (ROOT / "src/bot-controls.js").read_text(encoding="utf-8")
+            for part in ("bot-controls.js", "agent-quota.js"):
+                text += "\n" + (ROOT / "src" / part).read_text(encoding="utf-8")
         (DIST / name).write_text(text, encoding="utf-8", newline="\n")
         live = live.replace(mark, tag(text))
     kb_css = (ROOT / "src/library-view.css").read_text(encoding="utf-8")
@@ -207,10 +208,20 @@ def main() -> None:
         ("desk.css", "__DESK_CSS__"),
     ):
         text = (ROOT / "src" / name).read_text(encoding="utf-8")
+        if name == "desk.js":
+            style = (ROOT / "src/agent-quota.css").read_text(encoding="utf-8")
+            (DIST / "agent-quota.css").write_text(style, encoding="utf-8", newline="\n")
+            quota = "\n".join(
+                (ROOT / "src" / part).read_text(encoding="utf-8")
+                for part in ("agent-quota-view.js", "agent-quota.js")
+            ).replace("__QUOTA_CSS__", tag(style))
+            (DIST / "agent-quota-view.js").write_text(quota, encoding="utf-8", newline="\n")
+            text = text.replace("__QUOTA_TAG__", tag(quota))
         (DIST / name).write_text(text, encoding="utf-8", newline="\n")
         live = live.replace(mark, tag(text))
     editor = (ROOT / "src/bot-editor.js").read_text(encoding="utf-8")
     controls = "\n" + (ROOT / "src/bot-controls.js").read_text(encoding="utf-8")
+    controls += "\n" + (ROOT / "src/agent-quota.js").read_text(encoding="utf-8")
     editor += controls + "\n" + (ROOT / "src/bot-capabilities.js").read_text(encoding="utf-8")
     (DIST / "bot-editor.js").write_text(editor, encoding="utf-8", newline="\n")
     live = live.replace("__BOT_EDITOR_TAG__", tag(editor))

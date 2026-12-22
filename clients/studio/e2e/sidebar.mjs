@@ -10,6 +10,13 @@ const id = n => n.toString(16).padStart(8, '0') + '-0000-4000-8000-000000000654'
 const me = id(1), prefix = 'user:' + me + '/domain:'
 const bots = ['研究伙伴', '写作助手', '实验执行', '论文解析员'].map((name, i) => ({ name, id: id(i + 10), status: 'active', role: 'research', version: 1,
   instructions: '职责', projects: [], runtime: { kind: 'native' }, model_profiles: {}, allowed_devices: [], home_device: null }))
+// One bot is answered by an agent on a device, whose plan has limits.
+bots[2].runtime = { kind: 'acp', device_id: id(70), agent: 'claude', cwd: '/home/me', fallback: 'wait' }
+const hence = hours => new Date(Date.now() + hours * 36e5 + 3e4).toISOString()
+const quotas = [{ device_id: id(70), device: 'VPS服务器', agent: 'claude', read_at: new Date().toISOString(), trouble: null, pending: false, windows: [
+  { pool: 'Plan usage', label: '5-hour limit', minutes: 300, used_percent: 94.4, resets_at: hence(2) }, { pool: 'Plan usage', label: 'Weekly limit', minutes: 10080, used_percent: 25.3, resets_at: hence(75) },
+  { pool: 'Opus <b>weekly', label: 'Weekly limit', minutes: 10080, used_percent: 100, resets_at: hence(-1) }] },
+  { device_id: id(71), device: '工位', agent: 'codex-local', windows: [], read_at: null, trouble: 'old_client', pending: false }]
 const space = (key, title, n, ids) => ({ id: id(n), key, title, icon: key, scope_id: prefix + key, hub_id: prefix + key + '/project:hub', idx: n, hidden: false,
   version: 1, settings: {}, group_id: ids.length ? id(n + 100) : null, bot_ids: ids, bots: ids.map((bot_id, idx) => ({ bot_id, idx, primary: true, pending: 0, running: idx ? 0 : 1, automations: 0 })) })
 const spaces = [space('research', '科研', 20, bots.map(b => b.id)), space('learning', '学习', 21, []), space('daily', '个人日常', 22, [])]
@@ -49,6 +56,7 @@ try {
     if (files.has(path)) return route.fulfill({ body: readFileSync(new URL('../dist/' + files.get(path), import.meta.url)), contentType: path === '/' ? 'text/html; charset=utf-8' : path.endsWith('.css') ? 'text/css' : 'application/javascript' })
     const reply = (json, status = 200) => route.fulfill({ json, status })
     if (path === '/v1/workspaces/bootstrap' || path === '/v1/workspaces') return reply(spaces)
+    if (path === '/v1/devices/agent-quotas') return reply({ items: quotas })
     if (path === '/v1/devices/overview') return reply({ items: [{ device: { id: id(70), name: 'VPS服务器', status: 'online' } }, { device: { id: id(71), name: '工位', status: 'offline' } }] })
     if (path === '/v1/devices/' + id(70) + '/agents') return reply({ items: [{ adapter: 'claude', tier: 'acp', available: true, auth_status: 'unknown' }] })
     if (path === '/v1/devices/' + id(70) + '/invoke') return reply({ ok: true, data: { home: '/home/me', allowed: ['/'] } })
@@ -104,6 +112,37 @@ try {
   await devs.locator('.sdr').first().click()
   assert.match(await devs.locator('.sdd').innerText(), /edge-pool-v2[\s\S]*GPU 0\s*97% · 20\/24 GB · 71°C[\s\S]*GPU 1\s*3%[\s\S]*32 GB \/ 128 GB[\s\S]*1\.9 TB \/ 2\.0 TB/)
   await shot('side')
+
+  // The top bar: files start with the device, and the pins say what is left.
+  const top = page.locator('#top')
+  await top.getByRole('button', { name: '文件' }).click()
+  const pick = page.locator('#sidemenu')
+  assert.deepEqual(await pick.locator('button').allInnerTexts().then(all => all.map(x => x.replace(/\s+/g, ' '))), ['3090GPU服务器', '旧客户端 <img src=x>', '家里的笔记本 离线'])
+  assert.ok(await pick.locator('button').nth(2).isDisabled())
+  await shot('top-files')
+  await page.keyboard.press('Escape')
+  const agent = top.locator('[data-resource-pin=ag]')
+  assert.match((await agent.innerText()).replace(/\s+/g, ' '), /Claude 5h ?94% 周 ?25%/)
+  await top.locator('[data-resource-pin=gpu]').waitFor()
+  assert.equal(await top.locator('[data-resource-pin=oc]').count(), 0)
+  // The rings next to the bot's name, and all the windows on hover.
+  await list.locator('.conv', { hasText: '实验执行' }).click()
+  const rings = asst.locator('.asst-head [data-quota]')
+  assert.match((await rings.innerText()).replace(/\s+/g, ' '), /5h 94% ?周 25%/)
+  await rings.hover()
+  const tip = page.locator('.aqtip')
+  assert.match(await tip.innerText(), /Claude Code · VPS服务器[\s\S]*5 小时\s*94\.4%\s*2 小时后重置[\s\S]*一周\s*25\.3%\s*3 天 3 小时后重置[\s\S]*Opus <b>weekly\s*已重置/)
+  await shot('quota-tip')
+  await page.mouse.move(700, 500)
+  await tip.waitFor({ state: 'detached' })
+  await agent.click()
+  const cards = page.locator('#xmWin [data-resource-card=agent]')
+  assert.equal(await cards.count(), 2)
+  assert.match(await cards.nth(0).innerText(), /Claude Code · VPS服务器\s*接近上限/)
+  assert.match(await cards.nth(1).innerText(), /Codex · 工位[\s\S]*更新这台设备的 Mantle 客户端/)
+  await shot('quota-panel')
+  await agent.click()
+  await list.locator('.conv', { hasText: '科研群聊' }).click()
   await devs.locator('.sdr').first().click()
   await devs.locator('.sdr').nth(1).click()
   await devs.getByText('更新这台设备的客户端后').waitFor()
@@ -212,6 +251,7 @@ try {
   await making.locator('[data-execution]').selectOption({ label: 'Claude Code · VPS服务器' })
   await making.locator('[name=cwd]').waitFor()
   await page.waitForFunction(() => document.querySelector('#bot-new [name=cwd]').value === '/home/me')
+  assert.match((await making.locator('[data-quota-box] [data-quota]').innerText()).replace(/\s+/g, ' '), /5h 94% ?周 25%/)
   await shot('draft')
   await making.locator('[name=name]').fill('审稿搭档')
   await making.locator('[name=feedback]').fill('语气温和些'); await making.locator('[name=feedback]').press('Enter')

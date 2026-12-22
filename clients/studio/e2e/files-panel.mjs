@@ -64,10 +64,17 @@ try {
   await page.goto(origin + '/studio/', { waitUntil: 'networkidle' })
   const fp = page.locator('.fp'), names = () => fp.locator('.fprow .fpn b').allInnerTexts(), body = fp.locator('.fpbody')
   const shot = name => shots && page.screenshot({ path: `${shots}/${name}.png` })
+  // Files are in the common group of the panel menu, whatever the workspace.
   await page.locator('[data-act=addMenu]').first().click()
+  assert.match(await page.locator('.addmenu').innerText(), /常用\s*文件/)
   await page.locator('.addmenu [data-pid=files]').click()
-  // The first online device by name opens at a folder it can read; the choice is the reader's.
-  await fp.locator('[data-fp-device]').selectOption(lab)
+  // The reader chooses the device first; one that is offline cannot be opened.
+  await fp.getByRole('heading', { name: '选择设备' }).waitFor()
+  await shot('files-devices')
+  assert.equal(await fp.locator('[data-fp-device]').count(), 0)
+  assert.deepEqual(await fp.locator('.fpdevs b').allInnerTexts(), ['3090 服务器', '旧设备', 'Windows 电脑', '关机'].sort((a, b) => (a === '关机') - (b === '关机') || a.localeCompare(b, 'zh-CN')))
+  assert.ok(await fp.locator('.fpdevs button', { hasText: '关机' }).isDisabled())
+  await fp.locator('.fpdevs button', { hasText: '3090 服务器' }).click()
   await fp.getByText('train.py').waitFor()
   const start = await names()
   assert.deepEqual(start.slice(0, 3), ['data', 'runs 9', 'runs 10'])

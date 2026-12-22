@@ -408,6 +408,7 @@ class DeviceLinks:
                                 "transfer.v1",
                                 "transfer.direct.v1",
                                 "system.status.v1",
+                                "agent.quota.v1",
                                 "jobs.v1",
                                 "outbox",
                                 "guest.v1",
@@ -701,6 +702,8 @@ class DeviceLinks:
             raise DeviceUnavailable("The device cannot copy directly")
         if op == "system.status" and "system.status.v1" not in session.features:
             raise DeviceUnavailable("The device client cannot report its status")
+        if op == "agent.quota" and "agent.quota.v1" not in session.features:
+            raise DeviceUnavailable("The device client cannot report agent quotas")
         if op.startswith("proxy.") and (
             "proxy.v1" not in session.features
             or (op.startswith("proxy.ws.") and "proxy.ws.v1" not in session.features)

@@ -1138,6 +1138,82 @@
         "title": "AgentInventory",
         "type": "object"
       },
+      "AgentQuota": {
+        "description": "What one agent says about its plan; ``trouble`` tells why there is nothing newer.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "device": {
+            "title": "Device",
+            "type": "string"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "pending": {
+            "default": false,
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "read_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read At"
+          },
+          "trouble": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QuotaTrouble"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "windows": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/QuotaWindow"
+            },
+            "title": "Windows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "device_id",
+          "device",
+          "agent"
+        ],
+        "title": "AgentQuota",
+        "type": "object"
+      },
+      "AgentQuotas": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AgentQuota"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "AgentQuotas",
+        "type": "object"
+      },
       "Allowed": {
         "additionalProperties": false,
         "properties": {
@@ -24328,6 +24404,65 @@
           }
         },
         "title": "QuietHours",
+        "type": "object"
+      },
+      "QuotaTrouble": {
+        "enum": [
+          "old_client",
+          "unsupported",
+          "slow",
+          "failed",
+          "unreachable"
+        ],
+        "type": "string"
+      },
+      "QuotaWindow": {
+        "description": "One limit of a plan. ``minutes`` is its length: 300 is five hours, 10080 a week.",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minutes"
+          },
+          "pool": {
+            "title": "Pool",
+            "type": "string"
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resets At"
+          },
+          "used_percent": {
+            "title": "Used Percent",
+            "type": "number"
+          }
+        },
+        "required": [
+          "pool",
+          "label",
+          "minutes",
+          "used_percent",
+          "resets_at"
+        ],
+        "title": "QuotaWindow",
         "type": "object"
       },
       "RateBody": {
@@ -53557,6 +53692,107 @@
           "devices"
         ],
         "x-mantle-grant": "devices.read"
+      }
+    },
+    "/v1/devices/agent-quotas": {
+      "get": {
+        "description": "Plan usage of the agents on the owner's connected devices, or on one of them.",
+        "operationId": "agent_quotas_v1_devices_agent_quotas_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "device_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Device Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "fresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Fresh",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentQuotas"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device access denied"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid device or paging parameters"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device storage unavailable"
+          }
+        },
+        "summary": "Agent Quotas",
+        "tags": [
+          "devices"
+        ]
       }
     },
     "/v1/devices/enroll": {

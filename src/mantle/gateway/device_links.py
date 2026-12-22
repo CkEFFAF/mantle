@@ -319,6 +319,8 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
                 with suppress(asyncio.CancelledError):
                     await sampling
                 await app.state.device_loads.close()
+            if (quotas := getattr(app.state, "agent_quotas", None)) is not None:
+                await quotas.close()
             if monitor is not None:
                 monitor.cancel()
                 with suppress(asyncio.CancelledError):

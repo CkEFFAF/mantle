@@ -1604,3 +1604,5 @@ select:hover:not(:disabled){border-color:var(--accent-line)}select:disabled{opac
 .inkinds:not(:has(>:not(.zero))){display:none}.inkinds .zero{opacity:.5}.vwho{display:inline-flex;align-items:center;gap:6px;margin-left:auto}.vwho .field{padding-top:0;padding-bottom:0}
 ol.mst li.done .mdot{background:var(--ok-soft);color:var(--ok)}
 .calb{container-type:inline-size}@container (max-width:700px){.mce i{display:none}.mce{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere;padding:1px 3px;font-size:11px}.mc{padding:4px 3px}}
+.topnav{display:flex;gap:6px}.topnav .chip{border-color:transparent;background:none;color:var(--muted)}.topnav .chip:hover{background:var(--panel);color:var(--fg)}.toppins{display:contents}
+@media (max-width:1100px){.topnav .chip{font-size:0;gap:0}}@media (max-width:760px){.topnav{display:none}}

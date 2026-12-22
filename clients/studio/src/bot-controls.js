@@ -17,7 +17,7 @@ async function ownHosts(API) {
   return {hosts,agents};
 }
 
-const executionFields = `<div class="v5f" data-agent hidden><span>工作目录（在那台设备上）</span><input class="field" name="cwd" autocomplete="off" spellcheck="false" placeholder="/home/me/project 或 D:\\work">
+const executionFields = `<div class="aqbox" data-quota-box hidden></div><div class="v5f" data-agent hidden><span>工作目录（在那台设备上）</span><input class="field" name="cwd" autocomplete="off" spellcheck="false" placeholder="/home/me/project 或 D:\\work">
   <label class="v5ck"><input type="checkbox" name="fallback">设备离线时改用内置模型</label></div>`;
 function executionPicker(target, bot, {agents,hosts}, {API, esc, changed}) {
   const was = bot.runtime?.kind === 'acp' ? bot.runtime : null, mode = target.querySelector('[data-execution]'), more = target.querySelector('[data-agent]');
@@ -32,9 +32,22 @@ function executionPicker(target, bot, {agents,hosts}, {API, esc, changed}) {
   cwd.value = was?.cwd || '';
   fallback.checked = was?.fallback === 'native';
   let typed = !!was, asked = '';
+  // The plan usage of the chosen agent, so nobody picks one that has run out.
+  const box = target.querySelector('[data-quota-box]');
+  const meter = () => {
+    if (!box.isConnected) return document.removeEventListener('mantle:quotas', meter);
+    const [device, agent] = mode.value.split('|'), q = agent && quotaFind(API, device, agent);
+    box.hidden = !agent;
+    box.innerHTML = q ? '<span class="muted">额度</span>' + quotaRings(q, esc) + (q.windows.length || q.pending ? '' : `<small class="muted">${q.trouble ? quotaWhy[q.trouble] : '这个账号没有订阅额度'}</small>`) :
+      `<small class="muted">${API.quotas?.at ? '设备离线，暂时没有额度' : '正在读取额度…'}</small>`;
+  };
+  document.addEventListener('mantle:quotas', meter);
+  quotaTips(API, {esc,agentName});
+  if (agents.length) void quotaRead(API);
   const paint = async () => {
     const device = mode.value.split('|')[0];
     more.hidden = mode.value === 'native';
+    meter();
     changed();
     if (more.hidden || typed || asked === device) return;
     asked = device;
@@ -47,6 +60,7 @@ function executionPicker(target, bot, {agents,hosts}, {API, esc, changed}) {
   cwd.oninput = () => { typed = true; changed() };
   fallback.onchange = changed;
   more.hidden = !was;
+  setTimeout(meter);
   const value = () => {
     const [device_id, agent] = mode.value.split('|');
     return agent ? {kind:'local_agent',device_id,agent,cwd:cwd.value.trim(),fallback:fallback.checked ? 'native' : 'wait'} : {kind:'native',profile:'chat'};

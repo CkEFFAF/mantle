@@ -1,6 +1,6 @@
 /* The file panel and its viewers load when the panel is first shown (m35 §4.5). */
 PN.files=['文件','folder']; P.folder??='<path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>';
-PGROUP.find(g=>g[0]==='管理')[1].push('files');
+PGROUP.unshift(['常用',['files']]);
 let filesWait=null, filesRuntime=null;
 const filesView=()=>filesWait ??= import('/studio/files-panel.js?v=__FILES_PANEL_TAG__').then(m=>{
   document.head.append(Object.assign(document.createElement('link'),{rel:'stylesheet',href:'/studio/files-panel.css?v=__FILES_PANEL_CSS__'}));
@@ -15,7 +15,5 @@ function bindFiles() {
 }
 const filesMainBase=renderMain;
 renderMain=function () { filesMainBase(); bindFiles() };
-document.addEventListener('click',e=>{
-  const b=e.target.closest?.('[data-files-open]');
-  if (b) void filesView().then(v=>v.show(b.dataset.filesOpen || null)).catch(()=>toast('没有加载出来，请重试'));
-});
+LIVE.files=id=>filesView().then(v=>v.show(id || null)).catch(()=>toast('没有加载出来，请重试'));
+document.addEventListener('click',e=>{const b=e.target.closest?.('[data-files-open]');if(b)void LIVE.files(b.dataset.filesOpen)});

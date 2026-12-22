@@ -24,6 +24,8 @@ from mantle.core.fakes import FakeClock
 from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.core.tenancy import TenantContext
 from mantle.gateway.app import create_app
+from mantle.substrate.agents import PostgresAgentStore
+from mantle.substrate.agents_protocol import Adapter
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
 from mantle.substrate.devices_protocol import DeviceLink
@@ -74,7 +76,7 @@ async def test_overview_and_summary(
     ):
         while (db := await app.state.databases.get()) is None:
             await asyncio.sleep(0.01)
-        for path in (OVERVIEW, SUMMARY, PULSE):
+        for path in (OVERVIEW, SUMMARY, PULSE, "/v1/devices/agent-quotas"):
             assert (await owner.get(path)).status_code == 401
         auth = PostgresAuthStore(db)
 
@@ -166,6 +168,52 @@ async def test_overview_and_summary(
         assert now_card["measured"] and now_card["load"]["cpu_pct"] == 12
         assert now_card["load"]["gpus"][0]["util_pct"] == 97 and "extra" not in str(now_card)
         assert asked == [(OWNER.user_id, DEVICE, "system.status")]
+
+        # Plan usage of the agents installed there: the owner's only, and explained when missing.
+        quotas = "/v1/devices/agent-quotas"
+        assert (await guest.get(quotas)).json() == {"items": []}
+        assert (await owner.get(quotas)).json() == {"items": []}
+        installs = PostgresAgentStore(registry_db)
+        await installs.refresh(
+            OWNER,
+            DEVICE,
+            [
+                Adapter(UUID(int=1570 + n), name, tier, None, "ok", there, clock.now())
+                for n, (name, tier, there) in enumerate(
+                    [("claude", "acp", True), ("codex", "acp", False), ("vim", "terminal", True)]
+                )
+            ],
+            clock.now(),
+        )
+        (plan,) = (await owner.get(quotas)).json()["items"]
+        assert (plan["agent"], plan["trouble"], plan["windows"]) == ("claude", "old_client", [])
+
+        async def report(owner_id: UUID, device_id: UUID, op: str, args: dict, **_: object):
+            assert (owner_id, device_id, op, args) == (
+                OWNER.user_id,
+                DEVICE,
+                "agent.quota",
+                {"agent": "claude"},
+            )
+            meter = {"label": "5-hour limit", "window": "PT5H", "usedPercent": 94.4}
+            pools = [{"label": "Plan", "meters": [meter], "email": "x@example.com"}]
+            return ResultPayload(ok=True, data={"supported": True, "pools": pools})
+
+        class QuotaLinks(Links):
+            invoke = staticmethod(report)
+
+            def online(self, owner_id: UUID, device_id: UUID) -> frozenset[str]:
+                return frozenset({"agent.quota.v1"})
+
+        app.state.device_links, app.state.agent_quotas = QuotaLinks(), None
+        found = await owner.get(quotas, params={"device_id": str(DEVICE)})
+        assert found.headers["Cache-Control"] == "no-store" and "example.com" not in found.text
+        (plan,) = found.json()["items"]
+        assert plan["windows"][0]["minutes"] == 300 and plan["windows"][0]["used_percent"] == 94.4
+        assert plan["trouble"] is None and plan["read_at"] and plan["pending"] is False
+        other = await owner.get(quotas, params={"device_id": str(UUID(int=9))})
+        assert other.json() == {"items": []}
+        assert (await guest.get(quotas)).json() == {"items": []}
 
         # An older client cannot report its load; its NVIDIA cards are read with nvidia-smi.
         async with registry_db.tenant_transaction(OWNER) as conn:

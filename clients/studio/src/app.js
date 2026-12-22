@@ -138,12 +138,12 @@ function renderTop(){
   const w=WS[S.ws], n=pendCount();
   document.getElementById('top').innerHTML = `
     <span class="brand"><i>M</i><b>Mantle</b></span>
-    <div class="crumb"><h1>${esc(w.title)}</h1>${w.title===w.name?'':`<span class="muted small">${esc(w.name)}</span>`}${LIVE.on?automationSlot(S.ws,'top'):''}</div>${S.ws==='daily'&&LIVE.on&&DAILY.on&&!DAILY.real?'<span class="pill2" data-sample title="添加第一条自己的内容后，示例会全部换成你的数据">示例内容</span>':''}${S.ws==='learning'?learnTop():''}
+    <div class="crumb"><h1>${esc(w.title)}</h1>${w.title===w.name?'':`<span class="muted small">${esc(w.name)}</span>`}${LIVE.on?automationSlot(S.ws,'top'):''}</div>${S.ws==='daily'&&LIVE.on&&DAILY.on&&!DAILY.real?'<span class="pill2" data-sample title="添加第一条自己的内容后，示例会全部换成你的数据">示例内容</span>':''}${S.ws==='learning'?learnTop():''}${LIVE.on?`<nav class="topnav"><button class="chip" data-side="files" aria-haspopup="menu">${ic('folder',15)}文件</button><button class="chip" data-act="xmWin" data-w="ask">${ic('chat',15)}问一句</button></nav>`:''}
     <button class="chip search" data-act="palette">${ic('search',15)}<span>搜索、打开、运行命令</span><kbd>⌘K</kbd></button>
     <div class="top-right">
       <button class="chip nextchip" data-act="ws" data-ws="daily" hidden></button>
       ${n?`<button class="chip warn" data-act="openPending">${ic('bell',14)}待处理 <b>${n}</b></button>`:''}${S.tasks.length?`<button class="chip" data-act="openTasks"><span class="dot-run"></span>进行中 <b>${S.tasks.length}</b></button>`:''}
-      ${resourceView?.pins()||''}
+      <span class="toppins">${resourceView?.pins()||''}</span>
       <select id="laySel" class="chip laysel" aria-label="切换布局">${Object.keys(PRESETS[S.ws]).map(n=>`<option ${S.layName[S.ws]===n?'selected':''}>${n}</option>`).join('')}${S.layName[S.ws]==='自定义'?'<option selected>自定义</option>':''}</select>
       <button class="chip" data-act="addPanelTop">${ic('plus',15)}面板</button>
     </div>`;
@@ -293,7 +293,7 @@ function renderAsst(){
     body=`<div class="abody scroll">${S.tasks.map(k=>`<div class="item"><div class="top2">${av(k.by,1)}<b style="flex:1">${esc(k.title)}</b><span class="tag ${k.ws==='research'?'r':k.ws==='learning'?'l':'d'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
       <span class="small" style="color:var(${k.wait?'--warn':'--muted'})">${esc(k.st)}</span>${k.p?`<div class="bar"><i style="width:${k.p}%"></i></div>`:''}</div>`).join('')}${LIVE.on?taskLanes():''}</div>`;
   }
-  inner.innerHTML=`<div class="asst-head">${av(cid)}<div class="who"><b>${esc(c.name)}</b><span>${esc(c.st)}</span></div>
+  inner.innerHTML=`<div class="asst-head">${av(cid)}<div class="who"><b>${esc(c.name)}</b><span>${esc(c.st)}<i data-quota-of="${esc(cid)}">${resourceView?.badge(cid)||''}</i></span></div>
       <div class="atabs" role="tablist">${t('chat','对话','chat')}${group?t('people','成员','users','<span class="cnt" data-people-count></span>'):''}${t('pending','待处理','bell',pendCount()?`<span class="badge">${pendCount()}</span>`:'')}${t('tasks','进行中','clock',S.tasks.length?`<span class="cnt">${S.tasks.length}</span>`:'')}</div>
       <button class="iconbtn sm" data-act="asst" aria-label="收起助手" title="收起">${ic('right',16)}</button></div>${body}`;
   comp.hidden = S.atab!=='chat'; sugs.hidden = S.atab!=='chat' || !!inner.querySelector('.ablank');
@@ -312,7 +312,7 @@ P.pin='<path d="M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z"/>';
 P.more='<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>';
 P.pen='<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>';
 P.chart='<path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 5-6"/>';
-S.xm=false; S.xmWin=null; S.pins=load('pins',{ds:false,oc:true,gpu:false}); S.xmQA=[];
+S.xm=false; S.xmWin=null; S.pins={ag:true,oc:true,gpu:true,...load('pins',{})}; S.xmQA=[];
 const apprCount=()=>S.pending.filter(p=>p.kind!=='info').length;
 const infoCount=()=>S.pending.filter(p=>p.kind==='info').length;
 let desk=null;   // desk.js; the face alone until it is here

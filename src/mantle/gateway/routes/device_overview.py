@@ -12,6 +12,7 @@ from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, JsonObject
 from mantle.core.settings import Settings
 from mantle.fabric.links import DeviceLinks
+from mantle.substrate.agents import PostgresAgentStore
 from mantle.substrate.device_activity import PostgresDeviceActivity
 from mantle.substrate.device_activity_protocol import DeviceWork, WorkKind, WorkState
 from mantle.substrate.devices_protocol import Device
@@ -20,6 +21,7 @@ from mantle.substrate.paths import PostgresPathStore
 from mantle.substrate.research_queue import PostgresQueueStore
 from mantle.substrate.shares_protocol import SharedDevice
 
+from ..agent_quotas import QUOTA_FEATURE, QuotaReader, QuotaTrouble, QuotaWindow
 from ..authentication import BrowserPrincipal, identity_database
 from ..conditional import tagged
 from ..device_loads import STATUS_FEATURE, DeviceLoad, GpuLoad, LoadReader, Trouble, way
@@ -339,6 +341,71 @@ async def device_pulse(
         )
 
     return Pulses(items=list(await asyncio.gather(*(pulse(row) for row in own))))
+
+
+class AgentQuota(BaseModel):
+    """What one agent says about its plan; ``trouble`` tells why there is nothing newer."""
+
+    device_id: UUID
+    device: str
+    agent: str
+    windows: list[QuotaWindow] = []
+    read_at: datetime | None = None
+    trouble: QuotaTrouble | None = None
+    pending: bool = False
+
+
+class AgentQuotas(BaseModel):
+    items: list[AgentQuota]
+
+
+@router.get("/agent-quotas", responses=_READ_ERRORS)
+async def agent_quotas(
+    request: Request,
+    response: Response,
+    principal: BrowserPrincipal,
+    store: RegistryDependency,
+    shares: ShareStoreDependency,
+    device_id: Annotated[UUID | None, Query()] = None,
+    fresh: Annotated[bool, Query()] = False,
+) -> AgentQuotas:
+    """Plan usage of the agents on the owner's connected devices, or on one of them."""
+    response.headers["Cache-Control"] = "no-store"
+    state = request.app.state
+    links: DeviceLinks | None = getattr(state, "device_links", None)
+    if links is None:
+        return AgentQuotas(items=[])
+    reader: QuotaReader | None = getattr(state, "agent_quotas", None)
+    if reader is None:
+        reader = state.agent_quotas = QuotaReader(links, state.device_clock, state.device_ids)
+    tenant = principal.tenant()
+    own, _ = await visible_devices(principal, store, shares, state.device_clock.now())
+    installs = PostgresAgentStore(await identity_database(request))
+
+    async def one(row: Device, agent: str, able: bool) -> AgentQuota:
+        found = AgentQuota(device_id=row.id, device=row.name, agent=agent)
+        if not able:
+            found.trouble = "old_client"
+            return found
+        reading = await reader.read(tenant.user_id, row.id, agent, now=fresh)
+        found.pending = reader.pending(row.id, agent)
+        if reading is not None:
+            found.windows, found.read_at = list(reading.windows), reading.taken
+            found.trouble = reading.trouble
+        return found
+
+    wanted = []
+    for row in own:
+        features = links.online(tenant.user_id, row.id)
+        if features is None or device_id not in (None, row.id):
+            continue
+        agents = {
+            i.adapter
+            for i in await installs.installs(tenant, row.id)
+            if i.available and i.tier == "acp"
+        }
+        wanted += [one(row, agent, QUOTA_FEATURE in features) for agent in sorted(agents)]
+    return AgentQuotas(items=list(await asyncio.gather(*wanted)))
 
 
 @router.get("/{device_id}/activity", responses=_READ_ERRORS)

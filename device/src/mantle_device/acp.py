@@ -30,8 +30,8 @@ PROTOCOL_VERSION = 1
 MAX_TEXT = 64 * 1024
 MAX_LINE = 8 * 1024 * 1024
 KNOWN_AGENTS: dict[str, list[str]] = {
-    "claude": ["npx", "-y", "@zed-industries/claude-code-acp"],
-    "codex": ["npx", "-y", "@zed-industries/codex-acp"],
+    "claude": ["npx", "-y", "@agentclientprotocol/claude-agent-acp"],
+    "codex": ["npx", "-y", "@agentclientprotocol/codex-acp"],
     "gemini": ["gemini", "--experimental-acp"],
 }
 
@@ -317,6 +317,28 @@ def _agent_environment(duty: bool, research: dict[str, str] | None) -> dict[str,
     return env
 
 
+async def stop_agent(process: asyncio.subprocess.Process, reader: asyncio.Task[None]) -> None:
+    """End the agent with everything it started, then its reader."""
+    try:
+        if sys.platform != "win32":
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, 9)
+        elif process.returncode is None:
+            import psutil
+
+            with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+                for child in reversed(psutil.Process(process.pid).children(recursive=True)):
+                    with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+                        child.kill()
+            with suppress(ProcessLookupError):
+                process.kill()
+        with suppress(TimeoutError):
+            await asyncio.wait_for(process.wait(), 5)
+    finally:
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
+
+
 async def run_agent(
     command: list[str],
     cwd: Path,
@@ -337,9 +359,6 @@ async def run_agent(
     extra_env: dict[str, str] | None = None,
 ) -> dict[str, object]:
     """Run one prompt turn and return the stop reason, the reply text and the session id."""
-    if sys.platform == "win32":
-        import psutil
-
     if shutil.which(command[0]) is None:
         raise AgentError("not_found", f"{command[0]} is not installed on this device")
     process = await asyncio.create_subprocess_exec(
@@ -421,25 +440,10 @@ async def run_agent(
         raise AgentError("timeout", "The agent did not finish in time") from None
     finally:
         try:
-            if sys.platform != "win32":
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, 9)
-            elif process.returncode is None:
-                with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
-                    for child in reversed(psutil.Process(process.pid).children(recursive=True)):
-                        with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
-                            child.kill()
-                with suppress(ProcessLookupError):
-                    process.kill()
-            with suppress(TimeoutError):
-                await asyncio.wait_for(process.wait(), 5)
+            await stop_agent(process, reader)
         finally:
-            try:
-                reader.cancel()
-                await asyncio.gather(reader, return_exceptions=True)
-            finally:
-                # On Windows a live agent may still hold a read handle.
-                handoff.close()
+            # On Windows a live agent may still hold a read handle.
+            handoff.close()
     from .agents.runner import usage
 
     reply = "".join(client.text)

@@ -33,6 +33,7 @@ from .features import FEATURES as FEATURES
 from .features import advertised_features
 from .files import allowed_roots
 from .local_model import LocalModel
+from .quota import read_quota
 
 # Keep the pre-files.v2 configuration helper available to existing integrations.
 set_allowed = files.set_allowed
@@ -85,6 +86,7 @@ class Operations:
     _stdio: StdioServers = field(default_factory=StdioServers, init=False)
     _guests: guest.GuestJobs = field(default_factory=guest.GuestJobs, init=False)
     _direct: direct.DirectCopies = field(init=False)
+    _quota: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
     relays: relay.Relays = field(init=False)
     sockets: proxy_socket.Sockets = field(init=False)
     _proxy: proxy.LocalProxy = field(init=False)
@@ -146,6 +148,15 @@ class Operations:
             return await asyncio.to_thread(self._files.run, op, args)
         if op == "system.status":
             return await asyncio.to_thread(status.read_status)
+        if op == "agent.quota":
+            settings = agent_settings(self.directory).get(str(args.get("agent", "")))
+            if settings is None:
+                raise OperationError("not_found", "No such agent on this device")
+            async with self._quota:  # One agent process at a time is enough for a meter.
+                try:
+                    return await read_quota(settings[0])
+                except AgentError as error:
+                    raise OperationError(error.code, str(error)) from None
         if op.startswith("transfer."):
             return await self._direct.run(op, args, emit)
         if op.startswith("guest."):

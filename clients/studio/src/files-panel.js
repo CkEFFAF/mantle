@@ -19,7 +19,7 @@ const volume = n => { const units = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; wh
 export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load, save, openPanel, render, renderMgmt, S }) {
   const store = 'files.' + LIVE.uid, kept = load(store, {}) || {};
   const root = Object.assign(document.createElement('div'), { className: 'fp' });
-  let devices = null, device = kept.device || null, places = null, folder = null, entries = [], next = null, turn = 0, problem = null, busy = false;
+  let devices = null, cards = [], picking = false, device = kept.device || null, places = null, folder = null, entries = [], next = null, turn = 0, problem = null, busy = false;
   let order = kept.order || 'name', down = !!kept.down, dots = !!kept.dots, filter = '', found = null;
   let file = null, look = 0, office = null, typing = false;
   const remember = () => save(store, { device, folders: { ...(load(store, {})?.folders), ...(device && folder ? { [device]: folder } : {}) }, order, down, dots });
@@ -36,15 +36,18 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
       const reply = await API.get('/v1/devices/overview');
       if (now !== turn) return;
       devices = reply.items.map(c => c.device).filter(d => !d.shared_by && !d.revoked_at).sort((a, b) => (b.status === 'online') - (a.status === 'online') || a.name.localeCompare(b.name, 'zh-CN'));
-      const pick = devices.find(d => d.id === (wanted || device)) || devices.find(d => d.status === 'online') || devices[0];
+      cards = reply.items;
+      // Opened without saying which device: choose first, unless there is only one.
+      const pick = wanted ? devices.find(d => d.id === wanted) : devices.length === 1 && devices[0];
       busy = false;
+      if (!pick && devices.length) { leave(); picking = true; folder = null; places = null; return paint() }
       if (!pick) { device = null; return paint() }
       await enter(pick.id, path);
     } catch (e) { if (now === turn) { busy = false; problem = why(e); paint() } }
   }
   async function enter(id, path) {
     const now = ++turn, online = devices.find(d => d.id === id)?.status === 'online';
-    leave(); device = id; places = null; folder = null; entries = []; next = null; found = null; filter = ''; problem = online ? null : '设备离线，上线后点刷新。'; busy = online;
+    leave(); picking = false; device = id; places = null; folder = null; entries = []; next = null; found = null; filter = ''; problem = online ? null : '设备离线，上线后点刷新。'; busy = online;
     paint();
     if (!online) return;
     try {
@@ -103,7 +106,7 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
     const steps = [[top, top === '/' ? '/' : top.replace(/\\$/, '')], ...folder.slice(top.length).split(/[\\/]/).filter(Boolean).map(name => [at = join(at, name), name])];
     return `<nav class="fpcrumb" aria-label="当前位置">${steps.map(([path, name], i) => `<button type="button" data-fp-go="${esc(path)}"${i === steps.length - 1 ? ' aria-current="true"' : ''}>${esc(name)}</button>`).join('<i aria-hidden="true">›</i>')}<button type="button" class="iconbtn sm" data-fp="type" aria-label="输入路径" title="输入路径">${ic('pen', 13)}</button></nav>`;
   }
-  const head = () => `<div class="fptop"><select class="field" data-fp-device aria-label="设备">${(devices || []).map(d => `<option value="${d.id}"${d.id === device ? ' selected' : ''}>${esc(d.name)}${d.status === 'online' ? '' : '（离线）'}</option>`).join('')}</select>${
+  const head = () => picking ? '' : `<div class="fptop">${devices?.length > 1 ? `<button type="button" class="iconbtn sm" data-fp="devices" aria-label="选择设备" title="选择设备">${ic('grid', 15)}</button>` : ''}<select class="field" data-fp-device aria-label="设备">${(devices || []).map(d => `<option value="${d.id}"${d.id === device ? ' selected' : ''}>${esc(d.name)}${d.status === 'online' ? '' : '（离线）'}</option>`).join('')}</select>${
     places?.home ? `<button type="button" class="btn sm2" data-fp-go="${esc(places.home)}">主目录</button>` : ''}${(places?.roots || []).slice(0, 8).map(r => `<button type="button" class="btn sm2" data-fp-go="${esc(r)}">${r === '/' ? '整个磁盘' : esc(windows(r) && r.length < 4 ? r.slice(0, 2) + ' 盘' : base(r))}</button>`).join('')}<span class="fpgap"></span>${
     folder ? `<button type="button" class="iconbtn sm" data-fp="dots" aria-pressed="${dots}" aria-label="显示隐藏文件" title="${dots ? '不显示' : '显示'}以点开头的隐藏文件">${ic('eye', 15)}</button>` : ''}<button type="button" class="iconbtn sm" data-fp="refresh" aria-label="刷新" title="刷新">${ic('refresh', 15)}</button></div>`;
   const icon = e => `<span class="fpi">${e.kind === 'dir' ? '<svg viewBox="0 0 28 24" width="28" height="24" class="fpdir"><path d="M2 5a3 3 0 0 1 3-3h5l3 3h10a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z"/><path class="f" d="M2 10h24v9a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z"/></svg>' : fileMark(e.name)}${e.target ? `<i title="指向 ${esc(e.target)}">${ic('link', 10, 2.4)}</i>` : ''}</span>`;
@@ -113,7 +116,15 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
       found ? `<small>${esc(parent(path))}</small>` : ''}</span><span class="fps">${e.kind === 'file' ? volume(e.size) : e.kind === 'dir' ? '—' : '特殊文件'}</span><span class="fpt">${date(e.mtime)}</span></button>${
       e.kind === 'file' ? `<a class="iconbtn sm" href="${esc(address(path))}" download="${esc(e.name)}" aria-label="下载 ${esc(e.name)}" title="下载">${ic('download', 14)}</a>` : '<span class="fpnone"></span>'}</li>`;
   }
+  function chooser() {
+    return `<div class="fpdevs"><h3>选择设备</h3><p>浏览、预览和下载这台设备上的文件</p><ul>${devices.map(d => {
+      const about = cards.find(c => c.device.id === d.id)?.inventory_summary, on = d.status === 'online', last = load(store, {})?.folders?.[d.id];
+      const system = { linux: 'Linux', windows: 'Windows', macos: 'macOS', darwin: 'macOS' }[about?.family?.toLowerCase()] || about?.family;
+      return `<li><button type="button" data-fp-enter="${d.id}"${on ? '' : ' disabled'}><span class="fpdi${on ? ' on' : ''}">${ic('monitor', 18)}</span><span><b>${esc(d.name)}</b><small>${[on ? '在线' : '离线', system && esc(system), last && on && '上次在 ' + esc(last)].filter(Boolean).join(' · ')}</small></span>${on ? '<i aria-hidden="true">›</i>' : ''}</button></li>`;
+    }).join('')}</ul></div>`;
+  }
   function list() {
+    if (picking) return chooser();
     if (places && !places.roots.length) return uiState('empty', '这台设备没有开放文件夹', { icon: 'file', hint: '在设备上运行 mantle device allow /（Windows 用 C:\\），再点刷新。客户端 0.3.0 起默认开放整个文件系统。' });
     if (problem && !folder) return uiState('error', problem, { action: '<button type="button" class="btn sm2" data-fp="refresh">重试</button>' });
     if (!folder) return uiState('loading', '正在读取设备…', { lines: 5 });
@@ -289,13 +300,14 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
     if (!b) return;
     const d = b.dataset;
     if ('fpZoom' in d) return void b.closest('.fpmedia').classList.toggle('full');
+    if (d.fpEnter) return void enter(d.fpEnter);
     if (d.fpGo) return void go(d.fpGo);
     if (d.fpOpen) return void open(d.fpOpen);
     if (d.fpSort) { if (order === d.fpSort) down = !down; else { order = d.fpSort; down = order !== 'name' } remember(); return paint() }
     if (d.fpMode) { file.mode = d.fpMode; root.querySelectorAll('[data-fp-mode]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); return void fill() }
     if (d.fpSheet) { const box = b.closest('.fpsheets'); box.querySelectorAll('[data-sheet]').forEach(x => { x.hidden = x.dataset.sheet !== d.fpSheet }); box.querySelectorAll('[data-fp-sheet]').forEach(x => x.setAttribute('aria-selected', String(x === b))); return }
     ({
-      refresh: () => void (folder && places ? go(folder) : start(device)), up: () => void go(parent(folder)), more: () => void go(folder, next),
+      refresh: () => void (folder && places ? go(folder) : start(device)), devices: () => void start(), up: () => void go(parent(folder)), more: () => void go(folder, next),
       dots() { dots = !dots; remember(); paint() }, type() { typing = true; paint(); root.querySelector('[name=path]').select() }, clear() { found = null; filter = ''; paint() },
       close() { const path = file.path; leave(); paint(); [...root.querySelectorAll('[data-fp-open]')].find(x => x.dataset.fpOpen === path)?.focus() }, again: () => void fill(),
       copy: () => void navigator.clipboard.writeText(file.path).then(() => toast('已复制路径'), () => toast(file.path)),
@@ -325,6 +337,6 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
   void start();
   return {
     mount(slot) { if (root.parentNode !== slot) slot.replaceChildren(root) },
-    show(id, path) { if (S.mg?.s) { S.mg.s = null; renderMgmt() } openPanel('files'); render(); if (id !== device || path) void start(id, path) },
+    show(id, path) { if (S.mg?.s) { S.mg.s = null; renderMgmt() } openPanel('files'); render(); if (!id) void start(); else if (picking || id !== device || path) void start(id, path) },
   };
 }

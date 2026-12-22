@@ -246,3 +246,11 @@ settingsCache.swr(key, load, paint)   // 有缓存先 paint(旧值, {stale:true}
 **读数与刷新（2026-12-22 改）**：占用不要求实时。服务器后台每 5 分钟读一次在线设备，页面打开时每 60 秒读一次，「刷新」按钮带 `?fresh=true` 立即重读（同一设备 3 秒内只问一次）。单次最长等 25 秒（没开常驻模式的多卡机器跑 `nvidia-smi` 要几秒），但接口最多等 4 秒就返回，没答完的设备标 `pending`，页面 3 秒后再取。上次读数保留 30 分钟，返回 `load_at` 供显示「几点更新」；失败时保留旧读数并返回 `load_error`：`no_folder`、`refused`、`no_tool`、`slow`、`failed`、`unreachable`，界面逐条说明怎么办。读数只在内存中，日志只记设备编号和原因码。
 
 **旧客户端的 GPU**：不支持 `system.status.v1`、清单里有 NVIDIA 显卡、且开放了 `shell` 的设备，用固定命令 `nvidia-smi --query-gpu=…` 读取，工作目录依次试该设备允许的前 3 个文件夹，只用作启动位置。设备没有允许任何文件夹时，旧客户端会拒绝执行命令，此时提示在设备上运行 `mantle device allow 文件夹路径` 或更新到 0.2.2。设备排除了显卡信息时不采样。
+
+## 附录 C. Agent 额度、顶栏与文件入口（2026-12-22）
+
+- **额度来源**：设备客户端 0.3.1 起协商 `agent.quota.v1`，操作 `agent.quota {agent}`。客户端启动该 Agent 的 ACP 适配器，调用标准方法 `quota/status`；适配器要先有会话才能回答时，只开一个空会话，不发送任何消息，因此不消耗额度。不读取、不上传登录凭据，返回值只保留额度字段。Claude 与 Codex 需用 `@agentclientprotocol/claude-agent-acp`、`@agentclientprotocol/codex-acp`（旧的 `@zed-industries/*` 已停止维护且不报告额度），客户端默认命令已换成新包。
+- **接口**：`GET /v1/devices/agent-quotas?device_id=&fresh=` 返回本人在线设备上可用的 ACP Agent，每项有 `windows[]`（所属额度、名称、时长分钟数、已用百分比、重置时间）、`read_at`、`pending` 与 `trouble`（`old_client`、`unsupported`、`slow`、`failed`、`unreachable`）。只在页面需要时读取：同一 Agent 5 分钟内不重复问，`fresh=true` 至少间隔 20 秒；接口最多等 4 秒，未答完标 `pending`。读取失败保留上次读数，12 小时后作废。读数只在进程内存中。
+- **显示**：选择执行方式时、由设备上的 Agent 回答的 Bot 对话标题处，各有「5h」「周」两个圆环，悬停、聚焦或点击显示每个窗口的百分比与重置时间；80% 起变橙，95% 起变红。资源面板「额度与模型」列出每个 Agent，可隐藏、排序、钉到顶栏。
+- **顶栏**：工作面名称右侧放「文件」「问一句」，右侧默认钉住 Agent 额度、OpenCode Go 额度和 GPU 空闲数；没有数据的不占位置。
+- **文件入口**：顶栏「文件」先列出设备，点哪台就在文件面板打开哪台。「+ 面板」菜单里归入「常用」。直接打开文件面板时先选设备（只有一台时跳过），面板左上角可返回设备列表。

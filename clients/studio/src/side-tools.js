@@ -155,9 +155,19 @@ export function mountSide(host) {
       add(botOf(cid)?.status === 'paused' ? 'play' : 'pause', botOf(cid)?.status === 'paused' ? '恢复' : '暂停', () => pause(cid));
       add('x', '移出工作面', () => leave(cid));
     }
+    drop(button, acts);
+  }
+  // Files start with the question which device.
+  async function filesMenu(button) {
+    if (!items) items = await API.get('/v1/devices/pulse').then(r => r.items, () => null);
+    if (!items?.length) return LIVE.files();
+    drop(button, items.map(d => ({ icon: 'monitor', name: esc(d.name) + (d.health === 'offline' ? '<small>离线</small>' : ''), off: d.health === 'offline', run: () => LIVE.files(d.id) })));
+  }
+  function drop(button, acts) {
+    document.getElementById('sidemenu')?.remove();
     const at = button.getBoundingClientRect(), box = document.createElement('div');
     box.id = 'sidemenu'; box.className = 'sdmenu'; box.setAttribute('role', 'menu'); box.setAttribute('aria-label', button.getAttribute('aria-label'));
-    box.innerHTML = acts.map((a, i) => `<button role="menuitem" data-i="${i}">${ic(a.icon, 15)}${a.name}</button>`).join('');
+    box.innerHTML = acts.map((a, i) => `<button role="menuitem" data-i="${i}"${a.off ? ' disabled' : ''}>${ic(a.icon, 15)}${a.name}</button>`).join('');
     document.body.appendChild(box);
     box.style.left = Math.min(at.left, innerWidth - box.offsetWidth - 8) + 'px';
     box.style.top = Math.max(8, Math.min(at.bottom + 4, innerHeight - box.offsetHeight - 8)) + 'px';
@@ -167,12 +177,12 @@ export function mountSide(host) {
     addEventListener('pointerdown', away, true);
     box.addEventListener('click', event => { const b = event.target.closest('[data-i]'); if (b) { close(); acts[+b.dataset.i].run() } });
     box.addEventListener('keydown', event => {
-      const list = [...box.children], i = list.indexOf(document.activeElement);
+      const list = [...box.querySelectorAll(':enabled')], i = list.indexOf(document.activeElement);
       if (event.key === 'Escape') { event.stopPropagation(); close(); button.focus() }
       else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); list.at((i + (event.key === 'ArrowDown' ? 1 : -1)) % list.length).focus() }
       else if (event.key === 'Tab') close();
     });
-    box.firstElementChild.focus();
+    box.querySelector(':enabled')?.focus();
   }
 
   // Commands ----------------------------------------------------------------------------------
@@ -295,6 +305,7 @@ export function mountSide(host) {
   function act(button) {
     const what = button.dataset.side;
     if (what === 'menu') return menu(button);
+    if (what === 'files') return void filesMenu(button);
     if (what === 'device') { const id = button.dataset.id; if (!open.delete(id)) open.add(id); paintDevices() }
   }
   paintDevices(); void readDevices();
