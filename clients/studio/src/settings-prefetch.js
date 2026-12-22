@@ -63,3 +63,37 @@ function prefetchSettings(section) {
   document.addEventListener('focusin', over);
   document.addEventListener('touchstart', over, {passive:true});
 }
+
+/* 设置导航上的计数：打开设置时读一次，没变就是 304。只用于提示，失败时不显示。 */
+const settingsMarks = {uid:null, etag:'', at:0, data:null};
+function settingsMark(key, scope) {
+  const d = settingsMarks.uid === LIVE.uid && settingsMarks.data;
+  if (!d) return '';
+  const bad = (n, label) => n > 0 ? `<em class="bad" title="${label}" aria-label="${label}">${n}</em>` : '';
+  if (key === 'models') return bad(d.model_accounts_invalid, `${d.model_accounts_invalid} 个模型账号失效`);
+  if (key === 'channels' && scope === 'all') return bad(d.channels_failing, `${d.channels_failing} 个通道发送失败`);
+  if (key === 'account' && d.devices_total) return `<em title="在线设备 / 全部设备" aria-label="${d.devices_total} 台设备，${d.devices_online} 台在线">${d.devices_online}/${d.devices_total}</em>`;
+  if (key === 'usage' && scope === 'all' && d.usage_pct >= 80) return `<em class="bad" title="已用到上限的 ${d.usage_pct}%">${d.usage_pct}%</em>`;
+  return '';
+}
+async function settingsMarksLoad() {
+  const m = settingsMarks, uid = LIVE.uid;
+  if (!LIVE.on || !uid || m.uid === uid && Date.now() - m.at < 60000) return;
+  if (m.uid !== uid) Object.assign(m, {uid, etag:'', data:null});
+  m.at = Date.now();
+  try {
+    const r = await fetch('/v1/settings/summary', {credentials:'same-origin', cache:'no-store', redirect:'error',
+      headers:{Accept:'application/json', ...(m.etag ? {'If-None-Match':m.etag} : {})}});
+    if (!r.ok) return;
+    const data = await r.json();
+    if (LIVE.uid !== uid || m.uid !== uid || !Number.isSafeInteger(data?.devices_total)) return;
+    Object.assign(m, {data, etag:r.headers.get('ETag') || ''});
+    for (const button of document.querySelectorAll('#mgmt .mgnav [data-act="mOpen"]')) {
+      button.querySelector('em')?.remove();
+      button.insertAdjacentHTML('beforeend', settingsMark(button.dataset.s, S.mg.ws));
+    }
+  } catch { /* 只是提示，下次打开再读 */ }
+}
+document.addEventListener('click', e => {
+  if (e.target?.closest?.('[data-act="mOpen"]')) queueMicrotask(settingsMarksLoad);
+});

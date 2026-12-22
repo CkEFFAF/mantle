@@ -51,62 +51,44 @@ async function optional(get, path) {
   }
 }
 
-async function deviceList(get, active) {
-  const rows = new Map();
-  const cursors = new Set();
-  let cursor = null;
-  do {
-    if (!active()) return [];
-    const query = new URLSearchParams({ limit: '100' });
-    if (cursor) query.set('cursor', cursor);
-    const page = await get('/v1/devices?' + query);
-    if (!Array.isArray(page?.items)) throw new Error('Invalid device page');
-    for (const row of page.items) {
-      if (isId(row?.id) && nonempty(row.name)) rows.set(row.id, row);
-    }
-    cursor = page.next_cursor;
-    if (cursor != null && (!isId(cursor) || cursors.has(cursor))) {
-      throw new Error('Invalid device cursor');
-    }
-    cursors.add(cursor);
-  } while (cursor);
-  return [...rows.values()].filter(row => !row.revoked_at);
-}
+const overviewHeld = { owner: null, etag: '', devices: null };
 
-async function loadDevices(get, active) {
+// One request for every card. Unchanged answers come back as 304 and keep the devices in hand.
+async function loadDevices(owner) {
+  if (overviewHeld.owner !== owner) Object.assign(overviewHeld, { owner, etag: '', devices: null });
+  const headers = { Accept: 'application/json' };
+  if (overviewHeld.etag) headers['If-None-Match'] = overviewHeld.etag;
   try {
-    const rows = await deviceList(get, active);
-    if (!rows.length || !active()) return [];
-    const graph = rows.some(row => !row.shared_by) ? await optional(get, '/v1/devices/graph') : null;
-    const nodes = new Map(Array.isArray(graph?.devices)
-      ? graph.devices.filter(node => isId(node?.id)).map(node => [node.id, node])
-      : []);
-    const readable = rows.filter(canReadInventory);
-    const inventories = new Map();
-    // Inventory is one request per eligible device. Bound concurrent requests on large lists.
-    for (let offset = 0; offset < readable.length && active(); offset += 8) {
-      await Promise.all(readable.slice(offset, offset + 8).map(async row => {
-        const inventory = await optional(get, '/v1/devices/' + row.id + '/inventory');
-        inventories.set(row.id, { sharedBy: row.shared_by, inventory });
-      }));
-    }
-    // Ownership and share permissions can change while topology and inventory are loading.
-    const current = await deviceList(get, active);
-    return current.map(row => {
-      const received = inventories.get(row.id);
-      const inventory = received && received.sharedBy === row.shared_by && canReadInventory(row)
-        ? received.inventory : null;
-      const node = nodes.get(row.id);
-      const links = !row.shared_by && row.status === 'online' && node?.online && node.relay &&
-          Array.isArray(graph?.links) ? graph.links.filter(link =>
-          link?.from_device === row.id && link.to_device === null && link.kind === 'ssh' &&
-          isId(link.id) && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(link.alias)) : [];
-      return { row, inventory, node, links };
+    const response = await fetch('/v1/devices/overview', {
+      method: 'GET', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error', headers,
     });
+    if (response.status === 304 && overviewHeld.devices) return overviewHeld.devices;
+    if (!response.ok) throw Object.assign(new Error('Request failed'), { status: response.status });
+    const body = await response.json();
+    if (!Array.isArray(body?.items)) throw new Error('Invalid device overview');
+    const devices = body.items.filter(item => isId(item?.device?.id) && nonempty(item.device.name) && !item.device.revoked_at).map(cardOf);
+    if (overviewHeld.owner === owner) Object.assign(overviewHeld, { etag: response.headers.get('ETag') || '', devices });
+    return devices;
   } catch (error) {
     if (error?.status === 401) throw error;
     return null;
   }
+}
+
+function cardOf({ device: row, health, flags, route: node, links, inventory_summary: seen }) {
+  const relay = !row.shared_by && row.status === 'online' && node?.online && node.relay && Array.isArray(links);
+  return {
+    row, node, health, flags: Array.isArray(flags) ? flags : [],
+    // Checked again here, although the server already leaves it out.
+    inventory: seen && canReadInventory(row) ? { data: {
+      system: { family: seen.family, version: seen.os_version, architecture: seen.architecture },
+      processor_memory: { ram_bytes: seen.ram_bytes, model: seen.cpu_model },
+      accelerators: { gpus: seen.gpus },
+      agents_models: Object.fromEntries((seen.agents || []).map(name => [name, true])),
+    } } : null,
+    links: relay ? links.filter(link => link?.from_device === row.id && link.to_device === null &&
+      link.kind === 'ssh' && isId(link.id) && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(link.alias)) : [],
+  };
 }
 
 function routeLabel(device) {
@@ -119,8 +101,7 @@ function routeLabel(device) {
 
 function inventoryFields(inventory) {
   const data = inventory?.data;
-  const excluded = new Set(Array.isArray(inventory?.excluded) ? inventory.excluded : []);
-  const category = key => excluded.has(key) ? null : data?.[key];
+  const category = key => data?.[key];
   const system = category('system');
   const processor = category('processor_memory');
   const accelerators = category('accelerators')?.gpus;
@@ -179,13 +160,17 @@ function bindGpu(root, shell, active) {
 function renderCard(device, { ic, esc }) {
   const { row, inventory } = device;
   const { os, hw, tags, gpuLine, hostLine } = inventoryFields(inventory);
-  const online = row.status === 'online';
+  const online = row.status === 'online', unstable = device.health === 'unstable';
   const seen = typeof row.last_seen_at === 'string' ? Date.parse(row.last_seen_at) : NaN;
   const name = esc(row.name);
   const route = routeLabel(device);
   const family = inventory?.data?.system?.family;
   const icon = gpuLine ? 'bolt' : family === 'linux' ? 'db' : 'monitor';
   if (row.shared_by) tags.unshift(row.permissions?.['device.manage'] === true ? '共享 · 可管理' : '共享');
+  if (device.flags.includes('cert_expiring')) {
+    const days = Math.ceil((Date.parse(row.certificate_expires_at) - Date.now()) / 86400000);
+    if (Number.isFinite(days)) tags.unshift(days > 0 ? '证书 ' + days + ' 天后到期' : '证书已到期');
+  }
   const seenText = Number.isFinite(seen)
     ? `<small class="dvseen" title="最后心跳 ${esc(dateTime.format(seen))}"> · 最后心跳 ${esc(relativeTime(seen))}</small>` : '';
   const kv = (label, value, title) => value
@@ -196,7 +181,7 @@ function renderCard(device, { ic, esc }) {
     Number.isFinite(seen) ? ['最后心跳', esc(dateTime.format(seen))] : null,
     ['设备 ID', `<code>${esc(row.id.slice(0, 8))}</code>`],
   ].filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
-  return `<div class="v5dev dvcard ${online ? '' : 'off'}"><div class="v5dh"><span class="v5di${online ? ' on' : ''}">${ic(icon,16)}</span><div class="v5dn"><b title="${name}">${name}</b><span class="v4st ${online ? 'on' : ''}"><i></i>${online ? '在线' : '离线'}${seenText}</span></div><button class="iconbtn sm" type="button" aria-controls="info-${row.id}" aria-expanded="false" aria-label="管理 ${name}">${ic('gear',14)}</button></div>
+  return `<div class="v5dev dvcard ${online || unstable ? '' : 'off'}"><div class="v5dh"><span class="v5di${online ? ' on' : ''}">${ic(icon,16)}</span><div class="v5dn"><b title="${name}">${name}</b><span class="v4st ${online ? 'on' : unstable ? 'weak' : ''}"><i></i>${online ? '在线' : unstable ? '连接不稳' : '离线'}${seenText}</span></div><button class="iconbtn sm" type="button" aria-controls="info-${row.id}" aria-expanded="false" aria-label="管理 ${name}">${ic('gear',14)}</button></div>
     <dl class="v5kv">${kv('系统', os || UNAVAILABLE)}${gpuLine ? kv('GPU', gpuLine, hw) : ''}${kv(gpuLine ? '主机' : '硬件', (gpuLine ? hostLine : hw) || UNAVAILABLE, hw)}<dt>网络</dt><dd>${route}</dd></dl>
     <dl id="info-${row.id}" class="v5kv dvinfo" hidden>${detail}</dl>
     ${online && !row.shared_by ? '<div data-account-gpu="' + row.id + '"></div>' : ''}
@@ -240,7 +225,7 @@ export function installAccountDevices(shell) {
         const [mfa, signedIn, devices] = await Promise.all([
           optional(get, '/v1/me/mfa'),
           optional(get, '/v1/me/sessions'),
-          loadDevices(get, active),
+          loadDevices(identity),
         ]);
         if (!active()) return;
         await verifyIdentity(get, identity);
@@ -253,7 +238,9 @@ export function installAccountDevices(shell) {
         passkeys.textContent = Array.isArray(mfa?.passkeys) ? `${mfa.passkeys.length} 个通行密钥` : '无法读取通行密钥';
         sessions.textContent = Array.isArray(signedIn) ? `${signedIn.length} 个有效会话` : '无法读取会话';
         devicePanel.querySelector?.('[data-account-refreshing]')?.remove();
+        let painted;
         function paint(items) {
+          painted = items;
           currentLinks = items?.flatMap(device => device.links) || [];
           if (items) items = [...items].sort(deviceOrder);
           cache = items ? { owner: identity, items, passkeys: passkeys.textContent, sessions: sessions.textContent } : null;
@@ -289,10 +276,10 @@ export function installAccountDevices(shell) {
           if (document.visibilityState === 'visible') {
             try {
               await verifyIdentity(get, identity);
-              const rows = await loadDevices(get, active);
+              const rows = await loadDevices(identity);
               if (!active()) return;
               await verifyIdentity(get, identity);
-              if (active()) paint(rows);
+              if (active() && (!rows || rows !== painted)) paint(rows);
             } catch {
               if (active()) {
                 detach?.();

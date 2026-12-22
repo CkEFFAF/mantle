@@ -15,7 +15,7 @@ from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.fabric.paths import SERVER, Edge, best_path
 from mantle.runtime.devices import DeviceOffline, DeviceView
 from mantle.substrate.devices import PostgresDeviceRegistry
-from mantle.substrate.devices_protocol import EnrollmentHints, EnrollmentRelay
+from mantle.substrate.devices_protocol import Device, EnrollmentHints, EnrollmentRelay
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.paths import PostgresPathStore
 from mantle.substrate.paths_protocol import LinkConflict, LinkMissing, LinkStatus, PathLink
@@ -82,21 +82,29 @@ async def _source(
 async def _owned(request: Request, ctx: TenantContext) -> dict[UUID, DeviceView]:
     db = await identity_database(request)
     registry = PostgresDeviceRegistry(db, PostgresEventLog(db, request.app.state.work_clock))
-    sessions = getattr(request.app.state, "device_links", None)
     cursor = None
     views: dict[UUID, DeviceView] = {}
     while True:
         page = await registry.list_devices(ctx, limit=100, before=cursor)
-        for device in page:
-            if device.revoked_at or device.owner_id != ctx.user_id:
-                continue
-            features = sessions.online(ctx.user_id, device.id) if sessions else None
-            views[device.id] = DeviceView(
-                device.id, device.name, features is not None, features or frozenset()
-            )
+        views |= device_views(request, ctx, page)
         if len(page) < 100:
             return views
         cursor = page[-1].id
+
+
+def device_views(
+    request: Request, ctx: TenantContext, devices: list[Device]
+) -> dict[UUID, DeviceView]:
+    sessions = getattr(request.app.state, "device_links", None)
+    views: dict[UUID, DeviceView] = {}
+    for device in devices:
+        if device.revoked_at or device.owner_id != ctx.user_id:
+            continue
+        features = sessions.online(ctx.user_id, device.id) if sessions else None
+        views[device.id] = DeviceView(
+            device.id, device.name, features is not None, features or frozenset()
+        )
+    return views
 
 
 def _target(row: PathLink, views: dict[UUID, DeviceView]) -> UUID | None:
@@ -159,6 +167,12 @@ async def graph(request: Request, principal: BrowserPrincipal) -> GraphView:
     ctx = principal.tenant()
     views = await _owned(request, ctx)
     rows = await PostgresPathStore(await identity_database(request)).links(ctx)
+    return topology(request, ctx, views, rows)
+
+
+def topology(
+    request: Request, ctx: TenantContext, views: dict[UUID, DeviceView], rows: list[PathLink]
+) -> GraphView:
     links: DeviceLinks | None = getattr(request.app.state, "device_links", None)
     verified = {
         r.id

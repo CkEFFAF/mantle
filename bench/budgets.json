@@ -36,6 +36,7 @@
   },
   "context_compile_p95_ms": 150,
   "wake_packet_p95_ms": 150,
+  "device_overview_100_p95_ms": 80,
   "bot_sidebar_p95_ms": 300,
   "bot_sidebar_refresh_p95_ms": 200,
   "permission_evaluate_p95_ms": 2,

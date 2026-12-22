@@ -85,11 +85,12 @@ settingsCache.swr(key, load, paint)   // 有缓存先 paint(旧值, {stale:true}
 - 写操作（保存模型账户、改通道等）成功后，**用服务器响应更新缓存**，不再重新请求整页。
 - 适用页面：模型、通道、连接器、资料库、用量、记忆、自动化、管理员用户列表。各页的 `mount()` 接收 `cache` 参数。
 
-### 2.4 第三层：服务器（待开发）
+### 2.4 第三层：服务器（(a)(c)(d) 已完成，(b) 待开发）
 
 **(a) 设备概览聚合接口**：`GET /v1/devices/overview`
 
 - 一次返回当前用户可见的全部设备：`{items:[{device, route, inventory_summary, gpu, current_job}], etag}`。
+- **落地说明（2026-12-22）**：`src/mantle/gateway/routes/device_overview.py`。ETag 放在响应头，不放在正文；在线设备的 `last_seen_at` 不计入 ETag，心跳正常时返回 304。`links` 随卡片返回（中继配对要用）。`gpu` 仍由现有的 GPU 面板数据提供，`current_job`、`flags: outdated`、「5 分钟内重连 ≥ 3 次」没有可靠的数据来源，未返回。每类设备最多 500 台。
 - 权限过滤在服务器端完成，规则沿用前端现有逻辑：共享设备没有 `device.manage` 权限时不返回清单；路线只对自己的设备计算。
 - `inventory_summary` 只包含卡片需要的字段：`os`、`gpus:[{model, vram_gb}]`、`ram_bytes`、`cpu_model`、`agents:[…]`、`engines:[…]`（0013 §8.1）。完整清单仍走 `/inventory`，在打开管理抽屉时按需读取。
 - 支持 `ETag` / `If-None-Match`，内容未变时返回 `304`。
@@ -215,8 +216,8 @@ settingsCache.swr(key, load, paint)   // 有缓存先 paint(旧值, {stale:true}
 | UX-01 | `uiState` / `uiAuto` 与三个工作面的空状态、加载态 | ✅ 分支 `ui/states-devices` |
 | UX-02 | 设置模块预取；设备页卡片 v2、骨架屏、会话缓存 | ✅ 分支 `ui/states-devices` |
 | UX-03 | 通用 `settingsCache`，推广到其余设置页 | ⬜ |
-| UX-04 | `GET /v1/devices/overview` + ETag；`GET /v1/settings/summary` | ⬜ |
+| UX-04 | `GET /v1/devices/overview` + ETag；`GET /v1/settings/summary` | ✅ 见 §2.4 |
 | UX-05 | `WS /v1/ws` 设备与设置事件，替代 30 秒轮询 | ⬜ |
 | UX-06 | 设备管理抽屉五个页签、状态细化、正在执行 | ⬜ |
 | W-10 | 设备远程控制（终端 / 浏览器 / 桌面 / USB 手机） | ⬜ 随设备协议升级 |
-| — | Caddy 静态资源 `immutable` 缓存头 | ⬜ 部署配置 |
+| — | Caddy 静态资源 `immutable` 缓存头 | 配置已写入 `docs/deploy/studio.md`，待在服务器上应用 |

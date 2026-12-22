@@ -45,13 +45,12 @@ globalThis.fetch = async (path, options) => {
   }
   const fixtures = {
     '/v1/me': {user_id:owner}, '/v1/me/mfa': {passkeys:[]}, '/v1/me/sessions': [{}],
-    '/v1/devices?limit=100': {items:[{id:device,name:'测试工作站',status:'online',client_version:'0.1'}]},
-    '/v1/devices/graph': {devices:[{id:device,online:true,relay:true,path:[device]}], links:[
+    '/v1/devices/overview': {items:[{device:{id:device,name:'测试工作站',status:'online',client_version:'0.1'}, health:'online', flags:[],
+      inventory_summary:{gpus:[{model:'GPU-A'},{model:'GPU-A'}],agents:[]}, route:{id:device,online:true,relay:true,path:[device]}, links:[
       {id:id(4),from_device:device,kind:'ssh',to_device:null,alias:'test-relay'},
       {id:id(5),from_device:device,kind:'ssh',to_device:id(7),alias:'bound'},
       {id:id(6),from_device:device,kind:'ssh',to_device:null,alias:'invalid"' },
-    ]},
-    ['/v1/devices/'+device+'/inventory']: {data:{accelerators:{gpus:[{model:'GPU-A'},{model:'GPU-A'}]}}},
+    ]}]},
   };
   assert.ok(path in fixtures);
   return Response.json(fixtures[path]);
