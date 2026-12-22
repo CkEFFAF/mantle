@@ -6,7 +6,7 @@ const KINDS = { task: 'Bot 任务', experiment: '实验', transfer: '文件传�
 const OPS = { 'files.read': '读取文件', 'files.write': '读写文件', shell: '运行命令', agent: '运行本地 Agent' };
 const ABILITIES = { 'files.read': '浏览和读取文件', 'files.v2': '浏览和读写文件', 'shell.exec': '运行命令', 'compute.job': '后台作业', 'scheduler.slurm': 'Slurm 集群', 'desktop.view': '有桌面环境',
   'relay.v1': '为内网设备中继', 'model.complete': '本地模型', 'gpu.worker': 'GPU 实验', 'paper.parse': '解析论文' };
-const CLIENT = '0.2.1';
+const CLIENT = '0.2.2';
 const older = version => { const [a, b] = [version, CLIENT].map(v => v.split('.').map(Number)), i = a.findIndex((n, k) => n !== b[k]); return i >= 0 && a[i] < b[i] };
 const HEALTH = { ok: '可用', degraded: '部分可用', unavailable: '不可用' };
 const PRESETS = { view: '只看状态', use: '可以运行任务', full: '完全使用' };

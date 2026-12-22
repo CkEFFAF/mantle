@@ -5,7 +5,7 @@ let chatLoading=null;
 const chatView=()=>chatLoading ??= import('/studio/group-chat.js?v=__CHAT_TAG__').then(m=>{
   document.head.append(Object.assign(document.createElement('link'),{rel:'stylesheet',href:'/studio/group-chat.css?v=__CHAT_CSS__'}));
   LIVE.chat=m.mountChat({LIVE,S,WS,BOT,API,esc,ic,av,toast,vModal,uiState,hhmm,load,save,stepped,convId,loadMessages,
-    reloadWorkspaces,renderAsst:()=>renderAsst(),renderSide:()=>renderSide()});
+    reloadWorkspaces,workspaceSave,renderAsst:()=>renderAsst(),renderSide:()=>renderSide()});
   renderAsst();
   return LIVE.chat;
 }).catch(err=>{chatLoading=null;throw err});

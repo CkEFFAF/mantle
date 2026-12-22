@@ -12,7 +12,7 @@ const checks=[
   'research-auto','research-edit','research-stops','research-notices','research-audit','research-knowledge',
   'research-permissions','research-record-edit','research-subscription','research-tabs',
   'research-evaluations','research-resources','research-gpu','research-reminders','workspaces','automation','memory-access','memory-audit','connectors',
-  'account-manage','account-pairing','group-chat',
+  'account-manage','account-pairing','group-chat','sidebar',
 ]
 const env={...process.env}
 for (const key of ['MANTLE_E2E_USER','MANTLE_E2E_PASS','MANTLE_E2E_BASE']) delete env[key]

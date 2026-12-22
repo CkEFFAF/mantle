@@ -699,6 +699,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/bots/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Draft Bot
+         * @description Write a bot from a description. Nothing is created until the owner sends the plan back.
+         */
+        post: operations["draft_bot_v1_bots_draft_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/bots/{bot_id}": {
         parameters: {
             query?: never;
@@ -2174,6 +2194,26 @@ export interface paths {
         };
         /** Device Overview */
         get: operations["device_overview_v1_devices_overview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/devices/pulse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Device Pulse
+         * @description How the owner's devices are doing right now, for the sidebar.
+         */
+        get: operations["device_pulse_v1_devices_pulse_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -10230,6 +10270,28 @@ export interface components {
             /** Tools */
             tools: string[];
         };
+        /**
+         * BotPlan
+         * @description A proposal. Nothing exists until the owner creates it.
+         */
+        BotPlan: {
+            /** Instructions */
+            instructions: string;
+            /** Name */
+            name: string;
+            /** Questions */
+            questions?: components["schemas"]["Short"][];
+            /** Starters */
+            starters?: components["schemas"]["Short"][];
+            /** @default  */
+            style: components["schemas"]["Short"];
+            /** @default  */
+            summary: components["schemas"]["Short"];
+            /** Template */
+            template: string;
+            /** Workspace */
+            workspace?: string | null;
+        };
         /** BotReply */
         BotReply: {
             /** Allowed Devices */
@@ -11303,6 +11365,11 @@ export interface components {
             projects?: string[];
             /** Slug */
             slug: string;
+            /**
+             * Style
+             * @default
+             */
+            style: string;
             /** Template */
             template: string;
         };
@@ -11800,6 +11867,17 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** DescribeBot */
+        DescribeBot: {
+            current?: components["schemas"]["BotPlan"] | null;
+            /**
+             * Feedback
+             * @default
+             */
+            feedback: string;
+            /** Prompt */
+            prompt: string;
+        };
         /** Destination */
         Destination: {
             /** Link */
@@ -12027,6 +12105,24 @@ export interface components {
              * @default 0
              */
             vram_gb: number;
+        };
+        /**
+         * DeviceLoad
+         * @description What the device client measured. The device wrote it, so it is checked and bounded.
+         */
+        DeviceLoad: {
+            /** Cpu Pct */
+            cpu_pct?: number | null;
+            /** Disk Total Bytes */
+            disk_total_bytes?: number | null;
+            /** Disk Used Bytes */
+            disk_used_bytes?: number | null;
+            /** Gpus */
+            gpus?: components["schemas"]["GpuLoad"][];
+            /** Mem Total Bytes */
+            mem_total_bytes?: number | null;
+            /** Mem Used Bytes */
+            mem_used_bytes?: number | null;
         };
         /** DeviceOverview */
         DeviceOverview: {
@@ -13547,6 +13643,24 @@ export interface components {
         GpuBody: {
             /** Gpus */
             gpus: components["schemas"]["GpuSample"][];
+        };
+        /** GpuLoad */
+        GpuLoad: {
+            /** Index */
+            index: number;
+            /** Mem Total Mb */
+            mem_total_mb?: number | null;
+            /** Mem Used Mb */
+            mem_used_mb?: number | null;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /** Temp C */
+            temp_c?: number | null;
+            /** Util Pct */
+            util_pct?: number | null;
         };
         /** GpuModel */
         GpuModel: {
@@ -17219,6 +17333,29 @@ export interface components {
             /** Preview Digest */
             preview_digest: string;
         };
+        /** Pulse */
+        Pulse: {
+            /** Gpu Models */
+            gpu_models: string[];
+            health: components["schemas"]["Health"];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Job */
+            job: string | null;
+            load: components["schemas"]["DeviceLoad"] | null;
+            /** Measured */
+            measured: boolean;
+            /** Name */
+            name: string;
+        };
+        /** Pulses */
+        Pulses: {
+            /** Items */
+            items: components["schemas"]["Pulse"][];
+        };
         Quantity: number;
         Question: string;
         /** QuestionBody */
@@ -18528,6 +18665,7 @@ export interface components {
             shared_by: string;
             status: components["schemas"]["DeviceStatus"];
         };
+        Short: string;
         /** Sidebar */
         Sidebar: {
             /**
@@ -25475,6 +25613,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BotReply"];
+                };
+            };
+            /** @description Authentication or recent confirmation required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Permission or CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Bot unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Slug taken or the bot changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid bot */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Bot storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    draft_bot_v1_bots_draft_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DescribeBot"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotPlan"];
                 };
             };
             /** @description Authentication or recent confirmation required */
@@ -33599,6 +33815,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeviceOverview"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid device or paging parameters */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    device_pulse_v1_devices_pulse_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Pulses"];
                 };
             };
             /** @description Authentication required */

@@ -34,3 +34,10 @@
 .botw{display:flex;gap:4px;flex-wrap:wrap;align-items:center;min-width:90px}.botm{display:flex;flex-direction:column;gap:1px;min-width:0}.botm>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.botm svg{vertical-align:-2px}.bota{display:flex;gap:6px;justify-content:flex-end}.botnone{padding:16px;margin:0}
 @media (max-width:1000px){.mgin .botr{grid-template-columns:minmax(0,1fr) auto}.bota{justify-content:flex-end}}
 .sgroup+.sgroup:has(>.botl){margin-top:20px}
+/* describing a new bot */
+[data-build]{display:flex;flex-direction:column;gap:10px}.bbideas,.bbgo{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.bbgo{gap:14px}.bbgo .btn svg,.bbmore .btn svg{vertical-align:-2px}
+.bbhead{display:flex;gap:10px;align-items:center;padding:10px 12px;border-radius:12px;background:var(--accent-soft)}.bbhead small{display:block}.bbrow{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.bbmore{padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-size:13px}.bbmore ul{margin:4px 0 8px;padding-left:18px;color:var(--muted);line-height:1.6}.bbmore>div{display:flex;gap:6px}.bbmore .field{flex:1;min-width:0;height:32px}
+.bbwait{display:flex;flex-direction:column;align-items:center;gap:6px;padding:32px 0}
+@media (max-width:760px){.bbrow{grid-template-columns:1fr}}
+[data-build] textarea.field{height:auto}.bbhead .av{background:var(--surface)}

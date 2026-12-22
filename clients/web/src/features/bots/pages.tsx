@@ -48,6 +48,7 @@ export function CreateBotForm({ onCreated, project }: { onCreated?: (bot: Bot) =
       name: name.trim(), slug: slug ?? suggestedSlug, template: selected,
       ...(project ? { projects: [project] } : {}),
       instructions: String(form.get('instructions') ?? '').trim(),
+      style: '',
     }
     if (!body.name || !body.slug || !body.template) return
     void create.action(async () => {

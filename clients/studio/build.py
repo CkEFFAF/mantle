@@ -54,6 +54,7 @@ def main() -> None:
         "live.js",
         "workspaces.js",
         "chat-loader.js",
+        "side-loader.js",
         "automation.js",
         "connector-loader.js",
         "channel-loader.js",
@@ -168,6 +169,10 @@ def main() -> None:
         live = live.replace(mark, tag(text))
     (DIST / "group-chat.css").write_text(chat_css, encoding="utf-8", newline="\n")
     live = live.replace("__CHAT_CSS__", tag(chat_css))
+    for name, mark in (("side-tools.js", "__SIDE_TAG__"), ("side-tools.css", "__SIDE_CSS__")):
+        text = (ROOT / "src" / name).read_text(encoding="utf-8")
+        (DIST / name).write_text(text, encoding="utf-8", newline="\n")
+        live = live.replace(mark, tag(text))
     editor = (ROOT / "src/bot-editor.js").read_text(encoding="utf-8")
     editor += "\n" + (ROOT / "src/bot-capabilities.js").read_text(encoding="utf-8")
     (DIST / "bot-editor.js").write_text(editor, encoding="utf-8", newline="\n")

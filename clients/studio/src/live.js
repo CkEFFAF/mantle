@@ -82,6 +82,7 @@ async function liveShell() {
   if (['auto','memory','connectors','account','models'].includes(S.mg.s)) renderMgmt();
   loadMessages(S.ws, S.conv[S.ws]);
   void chatWatch();
+  setTimeout(()=>void sideTools().catch(()=>{}),1000);   // after the first screen has settled
 }
 function spaceOfScope(scope) {
   for (const ws of Object.keys(DOMAIN)) if (scope && LIVE.scope[ws] && (scope === LIVE.scope[ws] || scope.startsWith(LIVE.scope[ws] + '/'))) return ws;
@@ -124,7 +125,7 @@ async function send(ws, cid, text) {
     // Another browser may have changed this roster. Never reroute a draft automatically.
     const spaces = await API.get('/v1/workspaces');
     const latest = spaces.find(w=>w.id===row.id);
-    if (!latest || latest.version!==row.version || latest.group_id!==row.group_id ||
+    if (!latest || latest.group_id!==row.group_id ||
         room!==workspaceRoom(ws,cid) || latest.bot_ids.join()!==row.bot_ids.join()) {
       if (row===LIVE.spaces[ws]) await reloadWorkspaces();
       throw changed();

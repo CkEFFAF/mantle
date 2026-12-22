@@ -33,6 +33,11 @@ function prepareCustom(row) {
 function removeWorkspace(k) {
   for (const map of [WS,DOMAIN,WSB,SUGS,CTX,PRESETS,S.lay,S.layName,S.conv,S.msgs,LIVE.hub,LIVE.scope,LIVE.group]) delete map[k];
 }
+// Pins are kept as bot:<id> or chat:<id>; the sidebar knows them by its own keys.
+const sidePins = row => (row.settings?.['ui.pins'] || []).map(pin=>{
+  const [kind,id]=pin.split(':');
+  return kind==='bot'?LIVE.keyOf[id]:id===row.group_id?'g':'r'+id.replaceAll('-','');
+});
 const workspaceRoster = () => Promise.all([API.get('/v1/bots'),API.get('/v1/conversations?limit=200').catch(()=>[])]).catch(()=>null);
 async function installWorkspaces(spaces,tasks,early) {
   const rev=++workspaceRevision;
@@ -95,16 +100,17 @@ async function installWorkspaces(spaces,tasks,early) {
     LIVE.scope[k]=row.scope_id;
     LIVE.hub[k]=row.hub_id;
     LIVE.group[k]=row.group_id || null;
-    const names=members.map(b=>b.name).join('、');
     WSB[k]=members.map(b=>LIVE.keyOf[b.id]);
-    v.convs=[{id:'g',name:group?.title || v.name+'群聊',st:(group?.people>1?group.people+' 人 · ':'')+(names || '还没有 Bot，点「+ 新建」'),members:WSB[k]}];
+    const people=(n,bots)=>(n>1?n+' 人 · ':'')+bots+' 个 Bot', crowd=n=>n>1?n+' 人':'';
+    v.convs=[{id:'g',name:group?.title || v.name+'群聊',st:members.length?people(group?.people,members.length):'还没有 Bot',note:crowd(group?.people),members:WSB[k]}];
     for (const [cid,c] of Object.entries(LIVE.rooms)) if (c.scope_id===row.hub_id || !c.scope_id.includes('/domain:'))
-      v.convs.push({id:cid,name:BOT[cid].n,st:`${c.people>1?c.people+' 人':'只有你'} · ${c.bot_ids.length} 个 Bot`,members:c.bot_ids.map(b=>LIVE.keyOf[b]).filter(Boolean)});
+      v.convs.push({id:cid,name:BOT[cid].n,st:people(c.people,c.bot_ids.length),note:crowd(c.people),members:c.bot_ids.map(b=>LIVE.keyOf[b]).filter(Boolean)});
     for (const b of members) {
       const t=workspaceRunning.get(b.id), info=row.bots?.find(item=>item.bot_id===b.id);
-      v.convs.push({id:LIVE.keyOf[b.id],name:b.name,st:t?.title ||
-        (b.status==='paused'?'已暂停':info?.running?'运行中':'空闲'),run:info?.running>0 || t?.status==='running'});
+      const note=t?.title || (b.status==='paused'?'已暂停':info?.running?'运行中':'');
+      v.convs.push({id:LIVE.keyOf[b.id],name:b.name,st:note || '空闲',note,run:info?.running>0 || t?.status==='running'});
     }
+    v.pins=sidePins(row);
     if (!prior || prior[k]?.id!==row.id) S.msgs[k]={};
     if (prior?.[k]?.group_id!==row.group_id) delete S.msgs[k].g;
     for (const c of Object.keys(S.msgs[k])) if (!v.convs.some(x=>x.id===c)) delete S.msgs[k][c];

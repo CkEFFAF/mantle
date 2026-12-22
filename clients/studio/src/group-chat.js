@@ -5,7 +5,7 @@ const TEXT_FILE = /\.(txt|md|markdown|csv|tsv|json|jsonl|ya?ml|toml|ini|xml|html
 const INLINE_BYTES = 60000, FILE_BYTES = 200 * 1024 * 1024;
 
 export function mountChat(host) {
-  const { LIVE, S, WS, BOT, API, esc, ic, av, toast, vModal, uiState, hhmm, load, save, stepped,
+  const { LIVE, S, WS, BOT, API, workspaceSave, esc, ic, av, toast, vModal, uiState, hhmm, load, save, stepped,
     convId, loadMessages, reloadWorkspaces, renderAsst, renderSide } = host;
   const people = new Map();      // conversation id -> the last member list
   const replies = new Map();     // conversation id -> the message being answered
@@ -33,7 +33,12 @@ export function mountChat(host) {
   async function refreshPeople(force = true) {
     const id = here();
     if (!id || !isGroup(cidNow())) return;
-    try { await fetchPeople(id, force) } catch { return }
+    try { await fetchPeople(id, force) }
+    catch {
+      const box = document.querySelector('#asstInner [data-people]');
+      if (box && id === here() && !people.has(id)) box.innerHTML = uiState('error', '成员没有加载出来', { action: '<button type="button" class="btn sm2" data-act="atab" data-t="people">重试</button>' });
+      return;
+    }
     if (id !== here()) return;
     if (S.atab === 'people') paintPeople(); else count();
   }
@@ -80,6 +85,13 @@ export function mountChat(host) {
   const until = iso => { const h = Math.max(0, Math.round((new Date(iso) - Date.now()) / 3600000)); return h >= 48 ? Math.round(h / 24) + ' 天后过期' : h + ' 小时后过期' };
 
   async function setBots(change) {
+    // The workspace's own group follows the workspace roster.
+    const row = cidNow() === 'g' && LIVE.spaces?.[S.ws];
+    if (row?.id) {
+      const known = new Map(row.bots.map(b => [b.bot_id, b.primary]));
+      await workspaceSave('PUT', '/' + row.id + '/bots', { if_version: row.version, bots: change(row.bot_ids).map(bot_id => ({ bot_id, primary: known.get(bot_id) ?? false })) });
+      return refreshPeople();
+    }
     const id = here(), chat = await API.get('/v1/conversations/' + id);
     await API.patch('/v1/conversations/' + id, { version: chat.version, bot_ids: change(chat.bot_ids) });
     await refreshPeople();
@@ -87,7 +99,6 @@ export function mountChat(host) {
   async function act(button) {
     const id = here(), what = button.dataset.chat;
     try {
-      if (what === 'menu') return menu(button);
       if (what === 'new') return newRoom();
       if (what === 'join') return join();
       if (what === 'invites') return showInvites();
@@ -124,7 +135,7 @@ export function mountChat(host) {
         return void loadMessages(S.ws, cidNow());
       }
       if (!id) return;
-      if (what === 'rename') return rename(id);
+      if (what === 'rename') return await rename(id);
       if (what === 'link') return await link(id, button);
       if (what === 'revoke') { await API.req('DELETE', '/v1/conversation-invitations/' + button.dataset.id); return await refreshPeople() }
       if (what === 'bot-out') return await setBots(ids => ids.filter(x => x !== button.dataset.bot));
@@ -133,20 +144,25 @@ export function mountChat(host) {
         await API.req('DELETE', `/v1/conversations/${id}/members/${button.dataset.user}`);
         return await refreshPeople();
       }
-      if (what === 'leave' || what === 'close') {
-        if (!confirm(what === 'leave' ? '退出这个群聊？之后的消息你不会再收到。' : '关闭这个群聊？所有人都不能再发消息。')) return;
-        if (what === 'leave') await API.req('DELETE', `/v1/conversations/${id}/members/${LIVE.uid}`);
-        else { const chat = await API.get('/v1/conversations/' + id); await API.patch('/v1/conversations/' + id, { version: chat.version, archived: true }) }
-        people.delete(id); S.conv[S.ws] = 'g'; S.atab = 'chat';
-        await reloadWorkspaces();
-        toast(what === 'leave' ? '已退出群聊' : '群聊已关闭');
-      }
+      if (what === 'leave' || what === 'close') return await leave(id);
     } catch (error) {
       toast(say(error, { 404: '已经不在了，请刷新', 409: '内容刚刚变过，请再试一次', 422: '这个操作不可用' }));
       void refreshPeople();
     }
   }
-  function rename(id) {
+  // For the open chat and for any row in the sidebar.
+  async function leave(id) {
+    const { host } = await fetchPeople(id, true);
+    if (!confirm(host ? '关闭这个群聊？所有人都不能再发消息。' : '退出这个群聊？之后的消息你不会再收到。')) return;
+    if (!host) await API.req('DELETE', `/v1/conversations/${id}/members/${LIVE.uid}`);
+    else { const chat = await API.get('/v1/conversations/' + id); await API.patch('/v1/conversations/' + id, { version: chat.version, archived: true }) }
+    if (id === here()) { S.conv[S.ws] = 'g'; S.atab = 'chat' }
+    people.delete(id);
+    await reloadWorkspaces();
+    toast(host ? '群聊已关闭' : '已退出群聊');
+  }
+  async function rename(id) {
+    if (!(await fetchPeople(id, true)).host) return toast('只有群主能改群名');
     vModal('改群名', `<label>群名<input class="field" name="title" required maxlength="80" value="${esc(people.get(id)?.title || '')}"></label>`, '保存', async f => {
       try {
         const chat = await API.get('/v1/conversations/' + id);
@@ -170,18 +186,6 @@ export function mountChat(host) {
   }
 
   // New chats and joining -------------------------------------------------------------------
-  function menu(button) {
-    document.getElementById('chatmenu')?.remove();
-    const at = button.getBoundingClientRect(), box = document.createElement('div');
-    box.id = 'chatmenu'; box.className = 'cvmenu'; box.setAttribute('role', 'menu');
-    box.innerHTML = [['new', 'users', '新建群聊'], ['join', 'link', '用邀请加入']].map(([k, i, n]) => `<button role="menuitem" data-chat="${k}">${ic(i, 15)}${n}</button>`).join('') +
-      `<button role="menuitem" data-bot-new>${ic('plus', 15)}新建 Bot</button>` + (LIVE.spaces?.[S.ws]?.id ? `<button role="menuitem" data-workspace-members>${ic('sliders', 15)}调整工作面 Bot</button>` : '');
-    box.style.top = Math.min(at.bottom + 4, innerHeight - 190) + 'px'; box.style.left = Math.max(8, at.right - 190) + 'px';
-    document.getElementById('side').appendChild(box);
-    const close = event => { if (event.type === 'keydown' && event.key !== 'Escape') return; box.remove(); removeEventListener('click', close); removeEventListener('keydown', close); if (event.type === 'keydown') button.focus() };
-    setTimeout(() => { addEventListener('click', close); addEventListener('keydown', close) });
-    box.querySelector('button').focus();
-  }
   const botPicks = (on = []) => LIVE.bots.length ? `<fieldset class="cvpick"><legend>带上我的 Bot</legend>${LIVE.bots.map(b => `<label><input type="checkbox" name="bot" value="${b.id}" ${on.includes(b.id) ? 'checked' : ''}>${esc(b.name)}</label>`).join('')}</fieldset>` : '';
   const picked = f => [...f.querySelectorAll('[name=bot]:checked')].map(x => x.value).slice(0, 20);
   async function open(id, tab = 'chat') {
@@ -192,17 +196,19 @@ export function mountChat(host) {
     S.conv[S.ws] = target; S.asst = true; S.atab = tab;
     renderSide(); renderAsst(); void loadMessages(S.ws, target);
   }
-  function newRoom() {
+  // Without a name the chat is called after its bots.
+  const nameFor = f => f.elements.title.value.trim() || picked(f).map(id => LIVE.bots.find(b => b.id === id).name).slice(0, 3).join('、').slice(0, 80) || '新群聊';
+  function newRoom(title = '') {
     const space = LIVE.spaces?.[S.ws];
     let made = null;
-    vModal('新建群聊', `<label>群名<input class="field" name="title" required maxlength="80" placeholder="如 论文讨论"></label>
+    vModal('新建群聊', `<label>群名<input class="field" name="title" maxlength="80" placeholder="可以不填，默认用 Bot 的名字" value="${esc(title)}"></label>
       ${botPicks(space?.bot_ids || [])}
       <label>邀请谁<input class="field" name="people" autocomplete="off" placeholder="用户名，多个用逗号隔开（可以之后再邀请）"></label>
       ${space?.hub_id ? `<label class="cvsw"><span>放在「${esc(space.title)}」工作面<small class="muted">关闭后在所有工作面都能看到这个群</small></span><span class="switch"><input type="checkbox" name="here" checked aria-label="放在当前工作面"><span></span></span></label>` : ''}`, '建群', async f => {
       const names = f.elements.people.value.split(/[,，、\s]+/).filter(Boolean), submit = f.querySelector('[type=submit]');
       submit.disabled = true;
       try {
-        made ??= await API.post('/v1/conversations', { kind: 'group', title: f.elements.title.value.trim(), bot_ids: picked(f), scope_id: f.elements.here?.checked ? space.hub_id : null });
+        made ??= await API.post('/v1/conversations', { kind: 'group', title: nameFor(f), bot_ids: picked(f), scope_id: f.elements.here?.checked ? space.hub_id : null });
         const missing = [];
         for (const username of names) await API.post(`/v1/conversations/${made.id}/invitations`, { username }).catch(error => { if (error.status !== 409) missing.push(username) });
         await open(made.id, 'people');
@@ -365,6 +371,13 @@ export function mountChat(host) {
     input.focus(); input.setSelectionRange(from + text.length, from + text.length);
     options = []; paintOptions();
   }
+  async function invite(name) {
+    if (!name) return document.querySelector('#asstInner [data-chat-invite] input')?.focus();
+    const id = here(), field = () => document.querySelector('#asstInner [data-chat-invite] input');
+    await fetchPeople(id, true); paintPeople();
+    if (!field()) return toast('只有群主能邀请');
+    field().value = name; field().form.requestSubmit();
+  }
   function startMention() {
     if (!isGroup(cidNow())) return;
     input.focus();
@@ -372,7 +385,7 @@ export function mountChat(host) {
     void fetchPeople(here()).catch(() => {}).then(suggest); suggest();
   }
   input.addEventListener('input', suggest);
-  input.addEventListener('blur', () => setTimeout(() => { options = []; paintOptions() }, 150));
+  input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) { options = []; paintOptions() } }, 150));
   input.addEventListener('keydown', event => {
     if (!options.length || event.isComposing) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') chosen = (chosen + (event.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length;
@@ -454,13 +467,17 @@ export function mountChat(host) {
     }
     return changed;
   }
+  let known = null;
   async function tick() {
     const [chats, waiting] = await Promise.all([API.get('/v1/conversations?limit=200').catch(() => null), API.get('/v1/conversation-invitations').catch(() => null)]);
     let changed = false;
     if (Array.isArray(waiting)) { const usable = waiting.filter(i => uuid.test(i.id)); changed = usable.length !== invites.length; invites = usable; LIVE.invites = usable.length }
     if (Array.isArray(chats)) {
-      const sign = list => list.filter(c => c.kind === 'group' && !c.archived_at).map(c => [c.id, c.title, c.people].join()).sort().join('|');
-      if (sign(chats) !== sign(Object.values(LIVE.rooms))) await reloadWorkspaces();
+      // Another tab, person or bot may have made, renamed or restaffed a chat.
+      const own = new Set(Object.values(LIVE.group)), shape = list => list.map(c => [c.id, c.title, c.people, c.bot_ids].join()).sort().join('|');
+      const now = shape(chats.filter(c => c.kind === 'group' && !c.archived_at || own.has(c.id)));
+      if (known ? now !== known : shape(chats.filter(c => c.kind === 'group' && !c.archived_at)) !== shape(Object.values(LIVE.rooms))) await reloadWorkspaces();
+      known = now;
       changed = unread(chats) || changed;
     }
     if (changed) renderSide();
@@ -471,5 +488,6 @@ export function mountChat(host) {
   const code = sessionStorage.getItem('mantle.join');
   if (code) { sessionStorage.removeItem('mantle.join'); join(code) }
   void tick();
-  return { act, message, outgoing, follow, extras, people: () => { paintPeople(); void refreshPeople(false) }, seen: () => { const list = S.msgs[S.ws]?.[cidNow()], last = list?.[list.length - 1]?.raw; if (last && seen) mark(here(), last.created_at) } };
+  const quietly = run => (ws, cid) => run(convId(ws, cid)).catch(error => toast(say(error, { 404: '已经不在了，请刷新', 409: '内容刚刚变过，请再试一次' })));
+  return { act, create: newRoom, invite, rename: quietly(rename), leave: quietly(leave), message, outgoing, follow, extras, people: () => { paintPeople(); void refreshPeople(false) }, seen: () => { const list = S.msgs[S.ws]?.[cidNow()], last = list?.[list.length - 1]?.raw; if (last && seen) mark(here(), last.created_at) } };
 }

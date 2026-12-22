@@ -165,33 +165,36 @@ function editWorkspaceMembers(row) {
 
 
 
-/* A new bot starts as a member of the workspace's hub project, then joins its roster and group chat. */
-async function createBot(row) {
+/* A new bot is described in plain words, drafted by the model, checked and changed by the owner, then
+ * created. It starts as a member of the workspace's hub project, then joins its roster and group chat. */
+const IDEAS=[['审稿人','投稿前帮我审论文：检查论证、实验和写作，按严重程度列出问题，拿不准的地方先问我。'],
+  ['文献跟踪','每周跟踪我关注方向的新论文，挑最相关的五篇，各写三句话说明为什么值得读。'],
+  ['实验值班','盯着正在跑的实验，出错或指标异常时告诉我原因和建议，重新启动之前先问我。'],
+  ['复习教练','根据我最近学的内容每天出五道题，讲清楚错在哪里，记住我常错的点。']];
+async function createBot(row,wish='') {
   const owner=LIVE.uid;
   let templates;
   try { templates=await API.get('/v1/role-templates') } catch { return toast('角色模板读取失败，请重试') }
   if (owner!==LIVE.uid || !templates.length) return;
   const spaces=Object.values(LIVE.spaces);
-  let made=null;
-  const modal=vModal('新建 Bot',`<label>名称<input class="field" name="name" required maxlength="80" placeholder="如 审稿人"></label>
-    <label>角色<select class="field" name="template">${templates.map(t=>`<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select></label>
-    <small class="muted" data-template-note></small>
-    <label>职责说明<textarea class="field kta" name="instructions" rows="4" maxlength="20000" placeholder="它负责什么、按什么标准做、什么时候来问你。留空就只用角色自带的说明。"></textarea></label>
-    <label>加入工作面<select class="field" name="space"><option value="">暂不加入</option>${spaces.map(w=>
-      `<option value="${esc(w.key)}" ${w.key===row?.key?'selected':''}>${esc(w.title)}</option>`).join('')}</select></label>
-    <small class="muted">模型、工具、设备和职能，创建后点它的头像设置。</small>`,'创建',async form=>{
+  let made=null, plan=null, round=0;
+  const modal=vModal('新建 Bot','<div data-build></div>','创建',async form=>{
     const submit=form.querySelector('[type=submit]'), data=new FormData(form);
+    if (submit.hidden) return void draft();
     const space=LIVE.spaces?.[data.get('space')];
     submit.disabled=true;
     try {
       // Joining may fail after the bot exists; a second try must not make another one.
       made ??= await API.post('/v1/bots',{template:data.get('template'),name:data.get('name').trim(),
-        slug:'bot-'+crypto.randomUUID().slice(0,8),instructions:data.get('instructions').trim(),
+        slug:'bot-'+crypto.randomUUID().slice(0,8),instructions:data.get('instructions').trim(),style:data.get('style').trim(),
         projects:space?.hub_id?[space.hub_id]:[]});
       if (owner!==LIVE.uid) return;
       if (!space) { await reloadWorkspaces(); toast('Bot 已创建'); return }
       await workspaceSave('PUT','/'+space.id+'/bots',{if_version:space.version,
         bots:[...space.bots.map(({bot_id,primary})=>({bot_id,primary})),{bot_id:made.id,primary:true}]});
+      const key=LIVE.keyOf[made.id];
+      if (plan?.starters.length) (LIVE.starters ??= {})[key]=plan.starters.slice(0,3);
+      if (!S.mg.s) openChat(key,space.key);
       toast('Bot 已创建并加入'+space.title);
     } catch (err) {
       if (made) {
@@ -201,13 +204,82 @@ async function createBot(row) {
       throw Error(err.status===422?'请检查名称和说明':err.status===409?'创建冲突，请重试':'没有创建成功，请重试');
     } finally { submit.disabled=false }
   },'bot-new');
-  const note=()=>{
-    const t=templates.find(t=>t.id===modal.querySelector('[name=template]').value);
-    const text=t.instructions.trim();
-    modal.querySelector('[data-template-note]').textContent=text.length>120?text.slice(0,120)+'…':text;
-  };
-  modal.querySelector('[name=template]').onchange=note;
-  note();
+  const form=modal.querySelector('form'), box=form.querySelector('[data-build]'), submit=form.querySelector('[type=submit]'), wrong=form.querySelector('[data-verr]');
+  const field=name=>box.querySelector(`[name=${name}]`);
+  const fail=text=>{ wrong.hidden=!text; wrong.textContent=text };
+  function describe() {
+    submit.hidden=true; fail('');
+    box.innerHTML=`<label>你想让它做什么？<textarea class="field kta" name="wish" rows="5" maxlength="4000" placeholder="用自己的话说：做什么、什么时候做、交出什么、哪些事要先问你。写一句也可以。">${esc(wish)}</textarea></label>
+      <div class="bbideas">${IDEAS.map(([name],i)=>`<button type="button" class="btn sm2" data-idea="${i}">${name}</button>`).join('')}</div>
+      <div class="bbgo"><button type="button" class="btn primary" data-draft>${ic('wand',15)} 帮我搭好</button>
+        <button type="button" class="link small" data-manual>自己填写</button>${row?.id && LIVE.bots.some(b=>!row.bot_ids.includes(b.id))?'<button type="button" class="link small" data-existing>从已有的 Bot 里加</button>':''}</div>
+      <small class="muted">AI 会起草名字、角色和工作说明，你看过、改过再创建。</small>`;
+    field('wish').focus();
+  }
+  function waiting(text) {
+    submit.hidden=true; fail('');
+    const started=Date.now(), mine=round;
+    box.innerHTML=`<div class="bbwait" role="status"><span class="cvdots"></span><b>${text}</b><small class="muted">一般十几秒 <span data-sec></span></small><button type="button" class="link small" data-back>取消</button></div>`;
+    const clock=setInterval(()=>{ const el=box.querySelector('[data-sec]'); if (!el || mine!==round) return clearInterval(clock); el.textContent='· 已用 '+Math.round((Date.now()-started)/1000)+' 秒' },1000);
+  }
+  const WHY={usage_limit_reached:'今天的用量已经到上限，可以自己填写，或先调整上限',unusable:'AI 这次没给出可用的方案，请换个说法再试',unavailable:'现在没有可用的模型。可以自己填写，或到「设置 › 模型」检查账号'};
+  async function draft(feedback='') {
+    const before=plan && read();
+    if (!before) wish=field('wish').value.trim();
+    if (wish.length<2) return fail('先写一句你想让它做什么');
+    const mine=++round, live=()=>mine===round && modal.isConnected && owner===LIVE.uid;
+    waiting(before?'正在按你的意见修改…':'正在设计这个 Bot…');
+    try {
+      const reply=await API.post('/v1/bots/draft',{prompt:wish,...(before?{current:before,feedback}:{})});
+      if (!live()) return;
+      plan=reply; edit();
+    } catch (err) {
+      if (!live()) return;
+      if (before) { plan=before; edit() } else describe();
+      fail(WHY[err.code] || WHY[err.details?.reason] || (err.offline?'网络断开，请稍后再试':'没有成功，请重试'));
+    }
+  }
+  const read=()=>({...plan,name:field('name').value.trim() || plan.name || '新 Bot',template:field('template').value,style:field('style').value.trim(),
+    workspace:field('space').value || null,instructions:field('instructions').value.trim() || plan.instructions || '待补充'});
+  function edit() {
+    submit.hidden=false; fail('');
+    const at=plan.workspace && LIVE.spaces[plan.workspace] ? plan.workspace : row?.key, drafted=!!plan.name;
+    box.innerHTML=`${drafted?`<div class="bbhead"><span class="av accent">${esc([...plan.name][0])}</span><span><b>${esc(plan.name)}</b><small class="muted">${esc(plan.summary)}</small></span></div>`:''}
+      <div class="bbrow"><label>名称<input class="field" name="name" required maxlength="80" placeholder="如 审稿人" value="${esc(plan.name)}"></label>
+      <label>加入工作面<select class="field" name="space"><option value="">暂不加入</option>${spaces.map(w=>
+        `<option value="${esc(w.key)}" ${w.key===at?'selected':''}>${esc(w.title)}</option>`).join('')}</select></label></div>
+      <label>角色<select class="field" name="template">${templates.map(t=>`<option value="${esc(t.id)}" ${t.id===plan.template?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label>
+      <small class="muted" data-template-note></small>
+      <label>工作说明<textarea class="field kta" name="instructions" rows="${drafted?10:4}" maxlength="20000" placeholder="它负责什么、按什么标准做、什么时候来问你。留空就只用角色自带的说明。">${esc(plan.instructions)}</textarea></label>
+      <label>说话风格<input class="field" name="style" maxlength="500" placeholder="可以不填，如 简短直接" value="${esc(plan.style)}"></label>
+      ${drafted?`<section class="bbmore">${plan.questions.length?`<b>你可能还想说明</b><ul>${plan.questions.map(q=>`<li>${esc(q)}</li>`).join('')}</ul>`:''}
+        <div><input class="field" name="feedback" maxlength="2000" aria-label="哪里要改" placeholder="哪里要改？如：只看实验部分，语气温和些"><button type="button" class="btn sm2" data-redraft>${ic('wand',13)} 让 AI 改</button></div></section>`:''}
+      <small class="muted">模型、工具、设备和运行方式，创建后点它的头像设置。</small>`;
+    const note=()=>{
+      const text=templates.find(t=>t.id===field('template').value).instructions.trim();
+      box.querySelector('[data-template-note]').textContent=text.length>120?text.slice(0,120)+'…':text;
+    };
+    field('template').onchange=note; note();
+    if (!drafted) field('name').focus();
+  }
+  box.addEventListener('click',e=>{
+    const b=e.target.closest('button'), d=b?.dataset;
+    if (!b) return;
+    if (d.idea) { field('wish').value=IDEAS[d.idea][1]; field('wish').focus() }
+    if ('draft' in d) void draft();
+    if ('redraft' in d) { const text=field('feedback').value.trim(); if (!text) return fail('先写一句哪里要改'); void draft(text) }
+    if ('manual' in d) { wish=field('wish').value; plan={name:'',summary:'',template:templates[0].id,instructions:wish.trim(),style:'',workspace:row?.key,starters:[],questions:[]}; edit() }
+    if ('back' in d) { round++; plan?edit():describe() }
+    if ('existing' in d) { modal.remove(); editWorkspaceMembers(row) }
+  });
+  // Enter asks for the draft or the change instead of creating.
+  box.addEventListener('keydown',e=>{
+    if (e.key!=='Enter' || e.isComposing) return;
+    if (e.target.name==='feedback') { e.preventDefault(); box.querySelector('[data-redraft]').click() }
+    if (e.target.name==='wish' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void draft() }
+  });
+  describe();
+  if (wish) void draft();
 }
 
   return { html, search, create: createBot, members: editWorkspaceMembers };

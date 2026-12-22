@@ -78,6 +78,12 @@ try {
       return reply(made, 201)
     }
     if (kind === 'conversations') { const chat = chats.find(c => c.id === key); if (body.title) { chat.title = members[key].title = body.title } if (body.bot_ids) { chat.bot_ids = body.bot_ids; members[key].people[0].bots = body.bot_ids.map(x => ({ id: x, name: bots.find(b => b.id === x).name, color: '#0ea5a4' })) } chat.version++; return reply(chat) }
+    if (kind === 'workspaces' && part === 'bots') {
+      const row = spaces.find(s => s.id === key), chat = chats.find(c => c.id === row.group_id)
+      row.bots = body.bots.map((b, idx) => ({ ...b, idx, pending: 0, running: 0, automations: 0 })); row.bot_ids = chat.bot_ids = body.bots.map(b => b.bot_id); row.version++; chat.version++
+      members[chat.id].people[0].bots = row.bot_ids.map(x => ({ id: x, name: bots.find(b => b.id === x).name, color: '#0ea5a4' }))
+      return reply(row)
+    }
     if (kind === 'bots') { const bot = bots.find(b => b.id === key); bot.status = part === 'pause' ? 'paused' : 'active'; return reply(bot) }
     return reply({}, 202)
   })
@@ -149,7 +155,9 @@ try {
   assert.deepEqual(writes.at(-1).body, { bots_open: true })
   await people.getByLabel('加我的 Bot').selectOption(bots[2].id)
   await people.locator('.cvb', { hasText: '实验执行' }).waitFor()
-  assert.deepEqual(writes.at(-1).body.bot_ids, bots.map(b => b.id))
+  // The workspace's own group and its roster are one list.
+  assert.equal(writes.at(-1).path, `/v1/workspaces/${spaces[0].id}/bots`)
+  assert.deepEqual(writes.at(-1).body.bots.map(b => [b.bot_id, b.primary]), [[bots[0].id, true], [bots[1].id, true], [bots[2].id, false]])
   await people.getByRole('button', { name: '改群名' }).click()
   await page.locator('#chat-rename [name=title]').fill('场景图小组')
   await page.locator('#chat-rename').getByRole('button', { name: '保存' }).click()
@@ -169,9 +177,7 @@ try {
   assert.deepEqual(writes.at(-1), { verb: 'POST', path: `/v1/conversation-invitations/${id(90)}/accept`, body: { bot_ids: [bots[1].id], bots_open: true } })
   await side.locator('.conv[aria-current=true]', { hasText: '周末读书' }).waitFor()
   assert.equal(await side.getByText('群聊邀请').count(), 0)
-  await side.locator('[data-chat=menu]').click()
-  await shot('menu')
-  await page.getByRole('menuitem', { name: '新建群聊' }).click()
+  await side.getByRole('button', { name: '新建群聊' }).click()
   const fresh = page.locator('#chat-new')
   await fresh.locator('[name=title]').fill('论文讨论')
   await fresh.locator('[name=people]').fill('dave，nobody')

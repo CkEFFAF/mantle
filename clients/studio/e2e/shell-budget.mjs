@@ -75,6 +75,13 @@ try {
   assert.ok(bytes < 300000, 'packaged default Studio requests total ' + bytes + ' gzip bytes')
   assert.ok(!requests.some(path => path.includes('learning-surface-') || path.startsWith('/v1/learning/')))
 
+  // Device status and commands follow once the first screen is up, within their own allowance.
+  await page.locator('#side [data-side-devices] [data-side=fold]').waitFor()
+  const extras = ['side-tools.js', 'side-tools.css']
+  assert.ok(extras.every(name => requests.includes('/studio/' + name)))
+  const tools = extras.reduce((total, name) => total + gzipSync(studioFile(name), { level: 9 }).length, 0)
+  assert.ok(tools < 12000, 'sidebar tools ' + tools + ' gzip bytes')
+
   const styled = page.waitForResponse(reply => reply.url().includes('/studio/group-chat.css'))
   await page.locator('#ask').focus()
   await styled

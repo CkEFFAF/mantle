@@ -3267,6 +3267,71 @@
         "title": "BotConnectorSelection",
         "type": "object"
       },
+      "BotPlan": {
+        "description": "A proposal. Nothing exists until the owner creates it.",
+        "properties": {
+          "instructions": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Instructions",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/Short"
+            },
+            "maxItems": 6,
+            "title": "Questions",
+            "type": "array"
+          },
+          "starters": {
+            "items": {
+              "$ref": "#/components/schemas/Short"
+            },
+            "maxItems": 6,
+            "title": "Starters",
+            "type": "array"
+          },
+          "style": {
+            "$ref": "#/components/schemas/Short",
+            "default": ""
+          },
+          "summary": {
+            "$ref": "#/components/schemas/Short",
+            "default": ""
+          },
+          "template": {
+            "pattern": "^[a-z][a-z0-9-]{0,31}$",
+            "title": "Template",
+            "type": "string"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace"
+          }
+        },
+        "required": [
+          "name",
+          "template",
+          "instructions"
+        ],
+        "title": "BotPlan",
+        "type": "object"
+      },
       "BotReply": {
         "properties": {
           "allowed_devices": {
@@ -6402,6 +6467,12 @@
             "title": "Slug",
             "type": "string"
           },
+          "style": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Style",
+            "type": "string"
+          },
           "template": {
             "pattern": "^[a-z][a-z0-9-]{0,31}$",
             "title": "Template",
@@ -7738,6 +7809,38 @@
         "title": "DeriveBody",
         "type": "object"
       },
+      "DescribeBot": {
+        "additionalProperties": false,
+        "properties": {
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotPlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "feedback": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Feedback",
+            "type": "string"
+          },
+          "prompt": {
+            "maxLength": 4000,
+            "minLength": 2,
+            "title": "Prompt",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "title": "DescribeBot",
+        "type": "object"
+      },
       "Destination": {
         "properties": {
           "link": {
@@ -8450,6 +8553,86 @@
           "steps"
         ],
         "title": "DeviceJob",
+        "type": "object"
+      },
+      "DeviceLoad": {
+        "description": "What the device client measured. The device wrote it, so it is checked and bounded.",
+        "properties": {
+          "cpu_pct": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Pct"
+          },
+          "disk_total_bytes": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 9007199254740992.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disk Total Bytes"
+          },
+          "disk_used_bytes": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 9007199254740992.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disk Used Bytes"
+          },
+          "gpus": {
+            "items": {
+              "$ref": "#/components/schemas/GpuLoad"
+            },
+            "maxItems": 64,
+            "title": "Gpus",
+            "type": "array"
+          },
+          "mem_total_bytes": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 9007199254740992.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mem Total Bytes"
+          },
+          "mem_used_bytes": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 9007199254740992.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mem Used Bytes"
+          }
+        },
+        "title": "DeviceLoad",
         "type": "object"
       },
       "DeviceOverview": {
@@ -12543,6 +12726,75 @@
           "gpus"
         ],
         "title": "GpuBody",
+        "type": "object"
+      },
+      "GpuLoad": {
+        "properties": {
+          "index": {
+            "maximum": 255.0,
+            "minimum": 0.0,
+            "title": "Index",
+            "type": "integer"
+          },
+          "mem_total_mb": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mem Total Mb"
+          },
+          "mem_used_mb": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mem Used Mb"
+          },
+          "name": {
+            "default": "",
+            "maxLength": 256,
+            "title": "Name",
+            "type": "string"
+          },
+          "temp_c": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temp C"
+          },
+          "util_pct": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Util Pct"
+          }
+        },
+        "required": [
+          "index"
+        ],
+        "title": "GpuLoad",
         "type": "object"
       },
       "GpuModel": {
@@ -23327,6 +23579,81 @@
         "title": "PublishBody",
         "type": "object"
       },
+      "Pulse": {
+        "properties": {
+          "gpu_models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Gpu Models",
+            "type": "array"
+          },
+          "health": {
+            "$ref": "#/components/schemas/Health"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job"
+          },
+          "load": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceLoad"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "measured": {
+            "title": "Measured",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "health",
+          "measured",
+          "load",
+          "gpu_models",
+          "job"
+        ],
+        "title": "Pulse",
+        "type": "object"
+      },
+      "Pulses": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Pulse"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Pulses",
+        "type": "object"
+      },
       "Quantity": {
         "minimum": 0.0,
         "type": "number"
@@ -26978,6 +27305,10 @@
         ],
         "title": "SharedDeviceReply",
         "type": "object"
+      },
+      "Short": {
+        "maxLength": 300,
+        "type": "string"
       },
       "Sidebar": {
         "additionalProperties": false,
@@ -42157,6 +42488,99 @@
         "x-mantle-idempotent": true
       }
     },
+    "/v1/bots/draft": {
+      "post": {
+        "description": "Write a bot from a description. Nothing is created until the owner sends the plan back.",
+        "operationId": "draft_bot_v1_bots_draft_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DescribeBot"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotPlan"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication or recent confirmation required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bot unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Slug taken or the bot changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid bot"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bot storage unavailable"
+          }
+        },
+        "summary": "Draft Bot",
+        "tags": [
+          "bots"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/bots/{bot_id}": {
       "get": {
         "operationId": "get_bot_v1_bots__bot_id__get",
@@ -52709,6 +53133,78 @@
           }
         },
         "summary": "Device Overview",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/v1/devices/pulse": {
+      "get": {
+        "description": "How the owner's devices are doing right now, for the sidebar.",
+        "operationId": "device_pulse_v1_devices_pulse_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pulses"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device access denied"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid device or paging parameters"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device storage unavailable"
+          }
+        },
+        "summary": "Device Pulse",
         "tags": [
           "devices"
         ]
