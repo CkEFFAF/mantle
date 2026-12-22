@@ -63,7 +63,9 @@ from .routing import (
 )
 
 _DEFAULT_OUTPUT = 1024
-_DEFAULT_CONTEXT_WINDOW = 4096
+_DEFAULT_CONTEXT_WINDOW = (
+    16_384  # What a model without a stated window is taken to hold; the tools alone need 3,000.
+)
 _DEFAULT_BYTES_PER_TOKEN = 3.0
 _STICKY_LIMIT = 10_000
 _LOCAL_PRICES: tuple[JsonValue, ...] = (

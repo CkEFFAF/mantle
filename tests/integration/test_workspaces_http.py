@@ -206,8 +206,18 @@ async def _check_platform(owner: AsyncClient, db: Database) -> None:
     body = {"if_version": space["version"], "settings": {"ui.pins": pins}}
     saved = await owner.patch(f"/v1/workspaces/{space['id']}", json=body, headers=headers)
     assert saved.status_code == 200 and saved.json()["settings"]["ui.pins"] == pins
+    # As large as the panels may get in Chinese, which is far beyond any other setting.
+    panels = [
+        {"id": f"p{n:03}", "kind": "note", "title": "笔记", "body": "记" * 8000} for n in range(12)
+    ]
+    body = {"if_version": saved.json()["version"], "settings": {"ui.panels": panels}}
+    saved = await owner.patch(f"/v1/workspaces/{space['id']}", json=body, headers=headers)
+    assert saved.status_code == 200 and saved.json()["settings"]["ui.panels"] == panels
+    assert saved.json()["settings"]["ui.pins"] == pins
     settings = await owner.get("/v1/settings/effective", params={"workspace": space["id"]})
-    assert settings.status_code == 200 and "ui.pins" not in settings.json()["settings"]
+    assert settings.status_code == 200 and not any(
+        key.startswith("ui.") for key in settings.json()["settings"]
+    )
 
 
 class _Catalog:

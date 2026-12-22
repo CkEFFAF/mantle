@@ -82,6 +82,10 @@ try {
   const tools = extras.reduce((total, name) => total + gzipSync(studioFile(name), { level: 9 }).length, 0)
   assert.ok(tools < 12000, 'sidebar tools ' + tools + ' gzip bytes')
 
+  await page.waitForFunction(() => document.querySelector('.xm-face')?.title)
+  const desk = ['desk.js', 'desk.css'].reduce((total, name) => total + gzipSync(studioFile(name), { level: 9 }).length, 0)
+  assert.ok(desk < 20000, 'resources, own panels and new workspaces ' + desk + ' gzip bytes')
+
   const styled = page.waitForResponse(reply => reply.url().includes('/studio/group-chat.css'))
   await page.locator('#ask').focus()
   await styled

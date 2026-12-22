@@ -25,6 +25,7 @@ const blocks = [
   block(0, 'heading', 's-1', 'Method', { section_no: '1', level: 1 }),
   block(1, 'para', 's-1.p1', 'We minimise $x^2$ as in Eq. (1) ' + evil, { translation: '我们最小化 $x^2$。' + evil }),
   block(2, 'equation', 'eq-1', '', { latex: 'E = mc^2', number: '1' }),
+  block(3, 'para', 's-1.p2', 'A second paragraph nobody has translated.'),
 ]
 const mark = (n, kind, more) => ({ id: id(n), paper_id: id(2), anchor: 's-1.p1', kind, start: 0, end: 11, quote: 'We minimise',
   category: null, summary: '', body: '', status: 'active', created_by: { kind: 'user', id: user }, orphaned: false,
@@ -61,7 +62,7 @@ try {
     if (rest === '/notes') return route.fulfill({ json: [] })
     if (!rest.startsWith('/' + id(2))) return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } })
     const sub = rest.slice(37)
-    if (sub === '') return route.fulfill({ json: { paper: papers[0], headings: [blocks[0]], artifacts: [blocks[2]], blocks: 3,
+    if (sub === '') return route.fulfill({ json: { paper: papers[0], headings: [blocks[0]], artifacts: [blocks[2]], blocks: 4,
       text_chars: 60, reading: { last_anchor: '', progress: 0, updated_at: null }, translated: 1, translatable: 2 } })
     if (sub === '/blocks') return route.fulfill({ json: { structure_version: 1, items: blocks, next: null } })
     if (sub === '/marks' && r.method() === 'GET') return route.fulfill({ json: marks })
@@ -102,10 +103,24 @@ try {
   await root.locator('.cmc').getByText('核对量纲').waitFor()
   assert.equal(sent.find(x => x[1].endsWith('/marks'))[2].anchor, 'eq-1')
 
-  // Handing over a translation shows its progress and cannot be started twice.
-  await root.locator('[data-pa="delegate"][data-task="translate"]').click()
-  await root.locator('.pwork').getByText('1 / 2').waitFor()
+  // The highlight says what kind of point it is, and so do the outline and the summary on top.
+  assert.equal(await root.locator('.en mark[data-label]').first().getAttribute('data-label'), '方法')
+  await root.locator('.pbrief').getByText('最小化平方').waitFor()
+  await root.getByRole('tab', { name: /图表/ }).click()
+  await root.locator('.fc-equation .mini .katex').waitFor()
+
+  // The part being read is translated on its own; asking for everything says so and cannot be started twice.
+  await page.waitForFunction(() => document.querySelector('.pwork'))
+  const auto = sent.find(x => x[1].endsWith('/delegate') && x[2].task === 'translate')[2]
+  assert.deepEqual([auto.anchor, auto.whole], ['s-1.p2', undefined])
   assert.equal(await root.locator('[data-pa="delegate"][data-task="translate"]').count(), 0)
+  await root.locator('.pwork').getByText('1 / 2').waitFor()
+  papers[0] = { ...papers[0], assist: { translate: { status: 'done', done: 1, total: 2, bot: '论文解析员', at: new Date().toISOString() } } }
+  await root.locator('[data-pa="delegate"][data-task="translate"]').click()
+  await root.locator('.pwork').waitFor()
+  const asked = sent.filter(x => x[1].endsWith('/delegate') && x[2].task === 'translate')
+  assert.equal(asked.length, 2)
+  assert.equal(asked[1][2].whole, true)
 
   // Leaving and returning keeps the reader; an outage keeps the last text on screen.
   down = true

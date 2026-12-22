@@ -27,9 +27,11 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job
 from mantle.substrate.papers_protocol import ASSIST_PAPER, AssistTask, PaperNotFound
+from mantle.substrate.workspaces import PostgresWorkspaceStore
+from mantle.substrate.workspaces_protocol import bot_workspace_domains
 
 from .readiness import DatabaseProvider
-from .routes.papers import build_papers
+from .routes.papers import RESPONDERS, build_papers
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -75,6 +77,15 @@ def worker_for(
     service = build_papers(database, clock, app.state.papers_ids)
     bots = PostgresBotStore(database, PostgresEventLog(database, clock))
 
+    async def reader(ctx: TenantContext) -> Bot | None:
+        found = {b.slug: b for b in await bots.list_bots(ctx) if may_write(b, clock)}
+        spaces = PostgresWorkspaceStore(database)
+        for slug in RESPONDERS:
+            bot = found.get(slug)
+            if bot and "research" in await bot_workspace_domains(spaces, ctx, bot):
+                return bot
+        return None
+
     @worker.job_handler(ASSIST_PAPER)
     async def handle(job: Job) -> None:
         if job.owner_id is None:
@@ -87,7 +98,13 @@ def worker_for(
         try:
             paper = await service.store.get(ctx, key)
             state = cast(JsonObject, paper.assist.get(task) or {})
-            bot = await bots.get(ctx, UUID(str(state["bot_id"])))
+            if state.get("bot_id"):
+                bot = await bots.get(ctx, UUID(str(state["bot_id"])))
+            else:  # Started by the parser, so nobody chose.
+                bot = await reader(ctx)
+                if bot is not None:
+                    state = {**state, "bot": bot.name[:80], "bot_id": str(bot.id)}
+                    await service.store.assist(ctx, key, task, state, clock.now())
 
             async def ask(ctx: TenantContext, prompt: str, data: str) -> str:
                 if bot is None or not may_write(bot, clock):

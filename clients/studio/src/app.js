@@ -28,6 +28,19 @@ function uiAuto(text, opt = {}) {
   const kind = /^(正在|读取[^失]*…$)/.test(t) ? 'loading' : /失败|不可用|无法读取/.test(t) ? 'error' : 'empty';
   return uiState(kind, t, opt);
 }
+/* 空状态背后画出这块界面有内容时的样子：x,y,宽,高[,a 主色|b 浅色]，竖线后是连线。 */
+const GHOST = {
+  list:'8,8,14,14,a 30,8,84,6 30,18,52,4 152,10,26,9,b 8,36,14,14 30,36,64,6 30,46,96,4 152,38,26,9 8,64,14,14 30,64,92,6 30,74,40,4 152,66,26,9',
+  chart:'30,52,14,26 52,38,14,40 74,46,14,32 96,26,14,52,a 118,34,14,44 140,14,14,64,a 162,22,14,56|M18 6v74h164',
+  page:'8,4,92,9,a 8,20,172,5 8,30,158,5 8,40,80,34,b 98,40,82,5 98,50,72,5 98,60,78,5 98,70,44,5',
+  chat:'8,6,18,18,a 32,6,84,18 96,32,84,18,b 8,58,18,18,a 32,58,112,20',
+  tree:'6,34,44,18,a 74,6,46,16 74,35,46,16 74,64,46,16 142,6,42,16 142,35,42,16,b|M50 43h12V14h12M62 43h12M62 43v29h12M120 14h22M120 43h22',
+  time:'24,6,64,7,a 24,18,110,5 24,38,48,7 24,50,130,5 24,68,72,7|M12 4v76',
+  cells:'8,8,40,32,a 54,8,40,32 100,8,40,32 146,8,36,32,b 8,46,40,32 54,46,40,32,a 100,46,40,32 146,46,36,32',
+};
+const GHOST_OF = {chart:'chart',flag:'chart',gauge:'chart',book:'page',books:'page',file:'page',pen:'page',chat:'chat',flask:'tree',graph:'tree',plug:'tree',target:'tree',clock:'time',cal:'time',monitor:'cells',cards:'cells',image:'cells',grid:'cells',board:'cells',medal:'chart'};
+const ghost = k => { const [boxes, path] = GHOST[k].split('|');
+  return `<svg class="ust-g" viewBox="0 0 190 84" aria-hidden="true">${path ? `<path d="${path}"/>` : ''}${boxes.split(' ').map(b => { const [x,y,w,h,c = ''] = b.split(','); return `<rect class="${c}" x="${x}" y="${y}" width="${w}" height="${h}" rx="3"/>` }).join('')}</svg>` };
 function uiState(kind, text, opt = {}) {
   const c = opt.compact ? ' ust-c' : '';
   if (kind === 'loading') {
@@ -35,8 +48,9 @@ function uiState(kind, text, opt = {}) {
     return `<div class="ust ust-loading${c}" role="status" aria-busy="true"><div class="ust-sk" aria-hidden="true">${lines}</div><span class="ust-t">${esc(text)}</span></div>`;
   }
   const icon = opt.icon || {error:'help', pick:'target'}[kind] || 'inbox';
+  const art = !opt.compact && kind !== 'error' && ghost(opt.art || GHOST_OF[icon] || 'list');
   const hint = opt.hint ? `<span class="ust-hint">${esc(opt.hint)}</span>` : '';
-  return `<div class="ust ust-${kind}${c}" role="${kind === 'error' ? 'alert' : 'status'}"><span class="ust-ic" aria-hidden="true">${ic(icon, opt.compact ? 15 : 20)}</span><span class="ust-t">${esc(text)}</span>${hint}${opt.action || ''}</div>`;
+  return `<div class="ust ust-${kind}${c}" role="${kind === 'error' ? 'alert' : 'status'}">${art || ''}<span class="ust-ic" aria-hidden="true">${ic(icon, opt.compact ? 15 : 20)}</span><span class="ust-t">${esc(text)}</span>${hint}${opt.action || ''}</div>`;
 }
 document.querySelectorAll('[data-icon]').forEach(b=>b.innerHTML=ic(b.dataset.icon));
 const esc = s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -121,19 +135,17 @@ const pendCount = ()=>S.pending.length;
 // Standalone panels can mount the shell without account or GPU services.
 let resourceView = null;
 function renderTop(){
-  const w=WS[S.ws];
+  const w=WS[S.ws], n=pendCount();
   document.getElementById('top').innerHTML = `
-    <div style="display:flex;align-items:center;gap:8px;font-weight:700;font-size:16px;letter-spacing:-.01em;padding-right:6px">
-      <span style="width:24px;height:24px;border-radius:7px;background:var(--accent);color:var(--on-accent);display:inline-flex;align-items:center;justify-content:center;font-size:13px">M</span>Mantle
-    </div>
-    <div class="crumb"><h1>${esc(w.title)}</h1><span class="muted small">${esc(w.name)}</span>${LIVE.on?automationSlot(S.ws,'top'):''}</div>${S.ws==='daily'&&LIVE.on&&DAILY.on&&!DAILY.real?'<span class="pill2" data-sample title="添加第一条自己的内容后，示例会全部换成你的数据">示例内容</span>':''}${S.ws==='learning'?learnTop():''}
-    <button class="chip nextchip" data-act="ws" data-ws="daily" ${LIVE.on?'hidden':''}>${LIVE.on?'':`${ic('clock',15)}<b style="font-weight:500">14:00 组会</b><span class="muted">40 分钟后</span>`}</button>
+    <span class="brand"><i>M</i><b>Mantle</b></span>
+    <div class="crumb"><h1>${esc(w.title)}</h1>${w.title===w.name?'':`<span class="muted small">${esc(w.name)}</span>`}${LIVE.on?automationSlot(S.ws,'top'):''}</div>${S.ws==='daily'&&LIVE.on&&DAILY.on&&!DAILY.real?'<span class="pill2" data-sample title="添加第一条自己的内容后，示例会全部换成你的数据">示例内容</span>':''}${S.ws==='learning'?learnTop():''}
+    <button class="chip search" data-act="palette">${ic('search',15)}<span>搜索、打开、运行命令</span><kbd>⌘K</kbd></button>
     <div class="top-right">
+      <button class="chip nextchip" data-act="ws" data-ws="daily" hidden></button>
+      ${n?`<button class="chip warn" data-act="openPending">${ic('bell',14)}待处理 <b>${n}</b></button>`:''}${S.tasks.length?`<button class="chip" data-act="openTasks"><span class="dot-run"></span>进行中 <b>${S.tasks.length}</b></button>`:''}
+      ${resourceView?.pins()||''}
       <select id="laySel" class="chip laysel" aria-label="切换布局">${Object.keys(PRESETS[S.ws]).map(n=>`<option ${S.layName[S.ws]===n?'selected':''}>${n}</option>`).join('')}${S.layName[S.ws]==='自定义'?'<option selected>自定义</option>':''}</select>
       <button class="chip" data-act="addPanelTop">${ic('plus',15)}面板</button>
-      ${resourceView?.pins()||''}
-      <button class="chip search" data-act="palette">${ic('search',15)}<span>搜索、打开、运行命令</span><kbd>⌘K</kbd></button>
-      <button class="me" aria-label="账户 EFFAF">E</button>
     </div>`;
 }
 
@@ -141,19 +153,19 @@ function renderTop(){
 // One line per chat or bot. Pinned first, then group chats and bots, each folding on its own.
 const FOLD=load('side.fold',{});
 function sideList(w){
-  const row=c=>{
-    const unread=S.pending.filter(p=>p.ws===S.ws && c.id!=='g' && p.by===c.id).length, note=c.note||'';
-    return `<div class="siderow"><button class="conv" data-act="conv" data-id="${c.id}" aria-current="${S.conv[S.ws]===c.id}" title="${esc(c.name)} · ${esc(c.st)}">
-      ${av(c.id,1)}<span class="meta"><b>${esc(c.name)}</b>${note?`<span>${esc(note)}</span>`:''}</span>
-      ${c.run?'<span class="dot-run" title="运行中"></span>':''}${unread?`<span class="badge">${unread}</span>`:c.unread?'<span class="newdot" title="有新消息"></span>':''}</button>${
+  const row=(c,tile)=>{
+    const unread=S.pending.filter(p=>p.ws===S.ws && c.id!=='g' && p.by===c.id).length, note=c.note||'', mark=unread?`<span class="badge">${unread}</span>`:c.unread?'<span class="newdot" title="有新消息"></span>':'';
+    return `<div class="siderow${tile===true?' ptile':''}" draggable="${!!LIVE.spaces?.[S.ws]?.id}" data-pin="${c.id}"><button class="conv" data-act="conv" data-id="${c.id}" aria-current="${S.conv[S.ws]===c.id}" title="${esc(c.name)} · ${esc(c.st)}">
+      ${av(c.id,tile!==true&&!c.last)}<span class="meta${c.last&&tile!==true?' two':''}"><b>${esc(c.name)}</b>${note?`<span>${esc(note)}</span>`:''}${c.last&&tile!==true?`<small>${esc(c.last)}</small>`:''}</span>
+      ${c.run?'<span class="dot-run" title="运行中"></span>':''}${mark}</button>${
       LIVE.spaces?.[S.ws]?.id?`<button class="cmore" data-side="menu" data-id="${c.id}" aria-haspopup="menu" aria-label="${esc(c.name)} 的更多操作">${ic('more',15)}</button>`:''}</div>`};
   const part=(k,name,list,tools='')=>`<div class="sec-label"><button data-side="fold" data-k="${k}" aria-expanded="${!FOLD[k]}"><i>${ic('caret',12,2)}</i>${name} <em>${list.length}</em>${
-    FOLD[k]&&list.some(c=>c.unread)?'<span class="newdot"></span>':''}</button>${LIVE.on?tools:''}</div>${FOLD[k]?'':list.map(row).join('')}`;
+    FOLD[k]&&list.some(c=>c.unread)?'<span class="newdot"></span>':''}</button>${LIVE.on?tools:''}</div>${FOLD[k]?'':k==='pin'?`<div class="ptiles">${list.map(c=>row(c,true)).join('')}</div>`:list.map(row).join('')}`;
   const tool=(attr,icon,name)=>`<button class="iconbtn sm" ${attr} aria-label="${name}" title="${name}">${ic(icon,15)}</button>`;
   const pins=(w.pins||[]).map(id=>w.convs.find(c=>c.id===id)).filter(Boolean), rest=w.convs.filter(c=>!pins.includes(c));
   const group=c=>c.id==='g'||!!LIVE.rooms?.[c.id];
   return (LIVE.invites?`<button class="conv cvinvite" data-chat="invites"><span class="av gray sm">${ic('mail',13)}</span><span class="meta"><b>群聊邀请</b></span><span class="badge">${LIVE.invites}</span></button>`:'')+
-    (pins.length?part('pin','置顶',pins):'')+
+    (pins.length?part('pin','置顶',pins):`<div class="pindrop" data-pindrop>${ic('pin',13)}把常用的拖到这里置顶</div>`)+
     part('group','群聊',rest.filter(group),tool('data-chat="join"','link','用邀请加入群聊')+tool('data-chat="new"','plus','新建群聊'))+
     part('bot','Bot',rest.filter(c=>!group(c)),(LIVE.spaces?.[S.ws]?.id?tool('data-workspace-members','sliders','调整工作面 Bot'):'')+tool('data-bot-new','plus','新建 Bot'));
 }
@@ -165,11 +177,11 @@ function renderSide(){
   const keep=side.querySelector('.side-mid')?.scrollTop;
   const full = `<div class="side-full" style="display:flex;flex-direction:column;min-height:0;flex:1">
     <div class="side-head"><div class="ws-list">${visible.map(([k,v])=>`
-      <button class="ws" data-act="ws" data-ws="${k}" aria-current="${S.ws===k}" title="${esc(v.name)} · ${esc(v.sub)}"><span class="ic">${ic(v.icon,17)}</span><b>${esc(v.name)}</b></button>`).join('')}</div>
+      <button class="ws" data-act="ws" data-ws="${k}" aria-current="${S.ws===k}" title="${esc(v.name)} · ${esc(v.sub)}"><span class="ic">${ic(v.icon,17)}</span><b>${esc(v.name)}</b></button>`).join('')}<button class="ws add" data-workspace-add ${LIVE.spaces?.research?.id?'':'disabled'} aria-label="新工作面" title="新工作面"><span class="ic">${ic('plus',17)}</span><b>新建</b></button></div>
       <button class="iconbtn sm" data-act="side" aria-label="收起左栏" title="收起">${ic('left',16)}</button></div>
     <div class="side-mid scroll">${S.ws==='learning'?learnNav():''}${S.ws==='daily'?dailyNav():''}<div class="conv-list">${sideList(w)}</div></div>
     <div class="side-foot"><div data-side-devices>${LIVE.sideDevices||''}</div>
-      <div class="mlinks2"><button data-act="cmdk" title="全部工具和设置">${ic('grid',14)}<span>工具</span></button>${[['memory','记忆','brain'],['library','资料库','cloud'],['account','设置','gear']].map(([s,n,i])=>`<button data-act="mOpen" data-s="${s}">${ic(i,14)}<span>${n}</span></button>`).join('')}</div>
+      <div class="mlinks2"><button class="mewho" data-act="mOpen" data-s="account" title="账号与设置"><i class="me">${esc([...(LIVE.me?.username||'M')][0].toUpperCase())}</i><b>${esc(LIVE.me?.username||'账户')}</b></button>${[['memory','记忆','brain'],['library','资料库','cloud']].map(([s,n,i])=>`<button data-act="mOpen" data-s="${s}" aria-label="${n}" title="${n}">${ic(i,17)}</button>`).join('')}<button data-act="cmdk" aria-label="工具" title="全部工具和设置">${ic('grid',17)}</button></div>
     </div></div>`;
   const rail = `<div class="rail-body" ${S.side?'hidden':''} style="display:${S.side?'none':'flex'}">
     <button class="iconbtn" data-act="side" aria-label="展开左栏" title="展开">${ic('left',18)}</button>
@@ -215,8 +227,34 @@ function chatHtml(ws,cid){
   if(rows?.length || !LIVE.uid)return (LIVE.chat && rows?.length>=40?'<button class="link small" data-chat="older">更早的消息</button>':'')+(rows||[]).map(msgHtml).join('');
   if(LIVE.failed[ws+':'+cid])return uiState('error','对话没有加载出来',{action:`<button class="btn sm2" data-act="conv" data-id="${esc(cid)}">重试</button>`});
   if(!rows)return LIVE.on?uiState('loading','正在读取对话…',{lines:4}):'';
-  const members=cid!=='g'||WSB[ws]?.length;
-  return uiState('empty','还没有消息',{icon:'chat',hint:cid!=='g'&&!LIVE.rooms[cid]?'直接发消息，Bot 的回复会显示在这里。':members?'发一条消息开始，用 @ 指定由哪个 Bot 回答。':'先添加一个 Bot，再开始对话。'});
+  return chatBlank(ws,cid);
+}
+// What each of the built-in bots does, and three first things to ask it.
+const SAY={'research-partner':['找方向、读文献、给依据','这个课题最近有哪些新做法？','帮我把现有结果整理成要点','下一步最值得做哪个实验？'],'paper-reader':['解析论文、翻译、标重点','这篇论文的核心创新是什么？','对比最近读的两篇论文','它的实验设置能复现吗？'],
+  'lab-runner':['排队、盯训练、整理结果','现在有哪些实验在跑？','哪台设备有空闲 GPU？','把最近一次结果和基线对比'],'code-helper':['改代码、查问题','解释一下这段报错','帮我找到相关的实现','写一个最小的复现脚本'],
+  'study-coach':['出题、讲解、安排复习','今天该复习什么？','考我三道题','用一个例子讲讲这个概念'],'textbook-writer':['把资料写成章节','帮我列一份大纲','把这一节写得更易懂','这一章还缺什么？'],'visual-maker':['画图解和板书','把这个流程画成图','哪些内容适合配图？','做一个分步动图'],
+  reviewer:['挑问题、核对出处','帮我检查这段论证','哪些结论缺少依据？','按审稿人的眼光提意见'],scheduler:['排日程、提醒','今天有什么安排？','帮我空出两小时写论文','这周还有哪些截止？'],'life-assistant':['日常事务','周末中午提醒我买菜','列一份出差清单','记一笔开销'],
+  clerk:['网页和表格代办','帮我填这张表','把这些信息整理成表格','查一下办理流程'],'news-scout':['盯资讯、做简报','今天有什么值得看的？','帮我订阅一个主题','总结这周的热点'],archivist:['归档、找资料','帮我找上次那份文件','整理资料库里的论文','哪些资料重复了？']};
+const slugOf=cid=>LIVE.bots.find(b=>b.id===LIVE.idOf[cid])?.slug, dutyOf=cid=>SAY[slugOf(cid)]?.[0]||'';
+const asks=cid=>LIVE.starters?.[cid]||SAY[slugOf(cid)]?.slice(1)||['你能帮我做什么？','看看我现在的进展，给个建议','帮我列出接下来要做的事'];
+const askCards=list=>`<div class="abask">${list.map(q=>`<button data-act="sug">${esc(q)}</button>`).join('')}</div>`;
+function chatBlank(ws,cid){
+  const c=WS[ws].convs.find(x=>x.id===cid), list=(c?.members||[]).filter(k=>BOT[k]);
+  if(cid!=='g'&&!LIVE.rooms[cid]) return `<div class="ablank">${av(cid)}<h3>${esc(c.name)}</h3><p>${esc(dutyOf(cid)||'说说你要它做什么')}</p>${askCards(asks(cid))}</div>`;
+  if(!list.length) return `<div class="ablank"><div class="abseats" aria-hidden="true"><i></i><i></i><i></i></div><h3>还没有 Bot</h3><p>用一段话说明你想要什么样的助手，AI 帮你搭好。</p><button class="btn primary sm2" data-bot-new>${ic('plus',14)}新建 Bot</button><button class="btn sm2" data-workspace-members>从已有的里面选</button></div>`;
+  return `<div class="ablank"><div class="abstack">${list.slice(0,5).map(k=>av(k)).join('')}</div><h3>${esc(c.name)}</h3><p>直接说话，由合适的 Bot 接；点一位可以指定它。</p>
+    <div class="abteam">${list.map(k=>`<button data-atbot="${k}">${av(k,1).replace(/ data-studio-bot="[^"]*"/,'')}<b>${esc(BOT[k].n)}</b><small>${esc(dutyOf(k))}</small><em>@</em></button>`).join('')}</div>${askCards(['现在进展到哪了？','接下来最该做什么？','有什么需要我决定的？'])}</div>`;
+}
+document.addEventListener('click',e=>{const k=e.target.closest('[data-atbot]')?.dataset.atbot;if(!k)return;if(!S.asst||S.atab!=='chat'||S.conv[S.ws]!=='g'&&!LIVE.rooms[S.conv[S.ws]])sideGo(S.ws,'g');const i=document.getElementById('ask');i.value='@'+BOT[k].n+' '+i.value.replace(/^@\S+\s*/,'');i.focus()});
+const labAsk=()=>{const b=LIVE.bots?.find(b=>b.slug==='lab-runner'&&WSB[S.ws]?.includes(LIVE.keyOf[b.id]));return b?`<button class="btn sm2" data-atbot="${LIVE.keyOf[b.id]}">${ic('plus',13)}让${esc(b.name)}排一个实验</button> `:''};
+// Nothing waiting: the counters it would fill, over a faint sample card.
+const pendBlank=()=>`<div class="abtiles">${[['审批','花钱、改数据、停实验之前','check2'],['审阅','Bot 写好的内容请你过目','pen'],['提问','Bot 拿不准的地方','ask'],['通知','跑完、出错、到期','bell']].map(([n,d,i])=>`<div>${ic(i,16)}<b class="num">0</b><span>${n}</span><small>${d}</small></div>`).join('')}</div>
+  <div class="abghost" aria-hidden="true"><span class="av gray sm"></span><i></i><i></i><i></i><u></u><u></u></div><p class="abdone">${ic('check',14,2)}没有需要你处理的事</p>`;
+// Every bot of the workspace has a lane, at work or free.
+function taskLanes(){
+  const lane=(k,ws)=>`<li>${av(k,1)}<b>${esc(BOT[k].n)}</b><small>${esc(dutyOf(k)||'空闲')}</small><button data-act="conv" data-id="${k}">交给它</button></li>`;
+  const free=(WSB[S.ws]||[]).filter(k=>BOT[k]&&!S.tasks.some(t=>t.by===k));
+  return `${S.tasks.length?'':`<div class="abidle">${ghost('time')}<b>现在没有任务在跑</b></div>`}${free.length?`<div class="group-h">空闲的 Bot</div><ul class="ablanes">${free.map(k=>lane(k)).join('')}</ul>`:''}`;
 }
 function renderAsst(){
   if (LIVE.on) syncDraftRoom();
@@ -231,7 +269,7 @@ function renderAsst(){
     comp.hidden=true; sugs.hidden=true; return;
   }
   const w=WS[S.ws], cid=S.conv[S.ws], c=w.convs.find(x=>x.id===cid);
-  const t=(k,l,icon,extra)=>`<button class="atab" role="tab" data-act="atab" data-t="${k}" aria-selected="${S.atab===k}" aria-label="${l}" title="${l}">${ic(icon,16)}${extra||''}</button>`;
+  const t=(k,l,icon,extra)=>`<button class="atab" role="tab" data-act="atab" data-t="${k}" aria-selected="${S.atab===k}" aria-label="${l}" title="${l}">${ic(icon,16)}<span>${l}</span>${extra||''}</button>`;
   const group=LIVE.on && (cid==='g' || !!LIVE.rooms[cid]);
   if(S.atab==='people' && !group) S.atab='chat';
   const old=document.getElementById('abody'), room=S.ws+cid;
@@ -248,17 +286,15 @@ function renderAsst(){
         <div class="top2">${av(p.by,1)}<span class="kind ${p.kind}">${p.k}</span><span class="small muted">${esc(BOT[p.by]?.n || '群聊')}</span></div>
         <b>${esc(p.title)}</b><span style="line-height:1.6">${esc(p.body)}</span>${p.meta?`<span class="small muted">${esc(p.meta)}</span>`:''}
         <div class="acts">${p.acts.map(([l,cls,done],i)=>`<button class="btn ${cls}" data-act="resolve" data-id="${p.id}" data-i="${i}">${l}</button>`).join('')}</div></div>`).join('')}).join('')
-      :`<div class="empty">${ic('check',22,2)}<p>没有需要你处理的事。</p></div>`}
-      <p class="small muted" style="margin:0">审批、审阅、Bot 的提问和通知都在这里。顶栏铃铛的数字就是这里的条数。</p></div>`;
+      :pendBlank()}</div>`;
   } else {
     body=`<div class="abody scroll">${S.tasks.map(k=>`<div class="item"><div class="top2">${av(k.by,1)}<b style="flex:1">${esc(k.title)}</b><span class="tag ${k.ws==='research'?'r':k.ws==='learning'?'l':'d'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
-      <span class="small" style="color:var(${k.wait?'--warn':'--muted'})">${esc(k.st)}</span>${k.p?`<div class="bar"><i style="width:${k.p}%"></i></div>`:''}</div>`).join('')}
-      <p class="small muted" style="margin:0">每个后台任务都属于一个 Bot，写明在等什么（批准、你、低谷时段、设备）。</p></div>`;
+      <span class="small" style="color:var(${k.wait?'--warn':'--muted'})">${esc(k.st)}</span>${k.p?`<div class="bar"><i style="width:${k.p}%"></i></div>`:''}</div>`).join('')}${LIVE.on?taskLanes():''}</div>`;
   }
   inner.innerHTML=`<div class="asst-head">${av(cid)}<div class="who"><b>${esc(c.name)}</b><span>${esc(c.st)}</span></div>
       <div class="atabs" role="tablist">${t('chat','对话','chat')}${group?t('people','成员','users','<span class="cnt" data-people-count></span>'):''}${t('pending','待处理','bell',pendCount()?`<span class="badge">${pendCount()}</span>`:'')}${t('tasks','进行中','clock',S.tasks.length?`<span class="cnt">${S.tasks.length}</span>`:'')}</div>
       <button class="iconbtn sm" data-act="asst" aria-label="收起助手" title="收起">${ic('right',16)}</button></div>${body}`;
-  comp.hidden = S.atab!=='chat'; sugs.hidden = S.atab!=='chat';
+  comp.hidden = S.atab!=='chat'; sugs.hidden = S.atab!=='chat' || !!inner.querySelector('.ablank');
   sugs.innerHTML = (LIVE.starters?.[cid]?.map(esc) || SUGS[S.ws]).map(s=>`<button data-act="sug">${s}</button>`).join('');
   document.getElementById('ask').placeholder = cid==='g' || LIVE.rooms[cid] ? '@ 某个 Bot，或直接发言' : `问${c.name}`;
   const at=comp.querySelector('[data-icon=at]'); if(at) at.hidden=LIVE.on&&!group;
@@ -269,6 +305,7 @@ function renderAsst(){
 
 const MASCOT='data:image/webp;base64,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';
 /* ---------- 小墨 ---------- */
+P.file='<path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4M9 13h6M9 17h4"/>';P.graph='<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8.2 11 7.6-4M8.2 13l7.6 4"/>';
 P.pin='<path d="M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z"/>';
 P.more='<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>';
 P.pen='<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>';
@@ -276,61 +313,11 @@ P.chart='<path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 5-6"/>';
 S.xm=false; S.xmWin=null; S.pins=load('pins',{ds:false,oc:true,gpu:false}); S.xmQA=[];
 const apprCount=()=>S.pending.filter(p=>p.kind!=='info').length;
 const infoCount=()=>S.pending.filter(p=>p.kind==='info').length;
-const BUBS=[['ask','问一句','chat'],['res','资源','gauge'],['focus','专注','focus'],['appr','审批','check'],['note','通知','bell'],['more','更多','plus']];
+let desk=null;   // desk.js; the face alone until it is here
 function renderXm(){
-  const box=document.getElementById('xm'), win=document.getElementById('xmWin');
   document.documentElement.style.setProperty('--asst-w',(S.fs?0:(S.asst?384:56))+'px');
-  const R=172, cx=38, cy=58, a0=80, step=22;
-  const bubs=S.xm?BUBS.map(([k,l,icn],i)=>{const a=(a0+step*i)*Math.PI/180, x=cx+R*Math.cos(a), y=cy-R*Math.sin(a);
-    const n=k==='appr'?apprCount():k==='note'?infoCount():0;
-    const pressed=k==='focus'?S.focus:S.xmWin===k;
-    return `<button class="xm-bub" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px;animation-delay:${i*25}ms" data-act="${k==='focus'?'xmFocus':'xmWin'}" data-w="${k}" aria-pressed="${pressed}">${ic(icn,18)}<span>${l}</span>${n?`<span class="badge">${n}</span>`:''}</button>`}).join(''):'';
-  box.innerHTML=`${bubs}<button class="xm-face" data-act="xm" aria-expanded="${S.xm}" aria-label="小墨助手：${S.xm?'收起':'打开'}快捷入口">
-    <img src="${MASCOT}" alt="" width="76" height="110">${!S.xm&&pendCount()?`<span class="badge">${pendCount()}</span>`:''}</button>`;
-  if(!S.xmWin){win.hidden=true;win.innerHTML='';return}
-  win.hidden=false;
-  const head=t=>`<div class="xm-win-h"><h3>${t}</h3><button class="iconbtn" data-act="xmWin" data-w="" aria-label="关闭小窗">${ic('x',16)}</button></div>`;
-  const pinb=k=>`<button class="pinb" data-act="pin" data-k="${k}" aria-pressed="${!!S.pins[k]}" aria-label="${S.pins[k]?'从顶栏取下':'钉到顶栏'}" title="${S.pins[k]?'从顶栏取下':'钉到顶栏'}">${ic('pin',15)}</button>`;
-  let h='';
-  if(S.xmWin==='res'){
-    h=head('资源')+(resourceView?.body(pinb)||'<div class="xm-win-b muted">资源服务未连接</div>');
-  } else if(S.xmWin==='appr'){
-    const items=S.pending.filter(p=>p.kind!=='info');
-    h=head('审批与审阅')+`<div class="xm-win-b scroll">${items.length?items.map(p=>`<div class="item">
-      <div class="top2">${av(p.by,1)}<span class="kind ${p.kind}">${p.k}</span><span class="small muted">${esc(BOT[p.by]?.n || '群聊')} · ${esc(WS[p.ws]?.name || '工作面')}</span></div>
-      <b>${esc(p.title)}</b><span style="line-height:1.6">${esc(p.body)}</span>${p.meta?`<span class="small muted">${esc(p.meta)}</span>`:''}
-      <div class="acts">${p.acts.map(([l,cls],i)=>`<button class="btn ${cls}" data-act="resolve" data-id="${p.id}" data-i="${i}">${l}</button>`).join('')}</div></div>`).join('')
-      :`<div class="empty">${ic('check',22,2)}<p>没有要你批的事。</p></div>`}</div>`;
-  } else if(S.xmWin==='note'){
-    const infos=S.pending.filter(p=>p.kind==='info');
-    h=head('通知')+`<div class="xm-win-b scroll">
-      ${infos.map(p=>`<div class="item"><div class="top2">${av(p.by,1)}<b style="flex:1">${esc(p.title)}</b></div><span class="small muted">${esc(p.body)}</span>
-        <div class="acts">${p.acts.map(([l,cls],i)=>`<button class="btn ${cls}" data-act="resolve" data-id="${p.id}" data-i="${i}">${l}</button>`).join('')}</div></div>`).join('')}
-      <div class="small muted" style="font-weight:500">进行中</div>
-      ${S.tasks.map(k=>`<div class="item" style="gap:6px"><div class="top2">${av(k.by,1)}<b style="flex:1">${esc(k.title)}</b><span class="tag ${k.ws==='research'?'r':k.ws==='learning'?'l':'d'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
-        <span class="small" style="color:var(${k.wait?'--warn':'--muted'})">${esc(k.st)}</span>${k.p?`<div class="bar"><i style="width:${k.p}%"></i></div>`:''}</div>`).join('')}
-    </div>`;
-  } else if(S.xmWin==='ask'){
-    h=head('问一句')+`<div class="xm-win-b scroll"><p class="small muted" style="margin:0">不打开对话，直接问。${LIVE.on?'':'小墨看得到你正在看的：'+CTX[S.ws]}</p>
-      <div class="qa">${S.xmQA.map(m=>m.me?`<div class="mine">${esc(m.text)}</div>`:`<div class="msg"><img src="${MASCOT}" alt="" width="26" height="38" style="flex:none"><div class="b"><p>${esc(m.text)}</p></div></div>`).join('')}</div>
-      <form id="xmAsk" style="display:flex;gap:8px"><label for="xmQ" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">问小墨</label>
-        <input id="xmQ" class="field" autocomplete="off" placeholder="例如：现在跑什么最便宜？"><button class="send" type="submit" aria-label="发送">${ic('up',16,2)}</button></form>
-      <div style="display:flex;flex-wrap:wrap;gap:6px">${['现在跑什么最便宜？','还有哪些任务？','还有哪些审批？'].map(s=>`<button class="btn" style="height:30px;font-size:13px;font-weight:400" data-act="xmQuick">${s}</button>`).join('')}</div></div>`;
-  } else if(S.xmWin==='more'){
-    const q=[['chat','新对话','openChat'],['pen','记一笔','xmNote'],['book','读论文','goPaper'],['chart','实验看板','goExp'],['cap','今日复习','goLearn'],['cal','今天日程','goDaily'],['clock','进行中','openTasks'],['grid','全部工具','cmdk']];
-    h=head('快捷入口')+`<div class="xm-win-b"><div class="quick">${q.map(([i,l,a])=>`<button data-act="${a}">${ic(i,18)}<span>${l}</span></button>`).join('')}</div>
-      <p class="small muted" style="margin:0">记忆、设备、模型、资料库、Git 在「全部工具」里（⌘K）。</p></div>`;
-  }
-  win.innerHTML=h; win.setAttribute('aria-label',{res:'资源',appr:'审批与审阅',note:'通知',ask:'问一句',more:'快捷入口'}[S.xmWin]);
-  if(S.xmWin==='res') resourceView?.bind();
-  if(S.xmWin==='ask'){const f=document.getElementById('xmAsk');f.onsubmit=e=>{e.preventDefault();const v=document.getElementById('xmQ').value.trim();if(v)xmAnswer(v)}}
-}
-function xmAnswer(q){
-  const A={'现在跑什么最便宜？':resourceView?.price()||'暂无报价，无法判断。',
-    '还有哪些任务？':S.tasks.length ? S.tasks.map(t=>t.title+' · '+t.st).join('，') : '当前没有进行中的任务。',
-    '还有哪些审批？':apprCount()?'有 '+apprCount()+' 项待处理，请在审批中查看。':'当前没有待处理的审批。'};
-  S.xmQA.push({me:1,text:q},{text:Object.hasOwn(A,q)?A[q]:'这里可以查询资源、任务和审批。其他问题请在工作面与 Bot 讨论。'});
-  renderXm(); const i=document.getElementById('xmQ'); if(i) i.focus();
+  if(desk) return desk.pet();
+  document.getElementById('xm').innerHTML=`<button class="xm-face" data-act="xm" aria-expanded="false" aria-label="小墨助手：打开快捷入口"><img src="${MASCOT}" alt="" width="76" height="110">${pendCount()?`<span class="badge">${pendCount()}</span>`:''}</button>`;
 }
 document.addEventListener('click',e=>{
   const b=e.target.closest('[data-act]'); if(!b) return;
@@ -339,8 +326,6 @@ document.addEventListener('click',e=>{
     case 'xmWin': S.xmWin=(b.dataset.w&&S.xmWin!==b.dataset.w)?b.dataset.w:null; if(S.xmWin) S.xm=true; renderXm(); break;
     case 'xmFocus': S.focus=!S.focus; S.side=!S.focus; S.asst=!S.focus; save('side',S.side); save('asst',S.asst); render(); toast(S.focus?'专注模式：两侧已收起，小墨还在':'已退出专注模式'); break;
     case 'pin': S.pins[b.dataset.k]=!S.pins[b.dataset.k]; save('pins',S.pins); renderTop(); renderXm(); toast(S.pins[b.dataset.k]?'已钉到顶栏':'已从顶栏取下'); break;
-    case 'xmQuick': xmAnswer(b.textContent); break;
-    case 'xmNote': toast('原型：这里弹出一句话速记，存进当前工作面的笔记'); break;
     case 'goLearn': S.ws='learning'; S.atab='chat'; S.xmWin=null; render(); break;
     case 'goDaily': S.ws='daily'; S.atab='chat'; S.xmWin=null; render(); break;
     case 'goPaper': case 'goExp': case 'openChat': case 'openTasks': S.xmWin=null; renderXm(); break;
@@ -3253,20 +3238,23 @@ function rnode(n){
   if(n.t==='split') return `<div class="sp ${n.dir}"><div class="pa" style="flex:${n.r} 1 0">${rnode(n.a)}</div><div class="sh" data-sh="${n.id}" tabindex="0" role="separator" aria-orientation="${n.dir==='row'?'vertical':'horizontal'}" aria-label="拖动或用方向键调整大小"></div><div class="pb" style="flex:${(1-n.r).toFixed(3)} 1 0">${rnode(n.b)}</div></div>`;
   return grpHtml(n);
 }
+const addable=()=>[...pgroupOrdered(),['自建',ownPanels()]].filter(x=>x[1].length);
+const emptyGroup=g=>`<div class="pickp"><h3>这里放什么？</h3><p class="small muted">点一个面板放进来，也可以把别处的标签拖到这里。</p><button class="pown" data-desk="panel-new" data-g="${g.id}">${ic('plus',17)}<b>新建自己的面板</b><small>笔记、清单、链接</small></button>${addable().map(([n,ps])=>`<h4>${n}</h4><div>${ps.map(p=>`<button data-act="addPanel" data-pid="${p}" data-g="${g.id}">${ic(PN[p][1],16)}<span>${PN[p][0]}</span></button>`).join('')}</div>`).join('')}</div>`;
 function grpHtml(g){
   const open=grps(S.lay[S.ws]);
   const tabs=g.tabs.map(p=>`<div class="gtab" role="tab" draggable="true" data-pid="${p}" data-g="${g.id}" aria-selected="${g.act===p}" title="拖到其他分组或边上分栏 · 右键更多操作">
       <button data-act="actTab" data-pid="${p}" data-g="${g.id}">${ic(PN[p][1],14)}<span>${PN[p][0]}</span></button>
       ${S.pinTabs.includes(p)?`<span class="pinmark" title="已固定">${ic('pin',12)}</span>`:`<button class="x" data-act="closeTab" data-pid="${p}" data-g="${g.id}" aria-label="关闭 ${PN[p][0]}">${ic('x',12,2)}</button>`}</div>`).join('');
-  const menu=S.addMenu===g.id?`<div class="addmenu" role="menu">${pgroupOrdered().map(([n,ps])=>`<div class="small muted" style="padding:6px 10px 2px">${n}</div>`+ps.map(p=>`<button role="menuitem" data-act="addPanel" data-pid="${p}" data-g="${g.id}">${ic(PN[p][1],15)}<span>${PN[p][0]}</span>${open.some(x=>x.tabs.includes(p))?'<span class="small muted" style="margin-left:auto">已打开</span>':''}</button>`).join('')).join('')}</div>`:'';
+  const menu=S.addMenu===g.id?`<div class="addmenu" role="menu"><button role="menuitem" data-desk="panel-new" data-g="${g.id}">${ic('plus',15)}<span>新建自己的面板…</span></button>${addable().map(([n,ps])=>`<div class="small muted" style="padding:6px 10px 2px">${n}</div>`+ps.map(p=>`<button role="menuitem" data-act="addPanel" data-pid="${p}" data-g="${g.id}">${ic(PN[p][1],15)}<span>${PN[p][0]}</span>${open.some(x=>x.tabs.includes(p))?'<span class="small muted" style="margin-left:auto">已打开</span>':''}</button>`).join('')).join('')}</div>`:'';
   return `<section class="grp${S.focusG===g.id?' on':''}" data-g="${g.id}"><div class="gtabs" role="tablist"><div class="gtabstrip">${tabs}</div>
       <div class="gtools"><button class="iconbtn sm" data-act="addMenu" data-g="${g.id}" aria-label="在这个分组添加面板" aria-expanded="${S.addMenu===g.id}">${ic('plus',15)}</button>
       <button class="iconbtn sm" data-act="fsOn" data-pid="${g.act||''}" aria-label="全屏当前标签" title="全屏当前标签（Esc 还原）">${ic('expand',15)}</button>
       <button class="iconbtn sm" data-act="maxG" data-g="${g.id}" aria-label="${S.maxG===g.id?'还原分组':'最大化分组'}" title="${S.maxG===g.id?'还原分组':'在中间区域最大化这个分组'}">${ic(S.maxG===g.id?'min':'square',15)}</button></div>${menu}</div>
-    <div class="gbody scroll">${g.act?(S.fs===g.act?`<div class="fsph">「${PN[g.act][0]}」正在全屏 · <button class="link" data-act="fsOff">还原</button></div>`:panelHtml(g.act)):`<div class="empty">${ic('grid',22)}<p>这个分组是空的。点右上角 + 添加面板，或把别处的标签拖进来。</p></div>`}</div></section>`;
+    <div class="gbody scroll">${g.act?(S.fs===g.act?`<div class="fsph">「${PN[g.act][0]}」正在全屏 · <button class="link" data-act="fsOff">还原</button></div>`:panelHtml(g.act)):emptyGroup(g)}</div></section>`;
 }
 function renderMain(){
   const m=document.getElementById('main'); const root=S.lay[S.ws];
+  for(const g of grps(root)) for(const p of g.tabs) PN[p]??=['面板','file'];
   const keep={}; m.querySelectorAll('.grp').forEach(g=>{const b=g.querySelector('.gbody');if(b)keep[g.dataset.g]=b.scrollTop});
   const mg=S.maxG&&findNode(root,S.maxG);
   m.innerHTML=`<div class="lay">${mg?grpHtml(mg.node):rnode(root)}<div class="drop" id="drop" hidden></div></div>${fsHtml()}`;
@@ -3274,6 +3262,7 @@ function renderMain(){
   const menu=m.querySelector('.addmenu');
   if(menu){const btn=m.querySelector(`[data-act="addMenu"][data-g="${S.addMenu}"]`).getBoundingClientRect();
     placeAddMenu(menu,m.querySelector(`[data-act="addMenu"][data-g="${S.addMenu}"]`));}
+  desk?.panels();
 }
 
 document.addEventListener('click',e=>{

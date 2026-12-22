@@ -69,7 +69,8 @@ function liveCodePanel() {
       !LIVE.on || state?.loading || (state && !code) || code?.busy ? '正在读取代码引用…' :
       !state ? '请选择科研项目' : code.index === -1 ? '此变体暂无可核实的代码引用' : omitted || '当前项目的实验变体还没有代码引用';
     const loading = reason === '正在读取代码引用…', failed = reason === '代码引用加载失败';
-    const view = uiState(loading ? 'loading' : failed ? 'error' : 'empty', reason, {icon:'code',compact:true});
+    const view = uiState(loading ? 'loading' : failed ? 'error' : 'empty', reason, {icon:'code',compact:loading,art:'list',hint:failed||loading?'':'变体记下仓库、提交和文件后，这里按文件列出改动，并标出是哪个变体用的。'});
+    if (!loading) return `<div class="xcode" data-live-code><div class="xpath"><b>代码</b><span style="margin-left:auto">${codeBack()}${refresh}</span></div>${view}${codeCardsHtml(code)}</div>`;
     return `<div class="xcode" data-live-code><div class="xpath">${view}${refresh}${codeBack()}</div>${codeCardsHtml(code)}</div>`;
   }
   const tabs = files.map((f,i)=>`<button data-code-tab="${i}" aria-pressed="${i===code.index}" title="${esc(f.name)} · ${esc(f.path)} · ${f.commit}">
@@ -194,7 +195,8 @@ function codeCardHtml(card) {
 function codeCardsHtml(code) {
   if (!code || code.busy || !Array.isArray(code.cards)) return '';
   const help = '<p class="small muted">在设备上运行 <code>python -m mantle_sdk codebase scan --repo 名称 --push</code> 生成卡片；开源时用 <code>codebase export --out 目录</code>。</p>';
-  return `<div class="pad ccards"><h4>基准代码库 · 数据集与网络结构</h4>${code.cards.map(codeCardHtml).join('') || help}${code.cards.length?help:''}</div>`;
+  const blank = '<div class="ccghost" aria-hidden="true">'+['数据集','模型结构','损失','入口'].map(t=>`<div><h5>${t}</h5><i></i><i></i><i></i></div>`).join('')+'</div>'+help;
+  return `<div class="pad ccards"><h4>基准代码库 · 数据集与网络结构</h4>${code.cards.map(codeCardHtml).join('') || blank}${code.cards.length?help:''}</div>`;
 }
 function codeViewer(title,body) {
   document.getElementById('codeov')?.remove();

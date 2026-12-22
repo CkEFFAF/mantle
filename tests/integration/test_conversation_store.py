@@ -184,6 +184,7 @@ async def test_messages_page_backwards_and_change_safely(world: World) -> None:
     ids = [await world.say(ALICE, chat.id, f"message {n} vector database") for n in range(5)]
     listed = await world.store.list_conversations(ALICE)
     assert [c.id for c in listed] == [chat.id, quiet.id]  # Recent activity first.
+    assert [c.latest for c in listed] == ["message 4 vector database", None]
 
     newest = await world.store.messages(ALICE, chat.id, limit=2)
     assert [m.id for m in newest] == ids[3:]

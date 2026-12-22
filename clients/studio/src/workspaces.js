@@ -38,6 +38,21 @@ const sidePins = row => (row.settings?.['ui.pins'] || []).map(pin=>{
   const [kind,id]=pin.split(':');
   return kind==='bot'?LIVE.keyOf[id]:id===row.group_id?'g':'r'+id.replaceAll('-','');
 });
+// Panels people made themselves are tabs called u-<id>; a tab whose panel is gone leaves the layout.
+const PANEL_ICON={note:'pen',list:'check2',links:'link2'};
+const ownPanels=(ws=S.ws)=>(LIVE.spaces?.[ws]?.settings?.['ui.panels'] || []).map(p=>'u-'+p.id);
+function syncPanels(ws) {
+  for (const p of LIVE.spaces[ws].settings?.['ui.panels'] || []) {
+    PN['u-'+p.id]=[esc(p.title),PANEL_ICON[p.kind]];
+    PANEL_EXTRA['u-'+p.id]=()=>`<div data-upanel="${p.id}"></div>`;
+  }
+  const own=ownPanels(ws);
+  for (const g of grps(S.lay[ws])) {
+    g.tabs=g.tabs.filter(t=>!t.startsWith('u-') || own.includes(t));
+    if (!g.tabs.includes(g.act)) g.act=g.tabs[0] || null;
+  }
+}
+const lastLine=text=>(text || '').replace(/[*_`#>~|]+/g,'').replace(/\s+/g,' ').trim().slice(0,60);
 const workspaceRoster = () => Promise.all([API.get('/v1/bots'),API.get('/v1/conversations?limit=200').catch(()=>[])]).catch(()=>null);
 async function installWorkspaces(spaces,tasks,early) {
   const rev=++workspaceRevision;
@@ -110,7 +125,10 @@ async function installWorkspaces(spaces,tasks,early) {
       const note=t?.title || (b.status==='paused'?'已暂停':info?.running?'运行中':'');
       v.convs.push({id:LIVE.keyOf[b.id],name:b.name,st:note || '空闲',note,run:info?.running>0 || t?.status==='running'});
     }
+    const latest=id=>lastLine(chats.find(c=>c.id===id)?.latest);
+    for (const c of v.convs) c.last=latest(c.id==='g'?row.group_id:LIVE.rooms[c.id]?.id || LIVE.direct[LIVE.idOf[c.id]]);
     v.pins=sidePins(row);
+    if (row.id) syncPanels(k);
     if (!prior || prior[k]?.id!==row.id) S.msgs[k]={};
     if (prior?.[k]?.group_id!==row.group_id) delete S.msgs[k].g;
     for (const c of Object.keys(S.msgs[k])) if (!v.convs.some(x=>x.id===c)) delete S.msgs[k][c];
@@ -300,19 +318,6 @@ async function loadWorkspaceDefaults(row) {
   }
 }
 
-function createWorkspace() {
-  vModal('新工作面',`<label>名称<input class="field" name="title" required maxlength="20"></label>
-    <label>标识<input class="field" name="slug" required pattern="[a-z0-9\\-]{0,23}[a-z0-9]" placeholder="如 team-1" maxlength="24"></label>
-    <small class="muted">使用小写字母、数字或中划线，以字母或数字结尾。新工作面从空白布局开始。</small>`,'创建工作面',async form=>{
-    const data=new FormData(form);
-    const reply=await workspaceSave('POST','',{title:data.get('title').trim(),key:'c-'+data.get('slug'),icon:'folder'});
-    if (S.mg.s && LIVE.spaces[reply.key]?.id===reply.id) {
-      S.mg.ws=reply.key; S.mg.s='wsov'; S.mg.bot=null;
-      renderMgmt();
-    }
-  },'workspace-new');
-}
-
 document.addEventListener('submit',async e=>{
   const form=e.target;
   if (!form.matches('[data-workspace-config]')) return;
@@ -338,7 +343,7 @@ document.addEventListener('click',async e=>{
   }
   const k=button.closest('#side')?S.ws:S.mg.ws;
   const w=LIVE.spaces?.[k];
-  if (button.matches('[data-workspace-add]')) return createWorkspace();
+  if (button.matches('[data-workspace-add]')) return void deskAct('newSpace');
   if (button.matches('[data-bot-new]')) return botsAct('create',S.mg.s && S.mg.ws==='all'?null:w);
   if (!w?.id) return;
   if (button.matches('[data-workspace-members]')) return botsAct('members',w);

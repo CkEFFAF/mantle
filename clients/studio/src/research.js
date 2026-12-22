@@ -273,7 +273,7 @@ expTree = researchTree;
 const researchTopBase = renderTop;
 renderTop = function () {
   researchTopBase();
-  liveResourceBind();
+  resourceView?.usage();
   liveGpuBind();
   if (S.ws !== 'research') return;
   const title = document.querySelector('#top .crumb h1');

@@ -54,7 +54,8 @@ _ERRORS: dict[int | str, dict[str, object]] = {
     422: {"model": ErrorEnvelope, "description": "Invalid value"},
 }
 _RW = {"x-mantle-idempotent": False}
-RESPONDERS = frozenset({"research-partner", "paper-reader", "reviewer", "study-coach", "writer"})
+# In the order to choose from when nobody picked one.
+RESPONDERS = ("paper-reader", "research-partner", "reviewer", "writer", "study-coach")
 type Anchor = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9.-]{0,79}$")]
 type Clean = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
 
@@ -244,6 +245,8 @@ class AskBody(_Body):
 class DelegateBody(_Body):
     bot_id: UUID
     task: Literal["keys", "translate"]
+    anchor: Anchor | None = None  # Translate the next part from here.
+    whole: bool = False
 
 
 class ThreadReply(_Body):
@@ -803,12 +806,17 @@ async def delegate(
 ) -> PaperReply:
     """Ask a bot for the key points or the translation. Progress is in the paper's ``assist``."""
     ctx = principal.tenant()
-    await _limit(request, ctx, "paper-delegate", 6)
+    await _limit(request, ctx, "paper-delegate", 12)
     bot = await _responder(request, ctx, body.bot_id)
     try:
         return paper_reply(
             await service.begin(
-                ctx, paper_id, body.task, {"bot": bot.name[:80], "bot_id": str(bot.id)}
+                ctx,
+                paper_id,
+                body.task,
+                {"bot": bot.name[:80], "bot_id": str(bot.id)},
+                anchor=body.anchor,
+                whole=body.whole,
             )
         )
     except _HANDLED as error:

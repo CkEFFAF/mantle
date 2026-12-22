@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
 const dist = process.env.MANTLE_STUDIO_DIST || fileURLToPath(new URL('../dist/',import.meta.url))
-const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css']])
+const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css'],['/studio/desk.js','desk.js'],['/studio/desk.css','desk.css']])
 const origin = 'https://mantle.invalid'
 const id = n=>'12345678-0000-4000-8000-'+String(n).padStart(12,'0')
 const owner = id(1), root = 'user:'+owner, parent = root+'/domain:research'

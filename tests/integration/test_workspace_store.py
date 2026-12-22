@@ -253,7 +253,7 @@ async def test_workspace_creation_limit_and_delete_preserve_data(store: Workspac
         replace(item, title="x" * 21),
         replace(item, icon="url"),
         replace(item, idx=-1),
-        replace(item, settings={"value": "a" * 16384}),
+        replace(item, settings={"value": "a" * (512 * 1024)}),
         replace(item, bots=(WorkspaceBot(ONE),)),
     ):
         with pytest.raises(InvalidSetting):

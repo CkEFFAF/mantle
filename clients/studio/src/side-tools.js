@@ -1,7 +1,7 @@
 /* The sidebar's device status and row menus, the command palette (⌘K) and "/" commands (m35 §4). */
 export function mountSide(host) {
   const { LIVE, S, WS, BOT, PN, PANEL_EXTRA, GSEC2, adminGroups, FOLD, API, esc, ic, av, toast, render, renderMgmt, openPanel, convId,
-    reloadWorkspaces, workspaceSave, sidePins, botsAct, chatView, sideGo, renderSide, renderAsst } = host;
+    reloadWorkspaces, workspaceSave, sidePins, botsAct, chatView, sideGo, deskAct, renderSide, renderAsst } = host;
   const input = document.getElementById('ask'), form = document.getElementById('composer');
   const isGroup = cid => cid === 'g' || !!LIVE.rooms[cid];
   const space = () => LIVE.spaces?.[S.ws];
@@ -68,23 +68,63 @@ export function mountSide(host) {
   // Row menus and pins ------------------------------------------------------------------------
   const pinKey = (ws, cid) => cid === 'g' ? LIVE.group[ws] && 'chat:' + LIVE.group[ws] : LIVE.rooms[cid] ? 'chat:' + LIVE.rooms[cid].id : 'bot:' + LIVE.idOf[cid];
   let pinning = false;
-  async function pin(cid) {
-    const ws = S.ws, key = pinKey(ws, cid);
-    if (!key || pinning) return;
+  // `change` gets the pinned keys in order and returns the wanted ones; keys that no longer lead anywhere are dropped.
+  async function setPins(change, done) {
+    const ws = S.ws;
+    if (pinning) return;
     pinning = true;
     try {
-      const adding = !WS[ws].pins.includes(cid);
-      const next = row => { const kept = (row.settings?.['ui.pins'] || []).filter((k, i) => k !== key && WS[ws].convs.some(c => c.id === sidePins(row)[i])); return adding ? [...kept, key] : kept };
+      const next = row => { const shown = sidePins(row); return change((row.settings?.['ui.pins'] || []).filter((k, i) => WS[ws].convs.some(c => c.id === shown[i]))) };
       if (next(LIVE.spaces[ws]).length > 20) return toast('最多置顶 20 个');
       const put = () => { const row = LIVE.spaces[ws]; return API.patch('/v1/workspaces/' + row.id, { if_version: row.version, settings: { 'ui.pins': next(row) } }) };
       const saved = await put().catch(async error => { if (error.status !== 409) throw error; await reloadWorkspaces(); return put() });
       Object.assign(LIVE.spaces[ws], { version: saved.version, settings: saved.settings });
       WS[ws].pins = sidePins(LIVE.spaces[ws]);
       renderSide();
-      toast(adding ? '已置顶' : '已取消置顶');
+      if (done) toast(done);
     } catch { toast('没有保存，请重试') }
     finally { pinning = false }
   }
+  function pin(cid) {
+    const key = pinKey(S.ws, cid), adding = !WS[S.ws].pins.includes(cid);
+    if (key) return setPins(kept => adding ? [...kept.filter(k => k !== key), key] : kept.filter(k => k !== key), adding ? '已置顶' : '已取消置顶');
+  }
+  // Put it before another pinned one, or at the end.
+  function pinAt(cid, before) {
+    const key = pinKey(S.ws, cid), stop = before && pinKey(S.ws, before);
+    if (!key) return toast('先说一句话，再置顶这个对话');
+    if (key === stop) return;
+    return setPins(kept => { const rest = kept.filter(k => k !== key), i = stop ? rest.indexOf(stop) : -1; rest.splice(i < 0 ? rest.length : i, 0, key); return rest });
+  }
+  // Rows drag into the pinned tiles, tiles drag into another order, and a tile dropped on the lists is unpinned.
+  const side = document.getElementById('side');
+  let dragged = null;
+  const spot = event => {
+    const zone = event.target.closest?.('.ptiles,.pindrop'); if (!zone) return null;
+    const tiles = [...zone.querySelectorAll('.ptile')].filter(t => t.dataset.pin !== dragged);
+    return { zone, before: tiles.find(t => { const r = t.getBoundingClientRect(); return event.clientY < r.top || event.clientY < r.bottom && event.clientX < r.left + r.width / 2 }) };
+  };
+  const unmark = () => side.querySelectorAll('.pinhere,.pinon').forEach(el => el.classList.remove('pinhere', 'pinon'));
+  side.addEventListener('dragstart', event => {
+    const row = event.target.closest?.('[data-pin]'); if (!row) return;
+    dragged = row.dataset.pin; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', BOT[dragged]?.n || '群聊');
+    side.classList.add('pinning');
+  });
+  side.addEventListener('dragover', event => {
+    if (!dragged) return;
+    unmark();
+    const at = spot(event), away = !at && WS[S.ws].pins.includes(dragged) && event.target.closest('.conv-list');
+    if (!at && !away) return;
+    event.preventDefault();
+    if (at) { at.zone.classList.add('pinon'); at.before?.classList.add('pinhere') }
+  });
+  side.addEventListener('drop', event => {
+    if (!dragged) return;
+    event.preventDefault();
+    const at = spot(event), cid = dragged;
+    if (at) void pinAt(cid, at.before?.dataset.pin); else if (WS[S.ws].pins.includes(cid)) void pin(cid);
+  });
+  side.addEventListener('dragend', () => { dragged = null; unmark(); side.classList.remove('pinning') });
   const botOf = cid => LIVE.bots.find(b => b.id === LIVE.idOf[cid]);
   async function pause(cid) {
     const bot = botOf(cid), paused = bot.status === 'paused';
@@ -104,6 +144,7 @@ export function mountSide(host) {
     const cid = button.dataset.id, pinned = WS[S.ws].pins.includes(cid), acts = [];
     const add = (icon, name, run) => acts.push({ icon, name, run });
     if (pinKey(S.ws, cid)) add('pin', pinned ? '取消置顶' : '置顶', () => pin(cid));
+    if (pinned && WS[S.ws].pins[0] !== cid) add('left', '移到最前', () => pinAt(cid, WS[S.ws].pins[0]));
     if (isGroup(cid)) {
       add('users', '成员与邀请', () => sideGo(S.ws, cid, 'people'));
       if (convId(S.ws, cid)) add('pen', '改群名', () => inChat('rename', cid));
@@ -155,6 +196,8 @@ export function mountSide(host) {
     return [
       { cmd: '新群', en: 'new', name: '新建群聊', icon: 'users', arg: '群名', run: a => chatView().then(c => c.create(a)) },
       { cmd: '新Bot', en: 'bot', name: '新建 Bot', note: '用一段话说明，AI 帮你搭好', icon: 'wand', arg: '它要做什么', run: a => botsAct('create', space(), a) },
+      live && { cmd: '新面板', en: 'panel', name: '新建自己的面板', note: '笔记、清单、链接', icon: 'grid', run: () => deskAct('newPanel') },
+      live && { cmd: '新工作面', en: 'space', name: '新建工作面', icon: 'folder', run: () => deskAct('newSpace') },
       { cmd: '设备', en: 'devices', name: '查看设备占用', icon: 'monitor', run: showDevices },
       group && { cmd: '邀请', en: 'invite', name: '邀请别人进群', icon: 'plus', arg: '用户名', run: invite },
       group && { cmd: '成员', en: 'members', name: '群成员', icon: 'users', run: () => sideGo(S.ws, cid, 'people') },

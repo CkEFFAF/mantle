@@ -1,0 +1,152 @@
+// What makes the workspace the user's own: a pet that can be put anywhere, the three quota windows,
+// panels and workspaces people make, and chats dragged into the pinned tiles. Real shell, offline.
+import { fulfillLearningAsset } from './learning-asset.mjs'
+import assert from 'node:assert/strict'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
+const id = n => n.toString(16).padStart(8, '0') + '-0000-4000-8000-000000000777'
+const me = id(1), prefix = 'user:' + me + '/domain:', soon = h => new Date(Date.now() + h * 36e5).toISOString()
+const bots = [['研究伙伴', 'research-partner'], ['论文解析员', 'paper-reader'], ['实验员', 'lab-runner']].map(([name, slug], i) => ({ name, slug, id: id(i + 10), status: 'active', role: 'research', version: 1,
+  instructions: '职责', projects: [], runtime: { kind: 'native' }, model_profiles: {}, allowed_devices: [], home_device: null }))
+const space = (key, title, n, ids, more = {}) => ({ id: id(n), key, title, icon: ['research', 'learning', 'daily'].includes(key) ? key : 'folder', scope_id: prefix + key, hub_id: prefix + key + '/project:hub', idx: n, hidden: false,
+  version: 1, settings: {}, group_id: ids.length ? id(n + 100) : null, bot_ids: ids, bots: ids.map((bot_id, idx) => ({ bot_id, idx, primary: true, pending: 0, running: 0, automations: 0 })), ...more })
+const spaces = [space('research', '科研', 20, bots.map(b => b.id)), space('learning', '学习', 21, []), space('daily', '个人日常', 22, [])]
+const lab = spaces[0]
+const chat = (n, more) => ({ id: id(n), scope_id: lab.hub_id, archived_at: null, last_message_at: null, version: 1, shared: false, people: 1, latest: null, ...more })
+const chats = [chat(120, { kind: 'project', title: '科研群聊', bot_ids: lab.bot_ids, latest: '**第 34 轮** mR@50 到了 26.47' }), chat(131, { kind: 'direct', title: '', bot_ids: [bots[1].id], latest: '重点标好了' })]
+const quota = (kind, percent_used, hours) => ({ kind, percent_used, status: 'ok', resets_at: soon(hours), resets_in_s: hours * 3600, observed_at: new Date().toISOString() })
+const card = { account_id: id(50), kind: 'opencode_go', label: 'Go 订阅', windows: [quota('rolling_5h', '23', 3), quota('weekly', '41', 70), quota('monthly', '12', 400)], daily: {}, by_model: [] }
+const fixtures = { '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '/v1/me': { username: 'alice' }, '/v1/bots': bots, '/v1/notifications': { items: [] }, '/v1/usage/cards': [card],
+  '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/scopes': { items: [], next_cursor: null }, '/v1/conversations': chats,
+  '/v1/devices/pulse': { items: [{ id: id(71), name: '3090 服务器', health: 'online', measured: true, load: { cpu_pct: 12, gpus: [0, 1].map(index => ({ index, name: 'RTX 3090', util_pct: index ? 2 : 97, mem_used_mb: index ? 100 : 20480, mem_total_mb: 24576 })) }, gpu_models: ['RTX 3090'], job: null }] } }
+const origin = 'https://mantle.invalid'
+const files = new Map([['/', 'index.html'], ['/studio/boot.js', 'boot.js'], ['/studio/app.js', 'app.js'], ['/studio/app.css', 'app.css'], ['/studio/papers.js', 'papers.js'], ['/studio/papers.css', 'papers.css']])
+const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
+const shots = process.env.SHOTS
+if (shots) mkdirSync(shots, { recursive: true })
+try {
+  const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1600, height: 900 } })
+  const page = await context.newPage()
+  page.setDefaultTimeout(6000)
+  const errors = [], writes = []
+  let conflict = true
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('dialog', dialog => dialog.accept())
+  const shot = name => shots && page.screenshot({ path: shots + '/' + name + '.png' })
+  await page.route('**/*', async route => {
+    const request = route.request(), url = new URL(request.url()), path = url.pathname, verb = request.method()
+    if (url.origin !== origin) return route.abort()
+    const asset = fulfillLearningAsset(route)
+    if (asset) return asset
+    if (files.has(path)) return route.fulfill({ body: readFileSync(new URL('../dist/' + files.get(path), import.meta.url)), contentType: path === '/' ? 'text/html; charset=utf-8' : path.endsWith('.css') ? 'text/css' : 'application/javascript' })
+    const reply = (json, status = 200) => route.fulfill({ json, status })
+    if (path === '/v1/workspaces/bootstrap' || path === '/v1/workspaces' && verb === 'GET') return reply(spaces)
+    if (verb === 'GET') return reply(fixtures[path] ?? [])
+    const body = request.postDataJSON()
+    writes.push({ verb, path, body })
+    if (path === '/v1/workspaces') { const made = space(body.key, body.title, 23, [], { icon: body.icon, settings: body.settings || {} }); spaces.push(made); return reply(made, 201) }
+    const row = spaces.find(w => path.startsWith('/v1/workspaces/' + w.id))
+    if (row && verb === 'PATCH') {
+      if (conflict) { conflict = false; row.version++; return reply({ error: { code: 'conflict' } }, 409) }
+      if (body.if_version !== row.version) return reply({ error: { code: 'conflict' } }, 409)
+      row.version++; row.settings = { ...row.settings, ...body.settings }
+      return reply(row)
+    }
+    if (row && verb === 'PUT') { row.version++; row.bot_ids = body.bots.map(b => b.bot_id); row.bots = body.bots.map((b, idx) => ({ ...b, idx, pending: 0, running: 0, automations: 0 })); return reply(row) }
+    return reply({})
+  })
+  const side = page.locator('#side'), face = page.locator('#xm .xm-face')
+  await page.goto(origin + '/')
+
+  // The three quota windows are on the top bar without opening anything.
+  const pin = page.locator('#top [data-resource-pin="oc"]')
+  await pin.getByText('41%').waitFor()
+  assert.match((await pin.innerText()).replace(/\s+/g, ' '), /Go 5h ?23% 周 ?41% 月 ?12%/)
+
+  // An empty chat introduces the team instead of a line of text; a click addresses one of them.
+  await page.locator('.ablank .abteam button').filter({ hasText: '论文解析员' }).click()
+  assert.equal(await page.locator('#ask').inputValue(), '@论文解析员 ')
+  await page.locator('#ask').fill('')
+  await side.locator('.conv').getByText('第 34 轮 mR@50 到了 26.47').waitFor()
+  await shot('home')
+
+  // Drag a bot to the pinned area, put another before it, then drag one back out.
+  const row = name => side.locator('.siderow').filter({ hasText: name }).first()
+  await row('论文解析员').dragTo(side.locator('[data-pindrop]'))
+  await side.locator('.ptile').getByText('论文解析员').waitFor()
+  await row('研究伙伴').dragTo(side.locator('.ptile').first(), { targetPosition: { x: 6, y: 30 } })
+  await page.waitForFunction(() => document.querySelectorAll('#side .ptile').length === 2)
+  assert.deepEqual(await side.locator('.ptile b').allTextContents(), ['研究伙伴', '论文解析员'])
+  assert.deepEqual(lab.settings['ui.pins'], ['bot:' + bots[0].id, 'bot:' + bots[1].id])
+  await shot('pins')
+  await side.locator('.ptile').first().dragTo(side.locator('.siderow').filter({ hasText: '实验员' }))
+  await page.waitForFunction(() => document.querySelectorAll('#side .ptile').length === 1)
+
+  // The pet goes where it is dragged, stays there after a reload, and still opens on a click.
+  const at = async () => { const b = await face.boundingBox(); return [Math.round(b.x + b.width / 2), Math.round(b.y + b.height / 2)] }
+  const from = await at()
+  await page.mouse.move(...from); await page.mouse.down(); await page.mouse.move(700, 500, { steps: 6 }); await page.mouse.up()
+  const moved = await at()
+  assert.ok(Math.abs(moved[0] - 700) < 4 && Math.abs(moved[1] - 500) < 4, 'pet at ' + moved)
+  assert.equal(await page.locator('.xm-bub').count(), 0)
+  await face.click()
+  assert.equal(await page.locator('.xm-bub').count(), 6)
+  await page.locator('#xm [data-w="res"]').click()
+  const win = page.locator('#xmWin')
+  await win.getByText('3090 服务器').waitFor()
+  assert.equal(await win.locator('[data-resource-card=oc] .rwin').count(), 3)
+  await win.getByText('暂无账户数据').waitFor()   // DeepSeek: the card is drawn faintly, with a way to connect one.
+  await win.getByRole('button', { name: '接入账户' }).waitFor()
+  const area = await win.boundingBox()
+  assert.ok(area.x >= 0 && area.y >= 0 && area.x + area.width <= 1600 && area.y + area.height <= 900)
+  await shot('resources')
+  await page.keyboard.press('Escape')
+  await face.focus(); await page.keyboard.press('ArrowLeft')
+  assert.ok((await at())[0] < moved[0])
+
+  // A panel of one's own: made from the menu, saved while typing, renamed, removed.
+  await page.locator('#top [data-act="addPanelTop"]').click()
+  await page.getByRole('menuitem', { name: '新建自己的面板…' }).click()
+  const dialog = page.locator('#panel-new')
+  await dialog.locator('[value=list]').check()
+  await dialog.locator('[name=title]').fill('组会 <img src=x>')
+  await dialog.locator('[type=submit]').click()
+  const own = page.locator('[data-upanel]')
+  await own.locator('[name=text]').fill('准备图 3'); await page.keyboard.press('Enter')
+  await own.locator('li').waitFor()
+  await own.locator('[name=text]').fill('核对基线'); await page.keyboard.press('Enter')
+  await own.locator('[data-utick="0"]').check()
+  await own.getByText('已保存').waitFor()
+  assert.equal(lab.settings['ui.panels'][0].body, '- [x] 准备图 3\n- [ ] 核对基线')
+  assert.equal(lab.settings['ui.pins'].length, 1)
+  assert.equal(await page.locator('.main img[src=x]').count(), 0)
+  await shot('panel')
+  await page.reload()
+  await own.locator('.done').waitFor()
+  await own.locator('[data-desk="panel-drop"]').click()
+  await own.waitFor({ state: 'detached' })
+  assert.deepEqual(lab.settings['ui.panels'], [])
+
+  // A new workspace starts with a desk and people, not an empty screen.
+  await side.locator('[data-workspace-add]').click()
+  const create = page.locator('#workspace-new')
+  await create.getByLabel('名称').fill('秋招准备')
+  await create.locator('[name=icon][value=briefcase]').check()
+  await create.locator('[name=desk][value=notes]').check()
+  await create.locator('.dbots label').filter({ hasText: '研究伙伴' }).click()
+  await shot('new-space')
+  await create.getByRole('button', { name: '创建工作面' }).click()
+  await page.locator('[data-upanel] textarea').waitFor()
+  assert.equal(await page.locator('[data-upanel]').count(), 2)
+  const made = writes.find(w => w.path === '/v1/workspaces').body
+  assert.match(made.key, /^c-[a-z0-9]{8}$/)
+  assert.equal(made.icon, 'briefcase')
+  assert.deepEqual(writes.at(-1).body.bots, [{ bot_id: bots[0].id, primary: false }])
+  await page.locator('[data-upanel] textarea').fill('先投三家')
+  await page.locator('[data-upanel]').getByText('已保存').waitFor()
+  await shot('space')
+  assert.deepEqual(errors, [])
+  console.log('PASS Studio desk: quotas, blank chat, dragged pins, movable pet, own panels and new workspaces')
+} finally { await browser.close() }

@@ -215,6 +215,8 @@ class Conversation:
     updated_at: datetime
     members: list[JsonObject] = field(default_factory=list)
     """People in a chat shared between accounts (``rooms_protocol``); empty otherwise."""
+    latest: str | None = field(default=None, compare=False)
+    """The start of the newest message; only the list reads it."""
 
     @property
     def shared(self) -> bool:

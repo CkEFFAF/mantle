@@ -6220,6 +6220,17 @@
             ],
             "title": "Last Message At"
           },
+          "latest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest"
+          },
           "people": {
             "default": 1,
             "title": "People",
@@ -7610,6 +7621,16 @@
       "DelegateBody": {
         "additionalProperties": false,
         "properties": {
+          "anchor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "bot_id": {
             "format": "uuid",
             "title": "Bot Id",
@@ -7622,6 +7643,11 @@
             ],
             "title": "Task",
             "type": "string"
+          },
+          "whole": {
+            "default": false,
+            "title": "Whole",
+            "type": "boolean"
           }
         },
         "required": [
@@ -98926,7 +98952,7 @@
     },
     "/v1/usage/cards": {
       "get": {
-        "description": "Cards for OpenCode Go and DeepSeek accounts (m27 §4.5).",
+        "description": "Cards for OpenCode Go and DeepSeek accounts (m27 §4.5). Quotas older than five minutes, or\nhalf a minute with ``fresh``, are asked for first.",
         "operationId": "usage_cards_v1_usage_cards_get",
         "parameters": [
           {
@@ -98939,6 +98965,16 @@
               "minLength": 1,
               "title": "Tz",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "fresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Fresh",
+              "type": "boolean"
             }
           }
         ],

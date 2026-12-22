@@ -230,9 +230,9 @@ def paper_worker(database: Database, config: Settings, clock: Clock) -> Worker:
         if job.owner_id is None:
             raise ValueError("Paper jobs need a tenant")
         with suppress(PaperNotFound):  # Deleted while it waited.
-            await service.parse(
-                background_principal(job.owner_id).tenant(), UUID(job.payload["paper"])
-            )
+            ctx, paper = background_principal(job.owner_id).tenant(), UUID(job.payload["paper"])
+            await service.parse(ctx, paper)
+            await service.prepare(ctx, paper)
 
     return worker
 

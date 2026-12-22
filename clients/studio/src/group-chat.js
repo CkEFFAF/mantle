@@ -5,7 +5,7 @@ const TEXT_FILE = /\.(txt|md|markdown|csv|tsv|json|jsonl|ya?ml|toml|ini|xml|html
 const INLINE_BYTES = 60000, FILE_BYTES = 200 * 1024 * 1024;
 
 export function mountChat(host) {
-  const { LIVE, S, WS, BOT, API, workspaceSave, esc, ic, av, toast, vModal, uiState, hhmm, load, save, stepped,
+  const { LIVE, S, WS, BOT, API, workspaceSave, esc, ic, av, toast, vModal, uiState, hhmm, load, save, stepped, lastLine,
     convId, loadMessages, reloadWorkspaces, renderAsst, renderSide } = host;
   const people = new Map();      // conversation id -> the last member list
   const replies = new Map();     // conversation id -> the message being answered
@@ -479,6 +479,10 @@ export function mountChat(host) {
       if (known ? now !== known : shape(chats.filter(c => c.kind === 'group' && !c.archived_at)) !== shape(Object.values(LIVE.rooms))) await reloadWorkspaces();
       known = now;
       changed = unread(chats) || changed;
+      for (const c of WS[S.ws].convs) {
+        const latest = lastLine(chats.find(x => x.id === convId(S.ws, c.id))?.latest);
+        if (latest && latest !== c.last) { c.last = latest; changed = true }
+      }
     }
     if (changed) renderSide();
   }

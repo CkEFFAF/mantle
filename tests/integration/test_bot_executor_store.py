@@ -92,6 +92,8 @@ async def test_upgrade_preserves_legacy_fields_and_encrypted_undo(
         monkeypatch.setenv("MANTLE_MIGRATION_DATABASE_URL", target.owner)
         command.upgrade(config, "0075")
         with psycopg.connect(target.admin) as admin:
+            # The current store also reads this later column (0100).
+            admin.execute("ALTER TABLE public.bots ADD COLUMN style text NOT NULL DEFAULT ''")
             admin.execute(
                 """INSERT INTO auth.users (id, username, email, password_hash, status, created_at)
                 VALUES (%s, 'executor_alice', 'executor@example.test', 'fixture-only', 'active', %s)""",

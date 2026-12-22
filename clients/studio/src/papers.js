@@ -3,8 +3,8 @@
 export function installPapers(shell) {
 const {S, LIVE, API, esc, ic, uiState, toast, render, renderMain, openPanel, load, save, fileMark, projects, project, isId} = shell;
 const base = '/v1/papers';
-const CAT = {goal:['研究目标','goal'], contribution:['贡献','contrib'], method:['方法','method'],
-  claim:['论断','claim'], observation:['观察','obs'], limitation:['局限','limit']};
+const CAT = {goal:['研究目标','goal'], contribution:['贡献 / 创新点','contrib'], method:['方法 / Pipeline','method'],
+  claim:['核心观点','claim'], observation:['实验现象','obs'], limitation:['局限','limit']};
 const ERR = {
   fetch_not_found:'arXiv 上没有找到这篇论文，请核对编号。', fetch_unavailable:'暂时连不上 arXiv，请稍后重试，或上传 PDF。',
   too_large:'文件超过 50 MB。', source_missing:'原文件已不在资料库里。', no_text:'这份 PDF 没有文字层，可能是扫描件。',
@@ -14,7 +14,7 @@ const ERR = {
 const STAGE = {queued:'排队中', fetch:'下载原文', extract:'提取文字与图表', structure:'识别章节结构', save:'保存'};
 const STATUS = {unread:'未读', reading:'在读', read:'已读'};
 const PARSER = {latex:'LaTeX 源码', pdf_layout:'PDF 版面识别', mineru_device:'MinerU', mineru_cloud:'MinerU 云端'};
-const view = Object.assign({zh:true, hl:true, side:innerWidth > 760, tab:'toc', fs:16.5, cat:'all'}, load('paper-view', {}));
+const view = Object.assign({zh:true, hl:true, side:innerWidth > 760, tab:'toc', fs:16.5, cat:'all', auto:true, brief:true}, load('paper-view', {}));
 const saveView = () => save('paper-view', view);
 const cp = (text, i) => [...text.slice(0, i)].length;              // UTF-16 → code points (server)
 const at = (text, n) => [...text].slice(0, n).join('').length;     // code points → UTF-16 (DOM)
@@ -280,13 +280,25 @@ function rich(d, text, marks = []) {
       if (t.tex) { const [h, ok] = tex(t.tex, false); piece = `<span class="pm${ok ? ' katexed' : ''}" data-tex="${esc(t.tex)}" data-o="${a}" data-e="${b}">${h}</span>` }
       else piece = `<span data-o="${a}" data-e="${b}"${t.plain ? ' data-plain' : ''}>${t.plain || linked(d, text.slice(a, b))}</span>`;
       for (const {m} of on) piece = m.kind === 'comment' ? `<mark class="cmk" data-cm="${m.id}">${piece}</mark>` :
-        m.kind === 'key' ? `<mark class="hl c-${CAT[m.category]?.[1]}${m.status === 'proposed' ? ' prop' : ''}" data-key="${m.id}" title="${CAT[m.category]?.[0]}：${esc(m.summary)}">${piece}</mark>` :
+        m.kind === 'key' ? `<mark class="hl c-${CAT[m.category]?.[1]}${m.status === 'proposed' ? ' prop' : ''}" data-key="${m.id}" title="${CAT[m.category]?.[0]}：${esc(m.summary)}"${a <= at(text, m.start) ? ` data-label="${CAT[m.category]?.[0].split(' ')[0]}"` : ''}>${piece}</mark>` :
         `<mark class="hl hl-y" data-hl="${m.id}">${piece}</mark>`;
       for (const {m, e} of on) if (m.kind === 'comment' && e <= b) piece += badge(d, m);
       html += piece;
     }
   }
   return html;
+}
+// The translation carries the same marks when it has one sentence for each of the original's.
+const pieces = (text, stop) => { const out = []; let from = 0; for (const m of text.matchAll(stop)) { out.push([from, m.index + m[0].length]); from = m.index + m[0].length } if (text.slice(from).trim()) out.push([from, text.length]); return out };
+function zhHtml(d, b, marks) {
+  const keys = marks.filter(m => m.kind === 'key' && m.start !== null && !m.orphaned);
+  if (!keys.length) return plainRich(d, b.translation);
+  const en = pieces(b.text, /[.!?](?:["”)\]]|\[\d+\])*\s+(?=[A-Z("“[$\d])/g), zh = pieces(b.translation, /[。！？]["”）」]*/g);
+  if (en.length !== zh.length || zh.some(([s, e]) => (b.translation.slice(s, e).match(/\$/g) || []).length % 2)) return plainRich(d, b.translation);
+  return zh.map(([s, e], i) => {
+    const html = plainRich(d, b.translation.slice(s, e)), key = keys.find(m => at(b.text, m.start) < en[i][1] - 1 && at(b.text, m.end) > en[i][0] + 1);
+    return key ? `<mark class="hl c-${CAT[key.category]?.[1]}">${html}</mark>` : html;
+  }).join('');
 }
 const num = (d, m) => d.comments.indexOf(m) + 1;
 const badge = (d, m) => `<sup class="cmn" data-cm="${m.id}" data-pa="focus" data-id="${m.id}" role="button" tabindex="0" title="批注 ${num(d, m)}">${num(d, m)}</sup>`;
@@ -339,14 +351,33 @@ function blockHtml(d, b) {
   if (b.kind === 'equation') {
     const [h, ok] = b.latex ? tex(b.latex, true) : ['', true];
     return `<div class="peq${key ? ' hl-block c-' + CAT[key.category]?.[1] : ''}" ${id}>${b.latex ? `<span class="pdisp${ok ? ' katexed' : ''}" data-tex="${esc(b.latex)}" data-display="1">${h}</span>` :
-      b.media_id ? `<span><img src="${media(d, b)}" alt="公式 ${esc(b.number || '')}" loading="lazy"></span>` : `<span>${esc(b.text)}</span>`}${b.number ? `<span class="eqn">(${esc(b.number)})</span>` : ''}${tools('这个公式')}${figs}${tail}</div>`;
+      b.media_id ? `<span><img src="${media(d, b)}" alt="公式 ${esc(b.number || '')}" loading="lazy"></span>` : `<span>${esc(b.text)}</span>`}${b.number && (b.latex || !b.media_id) ? `<span class="eqn">(${esc(b.number)})</span>` : ''}${tools('这个公式')}${figs}${tail}</div>`;
   }
   if (b.kind === 'reference') return `<p ${id} class="pcite"><span class="num muted">[${esc(b.number || '')}]</span> ${plainRich(d, b.text)}</p>`;
   if (b.kind === 'footnote') return `<p ${id} class="pfoot">${plainRich(d, b.text)}</p>`;
   if (b.kind === 'chrome') return '';
   return `<div class="pp${marks.some(m => m.kind === 'key') ? ' haskey' : ''}" ${id}><p class="en" data-text="${b.anchor}">${rich(d, b.text, marks)}</p>${figs}
-    ${view.zh && b.translation ? `<p class="zh">${plainRich(d, b.translation)}</p>` : ''}${doubt(d, b)}
+    ${view.zh && b.translation ? `<p class="zh">${zhHtml(d, b, marks)}</p>` : ''}${doubt(d, b)}
     <div class="pacts">${btn('ask', 'ask', '问', `data-b="${b.anchor}"`)}${btn('comment', 'comment', '批注', `data-b="${b.anchor}"`)}${btn('cite', 'quote', '引用到对话', `data-b="${b.anchor}"`)}${btn('learn', 'cards', '加入学习', `data-b="${b.anchor}"`)}</div>${tail}</div>`;
+}
+// What the figure list shows of each: the picture, the top of the table, or the formula itself.
+function figCard(d, b) {
+  const image = `<img src="${media(d, b)}" alt="" loading="lazy">`;
+  const mini = b.kind === 'equation' ? (b.latex ? tex(b.latex, true)[0] : b.media_id ? image : esc(b.text)) :
+    b.cells?.length ? `<table class="ptab">${b.cells.slice(0, 4).map(r => `<tr>${(Array.isArray(r) ? r : []).slice(0, 4).map(c => `<td>${plainRich(d, String(c.text || '').slice(0, 24), false)}</td>`).join('')}</tr>`).join('')}</table>` : b.media_id ? image : '';
+  const name = {figure:'图', table:'表', equation:'式'}[b.kind] + ' ' + (b.kind === 'equation' ? b.number ? `(${b.number})` : '' : b.number || '');
+  const text = b.kind === 'equation' ? '' : plainRich(d, short(b.caption || ''), false);
+  return `<div class="figcard fc-${b.kind}"><button class="figjump" data-pa="go" data-to="${b.anchor}">${mini ? `<div class="mini">${mini}</div>` : ''}<span><b>${esc(name)}</b> ${text}${b.page ? `<small class="muted"> · 第 ${+b.page} 页</small>` : ''}</span></button>
+    <div class="kacts">${btn('go', 'target', '跳到', `data-to="${b.anchor}"`)}${btn('ask', 'ask', '问…', `data-b="${b.anchor}"`)}</div></div>`;
+}
+// The paper at a glance: what it set out to do, what is new, how, and what came of it.
+function briefHtml(d) {
+  const keys = d.keys || [], busy = working(d, 'keys');
+  if (!keys.length) return busy ? `<section class="pbrief busy" role="status"><header>${ic('star', 15)}<b>速读</b><span class="small muted">${esc(busy.bot || 'Bot')}正在通读，会标出目标、创新点、方法和结论</span></header><div class="pbg" aria-hidden="true">${['goal', 'contrib', 'method', 'obs'].map(c => `<div class="c-${c}"><i></i><i></i><i></i></div>`).join('')}</div></section>` : '';
+  return `<details class="pbrief" ${view.brief ? 'open' : ''}><summary data-pa="brief">${ic('star', 15)}<b>速读</b><span class="small muted">${keys.length} 处重点，点一条跳到原文</span>${ic('chevD', 14)}</summary><div class="pbg">${Object.entries(CAT).map(([c, [name, k]]) => {
+    const list = keys.filter(x => x.category === c);
+    return list.length ? `<div class="c-${k}"><h5>${name}</h5>${list.slice(0, 4).map(x => `<button data-pa="go" data-to="${x.anchor}">${esc(x.summary)}</button>`).join('')}${list.length > 4 ? `<button class="muted" data-pa="cat" data-v="${c}">还有 ${list.length - 4} 条</button>` : ''}</div>` : '';
+  }).join('')}</div></details>`;
 }
 // Cut a caption for the list without splitting a formula.
 const short = text => { let out = ''; for (const t of tokens(text)) { out += text.slice(t.s, t.e); if (out.length > 120) return t.tex ? out + '…' : out.slice(0, 120) + '…' } return out };
@@ -358,18 +389,24 @@ function sideHtml(d) {
     for (const b of d.blocks) { if (b.kind === 'heading') cur = b.anchor; for (const k of keys) if (k.anchor === b.anchor && cur) dots.set(cur, (dots.get(cur) || new Set()).add(k.category)) }
     return headings.map(h => `<button class="ti${h.level > 1 ? ' l2' : ''}" data-pa="go" data-to="${h.anchor}" data-sec="${h.anchor}"><span class="tn">${esc(h.section_no)}</span><span class="tt">${plainRich(d, h.text, false)}</span><span class="tdots">${[...dots.get(h.anchor) || []].map(c => `<i class="c-${CAT[c]?.[1]}" title="${CAT[c]?.[0]}"></i>`).join('')}</span></button>`).join('') || '<p class="small muted">没有识别出章节。</p>';
   }
-  if (view.tab === 'figs') return artifacts.filter(b => b.kind !== 'equation' || b.number).map(b => `<div class="figcard"><button class="figjump" data-pa="go" data-to="${b.anchor}">${b.media_id && b.kind !== 'equation' ? `<img src="${media(d, b)}" alt="" loading="lazy">` : ''}<span><b>${{figure:'图', table:'表', equation:'式'}[b.kind]} ${esc(b.kind === 'equation' ? `(${b.number})` : b.number || '')}</b> ${b.kind === 'equation' ? plainRich(d, b.latex ? '$' + b.latex + '$' : '', false) : plainRich(d, short(b.caption || ''), false)}</span></button></div>`).join('') || '<p class="small muted">没有图表。</p>';
+  if (view.tab === 'figs') {
+    const all = artifacts.filter(b => b.kind !== 'equation' || b.number || b.latex || b.media_id);
+    return [['figure', '图'], ['table', '表'], ['equation', '公式']].map(([kind, name]) => {
+      const list = all.filter(b => b.kind === kind);
+      return list.length ? `<div class="kbh">${name} <span class="num">${list.length}</span></div>` + list.map(b => figCard(d, b)).join('') : '';
+    }).join('') || uiState('empty', '这篇没有图表', {icon:'image'});
+  }
   if (view.tab === 'keys') {
     const waiting = keys.filter(k => k.status === 'proposed').length, shown = keys.filter(k => view.cat === 'all' || k.category === view.cat);
-    if (!keys.length) return uiState('empty', '还没有标出重点', {compact:false, icon:'star', hint:'请论文解析员通读全文，标出目标、贡献、方法、论断、观察和局限，由你确认。也可以自己选中句子标注。',
+    if (!keys.length) return uiState('empty', '还没有标出重点', {compact:false, icon:'star', hint:'Bot 通读全文后，会标出目标、创新点、方法、核心观点、实验现象和局限。也可以自己选中句子标注。',
       action:delegateButton(d, 'keys', '请 Bot 标重点')});
     return `<div class="kfilter"><button aria-pressed="${view.cat === 'all'}" data-pa="cat" data-v="all">全部 ${keys.length}</button>${Object.entries(CAT).map(([c, [n, k]]) => {
       const total = keys.filter(x => x.category === c).length;
-      return total ? `<button class="c-${k}" aria-pressed="${view.cat === c}" data-pa="cat" data-v="${c}"><i></i>${n} ${total}</button>` : '';
+      return total ? `<button class="c-${k}" aria-pressed="${view.cat === c}" data-pa="cat" data-v="${c}"><i></i>${n.split(' ')[0]} ${total}</button>` : '';
     }).join('')}</div>${waiting ? `<div class="pwait"><span>${waiting} 条待你确认</span><button class="btn sm2" data-pa="acceptAll">全部采用</button></div>` : ''}
     ${shown.map(k => st.edit === k.id ? `<form class="kitem c-${CAT[k.category]?.[1]}" data-pform="key" data-id="${k.id}"><select class="chip" name="category" aria-label="类别">${Object.entries(CAT).map(([c, [n]]) => `<option value="${c}" ${c === k.category ? 'selected' : ''}>${n}</option>`).join('')}</select><textarea class="cmta" name="summary" rows="2" maxlength="300" aria-label="概括">${esc(k.summary)}</textarea><div class="cmbtn"><button type="button" class="btn sm2" data-pa="cancel">取消</button><button class="btn primary sm2">保存</button></div></form>` :
       `<div class="kitem c-${CAT[k.category]?.[1]}${k.status === 'proposed' ? ' prop' : ''}"><button class="ksum" data-pa="go" data-to="${k.anchor}" data-key="${k.id}"><span class="kcat">${CAT[k.category]?.[0]}</span>${esc(k.summary)}</button>
-      <div class="kacts">${k.status === 'proposed' ? btn('accept', 'check', '采用', `data-id="${k.id}"`) + btn('reject', 'x', '不要', `data-id="${k.id}"`) : btn('unmark', 'x', '删除', `data-id="${k.id}"`)}${btn('edit', 'pen', '修改', `data-id="${k.id}"`)}${['claim', 'observation'].includes(k.category) ? btn('verify', 'flag', '加入核验', `data-id="${k.id}"`) : ''}</div></div>`).join('')}
+      <div class="kacts">${k.status === 'proposed' ? btn('accept', 'check', '采用', `data-id="${k.id}"`) + btn('reject', 'x', '不要', `data-id="${k.id}"`) : btn('keyCite', 'quote', '引用', `data-id="${k.id}"`) + btn('keyAsk', 'ask', '问', `data-id="${k.id}"`) + btn('keyLearn', 'cards', '学习', `data-id="${k.id}"`)}${btn('edit', 'pen', '修改', `data-id="${k.id}"`)}${['claim', 'observation'].includes(k.category) ? btn('verify', 'flag', '核验', `data-id="${k.id}"`) : ''}${k.status === 'proposed' ? '' : btn('unmark', 'x', '删除', `data-id="${k.id}"`)}</div></div>`).join('')}
     <p class="small muted" style="margin:8px 4px">${delegateButton(d, 'keys', '再请 Bot 标一次')}</p>`;
   }
   const hls = d.marks.filter(m => m.kind === 'highlight');
@@ -391,11 +428,11 @@ function readerFrame(d, body) {
   const tool = (act, icon, text, on, more = '') => `<button class="tool" data-pa="${act}" ${`aria-pressed="${on}"`} ${more}>${ic(icon, 15)}<span>${text}</span></button>`;
   const tab = (k, n, c) => `<button role="tab" aria-selected="${view.tab === k}" data-pa="tab" data-v="${k}">${n}${c ? ` <span class="num muted">${c}</span>` : ''}</button>`;
   return `<div class="reader${view.hl ? '' : ' nohl'}${view.side && ready ? '' : ' noside'}" style="--pfs:${view.fs}px"><div class="rtool">${`<button class="tool plain" data-pa="list">${ic('chevL', 15)}<span>论文列表</span></button>`}
-    ${ready ? tool('side', 'list', '侧栏', view.side) + tool('zh', 'lang', '译文', view.zh) + tool('hl', 'mark', '重点', view.hl) : ''}
+    ${ready ? tool('side', 'list', '侧栏', view.side) + tool('zh', 'lang', '译文', view.zh) + tool('hl', 'mark', '高亮', view.hl) + tool('keys', 'star', '阅读重点', view.side && view.tab === 'keys') : ''}
     <span class="rtr">${ready ? '<button class="tool" data-pa="font" data-v="-1" aria-label="缩小字号">A−</button><button class="tool" data-pa="font" data-v="1" aria-label="放大字号">A+</button>' : ''}
     <button class="tool" data-act="${full ? 'fsOff' : 'fsOn'}" data-pid="paper">${ic(full ? 'shrink' : 'expand', 15)}<span>${full ? '还原' : '全屏'}</span></button>
     ${p ? `<details class="pmore"><summary class="tool" aria-label="更多">${ic('more', 16)}</summary><div class="ctxmenu">${Object.entries(STATUS).map(([k, n]) => k === p.reading_status ? '' : btn('status', 'check', '标为' + n, `data-v="${k}"`)).join('')}
-      ${original(p) ? `<a href="${original(p)}" target="_blank" rel="noopener">${ic('eye', 13)}查看原 PDF</a>` : ''}${btn('move', 'layers', '归入项目…')}${btn('reparse', 'refresh', '重新解析')}${btn('delete', 'x', '删除论文')}</div></details>` : ''}</span>
+      ${original(p) ? `<a href="${original(p)}" target="_blank" rel="noopener">${ic('eye', 13)}查看原 PDF</a>` : ''}${btn('auto', view.auto ? 'check' : 'lang', view.auto ? '读到哪译到哪：开' : '读到哪译到哪：关')}${btn('move', 'layers', '归入项目…')}${btn('reparse', 'refresh', '重新解析')}${btn('delete', 'x', '删除论文')}</div></details>` : ''}</span>
     <div class="rprog"><i></i></div></div>
     <div class="rbody">${ready ? `<aside class="rside" aria-label="阅读侧栏"><div class="stabs" role="tablist">${tab('toc', '目录')}${tab('figs', '图表', d.data.artifacts.filter(b => b.kind !== 'equation').length)}${tab('keys', '重点', d.keys?.length)}${tab('marks', '批注', d.comments?.length)}</div><div class="slist">${sideHtml(d)}</div></aside>` : ''}
       <article class="paper2">${body}</article></div></div>`;
@@ -403,7 +440,8 @@ function readerFrame(d, body) {
 function translationBar(d) {
   const {translated:n, translatable:all} = d.data;
   if (!view.zh || !all || n >= all) return '';
-  return `<div class="ptrans">${ic('lang', 15)}<span>${working(d, 'translate') ? '' : n ? `译文 ${n} / ${all} 段` : '还没有中文译文'}</span>${delegateButton(d, 'translate', n ? '继续翻译' : '请 Bot 翻译全文')}</div>`;
+  const busy = working(d, 'translate'), auto = view.auto && bots().length;
+  return `<div class="ptrans">${ic('lang', 15)}<span>已译 ${n} / ${all} 段${auto && !busy ? '，读到哪译到哪' : ''}</span><i class="prbar" style="--p:${Math.round(n / all * 100)}%"></i>${delegateButton(d, 'translate', '翻译全文')}</div>`;
 }
 let paintTurn = 0;
 function paintReader(root, d) {
@@ -413,7 +451,7 @@ function paintReader(root, d) {
   const focus = root.contains(document.activeElement) && document.activeElement.closest('[data-pform]')?.dataset.pform;
   const head = `<h1>${plainRich(d, p.title)}</h1><p class="paper-meta">${esc(p.authors.slice(0, 12).join('、') + (p.authors.length > 12 ? ' 等' : ''))}</p>
     <p class="paper-meta">${[p.venue, p.year, p.page_count && p.page_count + ' 页', p.arxiv_id && `<a href="https://arxiv.org/abs/${encodeURI(p.arxiv_id)}" target="_blank" rel="noopener">arXiv:${esc(p.arxiv_id)}</a>`, '解析：' + (PARSER[p.parser] || '未知')].filter(Boolean).join(' · ')}</p>
-    ${['pending', 'parsing'].includes(p.parse_status) ? '<p class="ptrans" role="status"><span class="dotpulse"></span> 正在重新解析，现在显示的是上一版。</p>' : p.parse_status === 'failed' ? `<p class="ptrans" role="alert">重新解析没有成功：${esc(ERR[p.parse_error] || '出错了。')}显示的是上一版。</p>` : ''}${translationBar(d)}`;
+    ${['pending', 'parsing'].includes(p.parse_status) ? '<p class="ptrans" role="status"><span class="dotpulse"></span> 正在重新解析，现在显示的是上一版。</p>' : p.parse_status === 'failed' ? `<p class="ptrans" role="alert">重新解析没有成功：${esc(ERR[p.parse_error] || '出错了。')}显示的是上一版。</p>` : ''}${translationBar(d)}${briefHtml(d)}`;
   const parts = d.blocks.map(b => () => blockHtml(d, b));
   const sideTop = root.querySelector('.slist')?.scrollTop;
   // Long papers fill in after the first screen, so opening one never blocks typing or scrolling.
@@ -429,7 +467,7 @@ function paintReader(root, d) {
   }
   if (top) box().scrollTop = top;
   let i = now;
-  const end = () => { if (d.done) page.insertAdjacentHTML('beforeend', endHtml(d)); spread(page); spy() };
+  const end = () => { if (d.done) { page.insertAdjacentHTML('beforeend', endHtml(d)); clearTimeout(d.soon); d.soon = setTimeout(ahead, 600) } spread(page); spy() };
   const more = () => {
     if (turn !== paintTurn || !page.isConnected) return;
     page.insertAdjacentHTML('beforeend', parts.slice(i, i + 40).map(f => f()).join(''));
@@ -462,7 +500,7 @@ function layoutNotes() {
 function endHtml(d) {
   const claims = (d.keys || []).filter(k => k.category === 'claim' && k.status === 'accepted');
   return `<footer class="pend"><b>${d.data.paper.reading_status === 'read' ? '这篇已读' : '读完了？'}</b><span class="pacts2">${d.data.paper.reading_status === 'read' ? '' : '<button class="btn primary sm2" data-pa="status" data-v="read">标为已读</button>'}
-    ${claims.length ? `<button class="btn sm2" data-pa="verifyAll">把 ${claims.length} 条论断加入结论核验</button>` : ''}<button class="btn sm2" data-pa="learnAll">把重点加入学习</button></span></footer>`;
+    ${claims.length ? `<button class="btn sm2" data-pa="verifyAll">把 ${claims.length} 条核心观点加入核验</button>` : ''}<button class="btn sm2" data-pa="learnAll">把重点加入学习</button></span></footer>`;
 }
 const find = anchor => roots.paper?.querySelector(`#p-${CSS.escape(anchor)}`);
 function jump(anchor, quiet) {
@@ -498,6 +536,7 @@ document.addEventListener('scroll', e => {
   clearTimeout(st.saver);
   const id = st.open;
   st.saver = setTimeout(async () => {
+    ahead();
     const progress = Math.max(where.done, 0);
     if (Math.abs(progress - d.data.reading.progress) < .01 && where.last === d.data.reading.last_anchor) return;
     d.data.reading = {...d.data.reading, last_anchor:where.last, progress};
@@ -683,16 +722,32 @@ async function askAction(v) {
 const WORK = {keys:'标重点', translate:'翻译'};
 const WORK_ERR = {usage_limit:'用量到上限了', model_unavailable:'模型暂时不可用，请检查「设置 → 模型」', bot_unavailable:'Bot 已暂停或没有写入权限', timeout:'时间太长，已保存完成的部分', too_many:'这篇的标注太多了', nothing_usable:'模型返回的内容没通过核对，没有保存'};
 const working = (d, task) => { const a = d.data?.paper.assist?.[task]; return a?.status === 'running' && Date.now() - Date.parse(a.at) < 15 * 60000 ? a : null };
-async function delegate(d, task) {
+/* Translate a little ahead of the reader, and mark the key points of a paper nobody marked yet. */
+const NEAR = 8;
+function ahead() {
+  const d = doc();
+  if (!view.auto || !d?.done || !d.order || !visible('paper') || document.visibilityState !== 'visible' || !bots().length || d.data.paper.parse_status !== 'ready') return;
+  const assist = d.data.paper.assist || {}, failed = t => assist[t]?.status === 'failed' && Date.now() - Date.parse(assist[t].at) < 600000;
+  d.tried ??= new Set();
+  if (!assist.keys && !d.keys.length && !d.tried.has('keys')) { d.tried.add('keys'); void delegate(d, 'keys', {}, true) }
+  if (!view.zh || working(d, 'translate') || failed('translate')) return;
+  const from = d.order.get(spy()?.last) ?? 0, near = d.blocks.slice(from).filter(b => b.kind === 'para').slice(0, NEAR).filter(b => !b.translation && !d.tried.has(b.anchor));
+  if (!near.length) return;
+  near.forEach(b => d.tried.add(b.anchor));   // A part the bot left out is not asked for again.
+  void delegate(d, 'translate', {anchor:near[0].anchor}, true);
+}
+async function delegate(d, task, more = {}, quiet = false) {
   const list = bots();
   if (!list.length || working(d, task)) return;
   // Parsing, key points and translation are the paper reader's standing duties.
   const bot = list.find(b => b.slug === 'paper-reader') || list[0], now = st;
   try {
-    const paper = await send('POST', `/${d.data.paper.id}/delegate`, {bot_id:bot.id, task});
+    const paper = await send('POST', `/${d.data.paper.id}/delegate`, {bot_id:bot.id, task, ...more});
     if (now !== st) return;
-    d.data.paper = paper; paint(); follow(d);
-  } catch (e) { toast(e.status === 429 ? '交代得太频繁了，请稍等' : e.status === 409 ? '现在不需要这样做，或 Bot 已暂停' : '没有交给 ' + bot.name + '，请重试') }
+    d.data.paper = paper;
+    if (!roots.paper.querySelector('[data-pform]') && !pop) paint();
+    follow(d);
+  } catch (e) { if (!quiet) toast(e.status === 429 ? '交代得太频繁了，请稍等' : e.status === 409 ? '现在不需要这样做，或 Bot 已暂停' : '没有交给 ' + bot.name + '，请重试') }
 }
 // While a bot works on the open paper, show each part as it is saved.
 function follow(d) {
@@ -708,6 +763,7 @@ function follow(d) {
     if (now === st) for (const [t, name] of Object.entries(WORK)) {
       const a = d.data.paper.assist?.[t];
       if (before?.[t]?.status !== 'running' || a?.status === 'running') continue;
+      if (t === 'translate' && a?.status === 'done' && !a.whole) continue;   // One more part of a page being read.
       toast(a.status === 'done' ? (t === 'keys' ? `标好了 ${a.done} 条重点，请确认` : '翻译完成') : `${name}没有完成：${WORK_ERR[a.error] || '请重试'}`);
     }
   }, 2500);
@@ -910,12 +966,18 @@ function exportNotes() {
 
 /* ---------- events ---------- */
 const setView = (k, v) => { view[k] = v; saveView(); paint() };
+const keyOf = b => doc().keys.find(k => k.id === b.dataset.id);
 const ACT = {
   import:importDialog, relist:() => { st.listError = false; paint(); void readList() }, renotes:() => { st.notesError = false; paint('notes'); void readNotes() },
   open:b => void open(b.dataset.id), reload:() => { st.docs.delete(st.open); paint(); void readDoc(st.open) },
   list() { keepPlace(); closeAsk(); clearTimeout(st.saver); st.open = null; paint(); const g = box(); if (g) g.scrollTop = 0; void readList() },
   filter:b => { st.filter = b.dataset.v; paintList() }, nfilter:b => { st.noteFilter = b.dataset.v; paint('notes') },
   side:() => setView('side', !view.side), zh:() => setView('zh', !view.zh), hl:() => setView('hl', !view.hl), tab:b => setView('tab', b.dataset.v),
+  keys:() => { const on = view.side && view.tab === 'keys'; view.tab = 'keys'; setView('side', !on) },
+  auto() { setView('auto', !view.auto); toast(view.auto ? '会跟着你的阅读位置往下翻译' : '不再自动翻译，需要时点「翻译全文」') },
+  brief() { view.brief = !view.brief; saveView() },
+  keyCite:b => { const k = keyOf(b); cite({text:k.quote || k.summary}) }, keyAsk:b => { const k = keyOf(b); openAsk({anchor:k.anchor, quote:k.quote || ''}, b.getBoundingClientRect()) },
+  keyLearn:b => { const k = keyOf(b); void toLearning([{anchor:k.anchor, quote:k.quote, note:CAT[k.category][0] + '：' + k.summary}]) },
   font:b => setView('fs', Math.max(14, Math.min(21, view.fs + +b.dataset.v))),
   cat(b) {
     const c = b.dataset.v, keys = doc().keys.filter(k => k.category === c);
@@ -938,7 +1000,7 @@ const ACT = {
   unmark:b => void dropMark(b.dataset.id), accept:b => void editMark(b.dataset.id, {status:'accepted'}), reject:b => void editMark(b.dataset.id, {status:'rejected'}),
   acceptAll:() => void change(async d => { for (const k of d.keys.filter(x => x.status === 'proposed')) swap(d, await send('PATCH', `/${d.data.paper.id}/marks/${k.id}`, {version:k.version, status:'accepted'})) }),
   verify:b => void toClaims([doc().marks.find(m => m.id === b.dataset.id)]), verifyAll:() => void toClaims(doc().keys.filter(k => k.category === 'claim' && k.status === 'accepted')),
-  delegate:b => void delegate(doc(), b.dataset.task), status:b => void patch({reading_status:b.dataset.v}), move,
+  delegate:b => void delegate(doc(), b.dataset.task, b.dataset.task === 'translate' ? {whole:true} : {}), status:b => void patch({reading_status:b.dataset.v}), move,
   async reparse() { const id = st.open; try { doc().data.paper = await send('POST', `/${id}/reparse`, {}); paint(); void readList() } catch (e) { toast(e.status === 409 ? '正在解析，请稍等' : '没有开始，请重试') } },
   delete() { const p = doc().data.paper; const el = dialog('删除论文', `<p>删除《${esc(p.title)}》和它的批注、重点与译文？资料库里的原文件不受影响。</p><footer><button class="btn dark">删除</button></footer>`, async () => {
     try { await send('DELETE', '/' + p.id); el.close(); st.docs.delete(p.id); st.list = st.list?.filter(x => x.id !== p.id); st.open = null; st.notes = null; paint(); void readList() } catch { toast('没有删除，请重试') } }) },

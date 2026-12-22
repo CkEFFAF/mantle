@@ -158,7 +158,9 @@ try {
   win.eval(read('app.js').replaceAll('import(', '__localImport('));
   await setImmediate();
   assert.equal(editor, undefined);
-  assert.equal(anchor(selected).className, anchor(other).className);
+  // Colour and shape follow the id; everything a person reads is the same.
+  const plain = bot => anchor(bot).className.replace(/(accent|teal|amber|violet|rose|gray) s\d/, '');
+  assert.equal(plain(selected), plain(other));
   assert.equal(anchor(selected).textContent, anchor(other).textContent);
   q('[data-act=cmdk]').click();
   q('#mgmt .mgnav [data-s=bots]').click();

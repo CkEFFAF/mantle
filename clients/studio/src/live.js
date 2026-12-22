@@ -43,13 +43,13 @@ const API = {
   get: p => API.req('GET', p), post: (p, b) => API.req('POST', p, b ?? {}), patch: (p, b) => API.req('PATCH', p, b),
 };
 const DOMAIN = { research: ['research', '科研'], learning: ['learning', '学习'], daily: ['daily', '个人日常'] };
-const tone = ['accent', 'teal', 'amber', 'gray'];
+const tone = ['accent', 'teal', 'amber', 'violet', 'rose', 'gray'];
 const hhmm = iso => { const d = new Date(iso), n = new Date(); return d.toDateString() === n.toDateString() ? d.toTimeString().slice(0, 5) : (d.getMonth() + 1) + '/' + d.getDate() };
 const textOf = m => (m.content || []).map(p => p.type === 'text' ? p.text : p.type === 'choice' ? (p.prompt || '') : p.text || '').filter(Boolean).join('\n') || '（这条消息包含附件或交互内容）';
 
-function botKey(bot, i) {
-  const key = 'b' + bot.id.replace(/-/g, '');
-  BOT[key] = { n: bot.name, i: [...bot.name.trim()][0] || 'B', c: tone[i % tone.length] };
+function botKey(bot) {
+  const key = 'b' + bot.id.replace(/-/g, ''), h = [...key].reduce((n, c) => (n * 31 + c.charCodeAt()) >>> 0, 7);   // A look that stays with the bot.
+  BOT[key] = { n: bot.name, i: [...bot.name.trim()][0] || 'B', c: tone[h % 6] + ' s' + (h >> 4) % 5 };
   LIVE.keyOf[bot.id] = key; LIVE.idOf[key] = bot.id; return key;
 }
 async function liveShell() {
@@ -82,7 +82,7 @@ async function liveShell() {
   if (['auto','memory','connectors','account','models'].includes(S.mg.s)) renderMgmt();
   loadMessages(S.ws, S.conv[S.ws]);
   void chatWatch();
-  setTimeout(()=>void sideTools().catch(()=>{}),1000);   // after the first screen has settled
+  setTimeout(()=>{void sideTools().catch(()=>{}); void deskView().catch(()=>{})},1000);   // after the first screen has settled
 }
 function spaceOfScope(scope) {
   for (const ws of Object.keys(DOMAIN)) if (scope && LIVE.scope[ws] && (scope === LIVE.scope[ws] || scope.startsWith(LIVE.scope[ws] + '/'))) return ws;
@@ -173,12 +173,6 @@ document.addEventListener('click', e => {
   if (p?.real) void liveNoticesResolve(p, +b.dataset.i);
 }, true);
 
-// 顶栏账户首字母。
-const _renderTopLive = renderTop;
-renderTop = function () {
-  _renderTopLive();
-  if (LIVE.me) { const b = document.querySelector('#top .me'); if (b) { b.textContent = [...LIVE.me.username][0].toUpperCase(); b.setAttribute('aria-label', '账户 ' + LIVE.me.username) } }
-};
 setInterval(() => { if (LIVE.on && document.visibilityState === 'visible') void livePending() }, 30000);
 liveShell();
 

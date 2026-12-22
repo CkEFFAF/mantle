@@ -199,6 +199,9 @@ async def test_custom_limit_and_builtins():
         {"memory.read_scopes": ["a", "a"]},
         {"ui.pins": ["bot:x"]},
         {"ui.pins": [f"bot:{GROUP}", f"bot:{GROUP}"]},
+        {"ui.panels": [{"id": "a1b2", "kind": "script", "title": "x"}]},
+        {"ui.panels": [{"id": "a1b2", "kind": "note", "title": "x"}] * 2},
+        {"ui.panels": [{"id": "a1b2", "kind": "note", "title": "x", "body": "x" * 8001}]},
         {"memory.write_scope": f"group:{GROUP}"},
     ],
 )

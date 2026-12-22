@@ -110,7 +110,12 @@ _LIST = f"""
       UNION ALL
       SELECT pg_catalog.unnest($4::text[]), false
     )
-    SELECT {_CONVERSATION} FROM public.conversations
+    SELECT {_CONVERSATION}, (
+      SELECT pg_catalog.left(m.text, 120) FROM public.messages m
+      WHERE m.owner_id = conversations.owner_id AND m.conversation_id = conversations.id
+        AND m.status = 'complete' AND m.role IN ('user', 'assistant')
+      ORDER BY m.id DESC LIMIT 1) AS latest
+    FROM public.conversations
     WHERE (archived_at IS NOT NULL) = $1 AND kind <> 'quick'
       AND ($3::text[] IS NULL OR (
         SELECT COALESCE(pg_catalog.bool_and(allowed), false) FROM grants
@@ -421,7 +426,7 @@ class PostgresConversationStore:
             rows = await conn.fetch(
                 _LIST, archived, max(1, min(limit, 200)), scope_patterns, blocked_patterns
             )
-        return [_conversation(row) for row in rows]
+        return [replace(_conversation(row), latest=row["latest"]) for row in rows]
 
     @tenant_query
     async def get(

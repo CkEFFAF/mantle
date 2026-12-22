@@ -116,9 +116,9 @@ function liveReportContent() {
   const canGenerate = phase === 'ready';
   const actions = `<span style="margin-left:auto;display:flex;flex-wrap:wrap;gap:6px">
     <button type="button" class="btn sm2" data-report-refresh${!scope || busy ? ' disabled' : ''}>${phase === 'load-error' ? '重试' : '刷新'}</button>
-    <button type="button" class="btn sm2" data-report-generate${canGenerate ? '' : ' disabled'}>${report ? '重新生成' : '生成周报'}</button>
+    ${report ? `<button type="button" class="btn sm2" data-report-generate${canGenerate ? '' : ' disabled'}>重新生成</button>` : ''}
     <button type="button" class="btn sm2" data-report-copy${report ? '' : ' disabled'}>${ic('copy',14)}复制 Markdown</button>
-    <button type="button" class="btn sm2" disabled>发到群聊</button></span>`;
+    <button type="button" class="btn sm2" data-report-send${report ? '' : ' disabled'}>${ic('chat',14)}发到群聊</button></span>`;
   return `<div class="qhead" style="padding:0"><b>周报</b>
       <select class="chip laysel" aria-label="周报周期" data-report-period${scope ? '' : ' disabled'}>
         <option value="this"${period === 'this' ? ' selected' : ''}>本周</option>
@@ -127,9 +127,8 @@ function liveReportContent() {
       <span class="small muted">${report ? '模板 v' + report.template_version : '按档案生成'} · 不调用模型</span>
       ${actions}
     </div>
-    <span class="small muted">尚未关联项目群聊，可复制后手动发送。</span>
     <div class="rep" style="overflow-wrap:anywhere" aria-busy="${!!busy}">
-      ${message ? uiState(phase.endsWith('error') ? 'error' : busy ? 'loading' : scope ? 'empty' : 'pick', message, {icon:'file', lines:5, compact:!!report}) : ''}${report ? liveReportSections(report.body) : ''}
+      ${message ? uiState(phase.endsWith('error') ? 'error' : busy ? 'loading' : scope ? 'empty' : 'pick', message, {icon:'file', lines:5, compact:!!report, ...(scope && !report && !busy && !phase.endsWith('error') ? {hint:'汇总这段时间的实验结果、结论和下周安排，全部取自实验档案。', action:`<button type="button" class="btn primary sm2" data-report-generate${canGenerate ? '' : ' disabled'}>生成周报</button>`} : {})}) : ''}${report ? liveReportSections(report.body) : ''}
     </div>`;
 }
 
@@ -155,8 +154,17 @@ function liveReportBindHost(host) {
   host.querySelector('[data-report-refresh]').onclick = () => {
     if (valid()) return liveReportLoad(scope);
   };
-  host.querySelector('[data-report-generate]').onclick = () => {
+  const generate = host.querySelector('[data-report-generate]');
+  if (generate) generate.onclick = () => {
     if (valid() && state.phase === 'ready') return liveReportRequest(scope, state.period, true);
+  };
+  // The text goes into the group's input box: the owner reads it once more and sends it.
+  host.querySelector('[data-report-send]').onclick = () => {
+    if (!valid() || !state.report) return;
+    sideGo(S.ws, 'g');
+    const input = document.getElementById('ask');
+    input.value = state.report.body.slice(0, 8000); input.dispatchEvent(new Event('input', {bubbles:true})); input.focus();
+    toast('已放进群聊输入框，确认后发送');
   };
   host.querySelector('[data-report-copy]').onclick = async () => {
     if (!valid() || !state.report) return;

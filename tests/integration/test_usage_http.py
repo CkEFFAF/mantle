@@ -178,6 +178,13 @@ async def test_usage_http_journey(
                 headers={**headers, "Idempotency-Key": str(UUID(int=2791))},
             )
             assert opencode.status_code == 201, opencode.text
+            # Nothing is known about this account yet, so the cards ask its provider first.
+            first = {c["kind"]: c for c in (await owner.get("/v1/usage/cards")).json()}
+            assert {w["kind"] for w in first["opencode_go"]["windows"]} == {
+                "rolling_5h",
+                "weekly",
+                "monthly",
+            }
             assert (await owner.post("/v1/usage/windows/refresh", headers=headers)).is_success
             cards = await owner.get("/v1/usage/cards", params={"tz": "Asia/Shanghai"})
             assert cards.status_code == 200

@@ -7,7 +7,7 @@ const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || '
 const id=n=>n.toString(16).padStart(8,'0')+'-0000-4000-8000-000000000000'
 const user=id(1), root='user:'+user, parent=root+'/domain:research', hub=parent+'/project:hub'
 const origin='https://mantle.invalid', cardsPath='/v1/usage/cards'
-const assets=new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css']])
+const assets=new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css'],['/studio/desk.js','desk.js'],['/studio/desk.css','desk.css']])
 const fixtures={
   '/v1/auth/session':{user_id:user,csrf_token:'fixture'},
   '/v1/me':{username:'fixture',time_zone:'Asia/Shanghai'},

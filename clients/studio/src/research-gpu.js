@@ -64,7 +64,7 @@ function gpuPaint() {
     panel.dispatchEvent(new Event('mantle-gpu'));
   }
   for (const panel of document.querySelectorAll('[data-live-gpu]')) panel.outerHTML = liveGpuPanel();
-  liveResourcePaint();
+  resourceView?.paint();
 }
 function liveGpuReset() {
   if (!researchGpu) return;

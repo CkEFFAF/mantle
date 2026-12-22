@@ -188,16 +188,17 @@ function liveQueuePanel() {
   const recent = q.recent.map(row => `<button class="lk lk-var" data-rq="open" data-variant="${esc(row.variant)}">
     ${ic('history',14)}<span class="lsub">${label(row)} · ${ended[row.state] || '已结束'}</span></button>`).join('');
   const order = (q.previous || q.draft).map((row,i) => `${i+1}. ${label(row)}${positions.has(row.id)?'':'（已离队）'}`).join('　');
-  return shell(`<div class="qgrp">运行中 <span class="num">${q.running.length}</span></div><div role="list">${q.running.map(runRow).join('')}</div>
-    <div class="qgrp">排队 <span class="num">${q.draft.length}</span>${changed||q.previous?'<span class="qdirty">未提交</span>':''}</div>
-    <div role="list">${q.draft.map(queuedRow).join('')}</div>
+  const slot = (text, mark) => `<div class="qslot">${mark === 'ring' ? '<span class="qring" style="--p:0"></span>' : mark ? `<span class="qpos num">${mark}</span>` : ic('history',16)}<span>${text}<i></i></span></div>`;
+  return shell(`<div class="qlanes${q.running.length||q.draft.length||q.recent.length?'':' none'}"><section><div class="qgrp">运行中 <span class="num">${q.running.length}</span></div><div role="list">${q.running.map(runRow).join('') || slot('没有在跑的实验','ring')}</div></section>
+    <section><div class="qgrp">排队 <span class="num">${q.draft.length}</span>${changed||q.previous?'<span class="qdirty">未提交</span>':''}</div>
+    <div role="list">${q.draft.map(queuedRow).join('') || slot('下一个会排在这里','1') + slot('','2')}</div></section>
     ${changed||q.previous?`<div class="qbar" role="status"><span style="max-height:6em;overflow:auto;overflow-wrap:anywhere">
       ${q.previous?'队列已变更，上方为最新顺序。原草稿：':'新顺序：'}${order}</span>
       <span class="qbtns"><button class="btn sm2" data-rq="reset" ${q.saving?'disabled':''}>${q.previous?'放弃草稿':'撤销'}</button>
       ${q.previous?'<button class="btn primary sm2" data-rq="restore">重用草稿</button>':
       `<button class="btn primary sm2" data-rq="commit" ${lock?'disabled':''}>${q.saving?'正在提交…':'提交到队列'}</button>`}</span></div>`:''}
-    <div class="qgrp">最近完成</div><div class="lks" style="padding:0 14px">${recent||'<span class="small muted">暂无记录</span>'}</div>
-    <p class="small muted" style="padding:10px 14px 16px;margin:0">怎么提交、怎么命名见 ${typeof liveResearchOpenManual === 'function' ?
+    <section><div class="qgrp">最近完成</div>${recent?`<div class="lks" style="padding:0 14px">${recent}</div>`:slot('暂无记录','')}</section></div>
+    <p class="small muted" style="padding:10px 14px 16px;margin:0">${typeof labAsk === 'function' ? labAsk() : ''}怎么提交、怎么命名见 ${typeof liveResearchOpenManual === 'function' ?
       '<button class="lk lk-man" data-rq="manual">M-02</button>' : '手册 M-02'}</p>`);
 }
 

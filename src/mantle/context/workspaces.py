@@ -21,6 +21,17 @@ type Profile = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
 type Pin = Annotated[str, Field(pattern=r"^(bot|chat):[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")]
 
 
+class _Panel(BaseModel):
+    """A panel the user made for this workspace. The body is plain text: Markdown for a note, one
+    ``- [ ] item`` a line for a list, one ``title | address`` a line for links."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: Annotated[str, Field(pattern=r"^[a-z0-9]{4,12}$")]
+    kind: Literal["note", "list", "links"]
+    title: Annotated[str, Field(min_length=1, max_length=20, pattern=r"^[^\x00-\x1f]+$")]
+    body: Annotated[str, Field(max_length=8000, pattern=r"^[^\x00]*$")] = ""
+
+
 class _Quiet(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     start: str
@@ -39,6 +50,7 @@ class _Overrides(BaseModel):
     cents: int | None = Field(None, alias="budget.daily_cents", ge=0, le=2**31 - 1)
     pins: list[Pin] | None = Field(None, alias="ui.pins", max_length=20)
     """Bots and chats kept at the top of the sidebar. Only the client reads them."""
+    panels: list[_Panel] | None = Field(None, alias="ui.panels", max_length=12)
 
 
 class ResolvedSetting(BaseModel):
@@ -79,7 +91,10 @@ class WorkspaceSettings:
             and not any(row.profile == item.profile for row in await self._routing.profiles(ctx))
         ):
             raise InvalidSetting
-        if any(len(v) != len(set(v)) for v in (channels, item.read or (), item.pins or ())):
+        if any(
+            len(v) != len(set(v))
+            for v in (channels, item.read or (), item.pins or (), [p.id for p in item.panels or ()])
+        ):
             raise InvalidSetting
         if channels:
             available = {c.id: c for c in await self._channels.list_channels(ctx)}

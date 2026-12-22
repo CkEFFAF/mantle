@@ -17,7 +17,14 @@ DIST = ROOT / "dist"
 KATEX = "0.19.1"  # vendor/katex-<version>: the MIT npm package's script, style and woff2 fonts.
 
 
+# Whole-line notes stay in the source: every first visit would download them otherwise.
+LINE_NOTE = re.compile(r"^[ \t]*//.*\n", re.M)
+BLOCK_NOTE = re.compile(r"^/\*[^@].*?\*/[ \t]*\n", re.M | re.S)
 LEARNING_BLOCK = re.compile(r"/\*@START_LEARNING@\*/(.*?)/\*@END_LEARNING@\*/", re.S)
+
+
+def lean(source: str) -> str:
+    return BLOCK_NOTE.sub("", LINE_NOTE.sub("", source))
 
 
 def split_learning(source: str) -> tuple[str, str]:
@@ -55,6 +62,7 @@ def main() -> None:
         "workspaces.js",
         "chat-loader.js",
         "side-loader.js",
+        "desk-loader.js",
         "automation.js",
         "connector-loader.js",
         "channel-loader.js",
@@ -89,7 +97,6 @@ def main() -> None:
         "research-subscription.js",
         "research-tabs.js",
         "research-gpu.js",
-        "live-resources.js",
         "research.js",
         "papers-loader.js",
         "learning-loader.js",
@@ -169,7 +176,12 @@ def main() -> None:
         live = live.replace(mark, tag(text))
     (DIST / "group-chat.css").write_text(chat_css, encoding="utf-8", newline="\n")
     live = live.replace("__CHAT_CSS__", tag(chat_css))
-    for name, mark in (("side-tools.js", "__SIDE_TAG__"), ("side-tools.css", "__SIDE_CSS__")):
+    for name, mark in (
+        ("side-tools.js", "__SIDE_TAG__"),
+        ("side-tools.css", "__SIDE_CSS__"),
+        ("desk.js", "__DESK_TAG__"),
+        ("desk.css", "__DESK_CSS__"),
+    ):
         text = (ROOT / "src" / name).read_text(encoding="utf-8")
         (DIST / name).write_text(text, encoding="utf-8", newline="\n")
         live = live.replace(mark, tag(text))
@@ -186,6 +198,7 @@ def main() -> None:
     papers_css = (ROOT / "src/papers.css").read_text(encoding="utf-8")
     papers = (ROOT / "src/papers.js").read_text(encoding="utf-8")
     papers = papers.replace("__KATEX__", KATEX).replace("__PAPERS_CSS__", tag(papers_css))
+    papers = lean(papers)
     (DIST / "papers.js").write_text(papers, encoding="utf-8", newline="\n")
     (DIST / "papers.css").write_text(papers_css, encoding="utf-8", newline="\n")
     live = live.replace("__PAPERS_TAG__", tag(papers))
@@ -207,7 +220,7 @@ def main() -> None:
     js = js.replace("/*@LIVE@*/", live.replace("__LEARNING_TAG__", learning_tag), 1)
     js = js.replace("__MEMORY_TAG__", tag(access)).replace("__CONNECTOR_TAG__", tag(connectors))
     (DIST / "app.css").write_text(css, encoding="utf-8")
-    (DIST / "app.js").write_text(js, encoding="utf-8")
+    (DIST / "app.js").write_text(lean(js), encoding="utf-8")
     (DIST / "boot.js").write_text((ROOT / "boot.js").read_text(encoding="utf-8"), encoding="utf-8")
     boot = (ROOT / "boot.js").read_text(encoding="utf-8")
     body = re.sub(r"<title>.*?</title>\s*", "", body, flags=re.S)

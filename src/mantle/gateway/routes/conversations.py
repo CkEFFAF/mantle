@@ -82,6 +82,8 @@ class ConversationReply(BaseModel):
     bot_ids: list[UUID]
     archived_at: datetime | None
     last_message_at: datetime | None
+    latest: str | None = None
+    """The start of the newest message, in lists."""
     version: int
     created_at: datetime
     updated_at: datetime
@@ -179,6 +181,7 @@ def conversation_reply(conversation: Conversation) -> ConversationReply:
         bot_ids=conversation.bot_ids,
         archived_at=conversation.archived_at,
         last_message_at=conversation.last_message_at,
+        latest=conversation.latest,
         version=conversation.version,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,

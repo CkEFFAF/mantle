@@ -1,0 +1,399 @@
+/* 小墨 and its windows, the resource panel (m27 §4.5), new workspaces and the panels people make
+ * themselves (m35 §4.1.2). Loaded after the first screen. */
+export function mountDesk(host) {
+  const { LIVE, S, WS, BOT, PN, PGROUP, PRESETS, MASCOT, API, G, SP, ic, esc, av, uiState, uiAuto, vModal, toast, load, save, render, renderTop, renderMain, renderMgmt,
+    openPanel, apprCount, infoCount, pendCount, researchId, loadMessages, reloadWorkspaces, workspaceSave, workspaceIcons, syncPanels, gpu } = host;
+
+  // Accounts ----------------------------------------------------------------------------------
+  let live = null, pulse = [], pulseAt = 0;
+  const priceNames = new Map([['peak', '高峰'], ['off_peak', '低谷'], ['standard', '标准']]);
+  const goWindows = [['rolling_5h', '5 小时窗口', '5h'], ['weekly', '本周', '周'], ['monthly', '本月', '月']];
+  const current = () => live?.owner === LIVE.uid ? live : null;
+  function zone() {
+    const tz = LIVE.me?.time_zone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+    try { return new Intl.DateTimeFormat('zh-CN', { timeZone: tz }).resolvedOptions().timeZone } catch { return 'UTC' }
+  }
+  const time = (value, opts = { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) =>
+    Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat('zh-CN', { ...opts, timeZone: zone() }).format(new Date(value)) : '—';
+  const hourNow = () => Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: zone() }).format(new Date()));
+  function left(value) {
+    const m = Math.round((Date.parse(value) - Date.now()) / 60000), [day, hour, minute] = [Math.floor(m / 1440), Math.floor(m % 1440 / 60), m % 60];
+    if (!(m > 0)) return '';
+    return [day && day + ' 天', hour && hour + ' 小时', !day && minute && minute + ' 分钟'].filter(Boolean).join(' ');
+  }
+  function usageWindows(windows) {
+    if (!Array.isArray(windows)) return [];
+    return goWindows.map(([key, label, tag]) => {
+      const items = windows.filter(w => w?.kind === key), w = items.length === 1 ? items[0] : null;
+      if (!w || !Number.isFinite(Date.parse(w.observed_at)) || typeof w.percent_used !== 'string' || Number(w.percent_used) > 100 || !/^\d{1,5}(\.\d+)?$/.test(w.percent_used)) return { label, tag };
+      return { label, tag, reset: w.resets_at, observed: w.observed_at, percent: Number(w.percent_used), warn: ['near', 'limited'].includes(w.status) };
+    });
+  }
+  function readCards(rows) {
+    if (!Array.isArray(rows)) throw new Error();
+    const ds = [], oc = [], seen = new Set();
+    for (const row of rows) {
+      if (!['opencode_go', 'deepseek'].includes(row?.kind)) continue;
+      if (!researchId(row.account_id) || seen.has(row.account_id) || typeof row.label !== 'string') throw new Error();
+      seen.add(row.account_id);
+      if (row.kind === 'opencode_go') { oc.push({ label: row.label, windows: usageWindows(row.windows) }); continue }
+      const hours = Array.isArray(row.hours) && row.hours.length === 24 && row.hours.every(h => priceNames.has(h)) ? row.hours : [];
+      const balances = (row.balances || []).filter(b => typeof b?.currency === 'string' && /^[a-z]{3}$/i.test(b.currency) && typeof b.total === 'string' && /^-?\d{1,18}(\.\d+)?$/.test(b.total))
+        .map(b => ({ currency: b.currency.toUpperCase(), total: b.total, at: time(b.observed_at) }));
+      ds.push({ label: row.label, hours, balances, period: row.period, next: row.next_switch_at, days: /^\d+(\.\d+)?$/.test(row.days_left) ? Math.round(+row.days_left) : null });
+    }
+    return { ds, oc };
+  }
+  const expired = value => value != null && !(Date.parse(value) > Date.now());
+  const period = card => card && !expired(card.next) && priceNames.get(card.period) || '未更新';
+  function strip(card, mini) {
+    if (!card?.hours.length || expired(card.next)) return '';
+    const now = hourNow();
+    return `<span class="${mini ? 'strip-mini' : 'strip'}">${card.hours.map((band, h) => `<i class="${now === h ? 'now' : ''}" style="background:var(${band === 'peak' ? '--peak' : band === 'off_peak' ? '--off' : '--faint'})" title="${h}:00 · ${priceNames.get(band)}"></i>`).join('')}</span>`;
+  }
+  const money = b => `${b.currency === 'CNY' ? '¥' : b.currency === 'USD' ? '$' : ''}${b.total} ${b.currency}`;
+  function priceCard(card) {
+    const known = period(card) !== '未更新' && card.next, other = card.period === 'peak' ? '低谷' : '高峰';
+    return `<section class="rsc" data-resource-card="ds"><h5>${esc(card.label)} <span class="pill ${card.period === 'peak' ? 'warn' : 'off'}">${period(card)}</span></h5>
+      ${known ? `<div class="rbig"><b class="num">${esc(left(card.next))}</b><span class="muted">后切换为${other}（${esc(time(card.next, { hour: '2-digit', minute: '2-digit' }))}）</span></div>` : ''}
+      ${strip(card)}${card.hours.length ? '<div class="row small muted"><span>0:00</span><span>橙色 = 高峰</span><span>24:00</span></div>' : ''}
+      ${card.balances.map(b => `<div class="row" title="更新于 ${esc(b.at)}"><span class="muted">余额</span><span class="num">${money(b)}${card.days != null ? ` · 约 ${card.days} 天` : ''}</span></div>`).join('') || '<span class="small muted">暂无余额数据</span>'}</section>`;
+  }
+  function goCard(card) {
+    const near = card.windows.some(w => w.warn && !expired(w.reset));
+    return `<section class="rsc" data-resource-card="oc"><h5>${esc(card.label)}${near ? ' <span class="pill warn">接近上限</span>' : ''}</h5>${card.windows.map(w => {
+      const gone = w.percent == null || expired(w.reset);
+      return `<div class="rwin${w.warn && !gone ? ' warn' : ''}"${w.observed ? ` title="更新于 ${esc(time(w.observed))}"` : ''}><div class="row"><span>${w.label}</span><span class="num${gone ? ' small muted' : ''}">${
+        w.percent == null ? '暂无数据' : gone ? '已重置，等新数据' : `<b>${w.percent}%</b>${w.reset ? `<em>${esc(left(w.reset))}后重置</em>` : ''}`}</span></div><div class="bar ${w.warn && !gone ? 'warn' : ''}"><i style="width:${gone ? 0 : Math.min(100, w.percent)}%"></i></div></div>`;
+    }).join('') || '<span class="small muted">暂无窗口数据</span>'}</section>`;
+  }
+  // No account yet: the card itself, drawn faintly, with the way to fill it.
+  const ghostCard = key => `<div class="rghost" aria-hidden="true">${key === 'ds' ? `<span class="strip">${'<i></i>'.repeat(24)}</span><i></i><i></i>` : goWindows.map(w => `<div class="row"><span>${w[1]}</span><span>—</span></div><div class="bar"><i></i></div>`).join('')}</div>
+    <div class="row"><span class="small muted">暂无账户数据</span><button class="btn sm2" data-act="mOpen" data-s="models">接入账户</button></div>`;
+  function cards(key) {
+    const s = current(), list = s?.[key];
+    if (list?.length) return list.map(key === 'ds' ? priceCard : goCard).join('');
+    if (s?.failed) return uiAuto('读取失败', { compact: true, icon: 'chart' });
+    return !s || s.loading && !s.read ? uiAuto('正在读取…', { compact: true }) : ghostCard(key);
+  }
+
+  // GPU: the project's own feed knows who uses a card; without one, what the devices measured last.
+  const busy = g => (g.util_pct ?? 0) >= 10 || (g.mem_used_mb ?? 0) > 1500;
+  const cells = () => pulse.flatMap(d => (d.load?.gpus || []).map(g => ({ ...g, on: d.name })));
+  const gpuSummary = () => { const all = gpu.ready() ? [] : cells(); return all.length ? `GPU 空闲 ${all.filter(g => !busy(g)).length}/${all.length}` : gpu.summary() };
+  function gpuBody() {
+    if (gpu.ready() || !cells().length) return gpu.mini();
+    return pulse.filter(d => d.load?.gpus?.length).map(d => {
+      const all = d.load.gpus, free = all.filter(g => !busy(g)).length;
+      return `<div class="row small"><b style="overflow-wrap:anywhere">${esc(d.name)}</b><span class="muted num">空闲 ${free}/${all.length}</span></div><div class="gpus" style="--n:${Math.max(4, Math.min(8, all.length))}">${all.map(g => {
+        const label = `GPU ${g.index} · ${busy(g) ? '占用' : '空闲'} · ${Math.round(g.util_pct ?? 0)}%${g.mem_total_mb ? ` · ${((g.mem_used_mb || 0) / 1024).toFixed(1)} / ${(g.mem_total_mb / 1024).toFixed(0)} GB` : ''}`;
+        return `<span class="g-${busy(g) ? 'other' : 'free'}" title="${label}" aria-label="${label}"><b>${+g.index}</b><i style="--v:${Math.min(100, g.util_pct ?? 0)}%"></i></span>`;
+      }).join('')}</div>`;
+    }).join('') + '<div class="row"><span class="small muted">实线 = 占用，虚线 = 空闲</span><button class="link" data-gpu-open>GPU 详情</button></div>';
+  }
+  async function readPulse(force) {
+    if (!document.querySelector('[data-resource-gpu]') || !force && Date.now() - pulseAt < 15000) return;
+    pulseAt = Date.now();
+    const reply = await API.get('/v1/devices/pulse').catch(() => null);
+    if (!Array.isArray(reply?.items)) return;
+    pulse = reply.items; paint();
+  }
+
+  function pin(key) {
+    const s = current();
+    let label, content;
+    if (key === 'ds') {
+      const card = s?.ds.find(c => !expired(c.next)), now = period(card);
+      label = 'DeepSeek · ' + (card?.label || '') + ' · ' + now;
+      content = strip(card, true) + `<span class="small">${now}</span>`;
+    } else if (key === 'oc') {
+      // With several subscriptions the most used fresh 5-hour window speaks.
+      const best = s?.oc.filter(c => c.windows[0]?.percent != null && !expired(c.windows[0].reset)).sort((a, b) => b.windows[0].percent - a.windows[0].percent)[0] || s?.oc[0];
+      const show = best?.windows.map(w => ({ ...w, text: w.percent == null || expired(w.reset) ? '—' : w.percent + '%' })) || [];
+      label = 'OpenCode Go · ' + (best?.label || '') + ' · ' + (show.map(w => w.label + ' ' + w.text).join('，') || '还没有额度数据');
+      content = '<b class="small">Go</b>' + (show.length ? show.map(w => `<span class="q3${w.warn && w.text !== '—' ? ' warn' : ''}" style="--v:${w.text === '—' ? 0 : w.percent}%"><small>${w.tag}</small>${w.text}</span>`).join('') : '<span class="small muted">—</span>');
+    } else { label = gpuSummary(); content = `<span class="small">${esc(label)}</span>` }
+    return `<button class="chip rpin" data-act="xmWin" data-w="res" data-resource-pin="${key}" ${key === 'gpu' ? 'data-resource-gpu' : ''} title="${esc(label)}" aria-label="${esc(label)}">${content}</button>`;
+  }
+  const body = pinb => `<div class="xm-win-b scroll"><div class="row small muted"><span>点图钉可以钉到顶栏</span><button class="btn sm2" data-resource-refresh>${ic('refresh', 13)}刷新</button></div>
+    <section class="xm-sec"><h4>DeepSeek · 直连 API ${pinb('ds')}</h4><div data-resource-list="ds">${cards('ds')}</div></section>
+    <section class="xm-sec"><h4>OpenCode Go · 订阅 ${pinb('oc')}</h4><div data-resource-list="oc">${cards('oc')}</div></section>
+    <section class="xm-sec"><h4>GPU ${pinb('gpu')}</h4><div data-resource-gpu data-resource-devices>${gpuBody()}</div></section></div>`;
+  function paint(usage = false) {
+    for (const old of document.querySelectorAll('#top [data-resource-pin]')) {
+      const key = old.dataset.resourcePin;
+      if (!usage && key !== 'gpu') continue;
+      const focused = document.activeElement === old;
+      old.outerHTML = pin(key);
+      if (focused) document.querySelector(`[data-resource-pin="${key}"]`)?.focus({ preventScroll: true });
+    }
+    const devices = document.querySelector('#xmWin [data-resource-devices]');
+    if (devices) devices.innerHTML = gpuBody();
+    if (!usage) return;
+    for (const list of document.querySelectorAll('#xmWin [data-resource-list]')) list.innerHTML = cards(list.dataset.resourceList);
+    const button = document.querySelector('#xmWin [data-resource-refresh]');
+    if (button) button.disabled = !!current()?.loading;
+  }
+  function usage(force = false) {
+    if (!LIVE.on || document.visibilityState !== 'visible' || !document.querySelector('[data-resource-list],[data-resource-pin]')) return;
+    void readPulse(force);
+    let s = current();
+    if (!s) s = live = { owner: LIVE.uid, ds: [], oc: [], due: 0 };
+    if (s.loading || !force && Date.now() < s.due) return;
+    s.loading = true; clearTimeout(s.timer);
+    if (force) paint(true);
+    void API.get('/v1/usage/cards?' + new URLSearchParams({ tz: zone(), ...(force ? { fresh: 'true' } : {}) })).then(rows => {
+      if (s === current()) Object.assign(s, readCards(rows), { failed: false });
+    }).catch(() => { s.ds = []; s.oc = []; s.failed = true }).finally(() => {
+      if (s !== current()) return;
+      s.loading = false; s.read = true;
+      paint(true);
+      const now = Date.now(), ends = [...s.ds.map(c => c.next), ...s.oc.flatMap(c => c.windows.map(w => w.reset))].map(x => Date.parse(x)).filter(t => t > now);
+      s.due = Math.min(now + 60000, ...ends);
+      s.timer = setTimeout(() => { paint(true); usage() }, Math.max(100, s.due - now));
+    });
+  }
+  const resources = { pins: () => ['ds', 'oc', 'gpu'].filter(k => S.pins[k]).map(pin).join(''), paint, usage };
+  document.addEventListener('visibilitychange', () => usage(true));
+  document.addEventListener('click', e => { if (e.target.closest('[data-resource-refresh]')) usage(true) });
+
+  // 小墨 --------------------------------------------------------------------------------------
+  const BUBS = [['ask', '问一句', 'chat'], ['res', '资源', 'gauge'], ['focus', '专注', 'focus'], ['appr', '审批', 'check'], ['note', '通知', 'bell'], ['more', '更多', 'plus']];
+  const box = document.getElementById('xm'), win = document.getElementById('xmWin');
+  let spot = load('pet.spot', null), dragged = false;   // The pet's centre as shares of the window.
+  if (!(spot?.x >= 0 && spot.x <= 1 && spot.y >= 0 && spot.y <= 1)) spot = null;
+  const roomy = () => innerWidth > 760;
+  function place() {
+    const free = spot && roomy();
+    box.classList.toggle('free', !!free);
+    if (!free) { box.style.left = box.style.top = win.style.cssText = ''; return }
+    const x = Math.max(44, Math.min(innerWidth - 44, spot.x * innerWidth)), y = Math.max(110, Math.min(innerHeight - 60, spot.y * innerHeight));
+    box.style.left = x - 38 + 'px'; box.style.top = y - 55 + 'px';
+    if (win.hidden) return;
+    const w = win.offsetWidth, h = win.offsetHeight, gap = 224;
+    const at = x > innerWidth / 2 ? x - gap - w : x + gap;
+    win.style.cssText = `right:auto;bottom:auto;left:${Math.max(8, Math.min(innerWidth - w - 8, at))}px;top:${Math.max(60, Math.min(innerHeight - h - 12, y - h / 2))}px`;
+  }
+  // The bubbles open towards the middle of the window, wherever the pet sits.
+  function fan() {
+    const r = box.getBoundingClientRect(), x = r.left + 38, y = r.top + 58, R = 172;
+    let mid = 135;
+    if (spot && roomy()) mid = Math.atan2(y - innerHeight / 2, innerWidth / 2 - x) * 180 / Math.PI;
+    return BUBS.map((_, i) => { const a = (mid + (i - 2.5) * -22) * Math.PI / 180; return [38 + R * Math.cos(a), 58 - R * Math.sin(a)] });
+  }
+  box.addEventListener('pointerdown', e => {
+    const face = e.target.closest('.xm-face');
+    if (!face || e.button || !roomy()) return;
+    const r = box.getBoundingClientRect(), from = { x: e.clientX, y: e.clientY }, off = { x: e.clientX - r.left - 38, y: e.clientY - r.top - 55 };
+    let moving = false;
+    const move = ev => {
+      if (!moving && Math.hypot(ev.clientX - from.x, ev.clientY - from.y) < 6) return;
+      if (!moving) { moving = true; S.xm = false; S.xmWin = null; pet(); box.classList.add('moving') }
+      spot = { x: (ev.clientX - off.x) / innerWidth, y: (ev.clientY - off.y) / innerHeight }; place();
+    };
+    const up = () => {
+      removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+      if (!moving) return;
+      box.classList.remove('moving'); dragged = true; setTimeout(() => { dragged = false });
+      spot = { x: Math.max(0, Math.min(1, spot.x)), y: Math.max(0, Math.min(1, spot.y)) }; save('pet.spot', spot);
+    };
+    addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  });
+  box.addEventListener('dragstart', e => e.preventDefault());
+  box.addEventListener('click', e => { if (dragged) { e.stopPropagation(); e.preventDefault() } }, true);
+  box.addEventListener('keydown', e => {
+    const step = { ArrowLeft: [-24, 0], ArrowRight: [24, 0], ArrowUp: [0, -24], ArrowDown: [0, 24] }[e.key];
+    if (!step || !e.target.matches('.xm-face') || !roomy()) return;
+    e.preventDefault();
+    const r = box.getBoundingClientRect();
+    spot = { x: Math.max(0, Math.min(1, (r.left + 38 + step[0]) / innerWidth)), y: Math.max(0, Math.min(1, (r.top + 55 + step[1]) / innerHeight)) };
+    save('pet.spot', spot); pet(); box.querySelector('.xm-face').focus();
+  });
+  addEventListener('resize', () => { if (spot) pet() });
+
+  const head = t => `<div class="xm-win-h"><h3>${t}</h3><button class="iconbtn" data-act="xmWin" data-w="" aria-label="关闭小窗">${ic('x', 16)}</button></div>`;
+  const pinb = k => `<button class="pinb" data-act="pin" data-k="${k}" aria-pressed="${!!S.pins[k]}" aria-label="${S.pins[k] ? '从顶栏取下' : '钉到顶栏'}" title="${S.pins[k] ? '从顶栏取下' : '钉到顶栏'}">${ic('pin', 15)}</button>`;
+  const acts = p => `<div class="acts">${p.acts.map(([l, cls], i) => `<button class="btn ${cls}" data-act="resolve" data-id="${p.id}" data-i="${i}">${l}</button>`).join('')}</div>`;
+  const WINDOWS = {
+    res: () => head('资源') + body(pinb),
+    appr() {
+      const items = S.pending.filter(p => p.kind !== 'info');
+      return head('审批与审阅') + `<div class="xm-win-b scroll">${items.map(p => `<div class="item"><div class="top2">${av(p.by, 1)}<span class="kind ${p.kind}">${p.k}</span><span class="small muted">${esc(BOT[p.by]?.n || '群聊')} · ${esc(WS[p.ws]?.name || '工作面')}</span></div>
+        <b>${esc(p.title)}</b><span style="line-height:1.6">${esc(p.body)}</span>${p.meta ? `<span class="small muted">${esc(p.meta)}</span>` : ''}${acts(p)}</div>`).join('') || uiState('empty', '没有要你批的事', { icon: 'check2', art: 'list', hint: 'Bot 要花钱、改数据或停实验之前，会先在这里问你。' })}</div>`;
+    },
+    note() {
+      const infos = S.pending.filter(p => p.kind === 'info');
+      return head('通知') + `<div class="xm-win-b scroll">${infos.map(p => `<div class="item"><div class="top2">${av(p.by, 1)}<b style="flex:1">${esc(p.title)}</b></div><span class="small muted">${esc(p.body)}</span>${acts(p)}</div>`).join('')}
+        ${S.tasks.length ? '<div class="small muted" style="font-weight:500">进行中</div>' : infos.length ? '' : uiState('empty', '没有新通知', { icon: 'bell', art: 'time' })}
+        ${S.tasks.map(k => `<div class="item" style="gap:6px"><div class="top2">${av(k.by, 1)}<b style="flex:1">${esc(k.title)}</b><span class="tag ${k.ws === 'research' ? 'r' : k.ws === 'learning' ? 'l' : 'd'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
+          <span class="small" style="color:var(${k.wait ? '--warn' : '--muted'})">${esc(k.st)}</span>${k.p ? `<div class="bar"><i style="width:${k.p}%"></i></div>` : ''}</div>`).join('')}</div>`;
+    },
+    ask: () => head('问一句') + `<div class="xm-win-b scroll"><p class="small muted" style="margin:0">不打开对话，直接问。</p>
+      <div class="qa">${S.xmQA.map(m => m.me ? `<div class="mine">${esc(m.text)}</div>` : `<div class="msg"><img src="${MASCOT}" alt="" width="26" height="38" style="flex:none"><div class="b"><p>${esc(m.text)}</p></div></div>`).join('')}</div>
+      <form id="xmAsk" style="display:flex;gap:8px"><label for="xmQ" class="sr-only">问小墨</label><input id="xmQ" class="field" autocomplete="off" placeholder="例如：现在跑什么最便宜？"><button class="send" type="submit" aria-label="发送">${ic('up', 16, 2)}</button></form>
+      <div style="display:flex;flex-wrap:wrap;gap:6px">${['现在跑什么最便宜？', '还有哪些任务？', '还有哪些审批？'].map(s => `<button class="btn" style="height:30px;font-size:13px;font-weight:400" data-desk="quick">${s}</button>`).join('')}</div></div>`,
+    more: () => head('快捷入口') + `<div class="xm-win-b"><div class="quick">${[['chat', '新对话', 'openChat'], ['pen', '记一笔', ''], ['book', '读论文', 'goPaper'], ['chart', '实验看板', 'goExp'], ['cap', '今日复习', 'goLearn'], ['cal', '今天日程', 'goDaily'], ['clock', '进行中', 'openTasks'], ['grid', '全部工具', 'cmdk']]
+      .map(([i, l, a]) => `<button ${a ? `data-act="${a}"` : 'data-desk="note"'}>${ic(i, 18)}<span>${l}</span></button>`).join('')}</div>${spot ? '<button class="btn sm2" data-desk="home">让小墨回到右下角</button>' : '<p class="small muted" style="margin:0">按住小墨可以拖到别的地方。</p>'}</div>`,
+  };
+  function pet() {
+    place();
+    const at = S.xm ? fan() : [];
+    box.innerHTML = at.map(([x, y], i) => {
+      const [k, l, icon] = BUBS[i], n = k === 'appr' ? apprCount() : k === 'note' ? infoCount() : 0;
+      return `<button class="xm-bub" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px;animation-delay:${i * 25}ms" data-act="${k === 'focus' ? 'xmFocus' : 'xmWin'}" data-w="${k}" aria-pressed="${k === 'focus' ? S.focus : S.xmWin === k}">${ic(icon, 18)}<span>${l}</span>${n ? `<span class="badge">${n}</span>` : ''}</button>`;
+    }).join('') + `<button class="xm-face" data-act="xm" aria-expanded="${S.xm}" aria-label="小墨助手：${S.xm ? '收起' : '打开'}快捷入口" title="点开快捷入口 · 按住拖动"><img src="${MASCOT}" alt="" width="76" height="110">${!S.xm && pendCount() ? `<span class="badge">${pendCount()}</span>` : ''}</button>`;
+    win.hidden = !WINDOWS[S.xmWin];
+    if (win.hidden) { win.innerHTML = ''; return }
+    win.innerHTML = WINDOWS[S.xmWin]();
+    win.setAttribute('aria-label', { res: '资源', appr: '审批与审阅', note: '通知', ask: '问一句', more: '快捷入口' }[S.xmWin]);
+    place();
+    if (S.xmWin === 'res') { usage(); gpu.bind(); void readPulse() }
+    if (S.xmWin === 'ask') document.getElementById('xmAsk').onsubmit = e => { e.preventDefault(); const v = document.getElementById('xmQ').value.trim(); if (v) answer(v) };
+  }
+  function answer(q) {
+    const prices = (current()?.ds || []).map(card => card.label + ' · ' + period(card)).join('，');
+    const A = { '现在跑什么最便宜？': (prices ? prices + '。' : '') + '缺少同一任务的完整报价，无法判断哪项最便宜。',
+      '还有哪些任务？': S.tasks.length ? S.tasks.map(t => t.title + ' · ' + t.st).join('，') : '当前没有进行中的任务。',
+      '还有哪些审批？': apprCount() ? '有 ' + apprCount() + ' 项待处理，请在审批中查看。' : '当前没有待处理的审批。' };
+    S.xmQA.push({ me: 1, text: q }, { text: Object.hasOwn(A, q) ? A[q] : '这里可以查询资源、任务和审批。其他问题请在工作面与 Bot 讨论。' });
+    pet(); document.getElementById('xmQ')?.focus();
+  }
+
+  // Panels people make: a note, a list or links, kept with the workspace --------------------------
+  const KINDS = { note: ['pen', '笔记', '写想法、会议记录、阅读摘要'], list: ['check2', '清单', '勾选着做完的事'], links: ['link2', '链接', '常用网页和文档的入口'] };
+  const rows = ws => LIVE.spaces?.[ws]?.settings?.['ui.panels'] || [];
+  const find = id => { for (const ws of Object.keys(LIVE.spaces || {})) { const p = rows(ws).find(x => x.id === id); if (p) return [ws, p] } return [] };
+  const clone = list => list.map(p => ({ ...p }));
+  let chain = Promise.resolve();
+  // One write at a time; a workspace changed elsewhere is read again and the change applied to that.
+  const store = (ws, change) => chain = chain.catch(() => {}).then(async () => {
+    const put = () => { const row = LIVE.spaces[ws]; return API.patch('/v1/workspaces/' + row.id, { if_version: row.version, settings: { 'ui.panels': change(clone(rows(ws))) } }) };
+    const saved = await put().catch(async error => { if (error.status !== 409) throw error; await reloadWorkspaces(); return put() });
+    Object.assign(LIVE.spaces[ws], { version: saved.version, settings: saved.settings });
+    syncPanels(ws);
+  });
+  const drafts = new Map(), timers = new Map();
+  function edit(id, text) {
+    drafts.set(id, text); clearTimeout(timers.get(id)); say(id, '正在输入…');
+    timers.set(id, setTimeout(() => void flush(id), 900));
+  }
+  const say = (id, text) => document.querySelectorAll(`[data-upanel="${id}"] [data-saved]`).forEach(el => { el.textContent = text });
+  async function flush(id) {
+    clearTimeout(timers.get(id));
+    const [ws] = find(id), text = drafts.get(id);
+    if (!ws || text === undefined) return;
+    say(id, '正在保存…');
+    try { await store(ws, list => list.map(p => p.id === id ? { ...p, body: text } : p)); if (drafts.get(id) === text) { drafts.delete(id); say(id, '已保存') } }
+    catch { say(id, '没有保存，稍后重试'); timers.set(id, setTimeout(() => void flush(id), 8000)) }
+  }
+  addEventListener('beforeunload', e => { if (drafts.size) e.preventDefault() });
+  const lines = text => text.split('\n').filter(l => l.trim());
+  const task = line => { const m = /^- \[( |x)\] (.*)$/.exec(line); return { done: m?.[1] === 'x', text: m ? m[2] : line } };
+  const link = line => { const [title, url = ''] = line.split(' | '); return { title, url: /^https?:\/\//.test(url) ? url : '' } };
+  const text = p => drafts.get(p.id) ?? p.body;
+  function panelHtml(id) {
+    const [, p] = find(id);
+    if (!p) return uiState('empty', '这个面板已经删除', { icon: 'grid' });
+    const head = `<header><b>${esc(p.title)}</b><span class="small muted" data-saved></span><button class="iconbtn sm" data-desk="panel-name" aria-label="改名" title="改名">${ic('pen', 14)}</button><button class="iconbtn sm" data-desk="panel-drop" aria-label="删除面板" title="删除面板">${ic('x', 14)}</button></header>`;
+    const body = text(p);
+    if (p.kind === 'note') return head + `<textarea data-ubody maxlength="8000" aria-label="${esc(p.title)}" placeholder="直接写。支持 Markdown，停下来就会保存。">${esc(body)}</textarea>`;
+    const items = lines(body);
+    if (p.kind === 'list') {
+      const done = items.filter(l => task(l).done).length;
+      return head + `${items.length ? `<div class="ubar"><i style="width:${done / items.length * 100}%"></i></div>` : ''}<ul>${items.map((l, i) => { const t = task(l); return `<li><label class="${t.done ? 'done' : ''}"><input type="checkbox" data-utick="${i}" ${t.done ? 'checked' : ''}><span>${esc(t.text)}</span></label><button class="iconbtn sm" data-desk="line-drop" data-i="${i}" aria-label="删除 ${esc(t.text)}">${ic('x', 12)}</button></li>` }).join('')}</ul>
+        <form data-uadd>${ic('plus', 15)}<input class="field" name="text" maxlength="300" autocomplete="off" aria-label="加一项" placeholder="加一项，回车确认"></form>${items.length ? '' : '<div class="ughost" aria-hidden="true"><i></i><i></i><i></i></div>'}`;
+    }
+    return head + `<div class="ulinks">${items.map((l, i) => { const t = link(l), at = t.url && new URL(t.url).hostname.replace(/^www\./, ''); return `<div><a href="${esc(t.url)}" target="_blank" rel="noopener noreferrer"><span>${esc([...t.title][0] || '·')}</span><b>${esc(t.title)}</b><small>${esc(at)}</small></a><button class="iconbtn sm" data-desk="line-drop" data-i="${i}" aria-label="删除 ${esc(t.title)}">${ic('x', 12)}</button></div>` }).join('')}</div>
+      <form data-uadd class="two"><input class="field" name="text" maxlength="80" autocomplete="off" aria-label="名称" placeholder="名称"><input class="field" name="url" type="url" required maxlength="1000" autocomplete="off" aria-label="网址" placeholder="https://"><button class="btn sm2">添加</button></form>${items.length ? '' : '<div class="ughost cards" aria-hidden="true"><i></i><i></i><i></i></div>'}`;
+  }
+  function panels() {
+    for (const el of document.querySelectorAll('[data-upanel]')) if (!el.contains(document.activeElement) || !el.childElementCount) el.innerHTML = panelHtml(el.dataset.upanel);
+  }
+  const repaint = id => document.querySelectorAll(`[data-upanel="${id}"]`).forEach(el => { el.innerHTML = panelHtml(id) });
+  document.addEventListener('input', e => { const id = e.target.matches?.('[data-ubody]') && e.target.closest('[data-upanel]')?.dataset.upanel; if (id) edit(id, e.target.value) });
+  document.addEventListener('focusout', e => { const id = e.target.matches?.('[data-ubody]') && e.target.closest('[data-upanel]')?.dataset.upanel; if (id && drafts.has(id)) void flush(id) });
+  const change = (id, run) => { const [, p] = find(id); if (!p) return; const list = lines(text(p)); run(list); drafts.set(id, list.join('\n').slice(0, 8000)); repaint(id); void flush(id) };
+  document.addEventListener('change', e => {
+    if (!('utick' in (e.target.dataset || {}))) return;
+    change(e.target.closest('[data-upanel]').dataset.upanel, list => { const i = +e.target.dataset.utick, t = task(list[i]); list[i] = `- [${t.done ? ' ' : 'x'}] ${t.text}` });
+  });
+  document.addEventListener('submit', e => {
+    const form = e.target.closest?.('[data-uadd]'); if (!form) return;
+    e.preventDefault();
+    const id = form.closest('[data-upanel]').dataset.upanel, clean = v => v.trim().replace(/\s*[|\n]\s*/g, ' '), name = clean(form.elements.text.value), url = form.elements.url?.value.trim();
+    if (url === undefined ? !name : !/^https?:\/\//.test(url)) return;
+    change(id, list => list.push(url === undefined ? `- [ ] ${name}` : `${name || new URL(url).hostname} | ${new URL(url).href}`));
+    document.querySelector(`[data-upanel="${id}"] [name=text]`)?.focus();
+  });
+  const fresh = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), n => 'abcdefghijkmnpqrstuvwxyz23456789'[n % 32]).join('');
+  const pick = (name, list, chosen) => `<div class="dpick" role="radiogroup" aria-label="${name}">${list.map(([v, icon, title, note]) => `<label><input type="radio" name="${name}" value="${v}" ${v === chosen ? 'checked' : ''}>${ic(icon, 17)}<b>${title}</b>${note ? `<small>${note}</small>` : ''}</label>`).join('')}</div>`;
+  function newPanel(group) {
+    const ws = S.ws;
+    if (!LIVE.spaces?.[ws]?.id) return toast('工作面还没有准备好，请刷新');
+    if (rows(ws).length >= 12) return toast('每个工作面最多自建 12 个面板');
+    if (group) S.focusG = group;
+    S.addMenu = null; renderMain();
+    vModal('新建面板', pick('kind', Object.entries(KINDS).map(([k, v]) => [k, ...v]), 'note') + '<label class="dfield">名称<input class="field" name="title" maxlength="20" placeholder="例如：组会记录"></label>', '新建', async form => {
+      const kind = form.elements.kind.value, id = fresh(), title = form.elements.title.value.trim() || KINDS[kind][1];
+      try { await store(ws, list => [...list, { id, kind, title, body: '' }]) } catch { throw Error('没有建成，请重试') }
+      openPanel('u-' + id); render(); panels();
+      document.querySelector(`[data-upanel="${id}"] :is(textarea,[name=text])`)?.focus();
+    }, 'panel-new').querySelector('[name=title]').focus();
+  }
+
+  // New workspaces: a name, an icon, what is on the desk and who works there -----------------------
+  const DESKS = {
+    blank: ['grid', '空白', '自己摆面板', () => G()], paper: ['book', '文献调研', '论文、笔记、研究库', () => SP('row', .6, G('paper'), G('notes', 'kb'))],
+    lab: ['flask', '课题推进', '实验、队列、代码、看板', () => SP('row', .55, G('exprec', 'code'), SP('col', .5, G('queue'), G('exp', 'base')))],
+    study: ['cap', '课程备考', '学习内容、考核、知识网', () => SP('row', .6, G('shelf', 'book'), G('exam', 'kmap'))],
+    life: ['cal', '个人事务', '日历、待办、目标', () => SP('row', .58, G('cal', 'goals'), G('todo', 'inbox'))],
+    notes: ['pen', '资料整理', '笔记、清单、链接各一个', null],
+  };
+  function newSpace() {
+    const bots = LIVE.bots.filter(b => b.status === 'active');
+    const dialog = vModal('新工作面', `<label class="dfield">名称<input class="field" name="title" required maxlength="20" placeholder="例如：秋招准备"></label>
+      <div class="dfield">图标<div class="dicons">${Object.entries(workspaceIcons).filter(([k]) => !['research', 'learning', 'daily'].includes(k)).map(([k, [icon, name]], i) => `<label title="${name}"><input type="radio" name="icon" value="${k}" aria-label="${name}" ${i ? '' : 'checked'}>${ic(icon, 17)}</label>`).join('')}</div></div>
+      <div class="dfield">先摆上什么${pick('desk', Object.entries(DESKS).map(([k, v]) => [k, v[0], v[1], v[2]]), 'blank')}</div>
+      ${bots.length ? `<div class="dfield">请谁来<div class="dbots">${bots.map(b => `<label><input type="checkbox" name="bots" value="${b.id}">${av(LIVE.keyOf[b.id], 1).replace(/ data-studio-bot="[^"]*"/, '')}<span>${esc(b.name)}</span></label>`).join('')}</div></div>` : ''}
+      <details class="small muted"><summary>高级</summary><label class="dfield">标识<input class="field" name="slug" pattern="[a-z0-9\\-]{0,23}[a-z0-9]" maxlength="24" placeholder="留空自动生成，只能用小写字母、数字和中划线"></label></details>`, '创建工作面', async form => {
+      const data = new FormData(form), chosen = data.get('desk'), key = 'c-' + (data.get('slug') || fresh());
+      const own = chosen === 'notes' ? Object.entries(KINDS).map(([kind, v]) => ({ id: fresh(), kind, title: v[1], body: '' })) : [];
+      const made = await workspaceSave('POST', '', { title: data.get('title').trim(), key, icon: data.get('icon'), settings: own.length ? { 'ui.panels': own } : {} });
+      const ids = data.getAll('bots'), row = LIVE.spaces[made.key];
+      if (ids.length) await workspaceSave('PUT', '/' + row.id + '/bots', { if_version: row.version, bots: ids.map(bot_id => ({ bot_id, primary: false })) }).catch(() => toast('工作面建好了，但 Bot 没有加进去，请在左栏「调整」里再加'));
+      S.lay[made.key] = own.length ? SP('row', .5, G('u-' + own[0].id), G('u-' + own[1].id, 'u-' + own[2].id)) : DESKS[chosen][3]();
+      S.layName[made.key] = chosen === 'blank' ? '空白' : '自定义';
+      Object.assign(S, { ws: made.key, fs: null, maxG: null, addMenu: null, focusG: null, atab: 'chat' });
+      save('workspace.' + LIVE.uid, made.id); host.saveLay(chosen !== 'blank');
+      S.mg.s = null; renderMgmt(); render(); panels();
+      void loadMessages(made.key, 'g');
+    }, 'workspace-new');
+    dialog.querySelector('.lmbox').style.maxWidth = '640px';
+  }
+
+  function act(b) {
+    const what = b.dataset.desk, id = b.closest('[data-upanel]')?.dataset.upanel;
+    if (what === 'quick') return answer(b.textContent);
+    if (what === 'home') { spot = null; save('pet.spot', null); return pet() }
+    if (what === 'panel-new') return newPanel(b.dataset.g);
+    if (what === 'note') {
+      const [ws, note] = [S.ws, rows(S.ws).find(p => p.kind === 'note')];
+      S.xm = false; S.xmWin = null; pet();
+      if (!note) return newPanel();
+      S.ws = ws; openPanel('u-' + note.id); render(); panels();
+      return document.querySelector(`[data-upanel="${note.id}"] textarea`)?.focus();
+    }
+    const [ws, p] = find(id);
+    if (!p) return;
+    if (what === 'line-drop') return change(id, list => list.splice(+b.dataset.i, 1));
+    if (what === 'panel-name') return void vModal('改名', `<label class="dfield">名称<input class="field" name="title" required maxlength="20" value="${esc(p.title)}"></label>`, '保存', async form => {
+      try { await store(ws, list => list.map(x => x.id === id ? { ...x, title: form.elements.title.value.trim() || x.title } : x)) } catch { throw Error('没有保存，请重试') }
+      render(); repaint(id);
+    }, 'panel-name');
+    if (what === 'panel-drop' && confirm(`删除「${p.title}」和里面的内容？`)) {
+      clearTimeout(timers.get(id)); drafts.delete(id);
+      return store(ws, list => list.filter(x => x.id !== id)).then(() => { render(); panels(); toast('已删除') }, () => toast('没有删除，请重试'));
+    }
+  }
+  return { pet, resources, panels, newPanel, newSpace, act };
+}

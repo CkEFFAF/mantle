@@ -8874,7 +8874,8 @@ export interface paths {
         };
         /**
          * Usage Cards
-         * @description Cards for OpenCode Go and DeepSeek accounts (m27 §4.5).
+         * @description Cards for OpenCode Go and DeepSeek accounts (m27 §4.5). Quotas older than five minutes, or
+         *     half a minute with ``fresh``, are asked for first.
          */
         get: operations["usage_cards_v1_usage_cards_get"];
         put?: never;
@@ -11289,6 +11290,8 @@ export interface components {
             kind: components["schemas"]["ConversationKind"];
             /** Last Message At */
             last_message_at: string | null;
+            /** Latest */
+            latest?: string | null;
             /**
              * People
              * @default 1
@@ -11777,6 +11780,7 @@ export interface components {
         };
         /** DelegateBody */
         DelegateBody: {
+            anchor?: components["schemas"]["Anchor"] | null;
             /**
              * Bot Id
              * Format: uuid
@@ -11787,6 +11791,11 @@ export interface components {
              * @enum {string}
              */
             task: "keys" | "translate";
+            /**
+             * Whole
+             * @default false
+             */
+            whole: boolean;
         };
         /** DeleteAccount */
         DeleteAccount: {
@@ -68628,6 +68637,7 @@ export interface operations {
         parameters: {
             query?: {
                 tz?: string;
+                fresh?: boolean;
             };
             header?: never;
             path?: never;

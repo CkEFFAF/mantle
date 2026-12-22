@@ -187,15 +187,18 @@ async def test_compiled_prompt_usage_updates_the_next_weeks_context_budget(world
         call = await world.router.complete(ALICE, route)
     measured = len(request.messages[0].content.encode()) / call.response.input_tokens
     assert measured < 3
-    assert await world.router.context_budget(ALICE, {}, tools=False) == ((4096,), 3.0)
+    assert await world.router.context_budget(ALICE, {}, tools=False) == ((16_384,), 3.0)
     world.clock.advance(timedelta(weeks=1))
-    assert await world.router.context_budget(ALICE, {}, tools=False) == ((4096,), max(1, measured))
+    assert await world.router.context_budget(ALICE, {}, tools=False) == (
+        (16_384,),
+        max(1, measured),
+    )
     assert await world.router.context_budget(TenantContext(UUID(int=3)), {}, tools=False) == (
-        (4096,),
+        (16_384,),
         3.0,
     )
     world.clock.advance(timedelta(weeks=1))
-    assert await world.router.context_budget(ALICE, {}, tools=False) == ((4096,), 3.0)
+    assert await world.router.context_budget(ALICE, {}, tools=False) == ((16_384,), 3.0)
     assert world.opened == [OPENAI] * 12
 
 

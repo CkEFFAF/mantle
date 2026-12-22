@@ -6,7 +6,7 @@ const defaultDist = fileURLToPath(new URL('../dist/', import.meta.url))
 
 export function fulfillLearningAsset(route, dist = defaultDist) {
   const { pathname } = new URL(route.request().url())
-  const path = /^\/studio\/(learning-surface-[a-f0-9]{10}\.js|(?:group-chat|side-tools)\.(?:js|css)|bots-page\.js)$/.exec(pathname)
+  const path = /^\/studio\/(learning-surface-[a-f0-9]{10}\.js|(?:group-chat|side-tools|desk)\.(?:js|css)|bots-page\.js)$/.exec(pathname)
   if (!path) return null
   return route.fulfill({
     body: readFileSync(join(dist, path[1])),

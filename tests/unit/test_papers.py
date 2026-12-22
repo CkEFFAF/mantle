@@ -422,6 +422,45 @@ async def test_a_bot_translates_and_bad_paragraphs_are_not_saved() -> None:
     assert len(asked) == 5
 
 
+async def test_translation_runs_ahead_of_the_reader() -> None:
+    many = [
+        Block(seq=i, kind="para", anchor=f"s-1-p{i + 1}", text=f"Sentence {i + 1}.", source="latex")
+        for i in range(60)
+    ]
+    service, store, key = await _ready(many)
+
+    async def model(_ctx: TenantContext, _prompt: str, data: str) -> str:
+        rows = json.loads(data)["material"]
+        return json.dumps({"items": [{"anchor": r["anchor"], "text": "译文"} for r in rows]})
+
+    async def run(anchor: str | None = None, whole: bool = False) -> set[str]:
+        before = await store.translations(ME, key, "zh", tuple(b.anchor for b in many))
+        await service.begin(ME, key, "translate", _BOT, anchor=anchor, whole=whole)
+        await service.assist(ME, key, "translate", model)
+        after = await store.translations(ME, key, "zh", tuple(b.anchor for b in many))
+        return set(after) - set(before)
+
+    assert await run() == {f"s-1-p{n}" for n in range(1, 25)}
+    assert await run(anchor="s-1-p11") == {f"s-1-p{n}" for n in range(25, 35)}
+    with pytest.raises(PaperConflict):  # The next part is there already.
+        await service.begin(ME, key, "translate", _BOT, anchor="s-1-p5")
+    assert len(await run(whole=True)) == 26
+
+
+async def test_a_parsed_paper_is_prepared_once() -> None:
+    service, store, key = await _ready(_TEXTS)
+    count = len(store.jobs)
+    await service.prepare(ME, key)
+    assert [job[1] for job in store.jobs[count:]] == ["paper.assist"] * 2
+    paper = await store.get(ME, key)
+    assert {task: paper.assist[task]["status"] for task in paper.assist} == {  # type: ignore[index,call-overload]
+        "keys": "running",
+        "translate": "running",
+    }
+    await service.prepare(ME, key)
+    assert len(store.jobs) == count + 2
+
+
 async def test_a_bot_proposes_only_verbatim_key_points() -> None:
     service, store, key = await _ready(_TEXTS)
 

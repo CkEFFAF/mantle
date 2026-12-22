@@ -83,7 +83,7 @@ def validate_workspace(owner: UUID, item: Workspace) -> None:
         or len(item.title) > 20
         or item.icon not in ICONS
         or not 0 <= item.idx <= 2**31 - 1
-        or len(json.dumps(item.settings, ensure_ascii=False).encode()) > 16 * 1024
+        or len(json.dumps(item.settings, ensure_ascii=False).encode()) > 512 * 1024
     ):
         raise InvalidSetting
 

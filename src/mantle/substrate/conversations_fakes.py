@@ -158,7 +158,17 @@ class InMemoryConversationStore:
         found.sort(key=lambda c: str(c.id))
         found.sort(key=lambda c: c.created_at, reverse=True)
         found.sort(key=lambda c: (c.last_message_at is not None, c.last_message_at), reverse=True)
-        return found[: max(1, min(limit, 200))]
+        return [
+            replace(c, latest=self._latest(ctx, c.id)) for c in found[: max(1, min(limit, 200))]
+        ]
+
+    def _latest(self, ctx: TenantContext, conversation_id: UUID) -> str | None:
+        said = [
+            m
+            for m in self._conversation_messages(ctx, conversation_id)
+            if m.status == "complete" and m.role in ("user", "assistant")
+        ]
+        return max(said, key=lambda m: m.id).text[:120] if said else None
 
     async def get(
         self, ctx: TenantContext, conversation_id: UUID, *, work: UnitOfWork | None = None
