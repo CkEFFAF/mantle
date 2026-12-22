@@ -18,6 +18,9 @@ type ScopePath = Annotated[str, Field(min_length=1, max_length=768)]
 type Profile = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
 
 
+type Pin = Annotated[str, Field(pattern=r"^(bot|chat):[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")]
+
+
 class _Quiet(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     start: str
@@ -34,6 +37,8 @@ class _Overrides(BaseModel):
     read: list[ScopePath] | None = Field(None, alias="memory.read_scopes", max_length=32)
     paused: StrictBool | None = Field(None, alias="automation.paused")
     cents: int | None = Field(None, alias="budget.daily_cents", ge=0, le=2**31 - 1)
+    pins: list[Pin] | None = Field(None, alias="ui.pins", max_length=20)
+    """Bots and chats kept at the top of the sidebar. Only the client reads them."""
 
 
 class ResolvedSetting(BaseModel):
@@ -74,7 +79,7 @@ class WorkspaceSettings:
             and not any(row.profile == item.profile for row in await self._routing.profiles(ctx))
         ):
             raise InvalidSetting
-        if len(channels) != len(set(channels)) or len(item.read or ()) != len(set(item.read or ())):
+        if any(len(v) != len(set(v)) for v in (channels, item.read or (), item.pins or ())):
             raise InvalidSetting
         if channels:
             available = {c.id: c for c in await self._channels.list_channels(ctx)}

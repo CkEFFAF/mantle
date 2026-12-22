@@ -47,6 +47,7 @@ from mantle.runtime.memory_defaults import verify_memory
 from mantle.runtime.model import Message, ToolDef
 from mantle.runtime.paper_tools import build_paper_tools
 from mantle.runtime.permissions import PermissionEngine
+from mantle.runtime.platform_tools import build_platform_tools
 from mantle.runtime.skill_tools import SkillRuntime
 from mantle.runtime.supervisor import Supervisor, conversation_history, model_message
 from mantle.runtime.tasks import TaskService
@@ -119,6 +120,7 @@ from .duty_jobs import duty_worker
 from .learning_context import scoped_explanation
 from .model_router import RouterCaller, process_router, query_embedding
 from .paper_jobs import follow_papers
+from .platform import owner_platform
 from .quarantine import allowed_preload, isolate_selected, isolated_reader
 from .readiness import DatabaseProvider
 from .report_jobs import ReportWake, follow_reports
@@ -338,6 +340,13 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             *build_experiment_tools(
                 PostgresExperimentStore(database),
                 analysis=getattr(app.state, "experiment_analysis", False),
+            ),
+            *(
+                build_platform_tools(
+                    owner_platform(database, events, clock, ids, bot_store, templates)
+                )
+                if permissions is not None
+                else []
             ),
         ],
         workspaces=PostgresWorkspaceStore(database),

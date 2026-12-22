@@ -13,6 +13,7 @@ import psycopg
 import pytest
 from conftest import DatabaseUrls, psycopg_url
 from httpx2 import ASGITransport, AsyncClient
+from mantle_protocol import ResultPayload
 from pydantic import SecretStr
 from test_device_links import _seed
 from test_device_store import DEVICE, OTHER, OWNER
@@ -33,6 +34,7 @@ from mantle.substrate.shares_protocol import GrantChanges, Invitation
 PASSWORD = "synthetic cherry sky and sandy fields"
 OVERVIEW = "/v1/devices/overview"
 SUMMARY = "/v1/settings/summary"
+PULSE = "/v1/devices/pulse"
 
 
 @pytest.fixture
@@ -72,7 +74,7 @@ async def test_overview_and_summary(
     ):
         while (db := await app.state.databases.get()) is None:
             await asyncio.sleep(0.01)
-        for path in (OVERVIEW, SUMMARY):
+        for path in (OVERVIEW, SUMMARY, PULSE):
             assert (await owner.get(path)).status_code == 401
         auth = PostgresAuthStore(db)
 
@@ -139,6 +141,32 @@ async def test_overview_and_summary(
         assert await store.change_link(link, "attach", clock.now())
         came, body, tag = await changed(owner, tag)
         assert came and body["items"][0]["health"] == "online"
+
+        # The sidebar's view: an older client is online but cannot say how busy it is.
+        (now_card,) = (await owner.get(PULSE)).json()["items"]
+        assert now_card["health"] == "online" and now_card["job"] == "edge-pool"
+        assert now_card["measured"] is False and now_card["load"] is None
+        assert (await guest.get(PULSE)).json() == {"items": []}
+        asked = []
+
+        async def status(owner_id: UUID, device_id: UUID, op: str, args: dict, **_: object):
+            asked.append((owner_id, device_id, op))
+            gpu = {"index": 0, "name": "RTX 3090", "util_pct": 97, "mem_used_mb": 5, "extra": 1}
+            return ResultPayload(ok=True, data={"cpu_pct": 12, "gpus": [gpu]})
+
+        class Links:
+            invoke = staticmethod(status)
+
+            def online(self, owner_id: UUID, device_id: UUID) -> frozenset[str]:
+                return frozenset({"system.status.v1"})
+
+        app.state.device_links = Links()
+        for _ in range(2):  # The second read is within the fresh window.
+            (now_card,) = (await owner.get(PULSE)).json()["items"]
+        assert now_card["measured"] and now_card["load"]["cpu_pct"] == 12
+        assert now_card["load"]["gpus"][0]["util_pct"] == 97 and "extra" not in str(now_card)
+        assert asked == [(OWNER.user_id, DEVICE, "system.status")]
+        del app.state.device_links
         # A steady heartbeat is no news; a late one is.
         clock.advance(timedelta(seconds=20))
         assert await store.change_link(link, "touch", clock.now())

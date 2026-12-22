@@ -197,6 +197,8 @@ async def test_custom_limit_and_builtins():
         {"notify.quiet_hours": {"start": "09:00", "end": "09:00", "tz": "UTC"}},
         {"notify.quiet_hours": {"start": "09:00", "end": "10:00", "tz": "Missing/Zone"}},
         {"memory.read_scopes": ["a", "a"]},
+        {"ui.pins": ["bot:x"]},
+        {"ui.pins": [f"bot:{GROUP}", f"bot:{GROUP}"]},
         {"memory.write_scope": f"group:{GROUP}"},
     ],
 )

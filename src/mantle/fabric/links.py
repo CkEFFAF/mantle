@@ -406,6 +406,7 @@ class DeviceLinks:
                                 "files.v2",
                                 "transfer.v1",
                                 "transfer.direct.v1",
+                                "system.status.v1",
                                 "jobs.v1",
                                 "outbox",
                                 "guest.v1",
@@ -688,6 +689,8 @@ class DeviceLinks:
             or self._active.get(device_id) is not session
         ):
             raise DeviceUnavailable("The device cannot copy directly")
+        if op == "system.status" and "system.status.v1" not in session.features:
+            raise DeviceUnavailable("The device client cannot report its status")
         if op.startswith("proxy.") and (
             "proxy.v1" not in session.features
             or (op.startswith("proxy.ws.") and "proxy.ws.v1" not in session.features)
@@ -713,7 +716,7 @@ class DeviceLinks:
             run_id,
             lease_epoch if op == "agent.run" else None,
         )
-        if op != "relay.probe":
+        if op not in ("relay.probe", "system.status"):
             session.last_work = self._clock.now()
         frame_id = -1
 

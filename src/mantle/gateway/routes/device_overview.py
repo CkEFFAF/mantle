@@ -1,19 +1,23 @@
 """Everything the device cards show, in one request (spec 0014 §2.4)."""
 
+import asyncio
 from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from mantle.core.principal import Principal
-from mantle.core.protocol import Clock, JsonObject
+from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.settings import Settings
+from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.substrate.device_activity import PostgresDeviceActivity
 from mantle.substrate.device_activity_protocol import DeviceWork, WorkKind, WorkState
 from mantle.substrate.devices_protocol import Device
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.paths import PostgresPathStore
+from mantle.substrate.research_queue import PostgresQueueStore
 from mantle.substrate.shares_protocol import SharedDevice
 
 from ..authentication import BrowserPrincipal, identity_database
@@ -34,6 +38,9 @@ _PAGE = 100
 _MOST = 500
 _OFFLINE = timedelta(seconds=180)
 _CERTIFICATE = timedelta(days=14)
+_LOAD_FRESH = timedelta(seconds=8)
+_LOAD_TIMEOUT_S = 5.0
+_SAMPLE = timedelta(minutes=2)
 
 type Health = Literal["online", "unstable", "offline"]
 
@@ -81,6 +88,43 @@ class DeviceCard(BaseModel):
     links: list[LinkView]
     inventory_summary: InventorySummary | None
     current_job: WorkView | None = None
+
+
+class GpuLoad(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    index: int = Field(ge=0, le=255)
+    name: str = Field(default="", max_length=256)
+    util_pct: int | None = Field(default=None, ge=0, le=100)
+    mem_used_mb: int | None = Field(default=None, ge=0)
+    mem_total_mb: int | None = Field(default=None, ge=0)
+    temp_c: int | None = None
+
+
+class DeviceLoad(BaseModel):
+    """What the device client measured. The device wrote it, so it is checked and bounded."""
+
+    model_config = ConfigDict(extra="ignore")
+    cpu_pct: int | None = Field(default=None, ge=0, le=100)
+    mem_used_bytes: int | None = Field(default=None, ge=0, lt=2**53)
+    mem_total_bytes: int | None = Field(default=None, ge=0, lt=2**53)
+    disk_used_bytes: int | None = Field(default=None, ge=0, lt=2**53)
+    disk_total_bytes: int | None = Field(default=None, ge=0, lt=2**53)
+    gpus: list[GpuLoad] = Field(default_factory=list, max_length=64)
+
+
+class Pulse(BaseModel):
+    id: UUID
+    name: str
+    health: Health
+    measured: bool
+    """False when the client is too old to report how busy the device is."""
+    load: DeviceLoad | None
+    gpu_models: list[str]
+    job: str | None
+
+
+class Pulses(BaseModel):
+    items: list[Pulse]
 
 
 class DeviceOverview(BaseModel):
@@ -222,6 +266,119 @@ async def device_overview(
         for link in card["links"]:
             link.pop("last_probe_at", None)
     return tagged(request, body, basis)
+
+
+class LoadReader:
+    """Asks devices how busy they are, at most once every few seconds however many tabs watch."""
+
+    def __init__(self, links: DeviceLinks, clock: Clock, ids: IdSource) -> None:
+        self._links, self._clock, self._ids = links, clock, ids
+        self._held: dict[UUID, tuple[datetime, DeviceLoad | None]] = {}
+        self._asking: dict[UUID, asyncio.Task[DeviceLoad | None]] = {}
+
+    async def _ask(self, owner: UUID, device: UUID) -> DeviceLoad | None:
+        try:
+            reply = await self._links.invoke(
+                owner, device, "system.status", {}, run_id=self._ids(), timeout_s=_LOAD_TIMEOUT_S
+            )
+            load = DeviceLoad.model_validate(reply.data) if reply.ok else None
+        except (DeviceUnavailable, TimeoutError, ValidationError):
+            load = None
+        self._held[device] = (self._clock.now(), load)
+        return load
+
+    async def read(self, owner: UUID, device: UUID) -> DeviceLoad | None:
+        held = self._held.get(device)
+        if held is not None and self._clock.now() - held[0] < _LOAD_FRESH:
+            return held[1]
+        task = self._asking.get(device)
+        if task is None:
+            task = self._asking[device] = asyncio.create_task(self._ask(owner, device))
+            task.add_done_callback(lambda _: self._asking.pop(device, None))
+        return await asyncio.shield(task)
+
+
+def _reader(request: Request) -> LoadReader | None:
+    links = getattr(request.app.state, "device_links", None)
+    if links is None:
+        return None
+    found: LoadReader | None = getattr(request.app.state, "device_loads", None)
+    if found is None:
+        state = request.app.state
+        found = state.device_loads = LoadReader(links, state.device_clock, state.device_ids)
+    return found
+
+
+@router.get("/pulse", responses=_READ_ERRORS)
+async def device_pulse(
+    request: Request,
+    response: Response,
+    principal: BrowserPrincipal,
+    store: RegistryDependency,
+    shares: ShareStoreDependency,
+) -> Pulses:
+    """How the owner's devices are doing right now, for the sidebar."""
+    response.headers["Cache-Control"] = "no-store"
+    clock: Clock = request.app.state.device_clock
+    config: Settings = request.app.state.device_settings
+    now, tenant = clock.now(), principal.tenant()
+    own, _ = await visible_devices(principal, store, shares, now)
+    database = await identity_database(request)
+    running, samples = await asyncio.gather(
+        PostgresDeviceActivity(database).running(tenant),
+        PostgresQueueStore(database, PostgresEventLog(database, clock)).gpus(tenant),
+    )
+    reader = _reader(request)
+    links: DeviceLinks | None = getattr(request.app.state, "device_links", None)
+
+    async def pulse(row: Device) -> Pulse:
+        state = health(row, now, config.device_heartbeat_s)
+        features = links.online(tenant.user_id, row.id) if links else None
+        measured = features is not None and "system.status.v1" in features
+        excluded = row.excluded or ()
+        load = await reader.read(tenant.user_id, row.id) if reader and measured else None
+        if load is None:
+            # A research worker on the device samples its GPUs even with an older client.
+            fresh = [
+                g
+                for g in samples
+                if g.device_id == row.id and g.sampled_at and now - g.sampled_at < _SAMPLE
+            ]
+            if fresh and state != "offline":
+                load = DeviceLoad(
+                    gpus=[
+                        GpuLoad(
+                            index=g.gpu_index,
+                            name=g.name,
+                            util_pct=g.util_pct,
+                            mem_used_mb=g.mem_used_mb,
+                            mem_total_mb=g.mem_total_mb,
+                            temp_c=g.temp_c,
+                        )
+                        for g in fresh
+                    ]
+                )
+        if load is not None and excluded:
+            hidden: dict[str, object] = {}
+            if "accelerators" in excluded:
+                hidden["gpus"] = []
+            if "processor_memory" in excluded:
+                hidden |= dict.fromkeys(("cpu_pct", "mem_used_bytes", "mem_total_bytes"))
+            if "storage" in excluded:
+                hidden |= dict.fromkeys(("disk_used_bytes", "disk_total_bytes"))
+            load = load.model_copy(update=hidden)
+        known = summarize(row.inventory or {}, tuple(excluded)).gpus
+        return Pulse(
+            id=row.id,
+            name=row.name,
+            health=state,
+            measured=measured,
+            load=load,
+            gpu_models=[g.model for g in known],
+            job=running[row.id].title[:120] if row.id in running else None,
+        )
+
+    return Pulses(items=list(await asyncio.gather(*(pulse(row) for row in own))))
 
 
 @router.get("/{device_id}/activity", responses=_READ_ERRORS)

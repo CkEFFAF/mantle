@@ -397,7 +397,8 @@ class ToolPermissions:
             summary_parts.append(str(call.task.id))
         # Summarize the target, never copy free-form prompts, memory or record bodies
         # into notifications, conversation history, events or the public action ledger.
-        for key in ("id", "version", "type", "kind"):
+        named = ("name", "bot") if tool.name in ("bots.create", "bots.update") else ()
+        for key in ("id", "version", "type", "kind", *named):
             if args.get(key) is not None:
                 summary_parts.append(f"{key}={str(args[key])[:80]}")
         encoded = json.dumps(dict(args), sort_keys=True, ensure_ascii=False)

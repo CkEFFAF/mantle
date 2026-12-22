@@ -1,8 +1,11 @@
 """Role templates and bots over HTTP."""
 
 import asyncio
+import json
+from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 import psycopg
@@ -24,6 +27,18 @@ from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
 
 PASSWORD = "synthetic cherry sky and sandy fields"
+
+
+class _OneAnswer:
+    """A router whose model always says the same."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    async def stream(self, ctx: object, route: object) -> AsyncIterator[SimpleNamespace]:
+        response = SimpleNamespace(content=self._text, tool_calls=(), reasoning="")
+        routed = SimpleNamespace(response=response, model="sim", trust="internal")
+        yield SimpleNamespace(kind="done", text="", routed=routed)
 
 
 @pytest.mark.integration
@@ -106,6 +121,29 @@ async def test_bot_http_journey(
                     },
                     "headers": {**headers, "Idempotency-Key": str(UUID(int=key))},
                 }
+
+            draft = "/v1/bots/draft"
+            async with AsyncClient(base_url=origin, transport=transport) as nobody:
+                assert (await nobody.post(draft, json={"prompt": "帮我审稿"})).status_code == 401
+            assert (await owner.post(draft, json={"prompt": "帮我审稿"})).status_code == 403
+            assert (
+                await owner.post(draft, json={"prompt": " "}, headers=headers)
+            ).status_code == 422
+            offline = await owner.post(draft, json={"prompt": "帮我审稿"}, headers=headers)
+            assert offline.status_code == 503  # No model account yet.
+            assert offline.json()["error"]["details"] == {"reason": "unavailable"}
+            plan = {
+                "name": "审稿人",
+                "template": "research",
+                "instructions": "投稿前审阅",
+                "workspace": "nowhere",
+            }
+            app.state.model_router = _OneAnswer(json.dumps(plan))
+            drafted = await owner.post(draft, json={"prompt": "帮我审稿"}, headers=headers)
+            assert drafted.status_code == 200, drafted.text
+            assert drafted.json()["template"] == "research" and not drafted.json()["workspace"]
+            assert (await owner.get("/v1/bots")).json() == []
+            del app.state.model_router
 
             for key, changes in (
                 (3091, {"template": "missing"}),

@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import psycopg
@@ -16,16 +17,21 @@ from pydantic import SecretStr
 from test_group_store import OWNER, STRANGER
 from test_group_store import group_db as group_db
 
+from mantle.auth.principal import background_principal
 from mantle.auth.sessions import CSRF_HEADER
 from mantle.core.clock import SystemClock
 from mantle.core.device_pki import init_device_ca
 from mantle.core.fakes import FakeClock
+from mantle.core.ids import UUID7Source
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.connector_discovery import DiscoveryRequest, DiscoveryResponse
 from mantle.gateway.app import create_app
+from mantle.gateway.platform import owner_platform
+from mantle.runtime.platform_tools import NewBot, PlatformError
 from mantle.substrate.auth import PostgresAuthStore
+from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.triggers import PostgresTriggerStore
@@ -147,6 +153,7 @@ async def test_workspace_bootstrap_http(
                 owner, stranger, headers, other_headers, spaces, origin, transport
             )
             await _check_overview(owner, stranger, spaces, db, headers)
+            await _check_platform(owner, db)
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)
@@ -162,6 +169,45 @@ async def test_workspace_bootstrap_http(
                 " AND kind IN ('agent', 'project', 'domain')",
                 owners,
             )
+
+
+async def _check_platform(owner: AsyncClient, db: Database) -> None:
+    """What a bot does through its tools shows up on the owner's own pages, and pins stick."""
+    clock, events = SystemClock(), PostgresEventLog(db, SystemClock())
+    bots, templates = PostgresBotStore(db, events), PostgresTemplateStore(db)
+    platform = owner_platform(db, events, clock, UUID7Source(), bots, templates)
+    ctx = background_principal(OWNER).tenant()
+    new = NewBot("审稿人", "research", "投稿前审阅", "直说", "learning")
+    made = await platform.create_bot(ctx, new)
+    assert made.workspaces == ("learning",)
+
+    async def learning() -> dict[str, Any]:
+        rows = (await owner.get("/v1/workspaces")).json()
+        return next(w for w in rows if w["key"] == "learning")
+
+    space = await learning()
+    group = UUID(space["group_id"])
+    assert str(made.id) in space["bot_ids"]
+    chat = (await owner.get(f"/v1/conversations/{group}")).json()
+    assert str(made.id) in chat["bot_ids"]
+    # The workspace's own group follows its roster in both directions.
+    renamed = await platform.update_chat(ctx, group, "自习室", (), (made.id,))
+    assert renamed.title == "自习室" and "审稿人" not in renamed.bots
+    assert str(made.id) not in (await learning())["bot_ids"]
+    small = await platform.create_chat(ctx, "投稿", (made.id,), "learning")
+    assert small.bots == ("审稿人",) and small.workspace == "learning"
+    with pytest.raises(PlatformError):
+        await platform.update_chat(ctx, UUID(int=1), "x", (), ())
+
+    space = await learning()
+    pins = [f"chat:{small.id}", f"bot:{made.id}"]
+    session = await owner.get("/v1/auth/session")  # Earlier step-ups replaced the token.
+    headers = {CSRF_HEADER: session.json()["csrf_token"]}
+    body = {"if_version": space["version"], "settings": {"ui.pins": pins}}
+    saved = await owner.patch(f"/v1/workspaces/{space['id']}", json=body, headers=headers)
+    assert saved.status_code == 200 and saved.json()["settings"]["ui.pins"] == pins
+    settings = await owner.get("/v1/settings/effective", params={"workspace": space["id"]})
+    assert settings.status_code == 200 and "ui.pins" not in settings.json()["settings"]
 
 
 class _Catalog:

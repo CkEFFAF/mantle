@@ -70,6 +70,12 @@ ALWAYS_AVAILABLE = frozenset(
         "device.copy",
         "experiments.list",
         "experiments.get",
+        "bots.list",
+        "bots.create",
+        "bots.update",
+        "chats.list",
+        "chats.create",
+        "chats.update",
     }
 )
 WORKSPACE_TOOLS = frozenset(

@@ -1,6 +1,6 @@
 """Role templates and personal bots (M2-13, m08)."""
 
-import hashlib
+import asyncio
 import json
 from datetime import datetime, timedelta
 from typing import Annotated, Literal, NoReturn
@@ -23,7 +23,9 @@ from mantle.core.permissions import (
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.runtime.bot_builder import BotPlan, Choice, PlanUnusable, plan_bot
 from mantle.runtime.bot_capabilities import BotCapabilities, CapabilityService
+from mantle.runtime.model import ModelUnavailable, UsageLimitHit
 from mantle.runtime.permissions import ActionRequest, Amount, evaluate
 from mantle.runtime.research_policy import RESEARCH_READS, RESEARCH_WRITES
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
@@ -66,6 +68,8 @@ from ..authentication import (
     require_step_up,
 )
 from ..idempotency import IdempotentRequest, WriteResponse
+from ..model_router import RouterCaller, process_router
+from ..platform import color_for
 from ..skills import BUILTINS
 from ..supervision import context_tool_registry
 from . import bot_connectors
@@ -81,6 +85,7 @@ _ERRORS: dict[int | str, dict[str, object]] = {
     503: {"model": ErrorEnvelope, "description": "Bot storage unavailable"},
 }
 _READ = {"x-mantle-idempotent": False}
+_DRAFT_SECONDS = 150
 BotReader = Annotated[Principal, Depends(require_grant(GrantOperation.BOTS_READ))]
 Slug = Annotated[str, StringConstraints(pattern=r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$")]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
@@ -90,7 +95,6 @@ Instructions = Annotated[str, StringConstraints(max_length=20000)]
 ProjectId = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 ProfileName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
 Profiles = Annotated[dict[ProfileName, list[BindingBody]], Field(max_length=12)]
-_PALETTE = ("#4f46e5", "#0891b2", "#059669", "#ca8a04", "#dc2626", "#9333ea", "#db2777")
 
 
 class TemplateReply(BaseModel):
@@ -199,7 +203,17 @@ class CreateBot(BaseModel):
     projects: list[ProjectId] = Field(default_factory=list, max_length=50)
     model_profiles: Profiles | None = None
     instructions: Instructions = ""
+    style: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""
     avatar_color: Color | None = None
+
+
+class DescribeBot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=4000)]
+    current: BotPlan | None = None
+    """The plan on screen, with the owner's own edits, when asking for changes."""
+    feedback: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] = ""
 
 
 class UpdateBot(BaseModel):
@@ -327,10 +341,6 @@ def _profiles(profiles: dict[str, list[BindingBody]] | None) -> JsonObject | Non
     )
 
 
-def _color(slug: str) -> str:
-    return _PALETTE[hashlib.sha256(slug.encode()).digest()[0] % len(_PALETTE)]
-
-
 class Stores:
     def __init__(
         self,
@@ -424,6 +434,47 @@ async def _initial_home(
     return device
 
 
+@router.post("/v1/bots/draft", openapi_extra=_READ, responses=_ERRORS)
+async def draft_bot(
+    body: DescribeBot, request: Request, principal: BrowserPrincipal, found: Found
+) -> BotPlan:
+    """Write a bot from a description. Nothing is created until the owner sends the plan back."""
+    tenant = principal.tenant()
+    database = await identity_database(request)
+    templates, bots, spaces = await asyncio.gather(
+        found.templates.templates(),
+        found.bots.list_bots(tenant),
+        PostgresWorkspaceStore(database).list_workspaces(tenant),
+    )
+    try:
+        async with asyncio.timeout(_DRAFT_SECONDS):
+            return await plan_bot(
+                RouterCaller(process_router(request.app, database)),
+                tenant,
+                body.prompt,
+                templates=[
+                    Choice(id=t.id, name=t.name, about=" ".join(t.instructions.split())[:300])
+                    for t in templates
+                ],
+                workspaces=[Choice(id=w.key, name=w.title) for w in spaces if not w.hidden],
+                taken=[b.name for b in bots][:100],
+                current=body.current,
+                feedback=body.feedback,
+            )
+    except UsageLimitHit:
+        raise MantleError(
+            ErrorCode.USAGE_LIMIT_REACHED, "A usage limit was reached", status_code=409
+        ) from None
+    except (ModelUnavailable, PlanUnusable, TimeoutError) as error:
+        reason = "unusable" if isinstance(error, PlanUnusable) else "unavailable"
+        raise MantleError(
+            ErrorCode.PROVIDER_UNAVAILABLE,
+            "No model could write this bot",
+            status_code=503,
+            details={"reason": reason},
+        ) from None
+
+
 @router.post(
     "/v1/bots",
     status_code=201,
@@ -455,7 +506,7 @@ async def create_bot(
             ids(),
             body.slug,
             body.name,
-            body.avatar_color or _color(body.slug),
+            body.avatar_color or color_for(body.slug),
             template,
             body.instructions,
             tuple(projects),
@@ -463,11 +514,16 @@ async def create_bot(
         )
         try:
             bot = await found.bots.create(tenant, draft, found.clock.now(), work=work)
-            if runtime is not None and runtime != bot.runtime:
+            moved = runtime if runtime != bot.runtime else None
+            if moved is not None or body.style:
                 bot = await found.bots.update(
                     tenant,
                     bot.id,
-                    BotChanges(runtime=runtime, home_device=home),
+                    BotChanges(
+                        runtime=moved,
+                        home_device=home if moved is not None else None,
+                        style=body.style or None,
+                    ),
                     bot.version,
                     found.clock.now(),
                     work=work,
