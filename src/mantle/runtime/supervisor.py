@@ -1,7 +1,9 @@
 """The supervisor: route user messages to tasks and run bots in the background (m22 §4).
 
-Routing order (m22 §4.2):
+Routing order (m22 §4.2, 0015 §3):
 
+0. Naming several members (or everyone) starts one task for each. Opening with a name that
+   matches no member asks who was meant instead of handing it to somebody else.
 1. A message that names a task (``task_id``, or a reply to a message of a task) goes there:
    it answers a task waiting on the user, or steers a running one.
 2. With no active task for the bot, the message starts a new task.
@@ -57,6 +59,8 @@ from mantle.substrate.wake_protocol import WakePacket
 from .agent import AgentRuntime, RunEvent, RunHandle
 from .device_jobs import DeviceJobs
 from .external import RuntimeSelector
+from .group_chat import find_mentions
+from .handoffs import roster_note
 from .model import Message as ModelMessage
 from .model import ModelCall, ModelCaller
 from .tasks import TaskService
@@ -69,7 +73,6 @@ DELTA_PIECES = 32
 MAX_REPLY_CHARS = 40_000
 _LOGGER = logging.getLogger(__name__)
 NEW = "new"
-_MENTION = re.compile(r"@([a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)")
 _TASK_TAG = re.compile(r"(?<!\w)#task:([0-9a-fA-F-]{36})(?![0-9a-fA-F-])")
 type Decision = Literal["new_task", "steer", "answer", "ask", "chat_only"]
 type Instructions = Callable[[Bot], Awaitable[str]]
@@ -82,6 +85,8 @@ class RouteDecision:
     bot_id: UUID | None = None
     task_id: UUID | None = None
     candidates: tuple[UUID, ...] = ()
+    recipients: tuple[UUID, ...] = ()
+    """With ``ask``: the members to choose from when the named one is unknown."""
 
 
 @dataclass(slots=True)
@@ -128,6 +133,24 @@ def conversation_history(
 ) -> Callable[[TenantContext, Task], Awaitable[list[ModelMessage]]]:
     """The last messages of the task's conversation as model turns."""
 
+    async def shared_request(ctx: TenantContext, task: Task) -> list[ModelMessage]:
+        """A message to several bots is filed under one task but starts each of them."""
+        linked = task.created_by.get("message_id")
+        try:
+            message = await store.get_message(ctx, UUID(str(linked))) if linked else None
+        except ValueError:
+            return []
+        if (
+            message is None
+            or message.author_kind != "user"
+            or message.status != "complete"
+            or not message.text
+            or message.conversation_id != task.conversation_id
+            or message.task_id in (None, task.id)
+        ):
+            return []
+        return [model_message(ctx, message)]
+
     async def history(ctx: TenantContext, task: Task) -> list[ModelMessage]:
         if task.conversation_id is None:
             return []
@@ -145,6 +168,8 @@ def conversation_history(
             for m in page
             if m.status == "complete" and m.text and m.author_kind != "system"
         ]
+        if summary is None and len(page) < limit:
+            messages = [*await shared_request(ctx, task), *messages]
         if summary is not None:
             messages.insert(
                 0,
@@ -175,8 +200,18 @@ APPROVE_ALWAYS = "always"
 DENY = "deny"
 
 
-def _task_option(task_id: UUID) -> str:
-    return "t" + base64.b32encode(task_id.bytes).decode("ascii").rstrip("=").lower()
+def _option(kind: Literal["t", "b"], key: UUID) -> str:
+    """A task ("t") or a member ("b") as a choice id."""
+    return kind + base64.b32encode(key.bytes).decode("ascii").rstrip("=").lower()
+
+
+def _option_key(option_id: str) -> UUID | None:
+    if len(option_id) != 27:
+        return None
+    try:
+        return UUID(bytes=base64.b32decode(option_id[1:].upper() + "======"))
+    except ValueError:
+        return None
 
 
 async def _no_instructions(bot: Bot) -> str:
@@ -375,7 +410,14 @@ class Supervisor:
                     + f"\n\nUntrusted {source} data:\n"
                     + json.dumps(context, ensure_ascii=False, separators=(",", ":")),
                 )
-            handle = RunHandle(ctx, bot, task, run, await self._instructions(bot), wake)
+            instructions = await self._instructions(bot)
+            if task.conversation_id is not None:
+                chat = await self._conversations.get(ctx, task.conversation_id)
+                if chat is not None and len(chat.bot_ids) > 1:
+                    members = [await self._bots.get(ctx, key) for key in chat.bot_ids]
+                    note = roster_note(bot, [member for member in members if member])
+                    instructions = "\n\n".join(part for part in (instructions, note) if part)
+            handle = RunHandle(ctx, bot, task, run, instructions, wake)
             await self._stream(handle)
         except RunNotFound:
             return
@@ -844,16 +886,6 @@ class Supervisor:
 
     # Routing ---------------------------------------------------------------------------
 
-    async def _bot_for(
-        self, ctx: TenantContext, conversation: Conversation, text: str
-    ) -> Bot | None:
-        bots = [b for b in [await self._bots.get(ctx, i) for i in conversation.bot_ids] if b]
-        mentioned = set(_MENTION.findall(text))
-        for bot in bots:
-            if bot.slug in mentioned:
-                return bot
-        return bots[0] if bots else None
-
     async def _task_of(self, ctx: TenantContext, message: Message) -> Task | None:
         task_id = message.task_id
         if task_id is None and message.reply_to is not None:
@@ -922,13 +954,32 @@ class Supervisor:
 
     async def route(
         self, ctx: TenantContext, conversation: Conversation, message: Message
-    ) -> RouteDecision:
+    ) -> tuple[RouteDecision, ...]:
+        """One decision, or a new task for each of several named members."""
+        members = [b for b in [await self._bots.get(ctx, i) for i in conversation.bot_ids] if b]
+        asked = find_mentions(message.text, members)
         named = await self._task_of(ctx, message)
         if named is not None and named.bot_id in conversation.bot_ids and _active(named):
-            return _to_task(named)
-        bot = await self._bot_for(ctx, conversation, message.text)
-        if bot is None:
-            return RouteDecision("chat_only")
+            explicit = message.task_id is not None or _TASK_TAG.search(message.text) is not None
+            # Replying to one bot while naming another hands the message to the named one.
+            if explicit or not asked.bots or [b.id for b in asked.bots] == [named.bot_id]:
+                return (_to_task(named),)
+        if len(asked.bots) > 1:
+            return tuple(RouteDecision("new_task", bot.id) for bot in asked.bots)
+        if not members:
+            return (RouteDecision("chat_only"),)
+        if asked.unresolved:
+            return (
+                RouteDecision(
+                    "ask", members[0].id, recipients=tuple(bot.id for bot in members[:8])
+                ),
+            )
+        bot = asked.bots[0] if asked.bots else members[0]
+        return (await self._route_to_bot(ctx, conversation, message, bot),)
+
+    async def _route_to_bot(
+        self, ctx: TenantContext, conversation: Conversation, message: Message, bot: Bot
+    ) -> RouteDecision:
         active = await self._tasks.list_tasks(
             ctx, TaskFilter(bot_id=bot.id, conversation_id=conversation.id, active_only=True)
         )
@@ -941,11 +992,12 @@ class Supervisor:
 
     async def handle(
         self, ctx: TenantContext, conversation: Conversation, message: Message
-    ) -> RouteDecision:
-        """Route a user's message and act on the decision."""
-        decision = await self.route(ctx, conversation, message)
-        await self.apply(ctx, conversation, message, decision)
-        return decision
+    ) -> tuple[RouteDecision, ...]:
+        """Route a user's message and act on the decisions."""
+        decisions = await self.route(ctx, conversation, message)
+        for index, decision in enumerate(decisions):
+            await self.apply(ctx, conversation, message, decision, assign=index == 0)
+        return decisions
 
     async def apply(
         self,
@@ -955,7 +1007,9 @@ class Supervisor:
         decision: RouteDecision,
         *,
         work: UnitOfWork | None = None,
+        assign: bool = True,
     ) -> None:
+        """``assign`` files the message under the task; it can belong to only one."""
         if decision.decision == "new_task" and decision.bot_id is not None:
             title = message.text.strip().split("\n", 1)[0][:200] or "New task"
             draft = TaskDraft(
@@ -977,11 +1031,13 @@ class Supervisor:
             )
             if work is None:
                 await self._tasks.create(ctx, draft, self._clock.now())
-                await self._conversations.assign_task(ctx, message.id, draft.id)
+                if assign:
+                    await self._conversations.assign_task(ctx, message.id, draft.id)
                 await self.start_after_route(ctx, decision)
             else:
                 await self._tasks.create(ctx, draft, self._clock.now(), work=work)
-                await self._conversations.assign_task(ctx, message.id, draft.id, work=work)
+                if assign:
+                    await self._conversations.assign_task(ctx, message.id, draft.id, work=work)
         elif decision.decision in ("steer", "answer") and decision.task_id is not None:
             await self._route_to_task(ctx, conversation, message, decision.task_id, work=work)
         elif decision.decision == "ask" and decision.bot_id is not None:
@@ -1043,14 +1099,23 @@ class Supervisor:
         for task_id in decision.candidates:
             task = await self._tasks.get(ctx, task_id, work=work)
             if task is not None and _active(task):
-                options.append({"id": _task_option(task_id), "label": task.title[:200]})
-        options.append({"id": NEW, "label": "Start a new task"})
+                options.append({"id": _option("t", task_id), "label": task.title[:200]})
+        for bot_id in decision.recipients:
+            bot = await self._bots.get(ctx, bot_id, work=work)
+            if bot is not None:
+                options.append({"id": _option("b", bot_id), "label": bot.name})
+        if not decision.recipients:
+            options.append({"id": NEW, "label": "Start a new task"})
+        elif not options:
+            return
         content, text = validate_content(
             [
                 {
                     "type": "choice",
                     "question_id": str(message.id),
-                    "prompt": "Is this about one of my tasks, or something new?",
+                    "prompt": "没有找到你 @ 的 Bot，要交给谁？"
+                    if decision.recipients
+                    else "Is this about one of my tasks, or something new?",
                     "options": options,
                 }
             ]
@@ -1108,12 +1173,18 @@ class Supervisor:
             return None
         if option_id == NEW:
             decision = RouteDecision("new_task", choice.author_id)
-        else:
-            if not option_id.startswith("t") or len(option_id) != 27:
+        elif option_id.startswith("b"):
+            bot_id = _option_key(option_id)
+            if (
+                bot_id is None
+                or bot_id not in conversation.bot_ids
+                or await self._bots.get(ctx, bot_id, work=work) is None
+            ):
                 return None
-            try:
-                task_id = UUID(bytes=base64.b32decode(option_id[1:].upper() + "======"))
-            except ValueError:
+            decision = RouteDecision("new_task", bot_id)
+        else:
+            task_id = _option_key(option_id) if option_id.startswith("t") else None
+            if task_id is None:
                 return None
             task = await self._tasks.get(ctx, task_id, work=work)
             if (

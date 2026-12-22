@@ -114,6 +114,9 @@ def main() -> None:
     live = live.replace("__DAILY_INBOX_TAG__", tag(inbox))
     access += "\n" + session
     (DIST / "memory-access.js").write_text(access, encoding="utf-8", newline="\n")
+    chat = (ROOT / "src/chat-activity.js").read_text(encoding="utf-8")
+    (DIST / "chat-activity.js").write_text(chat, encoding="utf-8", newline="\n")
+    live = live.replace("__CHAT_TAG__", tag(chat))
     channels = (ROOT / "src/channels.js").read_text(encoding="utf-8") + "\n" + session
     (DIST / "channels.js").write_text(channels, encoding="utf-8", newline="\n")
     live = live.replace("__CHANNEL_TAG__", tag(channels))

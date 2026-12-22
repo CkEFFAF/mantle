@@ -196,3 +196,15 @@ async def test_catch_up_only_on_start_and_after_missed_intervals() -> None:
         jobs = await queue.claim("background", 10, 60, clock.now())
         (current,) = [j for j in jobs if j.kind == SCHEDULE and j.run_after == clock.now()]
         assert (current.payload.get("catch_up") == "yes") is recover
+
+
+def test_a_confirmation_that_rests_on_a_machine_message_is_lowered_once() -> None:
+    confirmed = replace(ITEM, tier="confirmed")
+    signals = Signals(machine_confirmed=True)
+    assert decide(confirmed, Signals(), NOW) is None
+    assert decide(confirmed, signals, NOW) == "demote"
+    lowered = transition(confirmed, "demote", signals, NOW)
+    assert (lowered.tier, lowered.importance) == ("observed", confirmed.importance)
+    assert decide(lowered, signals, NOW) is None
+    assert decide(confirmed, replace(signals, reverted="demote"), NOW) is None
+    assert decide(replace(confirmed, status="archived"), signals, NOW) is None

@@ -57,8 +57,10 @@ ALLOWED_CLASSES: frozenset[str] = frozenset(
         "agent",
     }
 )
+HANDOFF = "bots.handoff"
 ALWAYS_AVAILABLE = frozenset(
     {
+        HANDOFF,
         "ask_user",
         "tasks.update",
         "devices.list",
@@ -326,6 +328,8 @@ class ToolRegistry:
             or proposal_target(context) is None
         ):
             wanted.remove(PROPOSE_SHARED)
+        if context is not None and context.task.conversation_id is None:
+            wanted.discard(HANDOFF)
         if "experiments" in bot.sidebar:
             wanted |= EXPERIMENT_ANALYSIS
         wanted.update(name for name in WORKSPACE_TOOLS if name.partition(".")[0] in domains)

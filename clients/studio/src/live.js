@@ -78,16 +78,31 @@ async function livePending() { return liveNoticesLoad() }
 
 // 会话消息：按需加载，发送后短时轮询直到 Bot 回复完成。
 function convId(ws, cid) { return cid === 'g' ? LIVE.group[ws] : LIVE.direct[LIVE.idOf[cid]] }
-async function loadMessages(ws, cid) {
+// 唤醒标识、交接折叠和 @ 选择（chat-activity.js）。失败时下次再试，对话照常显示。
+let chatLoading = null;
+function chatModule() {
+  return chatLoading ||= import('/studio/chat-activity.js?v=__CHAT_TAG__')
+    .then(m => LIVE.chat = m.mount({ LIVE, S, API, BOT, av, esc, ic, hhmm, textOf, msgHtml }))
+    .catch(() => chatLoading = null);
+}
+async function loadMessages(ws, cid, quiet) {
   if (!LIVE.on || !WS[ws]?.convs.some(c => c.id === cid)) return;
   const id = convId(ws, cid), room = workspaceRoom(ws,cid);
   if (!id) { S.msgs[ws][cid] = S.msgs[ws][cid] || []; if (S.ws === ws) renderAsst(); return }
-  const rows = await API.get('/v1/conversations/' + id + '/messages?limit=40').catch(() => null);
+  const [rows, extra] = await Promise.all([API.get('/v1/conversations/' + id + '/messages?limit=40').catch(() => null),
+    chatModule().then(c => c?.load(id))]);
   if (!rows || !WS[ws]?.convs.some(c => c.id === cid) || workspaceRoom(ws,cid)!==room || id!==convId(ws,cid)) return;
-  S.msgs[ws][cid] = rows.map(m => m.author_kind === 'user' ? { me: 1, text: textOf(m) }
-    : { by: LIVE.keyOf[m.author_id] || (WS[ws].convs[0].members[0] || cid), t: hhmm(m.created_at), text: textOf(m) + (m.status === 'streaming' ? ' …' : '') });
+  const other = WS[ws].convs[0].members[0] || cid;
+  const items = LIVE.chat ? LIVE.chat.chatItems(rows, extra, other) : rows.map(m => m.author_kind === 'user' ? { me: 1, text: textOf(m) }
+    : { by: LIVE.keyOf[m.author_id] || other, t: hhmm(m.created_at), text: textOf(m) });
+  const same = quiet && JSON.stringify(items) === JSON.stringify(S.msgs[ws][cid]);
+  S.msgs[ws][cid] = items;
   LIVE.loaded[ws + ':' + cid] = rows.some(m => m.status === 'streaming' || m.status === 'pending');
-  if (S.ws === ws && S.conv[ws] === cid) renderAsst();
+  if (same || S.ws !== ws || S.conv[ws] !== cid) return;
+  const body = document.getElementById('abody'), top = body?.scrollTop;
+  const reading = quiet && body && body.scrollHeight - top - body.clientHeight > 80;
+  renderAsst();
+  if (reading) document.getElementById('abody').scrollTop = top;
 }
 function poll(ws, cid, until) {
   clearTimeout(LIVE.polling);
@@ -157,7 +172,12 @@ renderTop = function () {
   _renderTopLive();
   if (LIVE.me) { const b = document.querySelector('#top .me'); if (b) { b.textContent = [...LIVE.me.username][0].toUpperCase(); b.setAttribute('aria-label', '账户 ' + LIVE.me.username) } }
 };
-setInterval(() => { if (LIVE.on && document.visibilityState === 'visible') void livePending() }, 30000);
+setInterval(() => {
+  if (!LIVE.on || document.visibilityState !== 'visible') return;
+  void livePending();
+  // 定时、事件和交接不由用户发起，没有发送后的轮询，靠这里出现在对话里。
+  if (S.asst && S.atab === 'chat') void loadMessages(S.ws, S.conv[S.ws], true);
+}, 30000);
 liveShell();
 
 /* ---------- 真实数据层 · 第 2 期：个人日常（日历、待办、目标、日标记、一句话添加） ----------

@@ -145,6 +145,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                     "user",
                     [{"type": "text", "text": message}],
                     message,
+                    trust="internal",
                 ),
                 now,
                 work=work,

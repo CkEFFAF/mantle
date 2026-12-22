@@ -164,7 +164,8 @@ class ContextCompiler:
             latest.append(fragment)
             budget -= fragment.tokens
             used.add(piece.id)
-            first_retained_at = piece.at
+            # Turns of other tasks precede this task's own turns, whatever their time.
+            first_retained_at = min(first_retained_at or piece.at, piece.at)
         older = []
         for piece in reversed(request.earlier):
             if (

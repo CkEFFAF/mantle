@@ -1072,6 +1072,26 @@ export interface paths {
         patch: operations["update_conversation_v1_conversations__conversation_id__patch"];
         trace?: never;
     };
+    "/v1/conversations/{conversation_id}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Activity
+         * @description Newest first. Browser sessions only: it shows task text and trigger names.
+         */
+        get: operations["list_activity_v1_conversations__conversation_id__activity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/conversations/{conversation_id}/keep": {
         parameters: {
             query?: never;
@@ -1086,6 +1106,26 @@ export interface paths {
          * @description Keep a quick thread as a normal chat, with its messages (0007 §4.2).
          */
         post: operations["keep_conversation_v1_conversations__conversation_id__keep_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/conversations/{conversation_id}/memories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Written Memories
+         * @description Newest first. Browser sessions only. The text is read, and audited, per memory.
+         */
+        get: operations["list_written_memories_v1_conversations__conversation_id__memories_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -8751,6 +8791,45 @@ export interface components {
             remind: number;
             /** Schedule */
             schedule: number;
+        };
+        /** @enum {string} */
+        ActivityKind: "schedule" | "event" | "reminder" | "automation" | "handoff" | "handoff_reply";
+        /**
+         * ActivityReply
+         * @description Work in the chat that the user did not ask for in a message (0015 §5).
+         */
+        ActivityReply: {
+            /**
+             * Bot Id
+             * Format: uuid
+             */
+            bot_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Detail */
+            detail: string;
+            /** From Bot Id */
+            from_bot_id: string | null;
+            kind: components["schemas"]["ActivityKind"];
+            /** Message Id */
+            message_id: string | null;
+            status: components["schemas"]["TaskStatus"];
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Title */
+            title: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            waiting_on: components["schemas"]["WaitingOn"] | null;
         };
         /** @enum {string} */
         "ActorKind-Input": "user" | "bot" | "writer" | "sdk" | "rule" | "system";
@@ -19142,6 +19221,38 @@ export interface components {
         };
         /** @enum {string} */
         WriteAction: "add" | "reinforce" | "update" | "supersede" | "expire";
+        /**
+         * WrittenMemoryReply
+         * @description A memory learned in the chat, without its text (0016 §5).
+         */
+        WrittenMemoryReply: {
+            /** Bot Id */
+            bot_id: string | null;
+            /** By Bot Id */
+            by_bot_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Memory Id
+             * Format: uuid
+             */
+            memory_id: string;
+            operation: components["schemas"]["LineageOperation"];
+            /** Personal */
+            personal: boolean;
+            /** Source */
+            source: string;
+            /** Undone */
+            undone: boolean;
+        };
         /** YSelection */
         YSelection: {
             end_rel: components["schemas"]["Position"];
@@ -26421,6 +26532,82 @@ export interface operations {
             };
         };
     };
+    list_activity_v1_conversations__conversation_id__activity_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityReply"][];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Permission or CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conversation or message unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The conversation changed since it was read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid conversation or message */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conversation storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     keep_conversation_v1_conversations__conversation_id__keep_post: {
         parameters: {
             query?: never;
@@ -26439,6 +26626,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConversationReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Permission or CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conversation or message unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The conversation changed since it was read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid conversation or message */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conversation storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_written_memories_v1_conversations__conversation_id__memories_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WrittenMemoryReply"][];
                 };
             };
             /** @description Authentication required */

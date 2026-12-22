@@ -1,6 +1,7 @@
 """Conversations and messages (M2-16, m20)."""
 
 import asyncio
+from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Literal, NoReturn, cast
 from uuid import UUID
@@ -8,6 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
+from mantle.convo.activity import ActivityKind, activity_of
 from mantle.convo.summaries import summary_job
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation, covers
@@ -38,9 +40,11 @@ from mantle.substrate.evaluations_protocol import repeated_statement
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import JobDraft
-from mantle.substrate.memory_writer_protocol import MemoryAnswer
+from mantle.substrate.memory_writer_protocol import LineageOperation, MemoryAnswer
 from mantle.substrate.protocol import UnitOfWork
-from mantle.substrate.tasks_protocol import TaskConflict
+from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.tasks_protocol import TaskConflict, TaskFilter, TaskStatus, WaitingOn
+from mantle.substrate.triggers import PostgresTriggerStore
 
 from ..authentication import (
     BrowserPrincipal,
@@ -99,6 +103,36 @@ class MessageReply(BaseModel):
     trust: Literal["trusted", "internal", "untrusted"]
     provenance: dict[str, JsonValue] = Field(default_factory=dict)
     edited_at: datetime | None
+    created_at: datetime
+
+
+class ActivityReply(BaseModel):
+    """Work in the chat that the user did not ask for in a message (0015 §5)."""
+
+    task_id: UUID
+    kind: ActivityKind
+    bot_id: UUID
+    from_bot_id: UUID | None
+    message_id: UUID | None
+    title: str
+    detail: str
+    status: TaskStatus
+    waiting_on: WaitingOn | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class WrittenMemoryReply(BaseModel):
+    """A memory learned in the chat, without its text (0016 §5)."""
+
+    id: UUID
+    memory_id: UUID
+    operation: LineageOperation
+    source: str
+    bot_id: UUID | None
+    by_bot_id: UUID | None
+    personal: bool
+    undone: bool
     created_at: datetime
 
 
@@ -384,6 +418,66 @@ async def list_messages(
                 if block.get("answered") is None:
                     block["options"] = []
     return replies
+
+
+@router.get(
+    "/v1/conversations/{conversation_id}/activity",
+    response_model=list[ActivityReply],
+    openapi_extra=_READ,
+    responses=_ERRORS,
+)
+async def list_activity(
+    conversation_id: UUID,
+    response: Response,
+    principal: CurrentPrincipal,
+    stores: Stores,
+) -> list[ActivityReply]:
+    """Newest first. Browser sessions only: it shows task text and trigger names."""
+    response.headers["Cache-Control"] = "no-store"
+    tenant = principal.tenant()
+    if (
+        principal.kind is not PrincipalKind.SESSION
+        or await stores.store.get(tenant, conversation_id) is None
+    ):
+        _not_found()
+    events = PostgresEventLog(stores.database, stores.clock)
+    tasks = await PostgresTaskStore(stores.database, events).list_tasks(
+        tenant, TaskFilter(conversation_id=conversation_id), limit=100
+    )
+    triggers = {}
+    if any(task.trigger_id for task in tasks):
+        found = await PostgresTriggerStore(stores.database, events).list_triggers(tenant)
+        triggers = {item.id: (item.kind, item.name) for item in found}
+    rows = [activity_of(task, triggers) for task in tasks]
+    return [ActivityReply(**asdict(row)) for row in rows if row is not None]
+
+
+@router.get(
+    "/v1/conversations/{conversation_id}/memories",
+    response_model=list[WrittenMemoryReply],
+    openapi_extra=_READ,
+    responses=_ERRORS,
+)
+async def list_written_memories(
+    conversation_id: UUID,
+    request: Request,
+    response: Response,
+    principal: CurrentPrincipal,
+    stores: Stores,
+) -> list[WrittenMemoryReply]:
+    """Newest first. Browser sessions only. The text is read, and audited, per memory."""
+    response.headers["Cache-Control"] = "no-store"
+    tenant = principal.tenant()
+    if (
+        principal.kind is not PrincipalKind.SESSION
+        or await stores.store.get(tenant, conversation_id) is None
+    ):
+        _not_found()
+    if not request.app.state.local_background_models:
+        return []
+    writer = memory_writer_store(request.app, stores.database)
+    rows = await writer.written_in(tenant, conversation_id)
+    return [WrittenMemoryReply(**asdict(row)) for row in rows]
 
 
 @router.post(

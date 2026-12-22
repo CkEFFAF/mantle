@@ -19,11 +19,16 @@ from mantle.memory.writer import (
     _transcript,
     decide_writes,
     parse_proposals,
+    writer_prompt,
 )
 from mantle.substrate.episodes_protocol import Episode, EpisodeEvidence, EpisodeStore
 from mantle.substrate.jobs_protocol import Job
 from mantle.substrate.memory_protocol import MAX_RECALL_TEXT, MemoryItem, MemoryStore, ScoredMemory
-from mantle.substrate.memory_writer_protocol import WRITE_MEMORY, MemoryWriterStore
+from mantle.substrate.memory_writer_protocol import (
+    WRITE_MEMORY,
+    MemoryWriterStore,
+    eligible_for_writing,
+)
 from mantle.substrate.protocol import Owner
 
 USER, OTHER, EPISODE, MESSAGE, ITEM = (UUID(int=96_000 + i) for i in range(5))
@@ -558,3 +563,112 @@ def test_personal_change_cannot_be_invented_from_multiple_suggestions(tier: str)
     )
     assert direct.disposition == ("ask" if tier == "confirmed" else "commit")
     assert direct.proposal.text == STATEMENT
+
+
+RUNNER, PARTNER = f"{PERSONAL}/agent:runner", f"{PERSONAL}/agent:partner"
+HABIT = "以后先跑小样本。"
+
+
+def _group(*rows: tuple[int, str, str | None, str]) -> tuple[EpisodeEvidence, ...]:
+    return tuple(
+        EpisodeEvidence(
+            UUID(int=n),
+            role,
+            text,
+            AT,
+            "trusted" if role == "user" else "internal",
+            None if scope is None else scope.rsplit(":", 1)[-1],
+            scope,
+        )
+        for n, role, scope, text in rows
+    )
+
+
+def _learn(
+    evidence: tuple[EpisodeEvidence, ...],
+    *proposals: ProposedWrite,
+    target: MemoryItem = CURRENT,
+) -> tuple[WriteDecision, ...]:
+    return decide_writes(
+        proposals,
+        episode=replace(SUMMARY, message_ids=tuple(r.message_id for r in evidence if r.message_id)),
+        evidence=evidence,
+        existing={target.id: target},
+        user_id=USER,
+        model_trust="internal",
+    )
+
+
+def test_a_bots_own_experience_goes_to_its_private_memory() -> None:
+    evidence = _group(
+        (1, "user", RUNNER, HABIT),
+        (2, "assistant", RUNNER, "小样本先暴露了数据问题"),
+        (3, "assistant", PARTNER, "v3 可以进基线"),
+        (4, "user", None, "大家以后都写结论"),
+    )
+    habit = _proposal(kind="procedure", scope="bot", text=HABIT, evidence_ids=(UUID(int=1),))
+    (own,) = _learn(evidence, habit)
+    assert (own.scope_id, own.kind, own.tier) == (RUNNER, "procedure", "confirmed")
+    # Facts, mixed speakers and messages to several bots belong to the project.
+    for change in (
+        {"kind": "fact"},
+        {"text": "先小样本", "evidence_ids": (UUID(int=2), UUID(int=3))},
+        {"text": "先小样本", "evidence_ids": (UUID(int=4),)},
+        {"scope": None},
+    ):
+        (shared,) = _learn(evidence, habit.model_copy(update=change))
+        assert shared.scope_id == PROJECT
+    outside = (replace(evidence[0], trust="untrusted"), *evidence[1:])
+    (reported,) = _learn(outside, habit)
+    assert (reported.scope_id, reported.tier) == (PROJECT, "tentative")
+
+
+def test_one_bot_cannot_change_what_another_learned() -> None:
+    evidence = _group((1, "assistant", RUNNER, HABIT), (2, "assistant", PARTNER, HABIT))
+    known = replace(CURRENT, scope_id=RUNNER, kind="procedure", tier="observed")
+    update = _proposal(
+        action="update", target_id=ITEM, kind="procedure", text="先小样本，再全量", scope=None
+    )
+    (changed,) = _learn(
+        evidence, update.model_copy(update={"evidence_ids": (UUID(int=1),)}), target=known
+    )
+    assert changed.scope_id == RUNNER
+    for cited in ((UUID(int=2),), (UUID(int=1), UUID(int=2))):
+        assert not _learn(evidence, update.model_copy(update={"evidence_ids": cited}), target=known)
+
+
+def test_a_message_the_system_wrote_is_not_the_users_statement() -> None:
+    prompt = "【实验结果自动回报】edge/v3：运行完成。"
+    rows = [EpisodeEvidence(UUID(int=n), "system", prompt, AT, "trusted") for n in range(1, 4)]
+    assert not eligible_for_writing(rows)
+    assert _transcript(tuple(rows)) == ([], ())
+    # Even as a user row, text marked internal never confirms anything.
+    marked = EpisodeEvidence(UUID(int=1), "user", prompt, AT, "internal")
+    (kept,) = _learn(
+        (marked,), _proposal(kind="fact", text=prompt, scope=None, evidence_ids=(UUID(int=1),))
+    )
+    assert kept.tier == "observed"
+
+
+def test_the_prompt_names_speakers_and_the_work_they_were_asked_for() -> None:
+    answer = EpisodeEvidence(
+        UUID(int=2), "assistant", "26.4", AT, "internal", "实验员", RUNNER, "复现 v3", "研究伙伴"
+    )
+    rows, _ = _transcript((replace(SOURCE, speaker="实验员", bot_scope=RUNNER), answer))
+    assert rows[0]["to"] == "实验员" and "request" not in rows[0]
+    assert (rows[1]["speaker"], rows[1]["requested_by"]) == ("实验员", "研究伙伴")
+    assert "复现 v3" in str(rows[1]["request"])
+    private = replace(CURRENT, scope_id=RUNNER)
+    instructions, payload, _ = writer_prompt(SUMMARY, rows, (private,), {RUNNER: "实验员"})
+    assert '"scope":"bot"' in instructions
+    assert json.loads(payload)["existing"][0]["of"] == "实验员"
+    # A chat without bots keeps the prompt the recorded evaluations were made with.
+    plain, _ = _transcript((SOURCE,))
+    assert '"scope":"bot"' not in writer_prompt(SUMMARY, plain, ())[0]
+    assert set(plain[0]) == {"message", "id", "role", "at", "trust", "text"}
+    (parsed,) = parse_proposals(
+        '{"edits":[{"action":"add","kind":"procedure","scope":"bot","messages":[1],"text":1,'
+        '"confidence":0.9}]}',
+        (SOURCE,),
+    )
+    assert parsed.scope == "bot"

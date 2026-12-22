@@ -39,6 +39,7 @@ from .tool_permissions import ToolPermissions
 from .tools import (
     ALWAYS_AVAILABLE,
     EXPERIMENT_ANALYSIS,
+    HANDOFF,
     Tool,
     ToolContext,
     ToolError,
@@ -62,6 +63,7 @@ _EXTRA = {
     "tasks.update": "tasks.update",
     "ask_user": "ask_user",
     "files.share": "device.copy",
+    HANDOFF: HANDOFF,
 }
 MAX_CONTENT = 65_536
 # The device RPC and stdio socket time out at 600s. Leave time to abort staged writes.
@@ -536,7 +538,7 @@ class AgentToolCalls:
         if self._permissions:
             names.update({"mantle." + name: op for name, op in names.items()})
         for name, op in names.items():
-            if op == "ask_user" and not can_ask:
+            if op in ("ask_user", HANDOFF) and not can_ask:
                 continue
             tool = self._registry.get(op)
             if tool is None or (bot and not self._granted(bot, op)):
@@ -623,8 +625,8 @@ class AgentToolCalls:
             channel = self.questions.active(ctx, run) if self.questions else None
             if not channel or channel.busy:
                 return refused("No active agent session")
-            if name == "ask_user" and task.conversation_id is None:
-                return refused("Questions need a chat")
+            if name in ("ask_user", HANDOFF) and task.conversation_id is None:
+                return refused("This needs a chat")
             if name == "files.share" and not _safe_share(args, device_id):
                 return refused("Share only from the running device without replacing files")
             tool = self._registry.get(_EXTRA[name])
@@ -712,7 +714,7 @@ class AgentToolCalls:
                         context = replace(context, permission_checked=True)
                 if pending is not None:
                     result = pending
-                elif name in {"memory.remember", "records.put", "tasks.update"}:
+                elif name in {"memory.remember", "records.put", "tasks.update", HANDOFF}:
                     async with self._transaction(ctx) as work:
                         locked = await self._bots.get(ctx, bot.id, work=work)
                         if (

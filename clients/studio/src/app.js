@@ -187,6 +187,8 @@ function chartSvg(){
 }
 /* ---------- 助手 ---------- */
 function msgHtml(m){
+  if(m.wake) return LIVE.chat.wakeHtml(m);
+  if(m.note) return `<p class="cnote">${esc(m.note)}</p>`;
   if(m.me) return `<div class="mine">${esc(m.text)}</div>`;
   let extra=m.card||'';
   if(m.quiz){const opts=[['a','A. 按边给每条消息加权'],['b','B. 删掉出现次数少的关系'],['c','C. 代替节点特征']];

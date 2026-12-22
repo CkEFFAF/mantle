@@ -27,12 +27,14 @@ async def hand_to_bot(
     title: str,
     brief: str,
     source: str,
+    machine: bool = False,
     work: UnitOfWork | None = None,
 ) -> tuple[UUID, UUID]:
     """Post ``text`` as the user's message and give the bot a task carrying ``brief``.
 
     The chat must be the user's and the bot one of its members (404 otherwise, as for any
-    other account's chat). Returns the message and task ids.
+    other account's chat). Returns the message and task ids. ``machine`` marks text the user
+    neither wrote nor asked for, so it is never taken as their statement (0016 §2).
     """
     database = await identity_database(request)
     clock: Clock = request.app.state.daily_clock
@@ -61,6 +63,7 @@ async def hand_to_bot(
                     "user",
                     [{"type": "text", "text": text[:4000]}],
                     text[:4000],
+                    trust="internal" if machine else None,
                 ),
                 now,
                 work=unit,

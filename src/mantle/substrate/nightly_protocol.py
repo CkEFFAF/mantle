@@ -77,6 +77,8 @@ class Signals:
     pending_question: bool = False
     reverted: str | None = None
     decay_observation: bool = False
+    machine_confirmed: bool = False
+    """Marked as confirmed by the user on the strength of a message the system wrote."""
 
 
 def observation_decay(item: MemoryItem, signals: Signals, now: datetime) -> bool:
@@ -104,6 +106,8 @@ def transition(item: MemoryItem, action: Action, signals: Signals, now: datetime
         case "promote":
             return replace(item, tier="observed")
         case "demote":
+            if signals.machine_confirmed:
+                return replace(item, tier="observed")
             if observation_decay(item, signals, now):
                 return replace(item, tier="tentative")
             return replace(item, importance=item.importance / 2)

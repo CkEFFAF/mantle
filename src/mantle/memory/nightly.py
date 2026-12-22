@@ -40,6 +40,8 @@ def _propose(item: MemoryItem, signals: Signals, now: datetime) -> Action | None
         or (item.kind == "todo" and last <= now - timedelta(days=30))
     ):
         return "expire"
+    if signals.machine_confirmed and item.status == "active" and item.tier == "confirmed":
+        return "demote"
     if signals.pending_question or item.tier == "confirmed":
         return None
     if last <= now - timedelta(days=180):
