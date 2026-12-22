@@ -135,8 +135,9 @@ function row(p) {
   const ready = p.parse_status === 'ready', part = Math.round((ready ? p.progress : p.parse_progress) * 100);
   const people = p.authors.slice(0, 3).join('、') + (p.authors.length > 3 ? ' 等' : '');
   const notes = [p.keys && p.keys + ' 条重点', p.comments && p.comments + ' 条批注', p.read_at && '上次读 ' + when(p.read_at)].filter(Boolean).join(' · ');
-  return `<li><button class="prow" data-pa="open" data-id="${p.id}"><span class="prmain"><b>${esc(p.title)}</b>
-      <span class="small muted">${esc([people, p.venue, p.year, p.arxiv_id && 'arXiv:' + p.arxiv_id].filter(Boolean).join(' · ') || '还没有作者信息')}</span>
+  const about = [people, p.venue, p.year, p.arxiv_id && 'arXiv:' + p.arxiv_id].filter(Boolean).join(' · ');
+  return `<li><button class="prow" data-pa="open" data-id="${p.id}"><span class="prfig">${p.figure ? `<img src="${base}/${p.id}/media/${p.figure}" alt="" loading="lazy">` : ic('book', 22)}</span><span class="prmain"><b>${esc(p.title)}</b>
+      ${about ? `<span class="small muted">${esc(about)}</span>` : ''}
       ${ready && (notes || p.proposed) ? `<span class="prmeta small muted">${p.proposed ? `<span class="pill2 f-open">${p.proposed} 条重点待确认</span>` : ''}${notes}</span>` : ''}</span>
       <span class="prend">${p.parse_status !== 'failed' && part && !(ready && part >= 100) ? `<span class="prpart num"><i style="--p:${part}%"></i>${ready ? part + '%' : ''}</span>` : ''}${state(p)}</span></button></li>`;
 }

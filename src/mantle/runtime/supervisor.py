@@ -17,7 +17,7 @@ import base64
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from typing import Literal
@@ -59,6 +59,7 @@ from mantle.substrate.wake_protocol import WakePacket
 from .agent import AgentRuntime, RunEvent, RunHandle
 from .device_jobs import DeviceJobs
 from .external import RuntimeSelector
+from .file_changes import FileChanges
 from .group_chat import find_mentions
 from .handoffs import roster_note
 from .model import Message as ModelMessage
@@ -112,6 +113,25 @@ class _StreamingReply:
                 self.deadline = now + DELTA_INTERVAL
             self.pending.append(piece)
             self.length += len(piece)
+
+
+def _spoken(message: Message) -> str:
+    """The words the user typed: a quoted file may hold an "@", and "@device" is not a bot."""
+    said = [str(b.get("text", "")) for b in message.content if b.get("type") == "text"]
+    text = "\n".join(said) if message.content else message.text
+    for block in message.content:
+        name = block.get("name")
+        if block.get("type") == "device" and isinstance(name, str) and name:
+            text = re.sub("[@＠]" + re.escape(name), name, text, flags=re.IGNORECASE)
+    return text
+
+
+def _place(message: Message) -> JsonObject:
+    """The device, and maybe the folder, that the user named with ``@``."""
+    for block in message.content:
+        if block.get("type") == "device":
+            return {"place": {k: block[k] for k in ("device_id", "path") if block.get(k)}}
+    return {}
 
 
 def _safe_reply(text: str) -> str:
@@ -489,7 +509,7 @@ class Supervisor:
                         approval_id = UUID(str(item.data["approval_id"]))
                 await self.reconcile_approval(handle.tenant, approval_id)
                 return
-            reply = _StreamingReply()
+            reply, changes = _StreamingReply(), FileChanges()
             loop = asyncio.get_running_loop()
 
             async def advance() -> RunEvent | None:
@@ -508,6 +528,7 @@ class Supervisor:
                     event = await pending
                     if event is None:
                         break
+                    changes.add(event.data.get("files"), total=event.data.get("total") is True)
                     if event.kind == "token":
                         reply.add(event, loop.time())
                         if len(reply.pending) >= DELTA_PIECES or (
@@ -515,8 +536,15 @@ class Supervisor:
                         ):
                             await self._flush(handle, reply)
                     elif event.kind == "message":
+                        said = event.text.strip() or reply.message_id or reply.pending
+                        # A turn of tool calls without a word keeps its files for the reply.
+                        files = changes.take() if said or event.data.get("final") else []
                         await self._finish_reply(
-                            handle, reply, replace(event, text=_safe_reply(event.text)), "complete"
+                            handle,
+                            reply,
+                            replace(event, text=_safe_reply(event.text)),
+                            "complete",
+                            files,
                         )
                         reply = _StreamingReply()
                     elif event.kind == "question" and event.data.get("live"):
@@ -530,7 +558,7 @@ class Supervisor:
                     elif event.kind in ("question", "error"):
                         await self._finish_reply(handle, reply, None, "failed")
                         reply = _StreamingReply()
-                        await self._publish(handle, event)
+                        await self._publish(handle, event, changes.take())
                         if event.kind == "question" and event.data.get("approval_id"):
                             approval_id = UUID(str(event.data["approval_id"]))
                     pending = asyncio.create_task(advance())
@@ -591,20 +619,29 @@ class Supervisor:
         reply: _StreamingReply,
         final: RunEvent | None,
         status: Literal["complete", "failed"],
+        files: Sequence[JsonObject] = (),
     ) -> None:
         await self._flush(handle, reply)
         if reply.message_id is None:
-            if final is not None and final.text:
-                await self._publish(handle, final)
+            if final is not None and (final.text or files):
+                await self._publish(handle, final, files)
             return
         ctx = handle.tenant
         async with self._publication(handle) as work:
             text = final.text if final is not None else reply.text
             await self._conversations.finish(
-                ctx, reply.message_id, text_blocks(text), text, status, self._clock.now(), work=work
+                ctx,
+                reply.message_id,
+                [*text_blocks(text), *files],
+                text,
+                status,
+                self._clock.now(),
+                work=work,
             )
 
-    async def _publish(self, handle: RunHandle, event: RunEvent) -> None:
+    async def _publish(
+        self, handle: RunHandle, event: RunEvent, files: Sequence[JsonObject] = ()
+    ) -> None:
         """Write what the user should see into the task's conversation."""
         ctx, bot, task, run = handle.tenant, handle.bot, handle.task, handle.run
         if task.conversation_id is None:
@@ -652,6 +689,7 @@ class Supervisor:
                     "text": _safe_reply(event.text)[:2000] or "Failed",
                 }
             ]
+        blocks += [dict(item) for item in files]
         if not blocks:
             return
         content, text = validate_content(blocks)
@@ -712,7 +750,11 @@ class Supervisor:
                         resumed += 1
                 continue
             bot = await self._bots.get(ctx, task.bot_id)
-            if bot is None or bot.runtime.get("device_id") != str(device_id):
+            if bot is None or bot.runtime.get("device_id") is None:
+                continue
+            place = task.created_by.get("place")
+            wanted = place.get("device_id") if isinstance(place, dict) else None
+            if str(device_id) != (wanted or bot.runtime["device_id"]):
                 continue
             with suppress(TaskConflict, TaskNotFound, RunNotFound):
                 await self._service.move(ctx, task.id, Transition("running"), task.version)
@@ -965,7 +1007,7 @@ class Supervisor:
             None,
         )
         asked = find_mentions(
-            message.text,
+            _spoken(message),
             members,
             me=me if isinstance(me, str) else None,
             everyone=not conversation.shared,
@@ -1048,6 +1090,7 @@ class Supervisor:
                     "id": str(ctx.user_id),
                     "message_id": str(message.id),
                     "trust": message.trust_for(ctx.user_id),
+                    **_place(message),
                 },
                 message.text[:20000],
                 scope_id=None if root else conversation.scope_id,

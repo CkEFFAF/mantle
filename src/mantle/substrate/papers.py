@@ -19,6 +19,8 @@ from .papers_protocol import (
     MAX_MARKS,
     MAX_REPLIES,
     PARSE_PAPER,
+    PIPELINE,
+    PIPELINE_WITHIN,
     STALE_PARSE,
     AssistTask,
     Block,
@@ -61,7 +63,8 @@ _P = (
 )
 _LIST = (
     "SELECT " + _P + ",coalesce(r.progress,0) AS progress,r.updated_at AS read_at,"
-    "coalesce(m.keys,0) AS keys,coalesce(m.proposed,0) AS proposed,coalesce(m.comments,0) AS comments"
+    "coalesce(m.keys,0) AS keys,coalesce(m.proposed,0) AS proposed,coalesce(m.comments,0) AS comments,"
+    "f.media_id AS figure"
     " FROM public.papers p LEFT JOIN public.paper_reading_state r"
     " ON r.owner_id=p.owner_id AND r.owner_kind=p.owner_kind AND r.paper_id=p.id"
     " LEFT JOIN LATERAL (SELECT"
@@ -69,6 +72,9 @@ _LIST = (
     " count(*) FILTER (WHERE a.kind='key' AND a.status='proposed') AS proposed,"
     " count(*) FILTER (WHERE a.kind='comment') AS comments"
     " FROM public.paper_annotations a WHERE a.owner_id=p.owner_id AND a.paper_id=p.id) m ON true"
+    " LEFT JOIN LATERAL (SELECT b.media_id FROM public.paper_blocks b WHERE b.owner_id=p.owner_id"
+    " AND b.paper_id=p.id AND b.kind='figure' AND b.media_id IS NOT NULL"
+    " ORDER BY (left(b.caption,$7) ~* $6) DESC,b.seq LIMIT 1) f ON true"
     " WHERE p.owner_id=$1 AND ($2::text IS NULL OR p.scope_id=$2)"
     " AND ($3::text IS NULL OR p.reading_status=$3)"
     " AND ($4='' OR strpos(lower(p.title||' '||p.authors::text||' '||coalesce(p.arxiv_id,'')),"
@@ -350,7 +356,16 @@ class PostgresPaperStore:
         limit: int = 200,
     ) -> list[PaperRow]:
         async with self._db.tenant_transaction(ctx) as conn:
-            rows = await conn.fetch(_LIST, ctx.user_id, scope_id, status, query.strip(), limit)
+            rows = await conn.fetch(
+                _LIST,
+                ctx.user_id,
+                scope_id,
+                status,
+                query.strip(),
+                limit,
+                PIPELINE,
+                PIPELINE_WITHIN,
+            )
         return [
             PaperRow(
                 paper=_paper(r),
@@ -359,6 +374,7 @@ class PostgresPaperStore:
                 keys=r["keys"],
                 proposed=r["proposed"],
                 comments=r["comments"],
+                figure=r["figure"],
             )
             for r in rows
         ]

@@ -819,7 +819,11 @@ class AgentRuntime:
                 Message("assistant", replayed, replay_calls, trust=trust, references=turn_refs)
             )
             yield RunEvent(
-                "message", reply.content, {"model": reply.model, "turn": turn}, trust, provenance
+                "message",
+                reply.content,
+                {"model": reply.model, "turn": turn, **({} if calls else {"final": True})},
+                trust,
+                provenance,
             )
             if not calls:
                 await self._safe_point(handle, steering, checkpoint, tainted)
@@ -937,7 +941,12 @@ class AgentRuntime:
                         or ref.name.startswith("skill.")
                     )
                     else content,
-                    {"id": label if external else ref.id, "ok": result.ok, "trust": result_trust},
+                    {
+                        "id": label if external else ref.id,
+                        "ok": result.ok,
+                        "trust": result_trust,
+                        **({"files": [*result.files]} if result.files else {}),
+                    },
                     result_trust,
                     tool_source,
                 )

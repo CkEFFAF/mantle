@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from .brief import brief_prompt
+from .changes import ChangeLog, read_text
 from .errors import DeviceError
 from .storage import _read, atomic_write
 
@@ -107,6 +108,7 @@ class _Client:
     ask: Ask | None = None
     permission_wait: float = PERMISSION_WAIT_S
     duty: bool = False
+    changes: ChangeLog | None = None
     _ids: Any = field(default_factory=lambda: count(1))
     _waiting: dict[int, asyncio.Future[Any]] = field(default_factory=dict)
     _writing: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -190,6 +192,8 @@ class _Client:
             return {"content": "".join(chosen_lines)}
         if method == "fs/write_text_file":
             path = self.inside(params.get("path"))
+            if self.changes is not None:
+                self.changes.wrote(path, await asyncio.to_thread(read_text, path))
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(str(params.get("content", "")), "utf-8")
             await self.emit("info", json.dumps({"acp": "wrote", "path": str(path)}))
@@ -267,6 +271,9 @@ class _Client:
             return
         update = (message.get("params") or {}).get("update") or {}
         kind = update.get("sessionUpdate")
+        if self.changes is not None and kind in ("tool_call", "tool_call_update"):
+            for item in await asyncio.to_thread(self.changes.update, update):
+                await self.emit("info", json.dumps({"acp": "file", **item}, ensure_ascii=False))
         if kind in ("agent_message_chunk", "agent_thought_chunk"):
             content = update.get("content") or {}
             text = content.get("text") if isinstance(content, dict) else None
@@ -357,6 +364,7 @@ async def run_agent(
     permission_wait: float = PERMISSION_WAIT_S,
     duty: bool = False,
     extra_env: dict[str, str] | None = None,
+    track: bool = True,
 ) -> dict[str, object]:
     """Run one prompt turn and return the stop reason, the reply text and the session id."""
     if shutil.which(command[0]) is None:
@@ -373,7 +381,13 @@ async def run_agent(
     )
     servers = list(mcp_servers or [])
     client = _Client(
-        process, inside, emit, ask=None if duty else ask, permission_wait=permission_wait, duty=duty
+        process,
+        inside,
+        emit,
+        ask=None if duty else ask,
+        permission_wait=permission_wait,
+        duty=duty,
+        changes=ChangeLog(cwd, inside) if track and not duty else None,
     )
     reader = asyncio.create_task(client.read())
     session = session_id
@@ -447,7 +461,9 @@ async def run_agent(
     from .agents.runner import usage
 
     reply = "".join(client.text)
+    changed = await asyncio.to_thread(client.changes.report) if client.changes else []
     return {
+        **({"files": changed} if changed else {}),
         "stop_reason": (finished or {}).get("stopReason", "end_turn"),
         "text": reply[-MAX_TEXT:],
         "session_id": session,

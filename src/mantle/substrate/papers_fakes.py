@@ -35,6 +35,7 @@ from .papers_protocol import (
     assisting,
     check_blocks,
     check_mark,
+    cover,
     relocate,
     text_hash,
 )
@@ -97,6 +98,7 @@ class InMemoryPaperStore:
                     keys=keys.count("accepted"),
                     proposed=keys.count("proposed"),
                     comments=sum(m.kind == "comment" for m in marks),
+                    figure=cover(self._blocks.get((owner, key), ())),
                 )
             )
         order = ("reading", "unread", "read")

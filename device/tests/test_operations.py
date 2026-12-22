@@ -231,6 +231,8 @@ async def test_an_acp_agent_runs_in_an_allowed_folder(ops: Operations, tmp_path:
     assert result["text"] == "chose=no read=hi outside=True"  # type: ignore[index]
     assert (result["session_id"], result["tool_calls"]) == ("s-1", 1)  # type: ignore[index]
     assert target.read_text() == "hi\n"
+    (changed,) = result["files"]  # type: ignore[index]
+    assert (changed["path"], changed["op"], changed["added"]) == (str(target), "create", 1)
     assert any('"permission"' in e and "Edit notes.md" in e for e in events)
     assert any('"text"' in e for e in events)
 

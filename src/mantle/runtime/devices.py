@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import JsonValue
 
-from mantle.core.protocol import Clock, IdSource
+from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.substrate.agents_protocol import AgentMissing, AgentStore
 from mantle.substrate.device_access_protocol import (
     OP_CLASSES,
@@ -21,6 +21,7 @@ from mantle.substrate.device_access_protocol import (
 )
 
 from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
+from .file_changes import changed_file, changed_files
 from .protocol import DeviceBridge as DeviceBridge
 from .protocol import DeviceOffline as DeviceOffline
 from .protocol import DeviceView as DeviceView
@@ -266,13 +267,21 @@ def build_device_tools(
             "path": args["path"],
             "data": base64.b64encode(content).decode("ascii"),
             "mode": args.get("mode", "create"),
+            "diff": True,
         }
         outcome = await gated(call, device, "files.write", "path", request, 60)
         if isinstance(outcome, ToolResult):
             return outcome
         if not outcome.ok:
             raise failed(outcome)
-        return ToolResult(f"Wrote {len(content)} bytes.")
+        data = outcome.data if isinstance(outcome.data, dict) else {}
+        written: JsonObject = {
+            "path": data.get("path") or args["path"],
+            "op": "create" if request["mode"] == "create" else "edit",
+        }
+        # Clients before 0.3.2 say only that the file was written.
+        change = changed_file(device.id, data.get("change")) or changed_file(device.id, written)
+        return ToolResult(f"Wrote {len(content)} bytes.", files=(change,) if change else ())
 
     async def run(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         device = await find(call, args["device"])
@@ -320,6 +329,7 @@ def build_device_tools(
             f"tool calls: {data.get('tool_calls')}]",
             trust="untrusted",
             references=(f"device:{device.id}",),
+            files=tuple(changed_files(device.id, data.get("files"))),
         )
 
     async def copy(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
@@ -408,11 +418,15 @@ def build_device_tools(
             if copied.folder
             else f"{copied.bytes} bytes"
         )
+        placed = changed_file(
+            target.id, {"path": copied.path, "op": "edit" if overwrite else "create"}
+        )
         checked_note = ", checked against the source" if copied.verified else ""
         return ToolResult(
             f"Copied {what} to {target.name}:{copied.path}{checked_note}.",
             trust="untrusted",
             references=(f"device:{target.id}",),
+            files=() if copied.folder or placed is None else (placed,),
         )
 
     device_arg: dict[str, JsonValue] = {"type": "string", "minLength": 1, "maxLength": 100}

@@ -11295,6 +11295,50 @@
         "title": "EvidenceReply",
         "type": "object"
       },
+      "ExcerptSelection": {
+        "additionalProperties": false,
+        "description": "Words of a Word or PowerPoint file as the reader sees them. The server cannot check\nthem against the file, so an excerpt never carries a replacement it could apply.",
+        "properties": {
+          "kind": {
+            "const": "excerpt",
+            "title": "Kind",
+            "type": "string"
+          },
+          "nth": {
+            "default": 0,
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Nth",
+            "type": "integer"
+          },
+          "quote": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "pattern": "^[^\\x00]+$",
+            "title": "Quote",
+            "type": "string"
+          },
+          "slide": {
+            "anyOf": [
+              {
+                "maximum": 100000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slide"
+          }
+        },
+        "required": [
+          "kind",
+          "quote"
+        ],
+        "title": "ExcerptSelection",
+        "type": "object"
+      },
       "Execution": {
         "properties": {
           "agent": {
@@ -14502,6 +14546,50 @@
         "maxLength": 255,
         "pattern": "^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$",
         "type": "string"
+      },
+      "ImageSelection": {
+        "additionalProperties": false,
+        "description": "A rectangle of a picture, as parts of its width and height.",
+        "properties": {
+          "height": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 1.0,
+            "title": "Height",
+            "type": "number"
+          },
+          "kind": {
+            "const": "image",
+            "title": "Kind",
+            "type": "string"
+          },
+          "width": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 1.0,
+            "title": "Width",
+            "type": "number"
+          },
+          "x": {
+            "exclusiveMaximum": 1.0,
+            "minimum": 0.0,
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "exclusiveMaximum": 1.0,
+            "minimum": 0.0,
+            "title": "Y",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "title": "ImageSelection",
+        "type": "object"
       },
       "ImportBody": {
         "additionalProperties": false,
@@ -22173,6 +22261,18 @@
             ],
             "title": "Entry Id"
           },
+          "figure": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Figure"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -22336,7 +22436,8 @@
           "read_at",
           "keys",
           "proposed",
-          "comments"
+          "comments",
+          "figure"
         ],
         "title": "PaperRowReply",
         "type": "object"
@@ -27478,6 +27579,8 @@
         "discriminator": {
           "mapping": {
             "cells": "#/components/schemas/CellSelection",
+            "excerpt": "#/components/schemas/ExcerptSelection",
+            "image": "#/components/schemas/ImageSelection",
             "pdf": "#/components/schemas/PdfSelection",
             "text": "#/components/schemas/TextSelection",
             "yjs": "#/components/schemas/YSelection"
@@ -27496,6 +27599,12 @@
           },
           {
             "$ref": "#/components/schemas/CellSelection"
+          },
+          {
+            "$ref": "#/components/schemas/ImageSelection"
+          },
+          {
+            "$ref": "#/components/schemas/ExcerptSelection"
           }
         ]
       },

@@ -6,15 +6,17 @@ const INLINE_BYTES = 60000, FILE_BYTES = 200 * 1024 * 1024;
 
 export function mountChat(host) {
   const { LIVE, S, WS, BOT, API, workspaceSave, esc, ic, av, toast, vModal, uiState, hhmm, load, save, stepped, lastLine,
-    convId, loadMessages, reloadWorkspaces, renderAsst, renderSide } = host;
+    convId, fileMark, loadMessages, reloadWorkspaces, renderAsst, renderSide } = host;
   const people = new Map();      // conversation id -> the last member list
   const replies = new Map();     // conversation id -> the message being answered
-  const files = new Map();       // conversation id -> [{name, block}]
+  const files = new Map();       // chat -> [{name, block}], for the next message
+  const places = new Map(Object.entries(load('places.' + LIVE.uid, null) || {})); // chat -> the device block that goes with every message
   const input = document.getElementById('ask'), form = document.getElementById('composer');
   let invites = [], following = null, socket = null, retry = 0, retryTimer = null, hintTimer = null, stopped = false;
 
   const here = () => convId(S.ws, S.conv[S.ws]);
   const cidNow = () => S.conv[S.ws];
+  const room = () => S.ws + ':' + cidNow();
   const isGroup = cid => cid === 'g' || !!LIVE.rooms[cid];
   const me = () => LIVE.me?.username || '';
   const say = (error, table = {}) => table[error?.status] || (error?.offline ? '网络断开，请稍后再试' : '没有成功，请重试');
@@ -64,7 +66,7 @@ export function mountChat(host) {
     const botChip = (person, bot) => `<span class="cvb"${small(bot.color)}>${person.me && LIVE.keyOf[bot.id] ? av(LIVE.keyOf[bot.id], 1) : `<i>${esc([...bot.name][0] || 'B')}</i>`}<span>${esc(bot.name)}</span>${
       person.me ? `<button type="button" data-chat="bot-out" data-bot="${bot.id}" aria-label="把 ${esc(bot.name)} 移出群聊" title="移出群聊">${ic('x', 12)}</button>`
         : person.bots_open ? `<button type="button" data-chat="call" data-name="${esc(callName(person, bot, data))}" aria-label="提到 ${esc(bot.name)}" title="在输入框里提到它">${ic('at', 12)}</button>` : ''}</span>`;
-    const row = person => `<li class="cvp"><div class="cvp1">${letter(person.name)}<span class="cvn"><b>${esc(person.name)}</b><small class="muted">${[person.role === 'host' ? '群主' : '成员', person.me ? '你' : ''].filter(Boolean).join(' · ')}</small></span>${
+    const row = person => `<li class="cvp"><div class="cvp1">${letter(person.name)}<span class="cvpt2"><b>${esc(person.name)}</b><small class="muted">${[person.role === 'host' ? '群主' : '成员', person.me ? '你' : ''].filter(Boolean).join(' · ')}</small></span>${
       person.me && !data.host ? '<button type="button" class="btn sm2" data-chat="leave">退出群聊</button>'
         : data.host && !person.me ? `<button type="button" class="btn sm2" data-chat="kick" data-user="${person.user_id}" data-name="${esc(person.name)}">移除</button>` : ''}</div>
       <div class="cvbs">${person.bots.map(b => botChip(person, b)).join('') || '<small class="muted">没有带 Bot</small>'}${
@@ -106,7 +108,10 @@ export function mountChat(host) {
       if (what === 'attach') return pick();
       if (what === 'call') { S.atab = 'chat'; renderAsst(); return insert(button.dataset.name) }
       if (what === 'unreply') { replies.delete(id); return extras() }
-      if (what === 'unfile') { files.get(id)?.splice(+button.dataset.i, 1); return extras() }
+      if (what === 'place') return void place(places.get(room()));
+      if (what === 'unplace') return put(null);
+      if (what === 'file') { const m = find(button.closest('[data-m]').dataset.m), items = (m?.raw.content || []).filter(b => b.type === 'files').flatMap(b => b.items); return void LIVE.review('open', { device: button.dataset.device, path: button.dataset.path, items, bot: m?.raw.author_kind === 'bot' ? m.raw.author_id : null }) }
+      if (what === 'unfile') { files.get(room())?.splice(+button.dataset.i, 1); return extras() }
       if (what === 'reply') return reply(button.dataset.id);
       if (what === 'copy') { await navigator.clipboard.writeText(find(button.dataset.id)?.text || ''); return toast('已复制') }
       if (what === 'redact') {
@@ -275,18 +280,50 @@ export function mountChat(host) {
     for (const p of data?.people || []) { known.add(p.name); for (const b of p.bots) { known.add(b.name); known.add(p.name + '/' + b.name) } }
     return [...known].filter(Boolean).sort((a, b) => b.length - a.length).map(n => esc(n).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   };
-  function rich(text, list) {
+  // A path in a bot's words opens the file: one it changed, or a full path on the device it works on.
+  const PATH = /^(?:~?\/|[A-Za-z]:[\\/])[^\n]*?[^\s\\/]\.\w{1,8}$/;
+  const tail = path => path.split(/[\\/]/).pop();
+  const fileLink = (device, path, label) => `<button type="button" class="cvfl" data-chat="file" data-device="${device}" data-path="${esc(path)}" title="${esc(path)}">${fileMark(tail(path))}<span>${esc(label)}</span></button>`;
+  function filesOf(m) {
+    const r = m.raw, own = LIVE.bots.find(b => b.id === r.author_id);
+    if (r.author_kind !== 'bot' || !own) return () => '';
+    const items = (r.content || []).filter(b => b.type === 'files').flatMap(b => b.items), rows = S.msgs[S.ws]?.[cidNow()] || [];
+    const asked = rows.slice(0, rows.indexOf(m)).findLast(x => x.me)?.raw?.content?.find(b => b.type === 'device'), home = asked?.device_id || own.runtime?.device_id || own.home_device;
+    return raw => {
+      const path = raw.replace(/(?::\d+(?:[-:]\d+)?|#L\d+(?:-L?\d+)?)$/, ''), plain = path.replaceAll('\\', '/');
+      const hit = path.length > 2 && items.find(i => { const full = i.path.replaceAll('\\', '/'); return full === plain || full.endsWith('/' + plain.replace(/^\.\//, '')) });
+      return hit ? [hit.device_id, hit.path] : home && PATH.test(path) && path[0] !== '~' ? [home, path] : null;
+    };
+  }
+  function rich(text, list, link = () => null) {
     return esc(text).split(/(```[\s\S]*?(?:```|$))/).map((part, i) => {
       if (i % 2) return `<pre>${part.replace(/^```[^\n]*\n?/, '').replace(/```$/, '')}</pre>`;
-      let html = part.replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/^#{1,4} +(.+)$/gm, '<b>$1</b>').replace(/^[-*] +/gm, '• ');
+      const plain = x => x.replace(/&(amp|lt|gt|quot|#39);/g, (_, k) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[k]), kept = [];
+      const keep = (all, path, label) => { const to = link(plain(path)); return to ? `\0${kept.push(fileLink(...to, plain(label))) - 1}\0` : all };
+      let html = part.replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g, (all, label, path) => keep(all, path, label)).replace(/`([^`\n]+)`/g, (all, x) => keep(`<code>${x}</code>`, x, x)).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/^#{1,4} +(.+)$/gm, '<b>$1</b>').replace(/^[-*] +/gm, '• ');
       if (list.length) html = html.replace(new RegExp('[@＠](?:' + list.join('|') + ')', 'gi'), m => `<span class="cvat">${m}</span>`);
-      return html.trim() ? `<p>${html.trim()}</p>` : '';
+      html = html.trim().replace(/\0(\d+)\0/g, (_, i) => kept[i]);
+      return html ? `<p>${html}</p>` : '';
     }).join('');
   }
   const NOTE = { 'Is this about one of my tasks, or something new?': '这条消息是接着哪个任务说，还是一件新的事？', 'Start a new task': '开始新任务', Approve: '批准', Deny: '拒绝', 'Always allow': '以后都允许' };
   const zh = text => NOTE[text] || text;
-  function block(m, b, list) {
-    if (b.type === 'text') return rich(b.text, list);
+  const count1 = i => i.added === undefined ? '' : `<em>${[i.added && `<b>+${i.added}</b>`, i.removed && `<s>−${i.removed}</s>`].filter(Boolean).join(' ')}</em>`;
+  const placed = b => `${ic('monitor', 13)} ${esc(b.name || '设备')}${b.path ? ` · ${esc(b.path)}` : ''}`;
+  const unfolded = new Set();
+  document.addEventListener('toggle', e => { const id = e.target.dataset?.changes; if (id) unfolded[e.target.open ? 'add' : 'delete'](id) }, true);
+  function changed(m, b) {
+    const row = i => `<li><button type="button" data-chat="file" data-device="${i.device_id}" data-path="${esc(i.path)}" title="${esc(i.path)}">${fileMark(tail(i.path))}<span class="cvpt2"><b>${esc(tail(i.path))}</b><small>${esc(i.path.slice(0, -tail(i.path).length).replace(/(.)[\\/]$/, '$1'))}</small></span>${i.op === 'edit' ? '' : `<i class="${i.op}">${i.op === 'create' ? '新建' : '删除'}</i>`}${count1(i)}</button></li>`;
+    const all = b.items.filter(i => i.added !== undefined), sum = all.length && { added: all.reduce((n, i) => n + i.added, 0), removed: all.reduce((n, i) => n + i.removed, 0) };
+    // One or two files are named; more stay behind one line, so a long list never fills the chat.
+    if (b.items.length < 3) return `<div class="cvch"><ul>${b.items.map(row).join('')}</ul></div>`;
+    return `<details class="cvch" data-changes="${m.id}"${unfolded.has(String(m.id)) ? ' open' : ''}><summary>${ic('pen', 13)}<span>改了 ${b.items.length} 个文件</span>${sum ? count1(sum) : ''}${ic('caret', 12, 2)}</summary><ul>${b.items.map(row).join('')}</ul></details>`;
+  }
+  function block(m, b, list, link) {
+    if (b.type === 'text') return rich(b.text, list, link);
+    if (b.type === 'files') return changed(m, b);
+    if (b.type === 'device') return `<p class="cvpl">${placed(b)}</p>`;
+    if (b.type === 'file') return `<div class="cvfr">${fileLink(b.device_id, b.path, tail(b.path))}${b.at ? `<small>${esc(b.at)}</small>` : ''}${b.quote ? `<q>${esc(b.quote.slice(0, 160))}</q>` : ''}${b.note ? `<p>${esc(b.note)}</p>` : ''}</div>`;
     if (b.type === 'code') return `<details class="cvf" ${b.text.length < 400 ? 'open' : ''}><summary>${ic('code', 13)} ${esc(b.language || '代码')}</summary><pre>${esc(b.text)}</pre></details>`;
     if (b.type === 'notice') return `<p class="cvnote ${b.level === 'error' ? 'bad' : ''}">${esc(b.text)}</p>`;
     if (b.type === 'attachment') return `<a class="cvf1" href="/v1/library/${encodeURIComponent(b.library_item_id)}/content" target="_blank" rel="noopener">${ic('clip', 13)} 附件</a>`;
@@ -302,7 +339,7 @@ export function mountChat(host) {
     if (r.status === 'redacted') return `<div class="cvgone">${esc(who)} 撤回了一条消息</div>`;
     const parent = r.reply_to && find(r.reply_to);
     const quote = parent && parent.raw?.status !== 'redacted' ? `<div class="cvre">${esc((parent.me ? '你' : parent.name || BOT[parent.by]?.n || '') + '：' + parent.text.slice(0, 60))}</div>` : '';
-    const body = (r.content || []).map(b => block(m, b, list)).join('') + (r.status === 'streaming' ? '<span class="cvdots" role="status" aria-label="正在回复"></span>' : r.status === 'failed' ? '<p class="cvnote bad">回复中断了，可以再问一次。</p>' : '');
+    const link = filesOf(m), body = (r.content || []).map(b => block(m, b, list, link)).join('') + (r.status === 'streaming' ? '<span class="cvdots" role="status" aria-label="正在回复"></span>' : r.status === 'failed' ? '<p class="cvnote bad">回复中断了，可以再问一次。</p>' : '');
     const tools = r.status === 'complete' && r.author_kind !== 'system' ? `<div class="cvt"><button type="button" data-chat="reply" data-id="${m.id}">回复</button><button type="button" data-chat="copy" data-id="${m.id}">复制</button>${mine ? `<button type="button" data-chat="redact" data-id="${m.id}">撤回</button>` : ''}</div>` : '';
     if (mine) return `<div class="cvm" data-m="${m.id}"><div class="mine">${quote}${body}</div>${tools}</div>`;
     const badge = m.of && r.author_kind === 'bot' ? `<small class="muted">${esc(m.of)} 的 Bot</small>` : group && r.author_kind === 'user' ? '' : '';
@@ -316,19 +353,19 @@ export function mountChat(host) {
     let box = document.getElementById('askExtras');
     if (!box) { box = document.createElement('div'); box.id = 'askExtras'; form.prepend(box) }
     count();
-    const id = here(), parent = find(replies.get(id)), list = files.get(id) || [];
+    const parent = find(replies.get(here())), list = files.get(room()) || [], spot = places.get(room());
     box.innerHTML = (parent ? `<span class="cvx">回复 ${esc((parent.me ? '你' : parent.name || BOT[parent.by]?.n || '') + '：' + parent.text.slice(0, 30))}<button type="button" data-chat="unreply" aria-label="取消回复">${ic('x', 12)}</button></span>` : '') +
-      list.map((f, i) => `<span class="cvx">${ic('clip', 12)} ${esc(f.name)}${f.block ? '' : ' · ' + esc(f.state)}<button type="button" data-chat="unfile" data-i="${i}" aria-label="去掉 ${esc(f.name)}">${ic('x', 12)}</button></span>`).join('');
+      (spot ? `<span class="cvx on"><button type="button" class="cvpt" data-chat="place" title="换文件夹">${placed(spot)}</button><button type="button" data-chat="unplace" aria-label="不再指定设备">${ic('x', 12)}</button></span>` : '') +
+      list.map((f, i) => `<span class="cvx">${f.block?.type === 'file' ? fileMark(f.name) : ic('clip', 12)} ${esc(f.name)}${f.block ? '' : ' · ' + esc(f.state)}<button type="button" data-chat="unfile" data-i="${i}" aria-label="去掉 ${esc(f.name)}">${ic('x', 12)}</button></span>`).join('');
     box.hidden = !box.innerHTML;
   }
   function outgoing(id) {
-    const list = files.get(id) || [], answer = replies.get(id);
+    const key = room(), list = files.get(key) || [], answer = replies.get(id), spot = places.get(key);
     if (list.some(f => !f.block)) throw Object.assign(Error(), { code: 'uploading' });
-    return { content: list.map(f => f.block), ...(answer ? { reply_to: answer } : {}), done() { files.delete(id); replies.delete(id); if (id === here()) extras() } };
+    return { content: [...list.map(f => f.block), ...(spot ? [spot] : [])], ...(answer ? { reply_to: answer } : {}), done() { files.delete(key); replies.delete(id); if (key === room()) extras() } };
   }
   function pick() {
-    const id = here();
-    if (!id) return toast('先发一条消息，再添加附件');
+    const id = room();
     const chooser = Object.assign(document.createElement('input'), { type: 'file', multiple: true });
     chooser.onchange = () => { for (const file of [...chooser.files].slice(0, 10)) void attach(id, file) };
     chooser.click();
@@ -337,16 +374,16 @@ export function mountChat(host) {
     const list = files.get(id) || files.set(id, []).get(id), item = { name: file.name, block: null, state: '读取中' };
     if (!file.size) return toast('「' + file.name + '」是空文件');
     if (file.size > FILE_BYTES) return toast('「' + file.name + '」超过 200 MB');
-    list.push(item); if (id === here()) extras();
+    list.push(item); if (id === room()) extras();
     try {
       // Bots read text: put it in the message. Anything else goes to the library as a file.
       if (TEXT_FILE.test(file.name) && file.size <= INLINE_BYTES) item.block = { type: 'code', language: file.name.slice(0, 32), text: (await file.text()).replaceAll('\0', '') };
       else {
-        item.block = { type: 'attachment', library_item_id: await upload(file, part => { item.state = part; if (id === here()) extras() }) };
+        item.block = { type: 'attachment', library_item_id: await upload(file, part => { item.state = part; if (id === room()) extras() }) };
         toast('「' + file.name + '」已存入资料库。Bot 还读不了这类文件的内容，群里其他人也打不开');
       }
     } catch { const at = list.indexOf(item); if (at >= 0) list.splice(at, 1); toast('「' + file.name + '」没有传上去，请重试') }
-    if (id === here()) extras();
+    if (id === room()) extras();
   }
   async function upload(file, progress) {
     const made = await API.post('/v1/uploads', { scope_id: 'user:' + LIVE.uid, name: file.name, size: file.size });
@@ -363,15 +400,47 @@ export function mountChat(host) {
   }
 
   // @ completion ----------------------------------------------------------------------------
-  let options = [], chosen = 0;
+  let options = [], chosen = 0, machines = null, machinesAt = 0;
   const popup = Object.assign(document.createElement('div'), { id: 'askAt', className: 'cvmenu cvpop', hidden: true });
   popup.setAttribute('role', 'listbox'); popup.setAttribute('aria-label', '提到谁');
   form.appendChild(popup);
   // The same rule as the server: an e-mail address is not a mention.
   const partial = () => /(?<![A-Za-z0-9._%+@＠-])[@＠]([^\s@＠]*)$/.exec(input.value.slice(0, input.selectionStart ?? input.value.length));
+  // Devices a message can send the work to: in a chat with one bot, those it may use.
+  const only = () => isGroup(cidNow()) ? null : LIVE.bots.find(b => b.id === LIVE.idOf[cidNow()]);
+  async function fetchMachines() {
+    if (machinesAt > Date.now() - 30000) return false;
+    machinesAt = Date.now();
+    machines = (await API.get('/v1/devices')).items.filter(d => !d.shared_by && !d.revoked_at).sort((a, b) => (b.status === 'online') - (a.status === 'online'));
+    return true;
+  }
+  function deviceOptions() {
+    const allowed = only()?.allowed_devices || [];
+    return (machines || []).filter(d => !allowed.length || allowed.includes(d.id)).map(d => ({ name: d.name, note: d.status === 'online' ? '在这台设备上工作' : '离线', device: d }));
+  }
+  function put(spot) {
+    if (spot) places.set(room(), spot); else places.delete(room());
+    save('places.' + LIVE.uid, Object.fromEntries([...places].slice(-50))); extras(); input.focus();
+  }
+  async function place(spot) {
+    const key = room(), runs = only()?.runtime, elsewhere = runs?.device_id && runs.device_id !== spot.device_id;
+    // A local agent has its own folder on its own device; anywhere else it needs to be told one.
+    const path = await LIVE.pick({ device: spot.device_id, name: spot.name, start: spot.path || (runs?.device_id === spot.device_id ? runs.cwd : ''), usual: elsewhere ? '' : runs?.device_id ? '用它平时的文件夹' : '不指定文件夹' });
+    if (path === null || key !== room()) return;
+    put({ type: 'device', device_id: spot.device_id, name: spot.name, ...(path ? { path } : {}) });
+  }
+  function choose(o) {
+    if (!o.device) return insert(o.put || o.name);
+    const typed = partial(), at = input.selectionStart ?? input.value.length;
+    if (typed) input.setRangeText('', at - typed[0].length, at, 'end');
+    options = []; paintOptions();
+    if (o.device.status !== 'online') return toast('「' + o.name + '」离线，上线后再选');
+    void place({ device_id: o.device.id, name: o.name });
+  }
   function candidates() {
     const data = people.get(here()), slug = id => LIVE.bots.find(b => b.id === id)?.slug || '';
     const list = [];
+    if (!isGroup(cidNow())) return deviceOptions();
     if (!data) for (const k of WS[S.ws].convs.find(c => c.id === cidNow())?.members || []) list.push({ name: BOT[k].n, note: '我的 Bot', key: k, slug: slug(LIVE.idOf[k]) });
     else for (const p of [...data.people].sort((a, b) => b.me - a.me)) {
       for (const b of p.bots) if (p.me || p.bots_open) list.push({ name: callName(p, b, data), note: p.me ? '我的 Bot' : p.name + ' 的 Bot', key: p.me ? LIVE.keyOf[b.id] : null, slug: p.me ? slug(b.id) : '' });
@@ -381,17 +450,18 @@ export function mountChat(host) {
     for (const c of list) if (c.slug && list.some(o => o !== c && o.slug && o.name === c.name)) Object.assign(c, { put: c.slug, note: c.slug });
     // With other people here a bot runs only when it is named, so everyone at once is for my own groups.
     if (!(data?.people.length > 1) && list.length > 1) list.push({ name: '所有人', note: `${list.length} 个 Bot 都会运行`, key: null });
-    return list;
+    return [...list, ...deviceOptions()];
   }
   function suggest() {
-    const typed = isGroup(cidNow()) && S.atab === 'chat' ? partial() : null, word = typed?.[1].toLowerCase();
-    options = typed ? candidates().filter(c => c.name.toLowerCase().includes(word) || c.slug?.toLowerCase().startsWith(word)).slice(0, 8) : [];
-    if (options.length === 1 && options[0].name.toLowerCase() === word) options = [];
+    const typed = S.atab === 'chat' ? partial() : null, word = typed?.[1].toLowerCase();
+    options = typed ? candidates().filter(c => c.name.toLowerCase().includes(word) || c.slug?.toLowerCase().startsWith(word)).slice(0, 12) : [];
+    if (typed) void fetchMachines().then(fresh => fresh && suggest(), () => {});
+    if (options.length === 1 && !options[0].device && options[0].name.toLowerCase() === word) options = [];
     chosen = 0; paintOptions();
   }
   function paintOptions() {
     popup.hidden = !options.length;
-    popup.innerHTML = options.map((o, i) => `<button type="button" role="option" id="askAt${i}" aria-selected="${i === chosen}" data-at="${i}">${o.key ? av(o.key, 1).replace(/ data-studio-bot="[^"]*"/, '') : letter(o.name)}<b>${esc(o.name)}</b><small class="muted">${esc(o.note)}</small></button>`).join('');
+    popup.innerHTML = options.map((o, i) => `<button type="button" role="option" id="askAt${i}" aria-selected="${i === chosen}" data-at="${i}">${o.device ? `<span class="cvdv${o.device.status === 'online' ? ' on' : ''}">${ic('monitor', 14)}</span>` : o.key ? av(o.key, 1).replace(/ data-studio-bot="[^"]*"/, '') : letter(o.name)}<b>${esc(o.name)}</b><small class="muted">${esc(o.note)}</small></button>`).join('');
     if (options.length) input.setAttribute('aria-activedescendant', 'askAt' + chosen); else input.removeAttribute('aria-activedescendant');
   }
   function insert(name) {
@@ -409,9 +479,9 @@ export function mountChat(host) {
     field().value = name; field().form.requestSubmit();
   }
   function startMention() {
-    if (!isGroup(cidNow())) return;
     input.focus();
     if (!partial()) { const at = input.selectionStart ?? input.value.length; input.setRangeText((at && !/\s$/.test(input.value.slice(0, at)) ? ' ' : '') + '@', at, at, 'end') }
+    if (!isGroup(cidNow())) return suggest();
     void fetchPeople(here()).catch(() => {}).then(suggest); suggest();
   }
   input.addEventListener('input', suggest);
@@ -419,12 +489,12 @@ export function mountChat(host) {
   input.addEventListener('keydown', event => {
     if (!options.length || event.isComposing) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') chosen = (chosen + (event.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length;
-    else if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); return insert(options[chosen].put || options[chosen].name) }
+    else if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); return choose(options[chosen]) }
     else if (event.key === 'Escape') options = [];
     else return;
     event.preventDefault(); paintOptions();
   });
-  popup.addEventListener('pointerdown', event => { const o = event.target.closest('[data-at]'); if (o) { event.preventDefault(); insert(options[+o.dataset.at].put || options[+o.dataset.at].name) } });
+  popup.addEventListener('pointerdown', event => { const o = event.target.closest('[data-at]'); if (o) { event.preventDefault(); choose(options[+o.dataset.at]) } });
 
   document.addEventListener('submit', async event => {
     const f = event.target;
@@ -449,6 +519,13 @@ export function mountChat(host) {
       if (id === here()) paintPeople();
     }
   });
+
+  /* A selected part of a file, waiting in the composer. */
+  function quote(block, note) {
+    const key = room(), list = files.get(key) || files.set(key, []).get(key);
+    list.push({ name: tail(block.path), block }); if (note) input.value = note;
+    S.asst = true; S.atab = 'chat'; renderAsst(); extras(); input.focus();
+  }
 
   // Live updates ----------------------------------------------------------------------------
   const channel = id => 'conversation:' + id;
@@ -523,5 +600,5 @@ export function mountChat(host) {
   if (code) { sessionStorage.removeItem('mantle.join'); join(code) }
   void tick();
   const quietly = run => (ws, cid) => run(convId(ws, cid)).catch(error => toast(say(error, { 404: '已经不在了，请刷新', 409: '内容刚刚变过，请再试一次' })));
-  return { act, create: newRoom, invite, rename: quietly(rename), leave: quietly(leave), message, outgoing, follow, extras, people: () => { paintPeople(); void refreshPeople(false) }, seen: () => { const list = S.msgs[S.ws]?.[cidNow()], last = list?.findLast(m => m.raw)?.raw; if (last && seen) mark(here(), last.created_at) } };
+  return { act, create: newRoom, invite, rename: quietly(rename), leave: quietly(leave), message, outgoing, quote, follow, extras, people: () => { paintPeople(); void refreshPeople(false) }, seen: () => { const list = S.msgs[S.ws]?.[cidNow()], last = list?.findLast(m => m.raw)?.raw; if (last && seen) mark(here(), last.created_at) } };
 }

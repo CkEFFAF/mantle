@@ -50,6 +50,11 @@ MAX_MARKS = 1000
 MAX_REPLIES = 100
 MAX_MEDIA = 80
 MAX_MEDIA_BYTES = 2_000_000
+# The figure that shows how a method works says so early in its caption.
+PIPELINE = (
+    r"pipeline|overview|framework|architecture|workflow|overall|schematic|流程|框架|架构|总体|整体"
+)
+PIPELINE_WITHIN = 160
 _ARXIV = re.compile(r"(?:[0-9]{4}\.[0-9]{4,5}|[a-z][a-z-]{1,15}(?:\.[A-Z]{2})?/[0-9]{7})")
 
 
@@ -134,6 +139,8 @@ class PaperRow:
     keys: int = 0
     proposed: int = 0
     comments: int = 0
+    # The picture that stands for the paper in a list: its pipeline figure, else its first.
+    figure: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -239,6 +246,12 @@ class Outline:
     artifacts: tuple[Block, ...]
     blocks: int
     text_chars: int
+
+
+def cover(blocks: Iterable[Block]) -> UUID | None:
+    figures = [b for b in blocks if b.kind == "figure" and b.media_id is not None]
+    shown = [b for b in figures if re.search(PIPELINE, b.caption[:PIPELINE_WITHIN], re.I)]
+    return next((b.media_id for b in shown + figures), None)
 
 
 def check_mark(mark: Mark, block: Block) -> Mark:

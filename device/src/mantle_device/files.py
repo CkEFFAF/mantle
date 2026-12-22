@@ -23,6 +23,7 @@ from uuid import UUID
 
 from pydantic_core import SchemaError, SchemaValidator, core_schema
 
+from .changes import MAX_BYTES, text_change
 from .errors import DeviceError
 from .errors import OperationError as OperationError
 from .storage import _read, atomic_write
@@ -741,10 +742,17 @@ class DeviceFiles:
                 info = None
             if info is not None and (_linked(info) or not stat.S_ISREG(info.st_mode)):
                 raise _blocked(policy.grant is not None)
+            change: dict[str, Any] = {}
+            if args.get("diff") is True and mode != "replace":
+                before = None
+                if info is not None:
+                    with folder.open(path.name, "rb") as handle:
+                        before = handle.read(MAX_BYTES + 1)
+                change = {"change": text_change(path, mode, before, data)}
             if mode in ("append", "create"):
                 with folder.open(path.name, "ab" if mode == "append" and info else "xb") as handle:
                     handle.write(data)
-                return {"path": str(path), "written": len(data)}
+                return {"path": str(path), "written": len(data), **change}
             name = _TEMP + secrets.token_hex(16)
             with folder.open(name, "xb") as handle:
                 try:
@@ -761,7 +769,7 @@ class DeviceFiles:
                         _version(folder.info(name)),
                         time.monotonic(),
                     )
-                    return _commit(folder, stage, len(data))
+                    return {**_commit(folder, stage, len(data)), **change}
                 finally:
                     handle.close()
                     with suppress(FileNotFoundError):

@@ -69,6 +69,11 @@ class AgentDevice:
     requests: tuple[str, ...] = ()
     """Permission requests the agent makes; the device waits only for the first."""
     answers: list[str] = field(default_factory=list)
+    reports: list[dict[str, JsonValue]] = field(default_factory=list)
+    files: list[JsonValue] = field(default_factory=list)
+    fail: bool = False
+    also: tuple[UUID, ...] = ()
+    used: list[UUID] = field(default_factory=list)
 
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
         features = {"invoke.v1", "acp"}
@@ -76,7 +81,8 @@ class AgentDevice:
             features.add("agents.v1")
         if self.briefs:
             features.update(("brief.v1", "call.v1"))
-        return [DeviceView(LAPTOP, "Laptop", self.online, frozenset(features))]
+        more = [DeviceView(d, "VPS", True, frozenset(features)) for d in self.also]
+        return [DeviceView(LAPTOP, "Laptop", self.online, frozenset(features)), *more]
 
     async def invoke(
         self,
@@ -95,6 +101,7 @@ class AgentDevice:
         assert op == "agent.run" and on_log is not None
         assert lease_epoch is not None
         self.prompts.append(args)
+        self.used.append(device_id)
         if callable(self.on_prompt):
             await self.on_prompt(run_id)
         number = len(self.prompts)
@@ -121,9 +128,14 @@ class AgentDevice:
                     await asyncio.sleep(0)
         for piece in (f"Answer {number}: ", "done."):
             await on_log("info", json.dumps({"acp": "text", "text": piece}))
+        for report in self.reports:
+            await on_log("info", json.dumps(report))
+        if self.fail:
+            return InvokeOutcome(False, None, "timeout", "The agent did not finish in time")
         return InvokeOutcome(
             True,
             {
+                **({"files": self.files} if self.files else {}),
                 "stop_reason": "end_turn",
                 "text": f"Answer {number}: done.",
                 "session_id": "sess-1",
@@ -219,8 +231,8 @@ async def _world(
     def ids() -> UUID:
         return UUID(int=0x01900000_0000_7000_8000_000000000000 + next(counter))
 
-    access = InMemoryDeviceAccessStore(lambda ctx, thing: thing in (LAPTOP, BOT))
     device = AgentDevice()
+    access = InMemoryDeviceAccessStore(lambda ctx, thing: thing in (LAPTOP, BOT, *device.also))
     service = TaskService(tasks, clock, ids)
     history = conversation_history(conversations)
     native = AgentRuntime(

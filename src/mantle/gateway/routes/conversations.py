@@ -15,7 +15,8 @@ from mantle.convo.summaries import summary_job
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation, covers
 from mantle.core.principal import PrincipalKind
-from mantle.core.protocol import Clock, IdSource
+from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.tenancy import TenantContext
 from mantle.core.trust import content_trust, recorded_origin
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.conversations import PostgresConversationStore
@@ -37,6 +38,7 @@ from mantle.substrate.conversations_protocol import (
     validate_content,
 )
 from mantle.substrate.database import Database
+from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.evaluations import capture_repeat
 from mantle.substrate.evaluations_protocol import repeated_statement
 from mantle.substrate.events import PostgresEventLog
@@ -516,6 +518,28 @@ async def list_written_memories(
     return [WrittenMemoryReply(**asdict(row)) for row in rows]
 
 
+async def _user_content(
+    stores: Stores, tenant: TenantContext, raw: list[JsonValue]
+) -> tuple[list[JsonObject], str]:
+    """Checked blocks and their text. A device is named by its own record, not by the sender."""
+    try:
+        content, text = validate_content(raw, allowed=USER_BLOCKS)
+        placed = [b for b in content if b["type"] in ("device", "file")]
+        if not placed:
+            return content, text
+        registry = PostgresDeviceRegistry(
+            stores.database, PostgresEventLog(stores.database, stores.clock)
+        )
+        for block in placed:
+            device = await registry.get(tenant, UUID(str(block["device_id"])))
+            if device is None or device.revoked_at is not None:
+                _invalid("The device is no longer available")
+            block["name"] = device.name[:100]
+        return validate_content(content, allowed=USER_BLOCKS)
+    except InvalidMessage as error:
+        _invalid(str(error))
+
+
 @router.post(
     "/v1/conversations/{conversation_id}/messages",
     status_code=201,
@@ -534,10 +558,7 @@ async def post_message(
     tenant = principal.tenant()
     if "Idempotency-Key" not in request.headers:
         _invalid("Sending a message needs an Idempotency-Key")
-    try:
-        content, text = validate_content(list(body.content), allowed=USER_BLOCKS)
-    except InvalidMessage as error:
-        _invalid(str(error))
+    content, text = await _user_content(stores, tenant, list(body.content))
     conversation = await stores.store.get(tenant, conversation_id)
     if conversation is None or (
         conversation.kind == "quick" and principal.kind is not PrincipalKind.SESSION
@@ -651,10 +672,7 @@ async def edit_message(
     message_id: UUID, body: EditMessage, principal: BrowserPrincipal, stores: Stores
 ) -> MessageReply:
     """Edit your own message. Runs it already started are not replayed."""
-    try:
-        content, text = validate_content(list(body.content), allowed=USER_BLOCKS)
-    except InvalidMessage as error:
-        _invalid(str(error))
+    content, text = await _user_content(stores, principal.tenant(), list(body.content))
     try:
         message = await stores.store.edit(
             principal.tenant(), message_id, content, text, stores.clock.now()

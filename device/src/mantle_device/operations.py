@@ -349,6 +349,8 @@ class Operations:
                     via_file=not mcp,
                     ask=None if duty else ask,
                     duty=duty,
+                    # A patch run works in a throwaway copy and delivers its own diff.
+                    track=workspace is None,
                 )
                 if duty:
                     return {"text": reply.get("text"), "stop_reason": reply.get("stop_reason")}

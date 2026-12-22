@@ -13263,6 +13263,27 @@ export interface components {
             /** Source Id */
             source_id: string | null;
         };
+        /**
+         * ExcerptSelection
+         * @description Words of a Word or PowerPoint file as the reader sees them. The server cannot check
+         *     them against the file, so an excerpt never carries a replacement it could apply.
+         */
+        ExcerptSelection: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "excerpt";
+            /**
+             * Nth
+             * @default 0
+             */
+            nth: number;
+            /** Quote */
+            quote: string;
+            /** Slide */
+            slide?: number | null;
+        };
         /** Execution */
         Execution: {
             /** Agent */
@@ -14381,6 +14402,25 @@ export interface components {
         /** @enum {string} */
         IdeaStatus: "idea" | "active" | "concluded" | "abandoned";
         Image: string;
+        /**
+         * ImageSelection
+         * @description A rectangle of a picture, as parts of its width and height.
+         */
+        ImageSelection: {
+            /** Height */
+            height: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "image";
+            /** Width */
+            width: number;
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+        };
         /** ImportBody */
         ImportBody: {
             /** Ics */
@@ -16981,6 +17021,8 @@ export interface components {
             doi: string | null;
             /** Entry Id */
             entry_id: string | null;
+            /** Figure */
+            figure: string | null;
             /**
              * Id
              * Format: uuid
@@ -18838,7 +18880,7 @@ export interface components {
             /** Version */
             version: number;
         };
-        Selection: components["schemas"]["TextSelection"] | components["schemas"]["YSelection"] | components["schemas"]["PdfSelection"] | components["schemas"]["CellSelection"];
+        Selection: components["schemas"]["TextSelection"] | components["schemas"]["YSelection"] | components["schemas"]["PdfSelection"] | components["schemas"]["CellSelection"] | components["schemas"]["ImageSelection"] | components["schemas"]["ExcerptSelection"];
         /** @enum {string} */
         SensitiveCategory: "health" | "financial" | "identity" | "location" | "third_party" | "other";
         /** SensitiveDecision */

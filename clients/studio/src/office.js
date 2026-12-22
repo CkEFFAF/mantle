@@ -226,11 +226,12 @@ async function sheet({ doc, rels, esc, zip }) {
       spans.set(y + ':' + x, [y2 - y + 1, x2 - x + 1]);
       for (let i = y; i <= y2; i++) for (let j = x; j <= x2; j++) if (i !== y || j !== x) hidden.add(i + ':' + j);
     }
-    const html = Array.from({ length: rows.length }, (_, y) => `<tr><th scope="row">${y + 1}</th>${Array.from({ length: width }, (_, x) => {
-      if (hidden.has(y + ':' + x)) return '';
+    // A cell's place in the row is its column, unless a merge hides some before it: then it says so.
+    const html = Array.from({ length: rows.length }, (_, y) => { let gone = 0; return `<tr><th scope="row">${y + 1}</th>${Array.from({ length: width }, (_, x) => {
+      if (hidden.has(y + ':' + x)) { gone++; return '' }
       const c = rows[y]?.[x], [h, w] = spans.get(y + ':' + x) || [1, 1];
-      return `<td${h > 1 ? ` rowspan="${h}"` : ''}${w > 1 ? ` colspan="${w}"` : ''}${c?.right ? ' class="n"' : ''}${c?.formula ? ` title="=${esc(c.formula)}"` : ''}>${esc(c?.text ?? '')}</td>`;
-    }).join('')}</tr>`).join('');
+      return `<td${gone ? ` data-x="${x + 1}"` : ''}${h > 1 ? ` rowspan="${h}"` : ''}${w > 1 ? ` colspan="${w}"` : ''}${c?.right ? ' class="n"' : ''}${c?.formula ? ` title="=${esc(c.formula)}"` : ''}>${esc(c?.text ?? '')}</td>`;
+    }).join('')}</tr>` }).join('');
     out.push({ name: s.getAttribute('name') || '工作表', html: rows.length ? `<table class="fpgrid"><thead><tr><th></th>${Array.from({ length: width }, (_, x) => `<th scope="col">${letter(x)}</th>`).join('')}</tr></thead><tbody>${html}</tbody></table>${
       more ? `<p class="fpnote">只显示前 ${ROWS} 行、${COLS} 列，完整内容请下载。</p>` : ''}` : '<p class="fpnote">这张工作表是空的。</p>' });
   }

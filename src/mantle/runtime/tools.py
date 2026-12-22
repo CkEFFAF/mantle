@@ -147,6 +147,8 @@ class ToolResult:
     recall: RecallSelection | None = None
     external_sources: tuple[RefId, ...] = ()
     pending_connector: str | None = None
+    files: tuple[JsonObject, ...] = ()
+    """What the tool changed on a device, shown with the bot's reply."""
 
     def isolation_sources(self) -> tuple[RefId, ...]:
         extra = (

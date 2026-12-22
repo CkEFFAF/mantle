@@ -299,7 +299,7 @@ function renderAsst(){
   comp.hidden = S.atab!=='chat'; sugs.hidden = S.atab!=='chat' || !!inner.querySelector('.ablank');
   sugs.innerHTML = (LIVE.starters?.[cid]?.map(esc) || SUGS[S.ws]).map(s=>`<button data-act="sug">${s}</button>`).join('');
   document.getElementById('ask').placeholder = cid==='g' || LIVE.rooms[cid] ? '@ 某个 Bot，或直接发言' : `问${c.name}`;
-  const at=comp.querySelector('[data-icon=at]'); if(at) at.hidden=LIVE.on&&!group;
+  const at=comp.querySelector('[data-icon=at]'); if(at) at.title=LIVE.on&&!group?'@ 设备':'@ Bot 或设备';
   const ab=document.getElementById('abody'); if(ab) {ab.dataset.room=room;ab.scrollTop=stay ?? ab.scrollHeight}
   if(LIVE.chat){LIVE.chat.follow();LIVE.chat.extras();if(S.atab==='people')LIVE.chat.people();else if(S.atab==='chat')LIVE.chat.seen()}
   else if(S.atab==='people') chatView().catch(()=>{const box=document.querySelector('[data-people]');if(box)box.innerHTML=uiState('error','成员没有加载出来',{action:'<button class="btn sm2" data-act="atab" data-t="people">重试</button>'})});

@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT.parent.parent / "docs/design/prototypes/research-workspace.html"
 DIST = ROOT / "dist"
+PDFJS = "6.5.438"  # vendor/pdfjs-<version>: pdf.min.mjs and its worker, fonts and character maps.
 KATEX = "0.19.1"  # vendor/katex-<version>: the MIT npm package's script, style and woff2 fonts.
 
 
@@ -188,9 +189,12 @@ def main() -> None:
     (DIST / "office.js").write_text(office, encoding="utf-8", newline="\n")
     panel_css = (ROOT / "src/files-panel.css").read_text(encoding="utf-8")
     (DIST / "files-panel.css").write_text(panel_css, encoding="utf-8", newline="\n")
-    panel = (ROOT / "src/files-panel.js").read_text(encoding="utf-8")
+    panel = "\n".join(
+        (ROOT / "src" / part).read_text(encoding="utf-8")
+        for part in ("file-viewer.js", "files-panel.js", "file-review.js", "pick-folder.js")
+    )
     panel = panel.replace("/*@MARKDOWN@*/", markdown).replace("__OFFICE_TAG__", tag(office))
-    panel = lean(panel.replace("__KATEX__", KATEX))
+    panel = lean(panel.replace("__KATEX__", KATEX).replace("__PDFJS__", PDFJS))
     (DIST / "files-panel.js").write_text(panel, encoding="utf-8", newline="\n")
     live = live.replace("__FILES_PANEL_TAG__", tag(panel))
     live = live.replace("__FILES_PANEL_CSS__", tag(panel_css))
@@ -239,6 +243,7 @@ def main() -> None:
     (DIST / "papers.css").write_text(papers_css, encoding="utf-8", newline="\n")
     live = live.replace("__PAPERS_TAG__", tag(papers))
     shutil.copytree(ROOT / f"vendor/katex-{KATEX}", DIST / f"katex-{KATEX}")
+    shutil.copytree(ROOT / f"vendor/pdfjs-{PDFJS}", DIST / f"pdfjs-{PDFJS}")
     js, learning_prototype = split_learning(js)
     live, learning_live = split_learning(live)
     if not learning_prototype or not learning_live:

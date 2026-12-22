@@ -60,6 +60,8 @@ type Trust = TrustLevel
 MAX_BLOCKS = 50
 MAX_TEXT = 100_000
 MAX_CONTENT_BYTES = 262_144
+MAX_DIFF = 16_000
+MAX_CHANGED = 50
 
 
 class ConversationNotFound(LookupError):
@@ -145,6 +147,47 @@ class CodeBlock(_Block):
     text: Annotated[str, Field(max_length=MAX_TEXT)]
 
 
+_PATH = r"^[^\x00-\x1f]+$"
+
+
+class DeviceBlock(_Block):
+    """Where the user wants the work done: one of their devices, and the folder for its files."""
+
+    type: Literal["device"]
+    device_id: UUID
+    name: Annotated[str, Field(max_length=100)] = ""
+    path: Annotated[str, Field(min_length=1, max_length=1024, pattern=_PATH)] | None = None
+
+
+class FileBlock(_Block):
+    """A file on a device, optionally one part of it and what should happen to that part."""
+
+    type: Literal["file"]
+    device_id: UUID
+    name: Annotated[str, Field(max_length=100)] = ""
+    path: Annotated[str, Field(min_length=1, max_length=1024, pattern=_PATH)]
+    at: Annotated[str, Field(max_length=300)] = ""
+    quote: Annotated[str, Field(max_length=2048)] = ""
+    note: Annotated[str, Field(max_length=8000)] = ""
+
+
+class ChangedFile(_Block):
+    device_id: UUID
+    path: Annotated[str, Field(min_length=1, max_length=1024, pattern=_PATH)]
+    op: Literal["create", "edit", "delete"]
+    added: Annotated[int, Field(ge=0)] | None = None
+    removed: Annotated[int, Field(ge=0)] | None = None
+    diff: Annotated[str, Field(max_length=MAX_DIFF)] | None = None
+    cut: bool | None = None
+
+
+class FilesBlock(_Block):
+    """What a bot changed on the user's devices while it worked on this reply."""
+
+    type: Literal["files"]
+    items: Annotated[list[ChangedFile], Field(min_length=1, max_length=MAX_CHANGED)]
+
+
 type Block = Annotated[
     TextBlock
     | RefBlock
@@ -153,11 +196,30 @@ type Block = Annotated[
     | ToolResultBlock
     | ChoiceBlock
     | NoticeBlock
-    | CodeBlock,
+    | CodeBlock
+    | DeviceBlock
+    | FileBlock
+    | FilesBlock,
     Field(discriminator="type"),
 ]
 _BLOCKS: TypeAdapter[list[Block]] = TypeAdapter(list[Block])
-USER_BLOCKS = frozenset({"text", "ref", "attachment", "code"})
+USER_BLOCKS = frozenset({"text", "ref", "attachment", "code", "device", "file"})
+
+
+def _device_text(block: DeviceBlock) -> str:
+    where = f"在设备「{block.name or block.device_id}」上工作"
+    return f"（{where}，文件放在 {block.path}）" if block.path else f"（{where}）"
+
+
+def _file_text(block: FileBlock) -> str:
+    lines = [f"文件 {block.path}（设备「{block.name or block.device_id}」）"]
+    if block.at:
+        lines.append(f"位置：{block.at}")
+    if block.quote:
+        lines += ["选中的内容：", *("> " + line for line in block.quote.splitlines())]
+    if block.note:
+        lines.append(f"要求：{block.note}")
+    return "\n".join(lines)
 
 
 def validate_content(
@@ -180,6 +242,17 @@ def validate_content(
             texts.append(block.prompt)
         elif isinstance(block, RefBlock) and block.display:
             texts.append(block.display)
+        elif isinstance(block, DeviceBlock):
+            texts.append(_device_text(block))
+        elif isinstance(block, FileBlock):
+            texts.append(_file_text(block))
+    if not texts:
+        # Only when nothing else was said: otherwise the reply itself is the text to find.
+        texts += [
+            "改动的文件：" + "、".join(re.split(r"[\\/]", item.path)[-1] for item in block.items)
+            for block in blocks
+            if isinstance(block, FilesBlock)
+        ]
     content: list[JsonObject] = [
         block.model_dump(mode="json", exclude_none=True) for block in blocks
     ]

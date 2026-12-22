@@ -82,7 +82,7 @@ async function installWorkspaces(spaces,tasks,early) {
   LIVE.bots=bots;
   LIVE.bots.forEach(botKey);
   if (bots.some(b=>b.runtime?.device_id && !LIVE.hosts?.[b.runtime.device_id])) void API.get('/v1/devices').then(list=>{
-    if (Array.isArray(list)) { LIVE.hosts=Object.fromEntries(list.map(d=>[d.id,d.name])); render() }
+    if (list?.items) { LIVE.hosts=Object.fromEntries(list.items.map(d=>[d.id,d.name])); render() }
   },()=>{});
   for (const c of chats) {
     if (c.kind==='direct' && c.bot_ids?.length===1 && !c.archived_at && byId.has(c.bot_ids[0]))

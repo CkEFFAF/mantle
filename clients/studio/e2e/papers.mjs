@@ -16,7 +16,7 @@ const paper = (n, title, more = {}) => ({ id: id(n), title, authors: ['Ada Examp
   arxiv_id: '2601.0000' + n, doi: null, entry_id: null, scope_id: null, page_count: 3, parse_status: 'ready',
   parse_stage: 'save', parse_progress: 1, parse_error: null, parse_attempts: [], parser: 'latex', structure_version: 1,
   assist: {}, reading_status: 'unread', version: 1, created_at: now, updated_at: now, ...more })
-const row = p => ({ ...p, progress: 0, read_at: null, keys: 0, proposed: 1, comments: 0 })
+const row = p => ({ ...p, progress: 0, read_at: null, keys: 0, proposed: 1, comments: 0, figure: p.structure_version ? id(71) : null })
 const block = (seq, kind, anchor, text, more = {}) => ({ seq, kind, anchor, text, section_no: '', level: 0, latex: null,
   page: 1, number: null, caption: '', cells: null, media_id: null, confidence: 1, translation: null, ...more })
 const papers = [paper(2, 'Small Paper ' + evil), paper(3, 'Waiting Paper', { parse_status: 'parsing',
@@ -101,6 +101,9 @@ try {
   const root = page.locator('[data-papers="paper"]')
   await root.getByText('2 篇').waitFor()
   await root.getByText('提取文字与图表 40%').waitFor()
+  // Each paper shows its pipeline figure beside the title; one still being read has none yet.
+  assert.deepEqual(await root.locator('.prow .prfig').evaluateAll(all => all.map(x => x.querySelector('img')?.getAttribute('src') || null)), ['/v1/papers/' + id(2) + '/media/' + id(71), null])
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/papers-list.png' })
   // The key for formula recognition is written, never shown.
   await root.locator('[data-pa="formulaKey"]').click()
   const dlg = page.locator('dialog.pdlg')

@@ -18,10 +18,13 @@ from mantle.files.anchors import TextAnchor, relocate
 from mantle.files.comment_targets import (
     CellSelection,
     DeviceTarget,
+    ExcerptSelection,
+    ImageSelection,
     LibraryTarget,
     PdfSelection,
     Source,
     TextSelection,
+    _kind,
 )
 from mantle.files.comments import Comments
 from mantle.files.device import DeviceFileStat
@@ -247,3 +250,21 @@ def test_fifty_exact_quotes_on_a_one_mib_page():
         assert found and found.start == quote.start
     elapsed = (perf_counter() - start) * 1000
     assert elapsed < budget["comments"]["relocate_50_exact_1_mib_ms"]
+
+
+def test_pictures_and_office_files_take_their_own_kind_of_selection():
+    zipped = b"PK\x03\x04"
+    assert [_kind(name, head) for name, head in (
+        ("a.png", b"\x89PNG"), ("a.docx", zipped), ("a.docx", b"text"), ("a.pptx", zipped),
+        ("a.xlsx", zipped), ("a.xlsm", zipped), ("a.ipynb", b"{}"), ("a.doc", b"\xd0"), ("a.zip", zipped),
+    )] == ["image", "excerpt", "unsupported", "excerpt", "cells", "cells", "excerpt",
+           "unsupported", "unsupported"]  # fmt: skip
+    target = DeviceTarget(device_id=DEVICE, path="/data/a.png", content_hash="a" * 64)
+    box = ImageSelection(kind="image", x=0.25, y=0.5, width=0.5, height=0.25)
+    assert Source(target, None, None, None, kind="image").capture(box)["width"] == 0.5
+    words = ExcerptSelection(kind="excerpt", quote="第三节", slide=2)
+    assert "slide" in Source(target, None, None, None, kind="excerpt").capture(words)
+    with pytest.raises(Invalid):
+        Source(target, None, None, None, kind="excerpt").capture(box)
+    with pytest.raises(ValidationError):
+        ImageSelection(kind="image", x=0.9, y=0, width=0.2, height=0.1)

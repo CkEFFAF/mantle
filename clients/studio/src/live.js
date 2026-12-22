@@ -118,7 +118,7 @@ function poll(ws, cid, until) {
   LIVE.polling = setTimeout(tick, 1200);
 }
 const workspaceSending = new Set();
-async function send(ws, cid, text) {
+async function send(ws, cid, text, given) {
   let id = convId(ws,cid);
   const room = workspaceRoom(ws,cid), row = LIVE.spaces?.[ws];
   const changed = () => Object.assign(new Error(),{code:'workspace_changed'});
@@ -143,12 +143,13 @@ async function send(ws, cid, text) {
     id = LIVE.direct[bot] = conv.id;
   }
   if (room!==workspaceRoom(ws,cid) || id!==convId(ws,cid)) throw changed();
-  const { content=[], done, ...more } = LIVE.chat?.outgoing(id) || {};
+  const { content=[], done, ...more } = given ? { content:given } : LIVE.chat?.outgoing(id) || {};
   await API.post('/v1/conversations/' + id + '/messages', { content: [...(text ? [{ type:'text', text }] : []), ...content], ...more });
   done?.();
   if (room===workspaceRoom(ws,cid)) poll(ws,cid,Date.now()+90000);
 }
 
+LIVE.say = async (text, content) => { const ws=S.ws, cid=S.conv[ws]; await send(ws,cid,text,content); void loadMessages(ws,cid) };
 // 接管原型的发送与待处理操作（文档捕获阶段先于原型的监听器）。
 document.addEventListener('submit', e => {
   if (!LIVE.on || e.target.id !== 'composer') return;

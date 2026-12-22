@@ -340,3 +340,30 @@ async def test_queue_order_edit_and_reading_state(store: PaperStore) -> None:
     await store.delete(ME, uid(1))
     with pytest.raises(PaperNotFound):
         await store.get(ME, uid(1))
+
+
+async def test_the_list_shows_the_pipeline_figure(store: PaperStore) -> None:
+    key = (await store.add(ME, Paper(id=uid(1), title="t", arxiv_id="2004.03967"), NOW)).id
+    assert (await store.papers(ME))[0].figure is None
+
+    def figures(*captions: str) -> Parsed:
+        return Parsed(
+            parser="latex",
+            media=tuple(
+                Media(id=uid(50 + i), media_type="image/png", width=4, height=3, data=PNG)
+                for i in range(len(captions))
+            ),
+            blocks=tuple(
+                Block(seq=i, kind="figure", anchor=f"fig-{i}", caption=text, media_id=uid(50 + i))
+                for i, text in enumerate(captions)
+            ),
+        )
+
+    late = "x" * 200 + " pipeline"
+    for captions, chosen in (
+        (("A teaser", "The Overview of X", "Our pipeline"), 1),
+        (("示例", "方法流程"), 1),
+        (("A teaser", late), 0),
+    ):
+        await store.finish(ME, key, figures(*captions), NOW, attempts=())
+        assert (await store.papers(ME))[0].figure == uid(50 + chosen)

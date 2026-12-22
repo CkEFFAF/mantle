@@ -62,6 +62,7 @@ from .agent_connectors import UNAVAILABLE
 from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
 from .agent_questions import AgentQuestions
 from .devices import DeviceBridge, DeviceOffline, InvokeOutcome
+from .file_changes import changed_files
 from .model import Message
 from .research_context import agent_research_context, is_research_project
 from .research_policy import research_project
@@ -78,6 +79,8 @@ _PENDING_SESSION = "acp_pending_session"
 _DONE = object()
 _SENT = "acp_sent_ids"
 _BOT_VERSION = "acp_bot_version"
+_PLACE = "acp_place"
+"""Device and folder of a session the user moved with ``@``; absent for the bot's own."""
 _MAX_SENT = 1024
 MAX_PERMISSION_REQUESTS = 50
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -241,17 +244,22 @@ class ExternalRuntime:
             tainted_by=sources,
         )
 
-    async def _session(self, handle: RunHandle, briefed: bool) -> _Session | None:
+    async def _session(
+        self, handle: RunHandle, briefed: bool, place: str | None
+    ) -> _Session | None:
         """The ACP session to continue: this task's, else the latest one of this bot in the
-        same conversation, so a chat with a local agent keeps one agent session."""
-        saved = await self._session_checkpoint(handle)
+        same conversation, so a chat with a local agent keeps one agent session. An agent
+        session belongs to its folder: work sent elsewhere has one of its own."""
+        saved = await self._session_checkpoint(handle, lambda c: c.get(_PLACE) == place)
         if saved is None:
             return None
         checkpoint, task_id = saved
         return _resume(checkpoint, handle.bot.version, briefed, task_id)
 
-    async def _session_checkpoint(self, handle: RunHandle) -> tuple[JsonObject, UUID] | None:
-        if _SESSION in handle.run.checkpoint:
+    async def _session_checkpoint(
+        self, handle: RunHandle, fits: Callable[[JsonObject], bool] = lambda _: True
+    ) -> tuple[JsonObject, UUID] | None:
+        if _SESSION in handle.run.checkpoint and fits(handle.run.checkpoint):
             return handle.run.checkpoint, handle.task.id
         ctx, task = handle.tenant, handle.task
         candidates = [task.id]
@@ -266,7 +274,7 @@ class ExternalRuntime:
             ]
         for task_id in candidates:
             for run in reversed(await self._tasks.runs(ctx, task_id)):
-                if _SESSION in run.checkpoint:
+                if _SESSION in run.checkpoint and fits(run.checkpoint):
                     return run.checkpoint, task_id
         return None
 
@@ -458,7 +466,29 @@ class ExternalRuntime:
             yield RunEvent("error", "This bot's agent settings are incomplete", {"code": "config"})
             await self._end(handle, Transition("failed", error_code="agent_config"))
             return
-        if not may_launch(spec, device_id, bot.home_device, bot.allowed_devices):
+        own = (device_id, cwd)
+        moved = False
+        if isinstance(wanted := handle.task.created_by.get("place"), dict):
+            # The owner named this device in the message; only an explicit list rules it out.
+            try:
+                device_id = UUID(str(wanted.get("device_id")))
+                moved = device_id != own[0]
+                if folder := wanted.get("path"):
+                    cwd = normal_path(str(folder))
+                elif moved:
+                    raise ValueError
+            except (ValueError, InvalidPath):
+                yield RunEvent(
+                    "error", "请在 @设备 时选好工作文件夹，再发一次。", {"code": "device_folder"}
+                )
+                await self._end(handle, Transition("failed", error_code="device_folder"))
+                return
+        place = None if (device_id, cwd) == own else f"{device_id}|{cwd}"
+        if (
+            bot.allowed_devices and device_id not in bot.allowed_devices
+            if moved
+            else not may_launch(spec, device_id, bot.home_device, bot.allowed_devices)
+        ):
             yield RunEvent(
                 "error", "Agent device is outside the bot placement", {"code": "forbidden"}
             )
@@ -582,10 +612,29 @@ class ExternalRuntime:
             await self._end(handle, Transition("waiting", "device", reason))
             return
         try:
-            install = await select_adapter(
-                self._ledger, ctx, device, agent, policy=self._permissions is not None
-            )
+            try:
+                install = await select_adapter(
+                    self._ledger, ctx, device, agent, policy=self._permissions is not None
+                )
+            except AgentMissing:
+                # "codex-local" is this device's own name for it; elsewhere it is plain "codex".
+                if not moved or "-" not in agent:
+                    raise
+                agent = agent.split("-", 1)[0]
+                install = await select_adapter(
+                    self._ledger, ctx, device, agent, policy=self._permissions is not None
+                )
         except AgentMissing:
+            if moved:
+                yield RunEvent(
+                    "error",
+                    f"「{device.name}」上没有可用的 {agent}，换一台设备，或先在那里安装并登录。",
+                    {"code": "agent_missing"},
+                    "untrusted",
+                    device_source,
+                )
+                await self._end(handle, Transition("failed", error_code="agent_missing"))
+                return
             if self._ledger is not None and "agents.v1" in device.features:
                 items = await self._ledger.installs(ctx, device_id)
                 if not any(
@@ -688,7 +737,7 @@ class ExternalRuntime:
             await self._end(handle, Transition("waiting", "approval", question[:500]))
             return
         briefed = self._prepare_briefs is not None and {"brief.v1", "call.v1"} <= device.features
-        saved = None if scope else await self._session(handle, briefed)
+        saved = None if scope else await self._session(handle, briefed, place)
         session = saved.id if saved is not None else None
 
         async def history(task: Task) -> list[Message]:
@@ -768,7 +817,14 @@ class ExternalRuntime:
             )
             sources.update(additional)
         reads = None
-        if self._agent_tools and self._permissions and not scope and "call.v1" in device.features:
+        # Mantle's own tools are bound to the bot's configured device.
+        if (
+            self._agent_tools
+            and self._permissions
+            and not scope
+            and not moved
+            and "call.v1" in device.features
+        ):
             try:
                 reads = await self._agent_tools.prepare_reads(
                     ToolContext(
@@ -869,6 +925,7 @@ class ExternalRuntime:
             and self._permissions is not None
             and self._questions is not None
             and not scope
+            and not moved
             and not handle.task.has_device_job
             and {"acp", "call.v1"} <= device.features
             and in_placement(device_id, bot.home_device, bot.allowed_devices)
@@ -939,7 +996,7 @@ class ExternalRuntime:
         asked = 0
         requests: set[str] = set()
         try:
-            async for event in _events(updates):
+            async for event in _events(updates, device_id):
                 if isinstance(event, ToolResult):
                     job.cancel()
                     with suppress(asyncio.CancelledError, DeviceOffline):
@@ -1094,6 +1151,9 @@ class ExternalRuntime:
                 _SESSION: session_id,
                 _BOT_VERSION: bot.version,
             }
+            checkpoint.pop(_PLACE, None)
+            if place is not None:
+                checkpoint[_PLACE] = place
             checkpoint.pop(_PENDING_SESSION, None)
             checkpoint.pop(_SENT, None)
             checkpoint.pop("mcp_completed", None)
@@ -1118,13 +1178,17 @@ class ExternalRuntime:
                 await self._tasks.checkpoint(
                     ctx, handle.run.id, checkpoint, None, fence=(handle.run, self._clock.now())
                 )
-        yield RunEvent("message", text, {"model": f"acp:{agent}"}, "untrusted", provenance)
+        said: JsonObject = {"model": f"acp:{agent}"}
+        if changed := changed_files(device_id, data.get("files")):
+            said.update({"files": [*changed], "total": True})
+        yield RunEvent("message", text, said, "untrusted", provenance)
         await self._end(handle, Transition("done", summary=text[:4000]))
         yield RunEvent("done", data={"status": "done"})
 
 
 async def _events(
     updates: "asyncio.Queue[Any]",
+    device_id: UUID,
 ) -> AsyncIterator[RunEvent | _Permission | str | ToolResult]:
     """Turn the device's agent updates into run events until the call ends."""
     while (raw := await updates.get()) is not _DONE:
@@ -1146,6 +1210,8 @@ async def _events(
             yield RunEvent(
                 "tool_call", str(update.get("title", "tool")), {"status": update.get("status")}
             )
+        elif kind == "file" and (changed := changed_files(device_id, [update])):
+            yield RunEvent("progress", data={"files": [*changed], "total": True})
         elif kind == "permission_done":
             finished = update.get("request")
             if isinstance(finished, str) and _REQUEST_ID.fullmatch(finished):

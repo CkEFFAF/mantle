@@ -96,6 +96,7 @@ class PaperRowReply(PaperReply):
     keys: int
     proposed: int
     comments: int
+    figure: UUID | None
 
 
 class CreatedReply(_Body):
@@ -299,6 +300,7 @@ def _row(r: PaperRow) -> PaperRowReply:
         keys=r.keys,
         proposed=r.proposed,
         comments=r.comments,
+        figure=r.figure,
     )
 
 

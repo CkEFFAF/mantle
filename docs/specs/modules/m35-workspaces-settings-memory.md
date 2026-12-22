@@ -345,6 +345,7 @@
 - 预览与源代码两种模式：Markdown、HTML（无脚本沙箱）、SVG、CSV、JSON、Notebook、Word、Excel、PowerPoint。代码和文本带行号与高亮；图片、PDF、音视频直接显示。
 - Office 文件在浏览器内解析，不上传第三方。Word 不还原分页，PowerPoint 按页列出文字、表格和图片，不还原排版；源代码模式可选内部 XML。旧版 doc / xls / ppt 只能下载。
 - 面板较窄时预览盖住列表，最大化后并排。
+- 「批注」打开大弹窗，可选区批注、修改或交给 Bot，见 [0015 §5.1](../0015-group-collaboration.md)。
 
 ## 7. 性能
 

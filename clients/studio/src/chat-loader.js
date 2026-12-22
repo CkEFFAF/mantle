@@ -5,10 +5,11 @@ let chatLoading=null;
 const chatView=()=>chatLoading ??= import('/studio/group-chat.js?v=__CHAT_TAG__').then(m=>{
   document.head.append(Object.assign(document.createElement('link'),{rel:'stylesheet',href:'/studio/group-chat.css?v=__CHAT_CSS__'}));
   LIVE.chat=m.mountChat({LIVE,S,WS,BOT,API,esc,ic,av,toast,vModal,uiState,hhmm,load,save,stepped,convId,lastLine,loadMessages,
-    reloadWorkspaces,workspaceSave,renderAsst:()=>renderAsst(),renderSide:()=>renderSide()});
+    reloadWorkspaces,workspaceSave,fileMark,renderAsst:()=>renderAsst(),renderSide:()=>renderSide()});
   renderAsst();
   return LIVE.chat;
 }).catch(err=>{chatLoading=null;throw err});
+LIVE.quote=(block,note)=>chatView().then(v=>v.quote(block,note));
 // Wake lines and private talk between bots (0015). On failure the chat shows without them and the next read tries again.
 let actsLoading=null;
 const actsView=()=>actsLoading ??= import('/studio/chat-activity.js?v=__ACTS_TAG__')
