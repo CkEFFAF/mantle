@@ -6,6 +6,7 @@ const readerId = id => typeof id === 'string' && /^[a-z0-9-]{1,64}$/i.test(id);
 const readerBack = `<button class="btn sm2" data-act="bkBack">${ic('left',14)}返回收纳</button>`;
 const readerUnavailable = text => uiAuto(text,{icon:'book',lines:5,action:/^正在/.test(text)?'':readerBack});
 function closeReader() {
+  stopListening(); closeBoard();
   closeReaderPop();
   closeReaderMarks();
   reader = null; S.bk.id = null;
@@ -69,6 +70,7 @@ async function openLiveChapter(i,editing=null) {
   if (!editing && !leaveReview()) { renderMain(); return }
   closeReaderPop();
   closeReaderMarks();
+  stopListening(); closeBoard();
   const chapter = reader.chapters[i];
   document.getElementById('citepop')?.remove();
   // Use a new identity even on A → B → A, so old requests cannot win.
@@ -263,9 +265,10 @@ function liveReaderHtml() {
     <article class="bkcard${S.readerView?' readerv':''}"><header class="bkhead">${coverSvg(b,112)}
       <div><span class="tlk"><b class="kind">${esc(b.kind)}</b> 第 ${i+1} / ${chapters.length} 章</span><h1>${esc(ch.title)}</h1>
       <div class="bkmeta small muted">${ch.status==='draft'?'草稿':ch.status==='final'?'定稿':''}
-        ${parts.length ? `已读 ${count} / ${parts.length} 节` : ''} ${ch.read_minutes>0 ? `约 ${Number(ch.read_minutes)} 分钟阅读` : ''}</div></div></header>
+        ${parts.length ? `已读 ${count} / ${parts.length} 节` : ''} ${ch.read_minutes>0 ? `约 ${Number(ch.read_minutes)} 分钟阅读` : ''}
+        ${parts.length ? listenChapter() : ''}</div></div></header>
       <div class="bkbody">${parts.map((s,k)=>`<section class="bsec${draft?' dsecx '+s.review:''}">
-        <div class="bsh${draft?' dsech':''}"><h2>${esc(s.title)}</h2>
+        <div class="bsh${draft?' dsech':''}"><h2>${esc(s.title)}</h2>${listenButton(k)}
         ${draft ? `<span class="pill2 ${s.review==='ok'?'run':s.review==='wrong'?'bad2':''}">${({ok:'已采纳',wrong:'有误',pending:'待审核'})[s.review]}</span>
           ${s.rewrites?'<span class="pill2 f-open">已按反馈重写</span>':''}` : ''}</div>
         ${s.blocks.map((block,j)=>readerEditBlock(r,k,j,readerBlock(block,r,k,j))).join('')}

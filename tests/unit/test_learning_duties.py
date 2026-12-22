@@ -265,15 +265,19 @@ async def test_outline_write_review_rewrite_and_voice_never_finalize() -> None:
         validate_output(
             "learning.voice", subject, voice, {**subject, "beats": [[0, 1, "text", [["inject"]]]]}
         )
+    cast(InMemoryVisualStore, service.visuals.store).sections.add((ME.user_id, section_id))
+    marks = [["g", 40, 40, 2, 3, 20], ["f", 0, 1, 2, "hi"], ["t", 40, 20, "pairs"]]
     result = await service.write(
         ME,
         "learning.voice",
         subject,
         voice,
-        {**subject, "beats": [[0, 1, "say it", []]]},
+        {**subject, "beats": [[0, 1, "say it", marks]]},
         "speaker",
     )
-    assert result["status"] == "draft"
+    (lesson,) = await service.visuals.store.lessons(ME, section_id)
+    assert result["draft_id"] == str(lesson.id) and lesson.beats[0][3] == marks  # type: ignore[index]
+    assert lesson.title == str(voice["section_title"])
     section = await service.library.content.get_section(ME, section_id)
     assert section.review == "pending" and section.revision == 1
 

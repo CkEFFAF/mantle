@@ -229,6 +229,15 @@ async def create_lesson(
         _fail(error)
 
 
+@router.delete("/lessons/{lesson_id}", status_code=204, openapi_extra=_RW, responses=_ERRORS)
+async def delete_lesson(lesson_id: UUID, principal: BrowserPrincipal, service: Service) -> Response:
+    try:
+        await service.store.delete_lesson(principal.tenant(), lesson_id)
+    except _HANDLED as error:
+        _fail(error)
+    return Response(status_code=204)
+
+
 def visual_writer(database: Database, clock: Clock, ids: IdSource):  # type: ignore[no-untyped-def]
     """The callable behind ``learning.visual.write``: candidates only, the user approves."""
     service = build_visuals(database, clock, ids)

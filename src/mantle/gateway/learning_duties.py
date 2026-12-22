@@ -339,7 +339,11 @@ class LearningDrafts:
                 executor=author,
             )
             draft_id = visual.id
-        # Extraction, review and narration have no separate draft state in the domain tables.
+        elif duty == "learning.voice":
+            title = str(output.get("title", "")).strip() or str(current["section_title"])
+            lesson = await self.visuals.save_lesson(ctx, key, title[:80], output["beats"])
+            draft_id = lesson.id
+        # Extraction and review have no separate draft state in the domain tables.
         # Keep their proposals in the duty task instead of auto-applying links or publishing.
         return {
             "status": "draft",

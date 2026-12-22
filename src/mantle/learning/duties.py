@@ -129,6 +129,7 @@ class _Rewrite(_Shape):
 
 class _Voice(_Shape):
     section_id: _Id
+    title: str = Field(default="", max_length=80)
     beats: list[JsonValue] = Field(min_length=1, max_length=40)
 
 
@@ -251,7 +252,12 @@ DUTIES = {
     "learning.voice": DutySpec(
         "section_id",
         _Voice,
-        "为本节生成板书脚本，每拍格式为 [开始时间,时长,讲稿,绘图指令列表]。",
+        "为本节生成板书课程。title 写这节板书讲的问题。beats 每拍为 [开始秒,时长,讲稿,图元列表]，"
+        "讲稿不超过 60 字，每拍只引入一个新元素，最后一帧单独能讲清全部内容，共 4–12 拍。"
+        '画布 640×360，图元：文字 ["t",x,y,文字,强调?]、线 ["l",x1,y1,x2,y2]、'
+        '箭头 ["a",x1,y1,x2,y2]、框 ["b",x,y,宽,高,文字?]、圈出 ["r",cx,cy,半径]、'
+        '带键的页 ["k",x,y,[键…]]、矩阵 ["g",x,y,行数,列数,格宽]、'
+        '填色 ["f",第几个矩阵(从0起),行,列,角色]，角色取 q k v o hi x mut。元素之间不要重叠。',
         ("learning.chapter",),
     ),
 }

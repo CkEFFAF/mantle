@@ -67,3 +67,10 @@ async def test_approval_and_section_isolation(visuals: VisualStore) -> None:
         await visuals.lessons(THEM, SECTION)
     with pytest.raises(LearningNotFound):
         await visuals.save_lesson(THEM, lesson, NOW)
+    with pytest.raises(LearningNotFound):
+        await visuals.delete_lesson(THEM, lesson.id)
+    assert await visuals.lessons(ME, SECTION) == [updated]
+    await visuals.delete_lesson(ME, lesson.id)
+    assert await visuals.lessons(ME, SECTION) == []
+    with pytest.raises(LearningNotFound):
+        await visuals.delete_lesson(ME, lesson.id)

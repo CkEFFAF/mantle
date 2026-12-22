@@ -97,6 +97,7 @@ def main() -> None:
         "learning-marks.js",
         "learning-edits.js",
         "learning-inquiry.js",
+        "learning-listen.js",
         "learning-progress.js",
         "learning-due.js",
         "learning-practice.js",

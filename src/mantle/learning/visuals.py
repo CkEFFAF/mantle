@@ -216,10 +216,59 @@ def check_visual(spec: JsonObject, about: JsonObject) -> tuple[JsonObject, JsonO
     return spec, explanation
 
 
+def _primitive(item: Any, grids: list[tuple[int, int]]) -> bool:
+    """One board mark in the 640 × 360 frame (m31a §4). ``grids`` collects the matrices so far."""
+    if (
+        not isinstance(item, list)
+        or not item
+        or not isinstance(item[0], str)
+        or item[0] not in PRIMITIVES
+    ):
+        return False
+    kind, args = item[0], item[1:]
+
+    def spots(values: list[Any]) -> bool:
+        return all(type(v) in (int, float) and -40 <= v <= 680 for v in values)
+
+    def words(value: Any) -> bool:
+        return isinstance(value, str) and len(value) <= 80
+
+    if kind == "t":
+        return len(args) in (3, 4) and spots(args[:2]) and words(args[2]) and bool(args[2].strip())
+    if kind in ("l", "a"):
+        return len(args) == 4 and spots(args)
+    if kind == "b":
+        return len(args) in (4, 5) and spots(args[:4]) and (len(args) == 4 or words(args[4]))
+    if kind == "r":
+        return len(args) == 3 and spots(args) and args[2] > 0
+    if kind == "k":
+        return (
+            len(args) == 3
+            and spots(args[:2])
+            and isinstance(args[2], list)
+            and 1 <= len(args[2]) <= 16
+            and all(words(str(k)) and isinstance(k, (str, int, float)) for k in args[2])
+        )
+    if kind == "g":
+        ok = len(args) == 5 and spots(args) and all(type(n) is int for n in args[2:4])
+        if ok and 1 <= args[2] <= 12 and 1 <= args[3] <= 16 and args[4] > 0:
+            grids.append((args[2], args[3]))
+            return True
+        return False
+    if len(args) != 4 or any(type(n) is not int for n in args[:3]) or args[3] not in tuple(LEGEND):
+        return False
+    grid, row, column = args[:3]
+    if not 0 <= grid < len(grids):
+        return False
+    rows, columns = grids[grid]
+    return bool(0 <= row < rows and 0 <= column < columns)
+
+
 def check_beats(beats: Any) -> tuple[JsonObject, ...]:
     if not isinstance(beats, list) or not 1 <= len(beats) <= 40:
         raise InvalidLearning("beats")
     out = []
+    grids: list[tuple[int, int]] = []
     for beat in beats:
         if (
             not isinstance(beat, list)
@@ -236,9 +285,8 @@ def check_beats(beats: Any) -> tuple[JsonObject, ...]:
             or len(beat[2]) > 120
         ):
             raise InvalidLearning("beats")
-        for primitive in beat[3]:
-            if not isinstance(primitive, list) or not primitive or primitive[0] not in PRIMITIVES:
-                raise InvalidLearning("beats")
+        if len(beat[3]) > 40 or not all(_primitive(item, grids) for item in beat[3]):
+            raise InvalidLearning("beats")
         _no_escape(beat)
         out.append(beat)
     return tuple(out)  # type: ignore[arg-type]

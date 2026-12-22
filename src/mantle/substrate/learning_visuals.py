@@ -47,6 +47,7 @@ _L_SET = (
     "UPDATE public.learn_lessons SET title=$3,beats=$4,updated_at=$5,version=version+1"
     " WHERE owner_id=$1 AND id=$2 AND version=$6 RETURNING " + _L
 )
+_L_DEL = "DELETE FROM public.learn_lessons WHERE owner_id=$1 AND id=$2 RETURNING id"
 _L_VERSION = "SELECT version FROM public.learn_lessons WHERE owner_id=$1 AND id=$2"
 
 
@@ -191,3 +192,9 @@ class PostgresVisualStore:
                 raise LearningNotFound from None
         assert row is not None
         return _lesson(row)
+
+    @tenant_query
+    async def delete_lesson(self, ctx: TenantContext, lesson_id: UUID) -> None:
+        async with self._db.tenant_transaction(ctx) as conn:
+            if await conn.fetchval(_L_DEL, ctx.user_id, lesson_id) is None:
+                raise LearningNotFound

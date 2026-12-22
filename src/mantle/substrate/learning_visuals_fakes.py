@@ -93,3 +93,7 @@ class InMemoryVisualStore:
             saved = replace(lesson, version=expected + 1)
         self._lessons[key] = saved
         return saved
+
+    async def delete_lesson(self, ctx: TenantContext, lesson_id: UUID) -> None:
+        if self._lessons.pop((ctx.user_id, lesson_id), None) is None:
+            raise LearningNotFound
