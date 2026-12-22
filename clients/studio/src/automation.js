@@ -76,12 +76,12 @@ function automationOverview(data) {
     ${paused?'<p class="small muted">本工作面已暂停自动触发，计划时间仍会显示。科研自提醒与服务器规则不受影响。</p>':''}
     <div class="mgcard"><b>接下来 24 小时</b> <span class="small muted">${esc(detail)}</span><div class="tl24">${timeline || '<span class="small muted">暂无已排定的运行</span>'}</div></div>`+
     (rows?`<div class="tablewrap"><table class="ptab autot"><thead><tr>${['类型','内容 · Bot','来源','下次','最近结果','状态'].map(h=>'<th scope="col">'+h+'</th>').join('')}</tr></thead><tbody>${rows}</tbody></table></div>`:
-    '<p class="small muted">此范围暂无自动化记录。</p>');
+    uiState('empty','此范围暂无自动化记录。',{icon:'clock',hint:'Bot 的定时任务、提醒和事件唤醒会列在这里。'}));
 }
 function automationContent(scope,part,id,state) {
   const data=state?.data;
   if (part==='overview') return data?automationOverview(data):state?.failed?
-    '<p role="alert" class="small">自动化数据暂不可用，请刷新重试。</p>':'<p role="status" class="small">正在读取自动化…</p>';
+    uiState('error','自动化数据暂不可用，请刷新重试。'):uiState('loading','正在读取自动化…',{lines:4});
   const record=id ? data?.bots.find(b=>b.bot_id===id) : data?.summary;
   if (!record) {
     // Older servers can still supply a verified aggregate on the workspace roster.

@@ -123,7 +123,8 @@ function liveKnowledgePanel() {
     '<div class="kch"><span class="small muted">阅读状态以 Bot 实际读过的文档版本为准。</span>'+
     '<button class="btn sm2" data-knowledge-refresh style="margin-left:auto" '+(!state || state.loading?'disabled':'')+'>'+
     ic('refresh',14)+'刷新</button></div>'+
-    (message ? '<span class="small muted" role="status">'+message+'</span>' :
+    (message ? uiState(!liveResearchScope() ? 'pick' : !state || state.loading ? 'loading' : state.error ? 'error' : 'empty',
+      message, {icon:'books', lines:4}) :
       state.bots.map((bot,index)=>knowledgeCard(state,bot,index)).join(''))+'</div>';
 }
 

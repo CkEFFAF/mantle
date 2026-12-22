@@ -57,6 +57,7 @@ def main() -> None:
         "account-loader.js",
         "bot-editor-loader.js",
         "model-settings-loader.js",
+        "settings-prefetch.js",
         "research-notices.js",
         "research-queue.js",
         "research-auto.js",

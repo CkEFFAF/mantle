@@ -246,11 +246,11 @@ function examHistory(m) {
     <tbody>${m.history.map(s=>`<tr><td>${examDay(s.finished_at||s.started_at)}</td>
       <td>${examBtn('resume',esc(examTitle(m,s)),s.id,'link')}</td><td>${s.question_count}</td>
       <td>${s.state==='running'?'进行中':examPct(s.score)}</td><td>${(s.report?.weak||[]).map(id=>esc(examNode(m,id)?.label||'')).filter(Boolean).join('、')||'—'}</td></tr>`).join('')}</tbody></table></div>`:
-    '<div class="kempty">这本书还没有考核记录</div>';
+    uiState('empty','这本书还没有考核记录',{icon:'medal',hint:'在考核中心出题、审核草稿后即可开考。'});
 }
 function examContent(m) {
   const books=examBooks(), active=m.history.filter(s=>s.state==='running');
-  const body=m.loading?'<div class="kempty" role="status">正在读取考核…</div>':m.paused?'':m.run?
+  const body=m.loading?uiState('loading','正在读取考核…',{lines:4}):m.paused?'':m.run?
     (m.run.state==='finished'?liveExamReport(m):runCard(m)):
     ({ch:examChapters,comp:examComprehensive,per:examPeriodic,log:examHistory})[m.tab](m);
   return `<div class="rvh"><b style="font-size:18px">${ic('medal',18)} 考核中心</b>

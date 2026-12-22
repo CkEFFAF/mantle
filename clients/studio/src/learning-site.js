@@ -81,7 +81,7 @@ function paintSite(p) {
     <div class="lmh"><h3>${heading==='公开站'?heading:'公开站 · '+heading}</h3>
     ${p.status?`<span class="pill2 ${live?'run':''}">${live?'对外可见':'仅自己可见'}</span>`:''}
     <button class="iconbtn sm" data-site="close" aria-label="关闭" ${off}>${ic('x',16)}</button></div>
-    ${p.loading?'<div class="small muted" role="status">正在读取公开站预览…</div>':`<div class="pubgrid">
+    ${p.loading?uiState('loading','正在读取公开站预览…',{lines:5}):`<div class="pubgrid">
       <div class="pubsite" style="min-width:0"><div class="pubbar small muted">${p.published?'已发布内容':'发布预览 · 仅自己可见'}</div>
         <div class="pubin" tabindex="0" style="max-height:60vh;overflow:auto">${p.html||'<span class="small muted">暂无可用预览</span>'}</div>
       </div>

@@ -307,10 +307,10 @@ function baselineForm(s,runs) {
 }
 
 function baselineContent() {
-  if (!liveResearchScope()) return '<span class="small muted">请先选择科研项目。</span>';
+  if (!liveResearchScope()) return uiState('pick','请先选择科研项目。',{icon:'flask'});
   const s=baselineState;
   const reload='<button class="btn sm2" data-base-action="refresh">刷新</button>';
-  if (!baselineCurrent(s) || s.phase==='loading' || s.phase==='idle') return '正在读取基线…';
+  if (!baselineCurrent(s) || s.phase==='loading' || s.phase==='idle') return uiState('loading','正在读取基线…',{lines:4});
   if (s.phase==='error') return '<div class="qhead">基线读取失败。'+reload+'</div>';
   const {rows,keys,selected,metrics,runs}=baselineTable(s);
   const current=liveBoardBaselineId();
@@ -332,7 +332,7 @@ function baselineContent() {
     ${[...s.samples.values()].includes(false)?'<p class="bwarn">部分运行的指标读取失败，请刷新重试。</p>':''}
     <div class="tbl"><table class="ptab btab"><thead><tr><th scope="col">导出</th><th scope="col">方法</th><th scope="col">来源</th><th scope="col">划分</th><th scope="col">轮次 · 评测集</th>
     ${keys.map(k=>`<th scope="col" class="r">${esc(k)}</th>`).join('')}<th scope="col">出处</th><th scope="col"></th></tr></thead>
-    <tbody>${rows.map(rowHtml).join('')||`<tr><td colspan="${7+keys.length}">本项目还没有基线。</td></tr>`}</tbody></table></div>
+    <tbody>${rows.map(rowHtml).join('')||`<tr><td colspan="${7+keys.length}">${uiState('empty','本项目还没有基线。',{icon:'flag',hint:'从下方表单登记论文报告值或我们复现的运行。'})}</td></tr>`}</tbody></table></div>
     ${baselineForm(s,runs)}
     <section class="bexp"><div class="bexph"><b>导出论文对比表</b><span class="small muted">勾选上表的行，选指标和格式</span></div>
     <div class="bopts"><div class="seg2" style="flex-wrap:wrap;max-width:100%">${[['latex','LaTeX'],['markdown','Markdown'],['csv','CSV']].map(([k,l])=>`<button aria-pressed="${s.format===k}" data-base-action="format" data-id="${k}">${l}</button>`).join('')}</div>

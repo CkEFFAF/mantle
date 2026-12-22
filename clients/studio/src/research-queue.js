@@ -148,7 +148,7 @@ function liveQueuePanel() {
     ${q ? `<button class="iconbtn sm" data-rq="refresh" aria-label="刷新队列" ${q.saving?'disabled':''}>${ic('refresh',14)}</button>` : ''}</div>
     ${q?.error ? `<div class="qgrp" role="alert">${esc(q.error)}</div>` : ''}${html}</div>`;
   if (!q || q.revision === null) return shell(q?.error ? '' :
-    `<div class="qgrp" role="status">${liveResearchScope()?'正在读取队列…':'请选择科研项目'}</div>`);
+    `<div style="padding:0 14px">${liveResearchScope()?uiState('loading','正在读取队列…',{lines:4}):uiState('pick','请选择科研项目',{icon:'flask'})}</div>`);
   const changed = rqChanged(q), lock = q.saving || q.blocked || !!q.previous;
   const count = new Map();
   for (const row of q.queued) count.set(row.variant, (count.get(row.variant) || 0) + 1);

@@ -112,9 +112,9 @@ function liveAuditPanel() {
       <span class="small muted">仅显示当前项目。撤销也会留下记录。</span></div>
     ${s.notice?`<div class="small" role="status">${esc(s.notice)}</div>`:''}
     ${s.rows.map(r=>auditItem(s,r)).join('')}
-    ${s.failed?'<div class="small" role="alert">审计记录读取失败，请刷新后重试。</div>':
-      s.loading?'<div class="small muted" role="status">正在读取审计记录…</div>':
-      !s.rows.length?'<div class="small muted">当前来源暂无审计记录。</div>':''}
+    ${s.failed?uiState('error','审计记录读取失败，请刷新后重试。'):
+      s.loading?uiState('loading','正在读取审计记录…',{lines:4,compact:s.rows.length>0}):
+      !s.rows.length?uiState('empty','当前来源暂无审计记录。',{icon:'audit',hint:'Bot 与你对项目的写入、撤销都会记在这里。'}):''}
     ${s.next&&!s.loading?`<div><button class="btn sm2" data-audit-action="more" ${s.saving?'disabled':''}>加载更多</button></div>`:''}
   </div>`;
 }

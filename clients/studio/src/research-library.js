@@ -303,9 +303,12 @@ function libraryDetail(state) {
   const refresh = `<button class="btn sm2" data-library-refresh ${state?.loading||state?.saving?'disabled':''}>${ic('refresh',14)}刷新</button>`;
   const notice = state?.notice ? `<div class="xcta" role="alert">${esc(state.notice)}</div>` : '';
   if (!row) {
-    const message = !liveResearchScope() ? '请选择科研项目' : !state || state.loading ? '正在读取研究库…' :
-      state.error ? '研究库读取失败，请刷新重试。' : state.rows.size ? '请从列表选择条目。' : '当前项目尚无研究资料。';
-    return `<div class="xdoc"><div class="xhead"><h2>研究库</h2>${refresh}</div>${notice}<p role="status">${message}</p></div>`;
+    const view = !liveResearchScope() ? uiState('pick','请选择科研项目',{icon:'flask'}) :
+      !state || state.loading ? uiState('loading','正在读取研究库…',{lines:5}) :
+      state.error ? uiState('error','研究库读取失败，请刷新重试。') :
+      state.rows.size ? uiState('pick','请从列表选择条目。',{icon:'books',hint:'左侧「浏览」按领域文档、发现档案、论文结论核验、实验手册分组。'}) :
+      uiState('empty','当前项目尚无研究资料。',{icon:'books',hint:'研究伙伴读论文、整理实验后会在这里写领域文档与发现；也可以在群聊里让它起草一份领域文档。'});
+    return `<div class="xdoc"><div class="xhead"><h2>研究库</h2>${refresh}</div>${notice}${view}</div>`;
   }
   const group = libraryGroups.find(([key]) => key === row.group)[1];
   const document = libraryDoc(row);

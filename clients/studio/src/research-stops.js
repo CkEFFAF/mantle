@@ -160,14 +160,15 @@ function liveStopsPanel() {
     </div></div>`).join('');
   return `<div data-live-stops style="display:grid;gap:10px;grid-template-columns:minmax(0,1fr)">
     <div class="bopts">
-      <span class="small muted" style="margin-right:auto">${s.loading?'正在读取止损规则…':s.failed?'读取止损规则失败':'已启用 '+s.rows.filter(r=>r.enabled).length+' / '+s.rows.length}</span>
+      <span class="small muted" style="margin-right:auto">${s.loading?'':s.failed?'读取止损规则失败':'已启用 '+s.rows.filter(r=>r.enabled).length+' / '+s.rows.length}</span>
       <button class="btn sm2" data-stop-action="refresh" ${busy?'disabled':''}>${ic('refresh',14)}刷新</button>
       ${s.draft?'':`<button class="btn sm2 primary" data-stop-action="add" ${busy||s.failed?'disabled':''}>新建规则</button>`}
     </div>
     <span class="small muted">SDK 启动时加载已启用的规则。修改对下次启动生效，不会中断正在运行的实验。</span>
     ${s.notice?`<div class="bwarn" role="status">${esc(s.notice)}</div>`:''}
     ${s.draft ? stopForm(s) : ''}
-    ${rows || (s.failed || s.loading || s.draft ? '' : '<span class="small muted">本项目暂无止损规则</span>')}
+    ${rows || (s.failed || s.draft ? '' : s.loading ? uiState('loading','正在读取止损规则…',{lines:3}) :
+      uiState('empty','本项目暂无止损规则',{icon:'shield',hint:'例如「验证集 mR@50 连续 5 轮不升就停」。点「新建规则」添加。'}))}
   </div>`;
 }
 function stopPayload(s) {

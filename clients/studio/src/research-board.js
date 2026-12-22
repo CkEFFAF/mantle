@@ -171,9 +171,12 @@ function liveBoardPanel() {
   const refresh = `<button class="btn sm2" data-board-refresh ${lock?'disabled':''}>${ic('refresh',14)}刷新</button>`;
   const shell = content => `<div class="pad" data-live-board>${content}</div>`;
   if (!current) {
-    const text = !liveResearchScope() ? '请选择科研项目' : !state || state.busy ? '正在读取看板…' : state.error || '这个项目还没有看板';
     const make = liveResearchScope() && state && !state.busy ? `<button class="btn sm2" data-board-new>${ic('plus',14)}新建看板</button>` : '';
-    return shell(`<div class="btool"><b>实验看板</b>${refresh}${make}</div><p class="small muted" role="status">${text}</p>`);
+    const view = !liveResearchScope() ? uiState('pick','请选择科研项目',{icon:'flask'}) :
+      !state || state.busy ? uiState('loading','正在读取看板…',{lines:4}) :
+      state.error ? uiState('error',state.error) :
+      uiState('empty','这个项目还没有看板',{icon:'chart',hint:'看板把运行曲线、基线对比和指标卡放在一起。点右上角「新建看板」从模板开始。'});
+    return shell(`<div class="btool"><b>实验看板</b>${refresh}${make}</div>${view}`);
   }
   const baselines = liveBaselines();
   const selected = liveBoardBaselineId();

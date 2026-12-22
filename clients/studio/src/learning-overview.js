@@ -36,7 +36,7 @@ function overviewBody(o) {
   const {data:v,busy}=o;
   const top=`<div class="rvh"><b style="font-size:18px">学习总览</b>
     <span class="small muted">全部空间</span><button class="link" data-overview-refresh ${busy?'disabled':''}>刷新</button></div>`;
-  if (busy) return top+'<p role="status">正在读取学习进度…</p>';
+  if (busy) return top+uiState('loading','正在读取学习进度…',{lines:5});
   if (!v) return top+'<p role="alert">无法读取学习总览，请刷新重试。</p>';
   const exam=v.last_exam, latest=exam?.id && exam.state!=='abandoned' && examBooks().some(b=>b.id===exam.book_id);
   const cards=v.books.map(b=>{
@@ -89,7 +89,7 @@ function overviewStart() {
 PANEL_EXTRA.lover=()=>{
   if (!LIVE.on) return sampleLearningOverview();
   if (S.ws!=='learning' || !LIVE.uid) return '<div class="empty">请在学习工作面打开学习总览。</div>';
-  if (!LEARN.on) return '<div class="empty">正在读取学习空间…</div>';
+  if (!LEARN.on) return uiState('loading','正在读取学习空间…',{lines:5});
   const o=overviewActive(learningOverview)?learningOverview:overviewStart();
   return `<div class="pad lc-wrap" data-live-overview style="overflow-wrap:anywhere">${overviewBody(o)}</div>`;
 };

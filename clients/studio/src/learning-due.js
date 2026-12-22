@@ -64,7 +64,7 @@ function liveDueHtml(p) {
       <span class="kn2 old">${esc(s.nodes.get(l.src).label)}</span><span class="karrow">${LT_NAME[l.type]} →</span>
       <span class="kn2">${esc(s.nodes.get(l.dst).label)}</span><span class="small muted">${esc(l.note||l.reason||'')}</span>
       <button class="btn sm2" data-due="verify" ${off}>对</button><button class="btn sm2" data-due="withdraw" ${off}>不对，撤回</button></div>`).join('')}</div>`:''}
-    ${dueAngleForm(s,off)}`:`<div class="kempty">${p.node?'该知识点已不在当前空间':'当前空间暂无待复习的卡片'}</div>`;
+    ${dueAngleForm(s,off)}`:(p.node?uiState('empty','该知识点已不在当前空间',{icon:'cards'}):uiState('empty','当前空间暂无待复习的卡片',{icon:'check2',hint:'到期的卡片会按间隔重复自动出现。'}));
   return `<div data-live-due="${esc(p.space)}" data-due-node="${esc(id||'')}" aria-busy="${!!r.busy}" style="overflow-wrap:anywhere">
     <h3 class="kmh">复习 · 多一个角度</h3>
     ${status}${r.rated && !p.node && queue.length?`<button data-due="next" class="btn primary sm2" style="margin-bottom:10px" ${off}>下一张</button>`:card}
