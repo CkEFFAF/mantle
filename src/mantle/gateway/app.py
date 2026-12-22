@@ -77,6 +77,7 @@ from .routes import (
     network,
     office,
     panels,
+    papers,
     passkeys,
     protected_memory,
     providers,
@@ -399,6 +400,7 @@ def create_app(
             learning.install(app, clock=clock, ids=next_id)
             app.include_router(duties.router)
             research.install(app, clock=clock, ids=next_id)
+            papers.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
                 episodes.install(app)
                 evaluations.install(app)

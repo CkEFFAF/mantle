@@ -565,7 +565,7 @@ class SourceReply(_Body):
 class SourceBody(_Body):
     title: str = Field(min_length=1, max_length=200)
     text: str = Field(min_length=1, max_length=200_000)
-    kind: Literal["paste", "conversation"] = "paste"
+    kind: Literal["paste", "conversation", "paper"] = "paste"
     space_id: UUID | None = None
     extract_with: UUID | None = None
     """Run extraction without a chat turn. A legacy chat ID only verifies membership."""

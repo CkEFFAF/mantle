@@ -29,6 +29,7 @@ from mantle.files.documents import Documents
 from mantle.files.objects import Staging, backend
 from mantle.files.office_preview import convert
 from mantle.files.service import Library
+from mantle.gateway.routes.papers import worker_papers
 from mantle.importer.service import ImportService
 from mantle.memory.nightly import maintain, schedule_nights
 from mantle.models.embedding import EmbeddingGateway, EmbeddingUnavailable, LocalEmbedder
@@ -75,6 +76,7 @@ from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import EMBED_MEMORY, MemoryForbidden, MemoryNotFound
 from mantle.substrate.nightly import PostgresNightStore
 from mantle.substrate.nightly_protocol import EXPIRE_QUESTIONS, NIGHTLY, SCHEDULE
+from mantle.substrate.papers_protocol import PARSE_PAPER, PaperNotFound
 from mantle.substrate.protocol import Owner
 from mantle.substrate.research_audit import research_actor
 from mantle.substrate.research_rules import PostgresRuleStore
@@ -209,6 +211,23 @@ def library_worker(database: Database, config: Settings, clock: Clock) -> Worker
             )
         else:
             await library.maintain(purge=job.kind == PURGE)
+
+    return worker
+
+
+def paper_worker(database: Database, config: Settings, clock: Clock) -> Worker:
+    """Parse papers in a bounded child process (m33 §4.1)."""
+    worker = Worker(PostgresJobQueue(database, kinds=(PARSE_PAPER,)), clock, execution_seconds=420)
+    service = worker_papers(database, config, clock, UUID7Source(clock))
+
+    @worker.job_handler(PARSE_PAPER)
+    async def parse(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("Paper jobs need a tenant")
+        with suppress(PaperNotFound):  # Deleted while it waited.
+            await service.parse(
+                background_principal(job.owner_id).tenant(), UUID(job.payload["paper"])
+            )
 
     return worker
 
@@ -583,6 +602,8 @@ async def _run(config: Settings) -> None:
                         group.create_task(
                             run_triggers(database, dsn.get_secret_value(), clock, stop)
                         )
+                    if "m2" in config.features:
+                        group.create_task(_background(paper_worker(database, config, clock), stop))
                     if {"m2", "m4"} <= config.features:
                         database.inbox_enabled = True
                         if "m5" in config.features:

@@ -380,6 +380,12 @@ class _ResearchPayload(BaseModel):
     id: UUID
 
 
+class _PaperParsePayload(_ResearchPayload):
+    status: Literal["pending", "parsing", "ready", "failed"]
+    stage: Literal["queued", "fetch", "extract", "structure", "save"]
+    progress: float = Field(ge=0, le=1)
+
+
 class _EndedResearchRun(_ResearchPayload):
     end_reason: Literal[
         "finished", "failed", "crashed", "stopped_by_user", "stopped_by_rule", "stopped_by_bot"
@@ -581,6 +587,7 @@ _EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
         "research.candidate.changed": _ResearchPayload,
         "research.reminder.changed": _ResearchPayload,
         "research.snapshot.stale": _ResearchPayload,
+        "paper.parse.updated": _PaperParsePayload,
         "summary.created": _SummaryPayload,
     }
 )

@@ -43,6 +43,7 @@ from mantle.runtime.external import ExternalRuntime, RuntimeSelector
 from mantle.runtime.learning_tools import build_learning_tools
 from mantle.runtime.memory_defaults import verify_memory
 from mantle.runtime.model import Message, ToolDef
+from mantle.runtime.paper_tools import build_paper_tools
 from mantle.runtime.permissions import PermissionEngine
 from mantle.runtime.skill_tools import SkillRuntime
 from mantle.runtime.supervisor import Supervisor, conversation_history, model_message
@@ -123,6 +124,7 @@ from .routes.learning_content import content_callables
 from .routes.learning_exams import question_writer
 from .routes.learning_marks import edit_suggester
 from .routes.learning_visuals import visual_writer
+from .routes.papers import build_papers
 from .shared_memory import proposal_tool
 from .shared_memory_read import SharedMemoryReads
 from .skills import BUILTINS
@@ -239,6 +241,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         done = await daily_inbox.submit(ctx, draft)
         return done.outcome, done.capture.id if done.capture else None
 
+    paper_service = build_papers(database, clock, ids)
     core = build_core_tools(
         memory=memory,
         records=records,
@@ -316,6 +319,12 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                     conversations,
                     clock,
                 ),
+            ),
+            *build_paper_tools(
+                paper_service.store,
+                propose=paper_service.propose,
+                translate=paper_service.translate,
+                untranslated=paper_service.untranslated,
             ),
             *project_tools(
                 database, clock, ids, events, bot_store, tasks, proposals=permissions is not None
