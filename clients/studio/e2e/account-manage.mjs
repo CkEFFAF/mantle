@@ -11,6 +11,7 @@ const own = { id: gpu, name: '工作站 <b>', labels: ['实验室'], projects: [
   certificate_expires_at: '2027-03-01T00:00:00Z', client_version: '0.1.0', protocol_version: 4 }
 const card = (device, extra = {}) => ({ device, health: 'online', flags: [], links: [], route: null, inventory_summary: null, current_job: null, ...extra })
 let cards = [card(own, { current_job: { id: id(9), kind: 'experiment', title: 'edge-pool/v2', state: 'running', started_at: at, ended_at: null, error_code: null } }),
+  card({ ...own, id: id(5), name: '笔记本', labels: [] }), card({ ...own, id: id(6), name: '关机的电脑', status: 'offline', labels: [] }),
   card({ id: guest, name: '同事的电脑', status: 'online', shared_by: id(8), permissions: { 'device.view': true } })]
 let folders = [{ id: id(20), device_id: gpu, root: '/home/me/lab', op_class: 'files.write', bot_id: bot, uses_left: null, created_at: at }]
 let grants = [{ id: id(30), device_id: gpu, invitation_id: id(31), owner_id: me, grantee_id: id(8), grantee_name: 'carol', permissions: { 'device.view': true }, status: 'pending_confirmation', ends_at: null }]
@@ -21,6 +22,9 @@ const prefix = 'user:' + me + '/domain:'
 const space = (key, title, n, ids) => ({ id: id(n), key, title, icon: key, scope_id: prefix + key, hub_id: prefix + key + '/project:hub', idx: n, hidden: false,
   version: 1, settings: {}, group_id: ids.length ? id(n + 100) : null, bot_ids: ids, bots: ids.map((bot_id, idx) => ({ bot_id, idx, primary: true, pending: 0, running: idx ? 0 : 1, automations: 0 })) })
 const spaces = [space('research', '科研', 90, [bot]), space('learning', '学习', 91, []), space('daily', '个人日常', 92, [])]
+let transfers = []
+const entry = (name, kind, size = 0) => ({ name, kind, size, mtime: 1766000000 })
+const disk = { '/home/me/lab': [entry('notes.txt', 'file', 5), entry('runs', 'dir')], '/home/me/lab/runs': [entry('model.pt', 'file', 3 * 2 ** 30)] }
 let stepped = false, deleteAfter = null, lastAdmin = true
 const fixtures = () => ({ '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '/v1/me': { user_id: me, username: 'alice', delete_after: deleteAfter }, '/v1/notifications': { items: [] },
   '/v1/bots': [{ id: bot, name: '实验执行', status: 'active', role: 'research', version: 1, instructions: '', projects: [], runtime: { kind: 'native' }, model_profiles: {}, allowed_devices: [], home_device: null }],
@@ -29,7 +33,7 @@ const fixtures = () => ({ '/v1/auth/session': { user_id: me, csrf_token: 'fixtur
   ['/v1/devices/' + gpu + '/inventory']: { data: { system: { family: 'linux', hostname: 'lab-1' }, accelerators: { gpus: [{ model: 'RTX 3090', vram_gb: 24 }] },
     storage: { mounts: [{ mount: '/home', device: '/dev/sda1', free_bytes: 100 * 2 ** 30, size_bytes: 400 * 2 ** 30 }, { mount: '/snap/x', device: '/dev/loop1', free_bytes: 0, size_bytes: 2 ** 34 }] },
     network: { interfaces: [{ name: 'lo', addresses: ['127.0.0.1'] }, { name: 'eth0', addresses: ['192.0.2.9', 'fe80::1'] }] } }, excluded: [], hash: 'x', updated_at: at },
-  ['/v1/devices/' + gpu + '/capabilities']: [{ capability: 'files.v2', version: 1, health: 'ok', updated_at: at, attributes: {}, policy: {} }],
+  ['/v1/devices/' + gpu + '/capabilities']: [{ capability: 'files.read', version: 1, health: 'ok', updated_at: at, attributes: {}, policy: {} }],
   ['/v1/devices/' + gpu + '/agents']: { items: [{ id: id(60), adapter: 'claude', available: true, auth_status: 'needs_login', tier: 'acp', detected_at: at }], sessions: [] },
   ['/v1/devices/' + gpu + '/folder-grants']: folders, ['/v1/devices/' + gpu + '/grants']: grants,
   ['/v1/devices/' + gpu + '/activity']: { items: [{ id: id(70), kind: 'task', title: '每周台账', state: 'failed', started_at: at, ended_at: '2026-12-22T01:05:00Z', error_code: 'timed_out' }], connections: [{ at, online: true }] } })
@@ -55,12 +59,19 @@ try {
     if (path === '/v1/workspaces/bootstrap' || path === '/v1/workspaces') return reply(spaces)
     if (path === '/v1/me/export/size') return stepped ? reply({ files: 3, bytes: 5 * 2 ** 20 }) : reply({ error: { code: 'step_up_required' } }, 401)
     if (path === '/v1/me/export') return route.fulfill({ body: 'PK', headers: { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="mantle-export.zip"' } })
+    if (path === '/v1/devices/' + gpu + '/files') return reply({ path: url.searchParams.get('path'), entries: disk[url.searchParams.get('path')], next_cursor: null, truncated: false })
+    if (path === '/v1/devices/' + gpu + '/files/content') return route.fulfill({ body: 'hello', headers: { 'X-File-Version': '1:2:5:3:4', 'X-File-Size': '5' } })
+    if (path === '/v1/transfers/queue/recent') return reply({ items: transfers })
     if (verb === 'GET') return path === '/v1/devices/' + guest + '/capabilities' ? reply([]) : reply(fixtures()[path] ?? [])
     const body = request.postDataJSON()
     writes.push([verb, path + url.search, body])
     if (path === '/v1/auth/step-up') { stepped = body.password === 'right'; return route.fulfill({ status: stepped ? 204 : 401, headers: { 'X-CSRF-Token': 'after' } }) }
     if (/revoke$|\/invitations$|\/me\/(password|totp|passkeys)/.test(path) && !path.startsWith('/v1/grants/') && !stepped) return reply({ error: { code: 'step_up_required' } }, 401)
     if (path === '/v1/devices/' + gpu && verb === 'PATCH') { Object.assign(own, body); return reply(own) }
+    if (path.endsWith('/invoke')) return reply({ ok: true, data: { allowed: path.includes(gpu) ? ['/home/me/lab'] : ['D:\\data'] }, logs: [] })
+    if (path === '/v1/transfers') { transfers = [{ id: id(80), source_device: body.from_device, source_path: body.from_path, dest_device: body.to_device, dest_path: body.to_path, status: 'running', route: 'direct_lan',
+      size: 3 * 2 ** 30, bytes_done: 2 ** 30, error_code: null, stale: false, created_at: at, updated_at: at }]; return reply(transfers[0], 202) }
+    if (path === '/v1/transfers/' + id(80) + '/pause') { Object.assign(transfers[0], { status: 'paused' }); return reply(transfers[0]) }
     if (path.endsWith('/folder-grants')) { if (!body.root.startsWith('/')) return reply({ error: { code: 'validation_failed' } }, 422); folders = [...folders, { ...folders[0], ...body, id: id(21) }]; return reply(folders[1], 201) }
     if (path.includes('/folder-grants/')) { folders = folders.slice(1); return route.fulfill({ status: 204 }) }
     if (path.endsWith('/confirm') && path.startsWith('/v1/invitations')) { grants[0].status = 'active'; return route.fulfill({ status: 204 }) }
@@ -98,8 +109,36 @@ try {
   await page.locator('.v5dn b', { hasText: '新名字' }).waitFor()
   assert.deepEqual(wrote('/v1/devices/' + gpu)[0][2], { name: '新名字', labels: ['甲', '乙'] })
 
+  await tab('文件')
+  await drawer.getByText('还没有传输记录。').waitFor()
+  assert.match(await drawer.locator('[data-listing] li').first().innerText(), /runs/, 'folders come first')
+  await drawer.getByRole('button', { name: '选择 notes.txt' }).click()
+  const [note] = await Promise.all([page.waitForEvent('download'), drawer.getByRole('button', { name: '下载到本机' }).click()])
+  assert.equal(note.suggestedFilename(), "notes.txt")
+  await drawer.getByRole('button', { name: '打开 runs' }).click()
+  await drawer.getByRole('button', { name: '选择 model.pt' }).click()
+  assert.equal(await drawer.getByRole('button', { name: '下载到本机' }).count(), 0)
+  assert.deepEqual(await drawer.getByLabel('发送到').locator('option').allInnerTexts(), ['笔记本'], 'only devices that are online')
+  await page.waitForFunction(() => document.querySelector('[data-send] [name=folder]').value)
+  await shot('files')
+  await drawer.getByRole('button', { name: '发送', exact: true }).click()
+  await drawer.getByText('局域网直传').waitFor()
+  assert.deepEqual(wrote('/v1/transfers')[0][2], { from_device: gpu, from_path: '/home/me/lab/runs/model.pt', to_device: id(5), to_path: 'D:\\data\\model.pt', on_conflict: 'rename' })
+  assert.match(await drawer.locator('.amxfer').innerText(), /1\.0 GB \/ 3\.0 GB/)
+  Object.assign(transfers[0], { route: 'direct_overlay', bytes_done: 2 ** 31 })
+  await drawer.getByText('ZeroTier 直传').waitFor()
+  await shot('transfer')
+  await drawer.getByRole('button', { name: '暂停' }).click()
+  await drawer.getByText('已暂停').waitFor()
+  await drawer.getByRole('button', { name: '继续' }).waitFor()
+  Object.assign(transfers[0], { status: 'failed', error_code: 'direct_required' })
+  await tab('文件')
+  await drawer.getByText('超过 1 GB 的文件只能直传').waitFor()
+  await drawer.getByRole('button', { name: 'lab' , exact: false }).first().click()
+  await drawer.getByText('notes.txt').waitFor()
+
   await tab('能力')
-  await drawer.getByText('浏览和读写文件').waitFor()
+  await drawer.getByText('浏览和读取文件').waitFor()
   await drawer.getByText('需要在设备上登录').waitFor()
 
   await tab('目录')

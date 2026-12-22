@@ -34,6 +34,16 @@ An exclusion hides a file or subtree even inside an allowed directory. The clien
 
 In the workspace, choose **Files** and an online device. Search names with a case-sensitive glob or UTF-8 content with a regular expression. Saving checks the previous SHA-256 digest and asks for confirmation. See the [file service guide](../docs/development/m4-device-files.md) for limits and sharing.
 
+## Direct copies
+
+From client 0.2.0, two of your devices copy files of 4 MiB or more between themselves when they can reach each other, first over the local network and then over ZeroTier or Tailscale. Otherwise the gateway relays the file. Either device may open the connection, so one of them can sit behind a firewall that blocks incoming connections. The listening port is temporary, uses TLS and closes after the copy.
+
+To update from a newer checkout, stop the client, then run the install command again with `--reinstall` and start the client:
+
+```sh
+uv tool install --reinstall --with ./packages/mantle-protocol ./device
+```
+
 ## M3 local model
 
 To offer an on-device Ollama or llama.cpp model, set `MANTLE_DEVICE_LOCAL_MODEL_URL` to a numeric loopback address such as `http://127.0.0.1:11434`. Set `MANTLE_DEVICE_LOCAL_MODEL` to a model installed on the device, such as `qwen3:4b`. Restart the device client to advertise `model.complete` for the owner's background summary and memory jobs.

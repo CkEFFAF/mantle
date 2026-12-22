@@ -25,7 +25,7 @@ from .errors import OperationError as OperationError
 from .storage import _read, atomic_write
 
 CHUNK = 512 * 1024
-MAX_TRANSFER = 1024 * 1024 * 1024
+MAX_TRANSFER = 64 * 1024 * 1024 * 1024
 MAX_TEXT = 10 * 1024 * 1024
 MAX_SEARCH_BYTES = 64 * 1024 * 1024
 MAX_VISITS = 20_000
@@ -361,16 +361,17 @@ def stat_file(path: Path, policy: Policy, args: dict[str, Any]) -> dict[str, Any
     }
 
 
-def read_file(path: Path, policy: Policy, args: dict[str, Any]) -> dict[str, Any]:
-    offset = _number(args.get("offset", 0), 0, 2**63 - 1)
-    length = _number(args.get("length", CHUNK), 0, CHUNK)
+def read_range(
+    path: Path, policy: Policy, offset: int, length: int, expected: object = None
+) -> tuple[bytes, int, str]:
+    """Bytes, file size and version. ``expected`` pins the version the caller started with."""
     with (
         directory_at(path.parent) as folder,
         folder.open(path.name, "rb", granted=policy.grant is not None) as handle,
     ):
         info = os.fstat(handle.fileno())
         version = _version(info)
-        if args.get("version", version) != version:
+        if expected is not None and expected != version:
             raise _changed()
         if offset > info.st_size:
             raise OperationError("range_not_satisfiable", "Offset past end of file")
@@ -378,13 +379,22 @@ def read_file(path: Path, policy: Policy, args: dict[str, Any]) -> dict[str, Any
         data = handle.read(length)
         if _version(os.fstat(handle.fileno())) != version:
             raise _changed()
+    return data, info.st_size, version
+
+
+def read_file(path: Path, policy: Policy, args: dict[str, Any]) -> dict[str, Any]:
+    offset = _number(args.get("offset", 0), 0, 2**63 - 1)
+    length = _number(args.get("length", CHUNK), 0, CHUNK)
+    if "version" in args and args["version"] is None:
+        raise _changed()
+    data, size, version = read_range(path, policy, offset, length, args.get("version"))
     return {
         "path": str(path),
-        "size": info.st_size,
+        "size": size,
         "version": version,
         "offset": offset,
         "data": base64.b64encode(data).decode("ascii"),
-        "eof": offset + len(data) >= info.st_size,
+        "eof": offset + len(data) >= size,
     }
 
 
@@ -483,6 +493,8 @@ class _Stage:
     source: str | None = None
     """The source file's version this staged copy was taken from, so a resumed copy can
     tell whether its staged bytes still belong to the same source (M6-05)."""
+    checked: tuple[str, str] | None = None
+    """(version, SHA-256) of the whole staged copy, hashed before taking the lock."""
 
 
 def _check_base(folder: Folder, name: str, base: str) -> os.stat_result:
@@ -506,7 +518,11 @@ def _commit(
         with folder.open(stage.name, "rb") as handle:
             if _version(os.fstat(handle.fileno())) != stage.version:
                 raise _changed()
-            result["content_hash"] = _hash(handle)
+            result["content_hash"] = (
+                stage.checked[1]
+                if stage.checked is not None and stage.checked[0] == stage.version
+                else _hash(handle)
+            )
         if result["content_hash"] != expected:
             raise _Corrupt
     if stage.base is not None:
@@ -524,6 +540,31 @@ def _commit(
         raise _changed()
     folder.replace(stage.name, path.name, overwrite=stage.overwrite)
     return result
+
+
+def _boundary(path: Path, policy: Policy) -> Path:
+    """The allowed folder below which missing parents may be created."""
+    if path in policy.roots or path == policy.grant or not path.name:
+        raise _blocked()
+    boundary = max((p for p in policy.roots if path.is_relative_to(p)), key=lambda p: len(p.parts))
+    if policy.grant and policy.grant.is_relative_to(boundary):
+        boundary = policy.grant
+    return boundary
+
+
+@contextmanager
+def _refusals(args: dict[str, Any]) -> Iterator[None]:
+    """Turn system errors into answers that name no path."""
+    try:
+        yield
+    except FileNotFoundError:
+        raise OperationError("not_found", "No such file or folder") from None
+    except FileExistsError:
+        raise OperationError("already_exists", "The file already exists") from None
+    except (PermissionError, NotADirectoryError, IsADirectoryError):
+        raise _blocked(args.get("allowed_root") is not None) from None
+    except (OSError, ValueError, OverflowError):
+        raise OperationError("forbidden", "The device could not access this path") from None
 
 
 @dataclass
@@ -546,11 +587,13 @@ class DeviceFiles:
                 del self.staged[key]
 
     def run(self, op: str, args: dict[str, Any]) -> object:
-        try:
+        with _refusals(args):
             policy = Policy.load(self.directory, args.get("allowed_root"))
             path = policy.check(args.get("root" if op == "files.search" else "path"))
             if op == "files.write":
                 self.close(expired_only=True)
+                if args.get("mode") == "commit":
+                    self._prehash(args)
                 with self._lock:
                     return self._write(path, policy, args)
             return {
@@ -559,14 +602,77 @@ class DeviceFiles:
                 "files.read": read_file,
                 "files.search": search,
             }[op](path, policy, args)
-        except FileNotFoundError:
-            raise OperationError("not_found", "No such file or folder") from None
-        except FileExistsError:
-            raise OperationError("already_exists", "The file already exists") from None
-        except (PermissionError, NotADirectoryError, IsADirectoryError):
-            raise _blocked(args.get("allowed_root") is not None) from None
-        except (OSError, ValueError, OverflowError):
-            raise OperationError("forbidden", "The device could not access this path") from None
+
+    def _prehash(self, args: dict[str, Any]) -> None:
+        """Hash a finished copy without holding the lock: a large one takes minutes."""
+        try:
+            stage = self.staged.get(UUID(str(args.get("transfer_id"))))
+        except ValueError:
+            return
+        if stage is None or args.get("sha256") is None:
+            return
+        with (
+            suppress(OSError, OperationError),
+            directory_at(stage.target.parent) as folder,
+            folder.open(stage.name, "rb") as handle,
+        ):
+            version = _version(os.fstat(handle.fileno()))
+            # Another copy must not clear this one as abandoned while it is being read.
+            stage.touched = time.monotonic() + 3600
+            try:
+                stage.checked = (version, _hash(handle))
+            finally:
+                stage.touched = time.monotonic()
+
+    def block(self, args: dict[str, Any], offset: int, length: int) -> bytes:
+        """Part of the pinned version of a file, for a direct copy (m23 §4)."""
+        with _refusals(args):
+            policy = Policy.load(self.directory, args.get("allowed_root"))
+            data, size, _ = read_range(
+                policy.check(args.get("path")), policy, offset, length, args.get("version")
+            )
+            if size != args.get("size") or len(data) != length:
+                raise _changed()
+            return data
+
+    def receive(self, args: dict[str, Any], offset: int, data: bytes) -> list[str]:
+        """Stage bytes of a direct copy. The chunk hashes count once ``flush`` has run."""
+        hashes = [
+            hashlib.sha256(data[start : start + CHUNK]).hexdigest()
+            for start in range(0, len(data), CHUNK)
+        ]
+        with _refusals(args), self._lock:
+            policy = Policy.load(self.directory, args.get("allowed_root"))
+            path = policy.check(args.get("path"))
+            with directory_at(path.parent, create_below=_boundary(path, policy)) as folder:
+                self._transfer(
+                    folder,
+                    path,
+                    policy.grant,
+                    "stage",
+                    None,
+                    data,
+                    {
+                        "transfer_id": args.get("transfer_id"),
+                        "offset": offset,
+                        "overwrite": args.get("overwrite"),
+                        "source_version": args.get("version"),
+                        "sync": False,
+                    },
+                )
+            self.staged[UUID(str(args["transfer_id"]))].tail_hash = hashes[-1]
+        return hashes
+
+    def flush(self, args: dict[str, Any]) -> None:
+        stage = self.staged.get(UUID(str(args["transfer_id"])))
+        if stage is None:
+            raise _invalid("Missing transfer")
+        with (
+            _refusals(args),
+            directory_at(stage.target.parent) as folder,
+            folder.open(stage.name, "ab") as handle,
+        ):
+            os.fsync(handle.fileno())
 
     def _write(self, path: Path, policy: Policy, args: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -579,13 +685,7 @@ class DeviceFiles:
         mode = args.get("mode", "replace" if base is not None else "create")
         if base is not None and (not isinstance(base, str) or not _DIGEST.fullmatch(base)):
             raise _invalid("Invalid base hash")
-        if path in policy.roots or path == policy.grant or not path.name:
-            raise _blocked()
-        boundary = max(
-            (p for p in policy.roots if path.is_relative_to(p)), key=lambda p: len(p.parts)
-        )
-        if policy.grant and policy.grant.is_relative_to(boundary):
-            boundary = policy.grant
+        boundary = _boundary(path, policy)
         with directory_at(path.parent, create_below=boundary if base is None else None) as folder:
             if args.get("transfer_id") is not None:
                 return self._transfer(folder, path, policy.grant, mode, base, data, args)
@@ -662,6 +762,24 @@ class DeviceFiles:
                 "source": stage.source,
                 "chunk_sha256": stage.tail_hash,
             }
+        if mode == "rewind":
+            # A direct copy stages ahead of its receipts. Drop what was never confirmed.
+            if stage is None:
+                raise _invalid("Missing transfer")
+            keep = _number(args.get("offset"), 0, MAX_TRANSFER)
+            info = folder.info(stage.name)
+            if _version(info) != stage.version or keep > info.st_size or keep % CHUNK:
+                raise _changed()
+            with folder.open(stage.name, "ab") as handle:
+                handle.truncate(keep)
+                handle.flush()
+                os.fsync(handle.fileno())
+            with folder.open(stage.name, "rb") as handle:
+                handle.seek(max(0, keep - CHUNK))
+                stage.tail_hash = hashlib.sha256(handle.read(CHUNK)).hexdigest()
+            stage.version = _version(folder.info(stage.name))
+            stage.touched = time.monotonic()
+            return {"path": str(path), "offset": keep, "chunk_sha256": stage.tail_hash}
         expected = args.get("sha256")
         if expected is not None and (
             mode != "commit" or not isinstance(expected, str) or not _DIGEST.fullmatch(expected)
@@ -713,7 +831,8 @@ class DeviceFiles:
             with folder.open(stage.name, "ab") as handle:
                 handle.write(data)
                 handle.flush()
-                os.fsync(handle.fileno())
+                if args.get("sync", True):
+                    os.fsync(handle.fileno())
             stage.tail_hash = chunk_hash
             stage.version = _version(folder.info(stage.name))
             stage.touched = time.monotonic()

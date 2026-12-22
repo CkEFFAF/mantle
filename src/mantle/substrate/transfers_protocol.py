@@ -11,6 +11,7 @@ from mantle.core.tenancy import TenantContext
 
 type State = Literal["running", "paused", "verifying", "done", "cancelled", "failed"]
 type ConflictPolicy = Literal["fail", "overwrite", "rename"]
+type TransferRoute = Literal["via_server", "direct_lan", "direct_overlay"]
 ACTIVE = ("running", "verifying")
 MAX_PER_DEVICE = 3
 
@@ -48,6 +49,7 @@ class Transfer:
     dest_resolved: bool = False
     source_item: UUID | None = None
     source_version: UUID | None = None
+    route: TransferRoute = "via_server"
 
     def __post_init__(self) -> None:
         if self.source_device is not None:
@@ -76,6 +78,9 @@ class Change:
     reset: bool = False
     error: str | None = None
     destination: str | None = None
+    chunks: tuple[str, ...] = ()
+    """Consecutive chunks staged by a direct copy; ``chunk`` reports a single relayed one."""
+    route: TransferRoute | None = None
 
 
 def advance(
@@ -108,9 +113,25 @@ def advance(
         ):
             raise TransferConflict
         return replace(new, dest_path=change.destination, dest_resolved=True)
+    if change.route is not None:
+        if old.status != "running" or change != Change("running", route=change.route):
+            raise TransferConflict
+        return replace(new, route=change.route)
     if change.status == "running" and old.status == "running":
         if old.on_conflict == "rename" and not old.dest_resolved:
             raise TransferConflict
+        if change.chunks:
+            left = 0 if old.size is None else old.size - old.bytes_done
+            if (
+                change != Change("running", chunks=change.chunks)
+                or old.bytes_done % old.chunk_size
+                or len(change.chunks) > (left + old.chunk_size - 1) // old.chunk_size
+                or not all(re.fullmatch("[0-9a-f]{64}", value) for value in change.chunks)
+            ):
+                raise TransferConflict
+            return replace(
+                new, bytes_done=old.bytes_done + min(left, len(change.chunks) * old.chunk_size)
+            )
         if change.chunk is not None:
             if (
                 old.size is None
@@ -137,7 +158,7 @@ def advance(
             bytes_done=0 if change.reset else old.bytes_done,
             manifest_sha256=None,
         )
-    if change.chunk or change.reset or change.digest or change.size is not None:
+    if change.chunk or change.chunks or change.reset or change.digest or change.size is not None:
         raise TransferConflict
     if change.status == "verifying":
         if (

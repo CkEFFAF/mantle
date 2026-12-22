@@ -503,6 +503,8 @@ async def _invoke(wire: _Wire, operations: SessionOperations, frame: InvokeFrame
             and "transfer.v1" not in wire.negotiated
         ):
             raise OperationError("forbidden", "Chunk verification was not negotiated")
+        if frame.p.op.startswith("transfer.") and "transfer.direct.v1" not in wire.negotiated:
+            raise OperationError("forbidden", "Direct copies were not negotiated")
         if frame.p.op.startswith("guest.") and (
             "guest.v1" not in wire.negotiated
             or not frame.p.run_id

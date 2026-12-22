@@ -124,7 +124,7 @@ export function DeviceTransfers({ deviceId }: { deviceId: string }) {
           <span>{size(row.bytes_done, i18n.language)} / {row.size === null ? '—' : size(row.size, i18n.language)}</span>
         </div>
         <div className={styles.row}>
-          <span className={styles.meta}>{t('devices.transfers.via')} · {formatTime(row.updated_at, i18n.language)}</span>
+          <span className={styles.meta}>{t(row.route === 'via_server' ? 'devices.transfers.via' : `devices.transfers.${row.route}`)} · {formatTime(row.updated_at, i18n.language)}</span>
           {!mobile && <div className={styles.actions}>{controls.map(op => <button key={op} type="button" className={styles.button}
             disabled={busy} onClick={() => change(row.id, op, row.source_device === null)}>{t(`devices.transfers.${op}`)}</button>)}</div>}
         </div>

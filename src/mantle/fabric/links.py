@@ -405,6 +405,7 @@ class DeviceLinks:
                                 BRIEF_FEATURE,
                                 "files.v2",
                                 "transfer.v1",
+                                "transfer.direct.v1",
                                 "jobs.v1",
                                 "outbox",
                                 "guest.v1",
@@ -671,6 +672,13 @@ class DeviceLinks:
             or self._active.get(device_id) is not session
         ):
             raise DeviceUnavailable("Relay connection unavailable")
+        if op.startswith("transfer.") and (
+            "transfer.direct.v1" not in session.features
+            or self._clock.now() >= session.identity.expires_at
+            or not await session.store.current_link(session.link)
+            or self._active.get(device_id) is not session
+        ):
+            raise DeviceUnavailable("The device cannot copy directly")
         if op.startswith("proxy.") and (
             "proxy.v1" not in session.features
             or (op.startswith("proxy.ws.") and "proxy.ws.v1" not in session.features)

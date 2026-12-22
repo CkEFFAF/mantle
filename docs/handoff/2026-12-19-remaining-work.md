@@ -205,7 +205,7 @@
 - 每个新契约模块加进 `pyproject.toml` import-linter 的 `ignore_imports`；新功能包加进四个 contract 列表（`mantle.research` 已加）。
 - 租户表：`owner_kind`/`owner_id`、`enable_tenant_rls` + `protect_owner` + `GRANT ... TO mantle_app`、索引以 `owner_id` 开头、复合外键；每个仓储公开方法 `@tenant_query`，并在 `tests/integration/test_tenant_isolation.py` 登记。
 - 迁移只追加；每加一个迁移同时改 `mantle/core/roles.py` 的 `SCHEMA_HEAD`、`src/mantle/ops/upgrade.py` 的 `TESTED_TRANSITIONS`、`tests/unit/test_upgrade.py` 的 `PREVIOUS`。
-- **截至 0100，下一个迁移编号是 0101。** 规格里写的编号（m32 的 0054–0059/0069、m33 的 0060、m34 的 0074/0075、m35 的 0076–0079）都已被占用或过时，一律顺延，并在 PR 里写明实际编号。
+- **截至 0101，下一个迁移编号是 0102。** 规格里写的编号（m32 的 0054–0059/0069、m33 的 0060、m34 的 0074/0075、m35 的 0076–0079）都已被占用或过时，一律顺延，并在 PR 里写明实际编号。
 - 时间只用注入的 `Clock`，id 只用注入的 `IdSource`；测试不发网络请求。
 - 线上界面冻结：以 `clients/studio`（原型 `docs/design/prototypes/research-workspace.html`）为准，只把数据接到正式后端；有真实数据时替换样例，没有时保留样例作为教程。
 - **内置 AI 原则**（`docs/specs/0007`、记忆 builtin-vs-external-ai）：固定工作交给专职 bot；书、题目、图解等领域内容的写入是建议 / 草稿 / 候选，由用户确认。例外：科研实验的机制操作（派生变体、提交队列、写分析、设提醒）由 Bot 按项目手册用 SDK 直接执行，可审计可撤销（m32 §0.4）。
@@ -262,6 +262,7 @@
 | 0098 | 群聊邀请 `chat_invitations` 与跨账号群聊（m20 §4.1） |
 | 0099 | 账号导出与删除 |
 | 0100 | 通道事件选择 `notification_channels.kinds`、`bots.style`、`provider_accounts.note` |
+| 0101 | 传输路线增加 `direct_overlay`（设备直传，m23 §7.2） |
 
 ### 2.2 学习（L-01–L-12、L-14 与 L-15 部分后端）
 

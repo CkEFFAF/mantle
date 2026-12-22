@@ -10,6 +10,7 @@ RELAY = "relay.v1"
 RELAY_ENROLL = "relay.enroll.v1"
 AGENT_CATALOG = "agents.v1"
 AGENT_PATCH = "agent.patch.v1"
+TRANSFER_DIRECT = "transfer.direct.v1"
 GUEST_IMAGE_ENV = "MANTLE_GUEST_IMAGE"
 
 FEATURES = (
@@ -30,6 +31,7 @@ FEATURES = (
     RELAY_ENROLL,
     AGENT_CATALOG,
     AGENT_PATCH,
+    TRANSFER_DIRECT,
 )
 
 

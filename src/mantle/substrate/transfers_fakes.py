@@ -86,6 +86,7 @@ class InMemoryTransferStore:
             self._capacity(ctx, row)
         if request.reset:
             self.chunks[key].clear()
+        self.chunks[key].extend(request.chunks)
         if request.chunk:
             self.chunks[key].append(request.chunk)
         self.rows[key] = next_item

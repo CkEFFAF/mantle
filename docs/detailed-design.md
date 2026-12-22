@@ -299,7 +299,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `device_links` | `id`、`from_device`、`to_device`、`kind` ∈ `lan|ssh|relay`、`target jsonb`（不含凭证）、`status`、`rtt_ms`、`bandwidth_mbps`、`last_probe_at` |
 | `agent_installs` | `id`、`device_id`、`adapter`、`version`、`tier` ∈ `acp|cli|terminal`、`auth_status`、`detected_at` |
 | `agent_sessions` | `id`、`run_id`、`install_id`、`workspace jsonb`、`external_session_id`、`status`、`usage jsonb` |
-| `transfers` | `id`、`source jsonb`、`dest jsonb`、`size`、`chunk_size`、`manifest_sha256`、`status`、`route` ∈ `direct_lan|via_server|via_relay`、`bytes_done`、`on_conflict`、`run_id`、`error_code`、时间戳 |
+| `transfers` | `id`、`source jsonb`、`dest jsonb`、`size`、`chunk_size`、`manifest_sha256`、`status`、`route` ∈ `direct_lan|direct_overlay|via_server|via_relay`、`bytes_done`、`on_conflict`、`run_id`、`error_code`、时间戳 |
 | `transfer_chunks` | `transfer_id`、`index`、`sha256`、`verified_at`；主键 `(owner_id, transfer_id, index)` |
 | `sync_epochs` | `resource`、`epoch`、`holder_device`、`updated_at`；主键 `(owner_id, resource)` |
 | `device_outbox_receipts` | `device_id`、`seq`、`received_at`、`result` ∈ `applied|duplicate|fenced|rejected`；主键 `(owner_id, device_id, seq)` |

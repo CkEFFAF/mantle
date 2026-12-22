@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from . import files, guest, jobs, proxy, proxy_socket, relay
+from . import direct, files, guest, jobs, proxy, proxy_socket, relay
 from .acp import AgentError, agent_settings, available_agents, run_agent
 from .agents import catalog, patch, sandbox
 from .brief import BriefUnavailable
@@ -84,12 +84,14 @@ class Operations:
     _files: files.DeviceFiles = field(init=False)
     _stdio: StdioServers = field(default_factory=StdioServers, init=False)
     _guests: guest.GuestJobs = field(default_factory=guest.GuestJobs, init=False)
+    _direct: direct.DirectCopies = field(init=False)
     relays: relay.Relays = field(init=False)
     sockets: proxy_socket.Sockets = field(init=False)
     _proxy: proxy.LocalProxy = field(init=False)
 
     def __post_init__(self) -> None:
         self._files = files.DeviceFiles(self.directory)
+        self._direct = direct.DirectCopies(self._files)
         self.relays = relay.Relays(self.directory)
         self.sockets = proxy_socket.Sockets(self.directory)
         self._proxy = proxy.LocalProxy(self.directory)
@@ -99,6 +101,7 @@ class Operations:
 
     def close_transfers(self, *, reconnect: bool = False) -> None:
         self._stdio.close()
+        self._direct.close()
         self._files.close(reconnect=reconnect)
 
     def _inside(self, raw: object, *, must_exist: bool = True, granted_root: object = None) -> Path:
@@ -141,6 +144,8 @@ class Operations:
                 ) from None
         if op in ("files.list", "files.stat", "files.read", "files.search", "files.write"):
             return await asyncio.to_thread(self._files.run, op, args)
+        if op.startswith("transfer."):
+            return await self._direct.run(op, args, emit)
         if op.startswith("guest."):
             return await self._guests.run(op, args)
         if op.startswith("relay."):

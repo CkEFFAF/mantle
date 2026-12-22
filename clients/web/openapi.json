@@ -15932,10 +15932,7 @@
             "$ref": "#/components/schemas/ConflictPolicy"
           },
           "route": {
-            "const": "via_server",
-            "default": "via_server",
-            "title": "Route",
-            "type": "string"
+            "$ref": "#/components/schemas/TransferRoute"
           },
           "size": {
             "anyOf": [
@@ -15988,6 +15985,7 @@
           "dest_path",
           "on_conflict",
           "status",
+          "route",
           "size",
           "bytes_done",
           "chunk_size",
@@ -29424,6 +29422,14 @@
         "title": "TransferReply",
         "type": "object"
       },
+      "TransferRoute": {
+        "enum": [
+          "via_server",
+          "direct_lan",
+          "direct_overlay"
+        ],
+        "type": "string"
+      },
       "TransferView": {
         "properties": {
           "bytes_done": {
@@ -29490,10 +29496,7 @@
             "$ref": "#/components/schemas/ConflictPolicy"
           },
           "route": {
-            "const": "via_server",
-            "default": "via_server",
-            "title": "Route",
-            "type": "string"
+            "$ref": "#/components/schemas/TransferRoute"
           },
           "size": {
             "anyOf": [
@@ -29537,6 +29540,7 @@
           "dest_path",
           "on_conflict",
           "status",
+          "route",
           "size",
           "bytes_done",
           "chunk_size",

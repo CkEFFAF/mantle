@@ -104,7 +104,7 @@ files = ["src", "sim", "migrations", "packages/mantle-protocol/src", "packages/m
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = [".", "packages/mantle-protocol/src", "packages/mantle-sdk/src", "packages/mantle-plugin-sdk/src"]
+pythonpath = [".", "device/src", "packages/mantle-protocol/src", "packages/mantle-sdk/src", "packages/mantle-plugin-sdk/src"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 filterwarnings = ["error::DeprecationWarning"]

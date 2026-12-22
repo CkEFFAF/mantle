@@ -142,11 +142,14 @@ def main() -> None:
     pairing = (ROOT / "src/device-pairing.js").read_text(encoding="utf-8")
     account = (ROOT / "src/account-devices.js").read_text(encoding="utf-8")
     account = account.replace("./device-pairing.js'", f"./device-pairing.js?v={tag(pairing)}'")
+    files = (ROOT / "src/device-files.js").read_text(encoding="utf-8")
+    (DIST / "device-files.js").write_text(files, encoding="utf-8", newline="\n")
     for name, mark in (
         ("account-manage.js", "__MANAGE_TAG__"),
         ("account-manage.css", "__MANAGE_CSS__"),
     ):
         text = (ROOT / "src" / name).read_text(encoding="utf-8")
+        text = text.replace("__FILES_TAG__", tag(files))
         (DIST / name).write_text(text, encoding="utf-8", newline="\n")
         account = account.replace(mark, tag(text))
     (DIST / "device-pairing.js").write_text(pairing, encoding="utf-8", newline="\n")

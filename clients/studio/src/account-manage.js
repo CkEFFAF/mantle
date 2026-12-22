@@ -4,13 +4,15 @@ const time = value => Number.isFinite(Date.parse(value)) ? stamp.format(Date.par
 const STATES = { running: '进行中', waiting: '等待中', paused: '已暂停', done: '完成', failed: '失败', cancelled: '已取消' };
 const KINDS = { task: 'Bot 任务', experiment: '实验', transfer: '文件传输' };
 const OPS = { 'files.read': '读取文件', 'files.write': '读写文件', shell: '运行命令', agent: '运行本地 Agent' };
-const ABILITIES = { 'files.v2': '浏览和读写文件', 'transfer.v1': '接收后台传输', 'relay.v1': '为内网设备中继', 'model.complete': '本地模型',
-  'proxy.ws.v1': '网页代理', 'jobs.v1': '后台作业', shell: '运行命令', 'gpu.worker': 'GPU 实验', 'paper.parse': '解析论文' };
+const ABILITIES = { 'files.read': '浏览和读取文件', 'files.v2': '浏览和读写文件', 'shell.exec': '运行命令', 'compute.job': '后台作业', 'scheduler.slurm': 'Slurm 集群', 'desktop.view': '有桌面环境',
+  'relay.v1': '为内网设备中继', 'model.complete': '本地模型', 'gpu.worker': 'GPU 实验', 'paper.parse': '解析论文' };
+const CLIENT = '0.2.0';
+const older = version => { const [a, b] = [version, CLIENT].map(v => v.split('.').map(Number)), i = a.findIndex((n, k) => n !== b[k]); return i >= 0 && a[i] < b[i] };
 const HEALTH = { ok: '可用', degraded: '部分可用', unavailable: '不可用' };
 const PRESETS = { view: '只看状态', use: '可以运行任务', full: '完全使用' };
 const GRANTS = { pending_confirmation: '等你确认', active: '有效', rejected: '已拒绝', revoking: '正在收回', revoked: '已收回', expired: '已到期' };
 const PERMISSIONS = { 'device.view': '查看', 'files.read': '读文件', 'files.write': '写文件', exec: '运行命令', relay: '中继', 'device.manage': '管理' };
-const TABS = [['info', '概览'], ['able', '能力'], ['folders', '目录'], ['share', '共享'], ['work', '活动']];
+const TABS = [['info', '概览'], ['files', '文件'], ['able', '能力'], ['folders', '目录'], ['share', '共享'], ['work', '活动']];
 
 export const volume = bytes => bytes >= 2 ** 30 ? (bytes / 2 ** 30).toFixed(1) + ' GB' : bytes >= 2 ** 20 ? Math.round(bytes / 2 ** 20) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
 export const duration = (from, to) => {
@@ -112,8 +114,13 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
   function device(card, anchor) {
     const row = card.row, path = '/v1/devices/' + row.id, mine = !row.shared_by;
     const manages = mine || row.permissions?.['device.manage'] === true;
-    let once = '';
+    let once = '', files = null;
     const views = {
+      async files() {
+        files ??= import('/studio/device-files.js?v=__FILES_TAG__').then(m => m.fileTab({ API, esc, volume, time, toast, row, ui }))
+          .catch(error => { files = null; throw error });
+        return (await files).view();
+      },
       async info() {
         const seen = manages ? await API.get(path + '/inventory').catch(() => null) : null, d = seen?.data || {};
         const disks = (d.storage?.mounts || []).filter(m => m?.size_bytes > 2 ** 33 && !String(m.device).startsWith('/dev/loop'))
@@ -122,7 +129,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
         const facts = [['系统', [d.system?.family, d.system?.version, d.system?.architecture].filter(Boolean).join(' ')],
           ['主机名', d.system?.hostname], ['处理器', d.processor_memory?.model], ['内存', d.processor_memory?.ram_bytes && Math.round(d.processor_memory.ram_bytes / 2 ** 30) + ' GiB'],
           ['显卡', (d.accelerators?.gpus || []).map(g => g.model + (g.vram_gb ? ` · ${g.vram_gb} GB` : '')).join('；')], ['磁盘', disks.join('；')], ['网络地址', nets.join('、')],
-          ['客户端', row.client_version], ['证书到期', row.certificate_expires_at && time(row.certificate_expires_at) + '（在线时自动续期）'],
+          ['客户端', row.client_version && row.client_version + (older(row.client_version) ? '（可更新到 ' + CLIENT + '：支持设备直传）' : '')], ['证书到期', row.certificate_expires_at && time(row.certificate_expires_at) + '（在线时自动续期）'],
           ['最后心跳', row.last_seen_at && time(row.last_seen_at)], ['登记时间', row.enrolled_at && time(row.enrolled_at)], ['设备 ID', row.id]];
         return (manages ? `<form data-rename>${input('名称', 'name', `required maxlength="100" value="${esc(row.name)}"`)}
             ${input('标签（用逗号分开）', 'labels', `maxlength="600" value="${esc((row.labels || []).join('，'))}" placeholder="例如：实验室，常开"`)}
@@ -166,9 +173,11 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
           '<h4>连接记录</h4>' + list(connections.map(c => `<li><div>${time(c.at)}</div><span class="amst ${c.online ? 'running' : ''}">${c.online ? '上线' : '离线'}</span></li>`), '还没有连接记录。');
       },
     };
-    const ui = open(row.name, anchor, mine ? TABS : TABS.slice(0, 2), (_, key) => views[key]());
+    const ui = open(row.name, anchor, mine ? TABS : TABS.filter(([key]) => key === 'info' || key === 'able'), (_, key) => views[key]());
+    ui.body.addEventListener('change', async e => { if (ui.tab === 'files') await (await files).change(e) });
     ui.body.addEventListener('submit', async e => {
       e.preventDefault();
+      if (ui.tab === 'files') return void (await files).submit(e.target);
       const form = e.target, data = new FormData(form), text = name => String(data.get(name) || '').trim();
       if (form.matches('[data-rename]')) {
         const labels = [...new Set(text('labels').split(/[,，]/).map(v => v.trim()).filter(Boolean))];
@@ -193,6 +202,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
     ui.body.addEventListener('click', async e => {
       const b = e.target.closest('button');
       if (!b) return;
+      if (ui.tab === 'files') { if (b.type === 'button') await (await files).click(b); return }
       const d = b.dataset, reload = done => { if (done !== undefined && ui.alive()) void ui.load() };
       if ('copy' in d) return copy(ui);
       if (d.dropFolder) return reload(await ui.act(() => API.req('DELETE', path + '/folder-grants/' + d.dropFolder)));

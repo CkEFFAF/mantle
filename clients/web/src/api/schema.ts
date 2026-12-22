@@ -14781,12 +14781,7 @@ export interface components {
             /** Manifest Sha256 */
             manifest_sha256: string | null;
             on_conflict: components["schemas"]["ConflictPolicy"];
-            /**
-             * Route
-             * @default via_server
-             * @constant
-             */
-            route: "via_server";
+            route: components["schemas"]["TransferRoute"];
             /** Size */
             size: number | null;
             /** Source Device */
@@ -19404,6 +19399,8 @@ export interface components {
             /** Path */
             path: string;
         };
+        /** @enum {string} */
+        TransferRoute: "via_server" | "direct_lan" | "direct_overlay";
         /** TransferView */
         TransferView: {
             /** Bytes Done */
@@ -19434,12 +19431,7 @@ export interface components {
             /** Manifest Sha256 */
             manifest_sha256: string | null;
             on_conflict: components["schemas"]["ConflictPolicy"];
-            /**
-             * Route
-             * @default via_server
-             * @constant
-             */
-            route: "via_server";
+            route: components["schemas"]["TransferRoute"];
             /** Size */
             size: number | null;
             /**
