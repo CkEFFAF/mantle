@@ -205,7 +205,7 @@
 - 每个新契约模块加进 `pyproject.toml` import-linter 的 `ignore_imports`；新功能包加进四个 contract 列表（`mantle.research` 已加）。
 - 租户表：`owner_kind`/`owner_id`、`enable_tenant_rls` + `protect_owner` + `GRANT ... TO mantle_app`、索引以 `owner_id` 开头、复合外键；每个仓储公开方法 `@tenant_query`，并在 `tests/integration/test_tenant_isolation.py` 登记。
 - 迁移只追加；每加一个迁移同时改 `mantle/core/roles.py` 的 `SCHEMA_HEAD`、`src/mantle/ops/upgrade.py` 的 `TESTED_TRANSITIONS`、`tests/unit/test_upgrade.py` 的 `PREVIOUS`。
-- **截至 0098，下一个迁移编号是 0099。** 规格里写的编号（m32 的 0054–0059/0069、m33 的 0060、m34 的 0074/0075、m35 的 0076–0079）都已被占用或过时，一律顺延，并在 PR 里写明实际编号。
+- **截至 0100，下一个迁移编号是 0101。** 规格里写的编号（m32 的 0054–0059/0069、m33 的 0060、m34 的 0074/0075、m35 的 0076–0079）都已被占用或过时，一律顺延，并在 PR 里写明实际编号。
 - 时间只用注入的 `Clock`，id 只用注入的 `IdSource`；测试不发网络请求。
 - 线上界面冻结：以 `clients/studio`（原型 `docs/design/prototypes/research-workspace.html`）为准，只把数据接到正式后端；有真实数据时替换样例，没有时保留样例作为教程。
 - **内置 AI 原则**（`docs/specs/0007`、记忆 builtin-vs-external-ai）：固定工作交给专职 bot；书、题目、图解等领域内容的写入是建议 / 草稿 / 候选，由用户确认。例外：科研实验的机制操作（派生变体、提交队列、写分析、设提醒）由 Bot 按项目手册用 SDK 直接执行，可审计可撤销（m32 §0.4）。
@@ -260,6 +260,8 @@
 | 0096 | 论文、块、图片、译文、标注与阅读状态（m33 P-01–P-06） |
 | 0097 | 定期考核计划 `learn_exam_plans`（m31 §4.12.4） |
 | 0098 | 群聊邀请 `chat_invitations` 与跨账号群聊（m20 §4.1） |
+| 0099 | 账号导出与删除 |
+| 0100 | 通道事件选择 `notification_channels.kinds`、`bots.style`、`provider_accounts.note` |
 
 ### 2.2 学习（L-01–L-12、L-14 与 L-15 部分后端）
 
@@ -321,7 +323,7 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 - ✅ **B-01 `executor`**（`aa39d6c`、`5d3dbc0`、`0d1a183`、`d2a8d88`，行为限制见 0011 §11，暂无可靠的额度耗尽信号）：把 `runtime` 改为 `executor`（`native` / `local_agent`，兼容读取旧的 `acp`），加 `fallback`（`wait` 默认 / `native` 明确切换并标注费用）；`/v1/devices/{id}/agents` 列出设备上已安装的 Agent。
 - ✅ **B-03 技能**  `6c07eaf` 存储及隔离，`89c8c72` 浏览器会话管理与复制，`207743e` 版本化挂载、审计及撤销，`abed84c` 原生清单和读取，`268d219` 职能内置指导，`aeccbf1` 打包 V-06 图解技能原文。限制与附件格式见 0011 §12。
 - 🟡 **B-05 Bot 连接器**　已验证 0094 授权、内部代理、原生 Bot 与普通 ACP 审批恢复。凭据始终留在服务器。真实 Agent 和真实服务待验收。
-- 🟡 **B-06** 已验证 `/v1/bots/{id}/capabilities`、身份和设备、工具与技能、外部授权、权限预览、私有记忆、默认读取范围、职能和运行记录。沿用 CC 四个页签，见 [0011 §8.1](../specs/0011-bot-model.md#81-b-06-详情与能力预览0095-之后无新增迁移)。说话风格、单 Bot 通道覆盖未定。实际执行者跨面板标注、真实 Agent 与上线后功能走查待验收。
+- 🟡 **B-06** 已验证 `/v1/bots/{id}/capabilities`、身份和设备、工具与技能、外部授权、权限预览、私有记忆、默认读取范围、职能和运行记录。沿用 CC 四个页签，见 [0011 §8.1](../specs/0011-bot-model.md#81-b-06-详情与能力预览0095-之后无新增迁移)。说话风格与单 Bot 通道已在 0100 上线。实际执行者跨面板标注、真实 Agent 与上线后功能走查待验收。
 
 - **工作面配置已接入**（W-01）。`WORKSPACE_TOOLS` 同时核对工作面成员、原有项目范围、角色与 m08 权限。执行和审批恢复前复核，见 §4.5。
 
@@ -479,11 +481,11 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 ## 6. 部署方法（线上服务器）
 
-- 2026-12-22 起线上 server 与 worker 运行 `mantle-cloud:studio-0098-9691624`，迁移头为 `0098`（多人群聊）。上一版为 `mantle-cloud:studio-0097-efc2207` / `0097`，切换前快照为 `snapshots/db-20261222T054837Z`。构建、演练、切换脚本在服务器 `/root/mantle-build-0098/`（`Dockerfile`、`rehearse.sh`、`cutover.sh`，失败自动回退）。下一次切换前重新核验镜像和数据库版本。运行镜像须带 Node 22.13+ 和新版 wheel 内的图解检查脚本，并以服务用户复跑根 Dockerfile 中的图解校验。回退至 0079 之前先停止新增排期，取消已排期提醒并等已派发任务结束。
+- 2026-12-22 起线上 server 与 worker 运行 `mantle-cloud:studio-0100-7b51c00`，迁移头为 `0100`（账号导出与删除、设置页补全）。上一版为 `mantle-cloud:studio-0098-b70d476` / `0098`，切换前快照为 `snapshots/db-20261222T064920Z`。构建、演练、切换脚本在服务器 `/root/mantle-build/`（`rehearse.sh`、`cutover.sh`，失败自动回退）。下一次切换前重新核验镜像和数据库版本。运行镜像须带 Node 22.13+ 和新版 wheel 内的图解检查脚本，并以服务用户复跑根 Dockerfile 中的图解校验。回退至 0079 之前先停止新增排期，取消已排期提醒并等已派发任务结束。
 - 构建服务端镜像时同步整个 `migrations/` 目录，包括 `memory_spaces.py`、`memory_space_access.py` 等辅助模块。先演练恢复和迁移，再走停写、备份校验和切换。0088 出现共享数据后会拒绝直接降级，须恢复匹配版本快照。降至 0093 会移除 0094 的 Bot 连接器授权表。
-- 当前 Studio 静态根为 `/var/www/mantle-studio-0098-9691624`（分支 `feat/research-learning-finish` 的完整构建），带版本号的文件长期缓存。上一版为 `/var/www/mantle-studio-0097-ad19ebb`，切换前的配置备份为 `/etc/caddy/Caddyfile.bak.20261222T054837Z`。线上原先单独保留的设置模块 `6186666` 已由本分支接真实数据的各设置模块取代，全局导航命名和左栏入口已并入，后续可以直接用全量构建。其中「远程监督」只是演示画面，未保留，正式功能见 0014 §3.5（W-10）。旧 `clients/studio/deploy.sh` 仍默认写 `/var/www/mantle-studio`，只更新旧目录不会改变公开 `/studio/`。后续部署先核实 Caddy 活动静态根与脚本目标，切换后核对公开资源摘要并保留旧静态树供回退。独立 Web 使用原有挂载。
+- 当前 Studio 静态根为 `/var/www/mantle-studio-0100-7b51c00`（分支 `feat/research-learning-finish` 的完整构建），带版本号的文件长期缓存。上一版为 `/var/www/mantle-studio-0098-b70d476`。线上原先单独保留的设置模块 `6186666` 已由本分支接真实数据的各设置模块取代，全局导航命名和左栏入口已并入，后续可以直接用全量构建。其中「远程监督」只是演示画面，未保留，正式功能见 0014 §3.5（W-10）。旧 `clients/studio/deploy.sh` 仍默认写 `/var/www/mantle-studio`，只更新旧目录不会改变公开 `/studio/`。后续部署先核实 Caddy 活动静态根与脚本目标，切换后核对公开资源摘要并保留旧静态树供回退。独立 Web 使用原有挂载。
 - 设置 → 模型接入现有账号、模型开关、单条月度限额和简单聊天路由。按需加载 `model-settings.js` 和 `model-accounts.js`，切换入口前先部署这两个文件。校验引用时按完整文件名分别核对 `settings.js` 与 `model-settings.js`。设备清单只反映程序检测结果，远程设置设备端模型需另定协议。可写范围及待定项见 [m27 §4.1](../specs/modules/m27-model-gateway.md)。
-- 设置 → Bot → 点击头像 → 概况可保存名称和角色说明。真实接口、组合包及权限测试见[验收记录](../releases/1.0/acceptance.md)。生产账号尚未做写入走查。独立说话风格和单 Bot 通道覆盖规则待定，见 [0011 §1.1](../specs/0011-bot-model.md)。
+- 设置 → Bot → 点击头像 → 概况可保存名称和角色说明。真实接口、组合包及权限测试见[验收记录](../releases/1.0/acceptance.md)。生产账号尚未做写入走查。独立说话风格和单 Bot 通道见 [0011 §1.1](../specs/0011-bot-model.md)。
 - 从 `/studio/?settings=account` 检查设备页。账号与设备使用真实清单和硬件数据，设备登记和近期验证在同一页完成。部分其他设置仍保留原型行为，不能据此判断实际服务已启用。接入记录详见[发布验收记录](../releases/1.0/acceptance.md)。
 - Studio 构建端须有 Node 22.13+ 及仓库的 `packages/mantle-visuals`。先复制带哈希的学习分块、`connectors.js`、`memory-access.js`、`device-pairing.js`、`account-devices.js`、`bot-editor.js`、`visual-player.js` 和 `visual-player.html`，再复制 `app.js`、`app.css` 和 `boot.js`，最后替换 `index.html`。核对静态路径、MIME 类型及缓存，确认同站页面允许沙箱嵌入。保留 `sandbox="allow-scripts"` 与禁网策略。
 - 本地环境会杀进程（exit 137/144）：重任务放到服务器上用 nohup 跑并轮询，小步提交。
