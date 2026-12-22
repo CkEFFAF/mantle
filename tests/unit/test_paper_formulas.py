@@ -62,6 +62,67 @@ def test_lowered_and_raised_letters_become_formulas(
     assert stored(mark(line(*runs), plain)) == expected
 
 
+def row(*glyphs: tuple[str, str, float, float, float]) -> list[Glyph]:
+    """Letters at given places from (letter, font, size, baseline, left)."""
+    return [
+        Glyph(c, left, left + size * 0.5, base, size, font) for c, font, size, base, left in glyphs
+    ]
+
+
+BOLD, SMALL, SIGNS = "CMMIB10", "CMMI7", "MnSymbol10"
+
+
+@pytest.mark.parametrize(
+    ("glyphs", "expected"),
+    [
+        # A hat is a letter of its own on top of the variable, before or after it.
+        (
+            [("v", BOLD, 10, 0, 0), ("ˆ", "CMR10", 10, 0, 0.5), ("i", SMALL, 7, 1.5, 5)],
+            r"$\hat{\boldsymbol{v}}_{i}$",
+        ),
+        ([("ˆ", "CMR10", 10, 0, 0.5), ("x", "CMMI10", 10, 0, 0)], r"$\hat{x}$"),
+        # Limits stand over each other on a brace or a sum, which old fonts call "P".
+        (
+            [("y", "CMMI10", 10, 0, 0), ("}", SIGNS, 10, 0, 5), ("M", SMALL, 7, -4, 10),
+             ("i", SMALL, 7, 2.5, 10)],
+            r"$y\}_{i}^{M}$",
+        ),
+        (
+            [("P", "CMEX10", 10, 0, 0), ("K", SMALL, 7, -4, 5), ("k", SMALL, 7, 2.5, 5),
+             ("x", "CMMI10", 10, 0, 9)],
+            r"$\sum_{k}^{K}x$",
+        ),
+        # More small letters than full ones: the full ones still set the line.
+        (
+            [("L", SIGNS, 10, 0, 0), ("n", SMALL, 7, 1.5, 5), ("o", SMALL, 7, 1.5, 8.5),
+             ("d", SMALL, 7, 1.5, 12)],
+            r"$\mathcal{L}_{nod}$",
+        ),
+        # A script with a script of its own.
+        (
+            [("x", "CMMI10", 10, 0, 0), ("s", SMALL, 7, 1.5, 5), ("t", "CMMI5", 5, 2.5, 8.5)],
+            "$x_{s_{t}}$",
+        ),
+        ([("k", "CMSY10", 10, 0, 0), ("x", "CMMI10", 10, 0, 5), ("i", SMALL, 7, 1.5, 10)],
+         "∥$x_{i}$"),
+        (
+            [("e", "CMMI10", 10, 0, 0), (".", "Times", 10, 0, 5), ("g", "CMMI10", 10, 0, 10),
+             (".", "Times", 10, 0, 15)],
+            "e.g.",
+        ),
+    ],
+)  # fmt: skip
+def test_signs_as_tex_prints_them(
+    glyphs: list[tuple[str, str, float, float, float]], expected: str
+) -> None:
+    assert stored(mark(row(*glyphs), "".join(g[0] for g in glyphs))) == expected
+
+
+def test_an_umlaut_of_a_name_is_no_variable() -> None:
+    glyphs = row(("o", "Times", 10, 0, 0), ("¨", "Times", 10, 0, 0.2))
+    assert mark(glyphs, "o¨") == "o¨"
+
+
 def test_a_dollar_of_the_author_never_opens_a_formula() -> None:
     assert stored("It costs $5") == r"It costs \$5"
 
