@@ -34,6 +34,7 @@ const API = {
     if (method!=='GET' && path.startsWith('/v1/triggers')) automationRefresh();
     if (method !== 'GET') settingsCache.expire();
     if (r.status === 204) return null;
+    if (r.headers.get('Content-Type') === 'application/zip') return r.blob();
     const data = await r.json();
     // Another tab may have signed in as someone else.
     if (path === '/v1/auth/session' && data?.user_id !== LIVE.uid) settingsCache.drop();

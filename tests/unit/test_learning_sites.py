@@ -1,5 +1,8 @@
 """Only the reviewed, public part of finalized material can leave the library (L-12)."""
 
+import io
+import re
+import zipfile
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from html import escape
@@ -9,13 +12,21 @@ import pytest
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.gateway.routes.learning_site_html import public_page
+from mantle.gateway.routes.learning_site_html import public_page, static_site
 from mantle.learning.content import Library
-from mantle.learning.sites import build_manifest, preview, publish
+from mantle.learning.sites import Extras, build_manifest, preview, publish, reviewed
 from mantle.substrate.learning_content_fakes import InMemoryContentStore
 from mantle.substrate.learning_content_protocol import Book, Chapter, Note, Section
 from mantle.substrate.learning_fakes import InMemoryLearningStore
-from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
+from mantle.substrate.learning_protocol import (
+    InvalidLearning,
+    LearningConflict,
+    LearningNotFound,
+    Link,
+    Membership,
+    Node,
+    Space,
+)
 from mantle.substrate.learning_sites_fakes import InMemorySiteStore
 
 ME, THEM = TenantContext(UUID(int=6501)), TenantContext(UUID(int=6502))
@@ -296,3 +307,102 @@ def test_public_html_escapes_every_kind_of_public_text() -> None:
     assert all(escape(value) in page for value in fields)
     assert "示意数值" in page
     assert "<script" not in page and "<img" not in page and "私人数据" not in page
+
+
+OTHER, LOOSE, TODO = (UUID(int=i) for i in range(70, 73))
+
+
+async def points() -> InMemoryLearningStore:
+    """NODE is taught by the final chapter; OTHER is only in the space; TODO is not learned yet."""
+    web = InMemoryLearningStore()
+    await web.save_space(ME, Space(SPACE, "数据库"), NOW)
+    for node, label in ((NODE, "索引"), (OTHER, "B+ 树"), (LOOSE, "别的空间"), (TODO, "待学")):
+        await web.save_node(ME, Node(node, label, "一句话", gist="私人释义"), NOW)
+    for node in (NODE, OTHER):
+        await web.set_membership(ME, Membership(SPACE, node, state="joined"), NOW)
+    await web.set_membership(ME, Membership(SPACE, TODO), NOW)
+    rows = [
+        Link(UUID(int=80), OTHER, NODE, "part", note="私人备注", reason="私人理由"),
+        Link(UUID(int=81), NODE, OTHER, "undecided", status="suggested"),
+        Link(UUID(int=82), NODE, OTHER, "cause", verified=False),
+        Link(UUID(int=83), NODE, OTHER, "ana", status="suggested"),
+        Link(UUID(int=84), NODE, LOOSE, "ex"),
+        Link(UUID(int=85), NODE, TODO, "pre"),
+    ]
+    for row in rows:
+        await web.save_link(ME, row, NOW)
+    return web
+
+
+async def test_only_public_notes_and_confirmed_links_can_be_added() -> None:
+    content, _ = await world()
+    web = await points()
+    await content.save_note(ME, Note(UUID(int=21), SPACE, "私人笔记", "仅自己可见"), NOW)
+    plain = await build_manifest(content, ME, BOOK)
+    # Asking for notes adds nothing while none is public.
+    assert await build_manifest(content, ME, BOOK, Extras(notes=True), web) == plain
+    await content.save_note(ME, Note(UUID(int=22), SPACE, TERM, "可以公开", public=True), NOW)
+    assert await build_manifest(content, ME, BOOK) == plain
+
+    partial = await build_manifest(content, ME, BOOK, Extras(True, "partial"), web)
+    assert partial["notes"] == [{"title": "索引", "body": "可以公开"}]
+    assert partial["map"] == {"nodes": [{"label": "索引", "sense": "一句话"}], "links": []}
+    whole = await build_manifest(content, ME, BOOK, Extras(map="all"), web)
+    assert whole["map"] == {
+        "nodes": [{"label": "B+ 树", "sense": "一句话"}, {"label": "索引", "sense": "一句话"}],
+        "links": [{"src": 0, "dst": 1, "type": "part"}],
+    }
+    assert "私人" not in str(partial) + str(whole)
+
+
+async def test_the_reviewed_choice_is_what_gets_published() -> None:
+    content, sites = await world()
+    web = await points()
+    seen = await preview(content, sites, ME, BOOK, Extras(map="all"), web)
+    with pytest.raises(LearningConflict):
+        await reviewed(content, sites, ME, BOOK, seen.digest)
+    assert await reviewed(content, sites, ME, BOOK, seen.digest, Extras(map="all"), web) == seen
+    assert await sites.sites(ME, BOOK) == []
+    live = await publish(
+        content,
+        sites,
+        ME,
+        BOOK,
+        UUID(int=90),
+        UUID(int=91),
+        NOW,
+        seen.digest,
+        Extras(map="all"),
+        web,
+    )
+    assert live.manifest == seen.manifest
+    page = public_page(live.manifest, NOW)
+    assert "<b>B+ 树</b>：一句话<ul><li>组成 → 索引</li></ul>" in page
+
+
+async def test_a_site_too_large_to_store_is_refused_before_publishing() -> None:
+    content, _ = await world()
+    for i in range(18):
+        note = Note(UUID(int=200 + i), SPACE, f"笔记 {i}", "长" * 20000, public=True)
+        await content.save_note(ME, note, NOW)
+    with pytest.raises(InvalidLearning, match="size"):
+        await build_manifest(content, ME, BOOK, Extras(notes=True))
+    assert await build_manifest(content, ME, BOOK)
+
+
+async def test_exported_pages_link_only_to_each_other() -> None:
+    attack = "../../etc/<script>"
+    content, _ = await world(({"t": "sum", "text": attack},))
+    await content.save_note(ME, Note(UUID(int=21), SPACE, attack, attack, public=True), NOW)
+    manifest = await build_manifest(content, ME, BOOK, Extras(True, "all"), await points())
+    data = static_site(manifest, NOW)
+    assert static_site(manifest, NOW) == data
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        assert archive.testzip() is None
+        files = {name: archive.read(name).decode() for name in archive.namelist()}
+    assert set(files) == {"index.html", "style.css", "chapter-01.html", "notes.html", "map.html"}
+    for name, page in files.items():
+        assert "<script" not in page
+        for target in re.findall(r'(?:href|src)="([^"]*)"', page):
+            assert target in files, name
+    assert 'href="map.html"' in files["notes.html"]

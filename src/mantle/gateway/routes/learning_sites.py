@@ -1,25 +1,29 @@
 """Public learning sites over HTTP (m31 §4.14; L-12).
 
 Publishing and taking down need a recent password check; the public read needs no session and
-returns only the snapshot (finalized chapters, no node ids, unsourced sentences excluded).
+returns only the snapshot (finalized chapters, no node ids, unsourced sentences excluded). Public
+notes and the knowledge map are added only when the owner asks, and are part of the preview. An
+export is the same reviewed content as a zip: nothing is published, and no copy is kept here.
 """
 
+import asyncio
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NoReturn
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource, JsonObject
-from mantle.learning.sites import preview, publish
+from mantle.learning.sites import Extras, MapMode, preview, publish, reviewed
+from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.learning_content import PostgresContentStore
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 from mantle.substrate.learning_sites import PostgresSiteStore, public_site
 
 from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database
-from .learning_site_html import public_page
+from .learning_site_html import public_page, static_site
 
 router = APIRouter(tags=["learning"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -27,7 +31,7 @@ _ERRORS: dict[int | str, dict[str, object]] = {
     403: {"model": ErrorEnvelope, "description": "CSRF verification failed"},
     404: {"model": ErrorEnvelope, "description": "Site unavailable"},
     409: {"model": ErrorEnvelope, "description": "Preview has changed"},
-    422: {"model": ErrorEnvelope, "description": "No finalized chapters to publish"},
+    422: {"model": ErrorEnvelope, "description": "Nothing to publish, or too much for one site"},
 }
 _RW = {"x-mantle-idempotent": False}
 
@@ -36,9 +40,14 @@ class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class PublishBody(_Body):
-    keep_unsourced: Literal[False] = False
+class ReviewedBody(_Body):
     preview_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    notes: bool = False
+    map: MapMode = "none"
+
+
+class PublishBody(ReviewedBody):
+    keep_unsourced: Literal[False] = False
 
 
 class PreviewReply(_Body):
@@ -59,12 +68,31 @@ class PublicReply(_Body):
     published_at: datetime
 
 
-async def _stores(request: Request) -> tuple[PostgresContentStore, PostgresSiteStore]:
+type _Stores = tuple[PostgresContentStore, PostgresSiteStore, PostgresLearningStore]
+
+
+async def _stores(request: Request) -> _Stores:
     database = await identity_database(request)
-    return PostgresContentStore(database), PostgresSiteStore(database)
+    return (
+        PostgresContentStore(database),
+        PostgresSiteStore(database),
+        PostgresLearningStore(database),
+    )
 
 
-Stores = Annotated[tuple[PostgresContentStore, PostgresSiteStore], Depends(_stores)]
+Stores = Annotated[_Stores, Depends(_stores)]
+
+
+def _refuse(error: InvalidLearning) -> NoReturn:
+    message = (
+        "Too much for one site" if str(error) == "size" else "No finalized chapters to publish"
+    )
+    raise MantleError(
+        ErrorCode.VALIDATION_FAILED,
+        message,
+        status_code=422,
+        details={"reason": "size" if str(error) == "size" else "chapters"},
+    ) from None
 
 
 @router.get("/v1/learning/books/{book_id}/site", openapi_extra=_RW, responses=_ERRORS)
@@ -72,7 +100,7 @@ async def site_status(
     book_id: UUID, response: Response, principal: BrowserPrincipal, stores: Stores
 ) -> SiteReply:
     response.headers["Cache-Control"] = "no-store"
-    content, sites = stores
+    content, sites, web = stores
     ctx = principal.tenant()
     try:
         await content.get_book(ctx, book_id)
@@ -93,17 +121,23 @@ async def site_status(
 
 @router.get("/v1/learning/books/{book_id}/site/preview", openapi_extra=_RW, responses=_ERRORS)
 async def preview_site(
-    book_id: UUID, response: Response, principal: BrowserPrincipal, stores: Stores
+    book_id: UUID,
+    response: Response,
+    principal: BrowserPrincipal,
+    stores: Stores,
+    notes: bool = False,
+    map_mode: Annotated[MapMode, Query(alias="map")] = "none",
 ) -> PreviewReply:
     response.headers["Cache-Control"] = "no-store"
+    content, sites, web = stores
     try:
-        view = await preview(*stores, principal.tenant(), book_id)
+        view = await preview(
+            content, sites, principal.tenant(), book_id, Extras(notes, map_mode), web
+        )
     except LearningNotFound:
         raise MantleError(ErrorCode.NOT_FOUND, "Site unavailable", status_code=404) from None
-    except InvalidLearning:
-        raise MantleError(
-            ErrorCode.VALIDATION_FAILED, "No finalized chapters to publish", status_code=422
-        ) from None
+    except InvalidLearning as error:
+        _refuse(error)
     except LearningConflict:
         raise MantleError(
             ErrorCode.STATE_CONFLICT, "Review chapter revisions", status_code=409
@@ -115,7 +149,7 @@ async def preview_site(
 async def publish_site(
     book_id: UUID, body: PublishBody, request: Request, principal: RecentPrincipal, stores: Stores
 ) -> SiteReply:
-    content, sites = stores
+    content, sites, web = stores
     clock: Clock = request.app.state.learning_clock
     ids: IdSource = request.app.state.learning_ids
     try:
@@ -128,13 +162,13 @@ async def publish_site(
             ids(),
             clock.now(),
             body.preview_digest,
+            Extras(body.notes, body.map),
+            web,
         )
     except LearningNotFound:
         raise MantleError(ErrorCode.NOT_FOUND, "Site unavailable", status_code=404) from None
-    except InvalidLearning:
-        raise MantleError(
-            ErrorCode.VALIDATION_FAILED, "No finalized chapters to publish", status_code=422
-        ) from None
+    except InvalidLearning as error:
+        _refuse(error)
     except LearningConflict:
         raise MantleError(ErrorCode.STATE_CONFLICT, "Try again", status_code=409) from None
     chapters = live.manifest.get("chapters")
@@ -144,6 +178,45 @@ async def publish_site(
         path=f"/v1/public/learning/{live.slug}",
         published_at=live.published_at,
         chapters=len(chapters) if isinstance(chapters, list) else 0,
+    )
+
+
+@router.post(
+    "/v1/learning/books/{book_id}/site/export",
+    openapi_extra=_RW,
+    responses={**_ERRORS, 200: {"content": {"application/zip": {}}}},
+    response_class=Response,
+)
+async def export_site(
+    book_id: UUID, body: ReviewedBody, request: Request, principal: RecentPrincipal, stores: Stores
+) -> Response:
+    content, sites, web = stores
+    clock: Clock = request.app.state.learning_clock
+    try:
+        seen = await reviewed(
+            content,
+            sites,
+            principal.tenant(),
+            book_id,
+            body.preview_digest,
+            Extras(body.notes, body.map),
+            web,
+        )
+    except LearningNotFound:
+        raise MantleError(ErrorCode.NOT_FOUND, "Site unavailable", status_code=404) from None
+    except InvalidLearning as error:
+        _refuse(error)
+    except LearningConflict:
+        raise MantleError(ErrorCode.STATE_CONFLICT, "Preview again", status_code=409) from None
+    archive = await asyncio.to_thread(static_site, seen.manifest, clock.now())
+    return Response(
+        archive,
+        media_type="application/zip",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": 'attachment; filename="mantle-site.zip"',
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -157,7 +230,7 @@ async def take_down(
     principal: RecentPrincipal,
     stores: Stores,
 ) -> Response:
-    content, sites = stores
+    content, sites, web = stores
     clock: Clock = request.app.state.learning_clock
     ctx = principal.tenant()
     try:

@@ -54,9 +54,32 @@ function siteBlock(b) {
     default:throw Error();
   }
 }
+const siteLinks={pre:'前置',cause:'因果',part:'组成',ana:'类比',con:'对立',ex:'举例'};
+function siteExtras(m) {
+  let html='';
+  if (m.notes!==undefined) html+=`<section class="lcard"><b>公开笔记 ${m.notes.length} 条</b>${m.notes.map(n=>{
+    siteFields(n,'title','body');
+    return `<h4>${siteText(n.title)}</h4><p>${siteText(n.body)}</p>`;
+  }).join('')}</section>`;
+  if (m.map!==undefined) {
+    siteFields(m.map,'nodes','links');
+    const nodes=m.map.nodes;
+    const links=nodes.map(()=>[]);
+    for (const l of m.map.links) {
+      siteFields(l,'src','dst','type');
+      if (!siteLinks[l.type] || !nodes[l.dst]) throw Error();
+      links[l.src].push(`<li>${siteLinks[l.type]} → ${siteText(nodes[l.dst].label)}</li>`);
+    }
+    html+=`<section class="lcard"><b>知识网 ${nodes.length} 个知识点 · ${m.map.links.length} 条联系</b><ul>${nodes.map((n,i)=>{
+      siteFields(n,'label','sense');
+      return `<li><b>${siteText(n.label)}</b>${n.sense?'：'+siteText(n.sense):''}${links[i].length?`<ul>${links[i].join('')}</ul>`:''}</li>`;
+    }).join('')}</ul></section>`;
+  }
+  return html;
+}
 function sitePreviewHtml(preview) {
   const m=preview.manifest;
-  siteFields(m,'title','desc','chapters');
+  siteFields(m,'title','desc','chapters','notes','map');
   if (typeof preview.preview_digest!=='string' || !/^[a-f0-9]{64}$/.test(preview.preview_digest) ||
       !Array.isArray(m.chapters) || !m.chapters.length) throw Error();
   return `<h2 style="margin:0">${siteText(m.title)}</h2><p class="small muted" style="margin:0">${siteText(m.desc)}</p>
@@ -67,7 +90,7 @@ function sitePreviewHtml(preview) {
           siteFields(s,'title','blocks');
           return `<h4>${siteText(s.title)}</h4>${s.blocks.map(siteBlock).join('')}`;
         }).join('')}</section>`;
-    }).join('')}`;
+    }).join('')}${siteExtras(m)}`;
 }
 function paintSite(p) {
   if (!currentSite(p)) return;
@@ -91,35 +114,43 @@ function paintSite(p) {
           <span class="small muted">当前对外公开 ${p.status.chapters} 章</span>`:''}
         ${p.error?`<p class="small badc" role="alert">${esc(p.error)}</p>`:''}
         ${p.notice?`<p class="small" role="status">${esc(p.notice)}</p>`:''}
-        ${show?`<b>发布前检查</b><ul class="small pubchk">
+        ${show?`<b>附加内容</b><label class="chk"><input type="checkbox" data-site-notes ${p.notes?'checked':''} ${p.confirm?'disabled':off}> 公开笔记</label>
+          <label class="small">知识网 <select class="chip laysel" data-site-map ${p.confirm?'disabled':off}>${
+            [['none','不公开'],['partial','只含已公开章节的知识点'],['all','这个学习空间的全部知识点']].map(([v,t])=>
+              `<option value="${v}" ${p.map===v?'selected':''}>${t}</option>`).join('')}</select></label>
+          <b>发布前检查</b><ul class="small pubchk">
           <li class="ok">定稿章节 ${p.count} 章，已排除标为无出处的句子</li>
-          <li class="ok">私人笔记、批注、知识网和练习记录不公开</li>
+          <li class="ok">${p.notes?'只包含标为「公开」的笔记':'笔记不公开'}，${p.map==='none'?'知识网不公开':'知识网只含名称、一句话含义和已确认的联系'}</li>
+          <li class="ok">批注、练习记录和掌握度不公开</li>
           <li>未自动核验版权、引文出处和改写比例。请检查全文，单处引用不超过两句并附原文链接。</li>
           </ul><label class="chk"><input type="checkbox" data-site-review ${p.checked?'checked':''} ${p.confirm?'disabled':off}>
           我已核对预览和隐私，确认有权公开这些内容</label>`:''}
+        ${show?'<span class="small muted">导出的压缩包可放到自己的网站。Mantle 无法撤回它，需要你自己删除。</span>':''}
         ${p.confirm?`<p class="small badc">${confirming?
           `任何人都能访问这 ${p.count} 章。${live?'重新发布将替换当前公开页，原链接失效。':''}确定发布？`:
           '撤回后，原链接将无法访问。已保存的副本不会被删除。确定撤回？'}</p>
           <div class="ksr">${action('commit',confirming?'确定发布':'确定撤回',true)}${action('cancel','取消')}</div>`:
-          `<div class="ksr">${show?action('publish',live?'重新发布':'发布',true,!p.checked):''}
+          `<div class="ksr">${show?action('publish',live?'重新发布':'发布',true,!p.checked)+action('export','导出静态站',false,!p.checked):''}
             ${live?action('withdraw','撤回发布'):''}${action('refresh','重新预览')}</div>`}
       </div></div>`}</div>`;
   const panel=p.box.querySelector('.pubin');
   if (panel) panel.scrollTop=top;
   p.box.querySelector(p.confirm?'[data-site=cancel]':'[data-site=close]')?.focus({preventScroll:true});
 }
+const sitePick=p=>p.notes || p.map!=='none'?'?notes='+p.notes+'&map='+p.map:'';
+const siteBody=p=>({preview_digest:p.digest,...(p.notes?{notes:true}:{}),...(p.map!=='none'?{map:p.map}:{})});
 async function readSite(p) {
   Object.assign(p,{status:null,loading:true,checked:false,published:false,confirm:null,error:'',notice:'',html:'',digest:null});
   paintSite(p);
   try {
-    const [status,preview]=await Promise.allSettled([API.get(p.path),API.get(p.path+'/preview')]);
+    const [status,preview]=await Promise.allSettled([API.get(p.path),API.get(p.path+'/preview'+sitePick(p))]);
     if (!currentSite(p)) return;
     await learningOwner(p.owner);
     if (!currentSite(p)) return;
     if (status.status!=='fulfilled' || !siteStatusOk(status.value)) throw Error();
     p.status=status.value;
     if (preview.status==='rejected' && preview.reason?.status===422) {
-      p.error='还没有可公开的定稿章节，请先定稿。';
+      p.error=p.notes?'没有可公开的定稿章节，或内容超过 1 MB。可取消公开笔记后重试。':'还没有可公开的定稿章节，请先定稿。';
       return;
     }
     p.html=sitePreviewHtml(preview.value);
@@ -145,7 +176,7 @@ async function saveSite(p) {
       await learningOwner(p.owner);
       if (!currentSite(p)) throw Error();
       try {
-        if (publish) return await API.post(p.path,{preview_digest:digest,keep_unsourced:false});
+        if (publish) return await API.post(p.path,{...siteBody(p),keep_unsourced:false});
         const current=await API.get(p.path);
         if (!currentSite(p)) throw Error();
         if (!current.live || current.slug!==p.status.slug) throw Object.assign(Error(),{status:409});
@@ -174,6 +205,35 @@ async function saveSite(p) {
     paintSite(p);
   }
 }
+async function exportSite(p) {
+  if (!p.checked || !p.digest || !p.html) return;
+  const body=siteBody(p);
+  p.saving=true;p.error=p.notice='';
+  paintSite(p);
+  try {
+    const file=await stepped(async()=>{
+      if (!currentSite(p)) throw Error();
+      await learningOwner(p.owner);
+      if (!currentSite(p)) throw Error();
+      try { return await API.post(p.path+'/export',body) }
+      catch (err) { p.stepping=err.code==='step_up_required'; throw err }
+    });
+    if (!currentSite(p)) return;
+    if (!(file instanceof Blob)) throw Error();
+    const link=Object.assign(document.createElement('a'),{href:URL.createObjectURL(file),download:'mantle-site.zip'});
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),10000);
+    p.notice='已导出静态站。解压后打开 index.html 查看。';
+  } catch (err) {
+    if (err.code!=='cancelled') {
+      if (err.status===409) { p.digest=null;p.html='';p.error='公开内容已变化，请重新预览并核对。'; }
+      else p.error='导出失败，请重试。';
+    }
+  } finally {
+    p.saving=p.stepping=false;
+    paintSite(p);
+  }
+}
 function openLiveSite(bookId) {
   if (!readerId(bookId) || !activeReader(reader) || reader.book.id!==bookId || S.ws!=='learning' ||
       !document.querySelector('[data-live-book]')) return;
@@ -183,13 +243,18 @@ function openLiveSite(bookId) {
   box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.setAttribute('aria-label','公开站');
   const watch=new MutationObserver(()=>{ if (!currentSite(p)) closeLiveSite(p) });
   const p=liveSite={box,watch,reader,book:bookId,owner:LIVE.uid,path:'/v1/learning/books/'+bookId+'/site',
-    origin:document.activeElement,saving:false};
+    origin:document.activeElement,saving:false,notes:false,map:'none'};
   document.body.appendChild(box);
   watch.observe(document.getElementById('main'),{childList:true,subtree:true});
   box.addEventListener('change',e=>{
+    if (e.target.matches('[data-site-notes],[data-site-map]') && !p.confirm && !p.saving && !p.loading && currentSite(p)) {
+      if (e.target.matches('[data-site-notes]')) p.notes=e.target.checked;
+      else p.map=e.target.value;
+      return void readSite(p);
+    }
     if (!e.target.matches('[data-site-review]') || p.confirm || p.saving || !currentSite(p)) return;
     p.checked=e.target.checked;
-    p.box.querySelector('[data-site=publish]').disabled=!p.checked;
+    for (const key of ['publish','export']) p.box.querySelector(`[data-site=${key}]`).disabled=!p.checked;
   });
   box.addEventListener('click',e=>{
     e.stopPropagation();
@@ -201,6 +266,7 @@ function openLiveSite(bookId) {
     if (p.loading) return;
     if (act==='refresh') return void readSite(p);
     if (act==='commit' && e.detail<=1) return void saveSite(p);
+    if (act==='export') return void exportSite(p);
     if (act==='cancel') p.confirm=null;
     else if (act==='publish' && p.checked && p.digest) p.confirm='publish';
     else if (act==='withdraw' && p.status?.live) p.confirm='withdraw';
@@ -225,7 +291,7 @@ document.addEventListener('keydown',e=>{
     if (!p.saving) closeLiveSite(p);
   }
   if (e.key==='Tab') {
-    const controls=p.box.querySelectorAll('button:enabled,input:enabled,a[href],[tabindex="0"]');
+    const controls=p.box.querySelectorAll('button:enabled,input:enabled,select:enabled,a[href],[tabindex="0"]');
     const first=controls[0],last=controls[controls.length-1];
     if (first && (!p.box.contains(document.activeElement) || document.activeElement===(e.shiftKey?first:last))) {
       e.preventDefault();(e.shiftKey?last:first).focus();

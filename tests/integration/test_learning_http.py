@@ -367,8 +367,13 @@ async def test_learning_web_http(
                 note_path, json={"body": "改过的笔记", "version": 1}, headers=mine
             )
             assert changed.status_code == 200 and changed.json()["version"] == 2
+            assert not changed.json()["public"]
+            share = {"public": True, "version": 2}
+            assert (await stranger.patch(note_path, json=share, headers=theirs)).status_code == 404
+            shared = await owner.patch(note_path, json=share, headers=mine)
+            assert shared.json()["public"] and shared.json()["body"] == "改过的笔记"
             assert (await owner.delete(note_path + "?version=1", headers=mine)).status_code == 409
-            assert (await owner.delete(note_path + "?version=2", headers=mine)).status_code == 204
+            assert (await owner.delete(note_path + "?version=3", headers=mine)).status_code == 204
             # Practice: review, Feynman, interview, mastery.
             due = await owner.get(f"/v1/learning/review/due?space={space['id']}")
             assert due.status_code == 200 and due.json()
@@ -1110,6 +1115,10 @@ async def test_learning_web_http(
             )
             assert not (await owner.get(site)).json()["live"]
             publish = {"preview_digest": preview.json()["preview_digest"]}
+            export = site + "/export"
+            assert (await owner.get(preview_path + "?map=everything")).status_code == 422
+            assert (await owner.get(preview_path + "?notes=true&map=all")).status_code == 200
+            assert (await owner.post(export, json=publish, headers=mine)).status_code == 401
             assert (await owner.post(site, json=publish, headers=mine)).status_code == 401
             for client, headers in ((owner, mine), (stranger, theirs)):
                 step = await client.post(
@@ -1124,6 +1133,16 @@ async def test_learning_web_http(
             assert (
                 await owner.post(site, json={"preview_digest": "0" * 64}, headers=mine)
             ).status_code == 409
+            assert (await stranger.post(export, json=publish, headers=theirs)).status_code == 404
+            assert (await owner.post(export, json=publish)).status_code == 403
+            assert (await owner.post(export, json={}, headers=mine)).status_code == 422
+            stale = {"preview_digest": "0" * 64}
+            assert (await owner.post(export, json=stale, headers=mine)).status_code == 409
+            archive = await owner.post(export, json=publish, headers=mine)
+            assert archive.status_code == 200 and archive.content.startswith(b"PK")
+            assert archive.headers["Content-Type"] == "application/zip"
+            assert archive.headers["Cache-Control"] == "no-store"
+            assert not (await owner.get(site)).json()["live"]
             sent = await owner.post(site, json=publish, headers=mine)
             assert sent.status_code == 200
             public = sent.json()["path"]
