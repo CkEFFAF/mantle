@@ -421,8 +421,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;pa
 .pill2.f-open{background:var(--amber-soft);color:var(--amber)}.pill2.f-ok{background:var(--ok-soft);color:var(--ok)}.pill2.bot{background:var(--teal-soft);color:var(--teal)}
 .tag2{font-size:12px;color:var(--muted);padding:0 6px;border-left:1px solid var(--line)}
 .btn.sm2{height:30px;padding:0 10px;font-size:13px;font-weight:500}
-.xcq{container-type:inline-size;min-height:100%}
-.xwrap{min-height:100%;display:flex;flex-direction:column}
+.xcq{container-type:inline-size;min-height:100%;display:flex;flex-direction:column}
+.xwrap{flex:1;min-width:0;display:flex;flex-direction:column}
 .xnav{background:var(--panel);border-bottom:1px solid var(--line2);padding:10px}
 .xbrowse{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--surface);font-size:13px;margin-bottom:8px}
 .xnav:not(.open) .xsearch,.xnav:not(.open) .xfilter,.xnav:not(.open) .xlist{display:none}
@@ -514,7 +514,7 @@ mark.xq{background:var(--hl);color:inherit;border-radius:2px}
 @container (max-width: 460px){.qw .small{display:none}}
 @container (min-width: 660px){
   .xwrap{flex-direction:row;align-items:stretch}
-  .xnav{flex:0 0 250px;border-bottom:0;border-right:1px solid var(--line2);position:sticky;top:0;align-self:flex-start;max-height:100%;height:auto}
+  .xnav{flex:0 0 250px;border-bottom:0;border-right:1px solid var(--line2)}
   .xbrowse{display:none}
   .xnav:not(.open) .xsearch,.xnav:not(.open) .xfilter{display:flex}
   .xnav:not(.open) .xlist{display:block}

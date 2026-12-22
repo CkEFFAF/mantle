@@ -519,6 +519,7 @@ async def test_document_http_and_collaboration(
             ("POST", path),
             ("GET", path + "/" + str(UUID(int=4))),
             ("POST", path + "/" + str(UUID(int=4)) + "/snapshot"),
+            ("PUT", path + "/" + str(UUID(int=4)) + "/text"),
         ):
             assert (await http.request(verb, base + url)).status_code == 401
         alice, bob = await _login_users(migrated_database, server, http)
@@ -598,6 +599,19 @@ async def test_document_http_and_collaboration(
         async with asyncio.timeout(5):
             while (await http.get(base + url, headers=headers)).json()["snapshot_seq"] != 3:
                 await asyncio.sleep(0.05)
+        note = await alice.post(path, {**body, "name": "Note", "text": "# 甲\r\n\r\n乙"})
+        words = path + "/" + note["id"] + "/text"
+        writer = {**headers, CSRF_HEADER: alice.csrf}
+
+        async def put(headers: dict[str, str], seq: int, text: str) -> int:
+            sent = {"seq": seq, "text": text}
+            return (await http.put(base + words, json=sent, headers=headers)).status_code
+
+        assert await put(headers, 0, "x") == 403 and await put(other, 0, "x") == 404
+        assert await put(writer, -1, "x") == 422 and await put(writer, 0, "x" * 200_001) == 422
+        assert await put(writer, 0, "# 甲\n\n丙") == 200 and await put(writer, 0, "x") == 409
+        shown = await http.get(base + "/v1/library/" + note["id"] + "/content", headers=headers)
+        assert shown.text == "# 甲\n\n丙"
     # Restart the actual gateway, retaining only persisted storage and the session cookie.
     async with (
         AsyncClient(trust_env=False) as http,

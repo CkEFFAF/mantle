@@ -89,6 +89,41 @@ async def test_merge_recover_replay_and_concurrent_snapshots(libraries):
             await tx.document(key)
 
 
+async def test_text_is_written_as_a_whole_and_keeps_what_others_did(libraries):
+    lib, other, _ = libraries
+    docs = Documents(lib)
+    item, row = await docs.publish(
+        await docs.create(ROOT, "Note", "markdown", "# 甲😀\n\n旧的一段\n尾")
+    )
+    assert opened(row) == "# 甲😀\n\n旧的一段\n尾" and row.seq == row.snapshot_seq == 0
+    peer = Doc()  # Someone has it open while the text is replaced.
+    peer.apply_update(merged(row))
+
+    async def write(seq, text, service=docs):
+        return await service.write(item.id, seq, text, await service.stage(text.encode()))
+
+    with pytest.raises(Missing):
+        await write(0, "x", Documents(other))
+    saved, row = await write(0, "# 甲😀\n\n新的🚲一段\n尾")
+    assert opened(row) == "# 甲😀\n\n新的🚲一段\n尾" and row.seq == row.snapshot_seq == 1
+    _, blob = await lib.content(item.id)
+    raw = b"".join([chunk async for chunk in await lib.stream(blob, 0, blob.size)])
+    assert raw.decode() == opened(row) and saved.version == 2
+    assert (await write(1, opened(row)))[1].seq == 1  # Nothing changed, nothing is written.
+    with pytest.raises(Conflict):
+        await write(0, "stale")
+    vector = peer.get_state()
+    text = peer.get("body", type=Text)
+    text.insert(len(text), "，补充")
+    row, _ = await docs.update(item.id, peer.get_update(vector))
+    assert opened(row) == "# 甲😀\n\n新的🚲一段\n尾，补充"
+    rich, _ = await docs.publish(await docs.create(ROOT, "Page", "richtext"))
+    with pytest.raises(Invalid):
+        await docs.write(rich.id, 0, "x", await docs.stage(b"x"))
+    with pytest.raises(Invalid):
+        await docs.create(ROOT, "Page 2", "richtext", "x")
+
+
 async def test_compaction_at_200_and_rich_snapshot(libraries):
     lib, _, _ = libraries
     docs = Documents(lib)

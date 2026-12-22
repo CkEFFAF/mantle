@@ -12,13 +12,13 @@ const setup = `
   const LIVE = {on:false,uid:id(1)}
   const hub = 'user:'+LIVE.uid+'/domain:research/project:hub'
   const other = hub.replace(':hub',':other')
-  const fixture = window.fixture = {scope:hub,paths:[],updates:[],links:[],opened:[],bodies:[]}
+  const fixture = window.fixture = {scope:hub,paths:[],writes:[],updates:[],links:[],opened:[],bodies:[]}
   const researchId = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)
   const liveResearchScope = () => fixture.scope
   const liveResearchVariant = key => key===id(10) ? {idea:'light',slug:'rgb'} : null
   const liveResearchOpenVariant = key => fixture.opened.push(key)
   const row = {scope_id:hub,version:1}
-  const docs = [
+  const docs = fixture.docs = [
     {...row,id:id(2),code:'D-01',entry_id:id(12),kind:'domain',bot_onboarding:true,summary:'初步分析'},
     {...row,id:id(3),code:'M-02',entry_id:id(13),kind:'manual',bot_onboarding:false,summary:'实验约定'},
     {...row,id:id(4),code:'D-09',entry_id:id(14),kind:'domain',summary:'private-summary'},
@@ -31,7 +31,7 @@ const setup = `
       const url = new URL(path,'https://mantle.invalid')
       if (url.pathname.startsWith('/v1/research/')) {
         const scope = url.searchParams.get('scope')
-        if (scope===other) return []
+        if (scope===other) return fixture.made ? url.pathname.endsWith('/docs') ? [fixture.made] : [] : []
         if (scope!==hub) throw new Error('scope')
         if (url.pathname==='/v1/research/queue') return {scope_id:hub,revision:0,queued:[],running:[],recent:[]}
         if (url.pathname==='/v1/research/docs') return docs
@@ -45,7 +45,21 @@ const setup = `
         return {...entry,library_item_id:entry.id,snapshot_version_id:id(11),snapshot_seq:2,seq:3}
       throw new Error('unexpected')
     },
+    async req(method,path,body) {
+      fixture.writes.push({method,path,body})
+      return {id:id(40),seq:1}
+    },
     async post(path,body) {
+      if (path!=='/v1/research/lookup') {
+        fixture.writes.push({method:'POST',path,body})
+        if (path==='/v1/documents') return {id:id(40),name:body.name+'.md',seq:0}
+        if (path==='/v1/research/docs') {
+          if (fixture.writes.length===2) throw {status:500}
+          fixture.made = {id:id(41),scope_id:body.scope,version:1,code:'D-01',entry_id:body.entry_id,kind:body.kind,summary:body.summary}
+          return fixture.made
+        }
+        throw new Error('post')
+      }
       fixture.links.push({path,body})
       const items = body.kind==='doc' ? [
         {kind:'variant',id:id(10)}, {kind:'variant',id:id(99)}, {kind:'claim',id:claim.id},
@@ -54,6 +68,7 @@ const setup = `
       return {scope:fixture.invalidLinks?other:hub,operation:'research.backlinks',items}
     },
     async patch(path,body) {
+      if (path.includes('/findings/')) { Object.assign(finding,body,{version:finding.version+1}); return {...finding} }
       fixture.updates.push({path,body})
       if (fixture.updates.length===1) {
         Object.assign(claim,{status:'partial',version:2,note:'另一窗口的说明'})
@@ -82,8 +97,16 @@ const setup = `
   liveQueueBind()
   void liveQueueLoad(hub)
 `
+// The view is a module of its own; here it is installed from its source, without the network.
+const view = read('../src/library-view.js').replace('export function','function') + `
+  const learningResearchPath = '', researchProjects = new Map(), researchRevision = () => true, activateLearning = null
+  let learningRuntime = null
+  libraryLoad = () => { libraryView ??= mountLibrary({API,LIVE,S,libraryChip,libraryTitle,esc,ic,hlq,uiState,toast,researchId,researchRevision,liveResearchScope,
+    liveResearchVariant,researchProjects,activateLearning,library:()=>researchLibrary,learning:()=>learningRuntime,chaptersPath:'',
+    libraryKinds,libraryStates,libraryChecks,libraryTypes,libraryCurrent,libraryKey,libraryDoc,libraryRead,libraryFetch,libraryPaint}) }
+`
 const js = read('../src/app.js').replace('/*@LIVE@*/',()=>
-  read('../src/research-kept.js') + read('../src/research-queue.js')+'\n'+read('../src/research-library.js')+'\n'+setup)
+  read('../src/research-kept.js') + read('../src/research-queue.js')+'\n'+read('../src/research-library.js')+'\n'+view+setup)
 const browser = await chromium.launch({executablePath:process.env.CHROME,headless:true})
 try {
   const page = await browser.newPage({offline:true,serviceWorkers:'block',viewport:{width:1600,height:980}})
@@ -92,7 +115,7 @@ try {
   page.on('pageerror',e=>{ errors.push(e.message); console.error(e.stack) })
   await page.route('**/*',route=>route.abort())
   await page.setContent(shell)
-  await page.addStyleTag({content:read('../src/app.css')})
+  await page.addStyleTag({content:read('../src/app.css') + read('../src/library-view.css')})
   await page.addScriptTag({content:js})
   const panel = page.locator('[data-live-library]')
   const entry = code => panel.locator('.kbi').filter({hasText:code})
@@ -118,7 +141,29 @@ try {
   assert.equal(await panel.locator('.kbi').count(),0)
   await search.fill('')
   await panel.locator('.xbody + section .lk-find').click()
+  assert.equal(await panel.locator('.xbody [data-library-entry]').count(),1)
   assert.match(await panel.locator('.xbody').innerText(), /待解决/)
+  await panel.locator('[data-library-state=verified]').click()
+  assert.equal(await panel.locator('[data-library-state=verified]').getAttribute('aria-pressed'),'true')
+  assert.match(await entry('F-01').innerText(),/已验证/)
+  await panel.locator('[data-kb=edit]').click()
+  const dialog = page.locator('dialog.kbd')
+  await dialog.locator('textarea').fill('# 采样\n\n- 甲\n- **乙** <img src=x>\n\n| 列 | 值 |\n|---|---|\n| a | `b|` |\n\n[站点](https://example.org) [坏](javascript:alert(1)) 见 [[C-03]] 与 [[F-77]]')
+  await dialog.locator('[data-preview]').click()
+  assert.equal(await dialog.locator('.pv li').count(),2)
+  await dialog.getByRole('button',{name:'保存'}).click()
+  await dialog.waitFor({state:'detached'})
+  const text = panel.locator('.xbody')
+  await text.locator('li').first().waitFor()
+  assert.equal(await text.locator('h3').count(),0) // It repeated the title.
+  assert.equal(await text.locator('table td').count(),2)
+  assert.equal(await text.locator('img').count(),0)
+  assert.deepEqual(await text.locator('a').evaluateAll(a=>a.map(x=>x.getAttribute('href'))),['https://example.org'])
+  assert.equal(await text.locator('.lk').count(),1)
+  assert.match(await text.innerText(),/\[\[F-77\]\]/)
+  await panel.locator('[data-kb=only][data-id=claim]').click()
+  assert.equal(await panel.locator('.kbi').count(),1)
+  await panel.locator('[data-kb=only][data-id=all]').click()
   await entry('C-03').click()
   await check('consistent').click()
   await panel.getByRole('alert').waitFor()
@@ -156,8 +201,23 @@ try {
   await page.evaluate(()=>{fixture.switchProject();fixture.resolve()})
   await panel.getByText('当前项目尚无研究资料。').waitFor()
   assert.doesNotMatch(await panel.innerHTML(), /原始正文|光谱文献|采样|提交手册/)
+  assert.equal(await panel.locator('.xnav').isVisible(),false)
+  await panel.locator('[data-kb=new][data-id=manual]').click()
+  await dialog.locator('[data-make=claim]').click()
+  await dialog.locator('[name=statement]').waitFor()
+  await dialog.locator('[data-make=manual]').click()
+  await dialog.locator('[name=name]').fill('提交约定')
+  await dialog.locator('textarea').fill('先查显存')
+  await dialog.getByRole('button',{name:'保存'}).click()
+  await dialog.getByText('没有确认保存，请重试。').waitFor()
+  await dialog.locator('textarea').fill('先查显存。')
+  await dialog.getByRole('button',{name:'保存'}).click()
+  await dialog.waitFor({state:'detached'})
+  assert.deepEqual(await page.evaluate(()=>fixture.writes.map(w=>[w.method,w.path.split('/').at(-1),w.body.text ?? w.body.kind])),
+    [['POST','documents','先查显存'],['POST','docs','manual'],['PUT','text','先查显存。'],['POST','docs','manual']])
+  await panel.locator('.kbi').waitFor()
   assert.deepEqual(errors,[])
-  console.log('PASS research library: snapshots, links, manual, search, conflicts, project isolation')
+  console.log('PASS research library: snapshots, Markdown, forms, links, manual, search, conflicts, project isolation')
 } finally {
   await browser.close()
 }

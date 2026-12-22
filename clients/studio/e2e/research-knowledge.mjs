@@ -10,7 +10,7 @@ const hub = parent+'/project:hub', other = parent+'/project:other'
 const scopes = [hub,other].map((scope,i)=>({
   id:scope,kind:'project',parent_id:parent,status:'active',owner_kind:'user',owner_id:user,title:['光谱研究','代数研究'][i],
 }))
-const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css']])
+const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/library-view.js','library-view.js'],['/studio/library-view.css','library-view.css'],['/studio/app.css','app.css']])
 const origin = 'https://mantle.invalid'
 const fixtures = {
   '/v1/auth/session':{user_id:user,csrf_token:'fixture'},

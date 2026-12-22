@@ -38,7 +38,7 @@ try {
       {...projectRow(parent+'/project:archived'),status:'archived'}],next_cursor:null},
     '/v1/duties':{},
   }
-  const files={'/':'index.html','/studio/app.css':'app.css','/studio/app.js':'app.js'}
+  const files={'/':'index.html','/studio/app.css':'app.css','/studio/app.js':'app.js','/studio/library-view.js':'library-view.js','/studio/library-view.css':'library-view.css'}
   const prefix='/v1/learning/research/'
   let delayed,conflict=false,originFailure=false
   function hold(path) {

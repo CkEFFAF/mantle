@@ -1,9 +1,5 @@
 /* RS-3. A library and all pending reads belong to one visit to one project. */
 let researchLibrary = null;
-const libraryGroups = [
-  ['domain','领域文档','books'], ['finding','发现档案','bulb'],
-  ['claim','论文结论核验','check2'], ['manual','实验手册','manual'],
-];
 const libraryChecks = new Map([
   ['consistent','一致'], ['partial','部分一致'], ['inconsistent','不一致'], ['unverified','未验证'],
 ]);
@@ -31,11 +27,11 @@ function libraryRead(type, row, scope) {
   const base = {id:row.id,type,group:type,code:row.code,version:row.version};
   if (type === 'doc' && ['manual','domain'].includes(row.kind) && researchId(row.entry_id))
     return {...base,group:row.kind,entry:row.entry_id,title:row.kind==='manual'?'实验手册':'领域文档',
-      onboarding:row.bot_onboarding === true,summary:row.summary};
+      onboarding:row.bot_onboarding === true,summary:row.summary || ''};
   if (type === 'finding' && libraryKinds.has(row.kind) && libraryStates.has(row.status))
     return {...base,title:row.title,text:row.body,kind:row.kind,status:row.status};
   if (type === 'claim' && libraryChecks.has(row.status) && typeof row.note === 'string')
-    return {...base,title:row.statement,text:row.note,anchor:row.anchor,status:row.status};
+    return {...base,title:row.statement,text:row.note,anchor:row.anchor,status:row.status,paper:row.paper_kind==='library' && !researchId(row.paper_id) ? row.paper_id : ''};
   throw new Error('entry');
 }
 
@@ -145,6 +141,7 @@ async function librarySnapshot(state,row) {
     row.title = doc.name;
     row.verified = true;
     if (state.selected !== libraryKey(row)) { row.reading = false; return }
+    Object.assign(row,{format:doc.format,seq:doc.seq});
     row.text = await researchDocumentText(doc,row.entry,() => libraryCurrent(state));
     row.stale = doc.snapshot_seq !== doc.seq;
   } catch { row.unavailable = true }
@@ -165,177 +162,36 @@ async function libraryBacklinks(state,row) {
   if (libraryCurrent(state)) libraryPaint();
 }
 
-async function libraryCheck(state,row,status) {
-  if (!libraryCurrent(state) || state.saving || row?.type !== 'claim' ||
-      !libraryChecks.has(status) || status === row.status) return;
-  state.saving = true;
-  state.notice = '';
-  libraryPaint();
-  try {
-    const reply = await API.patch('/v1/research/claims/' + row.id,{version:row.version,status,note:row.text});
-    if (!libraryCurrent(state)) return;
-    const saved = libraryRead('claim',reply,state.scope);
-    if (saved.id !== row.id || saved.version <= row.version || saved.status !== status) throw new Error('claim');
-    state.rows.set(libraryKey(row),saved);
-    state.saving = false;
-    libraryPaint();
-  } catch (error) {
-    if (!libraryCurrent(state)) return;
-    const message = error?.status === 409 ? '核验已被修改，请核对最新状态后重新选择。' :
-      '无法确认核验结果，请核对最新状态。';
-    await libraryFetch(state.scope,state.selected,null,message);
-  }
-}
-
-function libraryBadge(row) {
-  if (row.type === 'claim') {
-    const label = libraryChecks.get(row.status);
-    return `<span class="pill2 ${CST[label]}">${label}</span>`;
-  }
-  if (row.type === 'finding') return `<span class="pill2 ${row.status==='open'?'f-open':row.status==='rejected'?'bad2':'f-ok'}">${libraryKinds.get(row.kind)} · ${libraryStates.get(row.status)}</span>`;
-  return row.onboarding ? '<span class="pill2 bot">bot 入门</span>' : '';
-}
-
-kbList = function () {
-  const state = researchLibrary;
-  if (!libraryCurrent(state) || state.loading || state.error) return '';
-  const q = S.xq.kb.trim().toLowerCase();
-  const rows = [...state.rows.values()].filter(row => [row.code,row.title,row.text,row.anchor,
-    row.verified ? row.summary : '',libraryKinds.get(row.kind),libraryStates.get(row.status),libraryChecks.get(row.status)]
-    .join(' ').toLowerCase().includes(q));
-  return libraryGroups.map(([group,label,icon]) => {
-    const items = rows.filter(row => row.group === group);
-    if (!items.length) return '';
-    return `<div class="kbh">${ic(icon,13)}${label}<span class="num">${items.length}</span></div>` + items.map(row =>
-      `<button class="kbi${state.selected===libraryKey(row)?' on':''}" data-library-entry="${libraryKey(row)}">
-       <span class="kbid">${hlq(row.code,q)}</span><span class="kbt">${hlq(row.title,q)}</span>${libraryBadge(row)}</button>`).join('');
-  }).join('') || '<p class="small muted">没有匹配的内容。</p>';
-};
-
+const libraryTitle = row => libraryDoc(row) ? row.title.replace(/\.md$/i,'') : row.title;
 function libraryChip(row) {
   const style = {claim:'claim',finding:'find',manual:'man',domain:'doc'}[row.group];
-  return `<button class="lk lk-${style}" data-library-entry="${libraryKey(row)}"><span>${esc(row.code)}</span><span class="lsub">${esc(row.title)}</span></button>`;
+  return `<button type="button" class="lk lk-${style}" data-library-entry="${libraryKey(row)}"><span>${esc(row.code)}</span><span class="lsub">${esc(libraryTitle(row))}</span></button>`;
 }
 
-// Private learning references are opt-in. Never merge them into the project
-// backlink feed or carry the response into another selection.
-function libraryCanQueryChapters(state,row) {
-  return LIVE.on && S.ws==='research' && libraryCurrent(state) &&
-    researchProjects.has(state.scope) && row && row===state.rows.get(state.selected) &&
-    (row.group==='domain' || row.group==='finding');
+/* The list, the reader and the forms load with the first library panel (library-view.js). */
+let libraryView = null, libraryWait = null, libraryFailed = false;
+function libraryLoad() {
+  libraryWait ??= import('/studio/library-view.js?v=__KB_TAG__').then(m => m.mountLibrary({API,LIVE,S,libraryChip,libraryTitle,esc,ic,hlq,uiState,toast,
+    researchId,researchRevision,liveResearchScope,liveResearchVariant,researchProjects,activateLearning,
+    library:() => researchLibrary,learning:() => learningRuntime,chaptersPath:learningResearchPath + 'chapters?project_id=',
+    libraryKinds,libraryStates,libraryChecks,libraryTypes,libraryCurrent,libraryKey,libraryDoc,libraryRead,libraryFetch,libraryPaint}))
+    .then(view => { libraryView = view; libraryFailed = false }, () => { libraryWait = null; libraryFailed = true }).then(libraryPaint);
 }
-function libraryChapterLinks(state,row) {
-  if (!libraryCanQueryChapters(state,row)) return '';
-  const q=state.study?.row===row?state.study:null;
-  const links=q?.items?.map((c,i)=>{
-    if (!learningRuntime.bookForChapter(c)) return '';
-    const title=esc(`${c.book_title} · 第 ${c.chapter_idx+1} 章 ${c.chapter_title} · 材料修订 ${c.revision}`);
-    return `<button class="lk lk-doc" data-library-chapter="${i}" title="${title}">${ic('book',13)}<span class="lsub">${title}</span></button>`;
-  }).join('');
-  const status=q?.error || (q?.items?.length && !links) ? '无法读取学习章节，请稍后重试。' :
-    q?.items?.length===0 ? '暂无引用此材料的学习章节。' : q?.items?.length===50 ? '最多显示 50 条' : '';
-  return `<div class="xblrow"><span class="small muted">我的学习</span><div class="lks">
-    <button class="link small" data-library-study ${q?.busy?'disabled':''}>${q?.busy?'正在读取…':q?'重新查询':'查询引用章节'}</button>
-    ${links||''}<span class="small muted" role="status">${status}</span></div></div>`;
-}
-async function libraryChapters(state,row,index) {
-  if (!libraryCanQueryChapters(state,row) || state.study?.busy) return;
-  const open=index!==undefined;
-  const q=open?state.study:{row};
-  if (!q || q.row!==row) return;
-  const item=q.items?.[index], owner=LIVE.uid;
-  state.study=q;
-  q.busy=true;
-  libraryPaint();
-  const active=()=>state.study===q && LIVE.uid===owner && libraryCanQueryChapters(state,row);
-  try {
-    const runtime=await activateLearning();
-    if (!active()) return;
-    if (!runtime.canQueryChapters()) throw Error();
-    await runtime.learningOwner(owner);
-    if (!active()) return;
-    if (open) {
-      const book=item && runtime.bookForChapter(item);
-      if (!book) throw Error();
-      await runtime.openLiveBook(book,item.chapter_idx,item.chapter_id);
-      return;
-    }
-    const items=await API.get(learningResearchPath+'chapters?project_id='+encodeURIComponent(state.scope)+
-      '&kind='+row.type+'&key='+row.id);
-    if (!active()) return;
-    await runtime.learningOwner(owner);
-    if (!active()) return;
-    if (!Array.isArray(items) || items.length>50 || !items.every(c=>researchId(c?.book_id) &&
-        researchId(c.chapter_id) && researchId(c.source_id) && researchRevision(c.revision) &&
-        Number.isSafeInteger(c.chapter_idx) && c.chapter_idx>=0 &&
-        typeof c.book_title==='string' && typeof c.chapter_title==='string')) throw Error();
-    q.items=items;
-  } catch { q.items=[]; q.error=true }
-  finally {
-    q.busy=false;
-    if (active()) libraryPaint();
-  }
-}
-
-function libraryLinks(state,row) {
-  const grouped = new Map();
-  for (const item of row.links || []) {
-    let label = libraryTypes.get(item.kind), html;
-    if (item.kind === 'variant') {
-      const v = liveResearchVariant(item.id);
-      if (!v) continue;
-      html = `<button class="lk lk-var" data-library-variant="${item.id}"><span class="lsub">${esc(v.idea + '/' + v.slug)}</span></button>`;
-    } else if (['doc','finding','claim'].includes(item.kind)) {
-      const target = state.rows.get(item.kind + ':' + item.id);
-      if (!target) continue;
-      html = libraryChip(target);
-    } else html = `<span class="lk"><span class="lsub">${esc(item.code || item.title || item.id.slice(0,8))}</span></span>`;
-    if (!grouped.has(label)) grouped.set(label,new Set());
-    grouped.get(label).add(html);
-  }
-  const links = [...grouped].map(([label,items]) =>
-    `<div class="xblrow"><span class="small muted">${label}</span><div class="lks">${[...items].join('')}</div></div>`).join('');
-  const codes = new Set([...((row.text || '').matchAll(/\[\[\s*([DFMC]-\d{1,4})\s*\]\]/g))].map(match => match[1]));
-  const mentions = [...state.rows.values()].filter(r => r !== row && codes.has(r.code));
-  const message = row.links === false ? '反向链接读取失败，请刷新重试。' : !row.links ? '正在读取…' : '暂无项目内的反向链接。';
-  return (mentions.length ? `<section><h3>文内提及</h3><div class="lks">${mentions.map(libraryChip).join('')}</div></section>` : '') +
-    `<section class="xbl"><h4>${ic('backlink',14)}反向链接</h4>${links || (!row.links && row.links !== false ? uiState('loading','正在读取反向链接…',{compact:true}) : `<p class="small muted">${message}</p>`)}${libraryChapterLinks(state,row)}</section>`;
-}
-
-function libraryDetail(state) {
-  const row = state?.rows.get(state.selected);
-  const refresh = `<button class="btn sm2" data-library-refresh ${state?.loading||state?.saving?'disabled':''}>${ic('refresh',14)}刷新</button>`;
-  const notice = state?.notice ? `<div class="xcta" role="alert">${esc(state.notice)}</div>` : '';
-  if (!row) {
-    const view = !liveResearchScope() ? uiState('pick','请选择科研项目',{icon:'flask'}) :
-      !state || state.loading && !state.rows.size ? uiState('loading','正在读取研究库…',{lines:5}) :
-      state.error ? uiState('error','研究库读取失败，请刷新重试。') :
-      state.rows.size ? uiState('pick','请从列表选择条目。',{icon:'books',hint:'左侧「浏览」按领域文档、发现档案、论文结论核验、实验手册分组。'}) :
-      uiState('empty','当前项目尚无研究资料。',{icon:'books',hint:'研究伙伴读论文、整理实验后会在这里写领域文档与发现；也可以在群聊里让它起草一份领域文档。'});
-    return `<div class="xdoc"><div class="xhead"><h2>研究库</h2>${refresh}</div>${notice}${view}</div>`;
-  }
-  const group = libraryGroups.find(([key]) => key === row.group)[1];
-  const document = libraryDoc(row);
-  const body = !document ? row.text : row.unavailable ? '无法读取已保存的文档快照。' : row.text ?? '正在读取快照…';
-  return `<div class="xdoc" style="overflow-wrap:anywhere"><div class="xcrumb small muted">研究库 / ${group} / ${esc(row.code)}</div>
-    <div class="xhead"><h2>${esc(row.title)}</h2>${libraryBadge(row)}<span class="xhact">
-    ${row.group==='manual' && row.code==='M-04' ? '<button class="btn sm2" data-open-rules="stop">止损规则</button><button class="btn sm2" data-open-rules="auto">自动处理</button>' : ''}${refresh}</span></div>${notice}
-    ${document && row.verified ? `<div class="small muted">${row.stale?'已保存快照 · 有更新尚未生成快照':'已保存快照'}${row.summary?' · '+esc(row.summary):''}</div>` : ''}
-    ${row.anchor?`<p class="small muted">论文位置 · ${esc(row.anchor)}</p>`:''}
-    <div class="xbody" style="white-space:pre-wrap">${esc(body || (document?'空白文档':'暂无说明'))}</div>
-    ${row.type==='claim'?`<div class="seg2" role="group" aria-label="核验状态">${[...libraryChecks].map(([key,label]) =>
-      `<button aria-pressed="${key===row.status}" data-library-check="${key}" ${state.saving?'disabled':''}>${label}</button>`).join('')}</div>`:''}
-    ${libraryLinks(state,row)}</div>`;
-}
+kbList = () => libraryView && libraryCurrent(researchLibrary) ? libraryView.list(researchLibrary) : '';
+const libraryDetail = state => libraryView ? libraryView.detail(state) : `<div class="xdoc">${libraryFailed ?
+  uiState('error','研究库没有加载出来',{action:'<button class="btn sm2" data-library-reload>重试</button>'}) :
+  uiState('loading','正在读取研究库…',{lines:5})}</div>`;
+const libraryBare = state => !!state && !state.rows.size && !state.loading;
 
 function liveLibraryPanel() {
   const state = libraryCurrent(researchLibrary) ? researchLibrary : null;
   return browseShell('kb',kbList(),libraryDetail(state),'搜领域文档、发现、手册、核验')
-    .replace('class="xcq"','class="xcq" data-live-library');
+    .replace('class="xcq"',`class="xcq kbp${libraryBare(state)?' kbare':''}" data-live-library`);
 }
 
 function libraryPaint() {
   for (const panel of document.querySelectorAll('[data-live-library]')) {
+    panel.classList.toggle('kbare',libraryCurrent(researchLibrary) && libraryBare(researchLibrary));
     panel.querySelector('[data-list=kb]').innerHTML = kbList();
     panel.querySelector('.xmain').innerHTML = libraryDetail(libraryCurrent(researchLibrary) ? researchLibrary : null);
   }
@@ -344,8 +200,11 @@ function libraryPaint() {
 
 function liveLibraryBind() {
   const state = researchLibrary, hosts = document.querySelectorAll('[data-live-library]');
-  if (state?.study && (!hosts.length || !libraryCanQueryChapters(state,state.study.row))) state.study=null;
-  if (!hosts.length || !liveResearchScope()) return;
+  if (state?.study && (!hosts.length || !libraryView?.canStudy(state,state.study.row))) state.study=null;
+  if (!hosts.length) return;
+  if (!libraryView && !libraryFailed) libraryLoad();
+  for (const panel of hosts) panel.onclick = libraryClick;
+  if (!liveResearchScope()) return;
   if (!libraryCurrent(state)) {
     if (liveResearchScope().startsWith('user:' + LIVE.uid + '/domain:research/project:')) void libraryFetch(liveResearchScope());
     return;
@@ -354,19 +213,19 @@ function liveLibraryBind() {
   const row = state.rows.get(state.selected);
   if (row && row.links === undefined) void libraryBacklinks(state,row);
   if (row && libraryDoc(row) && !row.reading) { row.reading = true; void librarySnapshot(state,row) }
-  for (const panel of hosts) panel.onclick = event => {
-    const button = event.target.closest('button');
-    if (!button || button.disabled || !libraryCurrent(state)) return;
-    const {libraryRefresh,libraryCheck:status,libraryEntry,libraryVariant} = button.dataset;
-    if (button.hasAttribute('data-library-study') || button.hasAttribute('data-library-chapter'))
-      return void libraryChapters(state,row,button.dataset.libraryChapter);
-    if (libraryRefresh !== undefined) return void libraryFetch(state.scope,state.selected);
-    if (status) return void libraryCheck(state,row,status);
-    if (libraryVariant && liveResearchVariant(libraryVariant)) return liveResearchOpenVariant(libraryVariant);
-    if (!state.rows.has(libraryEntry)) return;
-    state.selected = libraryEntry;
-    state.notice = '';
-    S.browse.kb = false;
-    renderMain();
-  };
+}
+
+function libraryClick(event) {
+  const button = event.target.closest('button'), state = researchLibrary;
+  if (!button || button.disabled) return;
+  const {libraryEntry,libraryVariant} = button.dataset;
+  if (button.hasAttribute('data-library-reload')) { libraryFailed = false; libraryPaint(); return }
+  if (!libraryCurrent(state) || state.loading) return;
+  if (button.hasAttribute('data-library-refresh')) return void libraryFetch(state.scope,state.selected);
+  if (libraryVariant && liveResearchVariant(libraryVariant)) return liveResearchOpenVariant(libraryVariant);
+  if (!state.rows.has(libraryEntry)) return void libraryView?.act(button,state,state.rows.get(state.selected));
+  state.selected = libraryEntry;
+  state.notice = '';
+  S.browse.kb = false;
+  renderMain();
 }

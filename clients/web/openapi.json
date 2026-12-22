@@ -9426,6 +9426,28 @@
         "title": "DocumentTarget",
         "type": "object"
       },
+      "DocumentText": {
+        "additionalProperties": false,
+        "properties": {
+          "seq": {
+            "description": "The revision the text was read from",
+            "minimum": 0.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "text": {
+            "maxLength": 200000,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "text"
+        ],
+        "title": "DocumentText",
+        "type": "object"
+      },
       "DryRunBody": {
         "additionalProperties": false,
         "properties": {
@@ -19861,6 +19883,13 @@
             "minLength": 3,
             "pattern": "^[^\\x00]+$",
             "title": "Scope Id",
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "description": "Markdown to start with",
+            "maxLength": 200000,
+            "title": "Text",
             "type": "string"
           }
         },
@@ -56404,6 +56433,121 @@
           }
         },
         "summary": "Snapshot Document",
+        "tags": [
+          "documents"
+        ],
+        "x-mantle-idempotent": true
+      }
+    },
+    "/v1/documents/{document_id}/text": {
+      "put": {
+        "description": "Replace the Markdown and publish it, unless someone changed the document since.",
+        "operationId": "write_document_v1_documents__document_id__text_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Document Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentText"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Grant or CSRF check failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Resource unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Version, upload or sibling name conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Part too large or quota exceeded"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid input, part or digest"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Storage unavailable"
+          }
+        },
+        "summary": "Write Document",
         "tags": [
           "documents"
         ],

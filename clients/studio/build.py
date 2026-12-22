@@ -174,6 +174,12 @@ def main() -> None:
         text = (ROOT / "src" / name).read_text(encoding="utf-8")
         (DIST / name).write_text(text, encoding="utf-8", newline="\n")
         live = live.replace(mark, tag(text))
+    kb_css = (ROOT / "src/library-view.css").read_text(encoding="utf-8")
+    kb = (ROOT / "src/library-view.js").read_text(encoding="utf-8")
+    kb = lean(kb.replace("__KATEX__", KATEX).replace("__KB_CSS__", tag(kb_css)))
+    (DIST / "library-view.js").write_text(kb, encoding="utf-8", newline="\n")
+    (DIST / "library-view.css").write_text(kb_css, encoding="utf-8", newline="\n")
+    live = live.replace("__KB_TAG__", tag(kb))
     (DIST / "group-chat.css").write_text(chat_css, encoding="utf-8", newline="\n")
     live = live.replace("__CHAT_CSS__", tag(chat_css))
     for name, mark in (

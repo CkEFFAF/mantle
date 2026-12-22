@@ -5,12 +5,12 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.principal import PrincipalKind
 from mantle.files.documents import Documents, Snapshot
-from mantle.substrate.library_protocol import Document, DocumentFormat, Item
+from mantle.substrate.library_protocol import Document, DocumentFormat, Invalid, Item
 from mantle.substrate.protocol import UnitOfWork
 
 from ..authentication import CurrentPrincipal
@@ -18,6 +18,7 @@ from ..idempotency import IdempotentRequest, WriteResponse
 from .library import _ERRORS, _READ, _WRITE, Limit, Name, Scope, Service
 
 router = APIRouter(prefix="/v1/documents", tags=["documents"])
+MAX_TEXT = 200_000
 
 
 class NewDocument(BaseModel):
@@ -25,6 +26,13 @@ class NewDocument(BaseModel):
     scope_id: Scope
     name: Name
     format: DocumentFormat
+    text: str = Field(default="", max_length=MAX_TEXT, description="Markdown to start with")
+
+
+class DocumentText(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    seq: int = Field(ge=0, description="The revision the text was read from")
+    text: str = Field(max_length=MAX_TEXT)
 
 
 class DocumentEntry(BaseModel):
@@ -45,6 +53,10 @@ class DocumentReply(DocumentEntry):
     snapshot_seq: int
     seq: int
     updated_at: datetime
+
+
+def _lines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\x00", "")
 
 
 def _reply(item: Item, row: Document) -> DocumentReply:
@@ -101,13 +113,38 @@ async def create_document(
     request: Request, docs: ServiceDocs, body: NewDocument, idem: IdempotentRequest
 ) -> Response:
     async with request.app.state.library_slots:
-        plan = await docs.create(body.scope_id, body.name, body.format)
+        plan = await docs.create(body.scope_id, body.name, body.format, _lines(body.text))
     return await _publish(docs, plan, idem, body)
 
 
 @router.get("/{document_id}", responses=_ERRORS, openapi_extra=_READ)
 async def open_document(document_id: UUID, docs: ServiceDocs) -> DocumentReply:
     return _reply(*await docs.get(document_id))
+
+
+@router.put(
+    "/{document_id}/text", response_model=DocumentReply, responses=_ERRORS, openapi_extra=_WRITE
+)
+async def write_document(
+    request: Request,
+    document_id: UUID,
+    docs: ServiceDocs,
+    body: DocumentText,
+    idem: IdempotentRequest,
+) -> Response:
+    """Replace the Markdown and publish it, unless someone changed the document since."""
+    text = _lines(body.text)
+    _, row = await docs.get(document_id)
+    if row.format != "markdown":
+        raise Invalid
+    async with request.app.state.library_slots:
+        digest = await docs.stage(text.encode())
+
+    async def commit(work: UnitOfWork | None) -> WriteResponse:
+        reply = _reply(*await docs.write(document_id, body.seq, text, digest, work))
+        return WriteResponse(200, reply.model_dump(mode="json"))
+
+    return await idem.execute(docs.lib.ctx, body.model_dump(mode="json"), commit)
 
 
 @router.post(
