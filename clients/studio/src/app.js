@@ -3164,18 +3164,11 @@ const COLLS=[
  {id:'reading',n:'读书与观影',ic:'book',desc:'读了什么、想读什么、一句话感受',read:'所有接入的 Bot',fields:['名称','类型','状态','感受'],rows:[['《深度学习》','书','在读','第 9 章卷积写得清楚'],['某纪录片','视频','想看','']],tpl:['年度书单']}];
 const CTPL=[['日记 / 情绪','heart'],['健康记录','heart'],['记账','chart'],['投递与面试','briefcase'],['课程与成绩','cap'],['旅行','globe'],['自定义字段','table']];
 /* 收件箱：Bot 从聊天、邮件、文件里捕获的所有东西，统一在这里确认并分发 */
-const INBOX=[{id:'i1',kind:'coll',to:'profile',text:'获得校级一等奖学金（2026.11）',src:'和研究伙伴的对话 · 12/17 22:14',quote:'对了，我拿到校一等奖学金了',by:'pf'},
- {id:'i2',kind:'todo',to:'todo',text:'回复师兄关于数据集的邮件',due:'明天',src:'邮件 · 12/18 09:20',by:'nw'},
- {id:'i3',kind:'event',to:'cal',text:'12/22 14:00 论文讨论',src:'和研究伙伴的对话 · 12/18',quote:'下周二下午两点再讨论一次',by:'sc'},
- {id:'i4',kind:'coll',to:'things',text:'机械键盘 · ¥459 · 保修到 2027-11-11',src:'邮件 · 订单确认',by:'lf'},
- {id:'i5',kind:'goal',to:'g1',text:'里程碑「八股」进展：MySQL 第 1 章考核 90%',src:'学习 · 考核结果',by:'co'},
- {id:'i6',kind:'coll',to:'contacts',text:'妈妈 · 上次联系 12/16 电话',src:'和生活助理的对话 · 12/16',by:'lf'},
- {id:'i7',kind:'memory',to:'memory',text:'讨厌早上 9 点前开会',src:'和日程助手的对话 · 12/12',by:'sc'}];
+const INBOX=[];
 function pfTpls(picked){return ['简历','奖学金申请 · 个人事迹','个人陈述','获奖清单','本月订阅支出','保修清单']}
 function goalAdvice(g){return '日程助手：「完成论文并投稿」还剩 17 天、进度 72%。按现在的速度会晚 3 天；建议把消融实验排到这周末，并把周二的论文讨论提前。'}
 function weekText(){return '第 34 轮 mR@50 到 26.47；八股 MySQL 第 1 章考核 90%；运动 2 次。卡在：消融实验排不上 GPU。'}
 function vReadOpts(c){return `<option>${c.read}</option><option>所有接入的 Bot</option><option>只有我</option>`}
-function inOpts(it){return [['todo','待办'],['cal','日程'],['g1','目标：秋招'],['memory','记忆'],...COLLS.map(c=>[c.id,'集合：'+c.n])]}
 const IK={todo:['待办','check2'],event:['日程','cal'],coll:['集合','table'],goal:['目标进展','flagS'],memory:['记忆','brain']};
 /* 例程：触发 + 步骤 + 执行者 + 监督 + 输出。AI 热点、台账、日报都是例程 */
 const STEPK={collect:['收集','download','--accent'],filter:['筛选','filter','--violet'],device:['设备操作','monitor','--teal'],generate:['生成','wand','--accent'],write:['写入','table','--ok'],confirm:['等你确认','hand','--amber'],send:['发送','send','--rose']};
@@ -3197,13 +3190,18 @@ const TRIGK={time:['定时','clock'],event:['事件','bolt'],cond:['条件','eye
 const STK={ok:['正常','run'],wait:['等你确认','f-open'],draft:['草稿待确认','f-open'],idle:['未开始',''],off:['已关闭','']};
 S.life.coll=S.life.coll||'profile';S.life.rt=S.life.rt||'ledger';S.life.rtView='run';
 /* 收件箱面板 */
-PANEL_EXTRA.inbox=()=>{const by=k=>INBOX.filter(i=>i.kind===k).length;
-  return `<div class="pad inbx"><div class="pfh"><div><h2 style="margin:0">收件箱</h2><p class="small muted" style="margin:2px 0 0">Bot 从聊天、邮件、文件、各工作面里捕获的东西都先到这里。你确认放到哪里，Bot 会学你的习惯，以后少问。</p></div><button class="btn sm2" data-act="toast" data-msg="原型：捕获规则：每种东西从哪里来、怎么识别、默认放哪、哪些直接入库不用问">${ic('sliders',14)}捕获规则</button></div>
-   <div class="tchips">${Object.entries(IK).map(([k,[n,i]])=>`<span class="tchip nob" aria-pressed="true">${ic(i,12)} ${n} ${by(k)}</span>`).join('')}</div>
-   <ul class="inl">${INBOX.map(it=>{const [kn,ki]=IK[it.kind];return `<li><span class="ink">${ic(ki,15)}</span><span class="inm"><b>${esc(it.text)}</b>${it.quote?`<q>${esc(it.quote)}</q>`:''}<small class="muted">${av(it.by,1)} ${BOT[it.by].n} · ${esc(it.src)}</small></span>
-     <label class="sr-only" for="to-${it.id}">放到</label><select id="to-${it.id}" class="field inTo">${inOpts(it).map(([v,n])=>`<option value="${v}" ${v===it.to?'selected':''}>${n}</option>`).join('')}</select>
-     <span class="inb"><button class="btn primary sm2" data-act="inOk" data-id="${it.id}">放进去</button><button class="iconbtn sm" data-act="inNo" data-id="${it.id}" aria-label="不要">${ic('x',13)}</button></span></li>`}).join('')||'<li class="muted">都处理完了</li>'}</ul>
-   <p class="small muted">直接入库、不用问的：日历邀请、你自己说「记一下」的东西、学习考核结果。其余都先到这里。</p></div>`};
+PANEL_EXTRA.inbox=()=>{
+  const {filter,notice,footer,busy,retry,ready}=inboxState();
+  const by=k=>INBOX.filter(i=>i.kind===k).length;
+  const items=INBOX.filter(i=>!filter||filter===i.kind);
+  const empty=notice||(filter?'这类都处理完了':'都处理完了');
+  return `<div class="pad inbx"><div class="pfh"><div><h2 style="margin:0">收件箱</h2><p class="small muted" style="margin:2px 0 0">Bot 从聊天、邮件、文件、各工作面里捕获的东西都先到这里。你确认放到哪里，Bot 会学你的习惯，以后少问。</p></div><button class="btn sm2" data-in-rules ${ready&&!busy?'':'disabled'}>${ic('sliders',14)}捕获规则</button></div>
+   <div class="tchips">${Object.entries(IK).map(([k,[n,i]])=>`<button class="tchip nob" data-in-kind="${k}" aria-pressed="${!filter||filter===k}">${ic(i,12)} ${n} ${by(k)}</button>`).join('')}</div>
+   <ul class="inl">${items.map(it=>`<li><span class="ink">${ic(IK[it.kind][1],15)}</span><span class="inm"><b>${esc(it.text)}</b>${it.quote?`<q>${esc(it.quote)}</q>`:''}<small class="muted">${it.by?av(it.by,1)+' '+esc(BOT[it.by].n)+' · ':''}${esc(it.src)}</small></span>
+     <label class="sr-only" for="to-${esc(it.id)}">放到</label><select id="to-${esc(it.id)}" class="field inTo"><option value="${it.to}">${esc(it.destination())}</option></select>
+     <span class="inb"><button class="btn primary sm2" data-act="inOk" data-id="${esc(it.id)}" ${busy?'disabled':''}>放进去</button><button class="iconbtn sm" data-act="inNo" data-id="${esc(it.id)}" aria-label="不要" ${busy?'disabled':''}>${ic('x',13)}</button></span></li>`).join('')||`<li class="muted" role="status">${esc(empty)}${retry?'<button class="btn sm2" data-in-retry>重试</button>':''}</li>`}</ul>
+   ${footer?`<p class="small muted">${esc(footer)}</p>`:''}</div>`;
+};
 /* 集合面板 */
 PANEL_EXTRA.vault=()=>{const c=COLLS.find(x=>x.id===S.life.coll)||COLLS[0];const pend=COLLS.reduce((n,x)=>n+x.rows.filter(r=>r[4]).length,0);
   return `<div class="pad pfl"><div class="pfh"><div><h2 style="margin:0">集合</h2><p class="small muted" style="margin:2px 0 0">你自己的数据表。Bot 从聊天、邮件、文件里往里记（先进收件箱），按权限读取；任何集合都能拿来生成文档、设到期提醒。</p></div><span style="display:flex;gap:6px"><button class="btn sm2" data-act="vNew">${ic('plus',14)}新集合</button><button class="btn primary sm2" data-act="pfGen">${ic('wand',14)}用数据生成文档</button></span></div>
@@ -3260,10 +3258,6 @@ WS.daily.convs.find(c=>c.id==='pf').st='收件箱里 2 条等你放进集合';
 /* 事件 */
 document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b)return;const L=S.life;
   switch(b.dataset.act){
-   case 'inOk':{const i=INBOX.findIndex(x=>x.id===b.dataset.id);const it=INBOX[i];const to=document.getElementById('to-'+it.id).value;INBOX.splice(i,1);
-     const c=COLLS.find(x=>x.id===to);if(c){const row=c.fields.map((_,j)=>j===1?it.text:j===0?'—':'');row[4]=0;row[5]=it.src+'，已确认';c.rows.unshift(row)}if(to==='todo')TODOS.unshift({id:Date.now(),t:it.text,due:it.due||'今天',pri:2,src:it.src,done:false});if(to==='cal')EVTS.push({d:'2026-12-22',t:'14:00',title:'论文讨论',k:'meet',by:'rp'});
-     renderMain();renderSide();toast('已放进'+(c?'集合「'+c.n+'」':{todo:'待办',cal:'日历',memory:'记忆',g1:'目标进展'}[to]));break}
-   case 'inNo':{INBOX.splice(INBOX.findIndex(x=>x.id===b.dataset.id),1);renderMain();renderSide();toast('已丢弃，Bot 以后少记这类');break}
    case 'vSel':L.coll=b.dataset.id;renderMain();break;
    case 'vNew':L.vNew=!L.vNew;renderMain();break;
    case 'vTpl':{const n=b.dataset.n;COLLS.push({id:'c'+Date.now(),n,ic:'table',desc:'刚创建 · 字段由 Bot 按你的描述生成，可改',read:'只有我',fields:n==='投递与面试'?['公司','岗位','投递日期','状态']:['日期','内容','备注'],rows:[],tpl:[]});L.coll=COLLS[COLLS.length-1].id;L.vNew=false;renderMain();toast('已创建集合「'+n+'」；Bot 会从聊天里识别相关内容放进收件箱');break}

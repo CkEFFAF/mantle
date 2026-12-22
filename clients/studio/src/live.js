@@ -163,7 +163,7 @@ liveShell();
 /* ---------- 真实数据层 · 第 2 期：个人日常（日历、待办、目标、日标记、一句话添加） ----------
  * 后端：/v1/daily/*（0053）。没有任何个人数据时保留原型示例作为体验教程；有了第一条真实数据就整体切换。
  */
-const DAILY = { on: false, real: false, caps: null, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai', todos: new Map(), events: new Map(), goals: new Map(), range: null };
+const DAILY = { on: false, real: false, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai', todos: new Map(), events: new Map(), goals: new Map(), range: null };
 const SAMPLE = { evts: EVTS.slice(), todos: TODOS.slice(), goals: GOALS.slice(), marks: Object.assign({}, MARKS) };
 const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const hm = d => d.toTimeString().slice(0, 5);
@@ -191,15 +191,15 @@ function monthRange() {
 async function liveDaily() {
   const [from, to] = monthRange();
   const q = 'from=' + from + '&to=' + to + '&tz=' + encodeURIComponent(DAILY.tz);
-  const [cal, todos, goals, caps] = await Promise.all([
+  const [cal, todos, goals] = await Promise.all([
     API.get('/v1/daily/calendar?' + q).catch(() => null), API.get('/v1/daily/todos?state=all&limit=300').catch(() => null),
-    API.get('/v1/daily/goals?tz=' + encodeURIComponent(DAILY.tz)).catch(() => null), API.get('/v1/daily/captures?limit=200').catch(() => null),
+    API.get('/v1/daily/goals?tz=' + encodeURIComponent(DAILY.tz)).catch(() => null),
   ]);
   if (!cal || !todos || !goals) return;   // 后端未就绪：保留示例
   DAILY.on = true; DAILY.range = [from, to];
   const colls = await API.get('/v1/daily/collections').catch(() => null);
   VAULT.list = colls || [];
-  DAILY.real = DAILY.real || cal.events.length + todos.length + goals.length + cal.marks.length + (caps?.length || 0) + VAULT.list.length > 0;
+  DAILY.real = DAILY.real || cal.events.length + todos.length + goals.length + cal.marks.length + INBOX.length + VAULT.list.length > 0;
   if (!DAILY.real) { render(); return }
   DAILY.events = new Map(cal.events.map(e => [e.id, e])); DAILY.todos = new Map(todos.map(t => [t.id, t])); DAILY.goals = new Map(goals.map(g => [g.id, g]));
   EVTS.length = 0;
@@ -220,64 +220,59 @@ async function liveDaily() {
   if (GOALS.length && !GOALS.some(g => g.id === S.life.goal)) S.life.goal = GOALS[0].id;
   for (const k of Object.keys(MARKS)) delete MARKS[k];
   for (const m of cal.marks) MARKS[m.day] = [m.labels[0], MARK_COLOR[m.labels[0]] || '--accent'];
-  if (caps) mapCaptures(caps);
   await liveVault();
   render();
 }
-/* 收件箱（0054）：Bot 捕获的东西等你确认；放进去 = accept，不要 = dismiss */
-const CAP_KIND = { todo: 'todo', event: 'event', goal_progress: 'goal', memory: 'memory', row: 'coll' };
-const CAP_TO = { todo: 'todo', event: 'cal', goal_progress: 'goal', memory: 'memory', row: 'coll' };
-function capWho(botId) {
-  if (botId && LIVE.keyOf[botId]) return LIVE.keyOf[botId];
-  const archivist = LIVE.bots.find(b => b.slug === 'archivist');
-  return archivist && LIVE.keyOf[archivist.id] ? LIVE.keyOf[archivist.id] : 'sc';
+/* D-02. Keep the panel and sidebar count scoped to this visit to 个人日常. */
+let inboxSpace, inboxController, inboxError, inboxVisit = 0;
+function inboxState() {
+  return inboxController?.state || {
+    notice: inboxError || (LIVE.on && !inboxSpace ? '请在个人日常工作面打开收件箱' : '正在读取收件箱…'),
+    retry: !!inboxError,
+  };
 }
-function mapCaptures(caps) {
-  DAILY.caps = new Map(caps.map(c => [c.id, c]));
-  INBOX.length = 0;
-  for (const c of caps) {
-    const at = c.created_at ? new Date(c.created_at) : null;
-    const when = at ? (at.getMonth() + 1) + '/' + at.getDate() + ' ' + hm(at) : '';
-    INBOX.push({ id: c.id, kind: CAP_KIND[c.kind], to: CAP_TO[c.kind], text: c.text, quote: c.quote || '',
-      src: [c.source?.label || '对话', when].filter(Boolean).join(' · ') + (c.trust === 'untrusted' ? ' · 外部来源' : ''),
-      by: capWho(c.bot_id), _cap: true });
+async function startInbox(space) {
+  const uid = LIVE.uid, visit = ++inboxVisit;
+  const current = () => visit === inboxVisit && LIVE.uid === uid && S.ws === 'daily' && inboxSpace === space &&
+    LIVE.spaces?.daily === space && !space.hidden;
+  try {
+    const { mount } = await import('/studio/daily-inbox.js?v=__DAILY_INBOX_TAG__');
+    if (!current()) return;
+    inboxController = mount({ API, uid, current, esc, ic, toast, DAILY, INBOX, VAULT,
+      bots: LIVE.bots.filter(b => space.bot_ids.includes(b.id)), keys: LIVE.keyOf,
+      repaint() { renderSide(); renderMain() },
+      changed() { DAILY.real = true; void liveDaily() },
+    });
+    await inboxController.refresh();
+  } catch {
+    if (current()) { inboxError = '收件箱未加载'; renderMain() }
   }
 }
-const _inOptsProto = inOpts;
-inOpts = function (it) {
-  if (!it._cap) return _inOptsProto(it);
-  const c = DAILY.caps.get(it.id);
-  if (c?.kind === 'row') {
-    const coll = VAULT.list.find(x => x.key === c.proposal.collection || x.id === c.proposal.collection);
-    return [['coll', '集合：' + (coll ? coll.name : c.proposal.collection)]];
+const beforeInboxSide = renderSide;
+renderSide = function () {
+  const row = LIVE.on && S.ws === 'daily' && LIVE.spaces?.daily;
+  const space = row && !row.hidden && row.scope_id === 'user:' + LIVE.uid + '/domain:daily' ? row : null;
+  if (inboxSpace !== space) {
+    inboxController?.stop();
+    INBOX.length = 0;
+    inboxController = inboxError = null;
+    inboxSpace = space;
+    if (space) void startInbox(space);
   }
-  if (c?.kind === 'goal_progress') {
-    const g = DAILY.goals.get(c.proposal.goal_id);
-    return [['goal', '目标：' + (g ? g.title.slice(0, 12) : '进展')]];
-  }
-  return [[CAP_TO[c?.kind] || 'todo', { todo: '待办', event: '日程', memory: '记忆' }[c?.kind] || '待办']];
+  beforeInboxSide();
 };
 document.addEventListener('click', e => {
-  const b = e.target.closest('[data-act="inOk"],[data-act="inNo"]'); if (!b || !DAILY.caps) return;
-  const c = DAILY.caps.get(b.dataset.id); if (!c) return;
+  const b = e.target.closest('.inbx :is([data-in-rules],[data-in-kind],[data-in-retry],[data-act="inOk"],[data-act="inNo"])');
+  if (!b) return;
   e.stopImmediatePropagation();
-  if (b.dataset.act === 'inNo') {
-    dailyThen(API.post('/v1/daily/captures/' + c.id + '/dismiss', { version: c.version }), '已丢弃');
-    return;
+  if (inboxController) void inboxController.click(b);
+  else if (inboxSpace && inboxError && b.hasAttribute('data-in-retry')) {
+    inboxError = null; renderMain(); void startInbox(inboxSpace);
   }
-  const where = { todo: '待办', event: '日历', goal_progress: '目标进展', memory: '记忆', row: '集合' }[c.kind];
-  dailyThen(API.post('/v1/daily/captures/' + c.id + '/accept', { version: c.version, tz: DAILY.tz }).then(r => {
-    toast('已放进' + where);
-    if (r.suggest_rule && c.bot_id) {
-      const name = BOT[capWho(c.bot_id)]?.n || 'Bot';
-      setTimeout(() => {
-        if (confirm(`${name} 记的${where}你已经连续收下 3 次。以后自动收下？（随时可以在捕获规则里关掉）`))
-          API.post('/v1/daily/route-rules', { match: { kind: c.kind, bot_id: c.bot_id }, action: 'auto_accept' })
-            .then(() => toast('好的，以后自动收下'), () => toast('没成功，下次再问'));
-      }, 300);
-    }
-  }));
 }, true);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') void inboxController?.resume();
+});
 async function dailyThen(work, okText) {
   try { await work; if (okText) toast(okText); DAILY.real = true; await liveDaily() }
   catch (err) { toast(err.status === 409 ? '这条刚被改过，已刷新' : '没成功：' + (err.code || err.message)); liveDaily() }
@@ -332,7 +327,11 @@ renderTop = function () {
   chip.innerHTML = `${ic('clock', 15)}<b style="font-weight:500">${hm(new Date(next.starts_at))} ${esc(next.title)}</b><span class="muted">${mins >= 60 ? Math.floor(mins / 60) + ' 小时 ' + (mins % 60) + ' 分后' : mins + ' 分钟后'}</span>`;
 };
 liveDaily();
-setInterval(() => { if (DAILY.on && document.visibilityState === 'visible') liveDaily() }, 60000);
+setInterval(() => {
+  if (document.visibilityState !== 'visible') return;
+  void inboxController?.refresh();
+  if (DAILY.on) liveDaily();
+}, 60000);
 
 /* ---------- 真实数据层 · 第 4 期：集合（0055）----------
  * 你自己的表：模板建表、加行 / 改行、确认 Bot 记下的行、编辑字段、谁能读。

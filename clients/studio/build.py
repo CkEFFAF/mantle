@@ -108,6 +108,9 @@ def main() -> None:
     access += "\n" + (ROOT / "src/memory-spaces.js").read_text(encoding="utf-8")
     access += "\n" + (ROOT / "src/memory-governance.js").read_text(encoding="utf-8")
     session = (ROOT / "src/settings-session.js").read_text(encoding="utf-8")
+    inbox = (ROOT / "src/daily-inbox.js").read_text(encoding="utf-8") + "\n" + session
+    (DIST / "daily-inbox.js").write_text(inbox, encoding="utf-8", newline="\n")
+    live = live.replace("__DAILY_INBOX_TAG__", tag(inbox))
     access += "\n" + session
     (DIST / "memory-access.js").write_text(access, encoding="utf-8", newline="\n")
     channels = (ROOT / "src/channels.js").read_text(encoding="utf-8") + "\n" + session
