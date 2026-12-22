@@ -153,6 +153,8 @@ function liveStopsPanel() {
       <span class="small muted">${esc(stopRange(row.applies_to))} · v${row.version}</span>
     </div>
     <div class="bopts">
+      ${s.removing===row.id?`<span class="small">删除后不可恢复</span><button class="link" data-stop-action="keep" ${busy?'disabled':''}>取消</button><button class="link" style="color:var(--rose)" data-stop-action="remove" ${busy?'disabled':''}>确认删除</button>`:
+        `<button class="link" data-stop-action="ask" ${busy||s.draft?'disabled':''}>删除</button>`}
       <button class="link" data-stop-action="edit" ${busy||s.draft?'disabled':''}>编辑</button>
       <label class="switch" title="${row.enabled?'停用规则':'启用规则'}"><input type="checkbox" data-stop-action="toggle"
         role="switch" aria-checked="${row.enabled}" aria-label="${esc(row.code)} 止损规则" ${row.enabled?'checked':''}
@@ -236,6 +238,30 @@ async function stopWrite(s,row,changes) {
     if (stopCurrent(s)) stopRepaint();
   }
 }
+// The version shown on screen goes with the delete, so a rule changed elsewhere survives it.
+async function stopRemove(s,row) {
+  s.saving = true;
+  s.notice = '';
+  stopRepaint();
+  try {
+    await API.req('DELETE',stopPath+'/'+row.id+'?version='+row.version);
+    if (!stopCurrent(s)) return;
+    s.rows = s.rows.filter(r=>r.id!==row.id);
+    s.notice = '已删除 '+row.code+'。';
+  } catch (err) {
+    if (!stopCurrent(s)) return;
+    if (err.status===409 || err.status===404) {
+      s.notice = '规则已变化，未删除。请核对最新列表。';
+      s.saving = false;
+      await stopReload(s);
+    } else if (err.status===403 || err.status===401) s.notice = '没有删除权限，请确认登录状态和项目权限。';
+    else { s.notice = '无法确认是否删除，请刷新并核对列表后再操作。'; s.failed = true }
+  } finally {
+    s.removing = null;
+    s.saving = false;
+    if (stopCurrent(s)) stopRepaint();
+  }
+}
 function stopInput(event) {
   const s = liveStops, field = event.target;
   if (!stopCurrent(s) || !s.draft || s.saving || s.loading || s.draft.conflict ||
@@ -271,6 +297,9 @@ document.addEventListener('click',event=>{
   const id = btn.closest('[data-stop-id]')?.dataset.stopId;
   const row = s.rows.find(r=>r.id===id);
   if (!row) return;
+  if (action==='ask' || action==='keep') { s.removing = action==='ask' ? id : null; s.notice = ''; stopRepaint(); return }
+  if (action==='remove' && s.removing===id) { void stopRemove(s,row); return }
+  s.removing = null;
   if (action==='edit') stopEdit(s,row);
   if (action==='toggle') void stopWrite(s,row,{enabled:!row.enabled});
 });

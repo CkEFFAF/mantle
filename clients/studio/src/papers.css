@@ -6,7 +6,7 @@
 .prow{position:relative;width:100%;display:grid;gap:4px;padding:12px 14px 14px;text-align:left;border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow:hidden;transition:border-color .12s,box-shadow .12s}
 .prow:hover{border-color:var(--accent-line);box-shadow:0 4px 14px var(--shadow)}.prow b{font-size:15px;line-height:1.45;font-weight:600;overflow-wrap:anywhere}
 .prmeta{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:2px}
-.prbar{position:absolute;left:0;right:0;bottom:0;height:3px;background:linear-gradient(90deg,var(--accent) var(--p),transparent var(--p))}
+.prbar{position:absolute;left:14px;right:14px;bottom:5px;height:3px;border-radius:2px;background:linear-gradient(90deg,var(--accent) var(--p),var(--line2) var(--p))}
 .plist section{margin-bottom:20px}.plist section h3{font-size:15px;margin:0 0 8px}
 [data-papers] .nitem{width:100%;text-align:left;border-left:3px solid var(--k,var(--line))}[data-papers] .nitem:hover{border-color:var(--k,var(--accent-line))}
 .nqr{display:flex;gap:6px;align-items:flex-start}.nqr .nq,button.nq{margin:0;flex:1;text-align:left}

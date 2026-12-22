@@ -81,7 +81,11 @@ async def test_rule_conflicts_and_tenant_isolation(rules: RuleStore) -> None:
         await rules.save_rule(ME, rule, NOW, expected=1)
     with pytest.raises(RuleNotFound):
         await rules.delete_rule(THEM, rule.id)
-    await rules.delete_rule(ME, rule.id)
+    with pytest.raises(RuleConflict):
+        await rules.delete_rule(ME, rule.id, expected=1)
+    with pytest.raises(RuleNotFound):
+        await rules.delete_rule(THEM, rule.id, expected=2)
+    await rules.delete_rule(ME, rule.id, expected=2)
     with pytest.raises(RuleNotFound):
         await rules.get_rule(ME, first.id)
     assert await rules.rules(ME, SCOPE) == []

@@ -126,7 +126,7 @@ function renderTop(){
     <div style="display:flex;align-items:center;gap:8px;font-weight:700;font-size:16px;letter-spacing:-.01em;padding-right:6px">
       <span style="width:24px;height:24px;border-radius:7px;background:var(--accent);color:var(--on-accent);display:inline-flex;align-items:center;justify-content:center;font-size:13px">M</span>Mantle
     </div>
-    <div class="crumb"><h1>${esc(w.title)}</h1><span class="muted small">${esc(w.name)}</span>${LIVE.on?automationSlot(S.ws,'top'):''}</div>${S.ws==='learning'?learnTop():''}
+    <div class="crumb"><h1>${esc(w.title)}</h1><span class="muted small">${esc(w.name)}</span>${LIVE.on?automationSlot(S.ws,'top'):''}</div>${S.ws==='daily'&&LIVE.on&&DAILY.on&&!DAILY.real?'<span class="pill2" data-sample title="添加第一条自己的内容后，示例会全部换成你的数据">示例内容</span>':''}${S.ws==='learning'?learnTop():''}
     <button class="chip nextchip" data-act="ws" data-ws="daily" ${LIVE.on?'hidden':''}>${LIVE.on?'':`${ic('clock',15)}<b style="font-weight:500">14:00 组会</b><span class="muted">40 分钟后</span>`}</button>
     <div class="top-right">
       <select id="laySel" class="chip laysel" aria-label="切换布局">${Object.keys(PRESETS[S.ws]).map(n=>`<option ${S.layName[S.ws]===n?'selected':''}>${n}</option>`).join('')}${S.layName[S.ws]==='自定义'?'<option selected>自定义</option>':''}</select>

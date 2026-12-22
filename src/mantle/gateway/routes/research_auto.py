@@ -322,9 +322,14 @@ async def update_rule(
 
 
 @router.delete("/auto/rules/{rule_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
-async def delete_rule(rule_id: UUID, principal: BrowserPrincipal, service: Service) -> Response:
+async def delete_rule(
+    rule_id: UUID,
+    principal: BrowserPrincipal,
+    service: Service,
+    version: Annotated[int | None, Query(ge=1, le=2_147_483_647)] = None,
+) -> Response:
     try:
-        await service.store.delete_rule(principal.tenant(), rule_id)
+        await service.store.delete_rule(principal.tenant(), rule_id, expected=version)
     except _HANDLED as error:
         _fail(error)
     return Response(status_code=204)

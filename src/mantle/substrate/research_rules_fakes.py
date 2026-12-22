@@ -68,9 +68,15 @@ class InMemoryRuleStore:
         self._rules[key] = saved
         return saved
 
-    async def delete_rule(self, ctx: TenantContext, rule_id: UUID) -> None:
-        if self._rules.pop((ctx.user_id, rule_id), None) is None:
+    async def delete_rule(
+        self, ctx: TenantContext, rule_id: UUID, *, expected: int | None = None
+    ) -> None:
+        old = self._rules.get((ctx.user_id, rule_id))
+        if old is None:
             raise RuleNotFound
+        if expected is not None and old.version != expected:
+            raise RuleConflict(old.version)
+        del self._rules[ctx.user_id, rule_id]
 
     async def docs(self, ctx: TenantContext, scope_id: str) -> list[ResearchDoc]:
         rows = [

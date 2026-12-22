@@ -27,6 +27,7 @@ const first = {id:id(11),scope_id:hub,code:'R1',version:1,rule:{op:'nonfinite',m
   applies_to:{}, enabled:false,doc_id:null,updated_at:null}
 const rows = new Map([[hub,[first]],[other,[]]])
 const errors = [], writes = [], lists = []
+const removals = []
 let hold = false, resume, conflict = false, wrongScope = false, deny = false, badReceipt = false
 const browser = await chromium.launch({executablePath:process.env.CHROME,headless:true})
 try {
@@ -91,6 +92,16 @@ try {
       if (found.version!==body.version) return reply({error:{code:'version_conflict'}},409)
       Object.assign(found,{...body,version:found.version+1})
       return reply(found)
+    }
+    if (method==='DELETE' && p.startsWith(path+'/')) {
+      const version=Number(u.searchParams.get('version')), project=rows.get(hub)
+      const at=project.findIndex(row=>p===path+'/'+row.id)
+      removals.push(version)
+      if (at<0) return reply({error:{code:'not_found'}},404)
+      if (removals.length===1) project[at].version++
+      if (project[at].version!==version) return reply({error:{code:'version_conflict'}},409)
+      project.splice(at,1)
+      return route.fulfill({status:204})
     }
     if (method!=='GET' || p.startsWith(path)) errors.push(method+' '+p)
     return reply([])
@@ -190,6 +201,23 @@ try {
   wrongScope=false
   await action('refresh').click()
   await row.waitFor()
+
+  // Deleting asks first and sends the version on screen: a rule changed elsewhere survives.
+  const last=panel.locator('[data-stop-id]').last(), total=await panel.locator('[data-stop-id]').count()
+  const doomed=await last.getAttribute('data-stop-id'), gone=panel.locator('[data-stop-id="'+doomed+'"]')
+  const press=k=>gone.locator('[data-stop-action="'+k+'"]').click()
+  await press('ask')
+  await press('keep')
+  assert.deepEqual(removals,[])
+  await press('ask')
+  await press('remove')
+  await panel.getByText('规则已变化，未删除。请核对最新列表。').waitFor()
+  assert.equal(await panel.locator('[data-stop-id]').count(),total)
+  await press('ask')
+  await press('remove')
+  await gone.waitFor({state:'detached'})
+  assert.equal(removals.length,2)
+  assert.equal(removals[1],removals[0]+1)
 
   // A late response from the original project cannot change the empty one.
   hold=true

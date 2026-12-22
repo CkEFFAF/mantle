@@ -80,6 +80,11 @@ try {
       primary.enabled=request.postDataJSON().enabled
       return reply(primary)
     }
+    if(endpoint==='rules/'+id(7) && method==='DELETE') {
+      if(url.searchParams.get('version')!=='1') return reply({},409)
+      rules.splice(rules.findIndex(row=>row.id===id(7)),1)
+      return route.fulfill({status:204})
+    }
     if(endpoint==='rules/defaults' && method==='POST' && scope===hub) {
       rules.push({...templates.disk,template:'disk',id:id(7),scope_id:hub,enabled:true,
         version:1,cooldown_s:0,max_per_day:50})
@@ -154,6 +159,15 @@ try {
   await templatesPane.getByText('所有模板均已安装。').waitFor()
   assert.equal(await action(templatesPane,'确认安装').count(),0)
   await action(templatesPane,'收起').click()
+  const extra=area.locator('[data-ra-rule="'+id(7)+'"]'), before=writes.length
+  await action(extra,'删除').click()
+  await action(extra,'取消').click()
+  assert.equal(writes.length,before)
+  await action(extra,'删除').click()
+  await action(extra,'确认删除').click()
+  await area.getByText('规则已删除。').waitFor()
+  assert.equal(await extra.count(),0)
+  assert.deepEqual([writes.length,writes.at(-1).method],[before+1,'DELETE'])
 
   wrongScope=true
   await action(area,'刷新').click()
@@ -181,7 +195,7 @@ try {
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
   assert.doesNotMatch(await area.innerText(),/卡住|磁盘满|命中|private-/)
   assert.deepEqual(errors,[])
-  assert.equal(writes.length,6)
+  assert.equal(writes.length,7)
   console.log('PASS Studio automation: previews, history, confirmations, CAS, defaults, project isolation')
 } finally {
   release()

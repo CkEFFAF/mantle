@@ -43,7 +43,8 @@ _R_SET = (
 )
 _R_VER = "SELECT version FROM public.research_stop_rules WHERE owner_id=$1 AND id=$2"
 _R_DEL = (
-    "DELETE FROM public.research_stop_rules WHERE owner_id=$1 AND id=$2 RETURNING scope_id,version"
+    "DELETE FROM public.research_stop_rules WHERE owner_id=$1 AND id=$2"
+    " AND ($3::integer IS NULL OR version=$3) RETURNING scope_id,version"
 )
 
 _D = "id,scope_id,entry_id,code,kind,bot_onboarding,priority,revision,summary,version,revised_at"
@@ -200,11 +201,13 @@ class PostgresRuleStore(ResearchChanges):
         return _rule(row)
 
     @tenant_query
-    async def delete_rule(self, ctx: TenantContext, rule_id: UUID) -> None:
+    async def delete_rule(
+        self, ctx: TenantContext, rule_id: UUID, *, expected: int | None = None
+    ) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
-            row = await conn.fetchrow(_R_DEL, ctx.user_id, rule_id)
+            row = await conn.fetchrow(_R_DEL, ctx.user_id, rule_id, expected)
             if row is None:
-                raise RuleNotFound
+                raise await _conflict(conn, _R_VER, ctx.user_id, rule_id)
             await audit_change(
                 self._db,
                 conn,

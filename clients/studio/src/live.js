@@ -1102,7 +1102,7 @@ function dutyOutline(c) {
     <button class="btn primary sm2" data-act="dutyApprove" data-id="${c.id}" data-version="${c.version}" ${pending ? 'disabled' : ''}>${pending ? '等待 Bot 提交大纲' : writer ? '批准大纲，开始写' : '批准大纲'}</button></div></div>`;
 }
 function dutyForge() {
-  if (!DUTY.assigned || DUTY.failed) return `<div class="empty">${DUTY.failed ? '加载分工失败，请重新打开' : '正在加载分工'}</div>`;
+  if (!DUTY.assigned || DUTY.failed) return DUTY.failed ? uiState('error','加载分工失败，请重新打开') : uiState('loading','正在加载分工',{lines:5});
   const b = DUTY.books.find(book => book.id === S.bk.job);
   const chapters = DUTY.detail?.book.id === b?.id ? DUTY.detail?.chapters || [] : [];
   const team = dutyTeam();
@@ -1110,11 +1110,11 @@ function dutyForge() {
     `<button aria-pressed="${book.id === b?.id}" data-act="fgJob" data-id="${book.id}">${esc(book.title)} <span class="small muted">${DUTY_STATE[book.status] || '—'}</span></button>`).join('')}</div>
     ${b ? `<div class="fghead">${coverSvg(b,70)}<div><b class="fgt">${esc(b.title)}</b><p class="small muted">${DUTY_STATE[b.status] || '—'}</p></div>
       ${chapters.some(readableChapter) ? `<button class="btn primary sm2" data-act="bkOpen" data-id="${esc(b.id)}" data-read>阅读已生成章节</button>` : ''}</div>` : ''}
-    <ol class="lanes">${ROLES.map(([r,n,d]) => {
+    <ol class="lanes">${ROLES.map(([r,n,d], lane) => {
       const task = DUTY.tasks.find(t => t.duty === DUTY_ROLES[r] && ((b && t.subject.space_id === b.space_id) ||
         chapters.some(c => c.id === t.subject.chapter_id)));
       const state = task?.status === 'running' ? 'run' : task?.status === 'done' ? 'done' : 'queue';
-      return `<li class="lane ${state}"><span class="lnum">${state === 'done' ? ic('check',14) : state === 'run' ? '<span class="dotpulse"></span>' : ''}</span>
+      return `<li class="lane ${state}"><span class="lnum">${state === 'done' ? ic('check',14) : state === 'run' ? '<span class="dotpulse"></span>' : lane + 1}</span>
         <div class="lmain"><div class="row"><b>${n}</b><span class="pill2">${DUTY_STATE[task?.status] || (team[r] ? '已分配' : '未分配')}</span>
         <label class="agsel"><span class="sr-only">${n}由谁做</span><select data-act="fgAgent" data-r="${r}">${dutyOptions(team[r])}</select></label></div>
         <p class="small muted">${d}</p>${r === 'outline' ? chapters.filter(c => c.status === 'outline').map(dutyOutline).join('') : ''}</div></li>`;
