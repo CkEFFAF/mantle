@@ -22,7 +22,9 @@ async function liveReportLoad(scope) {
 
 function liveReportRequest(scope, period, generate) {
   if (!scope || scope !== liveResearchScope() || !['this', 'last'].includes(period)) return;
-  const state = { scope, period, phase: generate ? 'generating' : 'loading', report: null };
+  // The same week's report stays readable while it is read again.
+  const prior = liveReportState.scope === scope && liveReportState.period === period ? liveReportState.report : null;
+  const state = { scope, period, phase: generate ? 'generating' : 'loading', report: prior };
   liveReportState = state;
   liveReportPaint();
   state.pending = liveReportFetch(state, generate);
@@ -127,7 +129,7 @@ function liveReportContent() {
     </div>
     <span class="small muted">尚未关联项目群聊，可复制后手动发送。</span>
     <div class="rep" style="overflow-wrap:anywhere" aria-busy="${!!busy}">
-      ${message ? '<span role="status" class="small muted">' + message + '</span>' : liveReportSections(report.body)}
+      ${message ? '<span role="status" class="small muted">' + message + '</span>' : ''}${report ? liveReportSections(report.body) : ''}
     </div>`;
 }
 

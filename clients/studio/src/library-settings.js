@@ -13,7 +13,7 @@ const message=e=>({403:'此操作未获授权，请重新打开设置。',404:'�
   413:'超过容量或分块限制。',422:'文件名或上传内容不符合要求。',429:'操作频繁，请稍后再试。'}[e?.status]||'资料库暂不可用，请重试。');
 const more=(key,label)=>`<button type="button" class="link small" data-files="${key}">${label}</button>`;
 
-export function mount(root,{active,uid,workspace,API,esc,mgH,ic}) {
+export function mount(root,{cache,active,uid,workspace,API,esc,mgH,ic}) {
   const personal='user:'+uid,scope=workspace?.scope_id??personal;
   const dest=!workspace?personal:workspace.hub_id?.startsWith(scope+'/project:')?workspace.hub_id:null;
   let expired=false,seq=0,busy=false,filter='all',page,selection,versions=[],cursor=null;
@@ -66,14 +66,14 @@ export function mount(root,{active,uid,workspace,API,esc,mgH,ic}) {
   function say(note) {
     if (current()) root.querySelector('[role=status]').textContent=note;
   }
-  async function load(append=false,note='') {
+  async function load(append=false,note='',force=true) {
     const id=++seq,start=append?page?.next_cursor:null;
-    if (!append) {page=selection=null;render('正在读取资料库…')}
     const params=new URLSearchParams({source:filter,limit:'50'});
     if (workspace) params.set('workspace_id',workspace.id);
     if (start) params.set('cursor',start);
-    try {
-      const data=await session.get(endpoint+'/overview?'+params);
+    const path=endpoint+'/overview?'+params;
+    if (!append) {selection=null;if (!cache.has(path)) {page=null;render('正在读取资料库…')}}
+    const paint=data=>{
       if (!current() || seq!==id) return;
       if (data?.workspace_id!==(workspace?.id??null) || data.source!==filter ||
         !count(data.files) || !count(data.size) || !count(data.attachments) || data.attachments>data.files ||
@@ -81,6 +81,10 @@ export function mount(root,{active,uid,workspace,API,esc,mgH,ic}) {
         !shown(data.items,false,data.next_cursor) || !data.items.every(r=>valid(r)&&(!start || r.id>start))) throw Error();
       page={...data,items:append?[...page.items,...data.items]:data.items};
       render(note);
+    };
+    try {
+      if (append) paint(await session.get(path));
+      else await cache.swr(path,()=>session.get(path),paint,{force,root,active:()=>current() && seq===id,verify:session.verify});
     } catch(e) {
       if (current() && seq===id) render([note,message(e)].filter(Boolean).join(' '));
     }
@@ -166,7 +170,7 @@ export function mount(root,{active,uid,workspace,API,esc,mgH,ic}) {
     const b=e.target.closest('button');
     if (!b || b.disabled || busy || !current()) return;
     const key=b.dataset.files,f=b.dataset.source;
-    if (['all','up','chat'].includes(f)) {filter=f;void load();return}
+    if (['all','up','chat'].includes(f)) {filter=f;void load(false,'',false);return}
     if (key==='pick') root.querySelector('input[type=file]').click();
     else if (key==='retry') void load();
     else if (key==='next' && page?.next_cursor) void load(true);
@@ -176,5 +180,5 @@ export function mount(root,{active,uid,workspace,API,esc,mgH,ic}) {
       if (row) void expand(row);
     }
   };
-  return load();
+  return load(false,'',false);
 }

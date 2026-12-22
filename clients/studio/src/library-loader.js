@@ -13,7 +13,7 @@ SEC.library=()=>{
     try {
       if (!uid || (filter && (!workspace?.id || workspace.scope_id!=='user:'+uid+'/domain:'+filter))) throw Error();
       const {mount}=await import('/studio/library-settings.js?v=__LIBRARY_TAG__');
-      if (active()) mount(root,{active,uid,workspace,API,esc,mgH,ic});
+      if (active()) mount(root,{cache:settingsCache.section(uid,'library',filter||'all'),active,uid,workspace,API,esc,mgH,ic});
     } catch {
       if (active()) root.textContent='资料库暂不可用，请重新打开。';
     }

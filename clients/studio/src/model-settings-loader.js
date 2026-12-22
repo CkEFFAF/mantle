@@ -11,7 +11,7 @@ function liveModelsSection() {
     try {
       const { mountModels } = await import('/studio/model-settings.js?v=__MODEL_SETTINGS_TAG__');
       if (!active()) return;
-      const detach = mountModels({root, owner, active, live:LIVE, mgH, av, ic, esc});
+      const detach = mountModels({cache:settingsCache.section(owner,'models','all'), root, owner, active, live:LIVE, mgH, av, ic, esc});
       modelSettings.detach = () => { detach(); modelSettings.detach = null };
     } catch {
       if (active()) root.textContent = '模型设置加载失败，请重新打开。';

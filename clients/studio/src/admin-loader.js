@@ -19,9 +19,10 @@ function liveAdminSection() {
       const denied=()=>{
         if (!active()) return;
         LIVE.me={...LIVE.me,is_admin:false};
+        settingsCache.drop(uid+':admin:');
         renderMgmt();
       };
-      const dispose=mount(root,{active,uid,API,stepUp,esc,ic,mgH,srow,sgroup,denied});
+      const dispose=mount(root,{cache:settingsCache.section(uid,'admin','all'),active,uid,API,stepUp,esc,ic,mgH,srow,sgroup,denied});
       adminSettings.detach=()=>{adminSettings.detach=null;dispose()};
     } catch {
       if (active()) root.textContent='实例管理暂不可用，请重新打开。';

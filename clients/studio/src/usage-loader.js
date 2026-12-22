@@ -13,7 +13,7 @@ SEC.usage=()=>{
     try {
       if (!uid || (filter && !workspace?.id)) throw Error();
       const {mount}=await import('/studio/usage.js?v=__USAGE_TAG__');
-      if (active()) mount(root,{active,uid,workspace,API,esc,mgH,spaces:Object.values(LIVE.spaces||{}),bots:LIVE.bots||[]});
+      if (active()) mount(root,{cache:settingsCache.section(uid,'usage',filter||'all'),active,uid,workspace,API,esc,mgH,spaces:Object.values(LIVE.spaces||{}),bots:LIVE.bots||[]});
     } catch {
       if (active()) root.textContent='用量暂不可用，请重新打开。';
     }

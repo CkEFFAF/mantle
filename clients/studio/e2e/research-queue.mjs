@@ -53,7 +53,7 @@ const bridge = `
   liveQueueBind(); liveQueueBind();
   fixture.load();
 `
-const js = read('../src/app.js').replace('/*@LIVE@*/', () => read('../src/research-queue.js') + bridge)
+const js = read('../src/app.js').replace('/*@LIVE@*/', () => read('../src/research-kept.js') + read('../src/research-queue.js') + bridge)
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless:true })
 try {
   const page = await browser.newPage({offline:true, serviceWorkers:'block', viewport:{width:1400,height:900}})

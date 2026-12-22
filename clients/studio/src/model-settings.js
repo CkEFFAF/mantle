@@ -21,7 +21,7 @@ const button = (action, text, extra='') => `<button type="button" class="btn sm2
 const pending = (name, text='待定') => `<label class="v5f"><span>${name}</span><input class="field" disabled value="${text}"></label>`;
 
 export function mountModels(ctx) {
-  const {root, owner, live, esc, av, mgH, ic} = ctx;
+  const {root, owner, cache, live, esc, av, mgH, ic} = ctx;
   let revision = 0, drawer = null, busy = false, tab = 'cloud', stopped = false;
   let accounts = [], catalog = [], profiles = null, limits = null, usage = [], local = null;
   const probes = new Map();
@@ -69,16 +69,18 @@ export function mountModels(ctx) {
     try { const result = await api.get(path); return Array.isArray(result) ? result : null }
     catch (err) { if (err.status === 401) throw err; return null }
   }
-  async function load(note='') {
+  async function load(note='', force=true) {
     const n = ++revision;
     close();
-    root.innerHTML = '<p class="small muted" role="status">正在读取模型配置…</p>';
+    if (force ? !accounts.length : !cache.has('all')) root.innerHTML = '<p class="small muted" role="status">正在读取模型配置…</p>';
     try {
-      await api.session();
-      const [rows, models, routes, budgets, cards] = await Promise.all([
-        api.get('/v1/providers'),api.get('/v1/models'),optional('/v1/routing'),
-        optional('/v1/usage/limits'),optional('/v1/usage/cards'),
-      ]);
+      await cache.swr('all', async () => {
+        await api.session();
+        return Promise.all([
+          api.get('/v1/providers'),api.get('/v1/models'),optional('/v1/routing'),
+          optional('/v1/usage/limits'),optional('/v1/usage/cards'),
+        ]);
+      }, ([rows, models, routes, budgets, cards]) => {
       if (!fresh(n)) return;
       if (!Array.isArray(rows) || !rows.every(accountValid) ||
           new Set(rows.map(a=>a.id)).size !== rows.length || !Array.isArray(models)) throw Error();
@@ -89,7 +91,9 @@ export function mountModels(ctx) {
       usage = cards || [];
       local = null;
       render(note);
+      }, {force, lock:force, root, active:() => fresh(n), verify:api.session});
     } catch (err) {
+      if (err.status === 401) cache.drop();
       if (!fresh(n)) return;
       root.innerHTML = '<p role="alert"></p>' + button('refresh','重新读取');
       root.querySelector('p').textContent = (note ? note + ' · ' : '') +
@@ -485,6 +489,6 @@ export function mountModels(ctx) {
       }
     });
   };
-  void load();
+  void load('', false);
   return detach;
 }

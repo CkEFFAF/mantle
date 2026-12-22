@@ -1559,3 +1559,6 @@ li.ust-li:hover{background:none}
 }
 /* Room to scroll the last buttons clear of 小墨, which floats over the bottom right corner. */
 @media (min-width:761px){.gbody.scroll::after{content:"";display:block;flex:none;height:88px}}
+[data-cache-note]{margin-left:auto;white-space:nowrap}[data-cache-note].bad{color:var(--rose)}[data-cache-note]:not(:empty)+.mgsearch{margin-left:0}
+[aria-busy=true][inert]{opacity:.6;transition:opacity .15s .2s}
+@media (max-width:760px){[data-cache-note]:not(.bad){display:none}.mgtop{flex-wrap:wrap}[data-cache-note].bad{order:9;flex-basis:100%;margin:0}}

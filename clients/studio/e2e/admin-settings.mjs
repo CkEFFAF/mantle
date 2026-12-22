@@ -1,4 +1,5 @@
 // Offline settings checks. No network, browser UI, credentials or device access.
+import { emptySection } from './settings-cache.mjs'
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -62,7 +63,7 @@ const API={
 const open=async()=>{
   dispose?.();
   root.hidden=false;
-  dispose=mount(root,{...base,API,stepUp:()=>{step++;return verify()},denied:()=>deny++,
+  dispose=mount(root,{cache:emptySection(dom.window),...base,API,stepUp:()=>{step++;return verify()},denied:()=>deny++,
     sgroup:(_,body)=>body,srow:(name,detail,actions)=>name+detail+actions});
   await tick();
 };

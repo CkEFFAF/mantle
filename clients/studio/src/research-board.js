@@ -42,14 +42,18 @@ function boardSync() {
 }
 async function boardFetch(state,selected) {
   const serial = ++state.serial;
-  state.error = ''; state.busy = true; state.widgets = null; state.updated = '';
+  state.error = ''; state.busy = true;
+  if (state.current?.id !== selected) state.widgets = null;
   liveBoardPaint();
   try {
     const list = await API.get('/v1/research/boards?scope=' + encodeURIComponent(state.scope));
     if (!boardValid(state) || serial !== state.serial) return;
     if (!Array.isArray(list) || list.some(b => b.scope_id !== state.scope || !researchId(b.id))) throw new Error();
     state.boards = list;
-    const board = state.current = list.find(b => b.id === selected) || list[0];
+    const board = list.find(b => b.id === selected) || list[0];
+    // Old figures stay until the new ones are in, unless the board itself is another one.
+    if (board?.id !== state.current?.id || board?.revision !== state.current?.revision) state.widgets = null;
+    state.current = board;
     if (!board) return;
     const result = await API.post('/v1/research/boards/' + board.id + '/refresh');
     if (!boardValid(state) || serial !== state.serial) return;
@@ -173,7 +177,7 @@ function liveBoardPanel() {
   if (!current) {
     const make = liveResearchScope() && state && !state.busy ? `<button class="btn sm2" data-board-new>${ic('plus',14)}新建看板</button>` : '';
     const view = !liveResearchScope() ? uiState('pick','请选择科研项目',{icon:'flask'}) :
-      !state || state.busy ? uiState('loading','正在读取看板…',{lines:4}) :
+      !state || state.busy && !state.widgets ? uiState('loading','正在读取看板…',{lines:4}) :
       state.error ? uiState('error',state.error) :
       uiState('empty','这个项目还没有看板',{icon:'chart',hint:'看板把运行曲线、基线对比和指标卡放在一起。点右上角「新建看板」从模板开始。'});
     return shell(`<div class="btool"><b>实验看板</b>${refresh}${make}</div>${view}`);
@@ -212,7 +216,7 @@ function liveBoardPanel() {
     <select aria-label="选择对比基线" data-board-base ${lock || state.error || !choices?'disabled':''}>
       <option value="">${selected && !baselines.some(b=>b.id===selected)?'当前基线不可用':'不使用基线'}</option>${choices}</select>
     <button class="btn sm2" data-board-manage>基线登记</button>${[...shortcuts.values()].join('')}</div>
-    ${state.error?`<p role="alert">${esc(state.error)}</p>`:state.busy?'<p role="status">正在读取指标…</p>':''}
+    ${state.error?`<p role="alert">${esc(state.error)}</p>`:state.busy && !state.widgets?'<p role="status">正在读取指标…</p>':''}
     ${tiles.length?`<div class="tiles">${tiles.join('')}</div>`:''}${charts.join('')}`);
 }
 function liveBoardBind() {

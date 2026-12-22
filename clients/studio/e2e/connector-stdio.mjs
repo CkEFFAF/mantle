@@ -1,4 +1,5 @@
 // Run the built connector module in memory with a stubbed account and device inventory.
+import { emptySection } from './settings-cache.mjs'
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -56,7 +57,7 @@ const change=(key,value)=>{
 };
 const submit=async()=>{get('[data-discover]').click();await setImmediate();};
 try {
-  mount(root,options);
+  mount(root,{cache:emptySection(dom.window),...options});
   await setImmediate();
   action('add');
   assert.deepEqual(calls,[base]);
@@ -112,7 +113,7 @@ try {
   action('close');
   const fresh=root.cloneNode(false);
   root.replaceWith(fresh);
-  mount(fresh,options);
+  mount(fresh,{cache:emptySection(dom.window),...options});
   await setImmediate();
   fresh.querySelector('[data-connector-action="open"]').click();
   await setImmediate();

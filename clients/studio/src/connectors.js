@@ -26,7 +26,7 @@ function parseConnector(value,expected) {
   return value;
 }
 
-export function mount(root,{ws,active,API,spaces,esc,ic,mgH,sgroup,srow}) {
+export function mount(root,{cache,ws,active,API,spaces,esc,ic,mgH,sgroup,srow}) {
   const workspaces=Object.values(spaces||{}).filter(row=>isId(row.id));
   const workspaceId=spaces?.[ws]?.id;
   let rows=null, detail=null, changes=null, adding=false, busy=false, confirmDelete=false;
@@ -175,10 +175,12 @@ export function mount(root,{ws,active,API,spaces,esc,ic,mgH,sgroup,srow}) {
     }
   }
 
-  async function load() {
-    const response=await API.get(base);
-    if (!Array.isArray(response?.items)) throw Error();
-    rows=response.items.map(item=>parseConnector(item));
+  function load(force=true) {
+    return cache.swr('list',()=>API.get(base),(response,{stale})=>{
+      if (!Array.isArray(response?.items)) throw Error();
+      rows=response.items.map(item=>parseConnector(item));
+      if (stale) paint();
+    },{force,root,active});
   }
 
   function replace(value,id) {
@@ -362,7 +364,7 @@ export function mount(root,{ws,active,API,spaces,esc,ic,mgH,sgroup,srow}) {
       if (adding) root.querySelector('input[name="name"]')?.focus();
       return;
     }
-    if (action==='reload') return void run(load);
+    if (action==='reload') return void run(()=>load());
     if (action==='open' && isId(target.dataset.id)) {
       const id=target.dataset.id;
       if (!rows.some(row=>row.id===id && (ws==='all'||row.workspaces.includes(workspaceId)))) return;
@@ -418,5 +420,5 @@ export function mount(root,{ws,active,API,spaces,esc,ic,mgH,sgroup,srow}) {
       });
     }
   });
-  void run(load);
+  void run(()=>load(false));
 }

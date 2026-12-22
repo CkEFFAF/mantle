@@ -46,3 +46,20 @@ function prefetchSettings(section) {
     idle(() => { prefetchSettings('account'); prefetchSettings('models') });
   }, true);
 }
+/* 学习、论文模块：指针停在工作面或面板标签上时预取，点开即用。只取脚本，不读数据。 */
+{
+  const warm = href => {
+    if (!LIVE.on || settingsPrefetched.has(href) || !settingsPrefetchAllowed()) return;
+    settingsPrefetched.add(href);
+    document.head.append(Object.assign(document.createElement('link'), {rel:'modulepreload', href}));
+  };
+  const chunk = el => el.dataset.ws === 'learning' || learningPanels.has(el.dataset.pid) ? '/studio/learning-surface-__LEARNING_TAG__.js' :
+    ['paper','notes'].includes(el.dataset.pid) ? '/studio/papers.js?v=__PAPERS_TAG__' : '';
+  const over = e => {
+    const el = e.target?.closest?.('.ws-list [data-ws],.rail-ws[data-ws],.gtab[data-pid]'), href = el && chunk(el);
+    if (href) warm(href);
+  };
+  document.addEventListener('pointerover', over, {passive:true});
+  document.addEventListener('focusin', over);
+  document.addEventListener('touchstart', over, {passive:true});
+}

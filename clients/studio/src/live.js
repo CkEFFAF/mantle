@@ -9,25 +9,35 @@ S.pending = []; S.tasks = [];
 const API = {
   async session() {
     if (LIVE.csrf) return LIVE.csrf;
+    const boot = window.MANTLE_SESSION; window.MANTLE_SESSION = null;
+    const first = boot && await boot;
+    if (LIVE.csrf) return LIVE.csrf;
+    if (first?.csrf_token && !LIVE.uid) { LIVE.csrf = first.csrf_token; LIVE.uid = first.user_id; return LIVE.csrf }
     const r = await fetch('/v1/auth/session', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-    if (r.status === 401) { location.replace('/login'); throw new Error('auth') }
+    if (r.status === 401) { settingsCache.drop(); location.replace('/login'); throw new Error('auth') }
     const s = await r.json();
-    if (LIVE.uid && s.user_id !== LIVE.uid) { location.reload(); throw new Error('auth') }
+    if (LIVE.uid && s.user_id !== LIVE.uid) { settingsCache.drop(); location.reload(); throw new Error('auth') }
     LIVE.csrf = s.csrf_token; LIVE.uid = s.user_id; return LIVE.csrf;
   },
   async req(method, path, body) {
     const h = { Accept: 'application/json' };
     if (method !== 'GET') { h['X-CSRF-Token'] = await API.session(); h['Content-Type'] = 'application/json'; h['Idempotency-Key'] = crypto.randomUUID() }
-    const r = await fetch(path, { method, credentials: 'same-origin', headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await fetch(path, { method, credentials: 'same-origin', headers: h, body: body === undefined ? undefined : JSON.stringify(body) })
+      .catch(() => { throw Object.assign(new Error('network'), { offline: true }) });
     if (r.status === 401) {
       let code = ''; try { code = (await r.clone().json()).error?.code || '' } catch (e) {}
       if (code === 'step_up_required') throw Object.assign(new Error(code), { status: 401, code });
-      location.replace('/login'); throw new Error('auth');
+      settingsCache.drop(); location.replace('/login'); throw new Error('auth');
     }
     if (r.headers.get('X-Mantle-CSRF-Refresh') === 'required') { LIVE.csrf = null }
     if (!r.ok) { let code = ''; try { code = (await r.json()).error?.code || '' } catch (e) {} throw Object.assign(new Error(code || ('HTTP ' + r.status)), { status: r.status, code }) }
     if (method!=='GET' && path.startsWith('/v1/triggers')) automationRefresh();
-    return r.status === 204 ? null : r.json();
+    if (method !== 'GET') settingsCache.expire();
+    if (r.status === 204) return null;
+    const data = await r.json();
+    // Another tab may have signed in as someone else.
+    if (path === '/v1/auth/session' && data?.user_id !== LIVE.uid) settingsCache.drop();
+    return data;
   },
   get: p => API.req('GET', p), post: (p, b) => API.req('POST', p, b ?? {}), patch: (p, b) => API.req('PATCH', p, b),
 };
@@ -43,13 +53,14 @@ function botKey(bot, i) {
 }
 async function liveShell() {
   try { await API.session() } catch { return }
+  const roster = workspaceRoster();
   const [me, tasks, spaces] = await Promise.all([
     API.get('/v1/me').catch(() => null), API.get('/v1/tasks?limit=100').catch(() => []),
     API.post('/v1/workspaces/bootstrap').catch(() => null),
   ]);
   LIVE.me = me;
   try {
-    await installWorkspaces(spaces,tasks);
+    await installWorkspaces(spaces,tasks,roster);
   } catch {
     workspaceUnavailable();
   }
@@ -61,8 +72,8 @@ async function liveShell() {
   livePanelStart();
   updateLearning();
   void liveResearchStart();
-  await livePending();
   render();
+  void livePending();
   if (!S.mg.s && new URLSearchParams(location.search).get('settings') === 'account') {
     if (typeof loadSettings === 'function') await loadSettings();
     if (!S.mg.s) Object.assign(S.mg, {s:'account', ws:'all', bot:null});

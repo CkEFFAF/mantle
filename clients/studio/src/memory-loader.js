@@ -20,7 +20,7 @@ SEC.memory=()=>{
     const active=()=>root.isConnected && LIVE.on && LIVE.uid===uid && S.mg.s==='memory' && S.mg.ws===ws;
     try {
       const module=await import('/studio/memory-access.js?v=__MEMORY_TAG__');
-      if (active()) module.mount(root,{ws,uid,privateBot,active,API,bots:LIVE.bots,stepUp,esc,ic,mgH,MKIND,TIER});
+      if (active()) module.mount(root,{cache:settingsCache.section(uid,'memory',ws+(privateBot?'/'+privateBot.id:'')),ws,uid,privateBot,active,API,bots:LIVE.bots,stepUp,esc,ic,mgH,MKIND,TIER});
     } catch {
       if (active()) root.textContent='记忆面板加载失败，请重新打开设置。';
     }

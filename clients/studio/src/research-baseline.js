@@ -11,6 +11,7 @@ const baselineWarnings = {
 };
 const baselineCurrent = s => !!s && s === baselineState && s.scope === liveResearchScope();
 function liveBaselineReset() {
+  if (baselineState?.phase === 'ready') keepResearch(baselineState.scope,'baseline',baselineState.rows);
   baselineState = null;
   liveBaselinePaint();
 }
@@ -24,7 +25,7 @@ function baselineDraft() {
 function baselineSession(scope) {
   if (!scope || scope !== liveResearchScope()) return null;
   if (!baselineCurrent(baselineState)) {
-    baselineState = {scope, rows:[], phase:'idle', chosen:null, keys:null, format:'latex',
+    baselineState = {scope, rows:keptResearch(scope,'baseline') || [], phase:'idle', chosen:null, keys:null, format:'latex',
       options:{bold_best:true,underline_second:true}, form:baselineDraft(), evaluations:new Map()};
   }
   return baselineState;
@@ -310,7 +311,7 @@ function baselineContent() {
   if (!liveResearchScope()) return uiState('pick','请先选择科研项目。',{icon:'flask'});
   const s=baselineState;
   const reload='<button class="btn sm2" data-base-action="refresh">刷新</button>';
-  if (!baselineCurrent(s) || s.phase==='loading' || s.phase==='idle') return uiState('loading','正在读取基线…',{lines:4});
+  if (!baselineCurrent(s) || !s.rows.length && ['loading','idle'].includes(s.phase)) return uiState('loading','正在读取基线…',{lines:4});
   if (s.phase==='error') return '<div class="qhead">基线读取失败。'+reload+'</div>';
   const {rows,keys,selected,metrics,runs}=baselineTable(s);
   const current=liveBoardBaselineId();

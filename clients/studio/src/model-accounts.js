@@ -36,7 +36,7 @@ export function modelClient({live, owner, active}) {
     check();
     const reply = await fetch(path, {
       mode:'same-origin', credentials:'same-origin', redirect:'error', cache:'no-store', ...options,
-    });
+    }).catch(() => { throw Object.assign(Error('network'), {offline:true}) });
     check();
     if (!reply.ok) {
       const code = reply.status === 401 && (await reply.json().catch(()=>null))?.error?.code;

@@ -2125,7 +2125,7 @@ figSvg=function(id,step){let s=_figSvg(id,step);
 setInterval(()=>{if(matchMedia('(prefers-reduced-motion: reduce)').matches||S.bk.autoFig===false||S.bk.tour)return;
   document.querySelectorAll('.bfig[data-fk]').forEach(el=>{const r=el.getBoundingClientRect();if(r.bottom<60||r.top>innerHeight-60||!el.offsetParent)return;const fk=el.dataset.fk;if(A.mode[fk]||el.matches(':hover'))return;
     const id=el.dataset.id,ex=EXPL[id];if(!ex)return;const st=S.bk.fig[fk]||(S.bk.fig[fk]={step:0});st.step=(st.step+1)%ex.steps.length;figPaint(el,id,st.step)})},3200);
-function figPaint(el,id,step){const ex=EXPL[id];el.querySelector('.fgsv').innerHTML=figSvg(id,step);el.querySelector('.bfcap').innerHTML=`<b>${step+1}/${ex.steps.length}</b> ${ex.steps[step]}`;el.querySelectorAll('.sdots button').forEach((d,i)=>d.classList.toggle('on',i===step))}
+function figPaint(el,id,step){const ex=EXPL[id];if(!el.querySelector('.fgsv')||!el.querySelector('.bfcap'))return;el.querySelector('.fgsv').innerHTML=figSvg(id,step);el.querySelector('.bfcap').innerHTML=`<b>${step+1}/${ex.steps.length}</b> ${ex.steps[step]}`;el.querySelectorAll('.sdots button').forEach((d,i)=>d.classList.toggle('on',i===step))}
 
 /* 3. 勾画、批注、询问、修改、补充 */
 const A=S.bkAnn={hl:[{id:'h1',sk:'mysql:0:2:2:1',q:'16KB ÷ 14 字节 ≈ 1170',c:'y'},{id:'h2',sk:'mysql:0:3:0:1',q:'顺着链表往右读，不用回到根',c:'g'}],
@@ -3111,7 +3111,7 @@ const tog=on=>`<label class="switch"><input type="checkbox" ${on?'checked':''}><
 mgShell=function(body){const s=S.mg.s,w=S.mg.ws;const groups=w==='all'?adminGroups(GSEC2):WSEC2;const all=groups.flatMap(g=>g[1]);const cur=all.find(x=>x[0]===s)||all[0];
   return `<div class="mgbox" role="dialog" aria-label="设置"><div class="mgtop"><b>${ic('gear',16)} 设置</b>
     <div class="scopetabs" role="tablist" aria-label="范围">${[['all','全局','globe']].concat(Object.entries(WS).map(([k,v])=>[k,v.name,v.icon])).map(([k,n,i])=>`<button role="tab" aria-selected="${k===w}" data-act="mWs" data-w="${k}">${ic(i,15)}${esc(n)}</button>`).join('')}<button class="addws" data-workspace-add ${LIVE.spaces?.research?.id?'':'disabled'} aria-label="新工作面">${ic('plus',15)}</button></div>
-    <label class="ksearch mgsearch">${ic('searchS',13)}<span class="sr-only">搜索设置</span><input placeholder="搜索设置"></label><button class="iconbtn" data-act="mClose" aria-label="关闭">${ic('x',18)}</button></div>
+    <span class="small muted" data-cache-note role="status"></span><label class="ksearch mgsearch">${ic('searchS',13)}<span class="sr-only">搜索设置</span><input placeholder="搜索设置"></label><button class="iconbtn" data-act="mClose" aria-label="关闭">${ic('x',18)}</button></div>
    <div class="mgb"><nav class="mgnav" aria-label="${wsName(w)}的设置"><div class="mgscope">${w==='all'?ic('globe',14)+' 全局':ic(WS[w].icon,14)+' '+esc(WS[w].name)}<small class="muted">${w==='all'?'对所有工作面生效':'没设的项沿用全局'}</small></div>
     ${groups.map(([g,items])=>`<div class="small muted mgg">${g}</div>${items.map(([k,n,i])=>`<button aria-current="${k===cur[0]}" data-act="mOpen" data-s="${k}">${ic(i,15)}<span>${n}</span>${LIVE.on?'':k==='memory'?'<em>3</em>':k==='channels'&&w==='all'?'<em class="bad">1</em>':''}</button>`).join('')}`).join('')}</nav>
     <main class="mgmain"><div class="mgin">${body}</div></main></div></div>`};

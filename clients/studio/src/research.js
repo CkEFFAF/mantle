@@ -24,6 +24,8 @@ function liveResearchOpenVariant(id) {
   void researchLoadRuns(state, id);
 }
 function researchReset() {
+  const last = researchCurrent;
+  if (last && !last.error && last.ideas.size) keepResearch(last.scope, 'archive', last);
   liveResearchSubscriptionReset();
   liveGpuReset();
   researchCurrent = null;
@@ -83,9 +85,13 @@ async function liveResearchStart() {
 async function researchSelect(scope) {
   if (!researchProjects.has(scope)) return;
   researchReset();
+  const kept = keptResearch(scope, 'archive');
   const state = researchCurrent = {
-    scope, loading:true, ideas:new Map(), variants:new Map(), runs:new Map(), summaries:new Map(),
+    scope, loading:!kept, ideas:kept?.ideas || new Map(), variants:kept?.variants || new Map(),
+    runs:new Map([...kept?.runs || []].filter(([,rows]) => rows)), summaries:new Map(), opened:new Set(),
+    selected:kept?.selected, variant:kept?.variant, old:new Set(kept?.runs.keys()),
   };
+  if (kept?.selected) S.xopen[kept.selected] = true;
   WS.research.title = researchProjects.get(scope);
   void liveProjectBots();
   if (S.ws === 'research') { renderTop(); renderMain() }
@@ -94,7 +100,8 @@ async function researchSelect(scope) {
 }
 async function researchLoadArchive(state, paint = renderMain) {
   const revision = state.revision = (state.revision || 0) + 1;
-  state.loading = true; state.error = false; state.code = null; state.codeOrigin = null;
+  // Known records stay on screen while they are read again.
+  state.loading = !state.ideas.size; state.error = false; state.code = null; state.codeOrigin = null;
   liveCodePaint();
   try {
     const result = await API.get('/v1/research/ideas?scope=' + encodeURIComponent(state.scope));
@@ -115,29 +122,42 @@ async function researchLoadArchive(state, paint = renderMain) {
       S.xopen[idea.id] = true;
       if (variants.get(state.variant)?.idea_id !== idea.id) state.variant = idea.variants[0]?.id;
     } else state.variant = null;
-  } catch {
+  } catch (error) {
     if (researchCurrent !== state || revision !== state.revision) return;
-    state.error = true; state.ideas.clear(); state.variants.clear(); state.variant = null;
+    if (state.ideas.size && passing(error)) {
+      state.loading = false;
+      toast('实验记录更新失败，显示的是上次读到的内容');
+      return;
+    }
+    state.error = true; state.ideas.clear(); state.variants.clear(); state.runs.clear(); state.variant = null;
   }
-  state.runs.clear(); state.summaries.clear(); state.loading = false;
+  for (const id of state.runs.keys()) if (!state.variants.has(id)) state.runs.delete(id);
+  state.old = new Set(state.runs.keys()); state.summaries.clear(); state.loading = false;
   if (S.ws === 'research') paint();
   if (state.variant) void researchLoadRuns(state,state.variant);
 }
 async function researchLoadRuns(state,id) {
-  if (!state.variants.has(id) || state.runs.has(id)) return;
-  state.runs.set(id,null);
+  const old = state.old?.delete(id) && state.runs.get(id);
+  if (!state.variants.has(id) || state.runs.has(id) && !old) return;
+  if (!old) state.runs.set(id,null);
   const revision = state.revision;
   let rows;
   try {
     rows = await API.get('/v1/research/runs?variant_id=' + encodeURIComponent(id));
     if (!Array.isArray(rows) || rows.some(row => row.variant_id !== id || !researchId(row.experiment_id))) throw new Error('run');
-  } catch { rows = false }
+  } catch (error) { rows = old && passing(error) ? old : false }
   if (state !== researchCurrent || revision !== state.revision) return;
   state.runs.set(id,rows);
   liveCodePaint();
   liveBaselinePaint();
   liveBoardPaint();
-  if (state.variant === id) document.querySelectorAll('[data-live-runs]').forEach(el => { el.innerHTML = researchRuns(state,id) });
+  if (state.variant === id) document.querySelectorAll('[data-live-runs]').forEach(el => researchPaintRuns(el,researchRuns(state,id)));
+}
+// An open test review keeps its form.
+function researchPaintRuns(el,html) {
+  const review = el.querySelector('[data-test-review][open]');
+  el.innerHTML = html;
+  if (review) el.querySelector('[data-test-review]')?.replaceWith(review);
 }
 const researchSummaryText = summary => summary === false ? '暂时无法获取摘要，重新展开以重试' : !summary ? '正在读取摘要…' :
   [['minutes','分钟'],['gpu_hours','GPU 小时'],['errors','次错误']].filter(([key]) => Number.isFinite(summary[key]))
@@ -167,7 +187,7 @@ function researchRuns(state,id) {
     const status = row.end_reason ? ends[row.end_reason] || '已结束' : '运行中';
     const tone = status === '运行中' ? 'run' : status === '完成' ? 'ok' : 'warn';
     const git = snap.git?.commit;
-    return `<details class="rrun" data-research-run="${key}"><summary><span class="rst ${tone}">${status}</span><code>${key.slice(0,8)}</code><span class="small muted">${row.updated_at ? esc(hhmm(row.updated_at)) : ''}</span></summary>
+    return `<details class="rrun" data-research-run="${key}"${state.opened.has(key) ? ' open' : ''}><summary><span class="rst ${tone}">${status}</span><code>${key.slice(0,8)}</code><span class="small muted">${row.updated_at ? esc(hhmm(row.updated_at)) : ''}</span></summary>
       <p class="rreason" data-summary>${esc(researchSummaryText(state.summaries.get(key)))}</p>
       <dl class="xdl rsnap"><dt>运行编号</dt><dd><code>${key}</code></dd>
       <dt>种子</dt><dd>${Number.isSafeInteger(snap.seed) ? snap.seed : '—'}</dd>
@@ -286,7 +306,10 @@ renderMain = function () {
 };
 liveQueueBind();
 document.addEventListener('toggle',event => {
-  if (event.target.matches?.('details[data-research-run]')) void researchLoadSummary(event.target);
+  if (!event.target.matches?.('details[data-research-run]')) return;
+  // Remembered with the data: a redraw at any moment must not close what the reader opened.
+  researchCurrent?.opened[event.target.open ? 'add' : 'delete'](event.target.dataset.researchRun);
+  void researchLoadSummary(event.target);
 },true);
 document.addEventListener('click',event => {
   const button = event.target.closest('[data-research-idea],[data-research-variant],[data-research-refresh]');

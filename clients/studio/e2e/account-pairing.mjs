@@ -105,7 +105,7 @@ assert.equal(writes.length,4);
 assert.notEqual(writes[3][1],writes[0][1]);
 assert.ok(q('code'));
 SEC.detachPairing();
-assert.equal(q('code'), null);
+assert.equal(q('[data-pair-host] code'), null);
 assert.equal(document.querySelectorAll('[data-pair-relay]').length,1);
 q('[data-pair-relay]').click();
 assert.ok(q('[data-hints]').hidden);

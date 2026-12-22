@@ -46,6 +46,8 @@ def main() -> None:
     if "/*@LIVE@*/" not in js:
         raise SystemExit("src/app.js lost the /*@LIVE@*/ marker")
     layers = (
+        "research-kept.js",
+        "settings-cache.js",
         "live.js",
         "workspaces.js",
         "automation.js",

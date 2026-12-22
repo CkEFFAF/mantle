@@ -10,7 +10,7 @@ SEC.connectors=()=>{
     const active=()=>root.isConnected && LIVE.uid===uid && S.mg.s==='connectors' && S.mg.ws===ws;
     try {
       const {mount}=await import('/studio/connectors.js?v=__CONNECTOR_TAG__');
-      if (active()) mount(root,{ws,active,API,spaces:LIVE.spaces,esc,ic,mgH,sgroup,srow});
+      if (active()) mount(root,{cache:settingsCache.section(uid,'connectors',ws),ws,active,API,spaces:LIVE.spaces,esc,ic,mgH,sgroup,srow});
     } catch {
       if (active()) root.textContent='连接器面板加载失败，请重新打开设置。';
     }

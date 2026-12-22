@@ -19,6 +19,7 @@ const libraryKey = row => row.type + ':' + row.id;
 const libraryDoc = row => row.group === 'domain' || row.group === 'manual';
 
 function liveLibraryReset() {
+  if (researchLibrary?.rows.size && !researchLibrary.error) keepResearch(researchLibrary.scope,'library',researchLibrary);
   researchLibrary = null;
   S.xq.kb = '';
   S.browse.kb = false;
@@ -39,7 +40,8 @@ function libraryRead(type, row, scope) {
 }
 
 async function libraryFetch(scope, selected, manual, notice = '') {
-  const state = researchLibrary = {scope,selected,manual,notice,rows:new Map(),loading:true};
+  const prior = researchLibrary?.scope === scope && !researchLibrary.error && researchLibrary.rows.size ? researchLibrary : keptResearch(scope,'library');
+  const state = researchLibrary = {scope,selected:selected || prior?.selected,manual,notice,rows:prior?.rows || new Map(),loading:true};
   if (!libraryCurrent(state)) return;
   const query = '?scope=' + encodeURIComponent(scope);
   libraryPaint();
@@ -51,18 +53,20 @@ async function libraryFetch(scope, selected, manual, notice = '') {
       for (const raw of results[i]) {
         const row = libraryRead(type,raw,scope);
         if (entries.has(libraryKey(row))) throw new Error('duplicate');
+        const known = state.rows.get(libraryKey(row));
+        if (known?.entry && known.entry === row.entry) row.title = known.title;
         entries.set(libraryKey(row),row);
       }
     }
     state.rows = entries;
     if (results[0].length) void libraryNames(state);
     const first = entries.values().next().value;
-    state.selected = entries.has(selected) ? selected : first ? libraryKey(first) : null;
+    state.selected = entries.has(state.selected) ? state.selected : first ? libraryKey(first) : null;
     if (state.manual) libraryManual(state,state.manual);
-  } catch {
+  } catch (error) {
     if (!libraryCurrent(state)) return;
-    state.error = true;
-    state.rows.clear();
+    if (state.rows.size && passing(error)) state.notice = '更新失败，显示的是上次读到的内容。';
+    else { state.error = true; state.rows = new Map() }
   }
   state.loading = false;
   libraryPaint();
@@ -304,7 +308,7 @@ function libraryDetail(state) {
   const notice = state?.notice ? `<div class="xcta" role="alert">${esc(state.notice)}</div>` : '';
   if (!row) {
     const view = !liveResearchScope() ? uiState('pick','请选择科研项目',{icon:'flask'}) :
-      !state || state.loading ? uiState('loading','正在读取研究库…',{lines:5}) :
+      !state || state.loading && !state.rows.size ? uiState('loading','正在读取研究库…',{lines:5}) :
       state.error ? uiState('error','研究库读取失败，请刷新重试。') :
       state.rows.size ? uiState('pick','请从列表选择条目。',{icon:'books',hint:'左侧「浏览」按领域文档、发现档案、论文结论核验、实验手册分组。'}) :
       uiState('empty','当前项目尚无研究资料。',{icon:'books',hint:'研究伙伴读论文、整理实验后会在这里写领域文档与发现；也可以在群聊里让它起草一份领域文档。'});

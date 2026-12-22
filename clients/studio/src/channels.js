@@ -56,7 +56,7 @@ function settings(c,removing) {
     `<div class="fgact">${button('remove','移除通道')}${button('close','收起')}</div>`;
 }
 
-export function mount(root,{active:mounted,uid,workspace,API,esc,ic,mgH,stepUp,reloadWorkspaces}) {
+export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,stepUp,reloadWorkspaces}) {
   let config, prefs, open=null, removing=false, busy=false, stopped=false, seq=0;
   const active=()=>!stopped && mounted();
   const session=settingsSession(API,uid,active,()=>{
@@ -127,14 +127,13 @@ export function mount(root,{active:mounted,uid,workspace,API,esc,ic,mgH,stepUp,r
       (workspace?routing():personal());
     visibility();
   }
-  async function load(message='',focus=null) {
+  async function load(message='',focus=null,force=true) {
     const id=++seq;
-    settingsBadge(root,'channels',0);
-    root.textContent='正在读取通道…';
+    if (!config && !cache.has('list')) root.innerHTML='<p class="small muted" role="status">正在读取通道…</p>';
     try {
       const paths=[endpoint,preferences];
       if (workspace) paths.push('/v1/settings/effective?workspace='+workspace.id);
-      const [result,policy,effective]=await session.read(paths);
+      await cache.swr('list',()=>session.read(paths),([result,policy,effective])=>{
       if (!active() || seq!==id) return;
       if (!Array.isArray(result.items) || result.items.length>16 || !result.items.every(validChannel) ||
           new Set(result.items.map(c=>c.id)).size!==result.items.length || !policy.quiet_hours || !policy.digest ||
@@ -142,7 +141,9 @@ export function mount(root,{active:mounted,uid,workspace,API,esc,ic,mgH,stepUp,r
       if (workspace && (effective.workspace!==workspace.id || effective.version!==workspace.version)) throw Error();
       config=result; prefs=policy; open=focus; removing=false;
       render(message);
+      },{force,lock:force,root,active:()=>active() && id===seq,verify:session.verify});
     } catch {
+      if (active() && id===seq) settingsBadge(root,'channels',0);
       if (active() && id===seq) root.innerHTML='<p role="status">无法读取最新通道，请刷新重试。</p>'+button('refresh','刷新');
     }
   }
@@ -263,5 +264,5 @@ export function mount(root,{active:mounted,uid,workspace,API,esc,ic,mgH,stepUp,r
     removing=key==='remove';
     render();
   });
-  load();
+  load('',null,false);
 }

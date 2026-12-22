@@ -5,6 +5,7 @@ const rqChanged = q => q.draft.some((row, i) => row.id !== q.queued[i].id);
 const rqNatural = n => Number.isSafeInteger(n) && n >= 0;
 
 function liveQueueReset() {
+  if (rq && rq.revision !== null && !rq.saving && !rqChanged(rq)) keepResearch(rq.scope,'queue',rq);
   rq = null;
   rqPaint();
 }
@@ -54,7 +55,10 @@ function rqFail(q, error, message) {
 
 async function liveQueueLoad(scope) {
   if (!scope || scope !== liveResearchScope()) return;
-  if (!rq || rq.scope !== scope) rq = { scope, revision: null, queued: [], draft: [], request: 0 };
+  if (!rq || rq.scope !== scope) {
+    rq = { scope, revision: null, queued: [], draft: [], request: 0, ...keptResearch(scope,'queue') };
+    if (rq.revision !== null) { Object.assign(rq,{error:'',blocked:false,previous:null,drag:null}); rqPaint() }
+  }
   const q = rq;
   if (q.saving) return;
   const request = ++q.request;
