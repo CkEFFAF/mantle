@@ -87,6 +87,38 @@
         "title": "AcceptBody",
         "type": "object"
       },
+      "AcceptCode": {
+        "additionalProperties": false,
+        "properties": {
+          "bot_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Bot Ids",
+            "type": "array"
+          },
+          "bots_open": {
+            "default": false,
+            "title": "Bots Open",
+            "type": "boolean"
+          },
+          "code": {
+            "format": "password",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Code",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "AcceptCode",
+        "type": "object"
+      },
       "AcceptReply": {
         "additionalProperties": false,
         "properties": {
@@ -3462,6 +3494,27 @@
         "title": "BranchNode",
         "type": "object"
       },
+      "BringBots": {
+        "additionalProperties": false,
+        "properties": {
+          "bot_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Bot Ids",
+            "type": "array"
+          },
+          "bots_open": {
+            "default": false,
+            "title": "Bots Open",
+            "type": "boolean"
+          }
+        },
+        "title": "BringBots",
+        "type": "object"
+      },
       "BrowseBody": {
         "additionalProperties": false,
         "properties": {
@@ -6043,9 +6096,19 @@
             ],
             "title": "Last Message At"
           },
+          "people": {
+            "default": 1,
+            "title": "People",
+            "type": "integer"
+          },
           "scope_id": {
             "title": "Scope Id",
             "type": "string"
+          },
+          "shared": {
+            "default": false,
+            "title": "Shared",
+            "type": "boolean"
           },
           "title": {
             "anyOf": [
@@ -6371,6 +6434,7 @@
             "enum": [
               "direct",
               "project",
+              "group",
               "quick"
             ],
             "title": "Kind",
@@ -6569,6 +6633,41 @@
           "credential"
         ],
         "title": "CreateInstanceAccount",
+        "type": "object"
+      },
+      "CreateInvitation": {
+        "additionalProperties": false,
+        "properties": {
+          "max_uses": {
+            "default": 1,
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Max Uses",
+            "type": "integer"
+          },
+          "ttl_hours": {
+            "default": 168,
+            "maximum": 720.0,
+            "minimum": 1.0,
+            "title": "Ttl Hours",
+            "type": "integer"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 3,
+                "pattern": "^[^\\x00]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          }
+        },
+        "title": "CreateInvitation",
         "type": "object"
       },
       "CreateLayout": {
@@ -14370,55 +14469,6 @@
         "title": "InventorySummary",
         "type": "object"
       },
-      "InvitationReply": {
-        "properties": {
-          "code": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Code"
-          },
-          "expires_at": {
-            "format": "date-time",
-            "title": "Expires At",
-            "type": "string"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "link": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Link"
-          },
-          "secret_shown": {
-            "default": false,
-            "title": "Secret Shown",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "id",
-          "code",
-          "link",
-          "expires_at"
-        ],
-        "title": "InvitationReply",
-        "type": "object"
-      },
       "Invite": {
         "properties": {
           "created_at": {
@@ -17422,6 +17472,63 @@
         ],
         "type": "string"
       },
+      "MembersReply": {
+        "properties": {
+          "archived": {
+            "title": "Archived",
+            "type": "boolean"
+          },
+          "conversation_id": {
+            "format": "uuid",
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "host": {
+            "title": "Host",
+            "type": "boolean"
+          },
+          "invitations": {
+            "items": {
+              "$ref": "#/components/schemas/mantle__gateway__routes__rooms__InvitationReply"
+            },
+            "title": "Invitations",
+            "type": "array"
+          },
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/PersonReply"
+            },
+            "title": "People",
+            "type": "array"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "title",
+          "version",
+          "archived",
+          "host",
+          "people",
+          "invitations"
+        ],
+        "title": "MembersReply",
+        "type": "object"
+      },
       "MembershipBody": {
         "additionalProperties": false,
         "properties": {
@@ -18473,6 +18580,28 @@
             ],
             "title": "Author Kind",
             "type": "string"
+          },
+          "author_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author Name"
+          },
+          "author_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author Of"
           },
           "content": {
             "items": {
@@ -21823,6 +21952,58 @@
           "decision"
         ],
         "title": "PermissionRule",
+        "type": "object"
+      },
+      "PersonReply": {
+        "properties": {
+          "bots": {
+            "items": {
+              "$ref": "#/components/schemas/RoomBotReply"
+            },
+            "title": "Bots",
+            "type": "array"
+          },
+          "bots_open": {
+            "title": "Bots Open",
+            "type": "boolean"
+          },
+          "joined_at": {
+            "format": "date-time",
+            "title": "Joined At",
+            "type": "string"
+          },
+          "me": {
+            "title": "Me",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "host",
+              "member"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "name",
+          "role",
+          "joined_at",
+          "me",
+          "bots_open",
+          "bots"
+        ],
+        "title": "PersonReply",
         "type": "object"
       },
       "PinBody": {
@@ -25346,6 +25527,30 @@
           "anchor"
         ],
         "type": "string"
+      },
+      "RoomBotReply": {
+        "properties": {
+          "color": {
+            "title": "Color",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "color"
+        ],
+        "title": "RoomBotReply",
+        "type": "object"
       },
       "RoutineAction": {
         "enum": [
@@ -29875,6 +30080,20 @@
           }
         },
         "title": "UpdateInstanceAccount",
+        "type": "object"
+      },
+      "UpdateMe": {
+        "additionalProperties": false,
+        "properties": {
+          "bots_open": {
+            "title": "Bots Open",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "bots_open"
+        ],
+        "title": "UpdateMe",
         "type": "object"
       },
       "UpdateNotice": {
@@ -36293,6 +36512,124 @@
           "updated_at"
         ],
         "title": "RunReply",
+        "type": "object"
+      },
+      "mantle__gateway__routes__rooms__InvitationReply": {
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "host_name": {
+            "title": "Host Name",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "invitee_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invitee Name"
+          },
+          "max_uses": {
+            "title": "Max Uses",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "uses": {
+            "title": "Uses",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "host_name",
+          "invitee_name",
+          "created_at",
+          "expires_at",
+          "max_uses",
+          "uses"
+        ],
+        "title": "InvitationReply",
+        "type": "object"
+      },
+      "mantle__gateway__routes__sharing__InvitationReply": {
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link"
+          },
+          "secret_shown": {
+            "default": false,
+            "title": "Secret Shown",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "link",
+          "expires_at"
+        ],
+        "title": "InvitationReply",
         "type": "object"
       },
       "mantle__gateway__routes__tasks__RunReply": {
@@ -44471,6 +44808,463 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/conversation-invitations": {
+      "get": {
+        "description": "Invitations that name the caller.",
+        "operationId": "received_invitations_v1_conversation_invitations_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/mantle__gateway__routes__rooms__InvitationReply"
+                  },
+                  "title": "Response Received Invitations V1 Conversation Invitations Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Chat, person or invitation unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Already a member, or a limit was reached"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation storage unavailable"
+          }
+        },
+        "summary": "Received Invitations",
+        "tags": [
+          "conversations"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/conversation-invitations/accept": {
+      "post": {
+        "operationId": "accept_code_v1_conversation_invitations_accept_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MembersReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Chat, person or invitation unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Already a member, or a limit was reached"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation storage unavailable"
+          }
+        },
+        "summary": "Accept Code",
+        "tags": [
+          "conversations"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/conversation-invitations/{invitation_id}": {
+      "delete": {
+        "operationId": "revoke_invitation_v1_conversation_invitations__invitation_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invitation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Invitation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Chat, person or invitation unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Already a member, or a limit was reached"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation storage unavailable"
+          }
+        },
+        "summary": "Revoke Invitation",
+        "tags": [
+          "conversations"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/conversation-invitations/{invitation_id}/accept": {
+      "post": {
+        "operationId": "accept_invitation_v1_conversation_invitations__invitation_id__accept_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invitation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Invitation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BringBots"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MembersReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Chat, person or invitation unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Already a member, or a limit was reached"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation storage unavailable"
+          }
+        },
+        "summary": "Accept Invitation",
+        "tags": [
+          "conversations"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/conversation-invitations/{invitation_id}/decline": {
+      "post": {
+        "operationId": "decline_invitation_v1_conversation_invitations__invitation_id__decline_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invitation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Invitation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Chat, person or invitation unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Already a member, or a limit was reached"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation storage unavailable"
+          }
+        },
+        "summary": "Decline Invitation",
+        "tags": [
+          "conversations"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/conversations": {
       "get": {
         "operationId": "list_conversations_v1_conversations_get",
@@ -44867,6 +45661,110 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/conversations/{conversation_id}/invitations": {
+      "post": {
+        "operationId": "invite_v1_conversations__conversation_id__invitations_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateInvitation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/mantle__gateway__routes__rooms__InvitationReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Chat, person or invitation unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Already a member, or a limit was reached"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation storage unavailable"
+          }
+        },
+        "summary": "Invite",
+        "tags": [
+          "conversations"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/conversations/{conversation_id}/keep": {
       "post": {
         "description": "Keep a quick thread as a normal chat, with its messages (0007 §4.2).",
@@ -44956,6 +45854,304 @@
           }
         },
         "summary": "Keep Conversation",
+        "tags": [
+          "conversations"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/conversations/{conversation_id}/members": {
+      "get": {
+        "description": "Everyone in the chat with their bots. A chat nobody was invited to lists its owner.",
+        "operationId": "list_members_v1_conversations__conversation_id__members_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MembersReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Chat, person or invitation unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Already a member, or a limit was reached"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation storage unavailable"
+          }
+        },
+        "summary": "List Members",
+        "tags": [
+          "conversations"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/conversations/{conversation_id}/members/me": {
+      "patch": {
+        "description": "Let other people's messages reach your bots here, or stop that.",
+        "operationId": "update_me_v1_conversations__conversation_id__members_me_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMe"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MembersReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Chat, person or invitation unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Already a member, or a limit was reached"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation storage unavailable"
+          }
+        },
+        "summary": "Update Me",
+        "tags": [
+          "conversations"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/conversations/{conversation_id}/members/{user_id}": {
+      "delete": {
+        "description": "The host removes someone; anyone else may only leave.",
+        "operationId": "remove_member_v1_conversations__conversation_id__members__user_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Chat, person or invitation unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Already a member, or a limit was reached"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation storage unavailable"
+          }
+        },
+        "summary": "Remove Member",
         "tags": [
           "conversations"
         ],
@@ -53045,7 +54241,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvitationReply"
+                  "$ref": "#/components/schemas/mantle__gateway__routes__sharing__InvitationReply"
                 }
               }
             },

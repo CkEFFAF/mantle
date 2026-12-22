@@ -147,9 +147,17 @@ class WorkspaceManager:
         if_version: int,
         bots: tuple[WorkspaceBot, ...],
     ) -> WorkspaceState:
+        before = await self.bootstrap.state(ctx, await self.find(ctx, workspace_id))
         saved = await self.store.replace_bots(
             ctx, workspace_id, if_version, bots, self._clock.now()
         )
+        if before.group_id is not None:
+            await self.bootstrap.move_bots(
+                ctx,
+                before.group_id,
+                {b.bot_id for b in before.workspace.bots},
+                tuple(b.bot_id for b in saved.bots),
+            )
         return await self.bootstrap.state(ctx, saved, create=True)
 
     async def delete(self, ctx: TenantContext, workspace_id: UUID, if_version: int) -> None:

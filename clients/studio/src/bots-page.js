@@ -1,0 +1,214 @@
+/* Settings › Bot (m35 §4): every bot by workspace with what it is doing, its model and device.
+ * Also creating bots, the workspace roster and the settings search. */
+export function mountBots(host) {
+  const { LIVE, S, WS, BOT, GSEC2, WSEC2, adminGroups, API, esc, ic, av, toast, vModal, mgH, sgroup, srow, automationSlot,
+    workspaceSave, reloadWorkspaces, renderMgmt, busy, openChat } = host;
+  const view = { q: '', state: 'all' };
+  let extra = null, extraFor = null;
+
+  // The parts of a bot that are not on it: template names, device names and the default model.
+  async function details() {
+    if (extraFor === LIVE.uid) return;
+    extraFor = LIVE.uid;
+    const [templates, devices, routes] = await Promise.all(['/v1/role-templates', '/v1/devices', '/v1/routing'].map(p => API.get(p).catch(() => [])));
+    const list = value => Array.isArray(value) ? value : value?.items || [];
+    extra = { roles: new Map(list(templates).map(t => [t.id, t.name])), devices: new Map(list(devices).map(d => [d.id, d])),
+      chat: list(routes).find(r => r.profile === 'chat')?.bindings?.[0]?.model || '' };
+    if (S.mg.s === 'bots') paint();
+  }
+  const spacesOf = bot => Object.values(LIVE.spaces).filter(w => w.bots.some(b => b.bot_id === bot.id));
+  const load = bot => { const all = spacesOf(bot).map(w => w.bots.find(b => b.bot_id === bot.id)); return { running: Math.max(0, ...all.map(b => b.running || 0)), pending: Math.max(0, ...all.map(b => b.pending || 0)) } };
+  function state(bot) {
+    const now = load(bot);
+    if (bot.status === 'paused') return ['paused', '已暂停', 'done'];
+    if (bot.status === 'degraded') return ['wait', '需要检查', 'bad2'];
+    if (now.running) return ['running', '运行中 ' + now.running, 'run'];
+    return ['idle', '空闲', 'done'];
+  }
+  function model(bot) {
+    if (bot.runtime?.kind && bot.runtime.kind !== 'native') return '本机 Agent' + (bot.runtime.agent ? ' · ' + bot.runtime.agent : '');
+    const own = Object.values(bot.model_profiles || {}).find(v => typeof v === 'string' || v?.model);
+    return (typeof own === 'string' ? own : own?.model) || (extra?.chat ? extra.chat + '（默认）' : '默认模型');
+  }
+  function device(bot) {
+    const d = extra?.devices.get(bot.home_device);
+    return bot.home_device ? (d ? d.name + (d.status === 'online' ? '' : ' · 离线') : '已指定设备') : bot.allowed_devices?.length ? bot.allowed_devices.length + ' 台可用' : '不使用设备';
+  }
+  function row(bot, scope) {
+    const key = LIVE.keyOf[bot.id], [code, label, tone] = state(bot), { pending } = load(bot), name = esc(bot.name);
+    const primary = spacesOf(bot).find(w => w.bots.some(b => b.bot_id === bot.id && b.primary));
+    const note = bot.instructions?.trim().split('\n')[0].slice(0, 60);
+    const places = spacesOf(bot).filter(w => w.key !== (scope || primary?.key)).map(w => esc(w.title));
+    return `<div class="botc botr" data-state="${code}">
+      <button type="button" class="botn" data-studio-bot="${esc(key)}" aria-haspopup="dialog" aria-label="编辑 ${name}">${av(key)}<span><b>${name}</b><small class="muted">${esc(extra?.roles.get(bot.role) || note || '自定义角色')}</small></span></button>
+      <span class="botw"><span class="pill2 ${tone}">${label}</span>${pending ? `<span class="pill2 f-open">等你 ${pending}</span>` : ''}${automationSlot(scope || 'all', 'bot', bot.id)}</span>
+      <span class="botm small muted"><span title="模型">${ic('chat', 12)} ${esc(model(bot))}</span><span title="设备">${ic('monitor', 12)} ${esc(device(bot))}</span>${
+        places.length ? `<span title="${'也在这些工作面'}">${ic('layers', 12)} ${places.join('、')}</span>` : ''}${scope && primary?.key === scope ? '<span>主工作面</span>' : ''}</span>
+      <span class="bota">${spacesOf(bot).length ? `<button type="button" class="btn sm2" data-bot-chat="${esc(key)}" aria-label="和 ${name} 对话">对话</button>` : ''}<button type="button" class="btn sm2" data-studio-bot="${esc(key)}" aria-haspopup="dialog" aria-label="设置 ${name}">设置</button><button type="button" class="btn sm2" data-bot-toggle="${bot.id}" aria-label="${bot.status === 'paused' ? '恢复' : '暂停'} ${name}">${bot.status === 'paused' ? '恢复' : '暂停'}</button></span></div>`;
+  }
+  const shown = bot => (view.state === 'all' || view.state === state(bot)[0] || view.state === 'wait' && load(bot).pending > 0) &&
+    (!view.q || [bot.name, bot.instructions, extra?.roles.get(bot.role)].some(t => t?.toLowerCase().includes(view.q)));
+  function body() {
+    const scope = S.mg.ws === 'all' ? null : LIVE.spaces[S.mg.ws];
+    const rows = list => list.filter(shown).map(b => row(b, scope?.key)).join('');
+    const byId = id => LIVE.bots.find(b => b.id === id);
+    if (scope) return `<div class="botg botl">${rows(scope.bot_ids.map(byId).filter(Boolean)) || `<p class="small muted botnone">${scope.bot_ids.length ? '没有符合条件的 Bot' : '暂无成员。新建一个，或把已有的 Bot 加进来。'}</p>`}</div>`;
+    const used = new Set(), parts = [];
+    for (const w of Object.values(LIVE.spaces)) {
+      const list = w.bots.filter(b => b.primary || !Object.values(LIVE.spaces).some(o => o.bots.some(x => x.bot_id === b.bot_id && x.primary))).map(b => byId(b.bot_id)).filter(b => b && !used.has(b.id));
+      list.forEach(b => used.add(b.id)); parts.push([w.title, list]);
+    }
+    parts.push(['未加入工作面', LIVE.bots.filter(b => !used.has(b.id))]);
+    return parts.map(([title, list]) => [title, rows(list), list.length]).filter(([, html]) => html).map(([title, html, n]) => `<section class="sgroup"><h3>${esc(title)} · ${n}</h3><div class="botg botl">${html}</div></section>`).join('') || '<p class="small muted botnone">没有符合条件的 Bot</p>';
+  }
+  function html() {
+    void details();
+    const scope = S.mg.ws === 'all' ? null : LIVE.spaces[S.mg.ws];
+    const list = scope ? scope.bot_ids.map(id => LIVE.bots.find(b => b.id === id)).filter(Boolean) : LIVE.bots;
+    const count = code => list.filter(b => code === 'wait' ? load(b).pending > 0 || state(b)[0] === 'wait' : state(b)[0] === code).length;
+    const tabs = [['all', '全部', list.length], ['running', '运行中', count('running')], ['wait', '等你处理', count('wait')], ['paused', '已暂停', count('paused')]];
+    return mgH('Bot', scope ? '这个工作面里的 Bot，也是工作面群聊的成员。' : '你的全部 Bot，按主工作面分组。点名字改模型、工具、设备和职能。',
+      `<span class="wrap">${scope?.id ? '<button class="btn sm2" data-workspace-members>调整成员</button>' : ''}<button class="btn primary sm2" data-bot-new>${ic('plus', 14)}新建 Bot</button></span>`) +
+      `<div class="botbar"><div class="segq" role="group" aria-label="按状态筛选">${tabs.map(([k, n, c]) => `<button type="button" data-bot-state="${k}" aria-pressed="${view.state === k}">${n} ${c}</button>`).join('')}</div>
+        <label class="ksearch">${ic('searchS', 13)}<span class="sr-only">按名字或职责找 Bot</span><input data-bot-search placeholder="按名字或职责找" value="${esc(view.q)}"></label></div>
+      <div data-bots-body>${body()}</div>` + (scope?.key === 'research' ? '<div data-project-bots></div>' : '');
+  }
+  const paint = () => { const el = document.querySelector('#mgmt [data-bots-body]'); if (el) el.innerHTML = body() };
+  document.addEventListener('input', e => { if (e.target.matches?.('[data-bot-search]')) { view.q = e.target.value.trim().toLowerCase(); paint() } });
+  document.addEventListener('click', async e => {
+    const b = e.target.closest?.('#mgmt [data-bot-state],#mgmt [data-bot-chat],#mgmt [data-bot-toggle]');
+    if (!b) return;
+    if (b.dataset.botState) {
+      view.state = b.dataset.botState;
+      for (const x of b.parentElement.children) x.setAttribute('aria-pressed', String(x === b));
+      return paint();
+    }
+    if (b.dataset.botChat) {
+      const key = b.dataset.botChat, bot = LIVE.bots.find(x => LIVE.keyOf[x.id] === key), spaces = spacesOf(bot).filter(w => !w.hidden);
+      const target = spaces.find(w => w.key === S.mg.ws) || spaces.find(w => w.bots.some(x => x.bot_id === bot.id && x.primary)) || spaces[0];
+      return target ? openChat(key, target.key) : toast('先把它加入一个显示中的工作面');
+    }
+    const bot = LIVE.bots.find(x => x.id === b.dataset.botToggle), paused = bot.status === 'paused';
+    b.disabled = true;
+    try {
+      const saved = await API.post(`/v1/bots/${bot.id}/${paused ? 'resume' : 'pause'}`);
+      Object.assign(bot, { status: saved.status, version: saved.version });
+      toast(paused ? bot.name + ' 已恢复' : bot.name + ' 已暂停，不会再开始新任务');
+      await reloadWorkspaces();
+    } catch { toast('没有成功，请重试') }
+    b.disabled = false; paint();
+  });
+
+  // Settings search: pages by name or by what is on them, and bots.
+  const WORDS = { account: '密码 通行密钥 会话 登录 设备 配对 导出 删除账号', channels: '通知 邮件 飞书 微信 推送 webhook 免打扰', models: '模型 供应商 API Key 密钥 路由 语音 接口', connectors: 'MCP 工具 GitHub 日历 邮箱',
+    bots: '角色 助手 职能 权限 新建', auto: '定时 提醒 事件 触发 cron', memory: '记忆 共享空间 审计 偏好', library: '文件 资料 上传 附件', usage: '用量 费用 上限 预算 额度', admin: '用户 邀请 注册 实例', wsov: '名称 图标 排序 默认模型 记忆范围 免打扰 隐藏 删除工作面' };
+  function search(input) {
+    if (input.dataset.ready) return;
+    input.dataset.ready = '1';
+    const box = Object.assign(document.createElement('div'), { className: 'cvmenu mgfind', hidden: true });
+    box.setAttribute('role', 'listbox'); box.setAttribute('aria-label', '搜索结果');
+    input.closest('.mgsearch').append(box);
+    let found = [];
+    const run = () => {
+      const q = input.value.trim().toLowerCase(), hit = (...t) => t.some(x => x?.toLowerCase().includes(q));
+      const pages = (groups, ws, title) => groups.flatMap(g => g[1]).filter(([k, n]) => hit(n, WORDS[k])).map(([k, n, i]) => ({ icon: i, name: n, note: title, go() { S.mg.ws = ws; S.mg.s = k; S.mg.bot = null; renderMgmt() } }));
+      found = !q ? [] : [...pages(adminGroups(GSEC2), 'all', '全局'), ...(S.mg.ws !== 'all' ? pages(WSEC2, S.mg.ws, WS[S.mg.ws].name) : Object.keys(WS).flatMap(w => hit(WS[w].name) ? pages([['', [['wsov', '概览与默认', 'grid']]]], w, WS[w].name).concat({ icon: WS[w].icon, name: WS[w].name, note: '工作面设置', go() { S.mg.ws = w; S.mg.s = 'wsov'; renderMgmt() } }) : [])),
+        ...LIVE.bots.filter(b => hit(b.name)).map(b => ({ icon: 'user', name: b.name, note: 'Bot', go() { view.q = b.name.toLowerCase(); view.state = 'all'; S.mg.ws = 'all'; S.mg.s = 'bots'; S.mg.bot = null; renderMgmt() } }))].slice(0, 9);
+      box.innerHTML = found.map((f, i) => `<button type="button" role="option" data-find="${i}">${ic(f.icon, 14)}<b>${esc(f.name)}</b><small class="muted">${esc(f.note)}</small></button>`).join('') || (q ? '<p class="small muted">没有找到相关设置</p>' : '');
+      box.hidden = !q;
+    };
+    input.addEventListener('input', run);
+    input.addEventListener('keydown', e => { if (e.key === 'Enter' && found[0]) { e.preventDefault(); found[0].go() } if (e.key === 'Escape' && input.value) { e.stopPropagation(); input.value = ''; run() } if (e.key === 'ArrowDown') { e.preventDefault(); box.querySelector('button')?.focus() } });
+    box.addEventListener('click', e => { const b = e.target.closest('[data-find]'); if (b) { e.preventDefault(); found[+b.dataset.find].go() } });
+    run();
+  }
+
+function editWorkspaceMembers(row) {
+  const members=row.bots.map(({bot_id,primary})=>({bot_id,primary}));
+  const modal=vModal(row.title+' · 工作面 Bot',
+    `<p class="small muted">调整后还是同一个群聊，消息都保留。选择主工作面会替换该 Bot 原来的主工作面。</p>
+     <div data-members-list></div>`,'保存成员', async form=>{
+      if (LIVE.spaces[row.key]?.version!==row.version || LIVE.spaces[row.key]?.id!==row.id)
+        throw Error('工作面已更新，请关闭后重新选择');
+      const submit=form.querySelector('[type=submit]');
+      submit.disabled=true;
+      try { await workspaceSave('PUT','/'+row.id+'/bots',{if_version:row.version,bots:members}) }
+      finally { submit.disabled=false }
+    },'workspace-members');
+  const list=modal.querySelector('[data-members-list]');
+  function paint() {
+    const available=LIVE.bots.filter(b=>!members.some(m=>m.bot_id===b.id));
+    list.innerHTML=sgroup('成员顺序',members.map((m,i)=>{
+      const key=LIVE.keyOf[m.bot_id], name=esc(BOT[key].n);
+      const action=(label,op,disabled=false)=>`<button class="btn sm2" type="button" data-member-action="${op}" data-member-index="${i}"
+        aria-label="${label} ${name}" ${disabled?'disabled':''}>${label}</button>`;
+      return srow(`${av(key,1)} ${name}`,'',`<label class="small"><input type="checkbox" data-primary="${i}" aria-label="设为主工作面 ${name}" ${m.primary?'checked':''}>主工作面</label>
+        ${action('上移','up',i===0)}${action('下移','down',i===members.length-1)}${action('移除','remove')}`);
+    }).join('')+(available.length?srow('添加 Bot','',`<select class="field" aria-label="选择 Bot">${available.map(b=>
+      `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}</select>
+      <button type="button" class="btn sm2" data-member-action="add">加入</button>`):members.length?'':srow('暂无 Bot','','')));
+  }
+  paint();
+  list.onchange=e=>{
+    if (e.target.matches('[data-primary]')) members[+e.target.dataset.primary].primary=e.target.checked;
+  };
+  list.onclick=e=>{
+    const btn=e.target.closest('[data-member-action]');
+    if (!btn || busy()) return;
+    const op=btn.dataset.memberAction, i=+btn.dataset.memberIndex;
+    if (op==='add') members.push({bot_id:list.querySelector('select').value,primary:false});
+    else if (op==='remove') members.splice(i,1);
+    else members.splice(i+(op==='up'?-1:1),0,members.splice(i,1)[0]);
+    paint();
+  };
+}
+
+
+
+/* A new bot starts as a member of the workspace's hub project, then joins its roster and group chat. */
+async function createBot(row) {
+  const owner=LIVE.uid;
+  let templates;
+  try { templates=await API.get('/v1/role-templates') } catch { return toast('角色模板读取失败，请重试') }
+  if (owner!==LIVE.uid || !templates.length) return;
+  const spaces=Object.values(LIVE.spaces);
+  let made=null;
+  const modal=vModal('新建 Bot',`<label>名称<input class="field" name="name" required maxlength="80" placeholder="如 审稿人"></label>
+    <label>角色<select class="field" name="template">${templates.map(t=>`<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select></label>
+    <small class="muted" data-template-note></small>
+    <label>职责说明<textarea class="field kta" name="instructions" rows="4" maxlength="20000" placeholder="它负责什么、按什么标准做、什么时候来问你。留空就只用角色自带的说明。"></textarea></label>
+    <label>加入工作面<select class="field" name="space"><option value="">暂不加入</option>${spaces.map(w=>
+      `<option value="${esc(w.key)}" ${w.key===row?.key?'selected':''}>${esc(w.title)}</option>`).join('')}</select></label>
+    <small class="muted">模型、工具、设备和职能，创建后点它的头像设置。</small>`,'创建',async form=>{
+    const submit=form.querySelector('[type=submit]'), data=new FormData(form);
+    const space=LIVE.spaces?.[data.get('space')];
+    submit.disabled=true;
+    try {
+      // Joining may fail after the bot exists; a second try must not make another one.
+      made ??= await API.post('/v1/bots',{template:data.get('template'),name:data.get('name').trim(),
+        slug:'bot-'+crypto.randomUUID().slice(0,8),instructions:data.get('instructions').trim(),
+        projects:space?.hub_id?[space.hub_id]:[]});
+      if (owner!==LIVE.uid) return;
+      if (!space) { await reloadWorkspaces(); toast('Bot 已创建'); return }
+      await workspaceSave('PUT','/'+space.id+'/bots',{if_version:space.version,
+        bots:[...space.bots.map(({bot_id,primary})=>({bot_id,primary})),{bot_id:made.id,primary:true}]});
+      toast('Bot 已创建并加入'+space.title);
+    } catch (err) {
+      if (made) {
+        await reloadWorkspaces().catch(()=>{});
+        throw Error('Bot 已创建，但没能加入工作面。可以再试一次，或稍后用「调整成员」加入');
+      }
+      throw Error(err.status===422?'请检查名称和说明':err.status===409?'创建冲突，请重试':'没有创建成功，请重试');
+    } finally { submit.disabled=false }
+  },'bot-new');
+  const note=()=>{
+    const t=templates.find(t=>t.id===modal.querySelector('[name=template]').value);
+    const text=t.instructions.trim();
+    modal.querySelector('[data-template-note]').textContent=text.length>120?text.slice(0,120)+'…':text;
+  };
+  modal.querySelector('[name=template]').onchange=note;
+  note();
+}
+
+  return { html, search, create: createBot, members: editWorkspaceMembers };
+}

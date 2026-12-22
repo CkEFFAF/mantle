@@ -129,6 +129,9 @@ win.fetch = async (url, opts={}) => {
 win.__localImport = async path => {
   if (path.startsWith('/studio/memory-access.js?v='))
     return win.eval('(()=>{'+read('memory-access.js').replace('export function mount','function mount')+';return {mount}})()');
+  for (const [name,entry] of [['bots-page.js','mountBots'],['group-chat.js','mountChat']])
+    if (path.startsWith('/studio/'+name+'?v='))
+      return win.eval('(()=>{'+read(name).replace('export function ','function ')+';return {'+entry+'}})()');
   if (!/^\/studio\/bot-editor\.js\?v=[0-9a-f]{10}$/.test(path)) throw Error('unhandled asset');
   return editor ??= win.eval('(()=>{' + read('bot-editor.js').replace('export function ', 'function ') +
     ';return {openBotEditor}})()');
@@ -158,6 +161,7 @@ try {
   assert.equal(anchor(selected).textContent, anchor(other).textContent);
   q('[data-act=cmdk]').click();
   q('#mgmt .mgnav [data-s=bots]').click();
+  await setImmediate();
   q('#mgmt .botc button[data-studio-bot]').click();
   await setImmediate();
   assert.equal(name().value, selected.name);

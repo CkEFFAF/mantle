@@ -1,7 +1,7 @@
 """Route user messages to tasks and run bots in the background, with fakes."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import quantiles
@@ -18,7 +18,7 @@ from mantle.runtime.agent import AgentRuntime
 from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.fakes import ScriptedModel
 from mantle.runtime.model import CallRef, ModelReply
-from mantle.runtime.supervisor import NEW, Supervisor, conversation_history
+from mantle.runtime.supervisor import NEW, Supervisor, conversation_history, model_message
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tools import ToolRegistry
 from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
@@ -289,6 +289,44 @@ async def test_named_tasks_skip_the_classifier_and_bots_can_be_absent() -> None:
     )
     chat_only = await world.supervisor.handle(ALICE, empty, alone)
     assert chat_only.decision == "chat_only"
+
+
+async def test_mentions_pick_bots_by_name_and_shared_chats_wait_to_be_asked() -> None:
+    world = await _world([], [], execute=False)
+    second = UUID(int=3899)
+    await world.supervisor._bots.create(
+        ALICE, BotDraft(second, "writer", "写作助手", "#4f46e5", sample_template()), START
+    )
+    first = await world.supervisor._bots.get(ALICE, world.bot_id)
+    assert first is not None
+    people = [
+        {"user_id": str(ALICE.user_id), "name": "alice", "role": "host"},
+        {"user_id": str(UUID(int=3802)), "name": "bob", "role": "member"},
+    ]
+    chat = replace(world.conversation, bot_ids=[world.bot_id, second])
+    shared = replace(chat, members=[{**p, "left_at": None} for p in people])
+
+    async def route(where: Conversation, text: str) -> tuple[UUID | None, tuple[UUID, ...]]:
+        decision = await world.supervisor.route(ALICE, where, await world.say(text))
+        return decision.bot_id, decision.also
+
+    assert await route(chat, "帮我看看") == (world.bot_id, ())
+    assert await route(chat, "@写作助手帮我看看") == (second, ())
+    assert await route(chat, "@writer look") == (second, ())
+    assert await route(shared, "大家觉得呢") == (None, ())
+    assert await route(shared, "@alice/写作助手 看看") == (second, ())
+
+    message = await world.say(f"@写作助手 和 @{first.name} 各写一版")
+    decision = await world.supervisor.route(ALICE, shared, message)
+    assert (decision.bot_id, decision.also) == (second, (world.bot_id,))
+    twice = replace(decision, bot_id=world.bot_id)  # The task fake knows this bot only.
+    await world.supervisor.apply(ALICE, shared, message, twice)
+    tasks = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert [t.bot_id for t in tasks] == [world.bot_id, world.bot_id]
+    copy = replace(message, provenance={"room_message": str(message.id), "author_name": "bob"})
+    assert model_message(ALICE, copy).content.startswith("[bob] ")
+    said = replace(copy, author_kind="bot")
+    assert model_message(ALICE, said).role == "user"
 
 
 async def test_named_steering_to_a_queued_task_stays_in_its_own_history() -> None:

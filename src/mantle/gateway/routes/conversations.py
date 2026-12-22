@@ -1,6 +1,7 @@
 """Conversations and messages (M2-16, m20)."""
 
 import asyncio
+from contextlib import suppress
 from datetime import datetime
 from typing import Annotated, Literal, NoReturn, cast
 from uuid import UUID
@@ -14,6 +15,7 @@ from mantle.core.grants import GrantOperation, covers
 from mantle.core.principal import PrincipalKind
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.trust import content_trust, recorded_origin
+from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.conversations_protocol import (
     USER_BLOCKS,
@@ -37,9 +39,10 @@ from mantle.substrate.evaluations import capture_repeat
 from mantle.substrate.evaluations_protocol import repeated_statement
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs import PostgresJobQueue
-from mantle.substrate.jobs_protocol import JobDraft
 from mantle.substrate.memory_writer_protocol import MemoryAnswer
 from mantle.substrate.protocol import UnitOfWork
+from mantle.substrate.rooms import PostgresRoomStore
+from mantle.substrate.rooms_protocol import RoomNotFound, host_of, read_members
 from mantle.substrate.tasks_protocol import TaskConflict
 
 from ..authentication import (
@@ -51,7 +54,7 @@ from ..authentication import (
 )
 from ..idempotency import IdempotentRequest, WriteResponse
 from ..memory_writes import memory_writer_store
-from ..supervision import ROUTE_MESSAGE, supervisor
+from ..supervision import route_job, supervisor, tenant_of
 
 router = APIRouter(tags=["conversations"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -82,6 +85,9 @@ class ConversationReply(BaseModel):
     version: int
     created_at: datetime
     updated_at: datetime
+    shared: bool = False
+    """Whether other accounts are in this chat (m20 §4.1)."""
+    people: int = 1
 
 
 class MessageReply(BaseModel):
@@ -100,6 +106,10 @@ class MessageReply(BaseModel):
     provenance: dict[str, JsonValue] = Field(default_factory=dict)
     edited_at: datetime | None
     created_at: datetime
+    author_name: str | None = None
+    """Who wrote a message that came from another account."""
+    author_of: str | None = None
+    """The account that person or bot belongs to."""
 
 
 class SummaryReply(BaseModel):
@@ -122,7 +132,7 @@ class SummaryRequestReply(BaseModel):
 class CreateConversation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["direct", "project", "quick"] = "direct"
+    kind: Literal["direct", "project", "group", "quick"] = "direct"
     scope_id: ScopeId | None = None
     """A project's scope for project channels; direct chats live in the user root. A quick
     thread (0007 §4.2) lives in either; it is hidden from lists and expires unless kept."""
@@ -172,7 +182,13 @@ def conversation_reply(conversation: Conversation) -> ConversationReply:
         version=conversation.version,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
+        shared=conversation.shared,
+        people=max(1, sum(m.get("left_at") is None for m in conversation.members)),
     )
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
 
 
 def message_reply(message: Message) -> MessageReply:
@@ -192,6 +208,8 @@ def message_reply(message: Message) -> MessageReply:
         provenance=recorded_origin(message.provenance, f"message:{message.id}"),
         edited_at=message.edited_at,
         created_at=message.created_at,
+        author_name=_text(message.provenance.get("author_name")),
+        author_of=_text(message.provenance.get("author_of")),
     )
 
 
@@ -208,7 +226,10 @@ def _invalid(message: str) -> NoReturn:
 class Found:
     def __init__(self, database: Database, clock: Clock, ids: IdSource) -> None:
         self.database = database
-        self.store = PostgresConversationStore(database, PostgresEventLog(database, clock))
+        events = PostgresEventLog(database, clock)
+        self.store = PostgresConversationStore(database, events)
+        self.rooms = PostgresRoomStore(database, events, tenant_of)
+        self.bots = PostgresBotStore(database, events)
         self.jobs = PostgresJobQueue(database)
         self.clock = clock
         self.ids = ids
@@ -266,7 +287,9 @@ async def create_conversation(
     body: CreateConversation, principal: BrowserPrincipal, stores: Stores
 ) -> ConversationReply:
     tenant = principal.tenant()
-    if body.kind != "quick" and (body.kind == "project") != (body.scope_id is not None):
+    if body.kind in ("direct", "project") and (body.kind == "project") != (
+        body.scope_id is not None
+    ):
         _invalid("Project channels name their project scope; direct chats do not")
     scope = body.scope_id or f"user:{tenant.user_id}"
     if (
@@ -310,8 +333,12 @@ async def update_conversation(
     conversation_id: UUID, body: UpdateConversation, principal: BrowserPrincipal, stores: Stores
 ) -> ConversationReply:
     tenant = principal.tenant()
-    if await stores.store.get(tenant, conversation_id) is None:
+    before = await stores.store.get(tenant, conversation_id)
+    if before is None:
         _not_found()
+    host = host_of(read_members(before.members))
+    if body.title is not None and host is not None and host.user_id != tenant.user_id:
+        _invalid("Only the host can rename a shared chat")
     changes = ConversationChanges(
         body.title, None if body.bot_ids is None else tuple(body.bot_ids), body.archived
     )
@@ -328,6 +355,12 @@ async def update_conversation(
         ) from None
     except ConversationNotFound:
         _not_found()
+    if conversation.members:
+        with suppress(RoomNotFound):  # The caller left; their copy is an ordinary chat.
+            await stores.rooms.publish(
+                tenant, conversation_id, stores.clock.now(), reopen=body.archived is False
+            )
+            conversation = await stores.store.get(tenant, conversation_id) or conversation
     return conversation_reply(conversation)
 
 
@@ -457,19 +490,7 @@ async def post_message(
                     now,
                 )
             await stores.jobs.enqueue(
-                JobDraft(
-                    "interactive",
-                    ROUTE_MESSAGE,
-                    now,
-                    f"{ROUTE_MESSAGE}:{message.id}",
-                    owner_id=tenant.user_id,
-                    payload={
-                        "conversation_id": str(conversation_id),
-                        "message_id": str(message.id),
-                    },
-                ),
-                now,
-                work=unit,
+                route_job(tenant, conversation_id, message.id, now), now, work=unit
             )
         return WriteResponse(201, message_reply(message).model_dump(mode="json"))
 

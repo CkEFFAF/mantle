@@ -1,0 +1,475 @@
+/* Group chats (m20 §4.1): who is here, inviting people and bots, @ completion, replies, files
+ * and live updates. Loaded after the first screen; app.js draws plain messages until then. */
+const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const TEXT_FILE = /\.(txt|md|markdown|csv|tsv|json|jsonl|ya?ml|toml|ini|xml|html?|css|jsx?|tsx?|mjs|py|ipynb|java|c|h|cc|cpp|hpp|rs|go|rb|php|sh|sql|tex|bib|log|diff|patch)$/i;
+const INLINE_BYTES = 60000, FILE_BYTES = 200 * 1024 * 1024;
+
+export function mountChat(host) {
+  const { LIVE, S, WS, BOT, API, esc, ic, av, toast, vModal, uiState, hhmm, load, save, stepped,
+    convId, loadMessages, reloadWorkspaces, renderAsst, renderSide } = host;
+  const people = new Map();      // conversation id -> the last member list
+  const replies = new Map();     // conversation id -> the message being answered
+  const files = new Map();       // conversation id -> [{name, block}]
+  const input = document.getElementById('ask'), form = document.getElementById('composer');
+  let invites = [], following = null, socket = null, retry = 0, retryTimer = null, hintTimer = null, stopped = false;
+
+  const here = () => convId(S.ws, S.conv[S.ws]);
+  const cidNow = () => S.conv[S.ws];
+  const isGroup = cid => cid === 'g' || !!LIVE.rooms[cid];
+  const me = () => LIVE.me?.username || '';
+  const say = (error, table = {}) => table[error?.status] || (error?.offline ? '网络断开，请稍后再试' : '没有成功，请重试');
+  const letter = name => `<span class="av gray">${esc([...name][0]?.toUpperCase() || '?')}</span>`;
+  const small = color => /^#[0-9a-f]{6}$/i.test(color || '') ? ` style="--bc:${color}"` : '';
+
+  // Members ---------------------------------------------------------------------------------
+  async function fetchPeople(id, force = false) {
+    if (!id || !uuid.test(id)) return null;
+    if (!force && people.has(id)) return people.get(id);
+    const data = await API.get('/v1/conversations/' + id + '/members');
+    if (!Array.isArray(data?.people)) throw Error();
+    people.set(id, data);
+    return data;
+  }
+  async function refreshPeople(force = true) {
+    const id = here();
+    if (!id || !isGroup(cidNow())) return;
+    try { await fetchPeople(id, force) } catch { return }
+    if (id !== here()) return;
+    if (S.atab === 'people') paintPeople(); else count();
+  }
+  const count = () => {
+    const el = document.querySelector('#asstInner [data-people-count]'), data = people.get(here());
+    if (el && data) el.textContent = data.people.length + data.people.reduce((n, p) => n + p.bots.length, 0);
+  };
+  const callName = (person, bot, data) => {
+    const same = data.people.reduce((n, p) => n + p.bots.filter(b => b.name === bot.name).length, 0);
+    return person.me || same === 1 ? bot.name : person.name + '/' + bot.name;
+  };
+
+  function paintPeople() {
+    const box = document.querySelector('#asstInner [data-people]');
+    if (!box) return;
+    const id = here(), data = people.get(id);
+    if (!id) { box.innerHTML = uiState('empty', '这个群还没有建立', { icon: 'users', hint: '先给工作面加一个 Bot，群聊会自动建立。' }); return }
+    if (!data) { box.innerHTML = uiState('loading', '正在读取成员…', { lines: 4 }); return }
+    count();
+    const typing = box.contains(document.activeElement) && document.activeElement.name === 'username' ? document.activeElement.value : null;
+    const mine = data.people.find(p => p.me), spare = LIVE.bots.filter(b => !mine?.bots.some(x => x.id === b.id));
+    const workspaceGroup = cidNow() === 'g';
+    const botChip = (person, bot) => `<span class="cvb"${small(bot.color)}>${person.me && LIVE.keyOf[bot.id] ? av(LIVE.keyOf[bot.id], 1) : `<i>${esc([...bot.name][0] || 'B')}</i>`}<span>${esc(bot.name)}</span>${
+      person.me ? `<button type="button" data-chat="bot-out" data-bot="${bot.id}" aria-label="把 ${esc(bot.name)} 移出群聊" title="移出群聊">${ic('x', 12)}</button>`
+        : person.bots_open ? `<button type="button" data-chat="call" data-name="${esc(callName(person, bot, data))}" aria-label="提到 ${esc(bot.name)}" title="在输入框里提到它">${ic('at', 12)}</button>` : ''}</span>`;
+    const row = person => `<li class="cvp"><div class="cvp1">${letter(person.name)}<span class="cvn"><b>${esc(person.name)}</b><small class="muted">${[person.role === 'host' ? '群主' : '成员', person.me ? '你' : ''].filter(Boolean).join(' · ')}</small></span>${
+      person.me && !data.host ? '<button type="button" class="btn sm2" data-chat="leave">退出群聊</button>'
+        : data.host && !person.me ? `<button type="button" class="btn sm2" data-chat="kick" data-user="${person.user_id}" data-name="${esc(person.name)}">移除</button>` : ''}</div>
+      <div class="cvbs">${person.bots.map(b => botChip(person, b)).join('') || '<small class="muted">没有带 Bot</small>'}${
+        person.me && spare.length ? `<select class="field cvadd" data-chat-add aria-label="加我的 Bot"><option value="">＋ 加我的 Bot</option>${spare.map(b => `<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select>` : ''}</div>
+      ${person.me ? (data.people.length > 1 ? `<label class="cvsw"><span><b>允许别人 @ 我的 Bot</b><small class="muted">他们的请求由你的 Bot 完成，用你的额度</small></span><span class="switch"><input type="checkbox" data-chat-open aria-label="允许别人 @ 我的 Bot" ${person.bots_open ? 'checked' : ''}><span></span></span></label>` : '')
+        : person.bots.length && !person.bots_open ? '<small class="muted">对方还没有开放，暂时不能 @ 这些 Bot</small>' : ''}</li>`;
+    box.innerHTML = `
+      <div class="cvh"><b>${esc(data.title || '群聊')}</b>${data.host ? `<button type="button" class="iconbtn sm" data-chat="rename" aria-label="改群名" title="改群名">${ic('pen', 14)}</button>` : ''}</div>
+      ${data.host ? `<section class="cvinv"><h4>邀请</h4>
+        <form data-chat-invite><input class="field" name="username" aria-label="对方的用户名" placeholder="对方的用户名" autocomplete="off" minlength="3" maxlength="32" required><button class="btn primary sm2" type="submit">邀请</button></form>
+        <button type="button" class="btn sm2" data-chat="link">${ic('link', 13)} 生成邀请链接</button><div data-chat-link></div>
+        ${data.invitations.map(i => `<div class="cvw"><span>${i.invitee_name ? `等 <b>${esc(i.invitee_name)}</b> 接受` : `邀请链接 · 已用 ${i.uses}/${i.max_uses}`}<small class="muted"> · ${esc(until(i.expires_at))}</small></span><button type="button" class="link small" data-chat="revoke" data-id="${i.id}">撤回</button></div>`).join('')}
+        <small class="muted">对方加入时可以带上自己的 Bot。</small></section>` : ''}
+      <ul class="cvl" aria-label="群成员">${data.people.map(row).join('')}</ul>
+      ${data.host && !workspaceGroup ? '<button type="button" class="btn sm2 danger" data-chat="close">关闭群聊</button>' : ''}`;
+    if (typing !== null) { const field = box.querySelector('[name=username]'); if (field) { field.value = typing; field.focus() } }
+  }
+  const until = iso => { const h = Math.max(0, Math.round((new Date(iso) - Date.now()) / 3600000)); return h >= 48 ? Math.round(h / 24) + ' 天后过期' : h + ' 小时后过期' };
+
+  async function setBots(change) {
+    const id = here(), chat = await API.get('/v1/conversations/' + id);
+    await API.patch('/v1/conversations/' + id, { version: chat.version, bot_ids: change(chat.bot_ids) });
+    await refreshPeople();
+  }
+  async function act(button) {
+    const id = here(), what = button.dataset.chat;
+    try {
+      if (what === 'menu') return menu(button);
+      if (what === 'new') return newRoom();
+      if (what === 'join') return join();
+      if (what === 'invites') return showInvites();
+      if (what === 'at') return startMention();
+      if (what === 'attach') return pick();
+      if (what === 'call') { S.atab = 'chat'; renderAsst(); return insert(button.dataset.name) }
+      if (what === 'unreply') { replies.delete(id); return extras() }
+      if (what === 'unfile') { files.get(id)?.splice(+button.dataset.i, 1); return extras() }
+      if (what === 'reply') return reply(button.dataset.id);
+      if (what === 'copy') { await navigator.clipboard.writeText(find(button.dataset.id)?.text || ''); return toast('已复制') }
+      if (what === 'redact') {
+        if (!confirm('撤回这条消息？群里所有人都不再看到内容。')) return;
+        await API.req('DELETE', '/v1/messages/' + button.dataset.id);
+        return void loadMessages(S.ws, cidNow());
+      }
+      if (what === 'older') {
+        const list = S.msgs[S.ws][cidNow()], ws = S.ws, cid = cidNow(), box = document.getElementById('abody'), below = box.scrollHeight - box.scrollTop;
+        button.disabled = true;
+        const rows = await API.get(`/v1/conversations/${id}/messages?limit=40&before=${list[0].id}`);
+        if (!rows.length) { button.replaceWith(Object.assign(document.createElement('small'), { className: 'muted', textContent: '没有更早的消息了' })); return }
+        LIVE.older[id] = [...rows, ...(LIVE.older[id] || [])];
+        await loadMessages(ws, cid);
+        const now = document.getElementById('abody'); if (now) now.scrollTop = now.scrollHeight - below;
+        return;
+      }
+      if (what === 'choose') {
+        const box = button.closest('.cvq');
+        box.querySelectorAll('button').forEach(b => { b.disabled = true });
+        try { await stepped(() => API.post('/v1/messages/' + button.dataset.id + '/choose', { option_id: button.dataset.option })) }
+        catch (error) {
+          box.querySelectorAll('button').forEach(b => { b.disabled = false });
+          if (error.code !== 'cancelled') toast(say(error, { 409: '这个问题已经处理过了', 404: '这个问题已经失效' }));
+        }
+        return void loadMessages(S.ws, cidNow());
+      }
+      if (!id) return;
+      if (what === 'rename') return rename(id);
+      if (what === 'link') return await link(id, button);
+      if (what === 'revoke') { await API.req('DELETE', '/v1/conversation-invitations/' + button.dataset.id); return await refreshPeople() }
+      if (what === 'bot-out') return await setBots(ids => ids.filter(x => x !== button.dataset.bot));
+      if (what === 'kick') {
+        if (!confirm(`把 ${button.dataset.name} 移出群聊？对方会保留到目前为止的消息。`)) return;
+        await API.req('DELETE', `/v1/conversations/${id}/members/${button.dataset.user}`);
+        return await refreshPeople();
+      }
+      if (what === 'leave' || what === 'close') {
+        if (!confirm(what === 'leave' ? '退出这个群聊？之后的消息你不会再收到。' : '关闭这个群聊？所有人都不能再发消息。')) return;
+        if (what === 'leave') await API.req('DELETE', `/v1/conversations/${id}/members/${LIVE.uid}`);
+        else { const chat = await API.get('/v1/conversations/' + id); await API.patch('/v1/conversations/' + id, { version: chat.version, archived: true }) }
+        people.delete(id); S.conv[S.ws] = 'g'; S.atab = 'chat';
+        await reloadWorkspaces();
+        toast(what === 'leave' ? '已退出群聊' : '群聊已关闭');
+      }
+    } catch (error) {
+      toast(say(error, { 404: '已经不在了，请刷新', 409: '内容刚刚变过，请再试一次', 422: '这个操作不可用' }));
+      void refreshPeople();
+    }
+  }
+  function rename(id) {
+    vModal('改群名', `<label>群名<input class="field" name="title" required maxlength="80" value="${esc(people.get(id)?.title || '')}"></label>`, '保存', async f => {
+      try {
+        const chat = await API.get('/v1/conversations/' + id);
+        await API.patch('/v1/conversations/' + id, { version: chat.version, title: f.elements.title.value.trim() });
+      } catch (error) { throw Error(say(error, { 409: '群名刚刚变过，请再试一次', 422: '请换一个名字' })) }
+      await reloadWorkspaces(); await refreshPeople();
+    }, 'chat-rename');
+  }
+  async function link(id, button) {
+    button.disabled = true;
+    try {
+      const made = await API.post(`/v1/conversations/${id}/invitations`, { max_uses: 10, ttl_hours: 168 });
+      await fetchPeople(id, true);
+      if (id !== here()) return;
+      paintPeople();
+      const url = location.origin + '/studio/#join=' + encodeURIComponent(made.code), box = document.querySelector('#asstInner [data-chat-link]');
+      if (!box) return;
+      box.innerHTML = `<div class="cvlink"><input class="field" readonly aria-label="邀请链接" value="${esc(url)}"><button type="button" class="btn sm2">复制</button><small class="muted">链接只显示这一次，7 天内最多 10 人使用。</small></div>`;
+      box.querySelector('button').onclick = async () => { box.querySelector('input').select(); await navigator.clipboard.writeText(url).then(() => toast('链接已复制'), () => toast('请手动复制')) };
+    } finally { button.disabled = false }
+  }
+
+  // New chats and joining -------------------------------------------------------------------
+  function menu(button) {
+    document.getElementById('chatmenu')?.remove();
+    const at = button.getBoundingClientRect(), box = document.createElement('div');
+    box.id = 'chatmenu'; box.className = 'cvmenu'; box.setAttribute('role', 'menu');
+    box.innerHTML = [['new', 'users', '新建群聊'], ['join', 'link', '用邀请加入']].map(([k, i, n]) => `<button role="menuitem" data-chat="${k}">${ic(i, 15)}${n}</button>`).join('') +
+      `<button role="menuitem" data-bot-new>${ic('plus', 15)}新建 Bot</button>` + (LIVE.spaces?.[S.ws]?.id ? `<button role="menuitem" data-workspace-members>${ic('sliders', 15)}调整工作面 Bot</button>` : '');
+    box.style.top = Math.min(at.bottom + 4, innerHeight - 190) + 'px'; box.style.left = Math.max(8, at.right - 190) + 'px';
+    document.getElementById('side').appendChild(box);
+    const close = event => { if (event.type === 'keydown' && event.key !== 'Escape') return; box.remove(); removeEventListener('click', close); removeEventListener('keydown', close); if (event.type === 'keydown') button.focus() };
+    setTimeout(() => { addEventListener('click', close); addEventListener('keydown', close) });
+    box.querySelector('button').focus();
+  }
+  const botPicks = (on = []) => LIVE.bots.length ? `<fieldset class="cvpick"><legend>带上我的 Bot</legend>${LIVE.bots.map(b => `<label><input type="checkbox" name="bot" value="${b.id}" ${on.includes(b.id) ? 'checked' : ''}>${esc(b.name)}</label>`).join('')}</fieldset>` : '';
+  const picked = f => [...f.querySelectorAll('[name=bot]:checked')].map(x => x.value).slice(0, 20);
+  async function open(id, tab = 'chat') {
+    await reloadWorkspaces();
+    const cid = 'r' + id.replaceAll('-', '');
+    const target = LIVE.rooms[cid] ? cid : Object.keys(LIVE.group).includes(S.ws) && LIVE.group[S.ws] === id ? 'g' : null;
+    if (!target || !WS[S.ws].convs.some(c => c.id === target)) return;
+    S.conv[S.ws] = target; S.asst = true; S.atab = tab;
+    renderSide(); renderAsst(); void loadMessages(S.ws, target);
+  }
+  function newRoom() {
+    const space = LIVE.spaces?.[S.ws];
+    let made = null;
+    vModal('新建群聊', `<label>群名<input class="field" name="title" required maxlength="80" placeholder="如 论文讨论"></label>
+      ${botPicks(space?.bot_ids || [])}
+      <label>邀请谁<input class="field" name="people" autocomplete="off" placeholder="用户名，多个用逗号隔开（可以之后再邀请）"></label>
+      ${space?.hub_id ? `<label class="cvsw"><span>放在「${esc(space.title)}」工作面<small class="muted">关闭后在所有工作面都能看到这个群</small></span><span class="switch"><input type="checkbox" name="here" checked aria-label="放在当前工作面"><span></span></span></label>` : ''}`, '建群', async f => {
+      const names = f.elements.people.value.split(/[,，、\s]+/).filter(Boolean), submit = f.querySelector('[type=submit]');
+      submit.disabled = true;
+      try {
+        made ??= await API.post('/v1/conversations', { kind: 'group', title: f.elements.title.value.trim(), bot_ids: picked(f), scope_id: f.elements.here?.checked ? space.hub_id : null });
+        const missing = [];
+        for (const username of names) await API.post(`/v1/conversations/${made.id}/invitations`, { username }).catch(error => { if (error.status !== 409) missing.push(username) });
+        await open(made.id, 'people');
+        toast(missing.length ? '群已建好，没找到用户：' + missing.join('、') : names.length ? '群已建好，已发出邀请' : '群已建好');
+      } catch (error) { throw Error(say(error, { 422: '请检查群名', 404: '选中的 Bot 或工作面已变化，请刷新' })) }
+      finally { submit.disabled = false }
+    }, 'chat-new');
+  }
+  const bring = () => `${botPicks()}<label class="cvsw"><span>允许群里的人 @ 它们<small class="muted">请求由你的 Bot 完成，用你的额度；之后可以在成员里关掉</small></span><span class="switch"><input type="checkbox" name="open" checked aria-label="允许群里的人 @ 它们"><span></span></span></label>`;
+  const brought = f => { const bot_ids = picked(f); return { bot_ids, bots_open: bot_ids.length > 0 && f.elements.open.checked } };
+  const joinError = error => Error(say(error, { 404: '邀请已失效、用完或撤回，请对方重新邀请', 409: '群已满员，或尝试次数过多，请稍后再试', 422: '请重新选择要带的 Bot' }));
+  function join(code = '') {
+    vModal('用邀请加入群聊', `<label>邀请链接或邀请码<input class="field" name="code" required maxlength="300" autocomplete="off" value="${esc(code)}"></label>${bring()}`, '加入', async f => {
+      const raw = f.elements.code.value.trim(), found = /#join=([^&\s]+)/.exec(raw);
+      let reply;
+      try { reply = await API.post('/v1/conversation-invitations/accept', { code: found ? decodeURIComponent(found[1]) : raw, ...brought(f) }) } catch (error) { throw joinError(error) }
+      await open(reply.conversation_id, 'people'); toast('已加入群聊');
+    }, 'chat-join');
+  }
+  function showInvites() {
+    const next = invites[0];
+    if (!next) return toast('没有待处理的邀请');
+    const modal = vModal('群聊邀请', `<p style="margin:0"><b>${esc(next.host_name)}</b> 邀请你加入「${esc(next.title)}」</p>${bring()}<button type="button" class="link small" data-decline style="align-self:flex-start">拒绝邀请</button>`, '加入', async f => {
+      let reply;
+      try { reply = await API.post(`/v1/conversation-invitations/${next.id}/accept`, brought(f)) } catch (error) { throw joinError(error) }
+      invites = invites.filter(i => i !== next); LIVE.invites = invites.length;
+      await open(reply.conversation_id); toast('已加入群聊');
+    }, 'chat-invite');
+    modal.querySelector('[data-decline]').onclick = async () => {
+      try { await API.post(`/v1/conversation-invitations/${next.id}/decline`) } catch (error) { if (error.status !== 404) return toast(say(error)) }
+      modal.remove(); invites = invites.filter(i => i !== next); LIVE.invites = invites.length; renderSide();
+    };
+  }
+
+  // Messages --------------------------------------------------------------------------------
+  const find = id => id && S.msgs[S.ws]?.[cidNow()]?.find(m => m.id === id);
+  const names = () => {
+    const data = people.get(here()), known = new Set(LIVE.bots.map(b => b.name));
+    for (const p of data?.people || []) { known.add(p.name); for (const b of p.bots) { known.add(b.name); known.add(p.name + '/' + b.name) } }
+    return [...known].filter(Boolean).sort((a, b) => b.length - a.length).map(n => esc(n).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  };
+  function rich(text, list) {
+    return esc(text).split(/(```[\s\S]*?(?:```|$))/).map((part, i) => {
+      if (i % 2) return `<pre>${part.replace(/^```[^\n]*\n?/, '').replace(/```$/, '')}</pre>`;
+      let html = part.replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/^#{1,4} +(.+)$/gm, '<b>$1</b>').replace(/^[-*] +/gm, '• ');
+      if (list.length) html = html.replace(new RegExp('[@＠](?:' + list.join('|') + ')', 'gi'), m => `<span class="cvat">${m}</span>`);
+      return html.trim() ? `<p>${html.trim()}</p>` : '';
+    }).join('');
+  }
+  const NOTE = { 'Is this about one of my tasks, or something new?': '这条消息是接着哪个任务说，还是一件新的事？', 'Start a new task': '开始新任务', Approve: '批准', Deny: '拒绝', 'Always allow': '以后都允许' };
+  const zh = text => NOTE[text] || text;
+  function block(m, b, list) {
+    if (b.type === 'text') return rich(b.text, list);
+    if (b.type === 'code') return `<details class="cvf" ${b.text.length < 400 ? 'open' : ''}><summary>${ic('code', 13)} ${esc(b.language || '代码')}</summary><pre>${esc(b.text)}</pre></details>`;
+    if (b.type === 'notice') return `<p class="cvnote ${b.level === 'error' ? 'bad' : ''}">${esc(b.text)}</p>`;
+    if (b.type === 'attachment') return `<a class="cvf1" href="/v1/library/${encodeURIComponent(b.library_item_id)}/content" target="_blank" rel="noopener">${ic('clip', 13)} 附件</a>`;
+    if (b.type === 'ref') return b.display ? `<p>${esc(b.display)}</p>` : '';
+    if (b.type === 'choice') return `<div class="cvq"><p>${esc(zh(b.prompt))}</p>${b.existing_text ? `<small class="muted">原来：${esc(b.existing_text)}<br>现在：${esc(b.proposed_text || '')}</small>` : ''}<div>${(b.options || []).map(o =>
+      `<button type="button" class="btn sm2 ${b.answered === o.id ? 'primary' : ''}" data-chat="choose" data-id="${m.id}" data-option="${esc(o.id)}" ${b.answered || b.memory_question === 'closed' ? 'disabled' : ''}>${esc(zh(o.label))}</button>`).join('')}</div></div>`;
+    return '';
+  }
+  function message(m) {
+    const r = m.raw, mine = m.me, group = isGroup(cidNow()), list = names();
+    const own = LIVE.keyOf[r.author_id];
+    const who = mine ? '你' : m.name || BOT[own]?.n || (r.author_kind === 'system' ? 'Mantle' : 'Bot');
+    if (r.status === 'redacted') return `<div class="cvgone">${esc(who)} 撤回了一条消息</div>`;
+    const parent = r.reply_to && find(r.reply_to);
+    const quote = parent && parent.raw?.status !== 'redacted' ? `<div class="cvre">${esc((parent.me ? '你' : parent.name || BOT[parent.by]?.n || '') + '：' + parent.text.slice(0, 60))}</div>` : '';
+    const body = (r.content || []).map(b => block(m, b, list)).join('') + (r.status === 'streaming' ? '<span class="cvdots" role="status" aria-label="正在回复"></span>' : r.status === 'failed' ? '<p class="cvnote bad">回复中断了，可以再问一次。</p>' : '');
+    const tools = r.status === 'complete' && r.author_kind !== 'system' ? `<div class="cvt"><button type="button" data-chat="reply" data-id="${m.id}">回复</button><button type="button" data-chat="copy" data-id="${m.id}">复制</button>${mine ? `<button type="button" data-chat="redact" data-id="${m.id}">撤回</button>` : ''}</div>` : '';
+    if (mine) return `<div class="cvm" data-m="${m.id}"><div class="mine">${quote}${body}</div>${tools}</div>`;
+    const badge = m.of && r.author_kind === 'bot' ? `<small class="muted">${esc(m.of)} 的 Bot</small>` : group && r.author_kind === 'user' ? '' : '';
+    const face = own ? av(own) : r.author_kind === 'system' ? av('g') : letter(who);
+    return `<div class="msg cvo" data-m="${m.id}">${face}<div class="b"><div class="h"><b>${esc(who)}</b>${badge} ${m.t || ''}</div>${quote}${body}${tools}</div></div>`;
+  }
+  function reply(id) { replies.set(here(), id); extras(); input.focus() }
+
+  // Composer --------------------------------------------------------------------------------
+  function extras() {
+    let box = document.getElementById('askExtras');
+    if (!box) { box = document.createElement('div'); box.id = 'askExtras'; form.prepend(box) }
+    count();
+    const id = here(), parent = find(replies.get(id)), list = files.get(id) || [];
+    box.innerHTML = (parent ? `<span class="cvx">回复 ${esc((parent.me ? '你' : parent.name || BOT[parent.by]?.n || '') + '：' + parent.text.slice(0, 30))}<button type="button" data-chat="unreply" aria-label="取消回复">${ic('x', 12)}</button></span>` : '') +
+      list.map((f, i) => `<span class="cvx">${ic('clip', 12)} ${esc(f.name)}${f.block ? '' : ' · ' + esc(f.state)}<button type="button" data-chat="unfile" data-i="${i}" aria-label="去掉 ${esc(f.name)}">${ic('x', 12)}</button></span>`).join('');
+    box.hidden = !box.innerHTML;
+  }
+  function outgoing(id) {
+    const list = files.get(id) || [], answer = replies.get(id);
+    if (list.some(f => !f.block)) throw Object.assign(Error(), { code: 'uploading' });
+    return { content: list.map(f => f.block), ...(answer ? { reply_to: answer } : {}), done() { files.delete(id); replies.delete(id); if (id === here()) extras() } };
+  }
+  function pick() {
+    const id = here();
+    if (!id) return toast('先发一条消息，再添加附件');
+    const chooser = Object.assign(document.createElement('input'), { type: 'file', multiple: true });
+    chooser.onchange = () => { for (const file of [...chooser.files].slice(0, 10)) void attach(id, file) };
+    chooser.click();
+  }
+  async function attach(id, file) {
+    const list = files.get(id) || files.set(id, []).get(id), item = { name: file.name, block: null, state: '读取中' };
+    if (!file.size) return toast('「' + file.name + '」是空文件');
+    if (file.size > FILE_BYTES) return toast('「' + file.name + '」超过 200 MB');
+    list.push(item); if (id === here()) extras();
+    try {
+      // Bots read text: put it in the message. Anything else goes to the library as a file.
+      if (TEXT_FILE.test(file.name) && file.size <= INLINE_BYTES) item.block = { type: 'code', language: file.name.slice(0, 32), text: (await file.text()).replaceAll('\0', '') };
+      else {
+        item.block = { type: 'attachment', library_item_id: await upload(file, part => { item.state = part; if (id === here()) extras() }) };
+        toast('「' + file.name + '」已存入资料库。Bot 还读不了这类文件的内容，群里其他人也打不开');
+      }
+    } catch { const at = list.indexOf(item); if (at >= 0) list.splice(at, 1); toast('「' + file.name + '」没有传上去，请重试') }
+    if (id === here()) extras();
+  }
+  async function upload(file, progress) {
+    const made = await API.post('/v1/uploads', { scope_id: 'user:' + LIVE.uid, name: file.name, size: file.size });
+    const path = '/v1/uploads/' + made.id;
+    if (!uuid.test(made.id) || !(made.part_size > 0)) throw Error();
+    for (let offset = 0, n = 1; offset < file.size; offset += made.part_size, n++) {
+      const part = await fetch(path + '/parts/' + n, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream', 'X-CSRF-Token': await API.session() }, body: file.slice(offset, offset + made.part_size) });
+      if (!part.ok) throw Error();
+      progress(Math.floor(Math.min(1, (offset + made.part_size) / file.size) * 100) + '%');
+    }
+    const saved = await API.post(path + '/complete');
+    if (!uuid.test(saved?.id)) throw Error();
+    return saved.id;
+  }
+
+  // @ completion ----------------------------------------------------------------------------
+  let options = [], chosen = 0;
+  const popup = Object.assign(document.createElement('div'), { id: 'askAt', className: 'cvmenu cvpop', hidden: true });
+  popup.setAttribute('role', 'listbox'); popup.setAttribute('aria-label', '提到谁');
+  form.appendChild(popup);
+  const partial = () => /[@＠]([^\s@＠]*)$/.exec(input.value.slice(0, input.selectionStart ?? input.value.length));
+  function candidates() {
+    const data = people.get(here());
+    if (!data) return (WS[S.ws].convs[0].members || []).map(k => ({ name: BOT[k].n, note: '我的 Bot', key: k }));
+    const list = [];
+    for (const p of [...data.people].sort((a, b) => b.me - a.me)) {
+      for (const b of p.bots) if (p.me || p.bots_open) list.push({ name: callName(p, b, data), note: p.me ? '我的 Bot' : p.name + ' 的 Bot', key: p.me ? LIVE.keyOf[b.id] : null });
+      if (!p.me) list.push({ name: p.name, note: '成员', key: null });
+    }
+    return list;
+  }
+  function suggest() {
+    const typed = isGroup(cidNow()) && S.atab === 'chat' ? partial() : null, word = typed?.[1].toLowerCase();
+    options = typed ? candidates().filter(c => c.name.toLowerCase().includes(word)).slice(0, 8) : [];
+    if (options.length === 1 && options[0].name.toLowerCase() === word) options = [];
+    chosen = 0; paintOptions();
+  }
+  function paintOptions() {
+    popup.hidden = !options.length;
+    popup.innerHTML = options.map((o, i) => `<button type="button" role="option" id="askAt${i}" aria-selected="${i === chosen}" data-at="${i}">${o.key ? av(o.key, 1).replace(/ data-studio-bot="[^"]*"/, '') : letter(o.name)}<b>${esc(o.name)}</b><small class="muted">${esc(o.note)}</small></button>`).join('');
+    if (options.length) input.setAttribute('aria-activedescendant', 'askAt' + chosen); else input.removeAttribute('aria-activedescendant');
+  }
+  function insert(name) {
+    const at = input.selectionStart ?? input.value.length, typed = partial(), from = typed ? at - typed[0].length : at;
+    const before = input.value.slice(0, from), text = (before && !/\s$/.test(before) ? ' ' : '') + '@' + name + ' ';
+    input.value = before + text + input.value.slice(at);
+    input.focus(); input.setSelectionRange(from + text.length, from + text.length);
+    options = []; paintOptions();
+  }
+  function startMention() {
+    if (!isGroup(cidNow())) return;
+    input.focus();
+    if (!partial()) { const at = input.selectionStart ?? input.value.length; input.setRangeText((at && !/\s$/.test(input.value.slice(0, at)) ? ' ' : '') + '@', at, at, 'end') }
+    void fetchPeople(here()).catch(() => {}).then(suggest); suggest();
+  }
+  input.addEventListener('input', suggest);
+  input.addEventListener('blur', () => setTimeout(() => { options = []; paintOptions() }, 150));
+  input.addEventListener('keydown', event => {
+    if (!options.length || event.isComposing) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') chosen = (chosen + (event.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length;
+    else if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); return insert(options[chosen].name) }
+    else if (event.key === 'Escape') options = [];
+    else return;
+    event.preventDefault(); paintOptions();
+  });
+  popup.addEventListener('pointerdown', event => { const o = event.target.closest('[data-at]'); if (o) { event.preventDefault(); insert(options[+o.dataset.at].name) } });
+
+  document.addEventListener('submit', async event => {
+    const f = event.target;
+    if (!f.matches?.('[data-chat-invite]')) return;
+    event.preventDefault();
+    const id = here(), button = f.querySelector('button'), username = f.elements.username.value.trim();
+    button.disabled = true;
+    try {
+      await API.post(`/v1/conversations/${id}/invitations`, { username });
+      f.elements.username.value = ''; f.elements.username.blur();
+      toast('已邀请 ' + username + '，对方在左栏能看到');
+      await refreshPeople();
+    } catch (error) { toast(say(error, { 404: '没有找到用户「' + username + '」', 409: '对方已经在群里，或邀请太多了', 422: '用户名至少 3 个字符' })) }
+    finally { button.disabled = false }
+  });
+  document.addEventListener('change', async event => {
+    const t = event.target;
+    if (t.matches?.('[data-chat-add]') && t.value) { const bot = t.value; t.disabled = true; try { await setBots(ids => ids.includes(bot) ? ids : [...ids, bot]) } catch (error) { toast(say(error)); void refreshPeople() } }
+    if (t.matches?.('[data-chat-open]')) {
+      const id = here(); t.disabled = true;
+      try { people.set(id, await API.patch(`/v1/conversations/${id}/members/me`, { bots_open: t.checked })) } catch (error) { toast(say(error)) }
+      if (id === here()) paintPeople();
+    }
+  });
+
+  // Live updates ----------------------------------------------------------------------------
+  const channel = id => 'conversation:' + id;
+  const tell = (op, id) => { if (socket?.readyState === 1 && id) socket.send(JSON.stringify({ op, channels: [{ name: channel(id) }] })) };
+  function connect() {
+    if (stopped || socket || typeof WebSocket !== 'function') return;
+    const url = new URL('/v1/ws', location.href);
+    url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    let current;
+    try { current = socket = new WebSocket(url) } catch { socket = null; return }
+    current.onopen = () => { retry = 0; tell('subscribe', following); if (following) hint() };
+    current.onclose = ({ code } = {}) => {
+      socket = null;
+      if ([4401, 4403, 1008].includes(code)) { stopped = true; return }
+      clearTimeout(retryTimer); retryTimer = setTimeout(connect, Math.min(1000 * 2 ** retry++, 30000));
+    };
+    current.onmessage = event => {
+      let frame; try { frame = JSON.parse(event.data) } catch { return }
+      if (frame?.ch !== channel(following)) return;
+      if (frame.op === 'resync') tell('subscribe', following);
+      if (String(frame.type).startsWith('conversation.')) void refreshPeople();
+      if (!frame.op || frame.op === 'resync') hint();
+    };
+  }
+  const hint = () => { clearTimeout(hintTimer); hintTimer = setTimeout(() => void loadMessages(S.ws, cidNow()), 150) };
+  function follow() {
+    const id = LIVE.on && S.asst ? here() || null : null;
+    if (id === following) return;
+    tell('unsubscribe', following); following = id;
+    if (id) { connect(); tell('subscribe', id); if (isGroup(cidNow())) void fetchPeople(id).then(() => { if (id === here()) { count(); if (S.atab === 'people') paintPeople(); else renderAsst() } }, () => {}) }
+  }
+
+  // Unread marks, other people's changes and invitations.
+  const seenKey = 'seen.' + LIVE.uid;
+  let seen = load(seenKey, null);
+  function mark(id, at) { if (id && at && (!seen[id] || seen[id] < at)) { seen[id] = at; save(seenKey, seen) } }
+  function unread(chats) {
+    const first = !seen; seen ??= {};
+    const last = new Map(chats.map(c => [c.id, c.last_message_at]));
+    if (first) for (const [id, at] of last) mark(id, at);
+    if (S.asst && S.atab === 'chat' && document.visibilityState === 'visible') mark(here(), last.get(here()));
+    let changed = false;
+    for (const ws of Object.keys(WS)) for (const c of WS[ws].convs) {
+      const id = convId(ws, c.id), is = !!id && !!last.get(id) && (seen[id] || '') < last.get(id);
+      if (!!c.unread !== is) { c.unread = is; changed = true }
+    }
+    return changed;
+  }
+  async function tick() {
+    const [chats, waiting] = await Promise.all([API.get('/v1/conversations?limit=200').catch(() => null), API.get('/v1/conversation-invitations').catch(() => null)]);
+    let changed = false;
+    if (Array.isArray(waiting)) { const usable = waiting.filter(i => uuid.test(i.id)); changed = usable.length !== invites.length; invites = usable; LIVE.invites = usable.length }
+    if (Array.isArray(chats)) {
+      const sign = list => list.filter(c => c.kind === 'group' && !c.archived_at).map(c => [c.id, c.title, c.people].join()).sort().join('|');
+      if (sign(chats) !== sign(Object.values(LIVE.rooms))) await reloadWorkspaces();
+      changed = unread(chats) || changed;
+    }
+    if (changed) renderSide();
+  }
+  setInterval(() => { if (LIVE.on && document.visibilityState === 'visible') void tick() }, 20000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { void tick(); void loadMessages(S.ws, cidNow()) } });
+
+  const code = sessionStorage.getItem('mantle.join');
+  if (code) { sessionStorage.removeItem('mantle.join'); join(code) }
+  void tick();
+  return { act, message, outgoing, follow, extras, people: () => { paintPeople(); void refreshPeople(false) }, seen: () => { const list = S.msgs[S.ws]?.[cidNow()], last = list?.[list.length - 1]?.raw; if (last && seen) mark(here(), last.created_at) } };
+}

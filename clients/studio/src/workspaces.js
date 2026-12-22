@@ -33,7 +33,7 @@ function prepareCustom(row) {
 function removeWorkspace(k) {
   for (const map of [WS,DOMAIN,WSB,SUGS,CTX,PRESETS,S.lay,S.layName,S.conv,S.msgs,LIVE.hub,LIVE.scope,LIVE.group]) delete map[k];
 }
-const workspaceRoster = () => Promise.all([API.get('/v1/bots'),API.get('/v1/conversations?limit=80').catch(()=>[])]).catch(()=>null);
+const workspaceRoster = () => Promise.all([API.get('/v1/bots'),API.get('/v1/conversations?limit=200').catch(()=>[])]).catch(()=>null);
 async function installWorkspaces(spaces,tasks,early) {
   const rev=++workspaceRevision;
   if (!spaces) spaces=await API.get('/v1/workspaces');
@@ -65,6 +65,12 @@ async function installWorkspaces(spaces,tasks,early) {
     if (c.kind==='direct' && c.bot_ids?.length===1 && !c.archived_at && byId.has(c.bot_ids[0]))
       LIVE.direct[c.bot_ids[0]] ??= c.id;
   }
+  LIVE.rooms={};
+  for (const c of chats) if (c.kind==='group' && !c.archived_at) {
+    const cid='r'+c.id.replaceAll('-','');
+    LIVE.rooms[cid]=c;
+    BOT[cid]={n:c.title || '群聊',i:[...(c.title || '群')][0],c:'gray'};
+  }
   const prior=LIVE.spaces;
   if (configured) resetRoutines();
   const ordered=[...spaces].sort((a,b)=>a.idx-b.idx);
@@ -91,7 +97,9 @@ async function installWorkspaces(spaces,tasks,early) {
     LIVE.group[k]=row.group_id || null;
     const names=members.map(b=>b.name).join('、');
     WSB[k]=members.map(b=>LIVE.keyOf[b.id]);
-    v.convs=[{id:'g',name:group?.title || v.name+'群聊',st:names || '还没有 Bot，点「+ 加 Bot」',members:WSB[k]}];
+    v.convs=[{id:'g',name:group?.title || v.name+'群聊',st:(group?.people>1?group.people+' 人 · ':'')+(names || '还没有 Bot，点「+ 新建」'),members:WSB[k]}];
+    for (const [cid,c] of Object.entries(LIVE.rooms)) if (c.scope_id===row.hub_id || !c.scope_id.includes('/domain:'))
+      v.convs.push({id:cid,name:BOT[cid].n,st:`${c.people>1?c.people+' 人':'只有你'} · ${c.bot_ids.length} 个 Bot`,members:c.bot_ids.map(b=>LIVE.keyOf[b]).filter(Boolean)});
     for (const b of members) {
       const t=workspaceRunning.get(b.id), info=row.bots?.find(item=>item.bot_id===b.id);
       v.convs.push({id:LIVE.keyOf[b.id],name:b.name,st:t?.title ||
@@ -177,62 +185,19 @@ SEC.wsov=()=>{
     </form><div data-workspace-defaults="${row.id}"></div>`+workspaceMembers(row)+
     (builtins.includes(row.key)?'':sgroup('',srow('删除工作面','保留 Bot 和项目资料','<button class="btn danger sm2" data-workspace-delete>删除</button>')));
 };
+const botsPage=()=>(void chatView().catch(()=>{}),import('/studio/bots-page.js?v=__BOTS_TAG__').then(m=>LIVE.botsPage ??= m.mountBots({LIVE,S,WS,BOT,SEC,GSEC2,WSEC2,adminGroups,API,
+  esc,ic,av,toast,vModal,mgH,sgroup,srow,uiState,automationSlot,workspaceSave,reloadWorkspaces,renderMgmt,settingsCache,
+  busy:()=>workspaceBusy,openChat(key,ws){S.mg.s=null;renderMgmt();if(ws)S.ws=ws;S.conv[S.ws]=key;S.asst=true;S.atab='chat';S.fs=null;render();void loadMessages(S.ws,key)}})));
+const botsAct=(name,...args)=>botsPage().then(p=>p[name](...args)).catch(()=>toast('页面加载失败，请重试'));
 SEC.bots=()=>{
   const row=LIVE.spaces?.[S.mg.ws];
   if (!LIVE.spaces?.research?.id) return LIVE.on && !LIVE.spaces ? mgH('Bot','加载失败，请刷新页面后重试。') : originalBots();
-  const cards=(row ? row.bot_ids.map(id=>LIVE.bots.find(b=>b.id===id)) : LIVE.bots).map(b=>{
-    const member=row?.bots.find(x=>x.bot_id===b.id);
-    const primary=Object.values(LIVE.spaces).find(w=>w.bots.some(x=>x.bot_id===b.id && x.primary));
-    return `<div class="botc"><div class="row"><button type="button" class="row" data-studio-bot="${esc(LIVE.keyOf[b.id])}" aria-haspopup="dialog" aria-label="编辑 ${esc(b.name)}">${av(LIVE.keyOf[b.id])}<b>${esc(b.name)}</b></button>${automationSlot(S.mg.ws,'bot',b.id)}</div>
-      <span class="small muted">${primary?'主工作面 · '+esc(primary.title):'未设置主工作面'}</span>
-      ${member?`<span class="small muted">待处理 ${member.pending} · 运行中 ${member.running}</span>`:''}</div>`;
-  }).join('');
   if (row?.key==='research' && S.mg.bot) return originalBots();
-  return mgH('Bot',row?'调整当前工作面中的成员和顺序。':'在对应工作面的设置中调整成员和主工作面。',
-    `<span class="wrap">${row?manageMembers:''}<button class="btn primary sm2" data-bot-new>${ic('plus',14)}新建 Bot</button></span>`)+
-    `<div class="botg">${cards || '暂无成员'}</div>`+
-    (row?.key==='research'?'<div data-project-bots></div>':'');
+  if (LIVE.botsPage) return LIVE.botsPage.html();
+  void botsPage().then(()=>{ if (S.mg.s==='bots') renderMgmt() }).catch(()=>{ const el=document.querySelector('[data-bots-wait]'); if (el) el.innerHTML=uiState('error','Bot 页没有加载出来，请刷新后重试') });
+  return mgH('Bot','')+`<div data-bots-wait>${uiState('loading','正在读取 Bot…',{lines:4})}</div>`;
 };
-
-function editWorkspaceMembers(row) {
-  const members=row.bots.map(({bot_id,primary})=>({bot_id,primary}));
-  const modal=vModal(row.title+' · 工作面 Bot',
-    `<p class="small muted">调整成员会切换到对应群聊，旧群里的消息和草稿不会带入新群。选择主工作面会替换该 Bot 原来的主工作面。</p>
-     <div data-members-list></div>`,'保存成员', async form=>{
-      if (LIVE.spaces[row.key]?.version!==row.version || LIVE.spaces[row.key]?.id!==row.id)
-        throw Error('工作面已更新，请关闭后重新选择');
-      const submit=form.querySelector('[type=submit]');
-      submit.disabled=true;
-      try { await workspaceSave('PUT','/'+row.id+'/bots',{if_version:row.version,bots:members}) }
-      finally { submit.disabled=false }
-    },'workspace-members');
-  const list=modal.querySelector('[data-members-list]');
-  function paint() {
-    const available=LIVE.bots.filter(b=>!members.some(m=>m.bot_id===b.id));
-    list.innerHTML=sgroup('成员顺序',members.map((m,i)=>{
-      const key=LIVE.keyOf[m.bot_id], name=esc(BOT[key].n);
-      const action=(label,op,disabled=false)=>`<button class="btn sm2" type="button" data-member-action="${op}" data-member-index="${i}"
-        aria-label="${label} ${name}" ${disabled?'disabled':''}>${label}</button>`;
-      return srow(`${av(key,1)} ${name}`,'',`<label class="small"><input type="checkbox" data-primary="${i}" aria-label="设为主工作面 ${name}" ${m.primary?'checked':''}>主工作面</label>
-        ${action('上移','up',i===0)}${action('下移','down',i===members.length-1)}${action('移除','remove')}`);
-    }).join('')+(available.length?srow('添加 Bot','',`<select class="field" aria-label="选择 Bot">${available.map(b=>
-      `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}</select>
-      <button type="button" class="btn sm2" data-member-action="add">加入</button>`):members.length?'':srow('暂无 Bot','','')));
-  }
-  paint();
-  list.onchange=e=>{
-    if (e.target.matches('[data-primary]')) members[+e.target.dataset.primary].primary=e.target.checked;
-  };
-  list.onclick=e=>{
-    const btn=e.target.closest('[data-member-action]');
-    if (!btn || workspaceBusy) return;
-    const op=btn.dataset.memberAction, i=+btn.dataset.memberIndex;
-    if (op==='add') members.push({bot_id:list.querySelector('select').value,primary:false});
-    else if (op==='remove') members.splice(i,1);
-    else members.splice(i+(op==='up'?-1:1),0,members.splice(i,1)[0]);
-    paint();
-  };
-}
+document.addEventListener('focusin',e=>{ if (LIVE.on && e.target.matches('.mgsearch input')) botsAct('search',e.target) });
 
 // Keep the form tied to its original workspace and revision, including on slow responses.
 async function loadWorkspaceDefaults(row) {
@@ -342,51 +307,6 @@ function createWorkspace() {
   },'workspace-new');
 }
 
-/* A new bot starts as a member of the workspace's hub project, then joins its roster and group chat. */
-async function createBot(row) {
-  const owner=LIVE.uid;
-  let templates;
-  try { templates=await API.get('/v1/role-templates') } catch { return toast('角色模板读取失败，请重试') }
-  if (owner!==LIVE.uid || !templates.length) return;
-  const spaces=Object.values(LIVE.spaces);
-  let made=null;
-  const modal=vModal('新建 Bot',`<label>名称<input class="field" name="name" required maxlength="80" placeholder="如 审稿人"></label>
-    <label>角色<select class="field" name="template">${templates.map(t=>`<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select></label>
-    <small class="muted" data-template-note></small>
-    <label>职责说明<textarea class="field kta" name="instructions" rows="4" maxlength="20000" placeholder="它负责什么、按什么标准做、什么时候来问你。留空就只用角色自带的说明。"></textarea></label>
-    <label>加入工作面<select class="field" name="space"><option value="">暂不加入</option>${spaces.map(w=>
-      `<option value="${esc(w.key)}" ${w.key===row?.key?'selected':''}>${esc(w.title)}</option>`).join('')}</select></label>
-    <small class="muted">模型、工具、设备和职能，创建后点它的头像设置。</small>`,'创建',async form=>{
-    const submit=form.querySelector('[type=submit]'), data=new FormData(form);
-    const space=LIVE.spaces?.[data.get('space')];
-    submit.disabled=true;
-    try {
-      // Joining may fail after the bot exists; a second try must not make another one.
-      made ??= await API.post('/v1/bots',{template:data.get('template'),name:data.get('name').trim(),
-        slug:'bot-'+crypto.randomUUID().slice(0,8),instructions:data.get('instructions').trim(),
-        projects:space?.hub_id?[space.hub_id]:[]});
-      if (owner!==LIVE.uid) return;
-      if (!space) { await reloadWorkspaces(); toast('Bot 已创建'); return }
-      await workspaceSave('PUT','/'+space.id+'/bots',{if_version:space.version,
-        bots:[...space.bots.map(({bot_id,primary})=>({bot_id,primary})),{bot_id:made.id,primary:true}]});
-      toast('Bot 已创建并加入'+space.title);
-    } catch (err) {
-      if (made) {
-        await reloadWorkspaces().catch(()=>{});
-        throw Error('Bot 已创建，但没能加入工作面。可以再试一次，或稍后用「调整成员」加入');
-      }
-      throw Error(err.status===422?'请检查名称和说明':err.status===409?'创建冲突，请重试':'没有创建成功，请重试');
-    } finally { submit.disabled=false }
-  },'bot-new');
-  const note=()=>{
-    const t=templates.find(t=>t.id===modal.querySelector('[name=template]').value);
-    const text=t.instructions.trim();
-    modal.querySelector('[data-template-note]').textContent=text.length>120?text.slice(0,120)+'…':text;
-  };
-  modal.querySelector('[name=template]').onchange=note;
-  note();
-}
-
 document.addEventListener('submit',async e=>{
   const form=e.target;
   if (!form.matches('[data-workspace-config]')) return;
@@ -413,9 +333,9 @@ document.addEventListener('click',async e=>{
   const k=button.closest('#side')?S.ws:S.mg.ws;
   const w=LIVE.spaces?.[k];
   if (button.matches('[data-workspace-add]')) return createWorkspace();
-  if (button.matches('[data-bot-new]')) return createBot(S.mg.ws==='all'?null:w);
+  if (button.matches('[data-bot-new]')) return botsAct('create',S.mg.s && S.mg.ws==='all'?null:w);
   if (!w?.id) return;
-  if (button.matches('[data-workspace-members]')) return editWorkspaceMembers(w);
+  if (button.matches('[data-workspace-members]')) return botsAct('members',w);
   if (button.matches('[data-workspace-icon]')) {
     for (const icon of button.parentElement.children) icon.setAttribute('aria-pressed',icon===button);
   }

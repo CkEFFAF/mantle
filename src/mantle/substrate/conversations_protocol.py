@@ -1,7 +1,8 @@
 """Conversations, messages with content blocks, and threads (m20 §2, detailed design §5.6)."""
 
 import json
-from collections.abc import Sequence
+import re
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Annotated, Literal, Protocol
@@ -212,6 +213,12 @@ class Conversation:
     version: int
     created_at: datetime
     updated_at: datetime
+    members: list[JsonObject] = field(default_factory=list)
+    """People in a chat shared between accounts (``rooms_protocol``); empty otherwise."""
+
+    @property
+    def shared(self) -> bool:
+        return sum(m.get("left_at") is None for m in self.members) > 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -390,6 +397,51 @@ def conversation_event(
     )
 
 
+RELAY_MESSAGE = "conversation.relay"
+
+
+def relay_job(ctx: TenantContext, message: Message, now: datetime, change: int) -> JobDraft | None:
+    """Copy a finished message of a shared chat to the other people's copies.
+
+    A copy is never copied again, and the owner's approval and routing questions stay private.
+    """
+    if (
+        message.author_kind == "system"
+        or message.status == "streaming"
+        or message.provenance.keys() & {"room_message", "approval", "routing", "import_job_id"}
+        or (message.content and message.content[0].get("type") == "choice")
+    ):
+        return None
+    return JobDraft(
+        "interactive",
+        RELAY_MESSAGE,
+        now,
+        f"{RELAY_MESSAGE}:{message.id}:{change}",
+        owner_id=ctx.user_id,
+        payload={"message_id": str(message.id)},
+    )
+
+
+def mentioned[T](text: str, named: Iterable[tuple[str, T]]) -> list[T]:
+    """Whom a message addresses with ``@name``, in the order they appear.
+
+    The longest name wins where one starts another. A name ending in a Latin letter or digit
+    must stop at a word boundary; Chinese has none, so ``@研究伙伴帮我看看`` means 研究伙伴.
+    """
+    spots: dict[int, T] = {}
+    for name, item in sorted(named, key=lambda pair: len(pair[0]), reverse=True):
+        if not name.strip():
+            continue
+        end = r"(?![A-Za-z0-9_-])" if name[-1].isascii() and name[-1].isalnum() else ""
+        for match in re.finditer("[@＠]" + re.escape(name) + end, text, re.IGNORECASE):
+            spots.setdefault(match.start(), item)
+    found: list[T] = []
+    for _, item in sorted(spots.items(), key=lambda spot: spot[0]):
+        if item not in found:
+            found.append(item)
+    return found
+
+
 class ConversationStore(Protocol):
     async def create(
         self, ctx: TenantContext, draft: ConversationDraft, now: datetime
@@ -441,6 +493,22 @@ class ConversationStore(Protocol):
         work: UnitOfWork | None = None,
     ) -> Message:
         """Add a message; an unknown or archived conversation raises ``ConversationNotFound``."""
+        ...
+
+    async def mirror(
+        self,
+        ctx: TenantContext,
+        draft: MessageDraft,
+        now: datetime,
+        *,
+        reply_to_room: UUID | None = None,
+        work: UnitOfWork | None = None,
+    ) -> tuple[Message, bool] | None:
+        """Add or refresh the caller's copy of someone else's message (m20 §4.1).
+
+        ``draft.provenance["room_message"]`` names the original. Returns the copy and whether
+        it is new, or nothing when an unseen message was already withdrawn.
+        """
         ...
 
     async def messages(

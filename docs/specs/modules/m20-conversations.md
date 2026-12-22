@@ -44,6 +44,30 @@ WebSocket 频道 `conversation:<id>` 使用和消息读取相同的权限检查�
 - 项目频道：作用域为项目；项目内所有机器人可见，未被提及时只有项目主机器人回复。
 - 群组聊天（M4）：成员是用户及其机器人；每个机器人只代表其属主行动；访客通过邀请加入，看不到私有附件之外的内容。
 
+### 4.1 跨账号群聊（迁移 0098）
+
+一个群可以有多个账号的人和他们的 Bot。做法是**每人一份副本**，不是跨租户共享一行数据：
+
+- 群主的会话行是准本，`conversations.members` 记录成员（`user_id`、`name`、`role: host|member`、该成员自己那份会话的 `conversation_id`、`joined_at`、`left_at`、`bots`、`bots_open`）。其他人各有一条自己名下、`kind='group'`、范围为本人根的会话，`members` 是同步过来的副本。名单变化在一个事务内写入所有副本，先锁群主的行，再逐个账号切换写入，RLS 始终生效。
+- 消息完成、编辑、撤回后，由 `conversation.relay` 作业复制到其他人的副本。副本消息是 `trust=untrusted`，`provenance` 记 `kind=peer`、`room_message`（原消息 id，用于去重与引用对应）、`author_name`、`author_of`。只复制正文与代码；附件、引用、工具内容留在发送者那边并给出说明。审批卡、路由选择卡不复制。副本不会再被转发。
+- **每个 Bot 只在它主人的账号里、对着主人那份副本运行**，记忆、文件、设备和额度都不跨账号。别人能否让我的 Bot 干活由 `bots_open` 决定：加入时选「允许群里的人 @ 它们」，之后可在成员里随时改；群主自己的默认为关。
+- 点名：`@Bot 名` 或 `@slug`，中文名不需要空格。多个账号都有同名 Bot 时，裸名字只指说话人自己的，叫别人的写 `@用户名/Bot 名`。一条消息可以同时点名多个 Bot，各开一个任务。只有自己时没点名就交给第一个 Bot；有其他人在时，只有被点名或被回复的 Bot 才响应。
+- 邀请：群主按用户名邀请，或生成邀请码（默认 7 天，可多人用，数据库只存 SHA-256，明文只返回一次）。每人每小时输错 20 次后暂停。已在群里再次使用邀请不消耗次数。最多 20 人、20 个有效邀请。
+- 群主可改名、移除成员、关闭群聊（所有副本归档，恢复时一起恢复）；成员可退出，之前的消息保留在自己那份里，重新加入后接着用原来那份。群主不能退出，只能关闭。
+
+| 接口 | 说明 |
+|---|---|
+| `POST /v1/conversations`，`kind=group` | 新建群聊，`scope_id` 可为空（本人根）或本人项目 |
+| `GET /v1/conversations/{id}/members` | 成员、各自的 Bot；群主另见有效邀请 |
+| `PATCH /v1/conversations/{id}/members/me` | `bots_open` |
+| `DELETE /v1/conversations/{id}/members/{user_id}` | 群主移除，或本人退出 |
+| `POST /v1/conversations/{id}/invitations` | `username`，或留空得到一次性显示的 `code` |
+| `DELETE /v1/conversation-invitations/{id}` | 群主撤回 |
+| `GET /v1/conversation-invitations` | 发给我的邀请 |
+| `POST /v1/conversation-invitations/accept`、`…/{id}/accept`、`…/{id}/decline` | 加入时可带 `bot_ids`、`bots_open` |
+
+非成员、陌生会话和失效邀请一律 404。
+
 ## 5. 权限与安全
 
 - 会话读取跟随作用域 RLS；群组会话以共享授权（`conversation.read|write`）表达。
@@ -61,7 +85,7 @@ WebSocket 频道 `conversation:<id>` 使用和消息读取相同的权限检查�
 - 幂等发送；编辑不重放运行。
 - 摘要验证空闲时限、手动重试、长对话续接、编辑删除后的失效，以及不同属主和同会话不同任务的隔离。
 - 中文全文：标注查询集的召回（如“向量数据库”匹配“向量 数据库”）；扩展缺失时回退路径。
-- 群组隔离：成员只能看到授权会话；他人机器人不能读你的私有作用域。
+- 群组隔离：成员只能看到授权会话；他人机器人不能读你的私有作用域（`test_room_store.py`、`test_rooms_http.py`）。
 
 ## 8. 工作项
 

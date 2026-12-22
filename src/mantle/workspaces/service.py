@@ -19,6 +19,8 @@ from mantle.substrate.bots_protocol import (
     TemplateStore,
 )
 from mantle.substrate.conversations_protocol import (
+    ConversationChanges,
+    ConversationConflict,
     ConversationDraft,
     ConversationStore,
 )
@@ -161,22 +163,44 @@ class WorkspaceBootstrap:
         members = tuple(b.bot_id for b in row.bots)
         if not hub or not members:
             return WorkspaceState(row, hub or "", None, created)
-        # A previous group's message history stays with its own recipients.
+        # One group per workspace. Its history stays when the bots change.
         chats = await self._conversations.list_conversations(ctx, limit=200, scope_patterns=(hub,))
-        for chat in chats:
-            if (
-                chat.kind == "project"
-                and chat.scope_id == hub
-                and not chat.archived_at
-                and set(chat.bot_ids) == set(members)
-            ):
-                return WorkspaceState(row, hub, chat.id, created)
+        groups = [
+            c for c in chats if c.kind == "project" and c.scope_id == hub and not c.archived_at
+        ]
+        if groups:  # Accounts from before this rule have several: prefer the matching one.
+            chat = next((c for c in groups if set(c.bot_ids) == set(members)), groups[0])
+            return WorkspaceState(row, hub, chat.id, created)
         if not create:
             return WorkspaceState(row, hub, None, created)
         group = await self._conversations.create(
             ctx, ConversationDraft(self._ids(), "project", hub, title, members), self._now()
         )
         return WorkspaceState(row, hub, group.id, (*created, "group"))
+
+    async def move_bots(
+        self, ctx: TenantContext, group_id: UUID, before: set[UUID], after: tuple[UUID, ...]
+    ) -> None:
+        """Bring added bots into the workspace's group and take removed ones out.
+
+        Bots somebody added to the group by hand stay.
+        """
+        for attempt in range(3):
+            chat = await self._conversations.get(ctx, group_id)
+            if chat is None:
+                return
+            kept = [b for b in chat.bot_ids if b in after or b not in before]
+            bots = (*kept, *(b for b in after if b not in kept))
+            if list(bots) == chat.bot_ids:
+                return
+            try:
+                await self._conversations.update(
+                    ctx, group_id, ConversationChanges(bot_ids=bots), chat.version, self._now()
+                )
+                return
+            except ConversationConflict:
+                if attempt == 2:
+                    raise
 
     async def _scope(
         self, ctx: TenantContext, parent: str, kind: ChildKind, slug: str, title: str, create: bool

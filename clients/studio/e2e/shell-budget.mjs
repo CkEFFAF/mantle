@@ -17,6 +17,11 @@ const files = new Map([
   ['/studio/papers.js', ['papers.js', 'application/javascript']],
   ['/studio/papers.css', ['papers.css', 'text/css']],
 ])
+// Group chat arrives with the first message, invitation or keystroke, never with an empty first screen.
+const chatFiles = new Map([
+  ['/studio/group-chat.js', ['group-chat.js', 'application/javascript']],
+  ['/studio/group-chat.css', ['group-chat.css', 'text/css']],
+])
 const studioFile = name => readFileSync(new URL('../dist/' + name, import.meta.url))
 const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
   "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'"
@@ -43,6 +48,7 @@ try {
     if (url.origin !== origin) return route.abort()
     const path = url.pathname
     requests.push(path)
+    if (chatFiles.has(path)) return route.fulfill({ body: studioFile(chatFiles.get(path)[0]), contentType: chatFiles.get(path)[1] })
     if (files.has(path)) {
       const [name, contentType] = files.get(path)
       const body = studioFile(name)
@@ -68,6 +74,13 @@ try {
   const bytes = [...initialFiles.values()].reduce((total, file) => total + gzipSync(file, { level: 9 }).length, 0)
   assert.ok(bytes < 300000, 'packaged default Studio requests total ' + bytes + ' gzip bytes')
   assert.ok(!requests.some(path => path.includes('learning-surface-') || path.startsWith('/v1/learning/')))
+
+  const styled = page.waitForResponse(reply => reply.url().includes('/studio/group-chat.css'))
+  await page.locator('#ask').focus()
+  await styled
+  assert.deepEqual(requests.filter(path => chatFiles.has(path)).sort(), [...chatFiles.keys()].sort())
+  const chat = [...chatFiles.values()].reduce((total, [name]) => total + gzipSync(studioFile(name), { level: 9 }).length, 0)
+  assert.ok(chat < 20000, 'group chat ' + chat + ' gzip bytes')
 
   const workspace = key => page.locator('.ws-list [data-ws="' + key + '"]')
   await workspace('learning').click()

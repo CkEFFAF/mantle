@@ -30,6 +30,7 @@ from mantle.substrate.conversations_protocol import (
     ConversationStore,
     Message,
     MessageDraft,
+    mentioned,
     text_blocks,
     validate_content,
 )
@@ -69,7 +70,6 @@ DELTA_PIECES = 32
 MAX_REPLY_CHARS = 40_000
 _LOGGER = logging.getLogger(__name__)
 NEW = "new"
-_MENTION = re.compile(r"@([a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)")
 _TASK_TAG = re.compile(r"(?<!\w)#task:([0-9a-fA-F-]{36})(?![0-9a-fA-F-])")
 type Decision = Literal["new_task", "steer", "answer", "ask", "chat_only"]
 type Instructions = Callable[[Bot], Awaitable[str]]
@@ -82,6 +82,8 @@ class RouteDecision:
     bot_id: UUID | None = None
     task_id: UUID | None = None
     candidates: tuple[UUID, ...] = ()
+    also: tuple[UUID, ...] = ()
+    """Other bots the same message named; each starts its own task."""
 
 
 @dataclass(slots=True)
@@ -114,9 +116,12 @@ def _safe_reply(text: str) -> str:
 
 
 def model_message(ctx: TenantContext, message: Message) -> ModelMessage:
+    author = message.provenance.get("author_name")
+    peer = "room_message" in message.provenance and isinstance(author, str)
     return ModelMessage(
-        "user" if message.author_kind == "user" else "assistant",
-        message.text,
+        # Another account's bot is a third party here, not this bot's own earlier turn.
+        "user" if message.author_kind == "user" or peer else "assistant",
+        f"[{author}] {message.text}" if peer else message.text,
         trust=message.trust_for(ctx.user_id),
         references=(f"message:{message.id}",),
         external_sources=external_sources(message.provenance),
@@ -844,15 +849,27 @@ class Supervisor:
 
     # Routing ---------------------------------------------------------------------------
 
-    async def _bot_for(
-        self, ctx: TenantContext, conversation: Conversation, text: str
-    ) -> Bot | None:
+    async def _bots_for(
+        self, ctx: TenantContext, conversation: Conversation, message: Message
+    ) -> list[Bot]:
+        """The bots a message names, else the one it replies to, else the chat's first bot.
+
+        A chat with several people has no default bot: people also talk to each other there.
+        """
         bots = [b for b in [await self._bots.get(ctx, i) for i in conversation.bot_ids] if b]
-        mentioned = set(_MENTION.findall(text))
-        for bot in bots:
-            if bot.slug in mentioned:
-                return bot
-        return bots[0] if bots else None
+        me = next(
+            (m.get("name") for m in conversation.members if m.get("user_id") == str(ctx.user_id)),
+            None,
+        )
+        names = [(name, bot) for bot in bots for name in (bot.name, bot.slug, f"{me}/{bot.name}")]
+        if named := mentioned(message.text, names):
+            return named
+        if message.reply_to is not None:
+            parent = await self._conversations.get_message(ctx, message.reply_to)
+            if parent is not None and parent.author_kind == "bot":
+                if answered := [bot for bot in bots if bot.id == parent.author_id]:
+                    return answered
+        return [] if conversation.shared else bots[:1]
 
     async def _task_of(self, ctx: TenantContext, message: Message) -> Task | None:
         task_id = message.task_id
@@ -926,9 +943,12 @@ class Supervisor:
         named = await self._task_of(ctx, message)
         if named is not None and named.bot_id in conversation.bot_ids and _active(named):
             return _to_task(named)
-        bot = await self._bot_for(ctx, conversation, message.text)
-        if bot is None:
+        bots = await self._bots_for(ctx, conversation, message)
+        if not bots:
             return RouteDecision("chat_only")
+        bot, also = bots[0], tuple(b.id for b in bots[1:])
+        if also:  # Naming several bots asks each of them for something new.
+            return RouteDecision("new_task", bot.id, also=also)
         active = await self._tasks.list_tasks(
             ctx, TaskFilter(bot_id=bot.id, conversation_id=conversation.id, active_only=True)
         )
@@ -958,6 +978,7 @@ class Supervisor:
     ) -> None:
         if decision.decision == "new_task" and decision.bot_id is not None:
             title = message.text.strip().split("\n", 1)[0][:200] or "New task"
+            root = conversation.kind == "direct" or "/project:" not in conversation.scope_id
             draft = TaskDraft(
                 self._ids(),
                 decision.bot_id,
@@ -969,12 +990,13 @@ class Supervisor:
                     "trust": message.trust_for(ctx.user_id),
                 },
                 message.text[:20000],
-                scope_id=conversation.scope_id
-                if conversation.kind == "project"
-                or (conversation.kind == "quick" and "/project:" in conversation.scope_id)
-                else None,
+                scope_id=None if root else conversation.scope_id,
                 conversation_id=conversation.id,
             )
+            for other in decision.also:
+                await self._tasks.create(
+                    ctx, replace(draft, id=self._ids(), bot_id=other), self._clock.now(), work=work
+                )
             if work is None:
                 await self._tasks.create(ctx, draft, self._clock.now())
                 await self._conversations.assign_task(ctx, message.id, draft.id)
@@ -1024,7 +1046,8 @@ class Supervisor:
     async def start_after_route(self, ctx: TenantContext, decision: RouteDecision) -> None:
         """Start model execution after the routing transaction has committed."""
         if decision.decision == "new_task" and decision.bot_id is not None:
-            await self._service.fill(ctx, decision.bot_id)
+            for bot_id in (decision.bot_id, *decision.also):
+                await self._service.fill(ctx, bot_id)
         elif decision.decision == "answer" and decision.task_id is not None:
             for run in await self._tasks.runs(ctx, decision.task_id):
                 if run.status == "running":

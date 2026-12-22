@@ -6,7 +6,8 @@ import logging
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
+from typing import cast
 from uuid import UUID
 
 from fastapi import FastAPI, Request
@@ -16,6 +17,7 @@ from mantle.auth.principal import background_principal
 from mantle.context.protocol import CompileRequest, ContextBudgetExceeded, KnowledgeBoundary
 from mantle.context.scoring import referenced_pieces
 from mantle.context.service import ContextCompiler, TokenEstimator
+from mantle.convo.rooms import RoomRelay
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
@@ -62,7 +64,8 @@ from mantle.substrate.context_protocol import ContextPiece, ContextTrace, Contex
 from mantle.substrate.context_source import PostgresContextSource
 from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.conversations import PostgresConversationStore
-from mantle.substrate.database import CONNECTION_ERRORS, Database
+from mantle.substrate.conversations_protocol import RELAY_MESSAGE
+from mantle.substrate.database import CONNECTION_ERRORS, Database, DatabaseUnitOfWork
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.device_access_protocol import APPLY_APPROVAL, EXPIRE_APPROVAL
 from mantle.substrate.devices import PostgresDeviceRegistry
@@ -80,6 +83,7 @@ from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_grants import PostgresMemoryGrantStore
 from mantle.substrate.memory_protocol import Embedding
 from mantle.substrate.memory_spaces import PostgresMemorySpaceStore
+from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.refs import PostgresRefStore
 from mantle.substrate.research import PostgresResearchStore
@@ -88,6 +92,7 @@ from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_queue import PostgresQueueStore
 from mantle.substrate.research_rules import PostgresRuleStore
 from mantle.substrate.research_rules_protocol import BotRead, RuleNotFound
+from mantle.substrate.rooms import PostgresRoomStore
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.skills import PostgresSkillStore
 from mantle.substrate.tasks import PostgresSupervisionWork, PostgresTaskStore
@@ -923,12 +928,51 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
     return found
 
 
+def tenant_of(user_id: UUID) -> TenantContext:
+    return background_principal(user_id).tenant()
+
+
+def route_job(
+    ctx: TenantContext, conversation_id: UUID, message_id: UUID, now: datetime
+) -> JobDraft:
+    return JobDraft(
+        "interactive",
+        ROUTE_MESSAGE,
+        now,
+        f"{ROUTE_MESSAGE}:{message_id}",
+        owner_id=ctx.user_id,
+        payload={"conversation_id": str(conversation_id), "message_id": str(message_id)},
+    )
+
+
 def _routing_worker(app: FastAPI, database: Database) -> Worker:
     clock: Clock = app.state.supervision_clock
-    conversations = PostgresConversationStore(database, PostgresEventLog(database, clock))
+    events = PostgresEventLog(database, clock)
+    conversations = PostgresConversationStore(database, events)
+    ids: IdSource = app.state.supervision_ids
+
+    async def route_copy(
+        ctx: TenantContext, conversation_id: UUID, message_id: UUID, work: UnitOfWork
+    ) -> None:
+        now = clock.now()
+        await PostgresJobQueue(database).enqueue(
+            route_job(ctx, conversation_id, message_id, now),
+            now,
+            work=cast(DatabaseUnitOfWork, work),
+        )
+
+    relay = RoomRelay(
+        PostgresRoomStore(database, events, tenant_of),
+        conversations,
+        lambda ctx: database.unit_of_work(ctx, None),
+        ids,
+        route_copy,
+        tenant_of,
+    )
     worker = Worker(
         PostgresJobQueue(
-            database, kinds=(ROUTE_MESSAGE, EXPIRE_APPROVAL, APPLY_APPROVAL, DEVICE_RECHECK)
+            database,
+            kinds=(ROUTE_MESSAGE, RELAY_MESSAGE, EXPIRE_APPROVAL, APPLY_APPROVAL, DEVICE_RECHECK),
         ),
         clock,
     )
@@ -962,6 +1006,13 @@ def _routing_worker(app: FastAPI, database: Database) -> Worker:
         ctx = background_principal(job.owner_id).tenant()
         await _supervisor(app, database).reconcile_approval(ctx, UUID(job.payload["approval_id"]))
         app.state.supervision_run_wake.set()
+
+    @worker.job_handler(RELAY_MESSAGE)
+    async def relay_message(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("Relayed messages require a tenant")
+        ctx = background_principal(job.owner_id).tenant()
+        await relay.relay(ctx, UUID(job.payload["message_id"]), clock.now())
 
     @worker.job_handler(ROUTE_MESSAGE)
     async def route_message(job: Job) -> None:

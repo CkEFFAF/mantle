@@ -199,6 +199,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.duties_protocol",
     "mantle.** -> mantle.substrate.reminders_protocol",
     "mantle.** -> mantle.substrate.conversations_protocol",
+    "mantle.** -> mantle.substrate.rooms_protocol",
     "mantle.** -> mantle.substrate.daily_protocol",
     "mantle.** -> mantle.substrate.captures_protocol",
     "mantle.** -> mantle.substrate.collections_protocol",

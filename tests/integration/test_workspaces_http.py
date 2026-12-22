@@ -453,8 +453,9 @@ async def _check_workspace_configuration(
 
     data = {"if_version": first["version"], "bots": [{"bot_id": ids[1]}]}
     second = (await owner.put(custom + "/bots", json=data, headers=headers)).json()
-    assert second["bot_ids"] == ids[1:] and second["group_id"] != first["group_id"]
-    assert (await owner.get(old_chat)).json()["bot_ids"] == ids
+    assert second["bot_ids"] == ids[1:] and second["group_id"] == first["group_id"]
+    # The same group goes on with its history; only its bots change.
+    assert (await owner.get(old_chat)).json()["bot_ids"] == ids[1:]
     assert (await owner.get("/v1/bots")).json() == before
     repeated = (await owner.post(resource + "/bootstrap", headers=headers)).json()
     assert next(r for r in repeated if r["key"] == "c-team") == {**second, "created": []}

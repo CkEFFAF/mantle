@@ -1,7 +1,7 @@
 """Personal workspace defaults and ordered bot membership (m35)."""
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Annotated
 from uuid import UUID
 
@@ -21,6 +21,8 @@ from mantle.substrate.conversations_protocol import ConversationNotFound
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.inbox import PostgresInboxStore
+from mantle.substrate.rooms import PostgresRoomStore
+from mantle.substrate.rooms_protocol import RoomNotFound
 from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.scopes_protocol import (
@@ -43,6 +45,7 @@ from mantle.workspaces.manager import WorkspaceManager
 from mantle.workspaces.service import WorkspaceBootstrap, WorkspaceState
 
 from ..authentication import BrowserPrincipal, identity_database
+from ..supervision import tenant_of
 
 router = APIRouter(tags=["workspaces"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -251,13 +254,22 @@ async def patch_workspace(
 
 @router.put("/v1/workspaces/{workspace_id}/bots", openapi_extra=_STANDARD, responses=_ERRORS)
 async def replace_bots(
-    workspace_id: UUID, body: ReplaceBots, principal: BrowserPrincipal, service: Manager
+    workspace_id: UUID,
+    body: ReplaceBots,
+    request: Request,
+    principal: BrowserPrincipal,
+    service: Manager,
 ) -> WorkspaceReply:
     with _errors():
         bots = tuple(WorkspaceBot(b.bot_id, b.primary) for b in body.bots)
-        return _reply(
-            await service.members(principal.tenant(), workspace_id, body.if_version, bots)
-        )
+        state = await service.members(principal.tenant(), workspace_id, body.if_version, bots)
+    if state.group_id is not None:  # People sharing the group see its bots too.
+        database = await identity_database(request)
+        clock: Clock = request.app.state.workspace_clock
+        rooms = PostgresRoomStore(database, PostgresEventLog(database, clock), tenant_of)
+        with suppress(RoomNotFound):
+            await rooms.publish(principal.tenant(), state.group_id, clock.now())
+    return _reply(state)
 
 
 @router.delete(

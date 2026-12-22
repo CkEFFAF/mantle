@@ -1,0 +1,26 @@
+/* Loads the group chat module when there is something for it: messages, a shared chat, an invitation, a click or typing. */
+{ const code=/^#join=(.+)$/.exec(location.hash);
+  if (code) { try { sessionStorage.setItem('mantle.join',decodeURIComponent(code[1])) } catch {} history.replaceState(null,'',location.pathname+location.search) } }
+let chatLoading=null;
+const chatView=()=>chatLoading ??= import('/studio/group-chat.js?v=__CHAT_TAG__').then(m=>{
+  document.head.append(Object.assign(document.createElement('link'),{rel:'stylesheet',href:'/studio/group-chat.css?v=__CHAT_CSS__'}));
+  LIVE.chat=m.mountChat({LIVE,S,WS,BOT,API,esc,ic,av,toast,vModal,uiState,hhmm,load,save,stepped,convId,loadMessages,
+    reloadWorkspaces,renderAsst:()=>renderAsst(),renderSide:()=>renderSide()});
+  renderAsst();
+  return LIVE.chat;
+}).catch(err=>{chatLoading=null;throw err});
+// Until the module runs its own checks, look for an invitation now and then.
+async function chatWatch() {
+  if (LIVE.chat) return;
+  let wanted=Object.keys(LIVE.rooms).length>0 || !!sessionStorage.getItem('mantle.join');
+  if (!wanted && document.visibilityState==='visible') wanted=(await API.get('/v1/conversation-invitations').catch(()=>[])).length>0;
+  if (wanted) return void chatView().catch(()=>{});
+  setTimeout(chatWatch,60000);
+}
+document.getElementById('ask')?.addEventListener('focus',()=>{ if (LIVE.on) void chatView().catch(()=>{}) },{once:true});
+document.addEventListener('click',e=>{
+  const b=e.target.closest?.('[data-chat],#composer [data-icon=at],#composer [data-icon=clip]');
+  if (!b || !LIVE.on) return;
+  if (!b.dataset.chat) b.dataset.chat=b.dataset.icon==='at'?'at':'attach';
+  chatView().then(v=>v.act(b)).catch(()=>toast('群聊功能加载失败，请重试'));
+});

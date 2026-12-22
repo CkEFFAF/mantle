@@ -4,7 +4,7 @@
  * 工作面名单来自 /v1/workspaces。项目授权另行判断，不在客户端从项目路径推断成员。
  * 群聊仅使用服务端为当前名单匹配的项目群。
  */
-const LIVE = { on: false, spaces: null, hub: {}, uid: null, me: null, csrf: null, bots: [], keyOf: {}, idOf: {}, scope: {}, group: {}, direct: {}, loaded: {}, failed: {}, polling: null };
+const LIVE = { on: false, spaces: null, chat: null, rooms: {}, older: {}, invites: 0, hub: {}, uid: null, me: null, csrf: null, bots: [], keyOf: {}, idOf: {}, scope: {}, group: {}, direct: {}, loaded: {}, failed: {}, polling: null };
 S.pending = []; S.tasks = [];
 const API = {
   async session() {
@@ -81,6 +81,7 @@ async function liveShell() {
   }
   if (['auto','memory','connectors','account','models'].includes(S.mg.s)) renderMgmt();
   loadMessages(S.ws, S.conv[S.ws]);
+  void chatWatch();
 }
 function spaceOfScope(scope) {
   for (const ws of Object.keys(DOMAIN)) if (scope && LIVE.scope[ws] && (scope === LIVE.scope[ws] || scope.startsWith(LIVE.scope[ws] + '/'))) return ws;
@@ -89,17 +90,19 @@ function spaceOfScope(scope) {
 async function livePending() { return liveNoticesLoad() }
 
 // 会话消息：按需加载，发送后短时轮询直到 Bot 回复完成。
-function convId(ws, cid) { return cid === 'g' ? LIVE.group[ws] : LIVE.direct[LIVE.idOf[cid]] }
+function convId(ws, cid) { return LIVE.rooms[cid]?.id || (cid === 'g' ? LIVE.group[ws] : LIVE.direct[LIVE.idOf[cid]]) }
 async function loadMessages(ws, cid) {
   if (!LIVE.on || !WS[ws]?.convs.some(c => c.id === cid)) return;
   const id = convId(ws, cid), room = workspaceRoom(ws,cid);
   if (!id) { S.msgs[ws][cid] = S.msgs[ws][cid] || []; if (S.ws === ws) renderAsst(); return }
-  const rows = await API.get('/v1/conversations/' + id + '/messages?limit=40').catch(() => null);
+  let rows = await API.get('/v1/conversations/' + id + '/messages?limit=40').catch(() => null);
+  if (rows?.length && LIVE.older[id]) rows = [...LIVE.older[id].filter(o => o.id < rows[0].id), ...rows];
   if (!WS[ws]?.convs.some(c => c.id === cid) || workspaceRoom(ws,cid)!==room || id!==convId(ws,cid)) return;
   const key = ws + ':' + cid, was = JSON.stringify(S.msgs[ws][cid]) + !!LIVE.failed[key];
   LIVE.failed[key] = !rows && !S.msgs[ws][cid];
-  if (rows) S.msgs[ws][cid] = rows.map(m => m.author_kind === 'user' ? { me: 1, text: textOf(m) }
-    : { by: LIVE.keyOf[m.author_id] || (WS[ws].convs[0].members[0] || cid), t: hhmm(m.created_at), text: textOf(m) + (m.status === 'streaming' ? ' …' : '') });
+  if (rows?.length && !LIVE.chat) void chatView().catch(() => {});
+  if (rows) S.msgs[ws][cid] = rows.map(m => m.author_kind === 'user' && !m.author_name ? { me: 1, id: m.id, raw: m, text: textOf(m) }
+    : { by: LIVE.keyOf[m.author_id] || (m.author_name ? 'g' : WS[ws].convs[0].members[0] || cid), id: m.id, raw: m, name: m.author_name, of: m.author_of, t: hhmm(m.created_at), text: textOf(m) + (m.status === 'streaming' ? ' …' : '') });
   // An unchanged poll must not redraw: it would drop the reader's selection and scroll position.
   if (was === JSON.stringify(S.msgs[ws][cid]) + LIVE.failed[key]) return;
   if (S.ws === ws && S.conv[ws] === cid) renderAsst();
@@ -114,9 +117,10 @@ async function send(ws, cid, text) {
   let id = convId(ws,cid);
   const room = workspaceRoom(ws,cid), row = LIVE.spaces?.[ws];
   const changed = () => Object.assign(new Error(),{code:'workspace_changed'});
+  const extraRoom = LIVE.rooms[cid];
   if (!row || !WS[ws].convs.some(c=>c.id===cid)) throw changed();
   if (cid==='g' && !row.bot_ids.length) throw Object.assign(new Error(),{code:'no_bots'});
-  if (row.id) {
+  if (row.id && !extraRoom) {
     // Another browser may have changed this roster. Never reroute a draft automatically.
     const spaces = await API.get('/v1/workspaces');
     const latest = spaces.find(w=>w.id===row.id);
@@ -134,7 +138,9 @@ async function send(ws, cid, text) {
     id = LIVE.direct[bot] = conv.id;
   }
   if (room!==workspaceRoom(ws,cid) || id!==convId(ws,cid)) throw changed();
-  await API.post('/v1/conversations/' + id + '/messages', { content: [{ type:'text', text }] });
+  const { content=[], done, ...more } = LIVE.chat?.outgoing(id) || {};
+  await API.post('/v1/conversations/' + id + '/messages', { content: [...(text ? [{ type:'text', text }] : []), ...content], ...more });
+  done?.();
   if (room===workspaceRoom(ws,cid)) poll(ws,cid,Date.now()+90000);
 }
 
@@ -142,7 +148,7 @@ async function send(ws, cid, text) {
 document.addEventListener('submit', e => {
   if (!LIVE.on || e.target.id !== 'composer') return;
   e.preventDefault(); e.stopImmediatePropagation();
-  const inp = document.getElementById('ask'); const v = inp.value.trim(); if (!v) return;
+  const inp = document.getElementById('ask'); const v = inp.value.trim(); if (!v && !document.querySelector('#askExtras [data-chat=unfile]')) return;
   const ws = S.ws, cid = S.conv[ws], room = workspaceRoom(ws,cid);
   if (workspaceSending.has(room)) return;
   workspaceSending.add(room);
@@ -152,7 +158,7 @@ document.addEventListener('submit', e => {
     if (roomDrafts.get(room)===draft) roomDrafts.delete(room);
     void loadMessages(ws,cid);
   }).catch(err => toast(err.code==='no_bots' ? '请先在工作面设置中添加 Bot' :
-    err.code==='workspace_changed' ? '工作面成员已调整，消息未发送，请重新确认收件人' : '消息未发送，请检查工作面后重试'))
+    err.code==='uploading' ? '附件还在上传，请稍候' : err.code==='workspace_changed' ? '工作面成员已调整，消息未发送，请重新确认收件人' : '消息未发送，请检查工作面后重试'))
     .finally(() => workspaceSending.delete(room));
 }, true);
 document.addEventListener('click', e => {

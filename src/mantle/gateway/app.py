@@ -87,6 +87,7 @@ from .routes import (
     refs,
     registration,
     research,
+    rooms,
     routing,
     scopes,
     search,
@@ -398,6 +399,7 @@ def create_app(
                 app.state.workflow_import_slots = asyncio.Semaphore(2)
                 app.include_router(workflows.router)
             conversations.install(app, clock=clock, ids=next_id)
+            rooms.install(app)
             workspaces.install(app, clock=clock, ids=next_id)
             connectors.configure(app, clock, next_id)
             app.include_router(bot_connectors.router)

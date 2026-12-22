@@ -97,6 +97,7 @@ from mantle.substrate.research_reports import PostgresReportStore
 from mantle.substrate.research_results import PostgresResultStore
 from mantle.substrate.research_rules import PostgresRuleStore
 from mantle.substrate.research_runs import PostgresRunInfoStore
+from mantle.substrate.rooms import PostgresRoomStore
 from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.search import PostgresDirectory
@@ -328,6 +329,7 @@ TENANT_CONVERSATION_QUERIES = {
         "update",
         "post",
         "messages",
+        "mirror",
         "get_message",
         "claim_routing",
         "assign_task",
@@ -604,6 +606,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresTriggerStore,
             PostgresWorkflowStore,
             PostgresConversationStore,
+            PostgresRoomStore,
             PostgresDeviceAccessStore,
             PostgresExperimentStore,
         }
@@ -642,6 +645,22 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_DEVICE_QUERIES
         | TENANT_SHARING_QUERIES
         | TENANT_GROUP_QUERIES
+        | {  # test_room_store.py
+            f"PostgresRoomStore.{name}"
+            for name in (
+                "room",
+                "targets",
+                "set_open",
+                "publish",
+                "remove",
+                "invite",
+                "invitations",
+                "revoke",
+                "received",
+                "decline",
+                "join",
+            )
+        }
         | TENANT_SCOPE_QUERIES
         | TENANT_RECORD_QUERIES
         | {  # test_bot_connector_store.py
@@ -1285,6 +1304,19 @@ def test_catalog_pins_non_tenant_policies(migrated_database: DatabaseUrls) -> No
             None,
             f"({app_session} AND (owner_kind = 'global'::owner_kind) AND "
             "(owner_id = '00000000-0000-0000-0000-000000000000'::uuid) AND (suite = 'longmemeval'::text))",
+        ),
+        # The invited person sees who invited them; only the claim function changes the row.
+        ("chat_invitations", "chat_invitation_recipient"): (
+            "SELECT",
+            "mantle_app",
+            "(invitee_id = (NULLIF(current_setting('mantle.user_id'::text, true), ''::text))::uuid)",
+            None,
+        ),
+        ("chat_invitations", "chat_invitation_claim"): (
+            "ALL",
+            "mantle_owner",
+            app_session,
+            app_session,
         ),
         ("access_tokens", "token_prefix_resolution"): (
             "SELECT",
