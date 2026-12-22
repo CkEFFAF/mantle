@@ -4,6 +4,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter
@@ -23,7 +24,12 @@ from mantle.substrate.memory_protocol import (
     MemoryTier,
     RecallQuery,
 )
-from mantle.substrate.memory_writer_protocol import MemoryWriterStore, WriteAction, WriterCommit
+from mantle.substrate.memory_writer_protocol import (
+    MemoryWriterStore,
+    WriteAction,
+    WriterCommit,
+    writable_scopes,
+)
 from mantle.substrate.memory_writer_protocol import ProposedWrite as ProposedWrite
 from mantle.substrate.memory_writer_protocol import WriteDecision as WriteDecision
 from mantle.substrate.protocol import Owner
@@ -80,6 +86,22 @@ If a current value does not change never supersede. Preserve existing details in
 _WRITER_ADD_INSTRUCTIONS = (
     _EVIDENCE_RULES + "No prior memory. The only allowed action is add.\n" + _NEW_ITEM_RULES
 )
+_SPEAKER_RULES = """
+A message may name its speaker, or the bot it was sent to. Keep that attribution when a conclusion
+is one bot's view. request is what another bot asked the speaker for: use it to understand the
+reply, never as evidence of its own.
+"""
+_PRIVATE_RULES = """
+Each bot also has a private memory for its own experience. Put "scope":"bot" on an add edit only
+for a reusable way of working that one bot learned, or the user's correction of how one bot
+works, with kind procedure, preference or decision. Cite only messages by or to that bot. Facts,
+results and choices about the project never carry a scope. An existing memory with "of" is the
+private memory of that bot.
+Example: the user tells 实验员 "以后先跑小样本" =>
+{"edits":[{"action":"add","kind":"procedure","scope":"bot","messages":[1],"text":1,"confidence":0.95}]}
+"""
+_PRIVATE_KINDS = ("procedure", "preference", "decision")
+_PRIVATE_BOTS = 4
 _EVIDENCE_BYTES = 8_000 * 3
 _TIER_RANK = {"tentative": 0, "observed": 1, "confirmed": 2}
 _REFERENCE_ONLY = re.compile(
@@ -119,6 +141,7 @@ class _Edit(BaseModel):
     text: str | int | None = None
     confidence: float
     valid_until: AwareDatetime | None = None
+    scope: Literal["bot"] | None = None
 
     def resolve(
         self,
@@ -155,6 +178,7 @@ class _Edit(BaseModel):
             text=text,
             confidence=self.confidence,
             valid_until=self.valid_until,
+            scope=self.scope,
         )
 
 
@@ -227,6 +251,14 @@ def _tier(
     ):
         return "confirmed"
     return "observed"
+
+
+def _private_scope(proposal: ProposedWrite, cited: tuple[EpisodeEvidence, ...]) -> str | None:
+    """The one bot whose own experience this is, if every citation is by or to that bot."""
+    if proposal.scope != "bot" or proposal.kind not in _PRIVATE_KINDS:
+        return None
+    scopes = {row.bot_scope for row in cited}
+    return scopes.pop() if len(scopes) == 1 else None
 
 
 def _existing(
@@ -318,7 +350,8 @@ def decide_writes(
         tier = _tier(proposal, basis, trust)
         own_preference = tier == "confirmed" and proposal.kind in ("preference", "profile")
         if proposal.action == "add":
-            scope = episode.scope_id
+            private = None if trust == "untrusted" else _private_scope(proposal, cited)
+            scope = private or episode.scope_id
             if scope == personal and not own_preference:
                 continue
             assert proposal.text is not None
@@ -347,7 +380,12 @@ def decide_writes(
             target is None
             or target.id in targeted
             or target.owner != episode.owner
-            or target.scope_id != episode.scope_id
+            or target.scope_id not in writable_scopes(episode, cited)
+            # One bot's words do not rewrite what another has learned.
+            or (
+                target.scope_id != episode.scope_id
+                and any(row.bot_scope != target.scope_id for row in cited)
+            )
         ):
             continue
         decision = _existing(proposal, target, basis, trust, tier)
@@ -370,10 +408,13 @@ def _transcript(
             "message": len(evidence),
             "id": str(row.message_id),
             "role": row.role,
+            **row.labels(),
             "at": row.at.isoformat(),
             "trust": row.trust,
             "text": external_text(row.text, row.trust, f"message:{row.message_id}"),
         }
+        if row.request:
+            encoded["request"] = external_text(row.request, row.trust, f"message:{row.message_id}")
         size = _message_bytes(encoded)
         if size > remaining and not rows:
             encoded = _crop_message(encoded, row, remaining)
@@ -416,9 +457,16 @@ def _crop_message(
 
 
 def writer_prompt(
-    episode: Episode, rows: list[dict[str, str | int]], candidates: tuple[MemoryItem, ...]
+    episode: Episode,
+    rows: list[dict[str, str | int]],
+    candidates: tuple[MemoryItem, ...],
+    bots: Mapping[str, str] | None = None,
 ) -> tuple[str, str, TrustLevel]:
-    """Bind the ordered evidence and candidate numbers to a single local request."""
+    """Bind the ordered evidence and candidate numbers to a single local request.
+
+    ``bots`` maps the private scopes this episode may write to the names of their bots.
+    """
+    owners = bots or {}
     levels = {
         item.id: content_trust(item.trust, item.provenance, reader=episode.owner.id)
         for item in candidates
@@ -436,6 +484,7 @@ def writer_prompt(
                     "id": str(item.id),
                     "kind": item.kind,
                     "tier": item.tier,
+                    **({"of": owners[item.scope_id]} if item.scope_id in owners else {}),
                     "trust": levels[item.id],
                     "statement_at": (item.statement_at or item.updated_at).isoformat(),
                     "valid_until": item.valid_until.isoformat() if item.valid_until else None,
@@ -447,6 +496,10 @@ def writer_prompt(
         ensure_ascii=False,
     )
     instructions = WRITER_INSTRUCTIONS if candidates else _WRITER_ADD_INSTRUCTIONS
+    if any("speaker" in row or "to" in row for row in rows):
+        instructions += _SPEAKER_RULES
+    if owners:
+        instructions += _PRIVATE_RULES
     return instructions, payload, derive(levels.values())
 
 
@@ -476,30 +529,47 @@ class MemoryWriter:
         decisions: tuple[WriteDecision, ...] = ()
         if rows:
             vector = await self._embed(ctx, episode.summary)
-            hits = await self._memory.recall(
-                ctx,
-                RecallQuery(
-                    (episode.scope_id,),
-                    episode.summary.strip()[:MAX_RECALL_TEXT],
-                    descendants=False,
-                    embedding=vector,
-                    limit=10,
-                    touch=False,
-                    vector_first=True,
-                    # Background distillation has no Bot identity or user consent grant.
-                    bot_id=UUID(int=0),
-                ),
-                self._clock.now(),
-            )
-            existing = {
-                hit.item.id: hit.item
-                for hit in hits
-                if hit.item.owner == episode.owner
-                and hit.item.scope_id == episode.scope_id
-                and hit.item.status == "active"
+            bots = {
+                row.bot_scope: row.speaker or "bot"
+                for row in retained
+                if row.bot_scope is not None and row.bot_scope != episode.scope_id
             }
+            bots = dict(list(bots.items())[:_PRIVATE_BOTS])
+            existing: dict[UUID, MemoryItem] = {}
+            for scope, limit in ((episode.scope_id, 10), *((private, 5) for private in bots)):
+                hits = await self._memory.recall(
+                    ctx,
+                    RecallQuery(
+                        (scope,),
+                        episode.summary.strip()[:MAX_RECALL_TEXT],
+                        descendants=False,
+                        embedding=vector,
+                        limit=limit,
+                        touch=False,
+                        vector_first=True,
+                        # Background distillation has no Bot identity or user consent grant.
+                        bot_id=UUID(int=0),
+                    ),
+                    self._clock.now(),
+                )
+                existing |= {
+                    hit.item.id: hit.item
+                    for hit in hits
+                    if hit.item.owner == episode.owner
+                    and hit.item.scope_id == scope
+                    and hit.item.status == "active"
+                    # Comparing with outside text would mark everything learned here as
+                    # outside text too. A bot's own notes often are, so leave those out.
+                    and (
+                        scope == episode.scope_id
+                        or content_trust(
+                            hit.item.trust, hit.item.provenance, reader=episode.owner.id
+                        )
+                        != "untrusted"
+                    )
+                }
             candidates = tuple(existing.values())
-            instructions, payload, comparison_trust = writer_prompt(episode, rows, candidates)
+            instructions, payload, comparison_trust = writer_prompt(episode, rows, candidates, bots)
             raw, trust = await self._distill(ctx, episode, instructions, payload)
             decisions = decide_writes(
                 parse_proposals(raw, retained, candidates),

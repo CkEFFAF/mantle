@@ -152,6 +152,15 @@ async def test_conversation_http_journey(
             assert [row["id"] for row in project_list.json()] == [project_id]
             assert (await owner.get(project_path, headers=root_token)).status_code == 403
             assert (await owner.get(project_path, headers=project_token)).status_code == 200
+            activity = f"/v1/conversations/{project_id}/activity"
+            assert (await owner.get(activity)).json() == []
+            assert (await stranger.get(activity)).status_code == 404
+            # Task text and trigger names are for the owner's browser, not a chat token.
+            assert (await owner.get(activity, headers=project_token)).status_code == 404
+            learned = f"/v1/conversations/{project_id}/memories"
+            assert (await owner.get(learned)).json() == []
+            assert (await stranger.get(learned)).status_code == 404
+            assert (await owner.get(learned, headers=project_token)).status_code == 404
             details = await owner.get(f"/v1/conversations/{project_id}", headers=project_token)
             assert details.status_code == 401
 

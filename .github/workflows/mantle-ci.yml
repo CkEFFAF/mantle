@@ -146,4 +146,7 @@ jobs:
         run: |
           requirements="$RUNNER_TEMP/mantle-audit-requirements.txt"
           uv export --frozen --no-emit-project --no-emit-package mantle-protocol --no-emit-package mantle-plugin-sdk --output-file "$requirements" --quiet
-          uvx --python 3.12 --from pip-audit==2.10.1 pip-audit --disable-pip --require-hashes -r "$requirements"
+          # CVE-2026-137940 (pillow): crash in ImageMath integer divide/modulo, which Mantle never calls.
+          # No fixed release exists as of 2026-12-22; remove this exemption once one does.
+          uvx --python 3.12 --from pip-audit==2.10.1 pip-audit --disable-pip --require-hashes \
+            --ignore-vuln CVE-2026-137940 -r "$requirements"

@@ -166,6 +166,7 @@ class ExternalRuntime:
         ids: IdSource,
         history: History,
         prepare_briefs: PrepareBriefs | None = None,
+        background: History | None = None,
         permissions: ToolPermissions | None = None,
         read_external: ReadExternal | None = None,
         ledger: AgentStore | None = None,
@@ -189,6 +190,7 @@ class ExternalRuntime:
         self._ids = ids
         self._history = history
         self._prepare_briefs = prepare_briefs
+        self._background = background
 
     async def _end(self, handle: RunHandle, change: Transition) -> None:
         with suppress(RunNotFound, TaskConflict, TaskNotFound):
@@ -325,7 +327,7 @@ class ExternalRuntime:
         context = "\n".join(f"{'User' if t.role == 'user' else 'You'}: {t.content}" for t in recent)
         request = task.title if not task.description else f"{task.title}\n\n{task.description}"
         if task.untrusted_handoff or (
-            briefed and (sources or task.created_by.get("id") != str(handle.tenant.user_id))
+            briefed and (sources or task.request_trust(handle.tenant.user_id) == "untrusted")
         ):
             source = f"task:{task.id}"
             sources.add(source)
@@ -813,6 +815,27 @@ class ExternalRuntime:
                 sources.update(delta.tainted_by)
             else:
                 args["brief"] = initial.text
+        if self._background is not None and not scope:
+            # After the briefs, so other tasks do not steer what is recalled for this one.
+            around = await self._background(ctx, handle.task)
+            blocks = []
+            for item in around:
+                ref = (item.references or (f"task:{handle.task.id}",))[0]
+                text = item.content
+                if item.trust == "untrusted" and self._read_external is not None:
+                    text = await self._read_external(
+                        ctx,
+                        text,
+                        (*item.references, *item.external_sources),
+                        "Extract relevant facts.",
+                    )
+                blocks.append(external_text(text, item.trust, ref))
+            if blocks:
+                sources.update(tainted_sources(around, f"run:{handle.run.id}"))
+                block = "\n\n".join(blocks)
+                for field in ("prompt", "fallback_prompt"):
+                    if field in args:
+                        args[field] = f"{block}\n\n{args[field]}"
         if handle.task.untrusted_handoff:
             sources.add(f"task:{handle.task.id}")
         sources.add(device_ref)

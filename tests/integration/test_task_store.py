@@ -553,3 +553,31 @@ async def test_scopeless_wake_only_counts_its_own_conversation(world, request):
     assert "private question" not in str(facts)
     assert facts.changes == (("user.message", False, 1),)
     assert "private reply" not in repr(facts)
+
+
+@pytest.mark.integration
+async def test_finished_handoff_queues_one_durable_reply(
+    task_db: Database, migrated_database: DatabaseUrls
+) -> None:
+    clock = FakeClock(SystemClock().now())
+    events = PostgresEventLog(task_db, clock)
+    world = World(
+        PostgresTaskStore(task_db, events), PostgresBotStore(task_db, events), events, clock
+    )
+    bot = await world.bot(ALICE, "helper")
+    reply = {"source": "bot_handoff", "reply_task_id": str(UUID(int=3990))}
+    outcomes = {"done": reply, "failed": reply, "cancelled": reply, "plain": {}}
+    ids = {}
+    for name, created_by in outcomes.items():
+        ids[name] = world.id()
+        await world.tasks.create(ALICE, TaskDraft(ids[name], bot, name, created_by), clock.now())
+        assert await world.tasks.start_next(ALICE, bot, world.id(), clock.now(), user_limit=10)
+        await world.tasks.transition(
+            ALICE, ids[name], Transition("done" if name == "plain" else name), None, clock.now()
+        )
+    with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+        query = "FROM admin.jobs WHERE kind = 'handoff.finished' AND owner_id = %s"
+        rows = conn.execute(f"SELECT payload->>'task_id' {query}", (ALICE.user_id,)).fetchall()
+        conn.execute(f"DELETE {query}", (ALICE.user_id,))
+    # Cancelling is the user's decision, so nobody is woken to carry on.
+    assert {row[0] for row in rows} == {str(ids["done"]), str(ids["failed"])}

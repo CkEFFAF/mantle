@@ -16,6 +16,7 @@ from mantle.core.trust import content_trust
 from .database import Connection, Database
 from .episodes_protocol import (
     MAX_EVIDENCE,
+    MAX_REQUEST,
     MAX_TRANSCRIPT_BYTES,
     Episode,
     EpisodeBatch,
@@ -36,6 +37,7 @@ from .memory_protocol import EMBED_MEMORY, Embedding
 from .memory_writer_protocol import eligible_for_writing, memory_write_job
 from .protocol import Owner
 from .registry import tenant_query
+from .tasks_protocol import MACHINE_PROMPTS, machine_prompt
 
 _EPISODE = """
     id, owner_kind, owner_id, scope_id, source_kind, source_id, started_at, ended_at, title,
@@ -73,11 +75,34 @@ _CONVERSATION_AFTER = """
     WHERE owner_id = $1 AND source_kind = 'conversation' AND source_id = $2 AND thread_id IS NULL
     ORDER BY through_message_id DESC NULLS LAST LIMIT 1
 """
-_CONVERSATION_MESSAGES = """
-    SELECT id, role, text, created_at, trust, provenance FROM public.messages
-    WHERE owner_id = $1 AND conversation_id = $2 AND status = 'complete' AND text <> ''
-      AND ($3::uuid IS NULL OR id > $3) AND id <= $4
-    ORDER BY id LIMIT $5
+# Who spoke, which bot a user's message went to, and what a handoff asked for. A message is
+# the system's own when its task says so, which also covers messages stored before 0016.
+_SPOKEN = """
+    m.id, m.role, m.text, m.created_at, m.trust, m.provenance, m.author_kind,
+    b.name AS bot_name, b.scope_id AS bot_scope, giver.name AS requested_by,
+    CASE WHEN giver.id IS NOT NULL THEN t.description END AS request,
+    t.created_by AS task_origin,
+    m.author_kind = 'user' AND (
+      SELECT pg_catalog.count(*) > 1 FROM public.tasks AS other
+      WHERE (other.owner_id, other.owner_kind) = (m.owner_id, m.owner_kind)
+        AND other.conversation_id = m.conversation_id
+        AND other.created_by->>'message_id' = m.id::text
+    ) AS several
+"""
+_SPEAKERS = """
+    LEFT JOIN public.tasks AS t
+      ON (t.owner_id, t.owner_kind, t.id) = (m.owner_id, m.owner_kind, m.task_id)
+    LEFT JOIN public.bots AS b ON (b.owner_id, b.owner_kind, b.id) = (m.owner_id, m.owner_kind,
+      CASE m.author_kind WHEN 'bot' THEN m.author_id WHEN 'user' THEN t.bot_id END)
+    LEFT JOIN public.bots AS giver ON (giver.owner_id, giver.owner_kind) = (m.owner_id, m.owner_kind)
+      AND m.author_kind = 'bot' AND t.created_by->>'source' = 'bot_handoff'
+      AND giver.id::text = t.created_by->>'id'
+"""
+_CONVERSATION_MESSAGES = f"""
+    SELECT {_SPOKEN} FROM public.messages AS m {_SPEAKERS}
+    WHERE m.owner_id = $1 AND m.conversation_id = $2 AND m.status = 'complete' AND m.text <> ''
+      AND ($3::uuid IS NULL OR m.id > $3) AND m.id <= $4
+    ORDER BY m.id LIMIT $5
 """
 _RUN_SOURCE = """
     SELECT r.owner_kind, r.owner_id, r.id, r.bot_id, r.task_id, r.started_at, r.ended_at,
@@ -96,12 +121,12 @@ _RUN_COVERAGE = """
     SELECT through_message_id FROM public.episodes WHERE owner_id = $1 AND source_kind = $2 AND source_id = $3
     ORDER BY through_message_id DESC NULLS LAST LIMIT 1
 """
-_RUN_MESSAGES = """
-    SELECT id, role, text, created_at, trust, provenance FROM public.messages
-    WHERE owner_id = $1 AND conversation_id = $2 AND status = 'complete' AND text <> ''
-      AND (run_id = $3 OR (run_id IS NULL AND task_id = $4 AND created_at <= $5))
-      AND ($7::uuid IS NULL OR id > $7)
-    ORDER BY id LIMIT $6
+_RUN_MESSAGES = f"""
+    SELECT {_SPOKEN} FROM public.messages AS m {_SPEAKERS}
+    WHERE m.owner_id = $1 AND m.conversation_id = $2 AND m.status = 'complete' AND m.text <> ''
+      AND (m.run_id = $3 OR (m.run_id IS NULL AND m.task_id = $4 AND m.created_at <= $5))
+      AND ($7::uuid IS NULL OR m.id > $7)
+    ORDER BY m.id LIMIT $6
 """
 _ACP_CONTINUATION = """
     SELECT r.ended_at IS NULL FROM public.runs AS r JOIN public.tasks AS t
@@ -114,35 +139,41 @@ _ACP_CONTINUATION = """
       ))
     ORDER BY r.ended_at DESC NULLS FIRST LIMIT 1
 """
-_ACP_MESSAGES = """
+_ACP_MESSAGES = f"""
     WITH session_turns AS (
       SELECT r.id, r.task_id, r.ended_at FROM public.runs AS r JOIN public.tasks AS t
         ON (t.owner_id, t.owner_kind, t.id) = (r.owner_id, r.owner_kind, r.task_id)
       WHERE r.owner_id = $1 AND r.bot_id = $2 AND t.conversation_id = $3
         AND r.checkpoint->>'acp_session' = $4 AND (r.ended_at, r.id) <= ($5, $7)
     )
-    SELECT id, role, text, created_at, trust, provenance FROM public.messages AS m
-    WHERE owner_id = $1 AND conversation_id = $3 AND status = 'complete' AND text <> ''
+    SELECT {_SPOKEN} FROM public.messages AS m {_SPEAKERS}
+    WHERE m.owner_id = $1 AND m.conversation_id = $3 AND m.status = 'complete' AND m.text <> ''
       AND NOT EXISTS (
         SELECT FROM public.episodes AS e JOIN session_turns AS r ON r.id = e.source_id
         WHERE e.owner_id = $1 AND e.source_kind = 'agent_session' AND e.message_ids @> ARRAY[m.id]
       )
       AND EXISTS (SELECT FROM session_turns AS r WHERE r.id = m.run_id
         OR (m.run_id IS NULL AND r.task_id = m.task_id AND m.created_at <= r.ended_at))
-    ORDER BY id LIMIT $6
+    ORDER BY m.id LIMIT $6
 """
-_EVIDENCE = """
-    SELECT m.id, m.role, m.text, m.created_at, m.trust, m.provenance
+_EVIDENCE = f"""
+    SELECT {_SPOKEN}
     FROM public.episodes AS e JOIN public.messages AS m
       ON (m.owner_id, m.owner_kind) = (e.owner_id, e.owner_kind) AND m.id = ANY(e.message_ids)
+    {_SPEAKERS}
     WHERE e.id = $1 AND e.status = 'active' AND m.status = 'complete'
     ORDER BY m.id
 """
 _WRITER_CONVERSATION_TURNS = """
     SELECT pg_catalog.count(*) = 3 FROM (
-      SELECT 1 FROM public.messages WHERE owner_kind = 'user' AND owner_id = $1
-        AND conversation_id = $2 AND created_at <= $3 AND role = 'user'
-        AND status = 'complete' AND text <> '' LIMIT 3
+      SELECT 1 FROM public.messages AS m WHERE m.owner_kind = 'user' AND m.owner_id = $1
+        AND m.conversation_id = $2 AND m.created_at <= $3 AND m.role = 'user'
+        AND m.status = 'complete' AND m.text <> '' AND NOT EXISTS (
+          SELECT FROM public.tasks AS t
+          WHERE (t.owner_id, t.owner_kind, t.id) = (m.owner_id, m.owner_kind, m.task_id)
+            AND t.created_by->>'message_id' = m.id::text
+            AND t.created_by->>'source' = ANY($4::text[])
+        ) LIMIT 3
     ) AS turns
 """
 _INSERT = """
@@ -187,12 +218,30 @@ def _episode(row: asyncpg.Record) -> Episode:
 
 
 def _evidence(row: asyncpg.Record, reader: UUID) -> EpisodeEvidence:
+    task = _object(row["task_origin"]) if row["task_origin"] is not None else {}
+    trust = content_trust(row["trust"], _object(row["provenance"]), reader=reader)
+    if row["author_kind"] == "user" and machine_prompt(task, row["id"]):
+        # Not the user's words, so it can neither confirm a memory nor count as their turn.
+        return EpisodeEvidence(row["id"], "system", row["text"], row["created_at"], trust)
+    account = _object(row["provenance"]).get("author_of")
+    if isinstance(account, str) and account:
+        # Another account's words (0015 §3.4): named as theirs, and never any bot's experience.
+        return EpisodeEvidence(
+            row["id"], row["role"], row["text"], row["created_at"], trust, account=account
+        )
+    request = row["request"]
+    if request is not None and task.get("trust") != "internal":
+        trust = "untrusted"
     return EpisodeEvidence(
         row["id"],
         row["role"],
         row["text"],
         row["created_at"],
-        content_trust(row["trust"], _object(row["provenance"]), reader=reader),
+        trust,
+        None if row["several"] else row["bot_name"],
+        None if row["several"] else row["bot_scope"],
+        None if request is None else request[:MAX_REQUEST],
+        row["requested_by"],
     )
 
 
@@ -201,7 +250,7 @@ def _bounded(rows: Sequence[asyncpg.Record], reader: UUID) -> tuple[EpisodeEvide
     result: list[EpisodeEvidence] = []
     for row in rows:
         evidence = _evidence(row, reader)
-        size = len(evidence.text.encode())
+        size = len(evidence.text.encode()) + len((evidence.request or "").encode())
         if result and size > remaining:
             break
         result.append(evidence)
@@ -394,6 +443,7 @@ class PostgresEpisodeStore:
                         ctx.user_id,
                         batch.conversation_id,
                         batch.evidence[-1].at,
+                        list(MACHINE_PROMPTS),
                     )
                 )
             if writes_eligible and any(episode.message_ids for episode in built):

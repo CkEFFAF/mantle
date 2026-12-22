@@ -4,7 +4,7 @@
  * 工作面名单来自 /v1/workspaces。项目授权另行判断，不在客户端从项目路径推断成员。
  * 群聊仅使用服务端为当前名单匹配的项目群。
  */
-const LIVE = { on: false, spaces: null, chat: null, rooms: {}, older: {}, invites: 0, hub: {}, uid: null, me: null, csrf: null, bots: [], keyOf: {}, idOf: {}, scope: {}, group: {}, direct: {}, loaded: {}, failed: {}, polling: null };
+const LIVE = { on: false, spaces: null, chat: null, rooms: {}, older: {}, oldest: {}, acts: null, invites: 0, hub: {}, uid: null, me: null, csrf: null, bots: [], keyOf: {}, idOf: {}, scope: {}, group: {}, direct: {}, loaded: {}, failed: {}, polling: null };
 S.pending = []; S.tasks = [];
 const API = {
   async session() {
@@ -96,14 +96,18 @@ async function loadMessages(ws, cid) {
   if (!LIVE.on || !WS[ws]?.convs.some(c => c.id === cid)) return;
   const id = convId(ws, cid), room = workspaceRoom(ws,cid);
   if (!id) { S.msgs[ws][cid] = S.msgs[ws][cid] || []; if (S.ws === ws) renderAsst(); return }
-  let rows = await API.get('/v1/conversations/' + id + '/messages?limit=40').catch(() => null);
+  let [rows, extra] = await Promise.all([API.get('/v1/conversations/' + id + '/messages?limit=40').catch(() => null),
+    actsView().then(v => v?.load(id))]);
   if (rows?.length && LIVE.older[id]) rows = [...LIVE.older[id].filter(o => o.id < rows[0].id), ...rows];
   if (!WS[ws]?.convs.some(c => c.id === cid) || workspaceRoom(ws,cid)!==room || id!==convId(ws,cid)) return;
   const key = ws + ':' + cid, was = JSON.stringify(S.msgs[ws][cid]) + !!LIVE.failed[key];
   LIVE.failed[key] = !rows && !S.msgs[ws][cid];
   if (rows?.length && !LIVE.chat) void chatView().catch(() => {});
-  if (rows) S.msgs[ws][cid] = rows.map(m => m.author_kind === 'user' && !m.author_name ? { me: 1, id: m.id, raw: m, text: textOf(m) }
-    : { by: LIVE.keyOf[m.author_id] || (m.author_name ? 'g' : WS[ws].convs[0].members[0] || cid), id: m.id, raw: m, name: m.author_name, of: m.author_of, t: hhmm(m.created_at), text: textOf(m) + (m.status === 'streaming' ? ' …' : '') });
+  // The oldest loaded row, even when it is folded into a line: 「更早的消息」 continues from it.
+  if (rows) LIVE.oldest[id] = rows.length >= 40 ? rows[0].id : null;
+  const show = m => m.author_kind === 'user' && !m.author_name ? { me: 1, id: m.id, raw: m, text: textOf(m) }
+    : { by: LIVE.keyOf[m.author_id] || (m.author_name ? 'g' : WS[ws].convs[0].members[0] || cid), id: m.id, raw: m, name: m.author_name, of: m.author_of, t: hhmm(m.created_at), text: textOf(m) + (m.status === 'streaming' ? ' …' : '') };
+  if (rows) S.msgs[ws][cid] = LIVE.acts && extra ? LIVE.acts.chatItems(rows, extra, show) : rows.map(show);
   // An unchanged poll must not redraw: it would drop the reader's selection and scroll position.
   if (was === JSON.stringify(S.msgs[ws][cid]) + LIVE.failed[key]) return;
   if (S.ws === ws && S.conv[ws] === cid) renderAsst();
@@ -173,7 +177,12 @@ document.addEventListener('click', e => {
   if (p?.real) void liveNoticesResolve(p, +b.dataset.i);
 }, true);
 
-setInterval(() => { if (LIVE.on && document.visibilityState === 'visible') void livePending() }, 30000);
+setInterval(() => {
+  if (!LIVE.on || document.visibilityState !== 'visible') return;
+  void livePending();
+  // 定时、事件和交接不由用户发起，没有发送后的轮询，靠这里出现在对话里。
+  if (S.asst && S.atab === 'chat') void loadMessages(S.ws, S.conv[S.ws]);
+}, 30000);
 liveShell();
 
 /* ---------- 真实数据层 · 第 2 期：个人日常（日历、待办、目标、日标记、一句话添加） ----------

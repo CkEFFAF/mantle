@@ -29,6 +29,7 @@ from .nightly_protocol import (
 )
 from .protocol import Owner
 from .registry import tenant_query
+from .tasks_protocol import MACHINE_PROMPTS
 
 _BEGIN = """
     INSERT INTO public.memory_nights (owner_kind,owner_id,local_day,started_at,phase)
@@ -58,7 +59,25 @@ _ITEMS = """
       WHERE reversal.owner_id=m.owner_id AND reversal.memory_id=m.id
         AND reversal.op='undo' AND reversal.after->>'version'=m.version::text
         AND original.actor->>'kind'='maintenance' LIMIT 1
-    ) AS reverted
+    ) AS reverted, m.status='active' AND m.tier='confirmed' AND m.provenance->>'kind'='provider'
+      AND COALESCE((
+        -- Every message the writer relied on, for the change that produced this text.
+        -- One the user wrote, or one that can no longer be read, keeps the confirmation.
+        SELECT bool_or(machine) AND bool_and(machine OR role IS NOT DISTINCT FROM 'assistant')
+        FROM (
+          SELECT msg.role::text AS role, COALESCE(t.created_by->>'message_id'=msg.id::text
+            AND t.created_by->>'source'=ANY($6::text[]),false) AS machine
+          FROM public.memory_lineage l
+          CROSS JOIN LATERAL jsonb_array_elements(l.evidence) cited
+          LEFT JOIN public.messages msg ON msg.owner_id=l.owner_id AND msg.owner_kind=l.owner_kind
+            AND msg.id=(cited->>'message_id')::uuid AND msg.status='complete'
+          LEFT JOIN public.tasks t ON t.owner_id=msg.owner_id AND t.owner_kind=msg.owner_kind
+            AND t.id=msg.task_id
+          WHERE l.owner_id=m.owner_id AND l.owner_kind=m.owner_kind AND l.undone_by IS NULL
+            AND l.actor->>'kind'='writer' AND (l.memory_id=m.id OR (l.episode_id=m.episode_id
+              AND l.after->'replacement'->>'id'=m.id::text))
+        ) support
+      ),false) AS machine_confirmed
     FROM public.memory_items m
     WHERE m.owner_kind='user' AND m.owner_id=$1 AND ($2::uuid IS NULL OR m.id>$2)
       AND m.kind <> 'knowledge'
@@ -265,7 +284,13 @@ class PostgresNightStore:
     ) -> UUID | None:
         conn = unit.connection_for(self.db, ctx)
         rows = await conn.fetch(
-            _ITEMS, ctx.user_id, after, PAGE, cutoff - timedelta(days=14), model
+            _ITEMS,
+            ctx.user_id,
+            after,
+            PAGE,
+            cutoff - timedelta(days=14),
+            model,
+            list(MACHINE_PROMPTS),
         )
         candidates = [r["id"] for r in rows if r["status"] == "active" and r["tier"] != "confirmed"]
         evidence = (
@@ -288,6 +313,7 @@ class PostgresNightStore:
                 pending_question=row["pending"],
                 reverted=row["reverted"],
                 decay_observation=decay_observations,
+                machine_confirmed=row["machine_confirmed"],
             )
             signals = replace(signals, decay_observation=observation_decay(item, signals, cutoff))
             action = decide(item, signals, cutoff)

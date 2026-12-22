@@ -42,6 +42,8 @@ from mantle.runtime.device_jobs import DeviceJobs
 from mantle.runtime.devices import build_device_tools
 from mantle.runtime.experiment_tools import build_experiment_tools
 from mantle.runtime.external import ExternalRuntime, RuntimeSelector
+from mantle.runtime.group_chat import chat_background
+from mantle.runtime.handoffs import HandoffReplies, build_handoff_tool
 from mantle.runtime.learning_tools import build_learning_tools
 from mantle.runtime.memory_defaults import verify_memory
 from mantle.runtime.model import Message, ToolDef
@@ -97,7 +99,12 @@ from mantle.substrate.rooms import PostgresRoomStore
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.skills import PostgresSkillStore
 from mantle.substrate.tasks import PostgresSupervisionWork, PostgresTaskStore
-from mantle.substrate.tasks_protocol import DEVICE_RECHECK, Task, TaskFilter
+from mantle.substrate.tasks_protocol import (
+    DEVICE_RECHECK,
+    HANDOFF_FINISHED,
+    Task,
+    TaskFilter,
+)
 from mantle.substrate.triggers import PostgresTriggerStore
 from mantle.substrate.usage import PostgresUsageStore
 from mantle.substrate.workflows import PostgresWorkflowStore
@@ -261,6 +268,11 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         context_recall=context_recall,
         sensitive_recall=recall_service.legacy_pending,
         workspaces=memory_settings,
+    )
+    core.append(
+        build_handoff_tool(
+            tasks=tasks, bots=bot_store, conversations=conversations, ids=ids, clock=clock
+        )
     )
     if context_recall is None:
         legacy = next(tool for tool in core if tool.name == "memory.recall")
@@ -427,6 +439,36 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
     )
     history = conversation_history(conversations, HISTORY)
 
+    async def background(ctx: TenantContext, task: Task, own: bool = False) -> list[Message]:
+        """What the chat said outside this task, for prompts the compiler does not build."""
+        if task.conversation_id is None:
+            return []
+        linked = task.created_by.get("message_id")
+        found = await chat_background(
+            conversations,
+            bot_store,
+            ctx,
+            conversation_id=task.conversation_id,
+            task_id=task.id,
+            reader=task.bot_id,
+            window_tokens=8192,
+            skip=UUID(linked) if isinstance(linked, str) else None,
+            own=own,
+        )
+        return [
+            Message(
+                "user",
+                item.text,
+                trust=item.trust,
+                references=(f"message:{item.id}",),
+                external_sources=item.external_sources,
+            )
+            for item in found
+        ]
+
+    async def native_history(ctx: TenantContext, task: Task) -> list[Message]:
+        return [*await background(ctx, task, own=True), *await history(ctx, task)]
+
     async def steering_message(ctx: TenantContext, message_id: UUID) -> Message | None:
         message = await conversations.get_message(ctx, message_id)
         return (
@@ -496,6 +538,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             PostgresResearchStore(database),
             PostgresCodeCardStore(database),
         ),
+        bots=bot_store,
     )
     traces = PostgresContextTraceStore(database)
 
@@ -510,11 +553,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             if conversation is None or not boundary.proximity(conversation.scope_id):
                 raise RunPromptUnavailable
         source: RefId = f"task:{task.id}"
-        trust: TrustLevel = (
-            "trusted"
-            if task.created_by.get("id") == str(ctx.user_id) and not task.untrusted_handoff
-            else "untrusted"
-        )
+        trust: TrustLevel = task.request_trust(ctx.user_id)
         message_id: UUID | None = None
         before_at = None
         linked = task.created_by.get("message_id")
@@ -844,7 +883,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         service=service,
         registry=registry,
         clock=clock,
-        history=history,
+        history=native_history,
         steering_message=steering_message,
         siblings=siblings,
         prepare_prompt=prepare_prompt if app.state.local_background_models else None,
@@ -878,6 +917,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         clock=clock,
         ids=ids,
         history=history,
+        background=background,
         read_external=reader.read if reader else None,
         prepare_briefs=AgentBriefs(
             compilation,
@@ -981,7 +1021,14 @@ def _routing_worker(app: FastAPI, database: Database) -> Worker:
     worker = Worker(
         PostgresJobQueue(
             database,
-            kinds=(ROUTE_MESSAGE, RELAY_MESSAGE, EXPIRE_APPROVAL, APPLY_APPROVAL, DEVICE_RECHECK),
+            kinds=(
+                ROUTE_MESSAGE,
+                RELAY_MESSAGE,
+                EXPIRE_APPROVAL,
+                APPLY_APPROVAL,
+                DEVICE_RECHECK,
+                HANDOFF_FINISHED,
+            ),
         ),
         clock,
     )
@@ -1023,6 +1070,21 @@ def _routing_worker(app: FastAPI, database: Database) -> Worker:
         ctx = background_principal(job.owner_id).tenant()
         await relay.relay(ctx, UUID(job.payload["message_id"]), clock.now())
 
+    @worker.job_handler(HANDOFF_FINISHED)
+    async def handoff_finished(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("Handoff jobs require a tenant")
+        ctx = background_principal(job.owner_id).tenant()
+        events = PostgresEventLog(database, clock)
+        replies = HandoffReplies(
+            PostgresTaskStore(database, events),
+            PostgresBotStore(database, events),
+            conversations,
+            clock,
+        )
+        await replies.deliver(ctx, UUID(job.payload["task_id"]))
+        app.state.supervision_run_wake.set()
+
     @worker.job_handler(ROUTE_MESSAGE)
     async def route_message(job: Job) -> None:
         if job.owner_id is None:
@@ -1036,13 +1098,17 @@ def _routing_worker(app: FastAPI, database: Database) -> Worker:
         if conversation is None or conversation.archived_at is not None:
             return
         found = _supervisor(app, database)
-        decision = await found.route(ctx, conversation, message)
+        decisions = await found.route(ctx, conversation, message)
         async with database.unit_of_work(ctx, None) as work:
             if not await conversations.claim_routing(ctx, message_id, clock.now(), work=work):
                 return
-            await found.apply(ctx, conversation, message, decision, work=work)
+            for index, decision in enumerate(decisions):
+                await found.apply(
+                    ctx, conversation, message, decision, work=work, assign=index == 0
+                )
         if not getattr(app.state, "run_bots", True):
-            await found.start_after_route(ctx, decision)
+            for decision in decisions:
+                await found.start_after_route(ctx, decision)
         app.state.supervision_run_wake.set()
 
     return worker

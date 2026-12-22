@@ -173,7 +173,7 @@ async def _world(
 async def test_a_first_message_starts_a_task_and_the_bot_replies() -> None:
     world = await _world([_reply("Here is your plan.")], [])
     message = await world.say("Plan my week")
-    decision = await world.supervisor.handle(ALICE, world.conversation, message)
+    (decision,) = await world.supervisor.handle(ALICE, world.conversation, message)
     assert decision.decision == "new_task"
     await world.supervisor.wait_idle()
     (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
@@ -212,7 +212,7 @@ async def test_answering_a_question_resumes_the_waiting_task() -> None:
     assert (task.status, task.waiting_on) == ("waiting", "user")
 
     answer = await world.say("Next week", reply_to=question.id)
-    decision = await world.supervisor.handle(ALICE, world.conversation, answer)
+    (decision,) = await world.supervisor.handle(ALICE, world.conversation, answer)
     assert (decision.decision, decision.task_id) == ("answer", task.id)
     await world.supervisor.wait_idle()
     finished = await world.tasks.get(ALICE, task.id)
@@ -233,7 +233,7 @@ async def test_unsure_routing_asks_and_the_choice_decides() -> None:
         )
     tasks = await world.tasks.list_tasks(ALICE, TaskFilter())
     message = await world.say("Also check the hotel")
-    decision = await world.supervisor.handle(ALICE, world.conversation, message)
+    (decision,) = await world.supervisor.handle(ALICE, world.conversation, message)
     assert decision.decision == "ask" and set(decision.candidates) == {t.id for t in tasks}
     (choice,) = await world.bot_messages()
     block = choice.content[0]
@@ -252,10 +252,10 @@ async def test_unsure_routing_asks_and_the_choice_decides() -> None:
     assert chosen_again is None  # Answered once only.
 
     failed = await world.say("And the flights?")  # The classifier fails: ask again.
-    fallback = await world.supervisor.handle(ALICE, world.conversation, failed)
+    (fallback,) = await world.supervisor.handle(ALICE, world.conversation, failed)
     assert fallback.decision == "ask"
     confident = await world.say("Something else entirely")
-    decided = await world.supervisor.handle(ALICE, world.conversation, confident)
+    (decided,) = await world.supervisor.handle(ALICE, world.conversation, confident)
     assert decided.decision == "new_task"
     assert len(await world.tasks.list_tasks(ALICE, TaskFilter())) == 3
 
@@ -275,7 +275,7 @@ async def test_named_tasks_skip_the_classifier_and_bots_can_be_absent() -> None:
         ),
         world.clock.now(),
     )  # fmt: skip
-    decision = await world.supervisor.handle(ALICE, world.conversation, steer)
+    (decision,) = await world.supervisor.handle(ALICE, world.conversation, steer)
     assert (decision.decision, decision.task_id) == ("steer", task.id)
     assert world.classifier.calls == []
 
@@ -287,7 +287,7 @@ async def test_named_tasks_skip_the_classifier_and_bots_can_be_absent() -> None:
         MessageDraft(world.id(), empty.id, "user", ALICE.user_id, "user", content, text),
         world.clock.now(),
     )
-    chat_only = await world.supervisor.handle(ALICE, empty, alone)
+    (chat_only,) = await world.supervisor.handle(ALICE, empty, alone)
     assert chat_only.decision == "chat_only"
 
 
@@ -307,20 +307,24 @@ async def test_mentions_pick_bots_by_name_and_shared_chats_wait_to_be_asked() ->
     shared = replace(chat, members=[{**p, "left_at": None} for p in people])
 
     async def route(where: Conversation, text: str) -> tuple[UUID | None, tuple[UUID, ...]]:
-        decision = await world.supervisor.route(ALICE, where, await world.say(text))
-        return decision.bot_id, decision.also
+        first, *also = await world.supervisor.route(ALICE, where, await world.say(text))
+        return first.bot_id, tuple(d.bot_id for d in also if d.bot_id)
 
     assert await route(chat, "帮我看看") == (world.bot_id, ())
     assert await route(chat, "@写作助手帮我看看") == (second, ())
     assert await route(chat, "@writer look") == (second, ())
     assert await route(shared, "大家觉得呢") == (None, ())
     assert await route(shared, "@alice/写作助手 看看") == (second, ())
+    assert await route(shared, "@所有人 明天开会") == (None, ())
+    assert await route(shared, "@bob 你觉得呢") == (None, ())
+    assert await route(chat, "@所有人 汇报进度") == (world.bot_id, (second,))
 
     message = await world.say(f"@写作助手 和 @{first.name} 各写一版")
-    decision = await world.supervisor.route(ALICE, shared, message)
-    assert (decision.bot_id, decision.also) == (second, (world.bot_id,))
-    twice = replace(decision, bot_id=world.bot_id)  # The task fake knows this bot only.
-    await world.supervisor.apply(ALICE, shared, message, twice)
+    both = await world.supervisor.route(ALICE, shared, message)
+    assert [d.bot_id for d in both] == [second, world.bot_id]
+    for index, decision in enumerate(both):  # The task fake knows one bot only.
+        known = replace(decision, bot_id=world.bot_id)
+        await world.supervisor.apply(ALICE, shared, message, known, assign=index == 0)
     tasks = await world.tasks.list_tasks(ALICE, TaskFilter())
     assert [t.bot_id for t in tasks] == [world.bot_id, world.bot_id]
     copy = replace(message, provenance={"room_message": str(message.id), "author_name": "bob"})
@@ -341,7 +345,7 @@ async def test_named_steering_to_a_queued_task_stays_in_its_own_history() -> Non
     ]
     for task, instruction in zip(tasks, ("Use the third chart", "Leave on Sunday"), strict=True):
         message = await world.say(f"#task:{task.id} {instruction}")
-        result = await world.supervisor.handle(ALICE, world.conversation, message)
+        (result,) = await world.supervisor.handle(ALICE, world.conversation, message)
         assert (result.decision, result.task_id) == ("steer", task.id)
     history = conversation_history(world.conversations)
     for task, instruction in zip(tasks, ("Use the third chart", "Leave on Sunday"), strict=True):
@@ -479,7 +483,7 @@ async def test_labeled_routing_corpus() -> None:
         )
         message = await world.say(sample["text"].replace("{task_id}", str(task.id)))
         started = perf_counter()
-        decision = await world.supervisor.route(ALICE, world.conversation, message)
+        (decision,) = await world.supervisor.route(ALICE, world.conversation, message)
         (explicit_ms if explicit else classified_ms).append((perf_counter() - started) * 1000)
         matches += int(decision.decision == sample["expected"])
         if sample.get("uncertain", False):

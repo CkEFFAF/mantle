@@ -110,6 +110,31 @@ class LineageEntry:
     created_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class WrittenMemory:
+    """A memory change that came out of a chat, without its text (0016 §5)."""
+
+    id: UUID
+    """The lineage entry, which is what gets undone."""
+    memory_id: UUID
+    operation: LineageOperation
+    source: str
+    bot_id: UUID | None
+    """The bot whose private memory it is."""
+    by_bot_id: UUID | None
+    """The bot that wrote it itself. Unset for background extraction."""
+    personal: bool
+    undone: bool
+    created_at: datetime
+
+
+def writable_scopes(episode: Episode, evidence: Sequence[EpisodeEvidence]) -> frozenset[str]:
+    """The episode's own scope, and the private memory of each bot that took part in it."""
+    return frozenset(
+        (episode.scope_id, *(row.bot_scope for row in evidence if row.bot_scope is not None))
+    )
+
+
 def eligible_for_writing(evidence: Sequence[EpisodeEvidence]) -> bool:
     user_turns = [row for row in evidence if row.role == "user" and row.message_id is not None]
     return len(user_turns) >= 3 or any(

@@ -857,6 +857,105 @@
         "title": "Activity",
         "type": "object"
       },
+      "ActivityKind": {
+        "enum": [
+          "schedule",
+          "event",
+          "reminder",
+          "automation",
+          "handoff",
+          "handoff_reply"
+        ],
+        "type": "string"
+      },
+      "ActivityReply": {
+        "description": "Work in the chat that the user did not ask for in a message (0015 §5).",
+        "properties": {
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "from_bot_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Bot Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ActivityKind"
+          },
+          "message_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "task_id": {
+            "format": "uuid",
+            "title": "Task Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "waiting_on": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WaitingOn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "task_id",
+          "kind",
+          "bot_id",
+          "from_bot_id",
+          "message_id",
+          "title",
+          "detail",
+          "status",
+          "waiting_on",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ActivityReply",
+        "type": "object"
+      },
       "ActorKind-Input": {
         "enum": [
           "user",
@@ -33261,6 +33360,78 @@
         ],
         "type": "string"
       },
+      "WrittenMemoryReply": {
+        "description": "A memory learned in the chat, without its text (0016 §5).",
+        "properties": {
+          "bot_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot Id"
+          },
+          "by_bot_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Bot Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "memory_id": {
+            "format": "uuid",
+            "title": "Memory Id",
+            "type": "string"
+          },
+          "operation": {
+            "$ref": "#/components/schemas/LineageOperation"
+          },
+          "personal": {
+            "title": "Personal",
+            "type": "boolean"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "undone": {
+            "title": "Undone",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "memory_id",
+          "operation",
+          "source",
+          "bot_id",
+          "by_bot_id",
+          "personal",
+          "undone",
+          "created_at"
+        ],
+        "title": "WrittenMemoryReply",
+        "type": "object"
+      },
       "YSelection": {
         "additionalProperties": false,
         "properties": {
@@ -46717,6 +46888,105 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/conversations/{conversation_id}/activity": {
+      "get": {
+        "description": "Newest first. Browser sessions only: it shows task text and trigger names.",
+        "operationId": "list_activity_v1_conversations__conversation_id__activity_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ActivityReply"
+                  },
+                  "title": "Response List Activity V1 Conversations  Conversation Id  Activity Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation or message unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The conversation changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid conversation or message"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation storage unavailable"
+          }
+        },
+        "summary": "List Activity",
+        "tags": [
+          "conversations"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/conversations/{conversation_id}/invitations": {
       "post": {
         "operationId": "invite_v1_conversations__conversation_id__invitations_post",
@@ -47208,6 +47478,105 @@
           }
         },
         "summary": "Remove Member",
+        "tags": [
+          "conversations"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/conversations/{conversation_id}/memories": {
+      "get": {
+        "description": "Newest first. Browser sessions only. The text is read, and audited, per memory.",
+        "operationId": "list_written_memories_v1_conversations__conversation_id__memories_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WrittenMemoryReply"
+                  },
+                  "title": "Response List Written Memories V1 Conversations  Conversation Id  Memories Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation or message unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The conversation changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid conversation or message"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation storage unavailable"
+          }
+        },
+        "summary": "List Written Memories",
         "tags": [
           "conversations"
         ],

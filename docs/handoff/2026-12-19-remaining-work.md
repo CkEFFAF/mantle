@@ -365,6 +365,10 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 > **加载体验与设备页（2026-12-22）**：空状态 / 加载态组件、设置预取与缓存、设备页与远程控制的设计见 [0014](../specs/0014-settings-loading-and-devices.md)，其中 UX-01、UX-02 的界面已在分支 `ui/states-devices` 完成。
 
+> **群聊协作（2026-12-22）**：点名、会话近况、`bots.handoff`、唤醒标识见 [0015](../specs/0015-group-collaboration.md)，GC-01–GC-05 已实现（PR #144），并入 `feat/research-learning-finish`。多人群里只有点名或回复才启动 Bot。GC-06、GC-07 待做。
+
+> **对话记忆（2026-12-22）**：系统代写消息、说话人、Bot 私有经验与对话内标识见 [0016](../specs/0016-conversation-memory.md)，CM-01–CM-05 已实现（PR #144），无新增迁移。CM-06 待做。
+
 ### 4.2 论文阅读（m33，P-01–P-08）
 
 > 导入与解析（MinerU 云端 API、设备 GPU 部署、导入对话框与解析进度）先读 [0013](../specs/0013-paper-import-and-parse.md)，它取代 m33 §4.1 的路线表。

@@ -11,9 +11,10 @@ from mantle.context.service import TokenEstimator
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel, content_trust, external_sources
+from mantle.runtime.group_chat import chat_background
 from mantle.runtime.memory_defaults import read_roots
 from mantle.runtime.model import ToolDef
-from mantle.substrate.bots_protocol import Bot, with_style
+from mantle.substrate.bots_protocol import Bot, BotStore, with_style
 from mantle.substrate.context_protocol import ContextPiece, ContextSearch, ContextSource
 from mantle.substrate.conversations_protocol import Conversation, ConversationStore
 from mantle.substrate.learning_protocol import LearningStore
@@ -86,6 +87,7 @@ class ContextCompilation:
         learning: LearningStore | None = None,
         grants: MemoryGrantStore | None = None,
         research: ResearchSources | None = None,
+        bots: BotStore | None = None,
     ) -> None:
         self._source = source
         self._conversations = conversations
@@ -98,6 +100,7 @@ class ContextCompilation:
         self._learning = learning
         self._grants = grants
         self._research = research
+        self._bots = bots
 
     async def prepare(
         self,
@@ -157,6 +160,34 @@ class ContextCompilation:
             earlier, recent = await self._history(
                 ctx, conversation, before_at or now, task_id, before_message, bot.id, run_id
             )
+            if task_id is not None and self._bots is not None:
+                background = await chat_background(
+                    self._conversations,
+                    self._bots,
+                    ctx,
+                    conversation_id=conversation.id,
+                    task_id=task_id,
+                    reader=bot.id,
+                    window_tokens=window_tokens,
+                    before=before_message,
+                )
+                # First, so a small window drops these before the task's own turns.
+                recent = (
+                    *(
+                        ContextPiece(
+                            item.id,
+                            conversation.scope_id,
+                            "message",
+                            item.text,
+                            f"message:{item.id}",
+                            item.trust,
+                            item.at,
+                            external_sources=item.external_sources,
+                        )
+                        for item in background
+                    ),
+                    *recent,
+                )
         search = ContextSearch(
             boundary.roots() if roots is None else roots,
             query[:2000],

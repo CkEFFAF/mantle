@@ -115,9 +115,9 @@ export function mountChat(host) {
         return void loadMessages(S.ws, cidNow());
       }
       if (what === 'older') {
-        const list = S.msgs[S.ws][cidNow()], ws = S.ws, cid = cidNow(), box = document.getElementById('abody'), below = box.scrollHeight - box.scrollTop;
+        const ws = S.ws, cid = cidNow(), box = document.getElementById('abody'), below = box.scrollHeight - box.scrollTop;
         button.disabled = true;
-        const rows = await API.get(`/v1/conversations/${id}/messages?limit=40&before=${list[0].id}`);
+        const rows = await API.get(`/v1/conversations/${id}/messages?limit=40&before=${LIVE.oldest[id]}`);
         if (!rows.length) { button.replaceWith(Object.assign(document.createElement('small'), { className: 'muted', textContent: '没有更早的消息了' })); return }
         LIVE.older[id] = [...rows, ...(LIVE.older[id] || [])];
         await loadMessages(ws, cid);
@@ -367,20 +367,25 @@ export function mountChat(host) {
   const popup = Object.assign(document.createElement('div'), { id: 'askAt', className: 'cvmenu cvpop', hidden: true });
   popup.setAttribute('role', 'listbox'); popup.setAttribute('aria-label', '提到谁');
   form.appendChild(popup);
-  const partial = () => /[@＠]([^\s@＠]*)$/.exec(input.value.slice(0, input.selectionStart ?? input.value.length));
+  // The same rule as the server: an e-mail address is not a mention.
+  const partial = () => /(?<![A-Za-z0-9._%+@＠-])[@＠]([^\s@＠]*)$/.exec(input.value.slice(0, input.selectionStart ?? input.value.length));
   function candidates() {
-    const data = people.get(here());
-    if (!data) return (WS[S.ws].convs[0].members || []).map(k => ({ name: BOT[k].n, note: '我的 Bot', key: k }));
+    const data = people.get(here()), slug = id => LIVE.bots.find(b => b.id === id)?.slug || '';
     const list = [];
-    for (const p of [...data.people].sort((a, b) => b.me - a.me)) {
-      for (const b of p.bots) if (p.me || p.bots_open) list.push({ name: callName(p, b, data), note: p.me ? '我的 Bot' : p.name + ' 的 Bot', key: p.me ? LIVE.keyOf[b.id] : null });
+    if (!data) for (const k of WS[S.ws].convs.find(c => c.id === cidNow())?.members || []) list.push({ name: BOT[k].n, note: '我的 Bot', key: k, slug: slug(LIVE.idOf[k]) });
+    else for (const p of [...data.people].sort((a, b) => b.me - a.me)) {
+      for (const b of p.bots) if (p.me || p.bots_open) list.push({ name: callName(p, b, data), note: p.me ? '我的 Bot' : p.name + ' 的 Bot', key: p.me ? LIVE.keyOf[b.id] : null, slug: p.me ? slug(b.id) : '' });
       if (!p.me) list.push({ name: p.name, note: '成员', key: null });
     }
+    // Two of my bots with one name: only the slug tells the server which.
+    for (const c of list) if (c.slug && list.some(o => o !== c && o.slug && o.name === c.name)) Object.assign(c, { put: c.slug, note: c.slug });
+    // With other people here a bot runs only when it is named, so everyone at once is for my own groups.
+    if (!(data?.people.length > 1) && list.length > 1) list.push({ name: '所有人', note: `${list.length} 个 Bot 都会运行`, key: null });
     return list;
   }
   function suggest() {
     const typed = isGroup(cidNow()) && S.atab === 'chat' ? partial() : null, word = typed?.[1].toLowerCase();
-    options = typed ? candidates().filter(c => c.name.toLowerCase().includes(word)).slice(0, 8) : [];
+    options = typed ? candidates().filter(c => c.name.toLowerCase().includes(word) || c.slug?.toLowerCase().startsWith(word)).slice(0, 8) : [];
     if (options.length === 1 && options[0].name.toLowerCase() === word) options = [];
     chosen = 0; paintOptions();
   }
@@ -391,7 +396,7 @@ export function mountChat(host) {
   }
   function insert(name) {
     const at = input.selectionStart ?? input.value.length, typed = partial(), from = typed ? at - typed[0].length : at;
-    const before = input.value.slice(0, from), text = (before && !/\s$/.test(before) ? ' ' : '') + '@' + name + ' ';
+    const before = input.value.slice(0, from), text = (!typed && before && !/\s$/.test(before) ? ' ' : '') + '@' + name + ' ';
     input.value = before + text + input.value.slice(at);
     input.focus(); input.setSelectionRange(from + text.length, from + text.length);
     options = []; paintOptions();
@@ -414,12 +419,12 @@ export function mountChat(host) {
   input.addEventListener('keydown', event => {
     if (!options.length || event.isComposing) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') chosen = (chosen + (event.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length;
-    else if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); return insert(options[chosen].name) }
+    else if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); return insert(options[chosen].put || options[chosen].name) }
     else if (event.key === 'Escape') options = [];
     else return;
     event.preventDefault(); paintOptions();
   });
-  popup.addEventListener('pointerdown', event => { const o = event.target.closest('[data-at]'); if (o) { event.preventDefault(); insert(options[+o.dataset.at].name) } });
+  popup.addEventListener('pointerdown', event => { const o = event.target.closest('[data-at]'); if (o) { event.preventDefault(); insert(options[+o.dataset.at].put || options[+o.dataset.at].name) } });
 
   document.addEventListener('submit', async event => {
     const f = event.target;
@@ -518,5 +523,5 @@ export function mountChat(host) {
   if (code) { sessionStorage.removeItem('mantle.join'); join(code) }
   void tick();
   const quietly = run => (ws, cid) => run(convId(ws, cid)).catch(error => toast(say(error, { 404: '已经不在了，请刷新', 409: '内容刚刚变过，请再试一次' })));
-  return { act, create: newRoom, invite, rename: quietly(rename), leave: quietly(leave), message, outgoing, follow, extras, people: () => { paintPeople(); void refreshPeople(false) }, seen: () => { const list = S.msgs[S.ws]?.[cidNow()], last = list?.[list.length - 1]?.raw; if (last && seen) mark(here(), last.created_at) } };
+  return { act, create: newRoom, invite, rename: quietly(rename), leave: quietly(leave), message, outgoing, follow, extras, people: () => { paintPeople(); void refreshPeople(false) }, seen: () => { const list = S.msgs[S.ws]?.[cidNow()], last = list?.findLast(m => m.raw)?.raw; if (last && seen) mark(here(), last.created_at) } };
 }

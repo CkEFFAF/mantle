@@ -29,6 +29,7 @@ from .sealed_json import Unavailable, seal, unseal
 from .tasks_protocol import (
     ACTIVE_RUN,
     DEVICE_RECHECK,
+    HANDOFF_FINISHED,
     RUN_LEASE_SECONDS,
     TRANSITIONS,
     InvalidTask,
@@ -436,6 +437,19 @@ class PostgresTaskStore:
                     status=task.status,
                     waiting_on=task.waiting_on,
                     transition_version=task.version,
+                )
+            if task.status in ("done", "failed") and "reply_task_id" in task.created_by:
+                await PostgresJobQueue(self._database).enqueue(
+                    JobDraft(
+                        "interactive",
+                        HANDOFF_FINISHED,
+                        now,
+                        f"{HANDOFF_FINISHED}:{task.id}",
+                        ctx.user_id,
+                        {"task_id": str(task.id)},
+                    ),
+                    now,
+                    work=unit,
                 )
             run_status = run_status_after(change.to, lost=change.lost)
             if active is not None and run_status is not None:

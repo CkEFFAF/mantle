@@ -210,6 +210,8 @@ function chartSvg(){
 }
 /* ---------- 助手 ---------- */
 function msgHtml(m){
+  if(m.wake) return LIVE.acts.wakeHtml(m);
+  if(m.note) return `<p class="cnote">${esc(m.note)}</p>`;
   if(m.raw?.id&&LIVE.chat) return LIVE.chat.message(m);
   if(m.me) return `<div class="mine">${esc(m.text)}</div>`;
   let extra=m.card||'';
@@ -224,7 +226,7 @@ function msgHtml(m){
 }
 function chatHtml(ws,cid){
   const rows=S.msgs[ws][cid];
-  if(rows?.length || !LIVE.uid)return (LIVE.chat && rows?.length>=40?'<button class="link small" data-chat="older">更早的消息</button>':'')+(rows||[]).map(msgHtml).join('');
+  if(rows?.length || !LIVE.uid)return (LIVE.chat && LIVE.oldest[convId(ws,cid)]?'<button class="link small" data-chat="older">更早的消息</button>':'')+(rows||[]).map(msgHtml).join('');
   if(LIVE.failed[ws+':'+cid])return uiState('error','对话没有加载出来',{action:`<button class="btn sm2" data-act="conv" data-id="${esc(cid)}">重试</button>`});
   if(!rows)return LIVE.on?uiState('loading','正在读取对话…',{lines:4}):'';
   return chatBlank(ws,cid);
