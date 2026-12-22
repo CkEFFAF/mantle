@@ -31,7 +31,7 @@ services:
 
   collabora:
     profiles: [office]
-    image: collabora/code:26.04.4.2.1@sha256:4e983196eb9878f339cc506c38c21f1cc3473bca3d6de883c5de08f9c0cc3a6c
+    image: collabora/code:26.04.7.1.1@sha256:4bd55e0ce1d019bd491c661136c69eac51d8e2d0b273ce3d3da33f54f2fc798d
     networks: [office-editor]
     ports:
       - "127.0.0.1:${MANTLE_OFFICE_PORT:-9980}:9980"
