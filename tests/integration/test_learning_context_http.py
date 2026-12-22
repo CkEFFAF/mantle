@@ -118,8 +118,11 @@ async def test_learning_coach_preload_and_live_withdrawal(
                 )
                 return reply.text
 
-            # With no configured model the 4K fallback cannot accommodate the full
-            # learning tool catalogue. A budget denial must not disclose the graph.
+            # A configured 4K model cannot accommodate the full learning tool catalogue.
+            # A budget denial must not disclose the graph.
+            monkeypatch.setattr(
+                ModelRouter, "context_budget", AsyncMock(return_value=((4096,), 3.0))
+            )
             denied = await client.post(
                 "/v1/context/preview",
                 headers=headers,
