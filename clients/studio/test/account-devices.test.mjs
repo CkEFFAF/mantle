@@ -114,7 +114,7 @@ test('renders genuine authorized cards, pagination, inventory, direct and relay 
   assert.match(markup, /<button [^>]*data-pair-open aria-expanded="false" aria-controls="account-pairing"[^>]*>.*配对新设备/);
   assert.match(markup, /id="account-pairing" data-pair-host hidden/);
   assert.doesNotMatch(markup, /href="\/devices/);
-  assert.equal([...markup.matchAll(/data-manage-security="(password|factors|sessions)"/g)].length, 3);
+  assert.equal([...markup.matchAll(/data-manage-security="(password|factors|sessions|export|delete)"/g)].length, 5);
   assert.doesNotMatch(markup, /href="\/settings\/security"/);
   assert.doesNotMatch(markup, /原型：|上次修改/);
   await setImmediate();

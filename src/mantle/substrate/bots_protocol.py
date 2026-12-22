@@ -32,6 +32,11 @@ class BotConflict(ValueError):
         self.reason = reason
 
 
+def with_style(bot: "Bot", instructions: str) -> str:
+    style = bot.style.strip()
+    return f"{instructions}\n\nHow to talk to the user: {style}".strip() if style else instructions
+
+
 class TemplateNotFound(LookupError):
     pass
 
@@ -81,6 +86,8 @@ class Bot:
     runtime: JsonObject = field(default_factory=lambda: {"kind": "native"})
     """``{"kind": "native"}`` or ``{"kind": "acp", "device_id", "agent", "cwd"}``."""
     skills: tuple[SkillBinding, ...] = ()
+    style: str = ""
+    """How the bot talks. Kept apart from what it does, so either can change alone."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +119,7 @@ class BotChanges:
     runtime: JsonObject | None = None
     skills: tuple[SkillBinding, ...] | None = None
     tools: tuple[str, ...] | None = None
+    style: str | None = None
 
 
 def apply_changes(current: Bot, changes: BotChanges) -> Bot:
@@ -121,6 +129,7 @@ def apply_changes(current: Bot, changes: BotChanges) -> Bot:
         name=current.name if changes.name is None else changes.name,
         avatar_color=current.avatar_color if changes.avatar_color is None else changes.avatar_color,
         instructions=current.instructions if changes.instructions is None else changes.instructions,
+        style=current.style if changes.style is None else changes.style,
         model_profiles=current.model_profiles
         if changes.model_profiles is None
         else changes.model_profiles,

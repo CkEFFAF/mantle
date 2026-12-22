@@ -34,7 +34,7 @@ S.mg.ws='research';
 assert.ok(!liveAdminSection().includes('data-admin-settings'));
 
 const actor=(n,status,is_admin=false)=>({id:id(n),username:'u'+n+'<img>',email:'private@invalid',is_admin,status});
-const roles=[actor(1,'active',true),actor(2,'active',true),actor(3,'pending_approval'),
+const roles=[{...actor(1,"active",true),last_seen_at:"2025-06-01T00:00:00Z"},actor(2,'active',true),actor(3,'pending_approval'),
   actor(4,'pending_verification'),actor(5,'deleted'),actor(6,'active')];
 const now='2025-01-01T00:00:00Z',future='2099-01-01T00:00:00Z';
 const record=n=>({id:id(n),created_by:uid,created_at:now,expires_at:future,used_at:null,used_by:null,revoked_at:null});
@@ -90,7 +90,8 @@ assert.equal(deny,1);assert.ok(!reads.some(p=>p.startsWith('/admin/')));
 admin=true;denyRead=true;await open();
 assert.equal(deny,2);invisible();
 denyRead=false;await open();
-assert.equal(all('[data-admin=manage]').length,2);
+assert.equal(all('[data-admin=manage]').length,3);
+assert.ok(has('从未登录') && has('2025'));
 assert.ok(!q('img') && has('u3<img>') && !root.innerHTML.includes('private@invalid'));
 assert.ok(has('已过期') && has('已作废') && has('已使用') && has('未使用'));
 assert.equal(all('[data-admin=revoke]').length,1);
@@ -125,9 +126,35 @@ await open();
 assert.equal(step,4);
 assert.ok(!has('待审批') && !has('普通用户 · 停用'));
 
+for (const [action,n,next] of [['demote',2,false],['promote',2,true]]) {
+  handler=()=>{roles[1].is_admin=next;return null};
+  await prepare(action,n);
+  await go('confirm');
+  assert.equal(writes.at(-1).path,'/admin/v1/users/'+id(n)+'/'+action);
+}
 await go('create');
-assert.ok(has('由新用户自行设密') && !q('input[type=password]'));
-assert.ok(!writes.some(r=>r.path==='/admin/v1/users'));
+assert.ok(has('由对方自己设置密码') && !q('input[type=password]'));
+const add=async(name,mail)=>{
+  q('[name=username]').value=name;q('[name=email]').value=mail;
+  await click('[data-create] [type=submit]');
+};
+handler=()=>{throw {status:409}};
+await add('taken','a@example.test');
+assert.ok(has('已被使用') && q('[data-create]'));
+let secretPassword;
+handler=(method,path,body)=>{
+  if (path!=='/admin/v1/users') return {link:'/password-reset#token='+code,expires_at:future,secret_shown:false};
+  secretPassword=body.password;
+  roles.push({...actor(20,'active'),username:body.username});
+  return roles.at(-1);
+};
+await add('newcomer','b@example.test');
+assert.match(secretPassword,/^[0-9a-f]{64}$/);
+assert.ok(has('newcomer') && !root.innerHTML.includes(secretPassword));
+assert.equal(writes.at(-1).path,'/admin/v1/users/'+id(20)+'/reset-link');
+assert.ok(q('[data-once]').value.endsWith('#token='+code));
+await go('hide');
+roles.pop();
 await go('invite');
 q('[name=expires]').value='2001-01-01T12:30';
 await click('[data-invite] [type=submit]');

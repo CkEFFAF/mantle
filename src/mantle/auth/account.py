@@ -1,13 +1,15 @@
 """Self-service account preferences and browser session management."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
+from hmac import compare_digest
 from uuid import UUID
 
 from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock
 from mantle.substrate.auth_protocol import (
+    AccountClosureStore,
     AccountProfile,
     AccountStore,
     ProfileChanges,
@@ -15,7 +17,9 @@ from mantle.substrate.auth_protocol import (
     client_network,
 )
 
-from .sessions import authentication_required, browser_session_id
+from .sessions import authentication_required, browser_session_id, stepped_session
+
+DELETION_WAIT = timedelta(days=7)
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,3 +97,47 @@ class AccountService:
         await self._store.revoke_session(
             principal.user_id, browser_session_id(principal), self._clock.now()
         )
+
+
+class AccountClosure:
+    """Ask for deletion, change one's mind for a week, then it happens (m16 §5)."""
+
+    def __init__(self, store: AccountClosureStore, accounts: AccountStore, clock: Clock) -> None:
+        self._store = store
+        self._accounts = accounts
+        self._clock = clock
+
+    async def request(self, principal: Principal, username: str) -> datetime:
+        now = self._clock.now()
+        stepped_session(principal, now)
+        profile = await self._accounts.profile(principal.user_id)
+        if profile is None:
+            raise authentication_required()
+        if not compare_digest(
+            profile.username.casefold().encode(), username.strip().casefold().encode()
+        ):
+            raise MantleError(
+                ErrorCode.VALIDATION_FAILED,
+                "The username does not match this account",
+                status_code=422,
+                details={"field": "username"},
+            )
+        if profile.delete_after is not None:
+            return profile.delete_after
+        at = now + DELETION_WAIT
+        match await self._store.request(principal.tenant(), at, now):
+            case "scheduled":
+                return at
+            case "unavailable":
+                raise authentication_required()
+            case reason:
+                raise MantleError(
+                    ErrorCode.STATE_CONFLICT,
+                    "Hand over this role before deleting the account",
+                    status_code=409,
+                    details={"reason": reason},
+                )
+
+    async def cancel(self, principal: Principal) -> None:
+        browser_session_id(principal)
+        await self._store.cancel(principal.tenant(), self._clock.now())

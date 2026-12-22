@@ -162,6 +162,19 @@ async def resend(
         )
 
 
+@router.post("/{channel_id}/test", status_code=202, openapi_extra=_READ)
+async def send_test(
+    channel_id: UUID, request: Request, principal: BrowserPrincipal, repo: Repo
+) -> Channel:
+    with errors():
+        return await repo.test(
+            principal.tenant(),
+            channel_id,
+            request.app.state.channel_ids(),
+            request.app.state.inbox_clock.now(),
+        )
+
+
 @router.patch("/{channel_id}", openapi_extra=_WRITE)
 async def change(
     channel_id: UUID, body: ChannelChange, principal: RecentPrincipal, repo: Repo

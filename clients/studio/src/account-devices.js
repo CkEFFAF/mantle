@@ -249,14 +249,19 @@ export function installAccountDevices(shell) {
         css.dataset.accountManage = '';
         document.head.append(css);
       }
-      return module.mountManage({ ...shell, active: () => LIVE.on && S.mg.s === 'account', refresh: () => reread() });
+      return module.mountManage({ ...shell, active: () => LIVE.on && S.mg.s === 'account', refresh: () => { paintClosing(); reread(); } });
     });
     try { (await drawer)[kind](...args); }
     catch { drawer = null; shell.toast('没有加载出来，请重试'); }
   };
   let reread = () => {};
-  const blocked = (label, classes = '') =>
-    `<button class="btn sm2${classes}" type="button" disabled title="此处暂不支持${label}">${label}</button>`;
+  const closing = () => LIVE.me?.delete_after ? `将在 ${new Date(LIVE.me.delete_after).toLocaleDateString('zh-CN')} 删除` : '7 天内可以撤销，之后不可恢复';
+  const paintClosing = () => {
+    const row = document.querySelector('[data-account-closing]');
+    if (row) row.textContent = closing();
+    const button = document.querySelector('#manage-delete');
+    if (button) button.textContent = LIVE.me?.delete_after ? '撤销' : '删除';
+  };
   SEC.account = () => {
     const revision = ++sequence;
     if (!LIVE.on) return prototype?.() || mgH('账号与设备', '正在读取账号…');
@@ -390,8 +395,8 @@ export function installAccountDevices(shell) {
         srow('通行密钥与两步验证', `<span data-account-passkeys>${warm ? esc(warm.passkeys) : '正在读取…'}</span>`, manage('factors', '管理')) +
         srow('已登录的会话', `<span data-account-sessions>${warm ? esc(warm.sessions) : '正在读取…'}</span>`, manage('sessions', '查看'))) +
       sgroup('数据',
-        srow('导出全部数据', '对话、记忆、资料库、集合', blocked('导出')) +
-        srow('删除账号', '需要再次验证身份，不可恢复', blocked('删除', ' danger'))) +
+        srow('导出全部数据', '对话、记忆、资料库、集合', manage('export', '导出')) +
+        srow('删除账号', `<span data-account-closing>${esc(closing())}</span>`, manage('delete', LIVE.me?.delete_after ? '撤销' : '删除'))) +
       `</div><section class="sgroup"><h3 style="display:flex;align-items:center;gap:8px">设备 <span class="small muted dvcount" style="font-weight:400" data-account-device-count>${warm ? `在线 ${warm.items.filter(d => d.row.status === 'online').length} / ${warm.items.length}` : ''}</span>${warm ? '<span class="small muted dvsync" data-account-refreshing>正在更新…</span>' : ''}<button type="button" class="link small" style="margin-left:auto" data-pair-open aria-expanded="false" aria-controls="account-pairing" disabled>${ic('plus',12)} 配对新设备</button></h3>
        <div id="account-pairing" data-pair-host hidden></div>
        <div class="v5devs" data-account-device-cards aria-live="polite">${warm ? warm.items.map(device => renderCard(device, shell)).join('')

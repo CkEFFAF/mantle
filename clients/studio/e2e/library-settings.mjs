@@ -78,7 +78,7 @@ async function upload() {
 }
 await open();
 assert.ok(has('80 B')&&has('120 B')&&has(row.path)&&!q('img'));
-assert.ok(q('[data-source=dev]').disabled&&q('[data-source=bot]').disabled);
+assert.ok(!q('[data-source=dev]')&&!q('[data-source=bot]'));
 await click('[data-files=next]');
 assert.ok(has('next.txt')&&requests.at(-1).includes('cursor='+row.id));
 await click(detail);

@@ -211,6 +211,30 @@ async def test_manager_settings_invite_and_role_contract(stores: Stores) -> None
     assert all(event.actor.id == ADMIN and event.actor.via == "session" for event in events)
 
 
+async def test_administrators_share_and_give_up_the_role(stores: Stores) -> None:
+    actor = await _seed(stores.auth, stores.instance, stores.now)
+    seen = {
+        row.id: row.last_seen_at for row in await stores.manager.list_users(actor, 5, None, None)
+    }
+    assert seen[ADMIN] == stores.now and seen[AWAITING] is None
+    for user in (ADMIN, AWAITING):
+        with pytest.raises(ManagementDenied):
+            await stores.manager.change_user(actor, user, "promote")
+    with pytest.raises(ManagementDenied, match="forbidden"):
+        await stores.manager.change_user(actor, ADMIN, "demote")
+    with pytest.raises(ManagementDenied, match="state_conflict"):
+        await stores.manager.change_user(actor, MEMBER, "demote")
+    await stores.manager.change_user(actor, MEMBER, "promote")
+    assert (await stores.auth.user_by_id(MEMBER)).is_admin
+    with pytest.raises(ManagementDenied, match="forbidden"):
+        await stores.manager.change_user(actor, MEMBER, "suspend")
+    await stores.manager.change_user(actor, MEMBER, "demote")
+    member = await stores.auth.user_by_id(MEMBER)
+    assert not member.is_admin and member.status == "active"
+    events = [event.type for event in await stores.events.list(ADMIN_TENANT)]
+    assert events == ["user.promoted", "user.demoted"]
+
+
 async def test_manager_retires_sessions_tokens_and_factors(stores: Stores) -> None:
     now = stores.now
     actor = await _seed(stores.auth, stores.instance, now)
@@ -385,7 +409,7 @@ async def test_management_routes_enforce_roles_and_complete_lifecycle(
             for path, methods in app.openapi()["paths"].items()
             if path.startswith(prefix + "/")
         }
-        assert len(admin_paths) == 12
+        assert len(admin_paths) == 14
         for path, methods in admin_paths.items():
             target = path.replace("{user_id}", str(MEMBER)).replace(
                 "{invite_id}", str(UUID(int=77))
@@ -492,6 +516,10 @@ async def test_management_routes_enforce_roles_and_complete_lifecycle(
         )
 
         member_path = prefix + f"/users/{MEMBER}"
+        assert (await member.post(member_path + "/promote")).status_code == 403
+        assert (await admin.post(member_path + "/promote")).status_code == 204
+        assert (await admin.post(member_path + "/demote")).status_code == 204
+        assert (await admin.post(prefix + f"/users/{ADMIN}/demote")).status_code == 403
         assert (await admin.post(member_path + "/suspend")).status_code == 204
         bearer = {"Authorization": f"Bearer {member_token['token']}"}
         assert (await anonymous.get("/v1/me", headers=bearer)).status_code == 401

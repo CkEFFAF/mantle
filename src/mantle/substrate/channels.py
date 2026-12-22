@@ -31,6 +31,7 @@ from .channels_protocol import (
     digest_job,
     proof,
     send_job,
+    trial_job,
 )
 from .database import Connection, Database
 from .events_protocol import EventActor, EventDraft, EventLog
@@ -52,7 +53,7 @@ from .jobs_protocol import Job
 from .protocol import Owner
 from .registry import tenant_query
 
-_READ = """SELECT id,kind,name,minimum,enabled,verified_at,version,requested_at,last_result,last_attempt,destination,failures,generation FROM public.notification_channels
+_READ = """SELECT id,kind,name,minimum,enabled,verified_at,version,requested_at,last_result,last_attempt,kinds,destination,failures,generation FROM public.notification_channels
             WHERE owner_id=$1 AND id=$2 FOR UPDATE"""
 _SUMMARY = """
     SELECT count(*) FROM public.notifications WHERE owner_id=$1 AND resolved_at IS NULL
@@ -138,7 +139,7 @@ class PostgresChannelStore:
     async def list_channels(self, ctx: TenantContext) -> list[Channel]:
         async with self.db.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(
-                """SELECT id,kind,name,minimum,enabled,verified_at,version,requested_at,last_result,last_attempt FROM public.notification_channels
+                """SELECT id,kind,name,minimum,enabled,verified_at,version,requested_at,last_result,last_attempt,kinds FROM public.notification_channels
                 WHERE owner_id=$1 ORDER BY id""",
                 ctx.user_id,
             )
@@ -241,6 +242,27 @@ class PostgresChannelStore:
             return result
 
     @tenant_query
+    async def test(self, ctx: TenantContext, key: UUID, attempt: UUID, now: datetime) -> Channel:
+        user = ctx.user_id
+        async with self.db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self.db, ctx)
+            await _lock(conn, user)
+            row = await _row(conn, user, key)
+            if not row["verified_at"]:
+                raise ChannelChanged
+            await _limit(conn, user, now)
+            # Clear the last result, so the next one read belongs to this message.
+            await conn.execute(
+                """UPDATE public.notification_channels SET last_result=NULL,last_attempt=NULL
+                WHERE owner_id=$1 AND id=$2""",
+                user,
+                key,
+            )
+            result = _channel(await _row(conn, user, key))
+            await self.queue.enqueue(trial_job(user, result, now, attempt), now, work=unit)
+            return result
+
+    @tenant_query
     async def update(self, ctx: TenantContext, key: UUID, body: ChannelChange) -> Channel:
         user = ctx.user_id
         async with self.db.unit_of_work(ctx) as unit:
@@ -250,11 +272,12 @@ class PostgresChannelStore:
                 raise ChannelChanged
             await conn.execute(
                 """UPDATE public.notification_channels SET enabled=$3,
-                minimum=$4,version=version+1 WHERE owner_id=$1 AND id=$2""",
+                minimum=$4,kinds=$5,version=version+1 WHERE owner_id=$1 AND id=$2""",
                 user,
                 key,
                 body.enabled,
                 body.minimum,
+                list(body.kinds) if body.kinds else None,
             )
             await self.events.append(ctx, changed(ctx, "settings"), uow=unit)
             return _channel(await _row(conn, user, key))
@@ -345,7 +368,7 @@ class PostgresChannelStore:
                     now,
                 ):
                     return None
-            elif (
+            elif not job.payload.get("test") and (
                 item.verified_at
                 or row["failures"] >= 5
                 or item.last_result == "sent"
@@ -356,7 +379,8 @@ class PostgresChannelStore:
             dest = ChannelTarget.model_validate_json(
                 _open(dek, row["destination"], user.bytes + key.bytes + item.kind.encode())
             )
-            code = None if notice else proof(dek, user, key, row["generation"])
+            test = bool(job.payload.get("test"))
+            code = None if notice or test else proof(dek, user, key, row["generation"])
             await record_action(
                 self.db,
                 conn,
@@ -371,7 +395,7 @@ class PostgresChannelStore:
                 actor="writer",
                 sensitive=True,
             )
-            return Outgoing(item, dest, code, notice)
+            return Outgoing(item, dest, code, notice, test)
 
     @tenant_query
     async def finish(self, ctx: TenantContext, job: Job, result: Result, now: datetime) -> None:
@@ -397,7 +421,7 @@ class PostgresChannelStore:
                     result,
                 ):
                     return
-            elif row["last_result"] == "sent":
+            elif not job.payload.get("test") and row["last_result"] == "sent":
                 return
             await conn.execute(
                 """UPDATE public.notification_channels SET last_result=$3,last_attempt=$4

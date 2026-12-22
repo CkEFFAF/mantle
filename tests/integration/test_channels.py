@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import timedelta
 from uuid import UUID
 
@@ -34,6 +35,7 @@ from mantle.substrate.channels_protocol import (
     NewChannel,
     Schedule,
     send_job,
+    trial_job,
 )
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.inbox import PostgresInboxStore
@@ -110,6 +112,7 @@ async def test_ownership_proof_attempt_limit_and_revoke(store):
         lambda: store.resend(BOB, KEY, now),
         lambda: store.update(BOB, KEY, update),
         lambda: store.remove(BOB, KEY, 1),
+        lambda: store.test(BOB, KEY, UUID(int=78300), now),
     ]:
         with pytest.raises(ChannelMissing):
             await action()
@@ -146,6 +149,36 @@ async def test_ownership_proof_attempt_limit_and_revoke(store):
         await store.remove(ALICE, KEY, current.version)
     await store.remove(ALICE, KEY, saved.version)
     assert await store.list_channels(ALICE) == []
+
+
+async def test_test_message_and_chosen_events(store):
+    now = SystemClock().now()
+    row = await store.create(ALICE, KEY, email(), now)
+    with pytest.raises(ChannelChanged):
+        await store.test(ALICE, KEY, UUID(int=78300), now)
+    job = leased(row, now)
+    message = await store.prepare(ALICE, job, now)
+    await store.finish(ALICE, job, "sent", now)
+    row = await store.verify(ALICE, KEY, message.code, now)
+    assert row.kinds is None
+    row = await store.update(
+        ALICE,
+        KEY,
+        ChannelChange(
+            enabled=False, minimum="high", version=row.version, kinds=("task.failed", "task.done")
+        ),
+    )
+    assert row.kinds == ("task.failed", "task.done")
+    later = now + timedelta(minutes=2)
+    # A paused channel can still be tried, and the old result is gone.
+    waiting = await store.test(ALICE, KEY, UUID(int=78301), later)
+    assert waiting.last_result is None and waiting.version == row.version
+    draft = trial_job(ALICE.user_id, waiting, later, UUID(int=78301))
+    job = replace(leased(waiting, later), payload=draft.payload)
+    outgoing = await store.prepare(ALICE, job, later)
+    assert outgoing.test and outgoing.code is None and outgoing.notice is None
+    await store.finish(ALICE, job, "sent", later)
+    assert (await store.list_channels(ALICE))[0].last_result == "sent"
 
 
 async def test_expiry_rate_limit_and_activity_owner(store):
@@ -241,7 +274,13 @@ async def test_gateway_delivery_retries_activity_and_ciphertext(
         assert (
             await http.post(channel + "/verify", headers=mine, json={"code": code})
         ).status_code == 200
+        assert (await http.post(channel + "/test", headers=theirs)).status_code == 404
+        tried = await http.post(channel + "/test", headers=mine)
+        assert tried.status_code == 202 and tried.json()["last_result"] is None
+        assert await worker.run_once() == 1
+        assert "测试通知" in sent.pop()[1]["text"]
         listing = await http.get(url, headers=mine)
+        assert listing.json()["items"][0]["last_result"] == "sent"
         assert "no-store" in listing.headers["cache-control"]
         ctx = TenantContext(next(iter(USERS)))
         store = PostgresInboxStore(db, PostgresEventLog(db, clock))
@@ -280,7 +319,7 @@ async def test_gateway_delivery_retries_activity_and_ciphertext(
                     "SELECT count(*) FROM public.action_log WHERE owner_id=%s AND action='notification.send'",
                     (ctx.user_id,),
                 ).fetchone()[0]
-                == 4
+                == 5
             )
         for secret in (payload["destination"]["token"], payload["destination"]["address"], code):
             assert (

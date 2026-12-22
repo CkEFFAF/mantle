@@ -79,6 +79,8 @@ async def post(url: str, headers: dict[str, str], content: bytes) -> tuple[int, 
 def render(item: Outgoing, site: str) -> tuple[str, str]:
     if item.code:
         return "Mantle verification code / 验证码 " + item.code, "/inbox"
+    if item.test:
+        return "Mantle · 测试通知，这个通道可以正常收到消息。", "/inbox"
     notice = item.notice
     if not notice:
         raise Rejected

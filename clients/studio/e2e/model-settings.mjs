@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { setImmediate } from 'node:timers/promises';
 import { mountModels } from '../dist/model-settings.js';
-import { accountEdit, cloudUrl, monthlyLimits, simpleChat } from '../dist/model-accounts.js';
+import { accountEdit, cloudUrl, monthlyLimits, simpleRoute } from '../dist/model-accounts.js';
 
 const { JSDOM } = createRequire(new URL('../../web/package.json', import.meta.url))('jsdom');
 const dom = new JSDOM('<div class="mgbox"><main></main></div>', {url:'https://mantle.invalid/studio/'});
@@ -40,7 +40,7 @@ win.HTMLElement.prototype.scrollIntoView = () => {};
 Object.assign(globalThis,{window:win, document:doc, confirm:()=>true});
 globalThis.fetch = async (path,opts) => {
   if (opts.mode!=='same-origin' || opts.cache!=='no-store' || opts.credentials!=='same-origin' ||
-      opts.redirect!=='error' || !path.startsWith('/v1/')) mismatched = true;
+      opts.redirect!=='error' || !/^\/(admin\/)?v1\//.test(path)) mismatched = true;
   calls.push(path);
   if (!opts.method) {
     if (pauseSession && path==='/v1/auth/session') return pauseSession;
@@ -57,6 +57,10 @@ globalThis.fetch = async (path,opts) => {
     return new Response(null,{status:204});
   }
   if (verify) return Response.json({error:{code:'step_up_required'}},{status:401});
+  if (path.startsWith('/admin/v1/models/')) {
+    fixtures['/v1/models'].push({...model,model:'listed',info:body});
+    return new Response(null,{status:204});
+  }
   if (path==='/v1/providers') {
     const saved={...account,id:id(5),adapter:body.adapter,label:body.label,base_url:body.base_url??null,version:1};
     accounts.push(saved);
@@ -67,9 +71,14 @@ globalThis.fetch = async (path,opts) => {
     model.enabled=body.enabled;
     return new Response(null,{status:204});
   }
-  if (path==='/v1/routing/chat') {
-    Object.assign(profiles[0],body,{version:body.version+1});
-    return Response.json(profiles[0]);
+  if (path.startsWith('/v1/routing/')) {
+    const profile=path.split('/').at(-1), at=profiles.findIndex(p=>p.profile===profile);
+    if (opts.method==='DELETE') {
+      profiles.splice(at,1);
+      return new Response(null,{status:204});
+    }
+    if (at<0) profiles.push({profile});
+    return Response.json(Object.assign(profiles.at(at),body,{version:(body.version||0)+1}));
   }
   if (path==='/v1/usage/limits/'+limit.id) {
     Object.assign(limit,body,{version:body.version+1});
@@ -80,12 +89,14 @@ globalThis.fetch = async (path,opts) => {
     return new Response(null,{status:204});
   }
   if (body.label) account.label=body.label;
+  if (body.note!==undefined) account.note=body.note;
   if (body.base_url) account.base_url=body.base_url;
   account.version++;
   return Response.json(account);
 };
 const ctx = {root:q('main'),active:()=>true,owner,live,
   esc:value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),
+  stepUp:async()=>{verify=false;return true},
   av:()=>'',ic:()=>'',mgH:(title,sub,action)=>action};
 const click = async action => { btn(action).click(); await setImmediate() };
 const unrelated=[null,{...limit,target:undefined},{...limit,target:{bot:id(6)}},
@@ -102,8 +113,9 @@ function change(el) { el.dispatchEvent(new win.Event('change',{bubbles:true})) }
 for (const unsafe of ['http://127.0.0.1','https://key@host.invalid','https://host.invalid/?api=x','https://host.invalid/#x',
   'https://localhost:11434','https://127.0.0.1:11434','https://[::1]'])
   assert.equal(cloudUrl(unsafe),'');
-assert.ok(!simpleChat({version:1,bindings:[{conditions:{avoid_peak:true}}]}));
-assert.ok(!simpleChat({version:1,bindings:[{},{}]}));
+assert.ok(!simpleRoute({version:1,bindings:[{conditions:{avoid_peak:true}}]}));
+assert.ok(simpleRoute({version:1,bindings:[{},{}]}));
+assert.ok(!simpleRoute({version:1,bindings:[{},{},{}]}));
 assert.ok(accountEdit(shared,'X','','').error);
 let detach = mountModels({...ctx,cache:emptySection(dom.window)});
 try {
@@ -150,6 +162,27 @@ try {
   assert.equal(input('endpoint').value,'https://example.invalid/v1');
   assert.equal(input('apiKey').value,'');
   assert.match(q('.v6ms').textContent,/待管理员登记/);
+  assert.equal(q('[data-register]'),null);
+  await click('cancel');
+  live.me={is_admin:true};
+  open();
+  q('[data-register="0"]').click();
+  q('[data-register-form] [name=window]').value='99';
+  await click('register');
+  assert.match(text(),/1024/);
+  q('[data-register-form] [name=window]').value='64000';
+  verify=true;
+  await click('register');
+  assert.equal(writes.at(-1).path,'/admin/v1/models/opencode_go/listed');
+  assert.equal(writes.filter(w=>w.path.startsWith('/admin/')).length,2);
+  assert.deepEqual(writes.at(-1).body,{tools:true,json:true,vision:false,reasoning:false,context_window:64000});
+  assert.match(text(),/已登记 listed/);
+  assert.equal(q('[data-entry]'),null);
+  type('note','实验室共用');
+  await click('save');
+  assert.deepEqual(Object.keys(writes.at(-1).body).sort(),['note','version']);
+  open();
+  assert.equal(input('note').value,'实验室共用');
   assert.equal(q('.v6ms img'),null);
   type('amount','25.00');
   await click('save');
@@ -172,11 +205,25 @@ try {
   }
   reject=0;
   await click('cancel');
-  const select=q('[data-chat-default]');
-  select.value='1';
-  change(select);
-  await setImmediate();
-  assert.deepEqual(writes.at(-1).body,{version:8,bindings:[{account_id:account.id,model:other.model}]});
+  const use=(key,slot=0)=>q('[data-use="'+key+'"][data-slot="'+slot+'"]');
+  const pick=async(key,slot,value)=>{const el=use(key,slot);el.value=value;change(el);await setImmediate()};
+  const bind=(...names)=>names.map(name=>({account_id:account.id,model:name}));
+  await pick('chat',0,'1');
+  assert.deepEqual(writes.at(-1).body,{version:8,bindings:bind(other.model)});
+  await pick('chat',1,'1');
+  assert.deepEqual(writes.at(-1).body.bindings,bind(other.model));
+  assert.match(text(),/只保留了主模型/);
+  await pick('chat',1,'0');
+  assert.deepEqual(writes.at(-1).body.bindings,bind(other.model,model.model));
+  assert.equal(use('chat',1).value,'0');
+  assert.equal(use('distill',1),null);
+  await pick('distill',0,'0');
+  assert.equal(writes.at(-1).path,'/v1/routing/distill');
+  assert.deepEqual(writes.at(-1).body,{bindings:bind(model.model)});
+  await pick('distill',0,'');
+  assert.equal(writes.at(-1).method,'DELETE');
+  assert.equal(profiles.length,1);
+  assert.ok(!ctx.root.querySelector('[data-use]:disabled'));
   open();
   q('[data-enable="0"]').click();
   await setImmediate();
@@ -205,7 +252,8 @@ try {
   assert.equal(accounts.length,2);
   profiles[0].bindings[0].conditions={projects:['restricted']};
   await click('refresh');
-  assert.ok(q('[data-chat-default]').disabled);
+  assert.ok(q('[data-use=chat]').disabled);
+  assert.ok(!q('[data-use=vision]').disabled);
   const snapshot=writes.length;
   await click('local');
   assert.equal(doc.querySelectorAll('[data-card]').length,1);

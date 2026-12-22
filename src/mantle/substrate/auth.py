@@ -33,6 +33,7 @@ from .auth_protocol import (
     AdminSession,
     ChallengeRecord,
     ClientAddress,
+    ClosureOutcome,
     CredentialKind,
     CredentialRecord,
     DuplicateUser,
@@ -125,7 +126,8 @@ _USER_BY_LOGIN = (
 )
 _LIST_USERS = f"SELECT {_USER_COLUMNS} FROM auth.users ORDER BY created_at, id LIMIT $1"
 _PROFILE_COLUMNS = (
-    "id AS user_id, username, email, email_verified_at, is_admin, mfa_enabled, locale, time_zone"
+    "id AS user_id, username, email, email_verified_at, is_admin, mfa_enabled, locale, time_zone, "
+    "delete_after"
 )
 _PROFILE = f"SELECT {_PROFILE_COLUMNS} FROM auth.users WHERE id = $1 AND status = 'active'"
 _UPDATE_PROFILE = f"""
@@ -996,6 +998,88 @@ class PostgresAccountStore:
         return len(rows)
 
 
+class PostgresAccountClosure:
+    def __init__(self, database: Database, events: PostgresEventLog) -> None:
+        self._database = database
+        self._events = events
+
+    async def request(self, ctx: TenantContext, at: datetime, now: datetime) -> ClosureOutcome:
+        async with self._database.unit_of_work(ctx) as work:
+            connection = work.connection_for(self._database, ctx)
+            row = await connection.fetchrow(
+                """
+                SELECT u.is_admin AND NOT EXISTS (
+                         SELECT FROM auth.users AS o WHERE o.id <> u.id AND o.is_admin
+                           AND o.status = 'active' AND o.delete_after IS NULL) AS last_admin,
+                       EXISTS (
+                         SELECT FROM public.group_members AS m
+                         WHERE m.user_id = u.id AND m.role = 'owner'
+                           AND EXISTS (SELECT FROM public.group_members AS o
+                                       WHERE o.group_id = m.group_id AND o.user_id <> u.id)
+                           AND NOT EXISTS (SELECT FROM public.group_members AS o
+                                           WHERE o.group_id = m.group_id AND o.user_id <> u.id
+                                             AND o.role = 'owner')) AS group_owner
+                FROM auth.users AS u WHERE u.id = $1 AND u.status = 'active' FOR UPDATE OF u
+                """,
+                ctx.user_id,
+            )
+            if row is None:
+                return "unavailable"
+            if row["last_admin"]:
+                return "last_admin"
+            if row["group_owner"]:
+                return "group_owner"
+            await connection.execute(
+                "UPDATE auth.users SET delete_after = $2, updated_at = $3 WHERE id = $1",
+                ctx.user_id,
+                at,
+                now,
+            )
+            await self._events.append(
+                ctx, account_event(ctx.user_id, "user.deletion_requested"), uow=work
+            )
+            return "scheduled"
+
+    async def cancel(self, ctx: TenantContext, now: datetime) -> bool:
+        async with self._database.unit_of_work(ctx) as work:
+            connection = work.connection_for(self._database, ctx)
+            changed = await connection.fetchval(
+                """
+                UPDATE auth.users SET delete_after = NULL, updated_at = $2
+                WHERE id = $1 AND status = 'active' AND delete_after IS NOT NULL RETURNING id
+                """,
+                ctx.user_id,
+                now,
+            )
+            if changed is None:
+                return False
+            await self._events.append(
+                ctx, account_event(ctx.user_id, "user.deletion_cancelled"), uow=work
+            )
+            return True
+
+    async def due(self, now: datetime) -> list[UUID]:
+        async with self._database.unscoped_transaction() as connection:
+            rows = await connection.fetch(
+                "SELECT id FROM auth.users WHERE delete_after <= $1 ORDER BY delete_after LIMIT 20",
+                now,
+            )
+        return [row["id"] for row in rows]
+
+    async def close(self, user_id: UUID, now: datetime) -> list[str]:
+        async with self._database.unscoped_transaction() as connection:
+            rows = await connection.fetch(
+                "SELECT sha256 FROM public.mantle_close_account($1, $2)", user_id, now
+            )
+        return [row["sha256"] for row in rows]
+
+    async def purge(self, user_id: UUID, now: datetime) -> None:
+        async with self._database.unscoped_transaction() as connection:
+            await connection.execute(
+                "SELECT public.mantle_purge_account($1, $2)", user_id, now, timeout=900
+            )
+
+
 class PostgresRecoveryStore:
     def __init__(self, database: Database, events: PostgresEventLog) -> None:
         self._database = database
@@ -1813,12 +1897,15 @@ class PostgresTokenStore:
 
 
 _LIST_MANAGED_USERS = f"""
-    SELECT {_MANAGED_COLUMNS} FROM auth.users
+    SELECT {_MANAGED_COLUMNS},
+      (SELECT max(s.last_seen_at) FROM auth.login_sessions s WHERE s.user_id = users.id)
+        AS last_seen_at
+    FROM auth.users
     WHERE ($1::text IS NULL OR status = $1) AND ($2::uuid IS NULL OR id < $2)
     ORDER BY id DESC LIMIT $3
 """
 _LOCK_MANAGED_USER = (
-    f"SELECT {_USER_COLUMNS} FROM auth.users WHERE id = $1 AND NOT is_admin FOR UPDATE"
+    f"SELECT {_USER_COLUMNS} FROM auth.users WHERE id = $1 AND (NOT is_admin OR $2) FOR UPDATE"
 )
 _RETIRE_MANAGED_SESSIONS = """
     UPDATE auth.login_sessions SET revoked_at = $2
@@ -1865,14 +1952,21 @@ class PostgresManagementStore:
         await self._events.append(actor.tenant, draft, uow=work)
 
     @staticmethod
-    async def _lock_target(connection: Connection, user_id: UUID) -> UserRecord:
-        row = await connection.fetchrow(_LOCK_MANAGED_USER, user_id)
+    async def _lock_target(
+        connection: Connection,
+        user_id: UUID,
+        actor: UUID | None = None,
+        action: ManagementAction | None = None,
+    ) -> UserRecord:
+        # The actor's own row is already locked, so two administrators who demote
+        # each other cannot both succeed and leave the instance without one.
+        row = await connection.fetchrow(_LOCK_MANAGED_USER, user_id, action == "demote")
         if row is None and await connection.fetchval(
             "SELECT EXISTS (SELECT FROM auth.users WHERE id = $1 AND is_admin AND status <> 'deleted')",
             user_id,
         ):
             raise ManagementDenied("forbidden")
-        return check_managed_user(_user(row) if row is not None else None)
+        return check_managed_user(_user(row) if row is not None else None, actor, action)
 
     async def settings(self, actor: AdminSession) -> RegistrationPolicy:
         async with self._operation(actor) as (unit, _):
@@ -1957,7 +2051,7 @@ class PostgresManagementStore:
         work: UnitOfWork | None = None,
     ) -> None:
         async with self._operation(actor, recent=True, work=work) as (unit, connection):
-            user = await self._lock_target(connection, user_id)
+            user = await self._lock_target(connection, user_id, actor.tenant.user_id, action)
             change = account_change(user, action)
             if action == "reset_mfa":
                 await connection.execute("DELETE FROM auth.credentials WHERE user_id = $1", user_id)
@@ -1966,7 +2060,8 @@ class PostgresManagementStore:
                 UPDATE auth.users SET status = $2, updated_at = $3,
                   approved_at = CASE WHEN $4 THEN $3 ELSE approved_at END,
                   deleted_at = CASE WHEN $2 = 'deleted' THEN $3 ELSE deleted_at END,
-                  mfa_enabled = CASE WHEN $5 THEN false ELSE mfa_enabled END
+                  mfa_enabled = CASE WHEN $5 THEN false ELSE mfa_enabled END,
+                  is_admin = $6
                 WHERE id = $1
                 """,
                 user_id,
@@ -1974,6 +2069,7 @@ class PostgresManagementStore:
                 actor.now,
                 action == "approve",
                 action == "reset_mfa",
+                change.is_admin,
             )
             if change.retire_access:
                 await connection.execute(_RETIRE_MANAGED_SESSIONS, user_id, actor.now)

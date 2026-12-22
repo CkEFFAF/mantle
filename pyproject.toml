@@ -164,6 +164,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.devices_protocol",
     "mantle.** -> mantle.substrate.paths_protocol",
     "mantle.** -> mantle.substrate.device_activity_protocol",
+    "mantle.** -> mantle.substrate.account_export_protocol",
     "mantle.** -> mantle.substrate.agents_protocol",
     "mantle.** -> mantle.substrate.transfers_protocol",
     "mantle.** -> mantle.substrate.sync_protocol",

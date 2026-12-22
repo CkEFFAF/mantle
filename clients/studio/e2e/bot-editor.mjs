@@ -37,6 +37,7 @@ const fixtures = {
   '/v1/me':{username:'fixture'}, '/v1/auth/session':session, '/v1/bots':bots,
   '/v1/workspaces/bootstrap':spaces, '/v1/workspaces':spaces, '/v1/notifications':{items:[]},
   '/v1/scopes':{items:[]}, '/v1/daily/calendar':{events:[],marks:[]}, '/v1/duties':{},
+  '/v1/notification-channels':{items:[{id:id(90),kind:'telegram',verified_at:'2026-01-01T00:00:00Z'},{id:id(91),kind:'email',verified_at:null}]},
 };
 const writes = [], reads = [];
 const connector = {
@@ -203,10 +204,42 @@ try {
   await open();
   assert.equal(q('img[data-test], img[alt=test]'), null);
   assert.ok(q('#botpop .v5row2 input[disabled]'));
+  assert.equal(q('#botpop [name=contact]').value,'all');
+  assert.ok(q('#botpop [data-contact-kinds]').hidden);
   type(description(), '');
   save().click();
   await setImmediate();
   assert.deepEqual(writes.at(-1).body, {instructions:'', version:4});
+  await open();
+  type(q('#botpop [name=style]'),' 先说结论 ');
+  const contact=q('#botpop [name=contact]'), box=q('#botpop [data-channels]');
+  const picked=()=>box.dispatchEvent(new win.Event('change',{bubbles:true}));
+  contact.value='pick';picked();
+  assert.match(box.textContent,/只留在收件箱/);
+  assert.equal(box.querySelectorAll('input').length,1);
+  box.querySelector('input').checked=true;picked();
+  save().click();
+  await setImmediate();
+  const rules=writes.at(-1).body.notify;
+  assert.equal(writes.at(-1).body.style,'先说结论');
+  assert.deepEqual(rules['task.done'].normal,['in_app','digest','telegram']);
+  assert.equal(q('#botpop'),null);
+  await open();
+  assert.equal(q('#botpop [name=style]').value,'先说结论');
+  assert.equal(q('#botpop [name=contact]').value,'pick');
+  assert.ok(q('#botpop [data-contact-kinds] input').checked);
+  q('#botpop [name=contact]').value='all';
+  q('#botpop [data-channels]').dispatchEvent(new win.Event('change',{bubbles:true}));
+  save().click();
+  await setImmediate();
+  assert.deepEqual(writes.at(-1).body,{version:6,notify:{}});
+  selected.notify={'task.done':{normal:['digest']}};
+  await open();
+  assert.equal(q('#botpop [name=contact]').value,'custom');
+  assert.ok(save().disabled);
+  delete selected.notify;
+  selected.version=5;
+  writes.length-=2;
   await open();
   assert.equal(description().value, '');
   for (const code of [403,404,409,422]) {

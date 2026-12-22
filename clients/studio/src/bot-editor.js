@@ -134,6 +134,53 @@ async function writeGrant(API, path, botId, change) {
   if (actual?.grant_id !== saved?.grant_id || (actual && !sameTools(actual.tools,tools))) throw Error();
 }
 
+// Bot notify rules map event kind -> priority -> channel types. The card edits the common
+// case, one set of channels for everything, and leaves hand-written rules alone.
+const contactKinds = ['task.done','task.failed','task.waiting','message.question','approval.requested',
+  'memory.question','workflow.notice','research.notice','learning.exam.due','trigger.disabled'];
+const contactLevels = ['normal','high','urgent'];
+const transportNames = {email:'电子邮件',web_push:'浏览器推送',telegram:'Telegram',qq:'QQ',webhook:'Webhook'};
+function readContact(notify) {
+  if (!notify || !Object.keys(notify).length) return null;
+  if (Object.keys(notify).length !== contactKinds.length) return 'custom';
+  const lists = contactKinds.flatMap(kind => contactLevels.map(level => notify[kind]?.[level]));
+  if (!lists.every(list => Array.isArray(list) && list.includes('in_app') && list.includes('digest'))) return 'custom';
+  const plain = lists.map(list => list.filter(c => Object.hasOwn(transportNames,c)).sort().join());
+  return plain.every(value => value === plain[0]) ? plain[0].split(',').filter(Boolean) : 'custom';
+}
+const writeContact = chosen => !chosen ? {} : Object.fromEntries(contactKinds.map(kind =>
+  [kind, Object.fromEntries(contactLevels.map(level => [level, ['in_app','digest',...chosen]]))]));
+function contactPicker(target, bot, reply, changed) {
+  const saved = readContact(bot.notify);
+  const verified = (Array.isArray(reply?.items) ? reply.items : []).filter(c => c.verified_at && Object.hasOwn(transportNames,c.kind));
+  const kinds = [...new Set([...verified.map(c => c.kind), ...(Array.isArray(saved) ? saved : [])])];
+  target.innerHTML = `<select class="field" name="contact" aria-label="能联系你的通道">
+    <option value="all">沿用你的通道设置</option><option value="pick">只用选中的通道</option>
+    ${saved === 'custom' ? '<option value="custom">保留现有的自定义规则</option>' : ''}</select>
+    <div class="v5tags" data-contact-kinds>${kinds.map(kind => `<label class="v5ck"><input type="checkbox" value="${kind}">${transportNames[kind]}</label>`).join('')}</div>
+    <small class="muted" data-contact-note></small>`;
+  const mode = target.querySelector('select'), box = target.querySelector('[data-contact-kinds]');
+  mode.value = saved === 'custom' ? 'custom' : saved ? 'pick' : 'all';
+  for (const input of box.querySelectorAll('input')) input.checked = Array.isArray(saved) && saved.includes(input.value);
+  const value = () => mode.value === 'custom' ? 'custom' : mode.value === 'all' ? null :
+    [...box.querySelectorAll('input:checked')].map(i => i.value).sort();
+  const paint = () => {
+    box.hidden = mode.value !== 'pick';
+    target.querySelector('[data-contact-note]').textContent = mode.value !== 'pick' ? '' :
+      !kinds.length ? '还没有已验证的通道，可在「设置 › 通道」里添加。' :
+      value().length ? '收件箱和摘要照常保留。' : '不选通道时，这个 Bot 的消息只留在收件箱。';
+  };
+  target.onchange = () => {paint();changed()};
+  paint();
+  return {
+    lock(on) {for (const el of target.querySelectorAll('select,input')) el.disabled = on},
+    change() {
+      const next = value();
+      return next === 'custom' || JSON.stringify(next) === JSON.stringify(saved) ? undefined : writeContact(next);
+    },
+  };
+}
+
 function fields(bot, esc) {
   const runtime = bot.runtime?.kind === 'acp' ? '本机 Agent · ' + bot.runtime.agent : '内置模型';
   const part = key => `<div data-preview="${key}" class="v5f small" style="overflow-wrap:anywhere">正在读取…</div>`;
@@ -142,11 +189,11 @@ function fields(bot, esc) {
     <label class="v5f"><span>角色说明</span><textarea name="instructions" class="kta" rows="2"></textarea></label>
     <div class="v5row2">
       <label class="v5f"><span>执行方式</span><input class="field" data-execution disabled value="${esc(runtime)}"></label>
-      <label class="v5f"><span>说话风格</span><input class="field" disabled placeholder="待定"></label>
+      <label class="v5f"><span>说话风格</span><input class="field" name="style" maxlength="500" placeholder="例如：先说结论，少用术语" autocomplete="off"></label>
     </div>
     <div class="v5f"><span>工作面</span>${part('memberships')}</div>
     ${part('placement')}
-    <div class="v5f"><span>能联系你的通道</span><div class="small muted">单独通道设置待定</div></div>
+    <div class="v5f"><span>能联系你的通道</span><div data-channels class="small" role="status">正在读取…</div></div>
   </div>
   <div data-section="cap" role="tabpanel" class="v5pb" hidden>
     <div class="v5f"><span>技能</span>${part('mounted')}</div>
@@ -255,12 +302,13 @@ export function openBotEditor(ctx) {
       <button class="btn sm2" data-status>${paused ? '恢复' : '暂停'}</button>
       <button class="btn sm2" data-chat>${ic('chat',13)} 对话</button>
       <button class="btn primary sm2" data-save disabled>保存</button></div>`);
-    const name = q('[name=name]'), instructions = q('[name=instructions]');
+    const name = q('[name=name]'), instructions = q('[name=instructions]'), style = q('[name=style]');
     const save = q('[data-save]'), status = q('[data-status]'), chat = q('[data-chat]');
     name.value = bot.name;
     instructions.value = bot.instructions;
     // The DOM normalizes CRLF and strips line breaks from single-line controls.
-    const original = {name:name.value, instructions:instructions.value};
+    style.value = bot.style || '';
+    const original = {name:name.value, instructions:instructions.value, style:style.value};
     let busy = false, locked = false, requested = false, groups = [];
     const grantBox = q('[data-grants]');
     const pendingGrants = () => groups.map(group=>group.change()).filter(Boolean);
@@ -302,6 +350,17 @@ export function openBotEditor(ctx) {
       place();
     }
     const preview=loadPreview();
+    let contact=null;
+    void (async()=>{
+      let reply=null;
+      try {reply=await API.get('/v1/notification-channels')} catch {}
+      const target=q('[data-channels]');
+      if (!active() || !target) return;
+      if (!reply) {target.textContent='通道暂时读取不到，请重新打开卡片。';return}
+      contact=contactPicker(target,bot,reply,()=>{controls();place()});
+      controls();
+      place();
+    })();
     let activityRequested=false;
     async function loadActivity() {
       activityRequested=true;
@@ -351,6 +410,9 @@ export function openBotEditor(ctx) {
       const patch = {version:bot.version};
       if (name.value !== original.name && name.value.trim() !== bot.name) patch.name = name.value.trim();
       if (instructions.value !== original.instructions) patch.instructions = instructions.value;
+      if (style.value.trim() !== original.style) patch.style = style.value.trim();
+      const notify = contact?.change();
+      if (notify) patch.notify = notify;
       return patch;
     }
     function controls() {
@@ -364,7 +426,8 @@ export function openBotEditor(ctx) {
         memory.title=dirty?'请先保存改动':'查看这个 Bot 的私有记忆';
       }
       chat.disabled = busy || locked || !canChat();
-      name.readOnly = instructions.readOnly = busy || locked;
+      name.readOnly = instructions.readOnly = style.readOnly = busy || locked;
+      contact?.lock(busy || locked);
     }
     function select(tab) {
       if (tab === 'cap' && !requested) void loadGrants();
@@ -380,7 +443,7 @@ export function openBotEditor(ctx) {
       close();
       ctx.chat();
     };
-    name.oninput = instructions.oninput = () => {
+    name.oninput = instructions.oninput = style.oninput = () => {
       if (!locked && !busy) message('');
       controls();
     };
@@ -424,7 +487,8 @@ export function openBotEditor(ctx) {
           if (!active()) return close();
           const result = edit ? await API.patch(path, patch) : await API.post(path + '/' + action);
           if (!valid(result) || result.version <= bot.version ||
-              (edit && Object.keys(patch).some(k => k !== 'version' && result[k] !== patch[k])) ||
+              (edit && Object.keys(patch).some(k => k !== 'version' && (k === 'notify' ?
+                JSON.stringify(readContact(result.notify)) !== JSON.stringify(readContact(patch.notify)) : result[k] !== patch[k]))) ||
               (!edit && result.status !== (paused ? 'active' : 'paused'))) throw Error();
         }
       } catch (err) {

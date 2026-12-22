@@ -51,6 +51,7 @@ class ProviderAccount:
     updated_at: datetime
     allowed: JsonObject = field(default_factory=dict)
     version: int = 1
+    note: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +63,7 @@ class AccountDraft:
     secret: SealedSecret
     masked_hint: str
     allowed: JsonObject = field(default_factory=dict)
+    note: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +73,7 @@ class AccountChanges:
     secret: SealedSecret | None = None
     masked_hint: str | None = None
     allowed: JsonObject | None = None
+    note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

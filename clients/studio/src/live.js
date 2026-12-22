@@ -30,7 +30,7 @@ const API = {
       settingsCache.drop(); location.replace('/login'); throw new Error('auth');
     }
     if (r.headers.get('X-Mantle-CSRF-Refresh') === 'required') { LIVE.csrf = null }
-    if (!r.ok) { let code = ''; try { code = (await r.json()).error?.code || '' } catch (e) {} throw Object.assign(new Error(code || ('HTTP ' + r.status)), { status: r.status, code }) }
+    if (!r.ok) { let code = '', details; try { ({ code = '', details } = (await r.json()).error || {}) } catch (e) {} throw Object.assign(new Error(code || ('HTTP ' + r.status)), { status: r.status, code, details }) }
     if (method!=='GET' && path.startsWith('/v1/triggers')) automationRefresh();
     if (method !== 'GET') settingsCache.expire();
     if (r.status === 204) return null;

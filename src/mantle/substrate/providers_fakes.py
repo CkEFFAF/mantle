@@ -89,6 +89,7 @@ class InMemoryProviderStore:
                 now,
                 dict(draft.allowed),
                 1,
+                draft.note,
             )
             self._events._append(
                 unit, provider_event(ctx, draft.id, "provider.created", draft.adapter)
@@ -141,6 +142,7 @@ class InMemoryProviderStore:
                 masked_hint=changes.masked_hint or current.masked_hint,
                 allowed=current.allowed if changes.allowed is None else changes.allowed,
                 status="unchecked" if changes.secret is not None else current.status,
+                note=current.note if changes.note is None else changes.note,
                 version=current.version + 1,
                 updated_at=now,
             )

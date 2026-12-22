@@ -21,8 +21,8 @@ const prefix = 'user:' + me + '/domain:'
 const space = (key, title, n, ids) => ({ id: id(n), key, title, icon: key, scope_id: prefix + key, hub_id: prefix + key + '/project:hub', idx: n, hidden: false,
   version: 1, settings: {}, group_id: ids.length ? id(n + 100) : null, bot_ids: ids, bots: ids.map((bot_id, idx) => ({ bot_id, idx, primary: true, pending: 0, running: idx ? 0 : 1, automations: 0 })) })
 const spaces = [space('research', '科研', 90, [bot]), space('learning', '学习', 91, []), space('daily', '个人日常', 92, [])]
-let stepped = false
-const fixtures = () => ({ '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '/v1/me': { user_id: me, username: 'alice' }, '/v1/notifications': { items: [] },
+let stepped = false, deleteAfter = null, lastAdmin = true
+const fixtures = () => ({ '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '/v1/me': { user_id: me, username: 'alice', delete_after: deleteAfter }, '/v1/notifications': { items: [] },
   '/v1/bots': [{ id: bot, name: '实验执行', status: 'active', role: 'research', version: 1, instructions: '', projects: [], runtime: { kind: 'native' }, model_profiles: {}, allowed_devices: [], home_device: null }],
   '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/scopes': { items: [], next_cursor: null }, '/v1/conversations': [], '/v1/role-templates': [],
   '/v1/devices/overview': { items: cards }, '/v1/me/mfa': mfa, '/v1/me/sessions': sessions,
@@ -53,6 +53,8 @@ try {
       contentType: name.endsWith('.html') ? 'text/html; charset=utf-8' : name.endsWith('.css') ? 'text/css' : 'application/javascript' })
     const reply = (json, status = 200) => route.fulfill({ json, status })
     if (path === '/v1/workspaces/bootstrap' || path === '/v1/workspaces') return reply(spaces)
+    if (path === '/v1/me/export/size') return stepped ? reply({ files: 3, bytes: 5 * 2 ** 20 }) : reply({ error: { code: 'step_up_required' } }, 401)
+    if (path === '/v1/me/export') return route.fulfill({ body: 'PK', headers: { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="mantle-export.zip"' } })
     if (verb === 'GET') return path === '/v1/devices/' + guest + '/capabilities' ? reply([]) : reply(fixtures()[path] ?? [])
     const body = request.postDataJSON()
     writes.push([verb, path + url.search, body])
@@ -70,6 +72,12 @@ try {
     if (path === '/v1/me/totp/confirm') { if (body.code !== '123456') return reply({ error: { code: 'validation_failed' } }, 422); mfa.totp_enabled = true; return reply({ csrf_token: 'next', recovery_codes: ['aaaa-1', 'bbbb-2'] }) }
     if (path.startsWith('/v1/me/passkeys/')) { mfa.passkeys = []; return route.fulfill({ status: 204 }) }
     if (path.startsWith('/v1/me/sessions')) { sessions = sessions.slice(0, 1); return route.fulfill({ status: 204 }) }
+    if (path === '/v1/me/delete') {
+      if (body.username !== 'alice') return reply({ error: { code: 'validation_failed' } }, 422)
+      if (lastAdmin) return reply({ error: { code: 'state_conflict', details: { reason: 'last_admin' } } }, 409)
+      return reply({ delete_after: deleteAfter = '2026-12-29T04:00:00Z' }, 202)
+    }
+    if (path === '/v1/me/delete/cancel') { deleteAfter = null; return route.fulfill({ status: 204 }) }
     return reply({ error: { code: 'not_found' } }, 404)
   })
   await page.goto(origin + '/studio/?settings=account')
@@ -173,6 +181,29 @@ try {
   await drawer.getByRole('button', { name: '退出其他所有会话' }).click()
   await drawer.getByText('Safari · iOS').waitFor({ state: 'detached' })
   assert.equal(wrote('/v1/me/sessions?keep_current=true').length, 1)
+
+  await drawer.getByRole('button', { name: '关闭' }).click()
+
+  await page.locator('#manage-export').click()
+  const saved = page.waitForEvent('download')
+  await drawer.getByRole('button', { name: '导出并下载' }).click()
+  assert.equal((await saved).url(), origin + '/v1/me/export')
+  await page.getByText('3 个文件，约 5 MB').waitFor()
+  await drawer.getByRole('button', { name: '关闭' }).click()
+  await page.locator('#manage-delete').click()
+  const erase = async name => { await drawer.getByLabel('输入用户名 alice 确认').fill(name); await drawer.getByRole('button', { name: '删除账号' }).click() }
+  await erase('bob')
+  await drawer.getByText('用户名不对。').waitFor()
+  await erase('alice')
+  await drawer.getByText('你是唯一的管理员').waitFor()
+  await shot('delete')
+  lastAdmin = false
+  await erase('alice')
+  await drawer.getByText('账号将在').waitFor()
+  await page.getByText(/^将在 .* 删除$/).waitFor()
+  await drawer.getByRole('button', { name: '撤销删除' }).click()
+  await drawer.getByLabel('输入用户名 alice 确认').waitFor()
+  await page.getByText('7 天内可以撤销').first().waitFor()
 
   await page.setViewportSize({ width: 390, height: 780 })
   assert.ok(await drawer.evaluate(el => el.getBoundingClientRect().right <= innerWidth + 1 && el.scrollWidth <= el.clientWidth))

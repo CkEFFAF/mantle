@@ -23,7 +23,7 @@ type MemoryKind = Literal[
 type MemoryStatus = Literal["active", "superseded", "expired", "archived", "deleted"]
 type MemoryTier = Literal["confirmed", "observed", "tentative"]
 type Trust = TrustLevel
-type Signal = Literal["useful", "wrong", "stale"]
+type Signal = Literal["useful", "wrong", "stale", "archive", "restore"]
 
 MEMORY_KINDS: tuple[MemoryKind, ...] = (
     "fact",
@@ -244,6 +244,26 @@ def _source_tier(trust: Trust, provenance: JsonObject, reader: UUID) -> MemoryTi
     if level == "trusted" and provenance.get("kind") == "user":
         return "confirmed"
     return "observed"
+
+
+def apply_signal(current: "MemoryItem", signal: Signal, now: datetime) -> "MemoryItem":
+    """What the owner's verdict does to a memory. Archived ones are kept but never recalled."""
+    if current.kind == "knowledge":
+        raise MemoryForbidden
+    match signal:
+        case "useful":
+            return replace(current, feedback=current.feedback + 1)
+        case "wrong":
+            return replace(current, feedback=current.feedback - 1, status="archived")
+        case "stale":
+            return replace(current, valid_until=now)
+        case "archive" if current.status == "active":
+            return replace(current, status="archived")
+        case "restore" if current.status == "archived":
+            # A fresh statement date keeps the nightly pass from archiving it again.
+            return replace(current, status="active", statement_at=now)
+        case _:
+            raise MemoryConflict(current.version)
 
 
 def tombstone(item: MemoryItem) -> MemoryItem:

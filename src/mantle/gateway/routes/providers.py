@@ -54,6 +54,7 @@ _ERRORS: dict[int | str, dict[str, object]] = {
 _READ = {"x-mantle-idempotent": False}
 _RECENT = {"x-mantle-idempotent": False, "x-mantle-step-up": True}
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
 Credential = Annotated[SecretStr, Field(min_length=8, max_length=512)]
 ModelName = Annotated[str, Path(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:/@-]+$")]
 
@@ -85,6 +86,7 @@ class CreateAccount(BaseModel):
     base_url: HttpUrl | None = None
     credential: Credential
     allowed: Restrictions = Field(default_factory=Restrictions)
+    note: Note = ""
 
 
 class UpdateAccount(BaseModel):
@@ -95,6 +97,7 @@ class UpdateAccount(BaseModel):
     base_url: HttpUrl | None = None
     credential: Credential | None = None
     allowed: Restrictions | None = None
+    note: Note | None = None
 
 
 class CreateInstanceAccount(BaseModel):
@@ -128,6 +131,7 @@ class AccountReply(BaseModel):
     updated_at: datetime
     allowed: dict[str, JsonValue]
     version: int
+    note: str = ""
 
 
 class ModelReply(BaseModel):
@@ -173,6 +177,7 @@ def _reply(account: ProviderAccount) -> AccountReply:
         updated_at=account.updated_at,
         allowed=account.allowed,
         version=account.version,
+        note=account.note,
     )
 
 
@@ -260,6 +265,7 @@ async def create_provider(
             secret,
             hint,
             body.allowed.model_dump(mode="json"),
+            body.note,
         )
         account = await found[0].create(tenant, draft, now, work=work)
         return WriteResponse(201, _reply(account).model_dump(mode="json"))
@@ -287,6 +293,7 @@ async def update_provider(
         secret,
         hint,
         None if body.allowed is None else body.allowed.model_dump(mode="json"),
+        body.note,
     )
     try:
         account = await found[0].update(

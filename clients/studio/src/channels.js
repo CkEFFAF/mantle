@@ -1,17 +1,23 @@
 // Notification destinations are personal. A workspace only chooses among verified destinations.
 const transports={email:'电子邮件',web_push:'浏览器推送',telegram:'Telegram 私聊',qq:'QQ 私聊',webhook:'Webhook'};
 const priorities={normal:'普通',high:'高',urgent:'紧急'};
+const events={'task.done':'任务完成','task.failed':'任务失败','task.waiting':'任务等你处理','message.question':'Bot 提问',
+  'approval.requested':'审批请求','memory.question':'记忆冲突','workflow.notice':'工作流通知','research.notice':'科研规则',
+  'learning.exam.due':'练习测验','trigger.disabled':'触发器停用','connector.tools_changed':'外部工具变化','digest.ready':'每日摘要'};
 const senders={email:'inbox',web_push:'bell',telegram:'send',qq:'chat',webhook:'plug'};
 const endpoint='/v1/notification-channels',preferences='/v1/notification-settings';
 const validId=s=>typeof s==='string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(s);
 const validChannel=c=>validId(c.id) && Object.hasOwn(transports,c.kind) && Object.hasOwn(priorities,c.minimum) &&
-  typeof c.name==='string' && typeof c.enabled==='boolean' && Number.isSafeInteger(c.version) && c.version>0;
+  typeof c.name==='string' && (c.kinds==null || Array.isArray(c.kinds)) && typeof c.enabled==='boolean' && Number.isSafeInteger(c.version) && c.version>0;
 const connected=c=>c.enabled && !!c.verified_at;
 const button=(key,label)=>`<button class="btn sm2" type="button" data-ch="${key}">${label}</button>`;
 const save=label=>`<button class="btn primary sm2" type="submit">${label}</button>`;
 const menu=(key,label,values,current)=>`<label class="exf">${label}<select class="field" name="${key}">
   ${Object.entries(values).map(([k,v])=>`<option value="${k}" ${current===k?'selected':''}>${v}</option>`).join('')}</select></label>`;
 const toggle=(key,label,on)=>`<label><input type="checkbox" name="${key}" ${on?'checked':''}> ${label}</label>`;
+const kindPicker=chosen=>`<fieldset class="exf" style="border:0;padding:0;margin:0"><legend>发送哪些事件</legend>
+  <div class="v5tags">${Object.entries(events).map(([k,v])=>`<label class="v5ck"><input type="checkbox" name="event" value="${k}"
+    ${!chosen || chosen.includes(k)?'checked':''}>${v}</label>`).join('')}</div></fieldset>`;
 const minimum=value=>menu('minimum','最低优先级',priorities,value);
 const targetKey='notify.channels', hoursKey='notify.quiet_hours';
 
@@ -49,8 +55,8 @@ function setup(config,kind) {
 }
 function settings(c,removing) {
   if (removing) return `<form data-cform="remove">解除绑定后将停止投递。${save('确认移除')}${button('edit','取消')}</form>`;
-  return (c.verified_at?`<form data-cform="change">${minimum(c.minimum)}${toggle('enabled','启用',c.enabled)}
-    <div class="fgact">${save('保存')}</div></form>`:`<form data-cform="verify" autocomplete="off">
+  return (c.verified_at?`<form data-cform="change">${minimum(c.minimum)}${kindPicker(c.kinds)}${toggle('enabled','启用',c.enabled)}
+    <div class="fgact">${save('保存')}${button('test','发送测试')}</div></form>`:`<form data-cform="verify" autocomplete="off">
     <label class="exf">验证码（10 分钟内有效）<input name="code" class="field" type="password" required minlength="8" maxlength="8" autocomplete="off"></label>
     <div class="fgact">${save('验证并启用')}${button('resend','重新发送')}</div></form>`)+
     `<div class="fgact">${button('remove','移除通道')}${button('close','收起')}</div>`;
@@ -73,7 +79,7 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
     return `<div class="chc ${failed?'bad':connected(c)?'ok':'off'}" data-channel="${c.id}">
       <div class="row">${ic(senders[c.kind],18)}<b>${esc(c.name)}</b>
       <span class="pill2 ${failed?'bad2':connected(c)?'run':''}">${state}</span></div>
-      <span class="small muted">${transports[c.kind]} · 最低优先级 ${priorities[c.minimum]}</span>
+      <span class="small muted">${transports[c.kind]} · 最低优先级 ${priorities[c.minimum]}${c.kinds?' · '+c.kinds.length+' 类事件':''}</span>
       ${last?`<span class="small muted">最近发送：${last}</span>`:''}
       ${workspace?'':open===c.id?settings(c,removing):`<div class="fgact">${button('edit',c.verified_at?ic('gear',13)+' 设置':'输入验证码')}</div>`}</div>`;
   }
@@ -120,7 +126,7 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
     if (!workspace) settingsBadge(root,'channels',
       config.items.filter(c=>c.last_result==='failed').length,'最近一次投递失败的通道');
     const header=mgH(workspace?'通知去向':'通道',workspace?'工作面的选择与 Bot 权限、最低优先级同时生效。':'通道验证后可用于外发通知。工作面可另选通知去向。',
-      button('refresh','刷新')+(workspace?'':button('new',ic('plus',14)+' 添加通道')));
+      `<span class="fgact" style="margin:0">${button('refresh','刷新')}${workspace?'':button('new',ic('plus',14)+' 添加通道')}</span>`);
     root.innerHTML=header+`<p role="status" class="small muted">${esc(message)}</p>`+
       (!workspace && open && Object.hasOwn(transports,open)?setup(config,open):'')+
       `<div class="chg">${config.items.map(card).join('')||'<p class="small muted">还没有外发通道，通知仍在收件箱中。</p>'}</div>`+
@@ -221,7 +227,10 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
           await write('DELETE',path+'?version='+c.version,undefined);
           message='通道已移除。';
         } else if (op==='change' && c.verified_at) {
-          const saved=await write('PATCH',path,{version:c.version,minimum:value('minimum'),enabled:node.elements.enabled.checked});
+          const picked=[...node.querySelectorAll('[name=event]:checked')].map(f=>f.value);
+          if (!picked.length) {say('请至少选择一类事件，或暂停这个通道。');return}
+          const saved=await write('PATCH',path,{version:c.version,minimum:value('minimum'),enabled:node.elements.enabled.checked,
+            kinds:picked.length===Object.keys(events).length?null:picked});
           if (saved.id!==c.id || saved.version!==c.version+1) throw Error();
         } else if ((op==='verify'||op==='resend') && !c.verified_at) {
           const body=op==='verify'?{code:value('code')}:{};
@@ -243,6 +252,29 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
       } else await load(failure(err,op));
     } finally {wipe();busy=false}
   }
+  // The message leaves from a background job, so watch the channel until its result arrives.
+  async function trial(node) {
+    if (busy || !active()) return;
+    const c=config.items.find(item=>item.id===open);
+    if (!c?.verified_at) return;
+    const current=()=>active() && node.isConnected;
+    busy=true;node.disabled=true;say('正在发送测试消息…');
+    try {
+      await session.write('POST',endpoint+'/'+c.id+'/test',{},current);
+      let result;
+      for (let n=0;n<12 && !result && current();n++) {
+        await new Promise(done=>setTimeout(done,n?2000:200));
+        if (!current()) return;
+        const row=(await session.get(endpoint)).items?.find(item=>item.id===c.id);
+        if (['sent','failed'].includes(row?.last_result)) result=row.last_result;
+      }
+      if (!current()) return;
+      if (result) c.last_result=result;
+      render(result==='sent'?'测试消息已送出，请在对应应用里确认。':result?'测试消息没有送达，请检查地址、凭证或对方服务。':
+        '还没有收到发送结果，请稍后刷新查看。');
+    } catch(err) {if (current()) say(failure(err,'test'))}
+    finally {busy=false;node.disabled=false}
+  }
   root.addEventListener('submit',event=>{
     event.preventDefault();
     if (event.target.dataset.cform) void mutate(event.target.dataset.cform,event.target);
@@ -258,6 +290,7 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
     const key=el.dataset.ch;
     if (key==='refresh') return workspace?reloadWorkspaces().catch(()=>say('刷新失败。')):load();
     if (workspace) return;
+    if (key==='test') return trial(el);
     if (key==='resend') return mutate('resend',el.closest('form'));
     const id=el.closest('[data-channel]')?.dataset.channel;
     open=key==='new'?(config.smtp?'email':'telegram'):key==='close'?null:id;

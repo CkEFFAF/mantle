@@ -26,7 +26,7 @@ const resetAt = new Date(Date.now() + 3_600_000).toISOString()
 const base = { version: 1, created_at: now, updated_at: now }
 const bot: Schemas['BotReply'] = {
   ...base, id: botId, slug: 'researcher', name: 'Researcher', avatar_color: '#4371cb', role: 'general',
-  instructions: '', scope_id: `user:${user}/agent:researcher`, projects: [], publishes: [], sidebar: ['tasks'],
+  instructions: '', style: '', scope_id: `user:${user}/agent:researcher`, projects: [], publishes: [], sidebar: ['tasks'],
   permission_mode: {}, notify: {}, model_profiles: {}, tools: [], max_concurrent_runs: 3, night_policy: 'normal', status: 'active',
   executor: { kind: 'native' }, skills: [],
 }
@@ -43,8 +43,8 @@ const question: Message = {
   ] }],
 }
 const accounts: Schemas['AccountReply'][] = [
-  { ...base, id: accountId, adapter: 'deepseek', label: 'DeepSeek Lab', kind: 'user', allowed: {}, base_url: null, status: 'ok', masked_hint: '…A001', last_checked_at: now },
-  { ...base, id: goId, adapter: 'opencode_go', label: 'Go Lab', kind: 'user', allowed: {}, base_url: null, status: 'ok', masked_hint: '…A002', last_checked_at: now },
+  { ...base, id: accountId, adapter: 'deepseek', label: 'DeepSeek Lab', kind: 'user', allowed: {}, note: '', base_url: null, status: 'ok', masked_hint: '…A001', last_checked_at: now },
+  { ...base, id: goId, adapter: 'opencode_go', label: 'Go Lab', kind: 'user', allowed: {}, note: '', base_url: null, status: 'ok', masked_hint: '…A002', last_checked_at: now },
 ]
 const budget = { spent: '1.20', budget: '10', percent: '12', source: 'mantle' } as const
 const cards: (Schemas['DeepSeekCard'] | Schemas['OpenCodeGoCard'])[] = [

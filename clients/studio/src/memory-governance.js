@@ -134,7 +134,37 @@ async function showMemoryLineage(panel,{session,uid,esc,active},key,version,onUn
 function mountMemoryMaintenance(panel,ctx) {
   const {session,active,uid}=ctx;
   const here=()=>active() && panel.isConnected;
-  let rows=[], next=null, seq=0;
+  let rows=[], next=null, seq=0, undoing=false;
+  const open=row=>!row.undone_at && row.undoable;
+  // Newest first, one change at a time. A memory edited since then keeps its current text.
+  async function undoMany(button,picked) {
+    const current=()=>here() && button.isConnected;
+    const note=panel.querySelector('[role=status]');
+    undoing=true;
+    panel.querySelectorAll('button,input').forEach(b=>{b.disabled=true});
+    let done=0, kept=0;
+    try {
+      for (const row of picked) {
+        note.textContent='正在撤销 '+(done+kept+1)+' / '+picked.length+'…';
+        try {
+          const item=await session.get('/v1/memory/'+row.target_id);
+          if (!current()) return;
+          const line=item.owner_id===uid && item.version===row.after_version && item.lineage?.find(l=>!l.undone_by &&
+            l.memory_id===row.target_id && 'memory.'+l.operation===row.action && l.after?.version===item.version);
+          if (!line) {kept++;continue}
+          await session.write('POST','/v1/memory/lineage/'+line.id+'/undo?target=change',{},current);
+          done++;
+        } catch(err) {
+          if (!current()) return;
+          if (![404,409].includes(err.status)) throw err;
+          kept++;
+        }
+      }
+      await load(false,`已撤销 ${done} 项。`+(kept?`另外 ${kept} 项之后又有改动，保持现状。`:''));
+    } catch {
+      if (current()) await load(false,`已撤销 ${done} 项，其余未能确认，请核对下方记录。`);
+    } finally {undoing=false}
+  }
   async function load(more=false,message='') {
     const id=++seq, query=new URLSearchParams({actor:'writer',limit:60});
     if (more && next) query.set('cursor',next);
@@ -149,7 +179,9 @@ function mountMemoryMaintenance(panel,ctx) {
         auditUuid(a.target_id) && auditTime(a.created_at) && countOK(a.after_version));
       rows=more?rows.concat(changes):changes; next=page.next_cursor;
       panel.innerHTML=`<span class="small muted" role="status">${message}</span>
-        <ul class="mlog">${rows.map((row,i)=>`<li><span class="small muted num">${memoryDate(row.created_at)}</span>
+        ${rows.some(open)?`<div class="fgact"><label class="small"><input type="checkbox" data-pick-all> 全选</label>
+          <button class="btn sm2" data-undo-many disabled>撤销所选</button></div>`:''}
+        <ul class="mlog">${rows.map((row,i)=>`<li>${open(row)?`<input type="checkbox" data-pick="${i}" aria-label="选择这条变更">`:''}<span class="small muted num">${memoryDate(row.created_at)}</span>
           <b>${memoryOperations[row.action.slice(7)]}</b><span class="small" style="flex:1">${row.undone_at?'已撤销':'夜间维护'}</span>
           <button class="link small" data-maintenance="${i}">查看谱系</button></li>`).join('')||'<li>暂无维护记录</li>'}</ul>
         ${next?'<button class="btn sm2" data-maintenance-more>加载更多</button>':''}<div data-history-detail></div>`;
@@ -157,9 +189,20 @@ function mountMemoryMaintenance(panel,ctx) {
       if (here() && id===seq) panel.textContent='无法读取维护记录，请刷新重试。';
     }
   }
+  const picks=()=>[...panel.querySelectorAll('[data-pick]')];
+  panel.addEventListener('change',event=>{
+    if (event.target.matches('[data-pick-all]')) for (const box of picks()) box.checked=event.target.checked;
+    const count=picks().filter(b=>b.checked).length, button=panel.querySelector('[data-undo-many]');
+    if (button) {button.disabled=!count;button.textContent=count?`撤销所选 ${count} 项`:'撤销所选'}
+  });
   panel.addEventListener('click',event=>{
     const button=event.target.closest('button');
-    if (!button || !here()) return;
+    if (!button || !here() || undoing) return;
+    if (button.hasAttribute('data-undo-many')) {
+      const picked=picks().filter(b=>b.checked).map(b=>rows[b.dataset.pick]).filter(Boolean);
+      if (picked.length) void undoMany(button,picked);
+      return;
+    }
     if (button.hasAttribute('data-maintenance-more')) return load(true);
     const row=rows[button.dataset.maintenance];
     if (!row) return;

@@ -13,7 +13,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel, content_trust, external_sources
 from mantle.runtime.memory_defaults import read_roots
 from mantle.runtime.model import ToolDef
-from mantle.substrate.bots_protocol import Bot
+from mantle.substrate.bots_protocol import Bot, with_style
 from mantle.substrate.context_protocol import ContextPiece, ContextSearch, ContextSource
 from mantle.substrate.conversations_protocol import Conversation, ConversationStore
 from mantle.substrate.learning_protocol import LearningStore
@@ -42,7 +42,7 @@ def bot_instructions(bot: Bot, role_instructions: str) -> str:
         for part in (
             f"You are {bot.name}, a bot in Mantle.",
             role_instructions,
-            bot.instructions,
+            with_style(bot, bot.instructions),
             rules,
         )
         if part

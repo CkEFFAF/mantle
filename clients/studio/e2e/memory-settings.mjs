@@ -50,7 +50,7 @@ const API={
     if (path===base+'/'+note.id) return structuredClone({...note,lineage:[line]});
     if (path.startsWith('/v1/actions?actor=writer')) return {
       items:[maintenance,{...maintenance,target_owner_id:editor,action:'memory.archive'}],next_cursor:null};
-    if (path.startsWith(base+'/access?')) return {items:note.status==='active'?[structuredClone(note)]:[],grants:structuredClone(grants),next_cursor:null};
+    if (path.startsWith(base+'/access?')) return {items:note.status===(new URLSearchParams(path.split('?')[1]).get('status')||'active')?[structuredClone(note)]:[],grants:structuredClone(grants),next_cursor:null};
     if (path===base+'/spaces') return structuredClone(spaces);
     if (path==='/v1/groups') return {items:[]};
     if (path.startsWith(base+'/audit?')) return {retention_days:180,items:[],next_cursor:null};
@@ -76,6 +76,9 @@ const API={
     }
     if (path===base+'/'+note.id+'/retract?version='+note.version) {
       return Object.assign(note,{content:'[deleted]',status:'deleted',version:note.version+1});
+    }
+    if (path===base+'/'+note.id+'/feedback') {
+      return structuredClone(Object.assign(note,{status:body.signal==='archive'?'archived':'active',version:note.version+1}));
     }
     if (path===base+'/settings') return Object.assign(policy,body,{version:body.version+1});
     if (path.startsWith(base+'/questions/')) {questions.shift();return null}
@@ -297,7 +300,33 @@ await click(op('browse'));
 await click(op('lineage'));
 assert.match(main.textContent,/已撤销/);
 assert.ok(!find('[data-undo-line]'));
-line.undone_by=null;line.after.version=note.version-1;
+line.undone_by=null;
+await click(op('maint'));
+assert.ok(required('[data-undo-many]').disabled);
+await click('[data-pick-all]');
+await click('[data-undo-many]');
+for (let n=0;n<6;n++) await settle();
+assert.deepEqual(writes.at(-1),['POST',base+'/lineage/'+line.id+'/undo?target=change',{}]);
+assert.match(main.textContent,/已撤销 1 项/);
+line.undone_by=null;line.after.version=note.version+1;
+await click('[data-pick-all]');
+await click('[data-undo-many]');
+for (let n=0;n<6;n++) await settle();
+assert.match(main.textContent,/已撤销 0 项。另外 1 项/);
+line.after.version=note.version;
+await click(op('browse'));
+const revision=note.version;
+await click(op('archive'));
+assert.deepEqual(writes.at(-1),['POST',base+'/'+note.id+'/feedback',{signal:'archive',version:revision}]);
+assert.match(main.textContent,/没有符合的记忆/);
+await click('[data-status=archived]');
+assert.ok(!find('[name=mode]') && !find(op('forget')));
+await click(op('restore'));
+assert.equal(writes.at(-1)[2].signal,'restore');
+await click('[data-status=""]');
+assert.ok(find(op('archive')));
+note.version=revision;
+line.after.version=note.version-1;
 await click(op('lineage'));
 assert.ok(!find('[data-undo-line]'));
 unavailable=true;

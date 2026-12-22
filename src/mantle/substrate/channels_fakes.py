@@ -26,6 +26,7 @@ from .channels_protocol import (
     digest_job,
     proof,
     send_job,
+    trial_job,
 )
 from .inbox_protocol import Notice, quiet_until
 from .jobs_protocol import Job, JobDraft
@@ -134,6 +135,15 @@ class InMemoryChannelStore:
         self.jobs.append(send_job(ctx.user_id, row.card, now))
         return row.card
 
+    async def test(self, ctx: TenantContext, key: UUID, attempt: UUID, now: datetime) -> Channel:
+        row = self._get(ctx.user_id, key)
+        if not row.card.verified_at:
+            raise ChannelChanged
+        self._limit(ctx.user_id, now)
+        row.card = row.card.model_copy(update={"last_result": None, "last_attempt": None})
+        self.jobs.append(trial_job(ctx.user_id, row.card, now, attempt))
+        return row.card
+
     async def update(self, ctx: TenantContext, key: UUID, body: ChannelChange) -> Channel:
         row = self._get(ctx.user_id, key)
         if not row.card.verified_at or row.card.version != body.version:
@@ -179,6 +189,8 @@ class InMemoryChannelStore:
                 self.jobs.append(send_job(ctx.user_id, entry.card, hold, n.id))
                 return None
             return Outgoing(entry.card, entry.destination, notice=n)
+        if job.payload.get("test"):
+            return Outgoing(entry.card, entry.destination, test=True)
         if (
             entry.card.verified_at
             or entry.failures >= 5
@@ -202,7 +214,7 @@ class InMemoryChannelStore:
             if not n or n.delivered.external.get(str(key)) not in ("queued", "retrying"):
                 return
             n.delivered.external[str(key)] = result
-        elif entry.card.last_result == "sent":
+        elif not job.payload.get("test") and entry.card.last_result == "sent":
             return
         entry.card = entry.card.model_copy(update={"last_result": result, "last_attempt": now})
 

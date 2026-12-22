@@ -55,7 +55,7 @@ function ProviderForm({ account, close }: { account?: Provider; close: () => voi
           }))
         } else {
           responseData(await api.POST('/v1/providers', {
-            headers, body: { adapter, label, credential, base_url: baseUrl || null },
+            headers, body: { adapter, label, credential, base_url: baseUrl || null, note: '' },
           }))
         }
       }, false, key.current)

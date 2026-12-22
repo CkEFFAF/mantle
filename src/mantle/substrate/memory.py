@@ -1,7 +1,6 @@
 """PostgreSQL memory items with full-text and vector recall."""
 
 import json
-from dataclasses import replace
 from datetime import datetime
 from typing import cast
 from uuid import UUID
@@ -42,6 +41,7 @@ from .memory_protocol import (
     Sensitivity,
     Signal,
     Trust,
+    apply_signal,
     memory_event,
     score,
     tombstone,
@@ -148,6 +148,13 @@ _UPDATE = """
       last_used_at, use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at,
       sensitivity,readers
 """
+_LINEAGE: dict[Signal, LineageOperation] = {
+    "useful": "reinforce",
+    "wrong": "archive",
+    "stale": "expire",
+    "archive": "archive",
+    "restore": "edit",
+}
 _DROP_EMBEDDINGS = "DELETE FROM public.memory_embeddings WHERE memory_id = $1"
 _STORE_EMBEDDING = """
     INSERT INTO public.memory_embeddings
@@ -691,19 +698,9 @@ class PostgresMemoryStore:
             current = await self._writable(conn, ctx, memory_id)
             if expected_version is not None and current.version != expected_version:
                 raise MemoryConflict(current.version)
-            if current.kind == "knowledge":
-                raise MemoryForbidden
-            if signal == "useful":
-                changed = replace(current, feedback=current.feedback + 1)
-            elif signal == "wrong":
-                changed = replace(current, feedback=current.feedback - 1, status="archived")
-            else:
-                changed = replace(current, valid_until=now)
+            changed = apply_signal(current, signal, now)
             item = await self._save(conn, current, changed, now)
-            operation: LineageOperation = (
-                "reinforce" if signal == "useful" else "archive" if signal == "wrong" else "expire"
-            )
-            line = await self._record_edit(conn, ctx, item, operation, current, now)
+            line = await self._record_edit(conn, ctx, item, _LINEAGE[signal], current, now)
             if (
                 self._collect_evaluations
                 and signal == "wrong"

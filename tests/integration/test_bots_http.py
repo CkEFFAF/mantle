@@ -147,10 +147,11 @@ async def test_bot_http_journey(
             assert (await stranger.get(path)).status_code == 404
             assert (await stranger.get("/v1/bots")).json() == []
             changed = await owner.patch(
-                path, json={"version": 1, "name": "Scout II", "max_concurrent_runs": 2},
+                path, json={"version": 1, "name": "Scout II", "max_concurrent_runs": 2, "style": " 简短 "},
                 headers=headers,
             )  # fmt: skip
             assert changed.status_code == 200 and changed.json()["version"] == 2
+            assert changed.json()["style"] == "简短"
             stale = await owner.patch(path, json={"version": 1, "name": "x"}, headers=headers)
             assert stale.status_code == 409
             foreign = await stranger.patch(

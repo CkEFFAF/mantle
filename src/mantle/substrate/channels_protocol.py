@@ -14,7 +14,7 @@ from pydantic import Field, SecretStr, StrictBool, model_validator
 
 from mantle.core.tenancy import TenantContext
 
-from .inbox_protocol import PRIORITIES, Model, Notice, WorkspaceNotifications
+from .inbox_protocol import PRIORITIES, Model, Notice, NoticeKind, WorkspaceNotifications
 from .jobs_protocol import Job, JobDraft
 
 SEND = "notification.send"
@@ -144,6 +144,8 @@ class ChannelChange(Model):
     version: int = Field(ge=1, strict=True)
     enabled: StrictBool
     minimum: Minimum
+    kinds: tuple[NoticeKind, ...] | None = Field(default=None, min_length=1, max_length=32)
+    """Which events go to this channel. ``None`` sends them all."""
 
 
 class Proof(Model):
@@ -161,6 +163,7 @@ class Channel(Model):
     requested_at: datetime
     last_result: Result | None
     last_attempt: datetime | None
+    kinds: tuple[NoticeKind, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +179,7 @@ class ExternalRoute:
             channel.enabled
             and channel.verified_at is not None
             and PRIORITIES.index(notice.priority) >= PRIORITIES.index(channel.minimum)
+            and (channel.kinds is None or notice.kind in channel.kinds)
             and (self.kinds is None or channel.kind in self.kinds)
             and (ids is None or str(channel.id) in ids)
         )
@@ -224,6 +228,7 @@ class Outgoing:
     destination: ChannelTarget = field(repr=False)
     code: str | None = field(default=None, repr=False)
     notice: Notice | None = field(default=None, repr=False)
+    test: bool = False
 
 
 def proof(key: bytes, owner: UUID, channel: UUID, generation: int) -> str:
@@ -248,6 +253,19 @@ def send_job(owner: UUID, row: Channel, now: datetime, notice: UUID | None = Non
     )
 
 
+def trial_job(owner: UUID, row: Channel, now: datetime, attempt: UUID) -> JobDraft:
+    """One try: the person is watching, so a late repeat would only confuse."""
+    return JobDraft(
+        "interactive",
+        SEND,
+        now,
+        f"send-test:{owner}:{attempt}",
+        owner,
+        {"channel": str(row.id), "version": str(row.version), "test": str(attempt)},
+        max_attempts=1,
+    )
+
+
 def digest_job(owner: UUID, due: datetime) -> JobDraft:
     stamp = str(int(due.timestamp()))
     return JobDraft("background", MORNING, due, f"morning:{owner}:{stamp}", owner, {"due": stamp})
@@ -268,6 +286,10 @@ class ChannelStore(Protocol):
         raise NotImplementedError
 
     async def resend(self, ctx: TenantContext, key: UUID, now: datetime) -> Channel:
+        raise NotImplementedError
+
+    async def test(self, ctx: TenantContext, key: UUID, attempt: UUID, now: datetime) -> Channel:
+        """Queue one test message. The channel's result says how it went."""
         raise NotImplementedError
 
     async def update(self, ctx: TenantContext, key: UUID, body: ChannelChange) -> Channel:

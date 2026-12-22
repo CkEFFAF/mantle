@@ -21,6 +21,7 @@ from mantle.substrate.bots_protocol import (
     BotStore,
     TemplateNotFound,
     TemplateStore,
+    with_style,
 )
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
@@ -119,10 +120,16 @@ async def test_updates_are_versioned_and_pausing_is_an_event(stores: Stores) -> 
     )
     await stores.bots.create(ALICE, draft, now)
     renamed = await stores.bots.update(
-        ALICE, draft.id, BotChanges(name="Editor", max_concurrent_runs=5), 1, now
+        ALICE,
+        draft.id,
+        BotChanges(name="Editor", max_concurrent_runs=5, style="Short answers"),
+        1,
+        now,
     )
     assert (renamed.name, renamed.max_concurrent_runs, renamed.version) == ("Editor", 5, 2)
     assert renamed.model_profiles == draft.model_profiles
+    assert renamed.style == "Short answers"
+    assert with_style(renamed, "Be useful.").endswith("How to talk to the user: Short answers")
     with pytest.raises(BotConflict) as stale:
         await stores.bots.update(ALICE, draft.id, BotChanges(name="Old"), 1, now)
     assert stale.value.current == 2

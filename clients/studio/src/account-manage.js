@@ -12,6 +12,7 @@ const GRANTS = { pending_confirmation: '等你确认', active: '有效', rejecte
 const PERMISSIONS = { 'device.view': '查看', 'files.read': '读文件', 'files.write': '写文件', exec: '运行命令', relay: '中继', 'device.manage': '管理' };
 const TABS = [['info', '概览'], ['able', '能力'], ['folders', '目录'], ['share', '共享'], ['work', '活动']];
 
+export const volume = bytes => bytes >= 2 ** 30 ? (bytes / 2 ** 30).toFixed(1) + ' GB' : bytes >= 2 ** 20 ? Math.round(bytes / 2 ** 20) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
 export const duration = (from, to) => {
   const sec = Math.round((Date.parse(to) - Date.parse(from)) / 1000);
   if (!(sec >= 0)) return '';
@@ -252,8 +253,20 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
             ${s.current ? '<span class="amst running">当前</span>' : `<button type="button" class="btn sm2" data-drop-session="${s.id}">退出</button>`}</li>`), '没有有效会话。') +
           (rows.length > 1 ? '<div><button type="button" class="btn sm2 danger" data-drop-others>退出其他所有会话</button></div>' : '');
       },
+      async export() {
+        return none('打包成一个 zip：对话、记忆、资料库文件、Bot、科研、学习、日常数据和设置。不含密码、API 密钥和设备证书。') +
+          '<div><button type="button" class="btn primary sm2" data-export>导出并下载</button></div>';
+      },
+      async delete() {
+        LIVE.me = await API.get('/v1/me');
+        return LIVE.me.delete_after
+          ? `<p style="margin:0"><b>账号将在 ${time(LIVE.me.delete_after)} 删除。</b></p>${none('在那之前账号照常使用，随时可以撤销。')}<div><button type="button" class="btn primary sm2" data-keep>撤销删除</button></div>`
+          : none('你的对话、记忆、文件、Bot、科研、学习和日常数据都会删除，设备会断开。提交后有 7 天可以撤销，之后无法恢复。') +
+            '<div><button type="button" class="btn sm2" data-export>先导出一份数据</button></div>' +
+            `<form data-delete>${input(`输入用户名 ${esc(LIVE.me.username)} 确认`, 'username', 'autocomplete="off" required')}<div><button class="btn sm2 danger">删除账号</button></div></form>`;
+      },
     };
-    const ui = open({ password: '修改密码', factors: '通行密钥与两步验证', sessions: '已登录的会话' }[kind], anchor, null, () => views[kind]());
+    const ui = open({ password: '修改密码', factors: '通行密钥与两步验证', sessions: '已登录的会话', export: '导出全部数据', delete: '删除账号' }[kind], anchor, null, () => views[kind]());
     const signedOn = reply => { if (reply?.csrf_token) LIVE.csrf = reply.csrf_token; if (reply?.recovery_codes?.length) once = codesBox(reply.recovery_codes); refresh(); void ui.load() };
     ui.body.addEventListener('submit', async e => {
       e.preventDefault();
@@ -268,6 +281,15 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
       } else if (form.matches('[data-totp]')) {
         const reply = await ui.act(() => API.post('/v1/me/totp/confirm', { code: get('code') }), { 401: '数字不对，请等下一组再试。', 422: '数字不对，请等下一组再试。' });
         if (reply && ui.alive()) { seed = null; signedOn(reply) }
+      } else if (form.matches('[data-delete]')) {
+        const reply = await ui.act(async () => {
+          try { return await API.post('/v1/me/delete', { username: get('username') }) }
+          catch (error) {
+            if (error.status === 409) error.say = error.details?.reason === 'group_owner' ? '你是某个群组唯一的群主，请先把群主交给别人。' : '你是唯一的管理员，请先让另一个人成为管理员。';
+            throw error;
+          }
+        }, { 422: '用户名不对。' });
+        if (reply && ui.alive()) { LIVE.me = { ...LIVE.me, delete_after: reply.delete_after }; refresh(); void ui.load() }
       }
     });
     ui.body.addEventListener('click', async e => {
@@ -282,6 +304,17 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
       if ('dropTotp' in d) return remove('/v1/me/totp', '停用验证器？之后登录只需要密码。');
       if (d.dropSession) return remove('/v1/me/sessions/' + d.dropSession);
       if ('dropOthers' in d) return remove('/v1/me/sessions?keep_current=true', '退出其他所有会话？');
+      if ('export' in d) {
+        // The check asks for the password when needed; the download itself is a plain link the browser saves to disk.
+        const size = await ui.act(() => API.get('/v1/me/export/size'));
+        if (!size || !ui.alive()) return;
+        const link = Object.assign(document.createElement('a'), { href: '/v1/me/export', download: '' });
+        document.body.append(link); link.click(); link.remove();
+        return toast(size.files ? `开始下载：${size.files} 个文件，约 ${volume(size.bytes)}，另加全部记录` : '开始下载');
+      }
+      if ('keep' in d && await ui.act(async () => { await API.post('/v1/me/delete/cancel'); return true }) && ui.alive()) {
+        LIVE.me = { ...LIVE.me, delete_after: null }; toast('已撤销，账号会保留'); refresh(); return void ui.load();
+      }
       if ('addTotp' in d) { const made = await ui.act(() => API.post('/v1/me/totp')); if (made && ui.alive()) { seed = made; void ui.load() } }
       if ('codes' in d) { const made = await ui.act(() => API.post('/v1/me/recovery-codes')); if (made && ui.alive()) { once = codesBox(made.recovery_codes); void ui.load() } }
     });

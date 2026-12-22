@@ -39,6 +39,7 @@ from .realtime import install as install_realtime
 from .realtime import run_realtime
 from .routes import (
     account,
+    account_data,
     actions,
     admin,
     agents,
@@ -348,6 +349,7 @@ def create_app(
         )
         login.install(app, clock=clock, ids=next_id, mailer=mailer, metrics=observed)
         account.install(app)
+        account_data.install(app)
         recovery.install(app, clock=clock, ids=next_id, mailer=mailer, public_url=config.public_url)
         mfa.install(app, clock=clock, ids=next_id)
         step_up.install(app)

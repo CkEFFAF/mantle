@@ -1,6 +1,6 @@
 import {
   accountEdit, accountValid, cloudUrl, limitEdit, modelClient, modelValid,
-  monthlyLimits, problem, providers, simpleChat, statusText, uuid,
+  monthlyLimits, problem, providers, simpleRoute, statusText, uuid,
 } from './model-accounts.js';
 
 const namedSites = ['Kimi','阿里云百炼','智谱','SiliconFlow','火山引擎'];
@@ -18,7 +18,19 @@ const pricing = card => {
     .map(w=>windows[w.kind] + ' · ' + w.percent_used + '%').join(' / ') || '暂无额度数据';
 };
 const button = (action, text, extra='') => `<button type="button" class="btn sm2" data-model="${action}" ${extra}>${text}</button>`;
-const pending = (name, text='待定') => `<label class="v5f"><span>${name}</span><input class="field" disabled value="${text}"></label>`;
+// Bots, workspaces and spending limits refer to the first five by name. The rest are
+// used by the gateway itself in the background.
+const purposes = [
+  ['chat','聊天与日常','对话、批注回复、论文精读'],
+  ['reasoning','质量优先','供 Bot 和工作面选用'],
+  ['fast','省钱 / 快速','供 Bot 和工作面选用'],
+  ['long-context','长上下文','供 Bot 和工作面选用'],
+  ['vision','图像','供 Bot 和工作面选用'],
+  ['summarize','摘要与整理','压缩长对话、整理经过'],
+  ['distill','记忆提取','从对话中提炼记忆'],
+  ['classify','判断分类','选择由哪个 Bot 接手'],
+];
+const pending = (name, text) => `<label class="v5f"><span>${name}</span><input class="field" disabled value="${text}"></label>`;
 
 export function mountModels(ctx) {
   const {root, owner, cache, live, esc, av, mgH, ic} = ctx;
@@ -145,24 +157,50 @@ export function mountModels(ctx) {
   const choices = () => catalog.filter(m => m.enabled &&
     accounts.some(a=>a.id===m.account_id && a.adapter===m.adapter));
   function uses() {
-    const route = profiles?.find(p => p.profile === 'chat');
     const options = choices();
-    const current = simpleChat(route) ? options.findIndex(m => m.account_id === route?.bindings[0]?.account_id &&
-      m.model === route.bindings[0].model) : -1;
-    const canChange = profiles && simpleChat(route) && options.length && (!route || current !== -1);
-    const label = !profiles ? '读取失败' : !simpleChat(route) ? '高级路由' : route ? '已绑定模型不可用' : '沿用默认';
-    const chat = `<label class="v6u"><span>聊天与日常</span><select class="field" data-chat-default ${canChange?'':'disabled'}>
-      <option value="" disabled ${current<0?'selected':''}>${label}</option>
-      ${options.map((m,i)=>`<option value="${i}" ${i===current?'selected':''}>${esc(accounts.find(a=>a.id===m.account_id).label)} · ${esc(m.model)}</option>`).join('')}
-    </select></label>`;
-    return '<div class="v6use">'+chat+['质量优先','长上下文 / 图像','省钱 · 本地','记忆检索（嵌入）','朗读']
-      .map(t=>`<label class="v6u"><span>${t}</span><select class="field" disabled><option>用途映射待定</option></select></label>`).join('')+'</div>';
+    const same = (m,b) => m.account_id === b?.account_id && m.model === b?.model;
+    return '<div class="v6use">'+purposes.map(([key,name,hint])=>{
+      const route = profiles?.find(p => p.profile === key), plain = simpleRoute(route);
+      const slots = plain && route ? route.bindings : [];
+      const lost = slots.some(b => !options.some(m => same(m,b)));
+      const off = !profiles || !plain || !options.length ? 'disabled' : '';
+      const pick = (slot,first) => {
+        const bound = slots[slot], at = options.findIndex(m => same(m,bound));
+        return `<select class="field" data-use="${key}" data-slot="${slot}" aria-label="${name}${slot?' · 备用':''}" ${off}>
+          <option value="" ${bound?'':'selected'}>${first}</option>
+          ${bound && at<0?`<option value="keep" selected disabled>${esc(bound.model)}（不可用）</option>`:''}
+          ${options.map((m,i)=>`<option value="${i}" ${bound && i===at?'selected':''}>${esc(accounts.find(a=>a.id===m.account_id).label)} · ${esc(m.model)}</option>`).join('')}</select>`;
+      };
+      return `<div class="v6u"><span>${name}</span>${pick(0,!profiles?'读取失败':!plain?'高级路由（多个模型或带条件）':!options.length?'没有可用模型':'自动选择')}
+        ${slots.length?pick(1,'不设备用'):''}<small class="muted">${lost?'所选模型已停用或移除，请重新选择。':hint}</small></div>`;
+    }).join('')+'</div>';
+  }
+  async function setUse(select) {
+    const key = select.dataset.use, slot = Number(select.dataset.slot);
+    const route = profiles.find(p => p.profile === key), options = choices();
+    if (!simpleRoute(route) || drawer) return render();
+    const next = (route?.bindings || []).map(b => ({account_id:b.account_id, model:b.model}));
+    const chosen = select.value === '' ? null : options[Number(select.value)];
+    if (select.value !== '' && !chosen) return render();
+    if (chosen) next[slot] = {account_id:chosen.account_id, model:chosen.model};
+    else next.splice(slot,slot ? 1 : 2);
+    const twice = next.length === 2 && next[0].account_id === next[1].account_id && next[0].model === next[1].model;
+    if (twice) next.pop();
+    const name = purposes.find(p => p[0] === key)[1];
+    await exclusive(async () => {
+      select.disabled = true;
+      try {
+        if (next.length) await api.write('PUT','/v1/routing/'+key,{bindings:next, ...(route ? {version:route.version} : {})});
+        else if (route) await api.write('DELETE','/v1/routing/'+key);
+        await load(next.length ? (twice ? '备用与主模型相同，只保留了主模型。' : '已保存「'+name+'」的模型。') : '「'+name+'」已改回自动选择。');
+      } catch (err) {
+        if (active()) render();
+        throw err;
+      }
+    });
   }
 
   function card(a, index) {
-    if (a.pending) return `<div class="v6card" aria-disabled="true">
-      <div class="v6h"><span class="v6logo teal">音</span><b>语音 API</b><span class="v6st"><i></i>待定</span></div>
-      <p class="small muted">网关尚未提供语音服务配置接口。</p></div>`;
     const [,logo,tone] = providers[a.adapter], models = accountModels(a);
     const state = a.status === 'ok' ? 'on' : ['invalid','unreachable'].includes(a.status) ? 'bad' : '';
     const url = cloudUrl(a.base_url || providers[a.adapter][3]);
@@ -176,7 +214,7 @@ export function mountModels(ctx) {
       <dl class="v6kv"><dt>Base URL</dt><dd>${esc(url || (a.id?'地址已隐藏':'自填 HTTPS 地址'))}</dd>
       ${a.id?`<dt>API Key</dt><dd class="mono">${esc(shownHint(a.masked_hint))}</dd>
         <dt>模型</dt><dd>${models.filter(m=>m.enabled).length} / ${models.length} 个启用</dd>
-        <dt>用途</dt><dd>${esc(inUse(a).join('、') || (profiles?'未指定路由':'暂无数据'))}</dd>`:
+        <dt>用途</dt><dd>${esc(inUse(a).map(key => purposes.find(p => p[0] === key)?.[1] || key).join('、') || (profiles?'未指定路由':'暂无数据'))}</dd>`:
         '<dt>模型</dt><dd class="muted">配置后获取模型列表</dd>'}</dl>
       ${note?`<p class="v6note small">${esc(note)}</p>`:''}
       <div class="v6f">${a.id?`<span class="small muted">${esc(a.kind==='instance'?'实例共享 · 只读':spend)}</span>
@@ -193,7 +231,7 @@ export function mountModels(ctx) {
   }
   function cloudCards() {
     return accounts.concat(presets.filter(p=>!accounts.some(a=>a.kind==='user' && a.adapter===p.adapter &&
-      (p.adapter!=='openai_compat' || a.label===p.label))), {pending:true});
+      (p.adapter!=='openai_compat' || a.label===p.label))));
   }
   function render(note='') {
     if (!active()) return;
@@ -230,7 +268,7 @@ export function mountModels(ctx) {
     const el = showDrawer(anchor, '本地模型 · ' + device.name,
       pending('类型',text) + pending('运行在哪台设备',esc(device.name)) +
       pending('Base URL','设备端管理') + pending('默认模型','设备端管理') +
-      '<p class="small muted">网关经设备连接调用本地模型。地址和模型名仅在设备端配置，网页读写接口待定。检测到程序仅表示已安装。</p>',
+      '<p class="small muted">网关经设备连接调用本地模型，地址和模型名在设备端配置。检测到程序仅表示已安装。</p>',
       button('cancel','关闭'));
     el.onclick = e => { if (e.target.closest('[data-model=cancel]')) close(true) };
   }
@@ -249,7 +287,8 @@ export function mountModels(ctx) {
         ${Object.entries(captions).filter(([key])=>info[key]===true).map(([,name])=>
           `<span class="v6cap c-${name}">${name}</span>`).join('')}
         ${info.context_window ? `<span class="v6cap">上下文 ${esc(info.context_window)}</span>` : ''}
-        ${known?'':'<span class="small muted">待管理员登记</span>'}</span></div></div>`;
+        ${known?'':`<span class="small muted">${live.me?.is_admin?'':'待管理员登记'}</span>`}</span></div>
+        ${!known && live.me?.is_admin?`<button type="button" class="btn sm2" data-register="${i-registered.length}">登记</button>`:''}</div>`;
     }).join('') || '<div class="v6m small muted">暂无匹配模型</div>';
   }
   async function probe(a) {
@@ -288,15 +327,14 @@ export function mountModels(ctx) {
        <small class="muted">${a.base_url&&!url?'原地址已隐藏。更改地址须重新输入密钥。':a.adapter==='openai_compat'?'填写服务商提供的 HTTPS 地址。':'留空使用官方默认地址。'}</small></label>
        ${own?`<label class="v5f"><span>API Key</span><input name="apiKey" class="field" type="password" autocomplete="new-password" placeholder="${existing?'已配置，留空保持原值':'粘贴 API Key'}"><small class="muted">密钥由网关加密保存。更换地址时须重新输入。</small></label>`:
           '<span class="small muted">实例共享账号。连接由管理员管理，模型开关只影响自己。</span>'}
-       <div class="v6row2">${pending('默认模型','测试使用模型列表')}
        ${limit?`<label class="v5f"><span>月度上限 · ${limit.unit.toUpperCase()}</span><input class="field" name="amount" inputmode="decimal" value="${esc(limit.amount)}"><small class="muted">达到上限时${actions[limit.action] || '沿用现有规则'}</small></label>`:
-          pending('月度上限',!limits?'读取失败':monthly.length?'在用量中管理':'未设单独上限')}</div>
+          pending('月度上限',!limits?'读取失败':monthly.length?'在用量中管理':'未设单独上限')}
        ${a.adapter==='deepseek'?pending('计价时段',esc(meter||'网关计价')):''}
        ${a.adapter==='opencode_go'?pending('额度窗口',esc(meter||'暂无额度数据')):''}
-       <label class="v5f"><span>备注（可选）</span><textarea class="kta" rows="2" disabled placeholder="待定"></textarea></label>
+       <label class="v5f"><span>备注（可选）</span><textarea name="note" class="kta" rows="2" maxlength="500" ${disabled} placeholder="例如：实验室共用，月底结算">${esc(a.note||'')}</textarea></label>
        ${existing?`${own?`<div class="v6btns">${button('test',ic('play',13)+' 测试连接')}${button('list',ic('upload',13)+' 获取模型列表')}</div>`:''}
        <div class="v6mh"><b class="small">管理模型</b><label class="ksearch">${ic('searchS',12)}<input name="filter" type="search" placeholder="搜索模型 ID 或名称"></label></div>
-       <div class="v6ms"></div>
+       <div class="v6ms"></div><div data-register-form></div>
        <div class="v5f"><span>谁在用</span><div class="v5tags">${ownBots(a).map(b=>`<span class="pill2">${esc(b.name)}</span>`).join('') || '<span class="small muted">暂无直接绑定的 Bot</span>'}</div></div>`:
          '<small class="muted">保存后将由网关测试连接并读取模型列表。</small>'}
        <div class="v5f" data-confirm hidden>
@@ -318,7 +356,7 @@ export function mountModels(ctx) {
       if (existing) modelList(a,el.querySelector('.v6ms'),field('filter').value);
     }
     list();
-    const edits = () => accountEdit(a,field('label').value,field('endpoint').value,field('apiKey').value);
+    const edits = () => accountEdit(a,field('label').value,field('endpoint').value,field('apiKey').value,field('note').value);
     async function apply(action) {
       if (!own || !active() || drawer?.el !== el) return;
       if (requested && requested !== action) { clearProof(); return say('请重新确认本次操作。') }
@@ -353,6 +391,7 @@ export function mountModels(ctx) {
           if (!accountValid(saved) || saved.kind!=='user' || saved.adapter!==a.adapter ||
               (existing && (saved.id!==a.id || saved.version<=a.version)) ||
               (edit.body.label && saved.label!==edit.body.label) ||
+              (edit.body.note!==undefined && saved.note!==edit.body.note) ||
               (edit.body.base_url && cloudUrl(saved.base_url)!==edit.body.base_url)) throw Error();
           committed = true;
           field('apiKey').value = '';
@@ -396,9 +435,46 @@ export function mountModels(ctx) {
         if (!el.querySelector('[data-model=save]')?.disabled) say('');
       }
     };
+    // Only an administrator sees this. The catalog is shared by every user of the instance.
+    function registerForm(name) {
+      const holder = el.querySelector('[data-register-form]');
+      holder.innerHTML = `<div class="v5f" data-entry="${esc(name)}"><b class="small">登记 ${esc(name)}</b>
+        <div class="v5tags">${Object.entries(captions).map(([key,text])=>`<label class="v5ck"><input type="checkbox" name="cap" value="${key}"
+          ${key==='tools'||key==='json'?'checked':''}>支持${text}</label>`).join('')}</div>
+        <label class="v5f"><span>上下文长度（token，可选）</span><input class="field" name="window" inputmode="numeric" placeholder="例如 128000"></label>
+        <small class="muted">登记后，这个实例的所有用户都能使用此模型。请按服务商的说明勾选。</small>
+        <div class="v6btns">${button('register','确认登记')}${button('register-close','取消')}</div></div>`;
+      holder.scrollIntoView({block:'nearest'});
+    }
+    async function register() {
+      const entry = el.querySelector('[data-entry]'), name = entry.dataset.entry;
+      const size = entry.querySelector('[name=window]').value.trim();
+      if (size && !(/^\d+$/.test(size) && +size >= 1024 && +size <= 2000000)) return say('上下文长度应为 1024 至 2000000 的整数。');
+      const body = Object.fromEntries([...entry.querySelectorAll('[name=cap]')].map(c=>[c.value,c.checked]));
+      if (size) body.context_window = Number(size);
+      const path = '/admin/v1/models/'+a.adapter+'/'+encodeURIComponent(name);
+      try { await api.write('PUT',path,body) }
+      catch (err) {
+        if (!err.verify) throw err;
+        if (!await ctx.stepUp() || !active() || drawer?.el !== el) return say('已取消验证，没有登记。');
+        await api.write('PUT',path,body);
+      }
+      catalog = (await api.get('/v1/models')).filter(modelValid);
+      entry.remove();
+      say('已登记 '+name+'。');
+      list();
+      render();
+    }
     el.onclick = e => {
+      const wanted = e.target.closest('[data-register]');
+      if (wanted && !busy) {
+        const known = accountModels(a);
+        return registerForm((probes.get(a.id) || []).filter(id=>!known.some(m=>m.model===id))[Number(wanted.dataset.register)]);
+      }
       const action = e.target.closest('[data-model]')?.dataset.model;
       if (busy || !action) return;
+      if (action==='register-close') return el.querySelector('[data-register-form]').replaceChildren();
+      if (action==='register') return void exclusive(register);
       if (action==='cancel') return close(true);
       if (action==='factor') {
         code = !code;
@@ -470,24 +546,8 @@ export function mountModels(ctx) {
     }
   };
   root.onchange = e => {
-    const select = e.target.closest('[data-chat-default]');
-    if (!select || busy || !profiles || select.value==='') return;
-    const chat = profiles.find(p=>p.profile==='chat');
-    const model = choices()[Number(select.value)];
-    if (!model || !simpleChat(chat) || drawer || !confirm('更改个人聊天默认模型？已有工作面和 Bot 的单独设置将保留。'))
-      return render();
-    void exclusive(async () => {
-      select.disabled = true;
-      const body = {bindings:[{account_id:model.account_id, model:model.model}]};
-      if (chat) body.version = chat.version;
-      try {
-        await api.write('PUT','/v1/routing/chat',body);
-        await load('已保存聊天默认模型。');
-      } catch (err) {
-        if (active()) render();
-        throw err;
-      }
-    });
+    const select = e.target.closest('[data-use]');
+    if (select && !busy && profiles) void setUse(select);
   };
   void load('', false);
   return detach;

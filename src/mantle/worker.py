@@ -25,6 +25,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.evals.longmem import run_weekly
 from mantle.evals.personal import run_personal
 from mantle.evaluate import rank_sessions
+from mantle.files.account_purge import purge_accounts
 from mantle.files.documents import Documents
 from mantle.files.objects import Staging, backend
 from mantle.files.office_preview import convert
@@ -38,7 +39,11 @@ from mantle.models.protocol import ProviderUnavailable
 from mantle.ops.jobs import JobHandled, JobRescheduled, Worker
 from mantle.ops.timers import MAINTAIN_EVENTS, PURGE_AUTH, PURGE_CONTEXT, Timers
 from mantle.ops.worker import run_worker, wait_for_work
-from mantle.substrate.auth import PostgresAuthStore, PostgresNightSchedule
+from mantle.substrate.auth import (
+    PostgresAccountClosure,
+    PostgresAuthStore,
+    PostgresNightSchedule,
+)
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.channels import PostgresChannelStore
 from mantle.substrate.channels_protocol import MORNING, SEND
@@ -570,6 +575,7 @@ async def _run(config: Settings) -> None:
                 kinds.append(PURGE_CONTEXT)
             queue = PostgresJobQueue(database, kinds=tuple(kinds))
             auth = PostgresAuthStore(database)
+            closure = PostgresAccountClosure(database, PostgresEventLog(database, clock))
             worker = Worker(queue, clock)
             if encoder is not None:
                 usage = PostgresUsageStore(database, PostgresEventLog(database, clock))
@@ -580,6 +586,7 @@ async def _run(config: Settings) -> None:
             @worker.job_handler(PURGE_AUTH)
             async def purge_auth(_job: Job) -> None:
                 await auth.purge_expired(clock.now())
+                await purge_accounts(closure, backend(config), clock)
 
             @worker.job_handler(MAINTAIN_EVENTS)
             async def maintain_events(_job: Job) -> None:

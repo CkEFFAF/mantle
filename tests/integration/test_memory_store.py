@@ -495,6 +495,14 @@ async def test_recall_ranks_by_text_vector_and_scope(stores: Stores) -> None:
     assert after == []
     wrong = await stores.memory.feedback(WRITER, cpu, "wrong", now)
     assert wrong.status == "archived" and wrong.feedback == -1
+    with pytest.raises(MemoryConflict):
+        await stores.memory.feedback(WRITER, cpu, "archive", now)
+    back = await stores.memory.feedback(WRITER, cpu, "restore", now)
+    assert (back.status, back.feedback, back.statement_at) == ("active", -1, now)
+    kept = await stores.memory.feedback(WRITER, cpu, "archive", now)
+    assert kept.status == "archived" and kept.feedback == -1
+    archived = await stores.memory.browse(WRITER, MemoryBrowse(at=now, status="archived"))
+    assert [item.id for item in archived] == [cpu]
 
 
 async def test_writer_prefers_vector_neighbors_with_text_as_a_fallback(stores: Stores) -> None:

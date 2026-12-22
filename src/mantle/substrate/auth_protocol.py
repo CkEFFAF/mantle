@@ -218,6 +218,7 @@ class AccountProfile:
     mfa_enabled: bool
     locale: str | None
     time_zone: str | None
+    delete_after: datetime | None = None
 
 
 class ProfileChanges(TypedDict, total=False):
@@ -243,6 +244,25 @@ class AccountStore(Protocol):
     async def revoke_all_sessions(
         self, user_id: UUID, now: datetime, *, keep: UUID | None = None
     ) -> int: ...
+
+
+type ClosureOutcome = Literal["scheduled", "last_admin", "group_owner", "unavailable"]
+
+
+class AccountClosureStore(Protocol):
+    """Deletion waits, so a mistake or a stolen session can be undone."""
+
+    async def request(self, ctx: TenantContext, at: datetime, now: datetime) -> ClosureOutcome: ...
+
+    async def cancel(self, ctx: TenantContext, now: datetime) -> bool: ...
+
+    async def due(self, now: datetime) -> list[UUID]: ...
+
+    async def close(self, user_id: UUID, now: datetime) -> list[str]:
+        """Sign the account out for good and return the hashes of its stored files."""
+
+    async def purge(self, user_id: UUID, now: datetime) -> None:
+        """Remove every row the account owns, then the account itself."""
 
 
 class LoginStore(Protocol):
@@ -579,7 +599,9 @@ class TokenStore(Protocol):
     ) -> None: ...
 
 
-type ManagementAction = Literal["approve", "suspend", "reactivate", "delete", "reset_mfa"]
+type ManagementAction = Literal[
+    "approve", "suspend", "reactivate", "delete", "reset_mfa", "promote", "demote"
+]
 type ManagementRejection = Literal[
     "unauthenticated",
     "forbidden",
@@ -616,9 +638,16 @@ class ManagedUser:
     approved_at: datetime | None
     mfa_enabled: bool
     deleted_at: datetime | None = None
+    last_seen_at: datetime | None = None
+    """When any of the user's sessions was last used, to the nearest few minutes."""
 
     @classmethod
-    def from_account(cls, user: UserRecord, deleted_at: datetime | None = None) -> "ManagedUser":
+    def from_account(
+        cls,
+        user: UserRecord,
+        deleted_at: datetime | None = None,
+        last_seen_at: datetime | None = None,
+    ) -> "ManagedUser":
         return cls(
             user.id,
             user.username,
@@ -630,6 +659,7 @@ class ManagedUser:
             user.approved_at,
             user.mfa_enabled,
             deleted_at,
+            last_seen_at,
         )
 
 
@@ -638,12 +668,16 @@ class AccountChange:
     status: UserStatus
     event: str
     retire_access: bool = False
+    is_admin: bool = False
 
 
-def check_managed_user(user: UserRecord | None) -> UserRecord:
+def check_managed_user(
+    user: UserRecord | None, actor: UUID | None = None, action: ManagementAction | None = None
+) -> UserRecord:
+    """Administrators are off limits, except that another one may take the role away."""
     if user is None or user.status == "deleted":
         raise ManagementDenied("not_found")
-    if user.is_admin:
+    if user.is_admin and (action != "demote" or user.id == actor):
         raise ManagementDenied("forbidden")
     return user
 
@@ -656,6 +690,10 @@ def account_change(user: UserRecord, action: ManagementAction) -> AccountChange:
             return AccountChange("suspended", "user.suspended", retire_access=True)
         case "reactivate" if user.status == "suspended":
             return AccountChange("active", "user.reactivated")
+        case "promote" if user.status == "active" and not user.is_admin:
+            return AccountChange("active", "user.promoted", is_admin=True)
+        case "demote" if user.is_admin:
+            return AccountChange(user.status, "user.demoted")
         case "delete":
             return AccountChange("deleted", "user.deleted", retire_access=True)
         case "reset_mfa" if user.status == "active" and user.mfa_enabled:

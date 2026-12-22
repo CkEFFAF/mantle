@@ -107,7 +107,7 @@ async def test_provider_check_sets_the_account_status(
 
             assert (await stranger.post(check, headers=stranger_headers)).status_code == 404
             path = f"/v1/providers/{account['id']}"
-            edit = {"version": listed[0]["version"], "label": "Updated simulator"}
+            edit = {"version": listed[0]["version"], "label": "Updated simulator", "note": "Lab"}
             assert (await owner.patch(path, json=edit)).status_code == 403
             assert (
                 await stranger.patch(path, headers=stranger_headers, json=edit)
@@ -119,7 +119,7 @@ async def test_provider_check_sets_the_account_status(
             assert (await owner.patch(path, headers=headers, json=edit)).status_code == 409
             reread = (await owner.get("/v1/providers")).json()
             assert reread == [renamed.json()]
-            assert reread[0]["label"] == edit["label"]
+            assert reread[0]["label"] == edit["label"] and reread[0]["note"] == "Lab"
             assert reread[0]["version"] == listed[0]["version"] + 1
             for field in ("adapter", "base_url", "masked_hint", "allowed", "kind"):
                 assert reread[0][field] == listed[0][field]

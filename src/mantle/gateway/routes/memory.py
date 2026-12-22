@@ -640,6 +640,7 @@ async def access_page(
     q: Annotated[str, Query(max_length=200)] = "",
     kind: MemoryKind | None = None,
     tier: MemoryTier | None = None,
+    status: Literal["active", "archived"] = "active",
     cursor: Annotated[str | None, Query(max_length=256)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 40,
 ) -> AccessPage:
@@ -684,6 +685,7 @@ async def access_page(
                 text=q.strip(),
                 kind=kind,
                 tier=tier,
+                status=status,
                 before=_before(cursor) if cursor else None,
                 limit=limit + 1,
             ),

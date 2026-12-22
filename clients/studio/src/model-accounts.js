@@ -82,7 +82,7 @@ export function cloudUrl(raw) {
     return url.href.replace(/\/+$/, '');
   } catch { return '' }
 }
-export function accountEdit(a, label, url, secret) {
+export function accountEdit(a, label, url, secret, note=a.note || '') {
   const existing = !!a.id;
   if (existing && (a.kind !== 'user' || !accountValid(a))) return {error:'仅可配置自己的供应商。'};
   label = label.trim();
@@ -99,6 +99,7 @@ export function accountEdit(a, label, url, secret) {
   if (label !== a.label || !existing) body.label = label;
   if (changing || (!existing && next)) body.base_url = endpoint;
   if (credential) body.credential = credential;
+  if (note.trim() !== (a.note || '')) body.note = note.trim();
   return {body:existing && Object.keys(body).length === 1 ? null : body};
 }
 
@@ -115,15 +116,14 @@ export function limitEdit(limit, value) {
   return {body:{label,target,period,unit,action,switch_profile,version,amount:value}};
 }
 
-// Only replace a simple chat default. Editing a multi-binding or conditional
-// route from a single select would silently discard fallbacks or restrictions.
-export function simpleChat(profile) {
+// The page edits a main model and one backup. A longer or conditional route stays
+// read-only here, because saving it would silently discard fallbacks or restrictions.
+export function simpleRoute(profile) {
   if (!profile) return true;
-  if (!revision(profile.version) || profile.bindings?.length !== 1) return false;
-  const c = profile.bindings[0].conditions || {};
-  return Object.entries(c).every(([key,value]) => {
+  if (!revision(profile.version) || ![1,2].includes(profile.bindings?.length)) return false;
+  return profile.bindings.every(b => Object.entries(b.conditions || {}).every(([key,value]) => {
     if (['capabilities','projects'].includes(key)) return Array.isArray(value) && !value.length;
     if (key === 'avoid_peak') return value === false;
     return ['max_cost_per_call','min_quota_headroom'].includes(key) && value === null;
-  });
+  }));
 }

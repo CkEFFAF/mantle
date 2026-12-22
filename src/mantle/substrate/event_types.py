@@ -237,7 +237,7 @@ class _MemoryPayload(_UserPayload):
     kind: Literal[
         "fact", "preference", "decision", "procedure", "result", "todo", "profile", "knowledge"
     ]
-    signal: Literal["useful", "wrong", "stale"] | None = None
+    signal: Literal["useful", "wrong", "stale", "archive", "restore"] | None = None
 
 
 class _MemoryReadPayload(_UserPayload):
@@ -447,8 +447,12 @@ _EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
         "user.approved": _UserPayload,
         "user.suspended": _UserPayload,
         "user.reactivated": _UserPayload,
+        "user.promoted": _UserPayload,
+        "user.demoted": _UserPayload,
         "user.mfa_reset": _UserPayload,
         "user.deleted": _UserPayload,
+        "user.deletion_requested": _UserPayload,
+        "user.deletion_cancelled": _UserPayload,
         "login.succeeded": _LoginPayload,
         "login.failed": _AccessPayload,
         "account.locked": _AccessPayload,

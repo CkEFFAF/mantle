@@ -49,7 +49,7 @@ _SCOPE = """
 _COLUMNS = """id, slug, name, avatar_color, role, instructions, scope_id, projects, publishes,
       sidebar, permission_mode, notify, model_profiles, tools, max_concurrent_runs,
       night_policy, status, version, created_at, updated_at, home_device, allowed_devices,
-      executor"""
+      executor, style"""
 # Backup rehearsals seed bots in pre-0076 databases too. The returned row
 # carries the schema's own execution column and _bot handles either spelling.
 _INSERT = """
@@ -82,7 +82,7 @@ _UPDATE = f"""
     UPDATE public.bots SET
       name = $3, avatar_color = $4, instructions = $5, projects = $6, model_profiles = $7,
       permission_mode = $8, notify = $9, max_concurrent_runs = $10, night_policy = $11,
-      home_device = $12, allowed_devices = $13, status = $14, executor = $16, tools = $17,
+      home_device = $12, allowed_devices = $13, status = $14, executor = $16, tools = $17, style = $18,
       version = version + 1, updated_at = $15
     WHERE id = $1 AND version = $2
     RETURNING {_COLUMNS}
@@ -141,6 +141,7 @@ def _bot(row: asyncpg.Record) -> Bot:
         allowed_devices=list(row["allowed_devices"]),
         skills=_BINDINGS.validate_python(_json(row.get("skills")) or ()),
         runtime=to_runtime(cast(JsonObject, _json(row.get("executor", row.get("runtime"))))),
+        style=row.get("style") or "",
     )
 
 
@@ -286,6 +287,7 @@ class PostgresBotStore:
                 now,
                 to_executor(merged.runtime),
                 merged.tools,
+                merged.style,
             )
             if row is None:
                 raise BotConflict(current.version)

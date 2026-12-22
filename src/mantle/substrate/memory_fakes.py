@@ -28,6 +28,7 @@ from .memory_protocol import (
     RecallQuery,
     ScoredMemory,
     Signal,
+    apply_signal,
     in_scopes,
     memory_event,
     score,
@@ -319,14 +320,7 @@ class InMemoryMemoryStore:
             current = self._writable(ctx, memory_id)
             if expected_version is not None and current.version != expected_version:
                 raise MemoryConflict(current.version)
-            if current.kind == "knowledge":
-                raise MemoryForbidden
-            if signal == "useful":
-                changed = replace(current, feedback=current.feedback + 1)
-            elif signal == "wrong":
-                changed = replace(current, feedback=current.feedback - 1, status="archived")
-            else:
-                changed = replace(current, valid_until=now)
+            changed = apply_signal(current, signal, now)
             item = self._replace(unit, current, changed, now)
             self._events._append(unit, memory_event(ctx, item, "memory.feedback", signal=signal))
             return item

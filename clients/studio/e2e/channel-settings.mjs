@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
-import {setImmediate as settle} from 'node:timers/promises';
+import {setImmediate as settle, setTimeout as wait} from 'node:timers/promises';
 
 const {JSDOM}=createRequire(new URL('../../web/package.json',import.meta.url))('jsdom');
 const dom=new JSDOM('<main></main>',{runScripts:'outside-only',url:'https://mantle.invalid/studio/'});
@@ -19,6 +19,7 @@ const prefs={version:4,channels:{in_app:true,minimum:'low'},digest:{enabled:fals
   quiet_hours:{enabled:true,start:'23:00',end:'07:00',time_zone:'Asia/Shanghai'}};
 const config={items:[],schedule:null,smtp:false,relay:false,application_key:null};
 const ws={id:id(5),title:'科研',version:2,settings:{'budget.daily_cents':23}};
+let result='sent';
 let account=uid, fail=null, renew=false, swap=false, hold, activeWorkspace=null;
 const writes=[],unknown=[];
 const error=status=>Object.assign(Error('untrusted failure details'),{status});
@@ -42,6 +43,7 @@ const API={
       config.items=[{id:cid,name:body.name,kind:body.kind,enabled:false,minimum:body.minimum,version:1,verified_at:null}];
       return config.items[0];
     }
+    if (path===endpoint+'/'+cid+'/test') {c.last_result=result;return {...c,last_result:null}}
     if (path===endpoint+'/'+cid+'/resend') {c.version++;return c}
     if (path===endpoint+'/'+cid+'/verify') return Object.assign(c,{version:c.version+1,verified_at:'2026-01-02T10:00:00Z',enabled:true});
     if (path===endpoint+'/'+cid) return Object.assign(c,body,{version:c.version+1});
@@ -120,7 +122,29 @@ await action('edit');
 set('minimum','urgent');
 await click('[name=enabled]');
 await submit('change');
-assert.deepEqual(writes.at(-1),['PATCH',endpoint+'/'+cid,{enabled:false,version:3,minimum:'urgent'}]);
+assert.deepEqual(writes.at(-1),['PATCH',endpoint+'/'+cid,{enabled:false,version:3,minimum:'urgent',kinds:null}]);
+await action('edit');
+for (const box of main.querySelectorAll('[name=event]')) box.checked=false;
+const before=writes.length;
+await submit('change');
+assert.equal(writes.length,before);
+assert.match(main.textContent,/至少选择一类/);
+await click('[name=event][value="task.failed"]');
+await submit('change');
+assert.deepEqual([...writes.at(-1)[2].kinds],['task.failed']);
+assert.match(main.textContent,/1 类事件/);
+await action('edit');
+assert.equal(main.querySelectorAll('[name=event]:checked').length,1);
+await action('test');
+assert.deepEqual(writes.at(-1),['POST',endpoint+'/'+cid+'/test',{}]);
+assert.match(main.textContent,/正在发送测试/);
+await wait(260);
+assert.match(main.textContent,/测试消息已送出/);
+result='failed';
+await action('test');
+await wait(260);
+assert.match(main.textContent,/没有送达/);
+delete config.items[0].last_result;
 open();await settle();
 assert.match(main.textContent,/已暂停/);
 await action('edit');

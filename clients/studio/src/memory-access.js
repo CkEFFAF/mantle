@@ -9,7 +9,7 @@ export function mount(root,{cache,ws,uid,privateBot,active:mounted,API,bots,step
     root.textContent='登录账号已变化，请重新打开设置。';
   });
   let refreshPanel, questions=[];
-  const filters={q:'',kind:'',tier:''};
+  const filters={q:'',kind:'',tier:'',status:''};
   const names=new Map(bots.map(b=>[b.id,b.name]));
   const sensitivity={normal:'普通',personal:'个人',sensitive:'敏感'};
   const policies={inherit:'沿用范围默认',all_bots:'范围内全部 Bot',bots:'指定 Bot',none:'仅自己'};
@@ -40,14 +40,16 @@ export function mount(root,{cache,ws,uid,privateBot,active:mounted,API,bots,step
     const text=editable?`<textarea class="kta" name="statement" maxlength="4000" rows="3" aria-label="记忆内容">${esc(m.content)}</textarea>
       <small class="muted">保存正文后记为已确认，原文保留在谱系中。</small>
       <div class="mdacts">${btn('save-statement',m.tier==='confirmed'?'保存':'确认并保存')}
-      ${btn('forget','忘记')}</div><div data-forget></div>`:
+      ${btn('archive','归档')}${btn('forget','忘记')}</div><div data-forget></div>`:
+      m.status==='archived'?`<p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(m.content)}</p>
+      <small class="muted">已归档。Bot 不会再读到，内容仍为你保留。</small>${locked?'':`<div class="mdacts">${btn('restore','恢复使用',true)}</div>`}`:
       `<p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(m.content)}</p>`;
     return `<aside class="mdet"><span class="pill2">${MKIND[m.kind]} · ${sensitivity[m.sensitivity]} · ${TIER[m.tier][0]}</span>
       ${text}
       ${tab==='browse'?shared.share(spaces,m,preview):''}
       ${btn('lineage','查看谱系')}<div data-lineage></div>
-      <h4>谁能读</h4>${editors}<p class="small muted">只在 Bot 已有范围内生效。修改后原授权失效。</p>
-      ${grants.map((g,i)=>g.memory_id===m.id && g.version===m.version?grantActions(g,i,false):'').join('')}</aside>`;
+      ${m.status==='archived'?'</aside>':`<h4>谁能读</h4>${editors}<p class="small muted">只在 Bot 已有范围内生效。修改后原授权失效。</p>
+      ${grants.map((g,i)=>g.memory_id===m.id && g.version===m.version?grantActions(g,i,false):'').join('')}</aside>`}`;
   }
   function render(message='') {
     const pending=grants.filter(g=>g.state==='pending').length+(questions?.length||0);
@@ -67,7 +69,8 @@ export function mount(root,{cache,ws,uid,privateBot,active:mounted,API,bots,step
         <h3 class="mg3">敏感读取</h3>${grants.map((g,i)=>grantActions(g,i,true)).join('')||'<p class="small muted">暂无敏感读取申请或授权</p>'}</div>${detail(selected)}</div>`:
       `<div class="mbrowse three"><form class="mfilt"><label class="ksearch">${ic('searchS',13)}<input aria-label="搜索记忆" name="q" maxlength="200" placeholder="搜索记忆" value="${esc(filters.q)}"></label>
       <b class="small muted">层级</b><div class="tchips">${[['','全部'],...Object.entries(TIER).map(([k,v])=>[k,v[0]])].map(([k,v])=>`<button type="button" class="tchip nob" aria-pressed="${filters.tier===k}" data-tier="${k}">${v}</button>`).join('')}</div>
-      <b class="small muted">类型</b><div class="tchips">${[['','全部'],...Object.entries(MKIND)].map(([k,v])=>`<button type="button" class="tchip nob" aria-pressed="${filters.kind===k}" data-kind="${k}">${v}</button>`).join('')}</div></form>
+      <b class="small muted">类型</b><div class="tchips">${[['','全部'],...Object.entries(MKIND)].map(([k,v])=>`<button type="button" class="tchip nob" aria-pressed="${filters.kind===k}" data-kind="${k}">${v}</button>`).join('')}</div>
+      <b class="small muted">状态</b><div class="tchips">${[['','使用中'],['archived','已归档']].map(([k,v])=>`<button type="button" class="tchip nob" aria-pressed="${filters.status===k}" data-status="${k}">${v}</button>`).join('')}</div></form>
       <div class="mlist">${rows.map(card).join('')||'<p class="small muted">没有符合的记忆</p>'}${cursor?btn('more','加载更多'):''}</div>${detail(selected)}</div>`;
     root.innerHTML=title+picker+(privateBot?'':
       `<div class="mtabs" role="tablist"><button role="tab" data-mem-op="browse" aria-selected="${tab==='browse'}">${ic('grid',14)}浏览</button>
@@ -87,7 +90,7 @@ export function mount(root,{cache,ws,uid,privateBot,active:mounted,API,bots,step
     const p=new URLSearchParams();
     if (ws!=='all') p.set('workspace',ws);
     if (privateBot) p.set('bot_id',privateBot.id);
-    for (const [key,value] of Object.entries(filters)) if (value) p.set(key,value);
+    for (const [key,value] of Object.entries(filters)) if (value && (key!=='status' || tab==='browse')) p.set(key,value);
     if (more && cursor) p.set('cursor',cursor);
     try {
       const optional=ws==='all' && !privateBot?[api+'/spaces']:[];
@@ -102,7 +105,8 @@ export function mount(root,{cache,ws,uid,privateBot,active:mounted,API,bots,step
       try {spaces=checkedSpaces(list)} catch {spaces=null}
       try {questions=checkedQuestions(pending)} catch {questions=null}
       if (!Array.isArray(data.items) || data.items.some(m=>!auditUuid(m.id) || m.owner_id!==uid || m.owner_kind!=='user' ||
-          !Object.hasOwn(TIER,m.tier) || !Object.hasOwn(MKIND,m.kind) || typeof m.content!=='string' || !countOK(m.version)) ||
+          !Object.hasOwn(TIER,m.tier) || !Object.hasOwn(MKIND,m.kind) || typeof m.content!=='string' || !countOK(m.version) ||
+          m.status!==(tab==='browse' && filters.status || 'active')) ||
           !Array.isArray(data.grants) || data.grants.some(g=>!auditUuid(g.memory_id) || !auditUuid(g.bot_id))) throw Error();
       rows=more?rows.concat(data.items):data.items;
       grants=privateBot && more?grants.concat(data.grants):data.grants; cursor=data.next_cursor;
@@ -196,14 +200,14 @@ export function mount(root,{cache,ws,uid,privateBot,active:mounted,API,bots,step
   root.addEventListener('click',async e=>{
     const button=e.target.closest('button');
     if (!button || !active() || busy) return;
-    const {memOp:op,memId,kind,tier}=button.dataset;
+    const {memOp:op,memId,kind,tier,status}=button.dataset;
     if (op==='clear-bot' && privateBot) {
       privateBot=null;
       selected=cursor=null;rows=[];grants=[];
       return load();
     }
     const statement=root.querySelector('textarea[name=statement]');
-    if (statement && statement.value!==statement.defaultValue && ['share','save','forget','confirm-forget'].includes(op)) {
+    if (statement && statement.value!==statement.defaultValue && ['share','save','archive','forget','confirm-forget'].includes(op)) {
       root.querySelector('[role=status]').textContent='请先保存修改的记忆正文。';
       return;
     }
@@ -251,10 +255,11 @@ export function mount(root,{cache,ws,uid,privateBot,active:mounted,API,bots,step
     if (refreshPanel && op==='refresh') return refreshPanel();
     if (refreshPanel && op!=='browse' && op!=='pending') return;
     const g=grants[button.closest('[data-grant]')?.dataset.grant];
-    if (kind!==undefined || tier!==undefined) {
+    if (kind!==undefined || tier!==undefined || status!==undefined) {
       filters.q=root.querySelector('[name=q]').value.trim();
       if(kind!==undefined) filters.kind=kind;
       if(tier!==undefined) filters.tier=tier;
+      if(status!==undefined) filters.status=status;
       return load(false,'',false);
     }
     if (op==='refresh' || op==='more') return load(op==='more');
@@ -301,6 +306,14 @@ export function mount(root,{cache,ws,uid,privateBot,active:mounted,API,bots,step
         if (item.id!==m.id || item.owner_kind!=='user' || item.owner_id!==uid || !countOK(item.version) || item.version<=m.version ||
             (forget?item.status!=='deleted':item.content!==content)) throw Error();
         await load(false,forget?'已忘记。':'记忆已保存。');
+        return;
+      }
+      if ((op==='archive' || op==='restore') && m.kind!=='knowledge') {
+        const next=op==='archive'?'archived':'active';
+        const item=await session.write('POST',api+'/'+m.id+'/feedback',{signal:op,version:m.version},current);
+        if (!current()) return;
+        if (item.id!==m.id || item.owner_id!==uid || item.status!==next || item.version<=m.version) throw Error();
+        await load(false,op==='archive'?'已归档，可在「已归档」里恢复。':'已恢复使用。');
         return;
       }
       if (op==='save'||op==='private') {

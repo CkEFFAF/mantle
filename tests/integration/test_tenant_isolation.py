@@ -23,6 +23,7 @@ from conftest import (
 import mantle.substrate.repository as repositories
 from mantle.core.clock import SystemClock
 from mantle.core.tenancy import TenantContext
+from mantle.substrate.account_export import PostgresAccountExport
 from mantle.substrate.actions import PostgresActionStore
 from mantle.substrate.agents import PostgresAgentStore
 from mantle.substrate.auth import PostgresTokenStore
@@ -149,6 +150,10 @@ TENANT_DEVICE_QUERIES = {
     "PostgresAgentStore.start",
     "PostgresAgentStore.finish",
     "PostgresAgentStore.sessions",
+    # test_account_data.py
+    "PostgresAccountExport.size",
+    "PostgresAccountExport.files",
+    "PostgresAccountExport.rows",
     # test_device_activity.py
     "PostgresDeviceActivity.recent",
     "PostgresDeviceActivity.link_changes",
@@ -492,6 +497,9 @@ TENANT_PROVIDER_QUERIES = {
 }
 # SECURITY DEFINER functions owned by the BYPASSRLS maintenance role (detailed design §3.1).
 MAINTENANCE_DEFINER_FUNCTIONS = {
+    # Both refuse unless the account asked for deletion and its waiting period is over.
+    "mantle_close_account",
+    "mantle_purge_account",
     "mantle_memory_space_role",
     "mantle_lock_memory_space",
     "mantle_memory_proposal_source",
@@ -543,6 +551,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresDeviceRegistry,
             PostgresPathStore,
             PostgresDeviceActivity,
+            PostgresAccountExport,
             PostgresExamPlanStore,
             PostgresAgentStore,
             PostgresDeviceSync,
@@ -1119,6 +1128,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             "PostgresChannelStore.list_channels",
             "PostgresChannelStore.verify",
             "PostgresChannelStore.resend",
+            "PostgresChannelStore.test",
             "PostgresChannelStore.update",
             "PostgresChannelStore.remove",
             "PostgresChannelStore.activity",

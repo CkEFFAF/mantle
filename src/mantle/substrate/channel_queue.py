@@ -144,7 +144,7 @@ async def queue_channels(
     conn = unit.connection_for(db, unit.tenant)
     route = await external_route(db, unit, item)
     rows = await conn.fetch(
-        "SELECT id,kind,name,minimum,enabled,verified_at,version,requested_at,last_result,last_attempt FROM public.notification_channels WHERE owner_id=$1 AND enabled AND verified_at IS NOT NULL",
+        "SELECT id,kind,name,minimum,enabled,verified_at,version,requested_at,last_result,last_attempt,kinds FROM public.notification_channels WHERE owner_id=$1 AND enabled AND verified_at IS NOT NULL",
         user,
     )
     if not rows:

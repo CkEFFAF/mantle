@@ -1,5 +1,5 @@
 // Only personal, live files. Attachment references overlap with uploads.
-const filters={all:'全部',up:'我上传的',chat:'对话里的',bot:'Bot 生成',dev:'设备同步'};
+const filters={all:'全部',up:'我上传的',chat:'对话里的'};
 const endpoint='/v1/library';
 const uuid=v=>typeof v==='string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
 const count=n=>Number.isSafeInteger(n) && n>=0;
@@ -31,7 +31,7 @@ export function mount(root,{cache,active,uid,workspace,API,esc,mgH,ic}) {
     (next===null || uuid(next) && list.at(-1)?.id===next);
   function stats() {
     const used=workspace?['文件大小',bytes(page.size),'']:['已用',bytes(page.stored),'/ '+bytes(page.quota)];
-    return `<div class="mstats">${[used,['文件',page.files],['对话附件',page.attachments],['Bot 生成','—','来源待接入']]
+    return `<div class="mstats">${[used,['文件',page.files],['对话附件',page.attachments]]
       .map(([name,value,info])=>`<div class="mgst"><span class="small muted">${name}</span><b class="num">${value}</b>
         ${info?`<small class="muted">${info}</small>`:''}</div>`).join('')}</div>`;
   }
@@ -57,7 +57,7 @@ export function mount(root,{cache,active,uid,workspace,API,esc,mgH,ic}) {
       ${ic('upload',14)}上传</button><input type="file" hidden aria-label="选择上传文件">`)+
       `<p class="small muted" role="status">${esc(note)}</p>`+(page?stats():'')+
       `<div class="seg2">${Object.entries(filters).map(([key,label])=>
-        `<button type="button" data-source="${key}" aria-pressed="${filter===key}" ${key==='bot'||key==='dev'?'disabled title="来源待接入"':''}>${label}</button>`).join('')}</div>`+
+        `<button type="button" data-source="${key}" aria-pressed="${filter===key}">${label}</button>`).join('')}</div>`+
       (!page?more('retry','重新读取'):`<div class="tablewrap"><table class="ptab"><thead><tr>
         <th scope="col">名称</th><th scope="col">来源</th><th scope="col" class="r">大小</th><th scope="col"></th></tr></thead>
         <tbody>${page.items.map(file).join('')||'<tr><td colspan="4" class="small muted">此范围内暂无文件。</td></tr>'}</tbody></table></div>

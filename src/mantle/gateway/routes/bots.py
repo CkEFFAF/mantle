@@ -143,6 +143,7 @@ class BotReply(BaseModel):
     skills: tuple[SkillBinding, ...]
     home_device: UUID | None = None
     allowed_devices: list[UUID] = Field(default_factory=list)
+    style: str = ""
 
 
 class PlacementSettings(BaseModel):
@@ -208,6 +209,7 @@ class UpdateBot(BaseModel):
     name: Name | None = None
     avatar_color: Color | None = None
     instructions: Instructions | None = None
+    style: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
     projects: list[ProjectId] | None = Field(default=None, max_length=50)
     model_profiles: Profiles | None = None
     notify: dict[str, JsonValue] | None = None
@@ -255,6 +257,7 @@ def _reply(bot: Bot) -> BotReply:
         avatar_color=bot.avatar_color,
         role=bot.role,
         instructions=bot.instructions,
+        style=bot.style,
         scope_id=bot.scope_id,
         projects=bot.projects,
         publishes=bot.publishes,
@@ -576,6 +579,7 @@ async def update_bot(
         name=body.name,
         avatar_color=body.avatar_color,
         instructions=body.instructions,
+        style=body.style,
         projects=None if projects is None else tuple(projects),
         model_profiles=_profiles(body.model_profiles),
         notify=_bounded(body.notify),
