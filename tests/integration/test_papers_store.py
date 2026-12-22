@@ -19,6 +19,7 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.papers import PostgresPaperStore
 from mantle.substrate.papers_fakes import InMemoryPaperStore
 from mantle.substrate.papers_protocol import (
+    STALE_PARSE,
     Block,
     InvalidPaper,
     Mark,
@@ -121,6 +122,7 @@ async def test_add_is_unique_and_private(store: PaperStore) -> None:
         store.progress(THEM, paper.id, NOW, status="ready", stage="save", fraction=1),
         store.finish(THEM, paper.id, parsed("x"), NOW, attempts=()),
         store.requeue(THEM, paper.id, NOW, uid(5)),
+        store.assist(THEM, paper.id, "keys", {"status": "running"}, NOW, queue=uid(6)),
         store.update(THEM, replace(paper, title="stolen"), NOW, expected=1),
     ):
         with pytest.raises(PaperNotFound):
@@ -135,6 +137,30 @@ async def test_concurrent_imports_create_one_paper(store: PaperStore) -> None:
             return error.paper_id
 
     assert len(set(await asyncio.gather(*(add(n) for n in range(10, 18))))) == 1
+
+
+async def test_stale_work_can_start_again(store: PaperStore) -> None:
+    key = (await store.add(ME, Paper(id=uid(1), title="t", arxiv_id="2004.03967"), NOW)).id
+    later = NOW + STALE_PARSE + timedelta(seconds=1)
+    assert (await store.requeue(ME, key, later, uid(9))).parse_status == "pending"
+
+    running = {"status": "running", "done": 0, "total": 0}
+
+    async def begin(n: int) -> bool:
+        try:
+            await store.assist(ME, key, "keys", running, NOW, queue=uid(n))
+        except PaperConflict:
+            return False
+        return True
+
+    assert sorted(await asyncio.gather(*(begin(n) for n in range(30, 34)))) == [False] * 3 + [True]
+    await store.assist(ME, key, "translate", running, NOW, queue=uid(40))  # Independent.
+    await store.assist(ME, key, "keys", {**running, "done": 4}, NOW)
+    seen = (await store.get(ME, key)).assist
+    assert seen["keys"]["done"] == 4 and seen["translate"]["status"] == "running"
+    await store.assist(ME, key, "keys", running, later, queue=uid(41))
+    await store.assist(ME, key, "keys", {**running, "status": "done"}, later)
+    await store.assist(ME, key, "keys", running, later, queue=uid(42))
 
 
 async def test_parse_replaces_blocks_and_moves_marks(store: PaperStore) -> None:

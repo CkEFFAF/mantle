@@ -51,6 +51,9 @@ def upgrade() -> None:
             AND octet_length(parse_attempts::text) <= 8192),
           parser text CHECK (parser IN ('latex','mineru_device','mineru_cloud','pdf_layout')),
           structure_version int NOT NULL DEFAULT 0,
+          -- What a bot is doing to this paper: {task: {status,done,total,bot,bot_id,error,at}}.
+          assist jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(assist) = 'object'
+            AND octet_length(assist::text) <= 4096),
           reading_status text NOT NULL DEFAULT 'unread'
             CHECK (reading_status IN ('unread','reading','read')),
           version int NOT NULL DEFAULT 1,

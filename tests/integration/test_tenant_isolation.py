@@ -845,6 +845,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "delete",
                 "requeue",
                 "progress",
+                "assist",
                 "finish",
                 "outline",
                 "blocks",

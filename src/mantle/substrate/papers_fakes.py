@@ -9,10 +9,12 @@ from mantle.core.tenancy import TenantContext
 
 from .papers_protocol import (
     ARTIFACTS,
+    ASSIST_PAPER,
     MAX_MARKS,
     MAX_REPLIES,
     PARSE_PAPER,
     STALE_PARSE,
+    AssistTask,
     Block,
     Hit,
     Mark,
@@ -30,6 +32,7 @@ from .papers_protocol import (
     ReadingStatus,
     Reply,
     Stage,
+    assisting,
     check_blocks,
     check_mark,
     relocate,
@@ -164,6 +167,25 @@ class InMemoryPaperStore:
         )
         self._papers[ctx.user_id, paper_id] = saved
         self.jobs.append((ctx.user_id, PARSE_PAPER, str(paper_id)))
+        return saved
+
+    async def assist(
+        self,
+        ctx: TenantContext,
+        paper_id: UUID,
+        task: AssistTask,
+        state: JsonObject,
+        now: datetime,
+        *,
+        queue: UUID | None = None,
+    ) -> Paper:
+        paper = self._of(ctx, paper_id)
+        if queue is not None:
+            if assisting(paper, task, now):
+                raise PaperConflict(paper.version)
+            self.jobs.append((ctx.user_id, ASSIST_PAPER, str(paper_id)))
+        saved = replace(paper, assist={**paper.assist, task: {**state, "at": now.isoformat()}})
+        self._papers[ctx.user_id, paper_id] = saved
         return saved
 
     async def progress(

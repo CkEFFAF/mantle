@@ -29,7 +29,9 @@ type Translate = Callable[
     [TenantContext, UUID, str, dict[str, str], str], Awaitable[tuple[int, list[str]]]
 ]
 type Untranslated = Callable[[TenantContext, UUID, str, int], Awaitable[list[Block]]]
-_BATCH = 24_000
+# Bytes. Longer results go through the isolated reader, which returns facts instead of the exact
+# text that quoting and translating need (m13; ``trust.reader``).
+_BATCH = 5_400
 
 
 def _paper(args: Mapping[str, JsonValue]) -> UUID:
@@ -93,10 +95,10 @@ def build_paper_tools(
         size, last = 0, None
         for b in blocks:
             line = _line(b)
-            if size + len(line) > _BATCH and lines:
+            if size + len(line.encode()) > _BATCH and lines:
                 break
             lines.append(line)
-            size += len(line)
+            size += len(line.encode()) + 1
             last = b
         if not lines:
             return ToolResult("No more blocks.")

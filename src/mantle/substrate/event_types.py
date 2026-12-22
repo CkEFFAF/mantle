@@ -386,6 +386,11 @@ class _PaperParsePayload(_ResearchPayload):
     progress: float = Field(ge=0, le=1)
 
 
+class _PaperAssistPayload(_ResearchPayload):
+    task: Literal["keys", "translate"]
+    status: Literal["running", "done", "failed"]
+
+
 class _EndedResearchRun(_ResearchPayload):
     end_reason: Literal[
         "finished", "failed", "crashed", "stopped_by_user", "stopped_by_rule", "stopped_by_bot"
@@ -587,6 +592,7 @@ _EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
         "research.candidate.changed": _ResearchPayload,
         "research.reminder.changed": _ResearchPayload,
         "research.snapshot.stale": _ResearchPayload,
+        "paper.assist.updated": _PaperAssistPayload,
         "paper.parse.updated": _PaperParsePayload,
         "summary.created": _SummaryPayload,
     }

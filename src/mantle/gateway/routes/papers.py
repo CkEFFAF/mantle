@@ -15,7 +15,7 @@ from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
 from mantle.files.objects import BlobStore, Staging, backend
 from mantle.files.service import Library
-from mantle.research.papers import Papers, SourceFile, assignment, question_text, select
+from mantle.research.papers import Papers, SourceFile, question_text, select
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_protocol import Bot
@@ -54,7 +54,7 @@ _ERRORS: dict[int | str, dict[str, object]] = {
     422: {"model": ErrorEnvelope, "description": "Invalid value"},
 }
 _RW = {"x-mantle-idempotent": False}
-RESPONDERS = frozenset({"research-partner", "reviewer", "study-coach", "writer"})
+RESPONDERS = frozenset({"research-partner", "paper-reader", "reviewer", "study-coach", "writer"})
 type Anchor = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9.-]{0,79}$")]
 type Clean = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
 
@@ -81,6 +81,7 @@ class PaperReply(_Body):
     parse_attempts: list[JsonObject]
     parser: str | None
     structure_version: int
+    assist: JsonObject
     reading_status: str
     version: int
     created_at: datetime | None
@@ -270,6 +271,7 @@ def paper_reply(p: Paper) -> PaperReply:
         parse_attempts=list(p.parse_attempts),
         parser=p.parser,
         structure_version=p.structure_version,
+        assist=p.assist,
         reading_status=p.reading_status,
         version=p.version,
         created_at=p.created_at,
@@ -791,29 +793,26 @@ async def ask(
     )
 
 
-@router.post("/{paper_id}/delegate", openapi_extra=_RW, responses=_LIMITED)
+@router.post("/{paper_id}/delegate", status_code=202, openapi_extra=_RW, responses=_LIMITED)
 async def delegate(
     paper_id: UUID,
     body: DelegateBody,
     principal: BrowserPrincipal,
     request: Request,
     service: Service,
-) -> ThreadReply:
-    """Give a bot the reading marks or the translation. It writes back with the paper tools."""
+) -> PaperReply:
+    """Ask a bot for the key points or the translation. Progress is in the paper's ``assist``."""
     ctx = principal.tenant()
     await _limit(request, ctx, "paper-delegate", 6)
+    bot = await _responder(request, ctx, body.bot_id)
     try:
-        paper = await service.store.get(ctx, paper_id)
-        done, total = await service.store.translated(ctx, paper_id, "zh")
-        if paper.parse_status != "ready" or (body.task == "translate" and done >= total):
-            raise PaperConflict(paper.version)
+        return paper_reply(
+            await service.begin(
+                ctx, paper_id, body.task, {"bot": bot.name[:80], "bot_id": str(bot.id)}
+            )
+        )
     except _HANDLED as error:
         _fail(error)
-    bot = await _responder(request, ctx, body.bot_id)
-    title, text, brief = assignment(body.task, paper, total - done)
-    return await _hand(
-        request, ctx, bot, paper, title=title, text=text, brief=brief, source=f"paper.{body.task}"
-    )
 
 
 def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:

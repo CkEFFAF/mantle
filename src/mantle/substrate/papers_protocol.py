@@ -19,6 +19,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 PARSE_PAPER = "paper.parse"
+ASSIST_PAPER = "paper.assist"
 
 type ParseStatus = Literal["pending", "parsing", "ready", "failed"]
 type ReadingStatus = Literal["unread", "reading", "read"]
@@ -29,6 +30,7 @@ type BlockKind = Literal[
 type MarkKind = Literal["key", "highlight", "comment"]
 type Category = Literal["goal", "contribution", "method", "claim", "observation", "limitation"]
 type MarkStatus = Literal["proposed", "accepted", "rejected"]
+type AssistTask = Literal["keys", "translate"]
 type Stage = Literal["queued", "fetch", "extract", "structure", "save"]
 
 CATEGORIES: tuple[Category, ...] = (
@@ -83,6 +85,14 @@ def arxiv_id(raw: str) -> str | None:
     return text if _ARXIV.fullmatch(text) else None
 
 
+def assisting(paper: "Paper", task: str, now: datetime) -> bool:
+    """A bot is at work on this. One that has said nothing for a while lost its worker."""
+    state = paper.assist.get(task)
+    if not isinstance(state, dict) or state.get("status") != "running":
+        return False
+    return now - datetime.fromisoformat(str(state["at"])) < STALE_PARSE
+
+
 def text_hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -107,6 +117,7 @@ class Paper:
     parse_attempts: tuple[JsonObject, ...] = ()
     parser: Parser | None = None
     structure_version: int = 0
+    assist: JsonObject = field(default_factory=dict)
     reading_status: ReadingStatus = "unread"
     version: int = 1
     created_at: datetime | None = None
@@ -335,6 +346,19 @@ class PaperStore(Protocol):
         attempts: tuple[JsonObject, ...],
     ) -> Paper:
         """Replace every block and image, drop stale translations and relocate marks."""
+        ...
+
+    async def assist(
+        self,
+        ctx: TenantContext,
+        paper_id: UUID,
+        task: AssistTask,
+        state: JsonObject,
+        now: datetime,
+        *,
+        queue: UUID | None = None,
+    ) -> Paper:
+        """Record what a bot is doing. ``queue`` starts the work: ``PaperConflict`` if it runs."""
         ...
 
     async def outline(self, ctx: TenantContext, paper_id: UUID) -> Outline: ...

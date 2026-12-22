@@ -113,6 +113,7 @@ from .duty_acp import missing_agent
 from .duty_jobs import duty_worker
 from .learning_context import scoped_explanation
 from .model_router import RouterCaller, process_router, query_embedding
+from .paper_jobs import follow_papers
 from .quarantine import allowed_preload, isolate_selected, isolated_reader
 from .readiness import DatabaseProvider
 from .report_jobs import ReportWake, follow_reports
@@ -552,6 +553,14 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         if app.state.embedder is not None and query.strip():
             embedding = await embed_query(ctx, query[:2000])
         selected_scope = task.scope_id or ""
+        # A routed message is its own task. A request the app composed also has a brief, which the
+        # chat message does not repeat; without it the bot would only see the short message.
+        brief = ""
+        if current_message is not None and task.created_by.get("source") and task.description:
+            brief = f"Task details:\n{task.description}"
+            limit = windows[-1] // 4
+            if (size := estimator.count(brief)) > limit:
+                brief = brief[: len(brief) * limit // size] + "\n[shortened]"
 
         async def assemble(allowed_bot: Bot) -> CompileRequest:
             if conversation is not None and not KnowledgeBoundary(
@@ -593,7 +602,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 context_source,
                 embedding,
             )
-            assembled = replace(assembled, wake=handle.wake)
+            assembled = replace(assembled, wake=handle.wake, brief=brief)
             if permissions is None:
                 return assembled
             return allowed_preload(assembled, allowed_bot, handle.run.id, clock)
@@ -1064,6 +1073,12 @@ async def run_supervision(app: FastAPI, config: Settings) -> AsyncIterator[None]
     followers = [routes, runs, asyncio.create_task(follow_reports(app), name="mantle-reports")]
     if getattr(app.state, "run_bots", True):
         followers.append(asyncio.create_task(follow_duties(), name="mantle-duties"))
+    followers.append(
+        asyncio.create_task(
+            follow_papers(app, lambda db: RouterCaller(process_router(app, db))),
+            name="mantle-paper-assistant",
+        )
+    )
     if "m4" in config.features:
         followers.append(
             asyncio.create_task(

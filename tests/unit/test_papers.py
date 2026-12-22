@@ -3,6 +3,7 @@
 import asyncio
 import gzip
 import io
+import json
 import tarfile
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -19,6 +20,7 @@ from mantle.research.arxiv import Fetched, FetchFailed, fetch_arxiv
 from mantle.research.paper_blocks import Unreadable, build
 from mantle.research.paper_latex import read_latex, unpack
 from mantle.research.papers import (
+    AssistFailed,
     Output,
     Papers,
     Report,
@@ -29,9 +31,12 @@ from mantle.research.papers import (
 )
 from mantle.substrate.papers_fakes import InMemoryPaperStore
 from mantle.substrate.papers_protocol import (
+    Block,
     InvalidPaper,
+    Paper,
     PaperConflict,
     PaperNotFound,
+    Parsed,
     arxiv_id,
 )
 
@@ -162,7 +167,7 @@ def service(
             raise PaperNotFound
         return SourceFile("Notes.pdf", "a" * 64, len(PDF), PDF if content else None)
 
-    return Papers(store, uuid4, lambda: NOW, load, fetch, engine)  # type: ignore[arg-type]
+    return Papers(store, uuid4, lambda: NOW, load, fetch, engine)
 
 
 def test_latex_keeps_structure_formulas_tables_and_references() -> None:
@@ -214,7 +219,7 @@ async def test_the_child_process_reads_latex_and_pdf() -> None:
     headings = [
         i["text"]
         for i in out.data["items"]  # type: ignore[union-attr]
-        if i["kind"] == "heading"  # type: ignore[index,call-overload]
+        if i["kind"] == "heading"
     ]
     assert headings == ["Introduction", "Method", "Results"]
     bad = await run_engine(Fetched(None, b"%PDF-1.4 broken"), quiet)
@@ -232,7 +237,7 @@ async def test_adding_the_same_paper_twice_returns_the_first() -> None:
     assert created and other.id != made.id
     for bad in ({}, {"link": "https://example.com/x.pdf"}, {"link": "10.1000/182"}):
         with pytest.raises(InvalidPaper):
-            await papers.add(ME, **bad)  # type: ignore[arg-type]
+            await papers.add(ME, **bad)
     with pytest.raises(PaperNotFound):
         await papers.add(THEM, entry_id=UUID(int=9))
 
@@ -367,3 +372,90 @@ async def test_a_stuck_engine_is_killed(monkeypatch: pytest.MonkeyPatch, tmp_pat
     async with asyncio.timeout(20):
         with pytest.raises(Unreadable, match="timeout"):
             await run_engine(Fetched(SOURCE, None), quiet)
+
+
+async def _ready(world_blocks: list[Block]) -> tuple[Papers, InMemoryPaperStore, UUID]:
+    store = InMemoryPaperStore()
+    paper = await store.add(ME, Paper(id=uuid4(), title="T", arxiv_id="2101.00001"), NOW)
+    await store.finish(
+        ME, paper.id, Parsed(blocks=tuple(world_blocks), parser="latex"), NOW, attempts=()
+    )
+    return Papers(store, uuid4, lambda: NOW), store, paper.id
+
+
+_BOT: JsonObject = {"bot": "Reader", "bot_id": str(uuid4())}
+_TEXTS = [
+    Block(seq=i, kind="para", anchor=f"s-1-p{i + 1}", text=text, source="latex")
+    for i, text in enumerate(
+        ("We train $f_\\theta$ on graphs.", "Accuracy drops with depth [3].", "It is slow.")
+    )
+]
+
+
+async def test_a_bot_translates_and_bad_paragraphs_are_not_saved() -> None:
+    service, store, key = await _ready(_TEXTS)
+    asked: list[str] = []
+
+    async def model(_ctx: TenantContext, prompt: str, data: str) -> str:
+        assert "$f_" not in prompt  # Paper text only travels as material.
+        rows = json.loads(data)["material"]
+        asked.extend(r["anchor"] for r in rows)
+        items = [
+            {"anchor": "s-1-p1", "text": "我们训练模型。"},  # Lost its formula.
+            {"anchor": "s-1-p2", "text": "准确率随深度下降 [3]。"},
+            {"anchor": "s-9-p9", "text": "不在这批里"},
+        ]
+        return "```json\n" + json.dumps({"items": items}) + "\n```"
+
+    paper = await service.begin(ME, key, "translate", _BOT)
+    assert paper.assist["translate"]["status"] == "running"
+    assert store.jobs[-1][1] == "paper.assist"
+    with pytest.raises(PaperConflict):
+        await service.begin(ME, key, "translate", _BOT)
+    await service.assist(ME, key, "translate", model)
+    assert asked == ["s-1-p1", "s-1-p2", "s-1-p3", "s-1-p1", "s-1-p3"]  # One retry.
+    assert await store.translated(ME, key, "zh") == (1, 3)
+    state = (await store.get(ME, key)).assist["translate"]
+    assert isinstance(state, dict)
+    assert (state["status"], state["done"], state["total"]) == ("done", 1, 3)
+    await service.assist(ME, key, "translate", model)  # A job delivered twice does nothing.
+    assert len(asked) == 5
+
+
+async def test_a_bot_proposes_only_verbatim_key_points() -> None:
+    service, store, key = await _ready(_TEXTS)
+
+    async def model(_ctx: TenantContext, _prompt: str, _data: str) -> str:
+        good = {"anchor": "s-1-p3", "quote": "It is slow.", "category": "limitation"}
+        return json.dumps(
+            {"items": [{**good, "summary": "速度慢"}, {**good, "quote": "It is fast."}, 7]}
+        )
+
+    await service.begin(ME, key, "keys", _BOT)
+    await service.assist(ME, key, "keys", model)
+    (mark,) = await store.marks(ME, key)
+    assert (mark.status, mark.quote, mark.created_by["name"]) == (
+        "proposed",
+        "It is slow.",
+        "Reader",
+    )
+
+
+@pytest.mark.parametrize("answer", ["not json", '{"items": 3}', '{"items": []}'])
+async def test_useless_answers_and_failures_are_reported(answer: str) -> None:
+    service, store, key = await _ready(_TEXTS)
+
+    async def useless(_ctx: TenantContext, _prompt: str, _data: str) -> str:
+        return answer
+
+    async def broken(_ctx: TenantContext, _prompt: str, _data: str) -> str:
+        raise AssistFailed("usage_limit")
+
+    for model, code in ((useless, "nothing_usable"), (broken, "usage_limit")):
+        for task in ("keys", "translate"):
+            await service.begin(ME, key, task, _BOT)
+            await service.assist(ME, key, task, model)
+            state = (await store.get(ME, key)).assist[task]
+            assert isinstance(state, dict)
+            assert (state["status"], state["error"]) == ("failed", code)
+    assert await store.marks(ME, key) == []

@@ -185,7 +185,12 @@ async def test_papers_over_http(
             await stranger.post(f"{base}/ask", json=question, headers=theirs)
         ).status_code == 404
         given = {"bot_id": str(bot_id), "task": "keys"}
-        assert (await owner.post(f"{base}/delegate", json=given, headers=mine)).status_code == 200
+        begun = await owner.post(f"{base}/delegate", json=given, headers=mine)
+        assert begun.status_code == 202 and begun.json()["assist"]["keys"]["status"] == "running"
+        assert (await owner.post(f"{base}/delegate", json=given, headers=mine)).status_code == 409
+        assert (
+            await stranger.post(f"{base}/delegate", json=given, headers=theirs)
+        ).status_code == 404
 
         assert (await stranger.delete(url, headers=theirs)).status_code == 404
         assert (await owner.delete(url, headers=mine)).status_code == 204

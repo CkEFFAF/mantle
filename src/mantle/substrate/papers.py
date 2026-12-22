@@ -15,10 +15,12 @@ from .events_protocol import EventActor, EventDraft, EventLog
 from .jobs import PostgresJobQueue
 from .jobs_protocol import JobDraft
 from .papers_protocol import (
+    ASSIST_PAPER,
     MAX_MARKS,
     MAX_REPLIES,
     PARSE_PAPER,
     STALE_PARSE,
+    AssistTask,
     Block,
     Hit,
     Mark,
@@ -36,6 +38,7 @@ from .papers_protocol import (
     ReadingStatus,
     Reply,
     Stage,
+    assisting,
     check_blocks,
     check_mark,
     relocate,
@@ -47,7 +50,7 @@ from .registry import tenant_query
 _P = (
     "p.id,p.title,p.scope_id,p.entry_id,p.authors,p.venue,p.year,p.arxiv_id,p.doi,p.source_sha256,"
     "p.page_count,p.parse_status,p.parse_stage,p.parse_progress,p.parse_error,p.parse_attempts,"
-    "p.parser,p.structure_version,p.reading_status,p.version,p.created_at,p.updated_at"
+    "p.parser,p.structure_version,p.assist,p.reading_status,p.version,p.created_at,p.updated_at"
 )
 _LIST = (
     "SELECT " + _P + ",coalesce(r.progress,0) AS progress,r.updated_at AS read_at,"
@@ -101,6 +104,10 @@ _READY = (
     "authors=CASE WHEN $6::jsonb='[]'::jsonb THEN authors ELSE $6::jsonb END,"
     "year=coalesce($7,year),venue=CASE WHEN $8='' THEN venue ELSE $8 END,"
     "page_count=coalesce($9,page_count),updated_at=$10,version=version+1"
+    " WHERE owner_id=$1 AND id=$2 RETURNING " + _P
+)
+_ASSIST = (
+    "UPDATE public.papers AS p SET assist=p.assist||jsonb_build_object($3::text,$4::jsonb)"
     " WHERE owner_id=$1 AND id=$2 RETURNING " + _P
 )
 _B = (
@@ -255,6 +262,7 @@ def _paper(r: asyncpg.Record) -> Paper:
         parse_attempts=tuple(_json(r["parse_attempts"])),
         parser=r["parser"],
         structure_version=r["structure_version"],
+        assist=_json(r["assist"]),
         reading_status=r["reading_status"],
         version=r["version"],
         created_at=r["created_at"],
@@ -501,6 +509,54 @@ class PostgresPaperStore:
             if row is None:
                 raise PaperNotFound
             await self._updated(unit, ctx, _paper(row))
+
+    @tenant_query
+    async def assist(
+        self,
+        ctx: TenantContext,
+        paper_id: UUID,
+        task: AssistTask,
+        state: JsonObject,
+        now: datetime,
+        *,
+        queue: UUID | None = None,
+    ) -> Paper:
+        value = {**state, "at": now.isoformat()}
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
+            row = await conn.fetchrow(_LOCK, ctx.user_id, paper_id)
+            if row is None:
+                raise PaperNotFound
+            if queue is not None:
+                if assisting(_paper(row), task, now):
+                    raise PaperConflict(row["version"])
+                await self._jobs.enqueue(
+                    JobDraft(
+                        "background",
+                        ASSIST_PAPER,
+                        now,
+                        f"{ASSIST_PAPER}:{paper_id}:{queue}",
+                        ctx.user_id,
+                        {"paper": str(paper_id), "task": task},
+                        max_attempts=2,
+                    ),
+                    now,
+                    work=unit,
+                )
+            row = await conn.fetchrow(_ASSIST, ctx.user_id, paper_id, task, value)
+            assert row is not None
+            await self._events.append(
+                ctx,
+                EventDraft(
+                    Owner.user(ctx.user_id),
+                    EventActor("system", None),
+                    "paper.assist.updated",
+                    {"id": str(paper_id), "task": task, "status": str(value["status"])},
+                    scope_id=row["scope_id"],
+                ),
+                uow=unit,
+            )
+        return _paper(row)
 
     @tenant_query
     async def finish(

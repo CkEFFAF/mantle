@@ -213,6 +213,7 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "research.candidate.changed",
         "research.reminder.changed",
         "research.snapshot.stale",
+        "paper.assist.updated",
         "paper.parse.updated",
         "summary.created",
     }
