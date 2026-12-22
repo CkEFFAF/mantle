@@ -240,16 +240,16 @@ function researchArchive() {
     const view = !LIVE.on || state?.loading ? uiState('loading','正在读取实验记录…',{lines:5}) :
       !state ? (researchIndexError ? uiState('error','科研项目加载失败') : uiState('pick','暂无可用科研项目',{icon:'flask'})) :
       state.error ? uiState('error','实验记录加载失败') :
-      uiState('empty','项目中还没有实验记录',{icon:'flask',hint:'实验员用 SDK 登记想法与变体后，这里会按想法 → 变体谱系展示改动、配置、运行与结论。'});
+      uiState('empty','项目中还没有实验记录',{icon:'flask',hint:'先写下第一个想法；实验员用 SDK 登记的想法与变体也会出现在这里。',action:researchEditButton('idea-new','新建想法','plus')});
     return `<div class="pad" data-live-archive><div class="row"><b>实验记录</b>${refresh}</div>${view}</div>`;
   }
   const parent = state.variants.get(v?.parent_id);
   const doc = `<div class="xdoc" data-live-archive>
     <div class="xcrumb small muted">实验记录 / ${esc(idea.slug)}</div>
-    <div class="xhead"><h2>${esc(idea.title)}</h2>${researchStatus(idea.status)}${idea.tags.map(t=>`<span class="tag2">${esc(t)}</span>`).join('')}<span class="xhact">${refresh}</span></div>
-    <section class="xorigin"><div class="small muted">最初想法 · ${esc(idea.created_at?.slice(0,10) || '—')}</div><p>${esc(idea.origin || '尚无说明')}</p></section>
-    <section><h3>变体谱系 <span class="muted num small">${idea.variants.length}</span></h3><div class="xline">${researchLineage(idea,v?.id)}</div></section>
-    ${v ? `<div class="xvd" id="xvd"><div class="xvdh"><span class="sd ${researchState(v.status)}"></span><b>${esc(idea.slug)} / ${esc(v.slug)}</b><span>${esc(v.title)}</span>${researchStatus(v.status)}</div>
+    <div class="xhead"><h2>${esc(idea.title)}</h2>${researchStatus(idea.status)}${idea.tags.map(t=>`<span class="tag2">${esc(t)}</span>`).join('')}<span class="xhact">${researchEditButton('idea','编辑')}${researchEditButton('idea-new','新建想法','plus')}${refresh}</span></div>
+    <section class="xorigin"><div class="small muted">最初想法 · ${esc(idea.created_at?.slice(0,10) || '—')}</div><p>${esc(idea.origin || '尚无说明')}</p><div class="wrap" data-idea-sources="${idea.id}">${ideaSourcesHtml(state,idea)}</div></section>
+    <section><h3>变体谱系 <span class="muted num small">${idea.variants.length}</span> ${researchEditButton('variant-new',v?'派生变体':'新建变体','plus')}</h3><div class="xline">${researchLineage(idea,v?.id)}</div></section>
+    ${v ? `<div class="xvd" id="xvd"><div class="xvdh"><span class="sd ${researchState(v.status)}"></span><b>${esc(idea.slug)} / ${esc(v.slug)}</b><span>${esc(v.title)}</span>${researchStatus(v.status)}${researchEditButton('variant','编辑')}</div>
       <dl class="xdl"><dt>上一版</dt><dd>${parent && parent.idea_id === idea.id ? `<button class="lk" data-research-variant="${parent.id}">${esc(parent.slug)}</button>` : '—'}</dd>
       <dt>改动</dt><dd>${esc(v.change_summary || '—')}</dd><dt>结果</dt><dd>${esc(v.result_summary || '还没有结果')}</dd>
       ${v.code_refs?.length ? `<dt>代码</dt><dd><button class="lk" data-code-origin="${v.id}">${ic('code',13)}查看代码引用 · ${v.code_refs.length}</button></dd>` : ''}</dl></div>
@@ -301,6 +301,7 @@ renderMain = function () {
   liveLibraryBind();
   liveDraftBind();
   void liveCodeBind();
+  ideaSourcesBind();
   liveBoardBind();
   liveBaselineBind();
 };

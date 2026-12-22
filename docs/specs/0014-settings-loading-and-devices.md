@@ -215,7 +215,7 @@ settingsCache.swr(key, load, paint)   // 有缓存先 paint(旧值, {stale:true}
 | --- | --- | --- |
 | UX-01 | `uiState` / `uiAuto` 与三个工作面的空状态、加载态 | ✅ 分支 `ui/states-devices` |
 | UX-02 | 设置模块预取；设备页卡片 v2、骨架屏、会话缓存 | ✅ 分支 `ui/states-devices` |
-| UX-03 | 通用 `settingsCache`，推广到其余设置页 | ⬜ |
+| UX-03 | 通用 `settingsCache`，推广到其余设置页与科研面板 | ✅ 仅会话内存，换账号、登出、401 即清；只有断网、429、5xx 才保留旧内容 |
 | UX-04 | `GET /v1/devices/overview` + ETag；`GET /v1/settings/summary` | ✅ 见 §2.4 |
 | UX-05 | `WS /v1/ws` 设备与设置事件，替代 30 秒轮询 | ⬜ |
 | UX-06 | 设备管理抽屉五个页签、状态细化、正在执行 | ⬜ |

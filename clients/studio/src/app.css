@@ -1569,3 +1569,10 @@ li.ust-li:hover{background:none}
 [data-cache-note]{margin-left:auto;white-space:nowrap}[data-cache-note].bad{color:var(--rose)}[data-cache-note]:not(:empty)+.mgsearch{margin-left:0}
 [aria-busy=true][inert]{opacity:.6;transition:opacity .15s .2s}
 @media (max-width:760px){[data-cache-note]:not(.bad){display:none}.mgtop{flex-wrap:wrap}[data-cache-note].bad{order:9;flex-basis:100%;margin:0}}
+
+/* Idea and variant forms (RS-5). */
+.rdlg{width:min(560px,calc(100vw - 24px));max-height:calc(100dvh - 32px);padding:0;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--fg);box-shadow:0 20px 60px var(--shadow)}
+.rdlg::backdrop{background:rgba(15,18,28,.45)}.rdlg form{display:grid;gap:14px;padding:18px 20px}.rdlg header{display:flex;align-items:center}.rdlg h2{margin:0;font-size:16px;flex:1}
+.rdlg label,.rsrc{display:grid;gap:6px;font-size:13px;color:var(--muted);min-width:0}.rdlg .field,.rdlg .cmta{width:100%;box-sizing:border-box;color:var(--fg);font-size:14px}.rdlg [data-error]{margin:0;color:var(--rose)}.rdlg [data-error]:empty{display:none}.rdlg footer{display:flex;gap:8px;justify-content:flex-end}
+.srcchip{display:inline-flex;align-items:center;gap:4px;max-width:100%;min-width:0;padding:3px 10px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--fg);font-size:12px;text-align:left;overflow-wrap:anywhere}.srcchip button{padding:0 4px;color:var(--muted);font-size:14px}[data-idea-sources]{align-items:center;margin-top:8px}[data-idea-sources]:empty{display:none}[data-idea-sources] button:hover{color:var(--accent)}
+.xdoc h3 .btn,.xvdh .btn{font-weight:500;margin-left:6px}
