@@ -25,7 +25,7 @@ export function mountSide(host) {
       bar('磁盘', share(l.disk_used_bytes, l.disk_total_bytes), l.disk_total_bytes ? `${size(l.disk_used_bytes)} / ${size(l.disk_total_bytes)}` : '') : '';
     const note = d.health === 'offline' ? '设备没有连上来，可能关机、断网，或客户端没有运行。' : lines ? '' : d.measured ? '暂时没有读到占用，稍后会自动重试。' : '更新这台设备的客户端后，这里会显示 GPU、CPU、内存和磁盘占用。';
     return `<div class="sdd">${d.job ? `<p>${ic('play', 12)} ${esc(d.job)}</p>` : ''}${lines ? `<ul>${lines}</ul>` : ''}${note ? `<p>${note}</p>` : ''}${
-      d.gpu_models?.length ? `<p>${esc([...new Set(d.gpu_models)].join('、'))}${d.gpu_models.length > 1 ? ' × ' + d.gpu_models.length : ''}</p>` : ''}<button data-act="mOpen" data-s="account">管理设备</button></div>`;
+      d.gpu_models?.length ? `<p>${esc([...new Set(d.gpu_models)].map(m => { const n = d.gpu_models.filter(x => x === m).length; return (n > 1 ? n + ' × ' : '') + m.replace(/^NVIDIA (GeForce )?/, '') }).join('、'))}</p>` : ''}<span class="sdacts">${d.health === 'offline' ? '' : `<button data-files-open="${d.id}">浏览文件</button>`}<button data-act="mOpen" data-s="account">管理设备</button></span></div>`;
   }
   function deviceRow(d) {
     const l = d.load, is = open.has(d.id);

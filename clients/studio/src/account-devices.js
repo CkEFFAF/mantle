@@ -182,10 +182,17 @@ function inventoryFields(inventory) {
   for (const name of gpu) grouped.set(name, (grouped.get(name) || 0) + 1);
   const models = [...grouped].map(([name, count]) => count > 1 ? count + ' × ' + name : name);
   const hw = [...models, ram, nonempty(processor?.model)].filter(Boolean).join(' · ');
-  const gpuLine = models.join(' · ');
-  const hostLine = [ram, nonempty(processor?.model)].filter(Boolean).join(' · ');
-  return { os, hw, tags, gpuLine, hostLine };
+  // The card says what one would say aloud; model strings, kernels and processors are in its details.
+  const cards = [...new Set(accelerators?.filter?.(item => nonempty(item?.model)).map(item => item.model) || [])]
+    .map(model => ({ name: shortGpu(model), n: accelerators.filter(item => item.model === model).length,
+      gb: Math.round(accelerators.find(item => item.model === model).vram_gb || 0), minor: /radeon\(tm\)|radeon graphics|\b(uhd|iris|hd) graphics/i.test(model) }));
+  const main = cards.some(card => !card.minor) ? cards.filter(card => !card.minor) : cards;
+  const gpus = main.map(card => ({ label: (card.n > 1 ? card.n + ' × ' : '') + card.name, memory: card.gb ? card.gb + ' GB 显存' + (card.n > 1 ? '/张' : '') : '' }));
+  const plain = [hasSize(processor?.ram_bytes) ? Math.round(processor.ram_bytes / 2 ** 30) + ' GB 内存' : '',
+    family === 'windows' ? ['Windows', /^\d+/.exec(system.version || '')?.[0]].filter(Boolean).join(' ') : OS_NAMES.get(family) || family].filter(Boolean).join(' · ');
+  return { tags, gpus, plain, full: [os, hw].filter(Boolean).join(' · ') };
 }
+const shortGpu = model => model.replace(/\((r|tm)\)/gi, '').replace(/^(NVIDIA|AMD|Intel)\s+/i, '').replace(/^GeForce\s+/i, '').replace(/\s+(Laptop )?GPU$/i, (_, laptop) => laptop ? ' 笔记本' : '').trim();
 
 function bindGpu(root, shell, active) {
   const panels = root.querySelectorAll?.('[data-account-gpu]') || [];
@@ -220,19 +227,20 @@ function bindGpu(root, shell, active) {
 
 function renderCard(device, { ic, esc }) {
   const { row, inventory } = device;
-  const { os, hw, tags, gpuLine, hostLine } = inventoryFields(inventory);
+  const { tags, gpus, plain, full } = inventoryFields(inventory);
   const online = row.status === 'online', unstable = device.health === 'unstable';
   const seen = typeof row.last_seen_at === 'string' ? Date.parse(row.last_seen_at) : NaN;
   const name = esc(row.name);
   const route = routeLabel(device);
   const family = inventory?.data?.system?.family;
-  const icon = gpuLine ? 'bolt' : family === 'linux' ? 'db' : 'monitor';
+  const icon = gpus.length ? 'bolt' : family === 'linux' ? 'db' : 'monitor';
   if (row.shared_by) tags.unshift(row.permissions?.['device.manage'] === true ? '共享 · 可管理' : '共享');
   if (device.flags.includes('cert_expiring')) {
     const days = Math.ceil((Date.parse(row.certificate_expires_at) - Date.now()) / 86400000);
     if (Number.isFinite(days)) tags.unshift(days > 0 ? '证书 ' + days + ' 天后到期' : '证书已到期');
   }
-  const seenText = Number.isFinite(seen)
+  // A heartbeat matters once it has stopped.
+  const seenText = Number.isFinite(seen) && !online
     ? `<small class="dvseen" title="最后心跳 ${esc(dateTime.format(seen))}"> · 最后心跳 ${esc(relativeTime(seen))}</small>` : '';
   // Offline behind another device: say which end is missing, and offer what can be done about it.
   const via = !online && device.via, up = via && via.from.row.status === 'online';
@@ -240,10 +248,8 @@ function renderCard(device, { ic, esc }) {
   const entry = !via ? '' : `<div class="dvvia">${ic('link2',13)}<span>${esc(never ? '已登记，还没有允许连接' : up ? !via.from.node?.relay ? '「' + via.from.row.name + '」现在不能中转：它需要装有 OpenSSH' :
       BLOCKED[via.link.blocked]?.(via) || '与「' + via.from.row.name + '」的通道断开，正在自动重连' : '经「' + via.from.row.name + '」接入，它离线了，上线后自动重连')}</span>
     ${up ? never ? `<button type="button" class="btn sm2" data-pair-relay="${via.link.id}">完成接入</button>` : `<button type="button" class="btn sm2" id="reconnect-${row.id}" data-reconnect="${row.id}">立即重连</button>` : ''}</div>`;
-  const kv = (label, value, title) => value
-    ? `<dt>${label}</dt><dd title="${esc(title || value)}">${esc(value)}</dd>` : '';
-  return `<div class="v5dev dvcard ${online || unstable ? '' : 'off'}"><div class="v5dh"><span class="v5di${online ? ' on' : ''}">${ic(icon,16)}</span><div class="v5dn"><b title="${name}">${name}</b><span class="v4st ${online ? 'on' : unstable ? 'weak' : ''}"><i></i>${online ? '在线' : unstable ? '连接不稳' : '离线'}${seenText}</span></div><button class="iconbtn sm" type="button" id="manage-${row.id}" data-manage-device="${row.id}" aria-haspopup="dialog" aria-label="管理 ${name}">${ic('gear',14)}</button></div>
-    <dl class="v5kv">${kv('系统', os || UNAVAILABLE)}${gpuLine ? kv('GPU', gpuLine, hw) : ''}${kv(gpuLine ? '主机' : '硬件', (gpuLine ? hostLine : hw) || UNAVAILABLE, hw)}<dt>网络</dt><dd>${esc(route)}</dd></dl>${entry}
+  return `<div class="v5dev dvcard ${online || unstable ? '' : 'off'}"><div class="v5dh"><span class="v5di${online ? ' on' : ''}">${ic(icon,16)}</span><div class="v5dn"><b title="${name}">${name}</b><span class="v4st ${online ? 'on' : unstable ? 'weak' : ''}"><i></i>${online ? '在线' : unstable ? '连接不稳' : '离线'}${seenText}</span></div>${online && !row.shared_by ? `<button class="iconbtn sm" type="button" data-files-open="${row.id}" aria-label="浏览 ${name} 的文件" title="浏览文件">${ic('folder',14)}</button>` : ''}<button class="iconbtn sm" type="button" id="manage-${row.id}" data-manage-device="${row.id}" aria-haspopup="dialog" aria-label="管理 ${name}">${ic('gear',14)}</button></div>
+    <div class="dvspec" title="${esc(full)}">${gpus.map(gpu => `<p><b>${esc(gpu.label)}</b>${gpu.memory ? `<span>${esc(gpu.memory)}</span>` : ''}</p>`).join('')}<small>${esc([plain || '还没有硬件信息', ['直连', UNAVAILABLE].includes(route) ? '' : route].filter(Boolean).join(' · '))}</small></div>${entry}
     ${online && !row.shared_by ? '<div data-account-gpu="' + row.id + '"></div>' : ''}
     ${device.job ? `<div class="dvjob" title="${esc(device.job.title)}">${ic('play',12)}<span>${JOBS[device.job.kind]} · ${esc(device.job.title)}</span></div>` : ''}
     ${tags.length ? `<div class="v5tags">${tags.map(tag => `<span class="pill2">${esc(tag)}</span>`).join('')}</div>` : ''}

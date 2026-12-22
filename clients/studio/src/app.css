@@ -1395,7 +1395,6 @@ ol.mst{margin:0;padding:0;list-style:none;display:grid;gap:0}ol.mst li{display:g
 #mgmt[data-s="account"] .v5dev.off{background:var(--bg)}#mgmt[data-s="account"] .v5dev.off .v5dn b,.v5dev.off dd{color:var(--muted)}
 #mgmt[data-s="account"] .v5dh{display:flex;align-items:center;gap:10px}#mgmt[data-s="account"] .v5di{width:34px;height:34px;border-radius:9px;background:var(--gray-soft);display:inline-flex;align-items:center;justify-content:center}
 #mgmt[data-s="account"] .v5dn{flex:1;min-width:0;display:flex;flex-direction:column}#mgmt[data-s="account"] .v5dn b{font-weight:600}
-#mgmt[data-s="account"] .v5kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 12px;margin:0;font-size:12.5px}#mgmt[data-s="account"] .v5kv dt{color:var(--muted)}#mgmt[data-s="account"] .v5kv dd{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #mgmt[data-s="account"] .v5gpu{display:flex;align-items:flex-end;gap:4px}#mgmt[data-s="account"] .v5gpu>span{width:14px;height:24px;border-radius:3px;background:var(--gray-soft);display:flex;align-items:flex-end;overflow:hidden}#mgmt[data-s="account"] .v5gpu i{display:block;width:100%;background:var(--teal-line)}#mgmt[data-s="account"] .v5gpu i.busy{background:var(--teal)}#mgmt[data-s="account"] .v5gpu small{margin-left:6px;align-self:center}
 #mgmt[data-s="account"] .v5tags{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center}
 #mgmt[data-s="account"] .v5job{padding-top:8px;border-top:1px solid var(--line2);display:flex;align-items:center;gap:5px}
@@ -1510,8 +1509,6 @@ li.ust-li:hover{background:none}
 #mgmt[data-s="account"] .v4st.weak{color:var(--amber)}#mgmt[data-s="account"] .v4st.weak i{background:var(--amber)}
 #mgmt[data-s="account"] .dvcard .v4st{white-space:nowrap;font-weight:500;min-width:0}
 #mgmt[data-s="account"] .dvcard .v4st small{font-weight:400;color:var(--muted);overflow:hidden;text-overflow:ellipsis}
-#mgmt[data-s="account"] .dvcard .v5kv{gap:4px 12px}
-#mgmt[data-s="account"] .dvcard .v5kv dd{white-space:normal;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
 #mgmt[data-s="account"] .dvinfo{padding:8px 10px;border-radius:8px;background:var(--bg)}
 #mgmt[data-s="account"] .dvinfo code{font-size:11.5px}
 #mgmt[data-s="account"] .dvfoot{margin-top:auto;padding-top:8px;border-top:1px solid var(--line2,var(--line));display:flex;align-items:center;gap:8px}

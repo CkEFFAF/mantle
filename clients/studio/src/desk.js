@@ -109,7 +109,7 @@ export function mountDesk(host) {
   const gib = mb => (mb / 1024).toFixed(mb < 10240 ? 1 : 0);
   const clockOf = at => new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
   const taken = d => (d.load_at ? clockOf(d.load_at) + ' 更新' : '') + (d.load_error ? '，之后没有读到新的' : '');
-  const WHY = { no_folder: '这台设备还没有允许任何文件夹，旧版客户端因此不能读取显卡。在设备上运行 <code>mantle device allow 文件夹路径</code>，或把客户端更新到 0.2.2，然后点刷新。',
+  const WHY = { no_folder: '这台设备还没有允许任何文件夹，旧版客户端因此不能读取显卡。在设备上运行 <code>mantle device allow /</code>，或把客户端更新到 0.3.0，然后点刷新。',
     refused: '设备拒绝了这次读取，请检查它允许的文件夹。', no_tool: '设备上没有找到 nvidia-smi。', slow: '设备没有及时回答，稍后会再试。',
     failed: 'nvidia-smi 没有给出读数，请在设备上运行一次看看。', unreachable: '连接中断，稍后会再试。' };
   const gpuWhy = d => d.health === 'offline' ? '设备离线' : d.pending ? '正在读取…' : WHY[d.load_error] || '还没有读数';

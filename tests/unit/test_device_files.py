@@ -9,7 +9,13 @@ import pytest
 
 from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.fakes import FakeClock
-from mantle.files.device import CHUNK, DeviceFileService, shared_access, validate_path
+from mantle.files.device import (
+    CHUNK,
+    DeviceFileService,
+    byte_range,
+    shared_access,
+    validate_path,
+)
 from mantle.substrate.shares_protocol import SharedGrant
 
 PATH = "/folder/file"
@@ -137,3 +143,63 @@ async def test_refuse_stalled_cursor_and_foreign_match():
         await service.page("/folder", "a", 1)
     with pytest.raises(MantleError):
         await service.search("/folder", "*", "name", 10)
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        (None, None),
+        ("bytes=0-", (0, 10)),
+        ("bytes=2-4", (2, 5)),
+        ("bytes=2-99", (2, 10)),
+        ("bytes=-3", (7, 10)),
+        ("bytes=-99", (0, 10)),
+        ("bytes=-", None),
+        ("bytes=1-2,4-5", None),
+        ("items=1-2", None),
+    ],
+)
+def test_one_byte_range(header, expected):
+    assert byte_range(header, 10) == expected
+
+
+@pytest.mark.parametrize("header", ["bytes=10-", "bytes=4-2", "bytes=-0"])
+def test_a_range_outside_the_file_is_refused(header):
+    with pytest.raises(MantleError) as error:
+        byte_range(header, 10)
+    assert error.value.status_code == 416
+
+
+@pytest.mark.parametrize("target", ["relative", "/a/../b", "//host/share"])
+async def test_a_link_target_must_be_a_plain_absolute_path(target):
+    async def call(op, args):
+        row = {"name": "a", "kind": "dir", "size": 0, "mtime": 1.0, "target": target}
+        return {"path": "/folder", "entries": [row], "next_cursor": None, "truncated": False}
+
+    with pytest.raises(MantleError) as error:
+        await DeviceFileService(call).page("/folder", None, 10)
+    assert error.value.status_code == 502
+
+
+async def test_a_change_while_streaming_breaks_the_download_off():
+    data, version = b"x" * (CHUNK + 1), "1:1"
+
+    async def call(op, args):
+        nonlocal version
+        part = data[args["offset"] : args["offset"] + args["length"]]
+        reply = {
+            "path": PATH,
+            "offset": args["offset"],
+            "size": len(data),
+            "version": version,
+            "data": base64.b64encode(part).decode(),
+            "eof": args["offset"] + len(part) == len(data),
+        }
+        version = "2:2"
+        return reply
+
+    pieces = DeviceFileService(call).stream(PATH, 0, len(data), "1:1")
+    assert len(await anext(pieces)) == CHUNK
+    with pytest.raises(MantleError) as error:
+        await anext(pieces)
+    assert error.value.code is ErrorCode.VERSION_CONFLICT

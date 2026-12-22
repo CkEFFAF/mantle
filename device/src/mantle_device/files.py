@@ -1,4 +1,7 @@
-"""Device file operations. No implicit roots. File contents never enter the server filesystem."""
+"""Device file operations. The whole filesystem is open until the owner names folders.
+
+File contents never enter the server filesystem.
+"""
 
 import base64
 import fnmatch
@@ -30,6 +33,8 @@ MAX_TEXT = 10 * 1024 * 1024
 MAX_SEARCH_BYTES = 64 * 1024 * 1024
 MAX_VISITS = 20_000
 _TEMP = ".mantle-staged-"
+_KERNEL = frozenset({Path("/proc"), Path("/sys"), Path("/dev")})
+"""Not files on a disk. A search from above skips them."""
 _DIGEST = re.compile(r"[a-f0-9]{64}")
 
 _FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
@@ -73,7 +78,26 @@ def _folders(directory: Path, name: str) -> list[Path]:
     return [Path(x) for x in values]
 
 
+def whole_filesystem() -> list[Path]:
+    """``/``, or every fixed, removable and network drive of a Windows machine."""
+    if os.name != "nt":
+        return [Path("/")]
+    import win32file
+
+    kinds = (win32file.DRIVE_FIXED, win32file.DRIVE_REMOVABLE, win32file.DRIVE_REMOTE)
+    mask = win32file.GetLogicalDrives()
+    drives = [f"{chr(65 + i)}:\\" for i in range(26) if mask >> i & 1]
+    return [Path(drive) for drive in drives if win32file.GetDriveType(drive) in kinds]
+
+
+def chose_folders(directory: Path) -> bool:
+    """Whether the owner limited this device. An unreadable list still counts as a limit."""
+    return os.path.lexists(directory / "allowed.json")
+
+
 def allowed_roots(directory: Path) -> list[Path]:
+    if not chose_folders(directory):
+        return whole_filesystem()
     try:
         return _folders(directory, "allowed.json")
     except OperationError:
@@ -94,6 +118,10 @@ def _set_folders(file: Path, roots: list[Path]) -> None:
 
 def set_allowed(directory: Path, roots: list[Path]) -> None:
     _set_folders(directory / "allowed.json", roots)
+
+
+def allow_everything(directory: Path) -> None:
+    (directory / "allowed.json").unlink(missing_ok=True)
 
 
 def set_excluded(directory: Path, roots: list[Path]) -> None:
@@ -153,6 +181,14 @@ class Policy:
             [directory.resolve(), *excluded_roots(directory)],
             _path(boundary) if boundary is not None else None,
         )
+
+    def follow(self, link: Path) -> tuple[Path, os.stat_result] | None:
+        """Where a link leads, if that place may be opened too."""
+        try:
+            target = link.resolve(strict=True)
+            return self.check(str(target)), target.stat()
+        except (OSError, RuntimeError, OperationError):
+            return None
 
     def visible(self, path: Path) -> bool:
         return not any(path.is_relative_to(entry) for entry in self.excluded)
@@ -294,6 +330,7 @@ def _name_ok(name: str) -> bool:
 
 def list_files(path: Path, policy: Policy, args: dict[str, Any]) -> dict[str, Any]:
     limit = _number(args.get("limit", 1000), 1, 1000)
+    links = args.get("links") is True
     cursor = args.get("cursor")
     if cursor is not None and (
         not isinstance(cursor, str) or not _name_ok(cursor) or "/" in cursor
@@ -322,6 +359,9 @@ def list_files(path: Path, policy: Policy, args: dict[str, Any]) -> dict[str, An
                 continue
             if not _linked(info):
                 rows.append(_entry(name, info))
+            elif links and (led := policy.follow(path / name)) is not None:
+                # The caller opens the target itself: a path through a link stays refused.
+                rows.append({**_entry(name, led[1]), "target": str(led[0])})
     more = len(names) > limit
     return {
         "path": str(path),
@@ -343,6 +383,8 @@ def stat_file(path: Path, policy: Policy, args: dict[str, Any]) -> dict[str, Any
     compute = args.get("hash", False)
     if type(compute) is not bool:
         raise _invalid("Invalid hash option")
+    if not path.name:
+        raise _invalid("Choose a file or folder on the drive")
     with directory_at(path.parent) as folder:
         info = folder.info(path.name)
         if _linked(info):
@@ -443,7 +485,7 @@ def search(path: Path, policy: Policy, args: dict[str, Any]) -> dict[str, Any]:
                         continue
                     try:
                         info = entry.stat(follow_symlinks=False)
-                        if _linked(info):
+                        if _linked(info) or child in _KERNEL and child != path:
                             continue
                         if stat.S_ISDIR(info.st_mode):
                             pending.append(child)

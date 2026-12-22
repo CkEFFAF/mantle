@@ -11,7 +11,8 @@ const own = { id: gpu, name: '工作站 <b>', labels: ['实验室'], projects: [
   certificate_expires_at: '2027-03-01T00:00:00Z', client_version: '0.1.0', protocol_version: 4 }
 const card = (device, extra = {}) => ({ device, health: 'online', flags: [], links: [], route: null, inventory_summary: null, current_job: null, ...extra })
 let cards = [card(own, { current_job: { id: id(9), kind: 'experiment', title: 'edge-pool/v2', state: 'running', started_at: at, ended_at: null, error_code: null } }),
-  card({ ...own, id: id(5), name: '笔记本', labels: [] }), card({ ...own, id: id(6), name: '关机的电脑', status: 'offline', labels: [] }),
+  card({ ...own, id: id(5), name: '笔记本', labels: [] }, { inventory_summary: { family: 'windows', os_version: '11', architecture: 'AMD64', cpu_model: 'Intel64 Family 6 Model 151 Stepping 5, GenuineIntel', ram_bytes: 63.7 * 2 ** 30,
+    gpus: [{ model: 'NVIDIA GeForce RTX 3090', vram_gb: 24 }, { model: 'NVIDIA GeForce RTX 3090', vram_gb: 24 }, { model: 'AMD Radeon(TM) Graphics', vram_gb: 0.5 }] } }), card({ ...own, id: id(6), name: '关机的电脑', status: 'offline', labels: [] }),
   card({ id: guest, name: '同事的电脑', status: 'online', shared_by: id(8), permissions: { 'device.view': true } })]
 let folders = [{ id: id(20), device_id: gpu, root: '/home/me/lab', op_class: 'files.write', bot_id: bot, uses_left: null, created_at: at }]
 let grants = [{ id: id(30), device_id: gpu, invitation_id: id(31), owner_id: me, grantee_id: id(8), grantee_name: 'carol', permissions: { 'device.view': true }, status: 'pending_confirmation', ends_at: null }]
@@ -98,6 +99,10 @@ try {
 
   await page.getByText('正在跑实验 · edge-pool/v2').waitFor()
   assert.equal(await page.locator('#mgmt .v5devs button:disabled').count(), 0)
+  // A card says what the machine is; model strings and the built-in display adapter stay out of it.
+  const laptop = page.locator('.dvcard', { hasText: '笔记本' })
+  assert.match((await laptop.locator('.dvspec').innerText()).replace(/\s+/g, ' '), /^2 × RTX 3090 24 GB 显存\/张 64 GB 内存 · Windows 11$/)
+  await shot('cards')
   await page.locator('#manage-' + gpu).click()
   await drawer.getByText('lab-1').waitFor()
   const facts = await drawer.locator('dl').innerText()
@@ -152,6 +157,10 @@ try {
   await drawer.locator('li', { hasText: '/data' }).waitFor()
   await drawer.locator('li', { hasText: '/home/me/lab' }).getByRole('button').click()
   await drawer.locator('li', { hasText: '/home/me/lab' }).waitFor({ state: 'detached' })
+  const before = writes.length
+  await drawer.getByRole('button', { name: '允许所有 Bot 读写整个文件系统' }).click()
+  await page.getByText('已允许：').waitFor()
+  assert.deepEqual(writes.slice(before).filter(w => w[1].endsWith('/folder-grants')).map(w => [w[2].op_class, w[2].bot_id]), [['files.read', null], ['files.write', null]])
 
   await tab('共享')
   await drawer.locator('li', { hasText: 'carol' }).getByRole('button', { name: '同意' }).click()

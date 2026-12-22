@@ -6,7 +6,7 @@ const KINDS = { task: 'Bot 任务', experiment: '实验', transfer: '文件传�
 const OPS = { 'files.read': '读取文件', 'files.write': '读写文件', shell: '运行命令', agent: '运行本地 Agent' };
 const ABILITIES = { 'files.read': '浏览和读取文件', 'files.v2': '浏览和读写文件', 'shell.exec': '运行命令', 'compute.job': '后台作业', 'scheduler.slurm': 'Slurm 集群', 'desktop.view': '有桌面环境',
   'relay.v1': '为内网设备中继', 'model.complete': '本地模型', 'gpu.worker': 'GPU 实验', 'paper.parse': '解析论文' };
-const CLIENT = '0.2.2';
+const CLIENT = '0.3.0';
 const older = version => { const [a, b] = [version, CLIENT].map(v => v.split('.').map(Number)), i = a.findIndex((n, k) => n !== b[k]); return i >= 0 && a[i] < b[i] };
 const HEALTH = { ok: '可用', degraded: '部分可用', unavailable: '不可用' };
 const PRESETS = { view: '只看状态', use: '可以运行任务', full: '完全使用' };
@@ -146,7 +146,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
         const facts = [['系统', [d.system?.family, d.system?.version, d.system?.architecture].filter(Boolean).join(' ')],
           ['主机名', d.system?.hostname], ['处理器', d.processor_memory?.model], ['内存', d.processor_memory?.ram_bytes && Math.round(d.processor_memory.ram_bytes / 2 ** 30) + ' GiB'],
           ['显卡', (d.accelerators?.gpus || []).map(g => g.model + (g.vram_gb ? ` · ${g.vram_gb} GB` : '')).join('；')], ['磁盘', disks.join('；')], ['网络地址', nets.join('、')],
-          ['客户端', row.client_version && row.client_version + (older(row.client_version) ? '（可更新到 ' + CLIENT + '：设备直传、内网设备断线自动恢复）' : '')], ['证书到期', row.certificate_expires_at && time(row.certificate_expires_at) + '（在线时自动续期）'],
+          ['客户端', row.client_version && row.client_version + (older(row.client_version) ? '（可更新到 ' + CLIENT + '：默认开放整个文件系统、显示快捷方式指向的位置）' : '')], ['证书到期', row.certificate_expires_at && time(row.certificate_expires_at) + '（在线时自动续期）'],
           ['最后心跳', row.last_seen_at && time(row.last_seen_at)], ['登记时间', row.enrolled_at && time(row.enrolled_at)], ['设备 ID', row.id]];
         return (manages ? `<form data-rename>${input('名称', 'name', `required maxlength="100" value="${esc(row.name)}"`)}
             ${input('标签（用逗号分开）', 'labels', `maxlength="600" value="${esc((row.labels || []).join('，'))}" placeholder="例如：实验室，常开"`)}
@@ -170,6 +170,8 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
         return none('Bot 在这些目录里工作时不用每次问你。') +
           list(grants.map(g => `<li><div>${esc(g.root)}<small>${OPS[g.op_class] || esc(g.op_class)} · ${esc(g.bot_id ? who.find(b => b.id === g.bot_id)?.name || '已停用的 Bot' : '所有 Bot')}${g.uses_left ? ` · 还能用 ${g.uses_left} 次` : ''}</small></div>
             <button type="button" class="btn sm2" data-drop-folder="${g.id}">移除</button></li>`), '还没有允许的目录，Bot 每次访问都会先问你。') +
+          (['files.read', 'files.write'].every(op => grants.some(g => !g.bot_id && !g.uses_left && g.op_class === op && /^(\/|[a-z]:\/?)$/i.test(g.root))) ? '' :
+            `<div class="amrow"><button type="button" class="btn sm2" data-whole-disk>允许所有 Bot 读写整个文件系统</button></div>`) +
           `<form data-add-folder><h4>添加目录</h4>${input('目录的完整路径', 'root', 'required maxlength="1024" placeholder="/home/me/project 或 D:\\work"')}
             <div class="amrow">${select('允许做什么', 'op', Object.entries(OPS))}${select('哪个 Bot', 'bot', [['', '所有 Bot'], ...who.map(b => [b.id, b.name])])}</div>
             <div><button class="btn primary sm2">添加</button></div></form>`;
@@ -229,6 +231,19 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
         if (!confirm('移除这条内网接入？经它连接的设备会断开，再用时需要重新接入。')) return;
         if (await ui.act(async () => { await API.req('DELETE', '/v1/devices/' + way.from.row.id + '/links/' + way.link.id); return true },
           { 503: '中转设备没有确认断开，请稍后再试。' }) && ui.alive()) { ways.splice(ways.indexOf(way), 1); toast('已移除'); refresh(); void ui.load() }
+        return;
+      }
+      if ('wholeDisk' in d) {
+        b.disabled = true;
+        const done = await ui.act(async () => {
+          const [reply, grants] = await Promise.all([API.post(path + '/invoke', { op: 'system.info', args: {}, timeout_s: 20 }), API.get(path + '/folder-grants')]);
+          const roots = reply.data?.allowed || [], plain = p => p.replaceAll('\\', '/').replace(/(.)\/$/, '$1').toLowerCase();
+          for (const root of roots) for (const op_class of ['files.read', 'files.write'])
+            if (!grants.some(g => !g.bot_id && !g.uses_left && g.op_class === op_class && plain(g.root) === plain(root))) await API.post(path + '/folder-grants', { root, op_class, bot_id: null });
+          return roots;
+        }, { 409: '设备不在线，连上后再试。' });
+        if (b.isConnected) b.disabled = false;
+        if (done && ui.alive()) { toast(done.length ? '已允许：' + done.join('、') : '设备没有开放目录，在设备上运行 mantle device allow /'); void ui.load() }
         return;
       }
       if (d.dropFolder) return reload(await ui.act(() => API.req('DELETE', path + '/folder-grants/' + d.dropFolder)));

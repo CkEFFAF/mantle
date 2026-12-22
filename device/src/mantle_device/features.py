@@ -21,6 +21,7 @@ FEATURES = (
     "brief.v1",
     "files",
     "files.v2",
+    "files.links.v1",
     "transfer.v1",
     "shell",
     "acp",

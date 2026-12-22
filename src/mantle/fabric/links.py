@@ -404,6 +404,7 @@ class DeviceLinks:
                                 "duty.v1",
                                 BRIEF_FEATURE,
                                 "files.v2",
+                                "files.links.v1",
                                 "transfer.v1",
                                 "transfer.direct.v1",
                                 "system.status.v1",

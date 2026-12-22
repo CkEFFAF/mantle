@@ -22,3 +22,4 @@
 .pairsteps p{margin:0;line-height:1.6}.pairsteps details p{margin:6px 0}.pairsteps summary{cursor:pointer;color:var(--accent)}.pairsteps pre{margin:0;padding:9px 12px;border-radius:9px;background:var(--bg);border:1px solid var(--line2);font-size:12px;line-height:1.6;overflow:auto;color:var(--fg)}
 @media (max-width:760px){.pairway{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.pairwait::before{animation:none}}
+#mgmt .dvspec{display:grid;gap:3px;min-width:0}#mgmt .dvspec p{display:flex;align-items:baseline;gap:8px;margin:0;min-width:0}#mgmt .dvspec b{font-size:15px;font-weight:600;overflow-wrap:anywhere}#mgmt .dvspec p span{flex:none;font-size:12.5px;color:var(--muted)}#mgmt .dvspec small{font-size:12.5px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}

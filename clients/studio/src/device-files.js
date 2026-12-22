@@ -78,7 +78,7 @@ export function fileTab({ API, esc, volume, time, toast, row, ui }) {
   }
   const listing = () => folder === null
     ? roots.length ? `<ul>${roots.map(r => `<li><div>${esc(r)}</div><button type="button" class="btn sm2" data-enter="${esc(r)}" aria-label="打开 ${esc(r)}">打开</button></li>`).join('')}</ul>`
-      : note('这台设备没有开放任何目录。在设备上运行 <code>mantle device allow 目录</code>，再回来刷新。')
+      : note('这台设备没有开放任何目录。在设备上运行 <code>mantle device allow /</code> 开放整个文件系统（或只开放某个目录），再回来刷新。')
     : crumbs() + (entries.length ? `<ul>${[...entries].sort((a, b) => (b.kind === 'dir') - (a.kind === 'dir') || a.name.localeCompare(b.name, 'zh-CN', { numeric: true })).map(line).join('')}</ul>` : note('这个目录是空的。')) +
       (next ? '<div><button type="button" class="btn sm2" data-more>显示更多</button></div>' : '');
   const paint = () => { const box = ui.body.querySelector('[data-listing]'); if (box) box.innerHTML = listing() };
@@ -117,7 +117,7 @@ export function fileTab({ API, esc, volume, time, toast, row, ui }) {
         if (folder === null && roots.length === 1) await enter(roots[0]);
       }
       queueMicrotask(() => setTimeout(transfers));
-      return `<div class="amstack" data-listing>${row.status && row.status !== 'online' ? note('设备离线，上线后才能浏览文件。') : listing()}</div><h4>传输</h4><div data-transfers></div>`;
+      return `${row.status && row.status !== 'online' || row.shared_by ? '' : `<div><button type="button" class="btn primary sm2" data-files-open="${esc(row.id)}">在文件面板中打开（可预览）</button></div>`}<div class="amstack" data-listing>${row.status && row.status !== 'online' ? note('设备离线，上线后才能浏览文件。') : listing()}</div><h4>传输</h4><div data-transfers></div>`;
     },
     async change(e) { if (e.target.name === 'device') await prefill() },
     async submit(form) {

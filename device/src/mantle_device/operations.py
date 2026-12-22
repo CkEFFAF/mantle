@@ -205,6 +205,7 @@ class Operations:
             "python": sys.version.split()[0],
             "cpus": os.cpu_count(),
             "allowed": [str(root) for root in allowed_roots(self.directory)],
+            "home": os.path.realpath(Path.home()),
             "file_service": "files.v2",
             "agents": available_agents(self.directory),
         }

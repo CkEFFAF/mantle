@@ -29,6 +29,7 @@ def test_advertised_pat_operations_accept_token_authentication() -> None:
         "files.read": {
             "GET /v1/devices/{device_id}/files",
             "GET /v1/devices/{device_id}/files/content",
+            "GET /v1/devices/{device_id}/files/download",
             "GET /v1/devices/{device_id}/files/stat",
             "POST /v1/devices/{device_id}/files/search",
         },

@@ -242,3 +242,38 @@ async def test_transfer_chunk_digest_is_checked_before_a_staged_write(tree):
     assert held["offset"] == 7 and held["chunk_sha256"] == digest
     await ops.run("files.write", key | {"mode": "commit", "offset": 7, "sha256": digest}, quiet)
     assert target.read_bytes() == b"content"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Links need a privilege on Windows")
+async def test_links_show_where_they_lead_only_inside_the_allowed_folders(tree, tmp_path):
+    ops, root = tree
+    (root / "data").mkdir()
+    (root / "data" / "log.txt").write_text("hi")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    for name, target in [("latest", root / "data"), ("log", root / "data" / "log.txt")]:
+        (root / name).symlink_to(target)
+    (root / "away").symlink_to(outside)
+    (root / "gone").symlink_to(root / "missing")
+    (root / "loop").symlink_to(root / "loop")
+    plain = await ops.run("files.list", {"path": str(root)}, quiet)
+    assert [row["name"] for row in plain["entries"]] == ["data"]
+    page = await ops.run("files.list", {"path": str(root), "links": True}, quiet)
+    assert [(r["name"], r["kind"], r.get("target")) for r in page["entries"]] == [
+        ("data", "dir", None),
+        ("latest", "dir", str(root / "data")),
+        ("log", "file", str(root / "data" / "log.txt")),
+    ]
+    with pytest.raises(OperationError):
+        await ops.run("files.list", {"path": str(root / "latest")}, quiet)
+    shared = {"path": str(root), "links": True, "allowed_root": str(root)}
+    assert len((await ops.run("files.list", shared, quiet))["entries"]) == 3
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX root")
+async def test_the_whole_disk_can_be_listed_from_its_root(tmp_path):
+    ops = Operations(tmp_path)
+    page = await ops.run("files.list", {"path": "/", "links": True}, quiet)
+    assert {"etc", "tmp"} <= {row["name"] for row in page["entries"]}
+    with pytest.raises(OperationError):
+        await ops.run("files.stat", {"path": "/"}, quiet)

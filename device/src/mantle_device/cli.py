@@ -55,7 +55,10 @@ def _arguments() -> argparse.ArgumentParser:
     sub.add_parser("list")
     commands.add_parser("forget", help="Remove this device's local credentials")
     allow = commands.add_parser("allow", help="Let Mantle work inside a folder on this device")
-    allow.add_argument("path", type=Path)
+    allow.add_argument("path", type=Path, nargs="?")
+    allow.add_argument(
+        "--all", action="store_true", dest="everything", help="Open the whole filesystem again"
+    )
     disallow = commands.add_parser("disallow", help="Stop Mantle working inside a folder")
     disallow.add_argument("path", type=Path)
     commands.add_parser("exclude", help="Hide a path from file operations").add_argument(
@@ -165,7 +168,14 @@ def main(argv: list[str] | None = None) -> int:
     config = Configuration(args.config_dir.expanduser())
     try:
         if args.command in ("allow", "disallow", "exclude", "unexclude", "allowed"):
-            from .files import allowed_roots, excluded_roots, set_allowed, set_excluded
+            from .files import (
+                allow_everything,
+                allowed_roots,
+                chose_folders,
+                excluded_roots,
+                set_allowed,
+                set_excluded,
+            )
 
         match args.command:
             case "enroll":
@@ -211,12 +221,22 @@ def main(argv: list[str] | None = None) -> int:
                     except ValueError:
                         raise DeviceError("Invalid relay alias or port") from None
             case "allow":
+                if args.everything == (args.path is not None):
+                    raise DeviceError("Name one folder, or use --all")
+                if args.everything:
+                    allow_everything(config.directory)
+                    print("Allowed the whole filesystem")
+                    return 0
                 folder = args.path.expanduser().resolve()
                 if not folder.is_dir():
                     raise DeviceError("Allow an existing folder")
                 config.directory.mkdir(parents=True, exist_ok=True)
-                set_allowed(config.directory, [*allowed_roots(config.directory), folder])
+                limited = chose_folders(config.directory)
+                previous = allowed_roots(config.directory) if limited else []
+                set_allowed(config.directory, [*previous, folder])
                 print(f"Allowed {folder}")
+                if not limited:
+                    print("Other folders are now closed. Undo with: mantle device allow --all")
             case "disallow":
                 folder = args.path.expanduser().resolve()
                 roots = [r for r in allowed_roots(config.directory) if r != folder]

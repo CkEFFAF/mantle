@@ -14,7 +14,7 @@ const SKELETON={
 const waitPage=(title,sub,shape,label)=>mgH(title,sub)+`<div class="mgsk" role="status" aria-busy="true"><span class="sr-only">${label}</span><div aria-hidden="true">${SKELETON[shape]()}</div></div>`;
 
 const FILE_KINDS=[['pdf','pdf'],['sheet','xls xlsx csv tsv ods numbers'],['slides','ppt pptx key odp'],['doc','doc docx odt rtf pages'],['text','md txt tex bib log'],
-  ['image','png jpg jpeg gif webp svg bmp tif tiff heic'],['media','mp4 mov avi mkv webm mp3 wav m4a flac ogg'],['zip','zip tar gz tgz 7z rar xz bz2'],
+  ['image','png jpg jpeg gif webp svg bmp tif tiff heic'],['media','mp4 mov avi mkv webm mp3 wav m4a flac ogg'],['model','pt pth ckpt safetensors onnx h5 npy npz pkl'],['zip','zip tar gz tgz 7z rar xz bz2'],
   ['code','py js ts jsx tsx json yaml yml toml sh c h cpp hpp cu rs go java rb sql html css ipynb xml']];
 const FILE_KIND=new Map(FILE_KINDS.flatMap(([kind,names])=>names.split(' ').map(name=>[name,kind])));
 function fileMark(name) {

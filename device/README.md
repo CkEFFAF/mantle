@@ -20,12 +20,15 @@ The [packaging directory](packaging/) contains a systemd user unit, a launchd ag
 
 ## Device files
 
-Upgrade both the gateway and the client, then restart the client to negotiate `files.v2`. New installations grant no folders. Use an existing directory in place of `PATH`.
+Upgrade both the gateway and the client, then restart the client to negotiate `files.v2`. From client 0.3.0 the whole file system is open until you choose folders: `/` on Linux and macOS, every fixed, removable and network drive on Windows. The first `mantle device allow PATH` narrows access to that folder, and `mantle device allow --all` opens everything again. A client that already has a list of folders keeps it. Older clients open nothing by default; run `mantle device allow /` there.
+
+The client can still only reach what its operating system account can read or write. Use an existing directory in place of `PATH`.
 
 ```sh
 mantle device allow PATH
 mantle device exclude PATH/private
 mantle device allowed
+mantle device allow --all
 mantle device unexclude PATH/private
 mantle device disallow PATH
 ```

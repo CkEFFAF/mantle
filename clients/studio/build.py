@@ -99,6 +99,7 @@ def main() -> None:
         "research-gpu.js",
         "research.js",
         "papers-loader.js",
+        "files-loader.js",
         "learning-loader.js",
     )
     learning_layers = (
@@ -179,6 +180,18 @@ def main() -> None:
         live = live.replace(mark, tag(text))
     kb_css = (ROOT / "src/library-view.css").read_text(encoding="utf-8")
     kb = (ROOT / "src/library-view.js").read_text(encoding="utf-8")
+    markdown = (ROOT / "src/markdown.js").read_text(encoding="utf-8")
+    office = lean((ROOT / "src/office.js").read_text(encoding="utf-8"))
+    (DIST / "office.js").write_text(office, encoding="utf-8", newline="\n")
+    panel_css = (ROOT / "src/files-panel.css").read_text(encoding="utf-8")
+    (DIST / "files-panel.css").write_text(panel_css, encoding="utf-8", newline="\n")
+    panel = (ROOT / "src/files-panel.js").read_text(encoding="utf-8")
+    panel = panel.replace("/*@MARKDOWN@*/", markdown).replace("__OFFICE_TAG__", tag(office))
+    panel = lean(panel.replace("__KATEX__", KATEX))
+    (DIST / "files-panel.js").write_text(panel, encoding="utf-8", newline="\n")
+    live = live.replace("__FILES_PANEL_TAG__", tag(panel))
+    live = live.replace("__FILES_PANEL_CSS__", tag(panel_css))
+    kb = kb.replace("/*@MARKDOWN@*/", markdown)
     kb = lean(kb.replace("__KATEX__", KATEX).replace("__KB_CSS__", tag(kb_css)))
     (DIST / "library-view.js").write_text(kb, encoding="utf-8", newline="\n")
     (DIST / "library-view.css").write_text(kb_css, encoding="utf-8", newline="\n")

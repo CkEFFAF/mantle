@@ -1,9 +1,12 @@
 """HTTP file operations over a live, authenticated device link."""
 
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Literal
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
@@ -22,6 +25,7 @@ from mantle.files.device import (
     FileName,
     FilePath,
     Version,
+    byte_range,
     changed,
     shared_access,
     unavailable,
@@ -58,6 +62,30 @@ _BINARY = {"application/octet-stream": {"schema": {"type": "string", "format": "
 Reader = Annotated[Principal, Depends(require_grant(GrantOperation.FILES_READ))]
 Writer = Annotated[Principal, Depends(require_grant(GrantOperation.FILES_WRITE))]
 _PRIVATE = {"Cache-Control": "private, no-store", "X-Mantle-Trust": "untrusted"}
+
+
+# What a browser may show in place. Anything else, HTML included, only downloads.
+_SHOWN = {
+    "avif": "image/avif",
+    "bmp": "image/bmp",
+    "gif": "image/gif",
+    "ico": "image/x-icon",
+    "jpeg": "image/jpeg",
+    "jpg": "image/jpeg",
+    "png": "image/png",
+    "svg": "image/svg+xml",
+    "webp": "image/webp",
+    "flac": "audio/flac",
+    "m4a": "audio/mp4",
+    "mp3": "audio/mpeg",
+    "ogg": "audio/ogg",
+    "wav": "audio/wav",
+    "m4v": "video/mp4",
+    "mov": "video/quicktime",
+    "mp4": "video/mp4",
+    "webm": "video/webm",
+    "pdf": "application/pdf",
+}
 
 
 class DeviceFileSearch(BaseModel):
@@ -158,6 +186,8 @@ async def _service(
         if boundary is not None:
             args["allowed_root"] = boundary
         args["service"] = "files.v2"
+        if op == "files.list" and "files.links.v1" in features:
+            args["links"] = True
         if op == "files.write" and args.get("mode") == "commit":
             await device_action(
                 await identity_database(request), ctx, device_id, op, run_id, clock.now()
@@ -256,6 +286,58 @@ async def device_file_read(
             "Content-Security-Policy": "sandbox",
             "X-File-Version": revision,
             "X-File-Size": str(total),
+        },
+    )
+
+
+@router.get(
+    "/download",
+    response_class=StreamingResponse,
+    responses={200: {"content": _BINARY}, 206: {"content": _BINARY}},
+    openapi_extra=_READ,
+)
+async def device_file_download(
+    device_id: UUID,
+    request: Request,
+    principal: Reader,
+    store: RegistryDependency,
+    shares: ShareStoreDependency,
+    path: FilePath,
+    inline: bool = False,
+    range_header: Annotated[str | None, Header(alias="Range", max_length=100)] = None,
+    if_range: Annotated[str | None, Header(alias="If-Range", max_length=200)] = None,
+) -> StreamingResponse:
+    """A whole file, streamed from the device. ``inline`` shows images, media and PDF in place."""
+    service = await _service(request, device_id, principal, path, store, shares)
+    info = await service.stat(path, False)
+    if info.kind != "file":
+        raise MantleError(ErrorCode.VALIDATION_FAILED, "Choose a file", status_code=422)
+    tag = f'"{info.version}"'
+    part = byte_range(range_header, info.size) if if_range in (None, tag) else None
+    start, end = part or (0, info.size)
+    # Read once before answering, so that an unreadable file is an error and not a broken download.
+    await service.read(path, start, 1, info.version)
+    kind = PureWindowsPath if path[1:2] == ":" else PurePosixPath
+    name = kind(path).name
+    shown = _SHOWN.get(name.rpartition(".")[2].casefold()) if inline else None
+    # The browser's PDF viewer does not run inside a sandbox; it never runs the page's origin.
+    policy = "default-src 'none'; frame-ancestors 'self'"
+    if shown != "application/pdf":
+        policy += "; style-src 'unsafe-inline'; sandbox"
+    return StreamingResponse(
+        service.stream(path, start, end, info.version),
+        status_code=206 if part else 200,
+        media_type=shown or "application/octet-stream",
+        headers={
+            **_PRIVATE,
+            "Accept-Ranges": "bytes",
+            "Content-Disposition": f"{'inline' if shown else 'attachment'}; "
+            f"filename*=UTF-8''{quote(name, safe='')}",
+            "Content-Length": str(end - start),
+            "Content-Security-Policy": policy,
+            "ETag": tag,
+            "X-Content-Type-Options": "nosniff",
+            **({"Content-Range": f"bytes {start}-{end - 1}/{info.size}"} if part else {}),
         },
     )
 

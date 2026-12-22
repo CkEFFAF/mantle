@@ -441,7 +441,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 区域 | 端点 |
 | --- | --- |
 | 资料库 | `GET/POST /v1/library`、`GET/PATCH/DELETE /v1/library/{id}`、`POST /v1/library/{id}/restore`、`POST /v1/uploads`（init）、`GET/DELETE /v1/uploads/{id}`（进度与取消）、`PUT /v1/uploads/{id}/parts/{n}`、`POST /v1/uploads/{id}/complete`、`GET /v1/library/{id}/content`（Range，可选版本 ID）、`GET /v1/library/{id}/versions`、`POST /v1/library/{id}/versions/{v}/restore` |
-| 设备文件 | `GET /v1/devices/{id}/files?path=&cursor=&limit=`、`GET …/files/stat?path=&hash=true`、`GET …/files/content?path=&offset=&length=&version=`、`POST …/files/search`、`PUT …/files/content?path=&base_hash=`。写回需 `files.write`、`X-Mantle-Confirm: files.write` 和原文件 SHA-256。见[设备文件](development/m4-device-files.md)。 |
+| 设备文件 | `GET /v1/devices/{id}/files?path=&cursor=&limit=`、`GET …/files/stat?path=&hash=true`、`GET …/files/download?path=&inline=`、`GET …/files/content?path=&offset=&length=&version=`、`POST …/files/search`、`PUT …/files/content?path=&base_hash=`。写回需 `files.write`、`X-Mantle-Confirm: files.write` 和原文件 SHA-256。见[设备文件](development/m4-device-files.md)。 |
 | 文档 | `POST /v1/documents`、`GET /v1/documents/{id}`、WS 频道 `document:<id>`、`POST /v1/documents/{id}/snapshot` |
 | 评论 | `GET /v1/comments?target=`、`POST /v1/comments`、`PATCH /v1/comments/{id}`、`POST /v1/comments/{id}/resolve|accept|reject`、`DELETE /v1/comments/{id}?version=` |
 | 办公文件 | `GET /v1/office` 查询能力、`POST /v1/library/{id}/office` 创建仅浏览器可发起的会话、`POST/GET …/office/preview` 请求并查询 PDF、`GET …/office/preview/content` 按版本读分段。见[选型与配置](development/m4-office-editor.md)。 |
