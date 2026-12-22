@@ -25,18 +25,25 @@ const settingsCache = (() => {
     if (shown && hit.fresh && !always) { note('ok', hit.at); if (verify) await verify().catch(() => {}); return }
     if (shown) note('loading');
     if (force && lock) { root.inert = true; root.setAttribute('aria-busy', 'true') }
+    // A choice made on the old copy stays on screen even after the field loses focus.
+    let edited = false;
+    const touch = () => { edited = true };
+    if (shown) for (const kind of ['input', 'change']) root?.addEventListener(kind, touch);
     try {
       const value = await load(), text = JSON.stringify(value);
       if (!active()) return;
       // Do not redraw what is already right, nor a form that is being filled in.
       const typing = shown && root?.contains(document.activeElement) && document.activeElement.matches('input,select,textarea');
-      if (text !== shown && !typing) paint(value, {stale:false, at:Date.now()});
+      if (text !== shown && !typing && !edited) paint(value, {stale:false, at:Date.now()});
       set(key, value);
       note('ok', Date.now());
     } catch (error) {
       if (!shown || !passing(error)) throw error;
       if (active()) note('failed', hit.at);
-    } finally { if (lock) { root.inert = false; root.removeAttribute('aria-busy') } }
+    } finally {
+      for (const kind of ['input', 'change']) root?.removeEventListener(kind, touch);
+      if (lock) { root.inert = false; root.removeAttribute('aria-busy') }
+    }
   }
   const section = (uid, name, ws) => {
     const at = [uid, name, ws].join(':') + ':';
