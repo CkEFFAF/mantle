@@ -337,6 +337,10 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | W-22 | 设备客户端自动更新：签名安装包走现有连接，空闲时换版，失败退回，网页上可看版本、立即更新和开关 | m15 §4 | 🔶 分支 `feat/research-learning-finish`；客户端 0.3.4 |
 | W-23 | 顶栏各入口独立的可拖动小窗、能真正提问的「问一句」、右键菜单 | m35 §6.2 | 🔶 分支 `feat/research-learning-finish` |
 | W-24 | 通道页重做（磁贴添加、改动即存、可搜索时区）；设备固定颜色与本地 Agent 标识 | m35 §6.3 | 🔶 分支 `feat/research-learning-finish` |
+| W-25 | 资料库分布式存放（0105）：原件放到自选设备，服务器只留缓存；资料库页重做 | m24 §9 | 🔶 分支 `feat/research-learning-finish`；客户端 0.3.5 |
+| W-26 | 设备上 Agent 的模型与思考强度选择；设备详情图示 | 0014 附录 D | 🔶 分支 `feat/research-learning-finish`；客户端 0.3.5 |
+| W-27 | 实验看板界面重做，可删除看板 | m32 §4.20 | 🔶 分支 `feat/research-learning-finish` |
+| W-28 | 面板间距、账号页图标、模型页额度图示与供应商小卡片 | m35 §6.4 | 🔶 分支 `feat/research-learning-finish` |
 | W-17 | 群聊协作（点名、所有人、Bot 间交接、唤醒标识）与对话记忆归属，和多人群合并 | 0015、0016 | 🔶 PR #144，并入 `feat/research-learning-finish`，已上线 |
 | W-18 | 文件面板（浏览、图标、预览 / 源代码、下载）；设备默认开放整个文件系统（客户端 0.3.0）；设备卡片精简 | m35 §6.1、0014 §3.1、`docs/development/m4-device-files.md` | 🔶 分支 `feat/research-learning-finish`，已上线 |
 

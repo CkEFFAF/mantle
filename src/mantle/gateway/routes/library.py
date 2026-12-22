@@ -12,15 +12,19 @@ from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, Respons
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from mantle.auth.principal import background_tenant
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
 from mantle.core.principal import PrincipalKind
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
-from mantle.files.objects import Staging, backend
+from mantle.files.objects import Staging
 from mantle.files.service import Library, LibraryOverview, byte_range
+from mantle.files.spread import SpreadBlobs, library_backend
 from mantle.substrate.library import PostgresLibraryStore
+from mantle.substrate.library_copies import PostgresLibraryCopies
+from mantle.substrate.library_copies_protocol import LibraryCopies
 from mantle.substrate.library_protocol import (
     Blob,
     Conflict,
@@ -39,6 +43,7 @@ from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from ..authentication import BrowserPrincipal, CurrentPrincipal, authorize_scope, identity_database
 from ..idempotency import IdempotentRequest, WriteResponse
+from ..shown import shown_policy, shown_type
 
 router = APIRouter(prefix="/v1", tags=["library"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -315,6 +320,7 @@ async def library_overview(
     workspace_id: UUID | None = None,
     cursor: UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    search: Annotated[str, Query(max_length=200)] = "",
 ) -> LibraryOverview:
     await _authorize(request, principal, f"user:{principal.user_id}")
     return await lib.overview(
@@ -323,6 +329,7 @@ async def library_overview(
         source,
         cursor,
         limit,
+        search,
     )
 
 
@@ -427,10 +434,41 @@ async def file_content(
     lib: Service,
     request: Request,
     version: UUID | None = None,
+    inline: bool = False,
     byte_request: Annotated[str | None, Header(alias="Range")] = None,
 ) -> StreamingResponse:
+    """The file's bytes. ``inline`` shows images, media and PDF in place."""
     row, blob = await lib.content(entry.id, version)
-    return await stream_content(lib, request, blob, row.name, byte_request)
+    reply = await stream_content(lib, request, blob, row.name, byte_request)
+    if inline and (shown := shown_type(row.name)):
+        reply.headers["Content-Type"] = shown
+        reply.headers["Content-Security-Policy"] = shown_policy(shown)
+        reply.headers["Content-Disposition"] = "inline" + reply.headers[
+            "Content-Disposition"
+        ].removeprefix("attachment")
+    return reply
+
+
+class FileCopy(BaseModel):
+    """Where a device keeps the current version."""
+
+    device_id: UUID
+    path: str
+    checked_at: datetime
+
+
+@router.get("/library/{item_id}/copies", responses=_ERRORS, openapi_extra=_READ)
+async def file_copies(entry: Entry, lib: Service, response: Response) -> list[FileCopy]:
+    response.headers["Cache-Control"] = "private, no-store"
+    _, blob = await lib.content(entry.id, None)
+    objects = lib.objects
+    store = await objects.copies() if isinstance(objects, SpreadBlobs) else None
+    if store is None:
+        return []
+    return [
+        FileCopy(device_id=c.device_id, path=c.path, checked_at=c.checked_at)
+        for c in await store.copies(lib.ctx, blob.sha256)
+    ]
 
 
 async def stream_content(
@@ -565,6 +603,8 @@ async def complete_upload(
     response = await idem.execute(lib.ctx, body.model_dump(mode="json") if body else {}, commit)
     if 200 <= response.status_code < 300:
         await lib.discard_parts(session.id)
+        if spreader := getattr(request.app.state, "library_spreader", None):
+            spreader.nudge(lib.user)
     return response
 
 
@@ -572,7 +612,13 @@ def install(app: FastAPI, settings: Settings, clock: Clock, ids: IdSource) -> No
     app.state.library_clock = clock
     app.state.library_ids = ids
     app.state.library_quota = settings.library_quota_bytes
-    app.state.library_objects = backend(settings)
+
+    async def copies() -> LibraryCopies | None:
+        database = await app.state.databases.get()
+        return None if database is None else PostgresLibraryCopies(database)
+
+    app.state.library_copies = copies
+    app.state.library_objects = library_backend(settings, copies, clock, background_tenant)
     app.state.library_staging = Staging(settings.storage_path)
     app.state.library_slots = asyncio.Semaphore(2)
     app.include_router(router)

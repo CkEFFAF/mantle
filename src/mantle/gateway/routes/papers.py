@@ -8,13 +8,15 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, StringConstraints
 
+from mantle.auth.principal import background_tenant
 from mantle.auth.throttle import AttemptLimits
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
-from mantle.files.objects import BlobStore, Staging, backend
+from mantle.files.objects import BlobStore, Staging
 from mantle.files.service import Library
+from mantle.files.spread import library_backend
 from mantle.research.formulas import valid_token
 from mantle.research.papers import Papers, SourceFile, question_text, select
 from mantle.substrate.auth import PostgresAuthStore
@@ -25,6 +27,7 @@ from mantle.substrate.conversations_protocol import ConversationDraft, Conversat
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.library import PostgresLibraryStore
+from mantle.substrate.library_copies import PostgresLibraryCopies
 from mantle.substrate.library_protocol import LibraryError
 from mantle.substrate.papers import PostgresPaperStore
 from mantle.substrate.papers_protocol import (
@@ -866,11 +869,17 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
 
 def worker_papers(database: Database, config: Settings, clock: Clock, ids: IdSource) -> Papers:
     files = "m4" in config.features
+
+    async def copies() -> PostgresLibraryCopies:
+        return PostgresLibraryCopies(database)
+
     return build_papers(
         database,
         clock,
         ids,
-        objects=backend(config) if files else None,
+        objects=library_backend(config, copies, clock, background_tenant, wait_s=60)
+        if files
+        else None,
         staging=Staging(config.storage_path) if files else None,
         quota=config.library_quota_bytes,
     )

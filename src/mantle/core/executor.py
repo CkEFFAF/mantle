@@ -55,3 +55,8 @@ def may_launch(
         and str(runtime.get("device_id")) == str(device)
         and (in_placement(device, home, allowed) or legacy_agent(runtime, home, allowed))
     )
+
+
+def agent_choice(runtime: JsonObject) -> JsonObject:
+    """The model and thinking level the owner chose for a local agent, for ``agent.run``."""
+    return {k: v for k in ("model", "effort") if isinstance(v := runtime.get(k), str) and v}

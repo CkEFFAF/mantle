@@ -6,6 +6,7 @@ from datetime import datetime
 from uuid import UUID
 
 from mantle.core.principal import _PRINCIPAL_ISSUER, Grant, Principal, PrincipalKind
+from mantle.core.tenancy import TenantContext
 from mantle.substrate.groups_protocol import WRITE_ROLES, Membership
 
 
@@ -40,6 +41,11 @@ def _issue_principal(
 def background_principal(owner_id: UUID) -> Principal:
     """Derive an owner-only principal from a committed background work record."""
     return _issue_principal(kind=PrincipalKind.AGENT, user_id=owner_id)
+
+
+def background_tenant(owner_id: UUID) -> TenantContext:
+    """The owner's own rows, for background work on them."""
+    return background_principal(owner_id).tenant()
 
 
 def with_memberships(principal: Principal, memberships: Iterable[Membership]) -> Principal:

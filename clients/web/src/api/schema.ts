@@ -2357,6 +2357,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/devices/{device_id}/agents/{agent}/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Agent Models
+         * @description The models and thinking levels an agent on the owner's device offers.
+         */
+        get: operations["agent_models_v1_devices__device_id__agents__agent__models_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/devices/{device_id}/capabilities": {
         parameters: {
             query?: never;
@@ -4761,6 +4781,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/library/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Library Storage */
+        get: operations["library_storage_v1_library_storage_get"];
+        /**
+         * Save Library Storage
+         * @description Files move in the background. Those on a device taken off the list are copied away first.
+         */
+        put: operations["save_library_storage_v1_library_storage_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/library/{item_id}": {
         parameters: {
             query?: never;
@@ -4787,8 +4828,28 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** File Content */
+        /**
+         * File Content
+         * @description The file's bytes. ``inline`` shows images, media and PDF in place.
+         */
         get: operations["file_content_v1_library__item_id__content_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/library/{item_id}/copies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** File Copies */
+        get: operations["file_copies_v1_library__item_id__copies_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -6676,7 +6737,11 @@ export interface paths {
         /** Update Board */
         put: operations["update_board_v1_research_boards__board_id__put"];
         post?: never;
-        delete?: never;
+        /**
+         * Delete Board
+         * @description Remove a board. The runs it shows and the frozen snapshots stay.
+         */
+        delete: operations["delete_board_v1_research_boards__board_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -9592,11 +9657,15 @@ export interface components {
              * Format: uuid
              */
             device_id: string;
+            /** Effort */
+            effort?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
             kind: "acp";
+            /** Model */
+            model?: string | null;
         };
         /** Action */
         Action: {
@@ -9764,6 +9833,61 @@ export interface components {
             items: components["schemas"]["Installed"][];
             /** Sessions */
             sessions: components["schemas"]["SessionView"][];
+        };
+        /** AgentModel */
+        AgentModel: {
+            /**
+             * About
+             * @default
+             */
+            about: string;
+            /** Efforts */
+            efforts?: components["schemas"]["AgentOption"][] | null;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+        };
+        /**
+         * AgentModels
+         * @description What an agent can answer with. ``trouble`` tells why there is nothing newer.
+         */
+        AgentModels: {
+            /**
+             * Current
+             * @default
+             */
+            current: string;
+            /**
+             * Effort
+             * @default
+             */
+            effort: string;
+            /**
+             * Models
+             * @default []
+             */
+            models: components["schemas"]["AgentModel"][];
+            /**
+             * Pending
+             * @default false
+             */
+            pending: boolean;
+            /** Read At */
+            read_at?: string | null;
+            trouble?: components["schemas"]["QuotaTrouble"] | null;
+        };
+        /** AgentOption */
+        AgentOption: {
+            /**
+             * About
+             * @default
+             */
+            about: string;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
         };
         /**
          * AgentQuota
@@ -10827,8 +10951,15 @@ export interface components {
         };
         /** CatalogFile */
         CatalogFile: {
+            /**
+             * Cached
+             * @default true
+             */
+            cached: boolean;
             /** Conversation Count */
             conversation_count: number;
+            /** Devices */
+            devices?: string[];
             /**
              * Id
              * Format: uuid
@@ -13624,6 +13755,24 @@ export interface components {
              */
             state: "body" | "note";
         };
+        /**
+         * FileCopy
+         * @description Where a device keeps the current version.
+         */
+        FileCopy: {
+            /**
+             * Checked At
+             * Format: date-time
+             */
+            checked_at: string;
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
+            /** Path */
+            path: string;
+        };
         /** @enum {string} */
         FileFilter: "all" | "up" | "chat";
         /** FileVersion */
@@ -14310,6 +14459,38 @@ export interface components {
             section_no: string;
             /** Title */
             title: string;
+        };
+        /** HostBody */
+        HostBody: {
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
+            /** Folder */
+            folder: string;
+            /** Max Bytes */
+            max_bytes: number;
+        };
+        /** HostReply */
+        HostReply: {
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
+            /** Error */
+            error: string | null;
+            /** Files */
+            files: number;
+            /** Folder */
+            folder: string;
+            /** Max Bytes */
+            max_bytes: number;
+            /** Online */
+            online: boolean;
+            /** Used Bytes */
+            used_bytes: number;
         };
         /** HostSummary */
         HostSummary: {
@@ -15211,6 +15392,45 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** LibraryStorageBody */
+        LibraryStorageBody: {
+            /** Cache Bytes */
+            cache_bytes: number;
+            /**
+             * Copies
+             * @enum {integer}
+             */
+            copies: 1 | 2 | 3;
+            /** Hosts */
+            hosts: components["schemas"]["HostBody"][];
+        };
+        /** LibraryStorageReply */
+        LibraryStorageReply: {
+            /** Bytes */
+            bytes: number;
+            /** Cache Bytes */
+            cache_bytes: number;
+            /** Cached Bytes */
+            cached_bytes: number;
+            /** Copies */
+            copies: number;
+            /** Files */
+            files: number;
+            /** Hosts */
+            hosts: components["schemas"]["HostReply"][];
+            /** Leaving Files */
+            leaving_files: number;
+            /** Lost Files */
+            lost_files: number;
+            /** Server Free Bytes */
+            server_free_bytes: number | null;
+            /** Supported */
+            supported: boolean;
+            /** Waiting Bytes */
+            waiting_bytes: number;
+            /** Waiting Files */
+            waiting_files: number;
+        };
         /** LibraryTarget */
         LibraryTarget: {
             /**
@@ -15486,6 +15706,8 @@ export interface components {
              * Format: uuid
              */
             device_id: string;
+            /** Effort */
+            effort?: string | null;
             /**
              * Fallback
              * @default wait
@@ -15497,6 +15719,8 @@ export interface components {
              * @enum {string}
              */
             kind: "local_agent";
+            /** Model */
+            model?: string | null;
         };
         /** LogBody */
         LogBody: {
@@ -34880,6 +35104,40 @@ export interface operations {
             };
         };
     };
+    agent_models_v1_devices__device_id__agents__agent__models_get: {
+        parameters: {
+            query?: {
+                fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                device_id: string;
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentModels"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     capabilities_v1_devices__device_id__capabilities_get: {
         parameters: {
             query?: never;
@@ -47577,6 +47835,7 @@ export interface operations {
                 workspace_id?: string | null;
                 cursor?: string | null;
                 limit?: number;
+                search?: string;
             };
             header?: never;
             path?: never;
@@ -47649,6 +47908,104 @@ export interface operations {
             };
             /** @description Storage unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    library_storage_v1_library_storage_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryStorageReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    save_library_storage_v1_library_storage_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryStorageBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryStorageReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -47921,6 +48278,7 @@ export interface operations {
         parameters: {
             query?: {
                 version?: string | null;
+                inline?: boolean;
             };
             header?: {
                 Range?: string | null;
@@ -47997,6 +48355,91 @@ export interface operations {
             };
             /** @description Requested Range Not Satisfiable */
             416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid input, part or digest */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    file_copies_v1_library__item_id__copies_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileCopy"][];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Grant or CSRF check failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Resource unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Version, upload or sibling name conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Part too large or quota exceeded */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -58254,6 +58697,73 @@ export interface operations {
                         [key: string]: unknown;
                     };
                 };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_board_v1_research_boards__board_id__delete: {
+        parameters: {
+            query: {
+                version: number;
+            };
+            header?: never;
+            path: {
+                board_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Unauthorized */
             401: {

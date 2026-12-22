@@ -9,6 +9,7 @@
   --gray-soft:#EEEEE9; --hl:#FCEFC7; --ok:#1E7F4F; --warn:#B45309; --danger:#C2410C;
   --peak:#E39A2E; --off:#7FC8A9; --shadow:rgba(20,24,30,.10);
   --violet:#6A3FA6; --violet-soft:#F1EAFB; --rose:#B42318; --rose-soft:#FDECEA; --ok-soft:#E6F4EC;
+  --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s5:#ee7fac; --s6:#008a17; --s7:#6a4ce2; --s8:#ec4647;
   --sans:Inter,"Noto Sans SC",system-ui,sans-serif; --serif:"Noto Serif SC",Georgia,serif;
 }
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
@@ -19,6 +20,7 @@
   --amber:#E8C27A; --amber-soft:#33291A; --amber-line:#4A3B20;
   --gray-soft:#2A2C30; --hl:#4A3D17; --ok:#5CC08C; --warn:#F0A060; --danger:#F08A5D;
   --peak:#C98425; --off:#3F8F72; --shadow:rgba(0,0,0,.45);
+  --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --s6:#0aac23; --s7:#9887ef; --s8:#eb6263;
   --violet:#B79AEB; --violet-soft:#2C2340; --rose:#F49A8F; --rose-soft:#3A1F1C; --ok-soft:#173024; color-scheme:dark}}
 :root[data-theme="dark"]{
   --bg:#131416; --panel:#18191C; --surface:#1E2023; --line:#2E3035; --line2:#26282C;
@@ -28,6 +30,7 @@
   --amber:#E8C27A; --amber-soft:#33291A; --amber-line:#4A3B20;
   --gray-soft:#2A2C30; --hl:#4A3D17; --ok:#5CC08C; --warn:#F0A060; --danger:#F08A5D;
   --peak:#C98425; --off:#3F8F72; --shadow:rgba(0,0,0,.45);
+  --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --s6:#0aac23; --s7:#9887ef; --s8:#eb6263;
   --violet:#B79AEB; --violet-soft:#2C2340; --rose:#F49A8F; --rose-soft:#3A1F1C; --ok-soft:#173024; color-scheme:dark}
 
 [hidden]{display:none!important}
@@ -1251,14 +1254,15 @@ ol.mst{margin:0;padding:0;list-style:none;display:grid;gap:0}ol.mst li{display:g
 .mdet>*{flex-shrink:0}.mdet textarea{min-height:72px}
 .mrow>.btn,.mrow>.iconbtn{flex:none;width:auto}
 /* ---------- 自由布局 ---------- */
-.lay{position:relative;flex:1;min-height:0;display:flex;padding:8px;background:var(--bg)}
-.sp{flex:1;display:flex;min-width:0;min-height:0}
-.sp.row{flex-direction:row}.sp.col{flex-direction:column}
+.lay{position:relative;flex:1;min-height:0;display:flex;padding:6px;background:var(--bg)}
+.sp{flex:1;display:flex;min-width:0;min-height:0;}
+.sp.row{flex-direction:row;gap:0}.sp.col{flex-direction:column}
 .sp>.pa,.sp>.pb{display:flex;min-width:0;min-height:0}
 .sh{flex:none;position:relative;border-radius:4px}
-.sp.row>.sh{width:8px;cursor:col-resize}.sp.col>.sh{height:8px;cursor:row-resize}
+.sh::before{content:"";position:absolute;inset:-3px;z-index:3}
+.sp.row>.sh{width:6px;cursor:col-resize}.sp.col>.sh{height:6px;cursor:row-resize}
 .sh::after{content:"";position:absolute;border-radius:2px;background:transparent;transition:background .12s}
-.sp.row>.sh::after{left:3px;width:2px;top:30%;bottom:30%}.sp.col>.sh::after{top:3px;height:2px;left:30%;right:30%}
+.sp.row>.sh::after{left:2px;width:2px;top:30%;bottom:30%}.sp.col>.sh::after{top:2px;height:2px;left:30%;right:30%}
 .sh:hover::after,.sh.drag::after,.sh:focus-visible::after{background:var(--accent)}
 .grp{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden;position:relative}
 .grp.on{border-color:var(--accent-line)}
@@ -1381,12 +1385,6 @@ ol.mst{margin:0;padding:0;list-style:none;display:grid;gap:0}ol.mst li{display:g
 .codetab .ln{color:var(--muted,#9ca3af);text-align:right;user-select:none;width:1%;border-right:1px solid var(--line)}
 @media (max-width:640px){.codeov{inset:0;border-radius:0}}
 /* composable board editor (m32 §4.20) */
-.qedit{border:1px solid var(--line);border-radius:10px;padding:8px 12px 10px;margin:10px 0}
-.qedit legend input{font-weight:600;min-width:220px}
-.qedit label{display:inline-flex;align-items:center;gap:4px}
-.qchips{display:flex;flex-wrap:wrap;gap:4px 12px;max-height:180px;overflow:auto;padding:6px 0}
-.qchips label{white-space:nowrap}
-.ptab.heat td,.ptab.heat th{padding:2px 6px;text-align:center}
 /* Account cards from Studio settings v2. Keep the layout even if the optional settings chunk fails. */
 #mgmt[data-s="account"] .v4cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:16px;align-items:start}
 #mgmt[data-s="account"] .v4cols .sgroup{margin:0}

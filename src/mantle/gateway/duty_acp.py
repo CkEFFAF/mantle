@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from mantle_protocol import CallResultPayload
 from pydantic import ValidationError
 
-from mantle.core.executor import may_launch
+from mantle.core.executor import agent_choice, may_launch
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
@@ -271,6 +271,7 @@ async def run_acp(
                 "allowed_root": root,
                 "prompt": prompt,
                 "timeout_s": timeout,
+                **agent_choice(bot.runtime),
             },
             run_id=run_id,
             lease_epoch=epoch,

@@ -65,7 +65,7 @@ async def test_overview_and_summary(
             database_pool_min_size=1,
             database_pool_max_size=2,
             secrets_dir=secrets,
-            features=frozenset({"m1", "m2"}),
+            features=frozenset({"m1", "m2", "m6"}),
             public_url=origin,
             password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
         )
@@ -209,6 +209,34 @@ async def test_overview_and_summary(
 
             def online(self, owner_id: UUID, device_id: UUID) -> frozenset[str]:
                 return frozenset({"agent.quota.v1"})
+
+        # Its models, for the bot's settings: the same rules.
+        models = f"/v1/devices/{DEVICE}/agents/claude/models"
+        assert (await guest.get(models)).status_code == 404
+        assert (await owner.get(models.replace("claude", "vim"))).status_code == 404
+        assert (await owner.get(models.replace("claude", "Bad%20one"))).status_code == 422
+        assert (await owner.get(models)).json()["trouble"] == "old_client"
+        async with AsyncClient(base_url=origin, transport=transport) as nobody:
+            assert (await nobody.get(models)).status_code == 401
+
+        async def offered(owner_id: UUID, device_id: UUID, op: str, args: dict, **_: object):
+            assert (op, args) == ("agent.models", {"agent": "claude"})
+            rows = [{"id": "opus", "name": "Opus", "efforts": [{"id": "max", "name": "Max"}]}]
+            data = {"supported": True, "models": rows, "current": "opus", "effort": "max"}
+            return ResultPayload(ok=True, data=data)
+
+        class ModelLinks(Links):
+            invoke = staticmethod(offered)
+
+            def online(self, owner_id: UUID, device_id: UUID) -> frozenset[str]:
+                return frozenset({"agent.models.v1"})
+
+        app.state.device_links = ModelLinks()
+        listed = await owner.get(models)
+        assert listed.headers["Cache-Control"] == "no-store"
+        body = listed.json()
+        assert (body["current"], body["trouble"], body["pending"]) == ("opus", None, False)
+        assert body["models"][0]["efforts"] == [{"id": "max", "name": "Max", "about": ""}]
 
         app.state.device_links, app.state.agent_quotas = QuotaLinks(), None
         found = await owner.get(quotas, params={"device_id": str(DEVICE)})

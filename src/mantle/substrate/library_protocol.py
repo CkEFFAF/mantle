@@ -102,6 +102,8 @@ class Blob:
     zero_since: datetime | None
     preview: str | None = None
     extracted: bool = False
+    cached: bool = True
+    """False once only devices hold the content."""
 
 
 type FileFilter = Literal["all", "up", "chat"]
@@ -117,6 +119,9 @@ class CatalogFile:
     size: int
     uploaded: bool
     conversation_count: int
+    cached: bool = True
+    devices: list[UUID] = field(default_factory=list)
+    """The owner's devices that hold a verified copy."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,7 +287,7 @@ class LibraryUnit(Protocol):
     async def scope(self, scope: str) -> None: ...
 
     async def catalog(
-        self, root: str, source: FileFilter, after: UUID | None, limit: int
+        self, root: str, source: FileFilter, after: UUID | None, limit: int, search: str = ""
     ) -> FileCatalog: ...
     async def items(
         self,
@@ -301,6 +306,10 @@ class LibraryUnit(Protocol):
     async def blob(self, sha: str) -> Blob | None: ...
     async def reserve(self, row: Blob, now: datetime) -> None: ...
     async def usage(self, now: datetime) -> tuple[int, int]: ...
+
+    async def capacity(self) -> int:
+        """How much fits on the devices that keep library files, with the wanted copies."""
+
     async def upload(self, key: UUID) -> Upload: ...
     async def manifest(self, row: Upload) -> None: ...
     async def enqueue(self, draft: JobDraft, now: datetime) -> None: ...

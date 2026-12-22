@@ -5,10 +5,10 @@ import base64
 import hashlib
 import re
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Path, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from mantle.core.errors import ErrorCode, MantleError
@@ -19,6 +19,8 @@ from mantle.substrate.agents import PostgresAgentStore
 from mantle.substrate.agents_protocol import Adapter, Tier
 from mantle.substrate.database import Database
 
+from ..agent_models import MODELS_FEATURE, AgentModel, ModelReader
+from ..agent_quotas import QuotaTrouble
 from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database
 from ..device_work import bridge
 
@@ -120,6 +122,58 @@ async def agents(device_id: UUID, request: Request, principal: BrowserPrincipal)
             )
             for s in await store.sessions(ctx, device_id)
         ],
+    )
+
+
+class AgentModels(BaseModel):
+    """What an agent can answer with. ``trouble`` tells why there is nothing newer."""
+
+    models: list[AgentModel] = []
+    current: str = ""
+    """The agent's own choice, used when the bot does not name one."""
+    effort: str = ""
+    read_at: datetime | None = None
+    trouble: QuotaTrouble | None = None
+    pending: bool = False
+
+
+@router.get("/{device_id}/agents/{agent}/models")
+async def agent_models(
+    device_id: UUID,
+    agent: Annotated[str, Path(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")],
+    request: Request,
+    response: Response,
+    principal: BrowserPrincipal,
+    fresh: Annotated[bool, Query()] = False,
+) -> AgentModels:
+    """The models and thinking levels an agent on the owner's device offers."""
+    response.headers["Cache-Control"] = "no-store"
+    ctx, state = principal.tenant(), request.app.state
+    if not await (await bridge(request)).owned(ctx, device_id):
+        raise MantleError(ErrorCode.NOT_FOUND, "Device unavailable", status_code=404)
+    installs = await PostgresAgentStore(await identity_database(request)).installs(ctx, device_id)
+    if not any(i.adapter == agent and i.tier == "acp" for i in installs):
+        raise MantleError(ErrorCode.NOT_FOUND, "Agent unavailable", status_code=404)
+    links: DeviceLinks | None = getattr(state, "device_links", None)
+    features = links.online(ctx.user_id, device_id) if links else None
+    if links is None or features is None:
+        return AgentModels(trouble="unreachable")
+    if MODELS_FEATURE not in features:
+        return AgentModels(trouble="old_client")
+    reader: ModelReader | None = getattr(state, "agent_models", None)
+    if reader is None:
+        reader = state.agent_models = ModelReader(links, state.device_clock, state.device_ids)
+    found = await reader.read(ctx.user_id, device_id, agent, now=fresh)
+    pending = reader.pending(device_id, agent)
+    if found is None:
+        return AgentModels(pending=pending)
+    return AgentModels(
+        models=list(found.models),
+        current=found.current,
+        effort=found.effort,
+        read_at=found.taken,
+        trouble=found.trouble,
+        pending=pending,
     )
 
 

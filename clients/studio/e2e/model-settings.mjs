@@ -120,7 +120,7 @@ assert.ok(accountEdit(shared,'X','','').error);
 let detach = mountModels({...ctx,cache:emptySection(dom.window)});
 try {
   await setImmediate();
-  assert.match(ctx.root.textContent,/滚动 5 小时 · 33%/);
+  assert.match(ctx.root.textContent,/5 小时\s*33%/);
   assert.equal(q('img'),null);
   open(1);
   assert.equal(input('apiKey'),null);

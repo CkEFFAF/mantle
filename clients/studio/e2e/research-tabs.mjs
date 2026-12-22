@@ -90,6 +90,10 @@ try {
   // Finish startup renders before sending the first touch gesture.
   await page.waitForLoadState('networkidle')
 
+  // Panel groups sit close together; only the drag bar is between them.
+  const [first,second]=[await group('exprec').boundingBox(),await group('queue').boundingBox()]
+  assert.equal(Math.round(second.x-first.x-first.width),6)
+
   // Touch scrolling in a small split must not move the group tools out of reach.
   const strip=group('exprec').locator('.gtabstrip')
   const box=await strip.boundingBox()

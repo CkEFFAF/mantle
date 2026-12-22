@@ -44,6 +44,7 @@ class FakeLibraryUnit:
     objects: dict[str, Blob] = field(default_factory=dict)
     sessions: dict[UUID, Upload] = field(default_factory=dict)
     text: dict[str, str] = field(default_factory=dict)
+    device_bytes: int = 0
     jobs: dict[str, JobDraft] = field(default_factory=dict)
     events: list[EventDraft] = field(default_factory=list)
 
@@ -243,11 +244,11 @@ class FakeLibraryUnit:
             raise Missing
 
     async def catalog(
-        self, root: str, source: FileFilter, after: UUID | None, limit: int
+        self, root: str, source: FileFilter, after: UUID | None, limit: int, search: str = ""
     ) -> FileCatalog:
         items: list[CatalogFile] = []
         files = size = attached = 0
-        for row in sorted(self.rows.values(), key=lambda x: x.id):
+        for row in sorted(self.rows.values(), key=lambda x: x.id, reverse=True):
             if row.deleted_at or row.kind != "file" or not row.current_version_id:
                 continue
             if row.scope_id not in self.scopes or not (
@@ -281,7 +282,9 @@ class FakeLibraryUnit:
             files += 1
             size += version.size
             attached += int(bool(chats))
-            if (after and row.id <= after) or len(items) >= limit:
+            if (after and row.id >= after) or len(items) >= limit:
+                continue
+            if search.lower() not in " / ".join(reversed(parents)).lower():
                 continue
             if source == "up" and not uploaded or source == "chat" and not chats:
                 continue
@@ -403,6 +406,9 @@ class FakeLibraryUnit:
         return sum(b.size for b in self.objects.values() if b.refcount), sum(
             r.size for r in self.sessions.values() if not r.completed_id and r.expires_at > now
         )
+
+    async def capacity(self) -> int:
+        return self.device_bytes
 
     async def upload(self, key: UUID) -> Upload:
         if key not in self.sessions:

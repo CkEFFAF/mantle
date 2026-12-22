@@ -106,6 +106,8 @@ async def test_owner_and_project_are_checked_on_every_query(store: BoardStore) -
     with pytest.raises(BoardNotFound):
         await store.get_board(THEM, BOARD.id)
     with pytest.raises(BoardNotFound):
+        await store.delete_board(THEM, BOARD.id, 1)
+    with pytest.raises(BoardNotFound):
         await store.get_snapshot(THEM, SNAP.id)
     with pytest.raises(BoardNotFound):
         await store.save_board(
@@ -114,6 +116,16 @@ async def test_owner_and_project_are_checked_on_every_query(store: BoardStore) -
             NOW,
             expected=1,
         )
+
+
+async def test_a_board_is_removed_only_at_the_version_seen(store: BoardStore) -> None:
+    await store.save_board(ME, BOARD, NOW)
+    with pytest.raises(BoardConflict):
+        await store.delete_board(ME, BOARD.id, 2)
+    await store.delete_board(ME, BOARD.id, 1)
+    assert await store.boards(ME, SCOPE) == []
+    with pytest.raises(BoardNotFound):
+        await store.delete_board(ME, BOARD.id, 1)
 
 
 async def test_board_concurrent_edits_are_versioned(store: BoardStore) -> None:

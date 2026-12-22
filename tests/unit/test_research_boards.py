@@ -72,6 +72,12 @@ async def test_refresh_widgets_are_deterministic_and_writes_are_versioned(api):
     api.browser(OTHER)
     assert (await api.client.get(path)).status_code == 404
     assert (await api.client.post(path + "/refresh")).status_code == 404
+    assert (await api.client.delete(path, params={"version": 2})).status_code == 404
+    api.browser(ME)
+    assert (await api.client.delete(path)).status_code == 422
+    assert (await api.client.delete(path, params={"version": 1})).status_code == 409
+    assert (await api.client.delete(path, params={"version": 2})).status_code == 204
+    assert (await api.client.get(path)).status_code == 404
 
 
 async def test_new_step_same_value_still_stales_snapshot_and_retains_previous_version(api):

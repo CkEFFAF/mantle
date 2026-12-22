@@ -97,13 +97,26 @@ def _windows_processor_snapshot(libraries: Path) -> tuple[str, int] | None:
     return model, ram
 
 
+def _linux_cpu(info: Path = Path("/proc/cpuinfo")) -> str:
+    """The marketing name; ``platform.processor`` only says ``x86_64`` on Linux."""
+    try:
+        text = info.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    for row in text.splitlines():
+        name, _, value = row.partition(":")
+        if name.strip() == "model name":
+            return " ".join(value.split())[:200]
+    return ""
+
+
 def _processor() -> JsonObject:
     import psutil
 
     libraries = psutil.__file__
     snapshot = _windows_processor_snapshot(Path(libraries).parent.parent) if libraries else None
     model, ram = snapshot or (
-        platform.processor() or platform.machine(),
+        _linux_cpu() or platform.processor() or platform.machine(),
         psutil.virtual_memory().total,
     )
     return {

@@ -67,6 +67,7 @@ from mantle.substrate.learning_research import PostgresLearningResearchStore
 from mantle.substrate.learning_sites import PostgresSiteStore
 from mantle.substrate.learning_visuals import PostgresVisualStore
 from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
+from mantle.substrate.library_copies import PostgresLibraryCopies
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_access_log import PostgresMemoryAccessLog
 from mantle.substrate.memory_audit import PostgresMemoryAudit
@@ -279,6 +280,7 @@ TENANT_LIBRARY_QUERIES = {"PostgresLibraryStore.transaction"} | {
         "blob",
         "reserve",
         "usage",
+        "capacity",
         "upload",
         "manifest",
         "document",
@@ -303,6 +305,29 @@ TENANT_LIBRARY_QUERIES = {"PostgresLibraryStore.transaction"} | {
         "purge",
         "expired",
         "unreferenced",
+    )
+}
+# The fake/PostgreSQL cases for these methods live in test_library_copies.py.
+TENANT_LIBRARY_COPY_QUERIES = {
+    f"PostgresLibraryCopies.{name}"
+    for name in (
+        "plan",
+        "save_plan",
+        "host_error",
+        "use",
+        "file",
+        "copies",
+        "short",
+        "wanted",
+        "spare",
+        "stale",
+        "surplus",
+        "evict",
+        "restored",
+        "want",
+        "touch",
+        "keep",
+        "forget",
     )
 }
 TENANT_LAYOUT_QUERIES = {
@@ -611,6 +636,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresInboxStore,
             PostgresChannelStore,
             PostgresLibraryUnit,
+            PostgresLibraryCopies,
             PostgresImportStore,
             PostgresMemoryPolicyStore,
             PostgresNightStore,
@@ -1036,6 +1062,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "boards",
                 "get_board",
                 "save_board",
+                "delete_board",
                 "snapshots",
                 "get_snapshot",
                 "save_snapshot",
@@ -1119,6 +1146,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             )
         }
         | TENANT_LIBRARY_QUERIES
+        | TENANT_LIBRARY_COPY_QUERIES
         | {"PostgresDirectory.lookup"}  # test_search_directory.py
         | {  # test_actions.py
             "PostgresActionStore.add",

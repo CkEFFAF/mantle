@@ -56,6 +56,8 @@ mantle device update
 mantle device update --auto off
 ```
 
+Client 0.3.5 adds `agent.models.v1` (lists the models a local agent offers), `files.delete.v1` (removes library copies that are no longer needed) and the processor name on Linux.
+
 To publish a client, raise the version in `pyproject.toml`, `src/mantle_device/__init__.py` and `uv.lock`, run `release.py --key KEY --out DIR` and point the server's `MANTLE_DEVICE_CLIENT_DIR` at `DIR`. A release that needs a newer third-party package is refused by devices that lack it; those must be updated by hand.
 
 ## M3 local model

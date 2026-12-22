@@ -22,19 +22,18 @@ const day = at => { const d = new Date(at * 1000), now = new Date(); return d.to
 const fileProblem = e => e?.offline ? '网络断开了' : ({ 403: '没有权限访问', 404: '打不开：路径不存在、设备上没有读取权限，或不在允许的文件夹内', 409: '文件刚被修改，或设备客户端版本过旧', 422: '请填写完整路径', 429: '同时传输太多，请稍后再试', 503: '设备离线', 504: '设备没有及时回应' })[e?.status] || '没有读取成功';
 
 /* view(): the element to fill. tools(file): more buttons for its header. painted(file, body): after every drawing. */
-function fileViewer({ API, esc, ic, fileMark, uiState }, { view, device, close = '关闭', tools = () => '', painted = () => {}, pdf = null }) {
+function fileViewer({ API, esc, ic, fileMark, uiState }, { view, device, close = '关闭', tools = () => '', painted = () => {}, pdf = null, source: from = null }) {
   let file = null, look = 0, office = null;
-  const api = () => filesApi(device()), address = (path, inline) => fileAddress(device(), path, inline);
+  const api = () => filesApi(device()), address = from?.address || ((path, inline) => fileAddress(device(), path, inline));
   function leave() {
     look++; file = null; office?.close(); office = null;
     const v = view(); if (v) { v.hidden = true; v.innerHTML = '' }
   }
   const kindOf = name => { const x = ext(name); return OFFICE.has(x) ? 'office' : IMAGE.has(x) ? 'image' : VIDEO.has(x) ? 'video' : AUDIO.has(x) ? 'audio' : x === 'pdf' ? 'pdf' : BINARY.has(x) || OLD_OFFICE.has(x) ? 'binary' : 'text' };
   const both = f => f.kind === 'office' || f.kind === 'text' && RICH.has(f.ext);
-  async function open({ path, size = 0, mtime, mode = 'preview' }) {
+  async function open({ path, name = base(path), size = 0, mtime, mode = 'preview' }) {
     leave();
     // A link shows its own name but opens, and is judged by, the file behind it.
-    const name = base(path);
     file = { path, name, ext: ext(name), size, mtime, kind: kindOf(name), mode };
     show(); await fill();
   }
@@ -43,7 +42,7 @@ function fileViewer({ API, esc, ic, fileMark, uiState }, { view, device, close =
     v.hidden = false;
     v.innerHTML = `<header><button type="button" class="iconbtn sm fpback" data-fp="close" aria-label="${close}" title="关闭">${ic('x', 15)}</button>${fileMark(f.name)}<div class="fpn"><b title="${esc(f.path)}">${esc(f.name)}</b><small>${volume(f.size)}${f.mtime ? ' · ' + day(f.mtime) : ''}</small></div>
       ${both(f) ? `<div class="seg2" role="group" aria-label="显示方式">${[['preview', '预览'], ['source', '源代码']].map(([k, l]) => `<button type="button" data-fp-mode="${k}" aria-pressed="${f.mode === k}">${l}</button>`).join('')}</div>` : ''}
-      ${tools(f)}<button type="button" class="iconbtn sm" data-fp="copy" aria-label="复制路径" title="复制路径">${ic('copy', 15)}</button><a class="btn primary sm2" href="${esc(address(f.path))}" download="${esc(f.name)}">${ic('download', 14)} 下载</a></header><div class="fpbody scroll" tabindex="0"></div>`;
+      ${tools(f)}${from ? '' : `<button type="button" class="iconbtn sm" data-fp="copy" aria-label="复制路径" title="复制路径">${ic('copy', 15)}</button>`}<a class="btn primary sm2" href="${esc(address(f.path))}" download="${esc(f.name)}">${ic('download', 14)} 下载</a></header><div class="fpbody scroll" tabindex="0"></div>`;
   }
   const failed = (text, retry = true) => uiState('error', text, { action: retry ? '<button type="button" class="btn sm2" data-fp="again">重试</button>' : '' });
   async function fill() {
@@ -78,10 +77,10 @@ function fileViewer({ API, esc, ic, fileMark, uiState }, { view, device, close =
   }
   async function textHtml(f, source) {
     if (f.text === undefined) {
-      const reply = await fetch(api() + '/content?' + new URLSearchParams({ path: f.path, length: String(TEXT_MAX) }), { credentials: 'same-origin' });
+      const reply = await (from ? from.text(TEXT_MAX) : fetch(api() + '/content?' + new URLSearchParams({ path: f.path, length: String(TEXT_MAX) }), { credentials: 'same-origin' }));
       if (!reply.ok) throw Object.assign(Error('read'), { status: reply.status });
       const bytes = new Uint8Array(await reply.arrayBuffer()), head = bytes.subarray(0, 8000);
-      f.cut = +reply.headers.get('X-File-Size') > bytes.length;
+      f.cut = +(reply.headers.get('X-File-Size') || f.size) > bytes.length;
       const wide = head[0] === 0xff && head[1] === 0xfe ? 'utf-16le' : head[0] === 0xfe && head[1] === 0xff ? 'utf-16be' : '';
       if (!wide && head.includes(0)) f.text = null;
       else {

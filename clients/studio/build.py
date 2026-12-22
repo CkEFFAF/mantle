@@ -93,7 +93,6 @@ def main() -> None:
         "research-edit.js",
         "research-evaluations.js",
         "research-board.js",
-        "research-board-edit.js",
         "research-baseline.js",
         "research-subscription.js",
         "research-tabs.js",
@@ -153,9 +152,6 @@ def main() -> None:
     usage = (ROOT / "src/usage.js").read_text(encoding="utf-8") + "\n" + session
     (DIST / "usage.js").write_text(usage, encoding="utf-8", newline="\n")
     live = live.replace("__USAGE_TAG__", tag(usage))
-    library = (ROOT / "src/library-settings.js").read_text(encoding="utf-8") + "\n" + session
-    (DIST / "library-settings.js").write_text(library, encoding="utf-8", newline="\n")
-    live = live.replace("__LIBRARY_TAG__", tag(library))
     admin = (ROOT / "src/admin-settings.js").read_text(encoding="utf-8") + "\n" + session
     (DIST / "admin-settings.js").write_text(admin, encoding="utf-8", newline="\n")
     live = live.replace("__ADMIN_TAG__", tag(admin))
@@ -197,13 +193,44 @@ def main() -> None:
     (DIST / "files-panel.css").write_text(panel_css, encoding="utf-8", newline="\n")
     panel = "\n".join(
         (ROOT / "src" / part).read_text(encoding="utf-8")
-        for part in ("file-viewer.js", "files-panel.js", "file-review.js", "pick-folder.js")
+        for part in (
+            "file-viewer.js",
+            "files-panel.js",
+            "file-review.js",
+            "pick-folder.js",
+            "library-window.js",
+        )
     )
     panel = panel.replace("/*@MARKDOWN@*/", markdown).replace("__OFFICE_TAG__", tag(office))
     panel = lean(panel.replace("__KATEX__", KATEX).replace("__PDFJS__", PDFJS))
     (DIST / "files-panel.js").write_text(panel, encoding="utf-8", newline="\n")
     live = live.replace("__FILES_PANEL_TAG__", tag(panel))
     live = live.replace("__FILES_PANEL_CSS__", tag(panel_css))
+    windows = (ROOT / "src/desk-windows.js").read_text(encoding="utf-8")
+    board = (ROOT / "src/board-view.js").read_text(encoding="utf-8")
+    for mark, name in (("/*@CHARTS@*/", "board-charts.js"), ("/*@EDITOR@*/", "board-editor.js")):
+        board = board.replace(mark, (ROOT / "src" / name).read_text(encoding="utf-8"), 1)
+    board = lean(board)
+    board_css = (ROOT / "src/board.css").read_text(encoding="utf-8")
+    (DIST / "board-view.js").write_text(board, encoding="utf-8", newline="\n")
+    (DIST / "board.css").write_text(board_css, encoding="utf-8", newline="\n")
+    live = live.replace("__BOARD_TAG__", tag(board)).replace("__BOARD_CSS__", tag(board_css))
+    live = live.replace("__WINDOWS_TAG__", tag(windows))
+    library = "\n".join(
+        [
+            (ROOT / "src" / part).read_text(encoding="utf-8")
+            for part in ("library-settings.js", "library-storage.js")
+        ]
+        + [session]
+    )
+    for mark, text in (
+        ("__FILES_PANEL_TAG__", panel),
+        ("__FILES_PANEL_CSS__", panel_css),
+        ("__WINDOWS_TAG__", windows),
+    ):
+        library = library.replace(mark, tag(text))
+    (DIST / "library-settings.js").write_text(library, encoding="utf-8", newline="\n")
+    live = live.replace("__LIBRARY_TAG__", tag(library))
     kb = kb.replace("/*@MARKDOWN@*/", markdown)
     kb = lean(kb.replace("__KATEX__", KATEX).replace("__KB_CSS__", tag(kb_css)))
     (DIST / "library-view.js").write_text(kb, encoding="utf-8", newline="\n")
@@ -223,7 +250,6 @@ def main() -> None:
             (DIST / "right-click.js").write_text(menus, encoding="utf-8", newline="\n")
             text = text.replace("__RIGHT_TAG__", tag(menus))
         if name == "desk.js":
-            windows = (ROOT / "src/desk-windows.js").read_text(encoding="utf-8")
             (DIST / "desk-windows.js").write_text(windows, encoding="utf-8", newline="\n")
             text = text.replace("__WINDOWS_TAG__", tag(windows))
             style = (ROOT / "src/agent-quota.css").read_text(encoding="utf-8")

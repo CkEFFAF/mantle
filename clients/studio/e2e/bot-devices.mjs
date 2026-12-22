@@ -9,7 +9,7 @@ const origin = 'https://mantle.invalid', dist = new URL('../dist/', import.meta.
 const type = { html: 'text/html; charset=utf-8', css: 'text/css', js: 'application/javascript' }
 const id = n => n.toString(16).padStart(8, '0') + '-0000-4000-8000-000000000000', me = id(1)
 const machines = ['VPS服务器', '云服务器', 'SSG3090 GPU', '3090GPU服务器2', '工位', 'EFFAF Windows Laptop'].map((name, i) => ({ id: id(70 + i), name, status: i < 4 ? 'online' : 'offline' }))
-const bot = (n, name, extra) => ({ id: id(n), name, slug: 'b' + n, status: 'active', role: null, version: 1, instructions: '职责说明', projects: [], runtime: { kind: 'native' }, model_profiles: {}, allowed_devices: [], home_device: null, ...extra })
+const bot = (n, name, extra) => ({ id: id(n), name, slug: 'b' + n, status: 'active', role: null, version: 1, instructions: '职责说明', projects: [], runtime: { kind: 'native' }, model_profiles: {}, allowed_devices: [], home_device: null, scope_id: 'user:' + me + '/agent:b' + n, tools: ['read'], skills: [], permission_mode: { preset: 'ask_for_risky' }, ...extra })
 const agent = (n, name) => ({ runtime: { kind: 'acp', device_id: id(n), agent: name, cwd: '/home/me', fallback: 'wait' } })
 const bots = [bot(10, 'Codex', agent(70, 'codex-local')), bot(11, 'Claude', agent(74, 'claude')), bot(12, '研究员'),
   bot(13, '实验员', { allowed_devices: [id(72), id(73), id(70)] }), bot(14, '部署', { home_device: id(71) })]
@@ -17,6 +17,12 @@ const space = (n, key, title, ids) => ({ id: id(n), key, title, icon: key, scope
   bot_ids: ids, bots: ids.map((bot_id, idx) => ({ bot_id, idx, primary: true, pending: 0, running: 0, automations: 0 })) })
 const spaces = [space(20, 'research', '科研', bots.map(b => b.id)), space(21, 'learning', '学习', []), space(22, 'daily', '个人日常', [])]
 const chats = [{ id: id(120), kind: 'project', scope_id: spaces[0].hub_id, title: '科研群聊', bot_ids: spaces[0].bot_ids, archived_at: null, last_message_at: null, version: 1, shared: false, people: 1 }]
+const efforts = ['low', 'medium', 'high', 'max'].map(level => ({ id: level, name: level }))
+const models = { models: [{ id: 'gpt-6-codex', name: 'GPT-6 Codex', about: '最擅长写代码', efforts }, { id: 'gpt-6-mini', name: 'GPT-6 mini', about: '更快更省', efforts }], current: 'gpt-6-codex', effort: 'medium', pending: false, trouble: null }
+const report = b => ({ bot_id: b.id, version: 1, status: 'active', workspaces: [{ id: id(20), title: '科研', primary: true }], executor: { kind: 'local_agent', agent: b.runtime.agent, device_id: b.runtime.device_id, fallback: 'wait' },
+  devices: [], tools: [{ name: 'read', source: 'explicit', action_class: 'read' }], switches: [], skills: [], connectors: [], permissions: { read: 'allow' }, memory: { private_count: 0, recent: [], scopes: [] }, recent_tasks: [], pending: 0, running: 0, automation_count: 0, duties: [] })
+const editing = path => bots.find(b => path === '/v1/bots/' + b.id) || (path === `/v1/bots/${id(10)}/capabilities` ? report(bots[0]) : null) || (path === `/v1/devices/${id(70)}/agents/codex-local/models` ? models : path === '/v1/connectors' ? { items: [] } : path === '/v1/devices/overview' ? { items: machines.map(device => ({ device })) } :
+  path === `/v1/devices/${id(70)}/agents` ? { items: [{ adapter: 'codex-local', tier: 'acp', available: true, auth_status: 'ok' }], sessions: [] } : null)
 const reply = path => path === '/v1/auth/session' ? { user_id: me, csrf_token: 'fixture' } : path === '/v1/me' ? { user_id: me, username: 'fixture' } :
   path === '/v1/workspaces/bootstrap' || path === '/v1/workspaces' ? spaces : path === '/v1/bots' ? bots : path === '/v1/conversations' ? chats : path === '/v1/devices' ? { items: machines } :
   path === '/v1/devices/pulse' ? { items: machines.map(d => ({ id: d.id, name: d.name, health: d.status, measured: false, load: null, gpu_models: [], job: null })) } :
@@ -33,7 +39,7 @@ try {
       const file = new URL(path.slice(8) || 'index.html', dist)
       return existsSync(file) ? route.fulfill({ body: readFileSync(file), contentType: type[file.pathname.split('.').pop()] }) : route.fulfill({ status: 404, body: '' })
     }
-    return route.fulfill({ json: reply(path) })
+    return route.fulfill({ json: editing(path) || reply(path) })
   })
   await page.goto(origin + '/studio/')
   const side = page.locator('#side'), hue = at => at.evaluate(e => e.style.getPropertyValue('--h'))
@@ -58,6 +64,14 @@ try {
   assert.match(await row('实验员').innerText(), /\+1/)
   assert.ok(await row('Claude').locator('.dvt.off').isVisible(), 'an offline device is faded')
   for (const [name, device] of [['Codex', 'VPS服务器'], ['Claude', '工位'], ['部署', '云服务器']]) assert.equal(await hue(row(name).locator('.dvt')), inSide[device])
+  // The editor lists what the agent offers on that device.
+  await row('Codex').locator('[data-studio-bot]').first().click()
+  const pop = page.locator('#botpop')
+  await pop.locator('[name=agentModel] option', { hasText: 'GPT-6 mini' }).waitFor({ state: 'attached' })
+  await pop.locator('[name=agentModel]').selectOption('gpt-6-mini')
+  await pop.locator('[name=agentEffort]').selectOption('high')
+  await pop.locator('[name=agentModel]').scrollIntoViewIfNeeded()
+  await shot('bot-models')
   // The same colours after a reload.
   await page.reload()
   await side.locator('[data-side-devices] .sdr').first().waitFor()

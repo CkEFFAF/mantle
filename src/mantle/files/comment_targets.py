@@ -416,7 +416,7 @@ class Sources:
         if not blob:
             raise Conflict
         now = self.lib.clock.now()
-        if not blob.refcount and (await tx.usage(now))[0] + blob.size > self.lib.quota:
+        if not blob.refcount and await self.lib.full(tx, (await tx.usage(now))[0] + blob.size):
             raise QuotaExceeded
         await self.lib._revision(
             tx, replace(item, version=item.version + 1, updated_at=now), blob, "comment.accepted"

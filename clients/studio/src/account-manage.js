@@ -20,6 +20,29 @@ export const duration = (from, to) => {
   if (sec < 3600) return Math.round(sec / 60) + ' 分钟';
   return (sec / 3600).toFixed(1).replace('.0', '') + ' 小时';
 };
+// Drawings only this drawer uses, in the same line style as the shared icons.
+const LINES = {
+  cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M10 10h4v4h-4zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  ram: '<path d="M3 7h18v9H3zM7 10v3M12 10v3M17 10v3M6 16v3M10 16v3M14 16v3M18 16v3"/>',
+  gpu: '<rect x="2" y="6" width="20" height="11" rx="2"/><circle cx="8" cy="11.5" r="2.5"/><circle cx="16" cy="11.5" r="2.5"/><path d="M5 17v3M9 17v3"/>',
+  disk: '<path d="M5 5h14l3 9v5H2v-5zM2 14h20M17 16.5h.01"/>',
+  term: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>',
+};
+const line = (name, size = 17) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${LINES[name]}</svg>`;
+const ABILITY_ICON = [['files', 'folder'], ['shell', 'term'], ['compute', 'clock'], ['scheduler', 'layers'], ['desktop', 'monitor'], ['relay', 'link2'], ['model', 'brain'], ['gpu', 'gpu'], ['paper', 'doc2'], ['agent', 'chat'], ['client', 'refresh']];
+const OS = { linux: 'Linux', windows: 'Windows', darwin: 'macOS' };
+const gib = bytes => { const v = bytes / 2 ** 30; return v >= 1024 ? (v / 1024).toFixed(1) + ' TB' : Math.round(v) + ' GB' };
+const span = ms => { const m = Math.max(Math.round(ms / 60000), 0); return m < 1 ? '' : m < 60 ? m + ' 分钟' : m < 1440 ? Math.round(m / 60) + ' 小时' : Math.round(m / 1440) + ' 天' };
+// One disk is often mounted in several places; it is one bar, named after its shortest path.
+function disksOf(mounts) {
+  const found = new Map();
+  for (const m of mounts || []) {
+    if (!(m?.size_bytes > 2 ** 33) || /^\/dev\/loop/.test(m.device)) continue;
+    const key = m.device + '|' + m.size_bytes, had = found.get(key);
+    if (had) had.at.push(m.mount); else found.set(key, { ...m, at: [m.mount] });
+  }
+  return [...found.values()].map(d => ({ ...d, at: d.at.sort((a, b) => a.length - b.length) }));
+}
 const said = (error, table = {}) => error?.say || table[error?.status] || ({
   403: '没有权限，请刷新后重试。', 404: '已不存在，请刷新。', 409: '状态已经变化，请刷新后重试。',
   422: '填写的内容不符合要求。', 429: '操作太频繁，请稍后再试。', 503: '服务暂不可用，请稍后再试。',
@@ -31,6 +54,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
   let drawer = null;
   const input = (label, name, extra = '') => `<label class="amf">${label}<input class="field" name="${name}" ${extra}></label>`;
   const select = (label, name, options) => `<label class="amf">${label}<select class="field" name="${name}">${options.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('')}</select></label>`;
+  const mark = key => { const icon = ABILITY_ICON.find(([start]) => key.startsWith(start))?.[1] || 'check2'; return `<i class="amico">${LINES[icon] ? line(icon, 16) : ic(icon, 16)}</i>` };
   const none = text => `<p class="small muted" style="margin:0">${text}</p>`;
   const list = (rows, empty) => rows.length ? `<ul>${rows.join('')}</ul>` : none(empty);
 
@@ -158,28 +182,47 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
       },
       async info() {
         const seen = manages ? await API.get(path + '/inventory').catch(() => null) : null, d = seen?.data || {};
-        const disks = (d.storage?.mounts || []).filter(m => m?.size_bytes > 2 ** 33 && !String(m.device).startsWith('/dev/loop'))
-          .map(m => `${m.mount} 可用 ${Math.round(m.free_bytes / 2 ** 30)} / ${Math.round(m.size_bytes / 2 ** 30)} GiB`);
-        const nets = (d.network?.interfaces || []).flatMap(n => (n?.addresses || []).filter(a => /^\d+\./.test(a) && !/^(127|169\.254)\./.test(a)));
-        const facts = [['系统', [d.system?.family, d.system?.version, d.system?.architecture].filter(Boolean).join(' ')],
-          ['主机名', d.system?.hostname], ['处理器', d.processor_memory?.model], ['内存', d.processor_memory?.ram_bytes && Math.round(d.processor_memory.ram_bytes / 2 ** 30) + ' GiB'],
-          ['显卡', (d.accelerators?.gpus || []).map(g => g.model + (g.vram_gb ? ` · ${g.vram_gb} GB` : '')).join('；')], ['磁盘', disks.join('；')], ['网络地址', nets.join('、')],
-          ['客户端', !mine && row.client_version], ['证书到期', row.certificate_expires_at && time(row.certificate_expires_at) + '（在线时自动续期）'],
-          ['最后心跳', row.last_seen_at && time(row.last_seen_at)], ['登记时间', row.enrolled_at && time(row.enrolled_at)], ['设备 ID', row.id]];
+        const disks = disksOf(d.storage?.mounts), cpu = d.processor_memory || {}, gpus = d.accelerators?.gpus || [], sys = d.system || {};
+        const nets = (d.network?.interfaces || []).flatMap(n => (n?.addresses || []).filter(a => /^\d+\./.test(a) && !/^(127|169\.254)\./.test(a))
+          .map(address => ({ address, name: n.name || '', inner: /^(docker|br-|veth|virbr|cni|flannel|vEthernet)/.test(n.name) })));
+        const outer = nets.filter(n => !n.inner), inner = nets.filter(n => n.inner);
+        const chip = n => `<button type="button" class="amip" data-copy-text="${esc(n.address)}" title="${esc(n.name ? n.name + ' · ' : '')}点一下复制">${ic('globe', 13)}${esc(n.address)}</button>`;
+        const tile = (icon, name, value, note = '') => value ? `<div class="amtile"><i>${icon}</i><div><small>${name}</small><b>${esc(value)}</b>${note ? `<span>${esc(note)}</span>` : ''}</div></div>` : '';
+        const till = Date.parse(row.certificate_expires_at) - Date.now(), seenAgo = Date.now() - Date.parse(row.last_seen_at), online = row.status === 'online';
+        const kinds = new Map();
+        for (const g of gpus) { const key = g.model + '|' + (g.vram_gb || ''); kinds.set(key, { ...g, n: (kinds.get(key)?.n || 0) + 1 }) }
+        const facts = `<div class="amtiles">
+            ${tile(ic('monitor', 17), '系统', [OS[sys.family] || sys.family, sys.version].filter(Boolean).join(' '), [sys.hostname, sys.architecture].filter(Boolean).join(' · '))}
+            ${tile(line('cpu'), '处理器', cpu.model, [cpu.cores && cpu.cores + ' 核', cpu.threads && cpu.threads + ' 线程'].filter(Boolean).join(' · '))}
+            ${tile(line('ram'), '内存', cpu.ram_bytes && gib(cpu.ram_bytes))}
+            ${[...kinds.values()].map(g => tile(line('gpu'), '显卡', (g.n > 1 ? g.n + ' × ' : '') + g.model, g.vram_gb ? g.vram_gb + ' GB 显存' + (g.n > 1 ? '/张' : '') : '')).join('')}
+          </div>` +
+          (disks.length ? `<section class="amsec"><h4>${line('disk', 15)}磁盘</h4>${disks.map(m => {
+            const used = Math.round((1 - m.free_bytes / m.size_bytes) * 100);
+            return `<div class="amdisk ${used >= 95 ? 'hot' : used >= 85 ? 'warn' : ''}"><b title="${esc(m.at.join('\n'))}">${esc(m.at[0])}${m.at.length > 1 ? `<small>等 ${m.at.length} 处</small>` : ''}</b><span>可用 ${gib(m.free_bytes)} / ${gib(m.size_bytes)}</span>
+              <i role="img" aria-label="已用 ${used}%" style="--v:${used}%"></i><em>${used}%</em></div>`;
+          }).join('')}</section>` : '') +
+          (nets.length ? `<section class="amsec"><h4>${ic('globe', 15)}网络地址</h4><div class="amips">${outer.map(chip).join('')}${inner.length ? `<details><summary>${inner.length} 个容器网络</summary><div class="amips">${inner.map(chip).join('')}</div></details>` : ''}</div></section>` : '') +
+          `<section class="amsec"><h4>${ic('clock', 15)}连接</h4><div class="amline">
+            ${row.last_seen_at ? `<div title="${time(row.last_seen_at)}"><i class="amdot ${online ? 'on' : ''}"></i><small>最后心跳</small><b>${span(seenAgo) ? span(seenAgo) + '前' : '刚刚'}</b></div>` : ''}
+            ${till > 0 ? `<div title="${time(row.certificate_expires_at)} 到期，在线时自动续期"><i class="amring ${till < 7 * 864e5 ? 'warn' : ''}" style="--v:${Math.min(Math.round(till / 864e5 / 90 * 100), 100)}%"></i><small>证书 · 自动续期</small><b>还剩 ${span(till) || '不到 1 分钟'}</b></div>`
+              : row.certificate_expires_at ? `<div title="${time(row.certificate_expires_at)}"><i class="amring warn" style="--v:0%"></i><small>证书</small><b>已过期</b></div>` : ''}
+            ${row.enrolled_at ? `<div title="${time(row.enrolled_at)}">${ic('cal', 16)}<small>登记</small><b>${new Date(row.enrolled_at).toLocaleDateString('zh-CN')}</b></div>` : ''}
+            ${!mine && row.client_version ? `<div>${ic('refresh', 16)}<small>客户端</small><b>${esc(row.client_version)}</b></div>` : ''}</div>
+            <button type="button" class="amid" data-copy-text="${esc(row.id)}" title="复制设备 ID">${ic('key', 14)}<span>设备 ID</span><code>${esc(row.id)}</code>${ic('copy', 14)}</button></section>`;
         if (mine) setTimeout(readClient);
-        return (manages ? `<form data-rename>${input('名称', 'name', `required maxlength="100" value="${esc(row.name)}"`)}
+        return (manages ? `<form data-rename class="amname">${input('名称', 'name', `required maxlength="100" value="${esc(row.name)}"`)}
             ${input('标签（用逗号分开）', 'labels', `maxlength="600" value="${esc((row.labels || []).join('，'))}" placeholder="例如：实验室，常开"`)}
-            <div><button class="btn primary sm2">保存</button></div></form>` : '') +
-          `<dl>${facts.filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` +
+            <button class="btn primary sm2">保存</button></form>` : '') + facts +
           (mine ? '<h4>客户端</h4><ul data-client></ul>' : '') + entries() +
           (mine ? `<div class="amdanger"><div><h4>解除配对</h4><span class="small muted">设备会断开并失去访问权限，之后需要重新配对。</span></div><button type="button" class="btn sm2 danger" data-unpair>解除配对</button></div>` : '');
       },
       async able() {
         const ads = await API.get(path + '/capabilities');
         const agents = mine ? await API.get(path + '/agents').catch(() => null) : null;
-        return '<h4>设备开放的能力</h4>' + list(ads.map(a => `<li><div>${esc(ABILITIES[a.capability] || a.capability)}<small>${esc(a.capability)} · 更新于 ${time(a.updated_at)}</small></div>
+        return '<h4>设备开放的能力</h4>' + list(ads.map(a => `<li>${mark(a.capability)}<div>${esc(ABILITIES[a.capability] || a.capability)}<small>${esc(a.capability)} · 更新于 ${time(a.updated_at)}</small></div>
             <span class="amst ${a.health === 'ok' ? 'running' : 'failed'}">${HEALTH[a.health] || '未知'}</span></li>`), '设备没有声明能力。客户端更新后会自动出现。') +
-          (agents ? '<h4>这台设备上的 Agent</h4>' + list(agents.items.map(a => `<li><div>${esc(a.adapter)}<small>${esc(a.version || '版本未知')}</small></div>
+          (agents ? '<h4>这台设备上的 Agent</h4>' + list(agents.items.map(a => `<li><i class="amico">${line('term', 16)}</i><div>${esc(({ claude: 'Claude Code', codex: 'Codex' })[a.adapter] || a.adapter)}<small>${esc(a.version || '版本未知')}</small></div>
             <span class="amst ${a.available && a.auth_status !== 'needs_login' ? 'running' : 'failed'}">${!a.available ? '不可用' : a.auth_status === 'needs_login' ? '需要在设备上登录' : '可用'}</span></li>`), '这台设备上没有检测到 Claude Code、Codex 等 Agent。') : '') +
           none('能力由设备上的客户端决定，在设备端修改。');
       },
@@ -187,7 +230,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
         const grants = await API.get(path + '/folder-grants');
         const who = bots();
         return none('Bot 在这些目录里工作时不用每次问你。') +
-          list(grants.map(g => `<li><div>${esc(g.root)}<small>${OPS[g.op_class] || esc(g.op_class)} · ${esc(g.bot_id ? who.find(b => b.id === g.bot_id)?.name || '已停用的 Bot' : '所有 Bot')}${g.uses_left ? ` · 还能用 ${g.uses_left} 次` : ''}</small></div>
+          list(grants.map(g => `<li><i class="amico">${ic('folder', 16)}</i><div>${esc(g.root)}<small>${OPS[g.op_class] || esc(g.op_class)} · ${esc(g.bot_id ? who.find(b => b.id === g.bot_id)?.name || '已停用的 Bot' : '所有 Bot')}${g.uses_left ? ` · 还能用 ${g.uses_left} 次` : ''}</small></div>
             <button type="button" class="btn sm2" data-drop-folder="${g.id}">移除</button></li>`), '还没有允许的目录，Bot 每次访问都会先问你。') +
           (['files.read', 'files.write'].every(op => grants.some(g => !g.bot_id && !g.uses_left && g.op_class === op && /^(\/|[a-z]:\/?)$/i.test(g.root))) ? '' :
             `<div class="amrow"><button type="button" class="btn sm2" data-whole-disk>允许所有 Bot 读写整个文件系统</button></div>`) +
@@ -198,7 +241,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
       async share() {
         const grants = await API.get(path + '/grants');
         const box = once; once = '';
-        return box + list(grants.map(g => `<li><div>${esc(g.grantee_name || '用户 ' + g.grantee_id.slice(0, 8))}<small>${esc(Object.keys(g.permissions).map(k => PERMISSIONS[k] || k).join('、'))}${g.ends_at ? ' · 到 ' + time(g.ends_at) : ''}</small></div>
+        return box + list(grants.map(g => `<li><i class="amico">${ic('user', 16)}</i><div>${esc(g.grantee_name || '用户 ' + g.grantee_id.slice(0, 8))}<small>${esc(Object.keys(g.permissions).map(k => PERMISSIONS[k] || k).join('、'))}${g.ends_at ? ' · 到 ' + time(g.ends_at) : ''}</small></div>
             <span class="amst ${g.status === 'active' ? 'running' : ''}">${GRANTS[g.status] || ''}</span>
             ${g.status === 'pending_confirmation' ? `<button type="button" class="btn primary sm2" data-confirm-grant="${g.invitation_id}" data-who="${g.grantee_id}">同意</button><button type="button" class="btn sm2" data-reject-grant="${g.invitation_id}" data-who="${g.grantee_id}">拒绝</button>` : ''}
             ${g.status === 'active' ? `<button type="button" class="btn sm2" data-drop-grant="${g.id}">收回</button>` : ''}</li>`), '这台设备只有你能用。') +
@@ -207,9 +250,9 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
       },
       async work() {
         const { items, connections } = await API.get(path + '/activity');
-        return '<h4>最近的任务</h4>' + list(items.map(w => `<li><div>${esc(w.title)}<small>${KINDS[w.kind]} · ${time(w.started_at)}${w.ended_at ? ' · 用时 ' + duration(w.started_at, w.ended_at) : ''}${w.error_code ? ' · ' + esc(w.error_code) : ''}</small></div>
+        return '<h4>最近的任务</h4>' + list(items.map(w => `<li><i class="amico">${ic(({ task: 'chat', experiment: 'flask', transfer: 'upload' })[w.kind] || 'clock', 16)}</i><div>${esc(w.title)}<small>${KINDS[w.kind]} · ${time(w.started_at)}${w.ended_at ? ' · 用时 ' + duration(w.started_at, w.ended_at) : ''}${w.error_code ? ' · ' + esc(w.error_code) : ''}</small></div>
             <span class="amst ${w.state}">${STATES[w.state]}</span></li>`), '还没有在这台设备上运行过任务。') +
-          '<h4>连接记录</h4>' + list(connections.map(c => `<li><div>${time(c.at)}</div><span class="amst ${c.online ? 'running' : ''}">${c.online ? '上线' : '离线'}</span></li>`), '还没有连接记录。');
+          '<h4>连接记录</h4>' + list(connections.map(c => `<li><i class="amdot ${c.online ? 'on' : ''}"></i><div>${time(c.at)}</div><span class="amst ${c.online ? 'running' : ''}">${c.online ? '上线' : '离线'}</span></li>`), '还没有连接记录。');
       },
     };
     const ui = open(row.name, anchor, mine ? TABS : TABS.filter(([key]) => key === 'info' || key === 'able'), (_, key) => views[key]());
@@ -252,6 +295,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
       if (ui.tab === 'files') { if (b.type === 'button') await (await files).click(b); return }
       const d = b.dataset, reload = done => { if (done !== undefined && ui.alive()) void ui.load() };
       if ('copy' in d) return copy(ui);
+      if (d.copyText) return void await navigator.clipboard.writeText(d.copyText).then(() => toast('已复制'), () => toast('复制失败，请手动选中'));
       const way = ways.find(w => w.link.id === (d.relink || d.unlink));
       if (way && d.relink) { b.disabled = true; await reconnect(way); if (b.isConnected) b.disabled = false; return }
       if (way) {

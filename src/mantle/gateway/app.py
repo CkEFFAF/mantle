@@ -70,6 +70,7 @@ from .routes import (
     layouts,
     learning,
     library,
+    library_storage,
     login,
     mcp,
     memory,
@@ -426,6 +427,8 @@ def create_app(
                 actions.install(app, clock=clock)
                 layouts.install(app, clock=clock, ids=next_id)
                 continuity.install(app)
+                # Before the library, whose /v1/library/{item_id} would match it.
+                app.include_router(library_storage.router)
                 library.install(app, config, clock, next_id)
                 if "m6" in config.features:
                     app.include_router(transfers.library_router)

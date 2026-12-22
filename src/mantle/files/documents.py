@@ -311,7 +311,7 @@ class Documents:
             if blob and blob.refcount:
                 return digest
             now = lib.clock.now()
-            if (await tx.usage(now))[0] + len(data) > lib.quota:
+            if await lib.full(tx, (await tx.usage(now))[0] + len(data)):
                 raise QuotaExceeded
             await tx.reserve(
                 Blob(digest, len(data), media, object_key(lib.user, digest), 0, now), now
@@ -402,7 +402,7 @@ class Documents:
         blob = await tx.blob(plan.digest)
         if not blob:
             raise Conflict
-        if not blob.refcount and (await tx.usage(now))[0] + blob.size > lib.quota:
+        if not blob.refcount and await lib.full(tx, (await tx.usage(now))[0] + blob.size):
             raise QuotaExceeded
         item = await lib._revision(tx, item, blob, "document.snapshot")
         revision = item.current_version_id

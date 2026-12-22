@@ -7,6 +7,9 @@ import asyncio
 import shutil
 import sys
 import tempfile
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -52,13 +55,21 @@ def _pools(reply: Any) -> list[JsonObject]:
     return found[:16]
 
 
-async def read_quota(command: list[str], *, timeout: float = QUOTA_WAIT_S) -> JsonObject:
-    """``supported`` is false for an agent that does not report a quota."""
+@dataclass(frozen=True, slots=True)
+class Asked:
+    client: _Client
+    folder: str
+    able: JsonObject
+
+
+@asynccontextmanager
+async def asking(command: list[str], timeout: float, late: str) -> AsyncGenerator[Asked]:
+    """Start an agent only to ask about itself: no prompt, no files and an empty folder."""
     if shutil.which(command[0]) is None:
         raise AgentError("not_found", "The agent is not installed on this device")
 
     def nowhere(_: object) -> Path:
-        raise AgentError("forbidden", "Reading the quota opens no files")
+        raise AgentError("forbidden", "Asking the agent about itself opens no files")
 
     async def quiet(_level: str, _text: str) -> None: ...
 
@@ -89,15 +100,21 @@ async def read_quota(command: list[str], *, timeout: float = QUOTA_WAIT_S) -> Js
                     },
                 )
                 able = started.get("agentCapabilities") if isinstance(started, dict) else None
-                if not isinstance(able, dict) or "quota" not in able:
-                    return {"supported": False, "pools": []}
-                pools = _pools(await client.request("quota/status", {}))
-                if not pools:
-                    # Some agents can only ask through an open session.
-                    await client.request("session/new", {"cwd": empty, "mcpServers": []})
-                    pools = _pools(await client.request("quota/status", {}))
-                return {"supported": True, "pools": [*pools]}
+                yield Asked(client, empty, able if isinstance(able, dict) else {})
         except TimeoutError:
-            raise AgentError("timeout", "The agent did not report its quota in time") from None
+            raise AgentError("timeout", late) from None
         finally:
             await stop_agent(process, reader)
+
+
+async def read_quota(command: list[str], *, timeout: float = QUOTA_WAIT_S) -> JsonObject:
+    """``supported`` is false for an agent that does not report a quota."""
+    async with asking(command, timeout, "The agent did not report its quota in time") as agent:
+        if "quota" not in agent.able:
+            return {"supported": False, "pools": []}
+        pools = _pools(await agent.client.request("quota/status", {}))
+        if not pools:
+            # Some agents can only ask through an open session.
+            await agent.client.request("session/new", {"cwd": agent.folder, "mcpServers": []})
+            pools = _pools(await agent.client.request("quota/status", {}))
+        return {"supported": True, "pools": [*pools]}

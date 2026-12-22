@@ -31,6 +31,7 @@ _BOARDS = (
 )
 _BOARD_GET = "SELECT " + _BOARD + " FROM public.research_boards WHERE owner_id=$1 AND id=$2"
 _BOARD_LOCK = _BOARD_GET + " FOR UPDATE"
+_BOARD_DELETE = "DELETE FROM public.research_boards WHERE owner_id=$1 AND id=$2"
 _BOARD_INSERT = (
     """
     INSERT INTO public.research_boards(owner_kind,owner_id,id,scope_id,name,definition,baseline_id,designed_by,revision,version,updated_at)
@@ -218,6 +219,26 @@ class PostgresBoardStore:
                 else None,
             )
             return _board(row)
+
+    @tenant_query
+    async def delete_board(self, ctx: TenantContext, board_id: UUID, expected: int) -> None:
+        async with self._db.tenant_transaction(ctx) as conn:
+            old = await conn.fetchrow(_BOARD_LOCK, ctx.user_id, board_id)
+            if old is None:
+                raise BoardNotFound
+            if old["version"] != expected:
+                raise BoardConflict(old["version"])
+            await conn.execute(_BOARD_DELETE, ctx.user_id, board_id)
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.board.delete",
+                board_id,
+                old["scope_id"],
+                before=expected,
+                after=0,
+            )
 
     @tenant_query
     async def snapshots(self, ctx: TenantContext, scope_id: str) -> list[Snapshot]:

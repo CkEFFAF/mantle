@@ -66,7 +66,7 @@ _CATALOG = """
           AND m.content @> '[{"type":"attachment"}]'::jsonb AND block->>'type'='attachment'
         GROUP BY 1,2
     ), files AS (
-        SELECT t.id,t.scope_id,t.path,v.id AS version_id,t.updated_at,b.size,
+        SELECT t.id,t.scope_id,t.path,v.id AS version_id,t.updated_at,b.size,b.cached,b.sha256,
                coalesce(t.ref='library:' || t.id::text AND v.author->>'kind'='user'
                     AND v.author->>'id'=$1::uuid::text AND v.author->>'via'='session',false) AS uploaded,
                coalesce(a.total,0) AS conversation_count
@@ -80,10 +80,15 @@ _CATALOG = """
                count(*) FILTER (WHERE conversation_count>0) AS attachments FROM files
     )
     SELECT totals.*,page.* FROM totals LEFT JOIN (
-        SELECT * FROM files WHERE ($3::uuid IS NULL OR id>$3)
+        SELECT f.*,ARRAY(SELECT c.device_id FROM public.blob_copies c JOIN public.devices d
+                           ON d.id=c.device_id AND d.owner_id=c.owner_id
+                         WHERE c.owner_id=$1 AND c.sha256=f.sha256 AND d.revoked_at IS NULL
+                         ORDER BY c.device_id) AS devices
+        FROM files f WHERE ($3::uuid IS NULL OR id<$3)
           AND ($4='all' OR ($4='up' AND uploaded) OR ($4='chat' AND conversation_count>0))
-        ORDER BY id LIMIT $5
-    ) page ON true ORDER BY page.id
+          AND ($6::text='' OR strpos(lower(path),lower($6))>0)
+        ORDER BY id DESC LIMIT $5
+    ) page ON true ORDER BY page.id DESC
 """
 _LIST = """
     SELECT i.* FROM public.library_items i
@@ -606,9 +611,9 @@ class PostgresLibraryUnit:
 
     @tenant_query
     async def catalog(
-        self, root: str, source: FileFilter, after: UUID | None, limit: int
+        self, root: str, source: FileFilter, after: UUID | None, limit: int, search: str = ""
     ) -> FileCatalog:
-        rows = await self.conn.fetch(_CATALOG, self.user, root, after, source, limit)
+        rows = await self.conn.fetch(_CATALOG, self.user, root, after, source, limit, search)
         items = [
             CatalogFile(
                 row["id"],
@@ -619,6 +624,8 @@ class PostgresLibraryUnit:
                 row["size"],
                 row["uploaded"],
                 row["conversation_count"],
+                row["cached"],
+                list(row["devices"]),
             )
             for row in rows
             if row["id"] is not None
@@ -755,8 +762,10 @@ class PostgresLibraryUnit:
     async def blob(self, sha: str) -> Blob | None:
         row = await self.conn.fetchrow(
             """
-            SELECT sha256,size,media_type,storage_key,refcount,zero_since,preview,extracted_text IS NOT NULL AS extracted
-            FROM public.blobs WHERE owner_id=$1 AND sha256=$2
+            SELECT sha256,size,media_type,storage_key,refcount,zero_since,preview,
+                extracted_text IS NOT NULL AS extracted,
+                coalesce((to_jsonb(b)->>'cached')::boolean,true) AS cached
+            FROM public.blobs b WHERE owner_id=$1 AND sha256=$2
         """,
             self.user,
             sha,
@@ -779,6 +788,18 @@ class PostgresLibraryUnit:
             row.storage_key,
             now,
         )
+        # Only a file that had left the server needs the columns of 0105; upgrade drills
+        # also run this against older schemas.
+        kept = await self.blob(row.sha256)
+        if kept is not None and not kept.cached and kept.refcount == 0:
+            await self.conn.execute(
+                """
+                UPDATE public.blobs SET cached=true,wanted_at=NULL
+                WHERE owner_id=$1 AND sha256=$2 AND refcount=0
+                """,
+                self.user,
+                row.sha256,
+            )
 
     @tenant_query
     async def usage(self, now: datetime) -> tuple[int, int]:
@@ -793,6 +814,22 @@ class PostgresLibraryUnit:
         )
         assert row is not None
         return int(row["stored"]), int(row["pending"])
+
+    @tenant_query
+    async def capacity(self) -> int:
+        return int(
+            await self.conn.fetchval(
+                """
+                SELECT coalesce(sum(h.max_bytes)/least(count(*),
+                    coalesce((SELECT copies FROM public.library_storage WHERE owner_id=$1),2)),0)
+                FROM public.library_hosts h JOIN public.devices d
+                  ON d.id=h.device_id AND d.owner_id=h.owner_id
+                WHERE h.owner_id=$1 AND d.revoked_at IS NULL HAVING count(*)>0
+                """,
+                self.user,
+            )
+            or 0
+        )
 
     @tenant_query
     async def upload(self, key: UUID) -> Upload:

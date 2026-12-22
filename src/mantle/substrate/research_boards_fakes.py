@@ -72,6 +72,12 @@ class InMemoryBoardStore:
         self._boards[key] = deepcopy(saved)
         return saved
 
+    async def delete_board(self, ctx: TenantContext, board_id: UUID, expected: int) -> None:
+        old = await self.get_board(ctx, board_id)
+        if old.version != expected:
+            raise BoardConflict(old.version)
+        del self._boards[(ctx.user_id, board_id)]
+
     async def snapshots(self, ctx: TenantContext, scope_id: str) -> list[Snapshot]:
         rows = sorted(
             (

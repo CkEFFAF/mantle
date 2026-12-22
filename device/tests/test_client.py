@@ -200,9 +200,17 @@ def test_windows_processor_inventory_falls_back_if_the_probe_cannot_run(monkeypa
         raise OSError
 
     monkeypatch.setattr(inventory.subprocess, "run", unavailable)
+    monkeypatch.setattr(inventory, "_linux_cpu", lambda: "")
     monkeypatch.setattr(inventory.platform, "processor", lambda: "")
     monkeypatch.setattr(inventory.platform, "machine", lambda: "fixture-arch")
     assert inventory._processor()["model"] == "fixture-arch"
+
+
+def test_linux_processor_inventory_names_the_model(tmp_path):
+    info = tmp_path / "cpuinfo"
+    info.write_text("processor\t: 0\nmodel name\t: Fixture  CPU 9\nprocessor\t: 1\n")
+    assert inventory._linux_cpu(info) == "Fixture CPU 9"
+    assert inventory._linux_cpu(tmp_path / "missing") == ""
 
 
 async def test_idle_sessions_only_load_operations_after_first_invocation(tmp_path):

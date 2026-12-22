@@ -18,7 +18,9 @@ EXPORTED: Mapping[str, str] = MappingProxyType(
             "memory_nights memory_access_log memory_access_requests memory_read_grants "
             "memory_space_rules protected_memory_items episodes scopes"
         ),
-        "library": "library_items file_versions documents comments",
+        "library": (
+            "library_items file_versions documents comments library_storage library_hosts blob_copies"
+        ),
         "bots": (
             "bots bot_connectors bot_duties bot_reminders bot_reminder_refs bot_skills skills "
             "skill_files tasks runs approvals action_log agent_installs agent_sessions "

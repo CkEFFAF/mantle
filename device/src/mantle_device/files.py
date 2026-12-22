@@ -404,6 +404,23 @@ def stat_file(path: Path, policy: Policy, args: dict[str, Any]) -> dict[str, Any
     }
 
 
+def delete_file(path: Path, policy: Policy, args: dict[str, Any]) -> dict[str, Any]:
+    """Remove one file, only while it still has the content the caller expects."""
+    expected = args.get("sha256")
+    if not isinstance(expected, str) or not _DIGEST.fullmatch(expected) or not path.name:
+        raise _invalid("Deleting a file needs its SHA-256")
+    with directory_at(path.parent) as folder:
+        try:
+            folder.info(path.name)
+        except FileNotFoundError:
+            raise OperationError("not_found", "No such file") from None
+        checked = _check_base(folder, path.name, expected)
+        if _version(folder.info(path.name)) != _version(checked):
+            raise _changed()
+        folder.unlink(path.name)
+    return {"path": str(path), "deleted": True}
+
+
 def read_range(
     path: Path, policy: Policy, offset: int, length: int, expected: object = None
 ) -> tuple[bytes, int, str]:
@@ -644,6 +661,7 @@ class DeviceFiles:
                 "files.stat": stat_file,
                 "files.read": read_file,
                 "files.search": search,
+                "files.delete": delete_file,
             }[op](path, policy, args)
 
     def _prehash(self, args: dict[str, Any]) -> None:

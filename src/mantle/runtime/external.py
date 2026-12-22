@@ -21,7 +21,7 @@ from uuid import UUID
 
 from pydantic import JsonValue
 
-from mantle.core.executor import in_placement, may_launch
+from mantle.core.executor import agent_choice, in_placement, may_launch
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, external_text, origin
@@ -790,6 +790,7 @@ class ExternalRuntime:
             "allowed_root": root,
             "prompt": prompt,
             "timeout_s": AGENT_TIMEOUT_S,
+            **agent_choice(spec),
             **scope,
         }
         research = agent_research_context(

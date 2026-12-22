@@ -80,7 +80,8 @@ const session = gate(), delayed = gate(), repoReply = gate(), cardReply = gate()
 let holdRepos = false, holdCard = false, holdExcerpt = false, holdDiscuss = false, mismatchRecord = true
 let holdArchive = false
 const origin = 'https://mantle.invalid'
-const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css']])
+const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css'],
+  ['/studio/board-view.js','board-view.js'],['/studio/board.css','board.css'],['/studio/desk-windows.js','desk-windows.js']])
 const browser = await chromium.launch({executablePath:process.env.CHROME,headless:true})
 try {
   const context = await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:1800,height:1100}})
@@ -337,7 +338,8 @@ try {
   await board.getByText('+0.11',{exact:true}).waitFor()
   assert.equal(await board.locator('[data-board-base]').inputValue(),reference.id)
   assert.equal(writes.filter(w=>w.path===graphPath).length,2)
-  await board.locator('[data-board-manage]').click()
+  await board.getByRole('button',{name:'看板操作'}).click()
+  await page.getByRole('menuitem',{name:'管理基线'}).click()
   await page.locator('[data-live-baseline]').getByText('初始对照',{exact:false}).first().waitFor()
   await page.locator('[data-base-output]').getByText('项目对比表 latex').waitFor()
   await selector.selectOption(hub)

@@ -101,6 +101,7 @@ win.fetch = async (url, opts={}) => {
   if (path === '/v1/devices/overview') return Response.json({items:devices.map(device=>({device}))});
   if (path === '/v1/devices/'+id(90)+'/agents') return Response.json({items:[{adapter:'claude',tier:'acp',available:true,auth_status:'unknown'},
     {adapter:'codex',tier:'acp',available:false,auth_status:'unknown'},{adapter:'gemini',tier:'acp',available:true,auth_status:'needs_login'}]});
+  if (path === '/v1/devices/'+id(90)+'/agents/claude/models') return Response.json(modelReply);
   if (path === '/v1/devices/'+id(90)+'/invoke') return Response.json({ok:true,data:{home:'/home/me',allowed:['/']}});
   if (path === '/v1/auth/step-up') {stepped=JSON.parse(opts.body).password==='right'; return new Response(null,{status:stepped?204:401,headers:{'X-CSRF-Token':'after'}})}
   if (!path.startsWith('/v1/bots/')) return Response.json(fixtures[path] ?? []);
@@ -145,6 +146,7 @@ win.fetch = async (url, opts={}) => {
   bot.version++;
   return Response.json(bot);
 };
+let modelReply={models:[{id:'opus',name:'Opus',about:'最强',efforts:[{id:'low',name:'Low'},{id:'high',name:'High'}]},{id:'haiku',name:'Haiku',about:'最快',efforts:[]}],current:'opus'};
 win.__localImport = async path => {
   if (path.startsWith('/studio/memory-access.js?v='))
     return win.eval('(()=>{'+read('memory-access.js').replace('export function mount','function mount')+';return {mount}})()');
@@ -658,6 +660,26 @@ try {
   await open(thinker);
   await setImmediate();
   assert.equal(cwd().value,'/srv/notes');
+  assert.ok(save().disabled);
+  // The agent's own models, then the levels of the chosen one; the choice is sent with the agent and read back.
+  const modelOf=()=>q('#botpop [name=agentModel]'),levelOf=()=>q('#botpop [name=agentEffort]'),texts=el=>[...el.options].map(o=>o.textContent);
+  const choose=(el,value)=>{el.value=value;el.dispatchEvent(new win.Event('change',{bubbles:true}))};
+  assert.ok(!modelOf().closest('[data-models]').hidden);
+  assert.deepEqual(texts(modelOf()),['Agent 自己的设置（Opus）','Opus — 最强','Haiku — 最快']);
+  choose(modelOf(),'haiku');
+  assert.deepEqual(texts(levelOf()),['这个模型没有这一项']);
+  assert.ok(levelOf().disabled);
+  choose(modelOf(),'opus');
+  choose(levelOf(),'high');
+  assert.equal(levelOf().selectedOptions[0].textContent,'高');
+  save().click();
+  await setImmediate();
+  assert.deepEqual(writes.at(-1).body.executor,{kind:'local_agent',device_id:id(90),agent:'claude',cwd:'/srv/notes',fallback:'wait',model:'opus',effort:'high'});
+  modelReply={models:[],trouble:'old_client'};
+  await open(thinker);
+  await setImmediate();
+  assert.deepEqual([modelOf().value,levelOf().value],['opus','high']);
+  assert.match(q('#botpop [data-model-note]').textContent,/客户端版本太旧/);
   assert.ok(save().disabled);
   runs().value='native';
   runs().dispatchEvent(new win.Event('change',{bubbles:true}));

@@ -185,7 +185,7 @@ const kept = {
   tool_switches:(bot, chosen) => Array.isArray(bot.tools) && Object.entries(chosen).every(([name, on]) => !bot.tools.includes((on ? '-' : '') + name)),
 };
 const ranAs = (runtime, chosen) => chosen.kind === 'native' ? runtime?.kind === 'native' :
-  ['device_id','agent'].every(k => runtime?.[k] === chosen[k]) && runtime.kind === 'acp';
+  ['device_id','agent','model','effort'].every(k => (runtime?.[k] || '') === (chosen[k] || '')) && runtime.kind === 'acp';
 
 function fields(bot, esc) {
   const runtime = bot.runtime?.kind === 'acp' ? agentName(bot.runtime.agent || '') : '内置模型';

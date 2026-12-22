@@ -25,6 +25,7 @@ from uuid import UUID
 
 from . import direct, files, guest, jobs, proxy, proxy_socket, relay, status
 from .acp import AgentError, agent_settings, available_agents, run_agent
+from .agent_models import read_models
 from .agents import catalog, patch, sandbox
 from .brief import BriefUnavailable
 from .connector_stdio import StdioServers
@@ -74,6 +75,15 @@ MAX_TIMEOUT = 24 * 3600
 type Emit = Callable[[str, str], Awaitable[None]]
 type ToolCall = Callable[[str, dict[str, Any]], Awaitable[tuple[bool, str]]]
 """Send a log line: ``(level, message)``."""
+
+
+def _choice(value: object) -> str | None:
+    """A model or thinking level the bot's owner chose; nothing means the agent's own default."""
+    if value is None:
+        return None
+    if isinstance(value, str) and re.fullmatch(r"[^\s\x00-\x1f]{1,120}", value):
+        return value
+    raise OperationError("validation_failed", "Invalid model choice")
 
 
 @dataclass(slots=True)
@@ -144,16 +154,25 @@ class Operations:
                 raise OperationError(
                     "forbidden", "The device user cannot access that path"
                 ) from None
-        if op in ("files.list", "files.stat", "files.read", "files.search", "files.write"):
+        if op in (
+            "files.list",
+            "files.stat",
+            "files.read",
+            "files.search",
+            "files.write",
+            "files.delete",
+        ):
             return await asyncio.to_thread(self._files.run, op, args)
         if op == "system.status":
             return await asyncio.to_thread(status.read_status)
-        if op == "agent.quota":
+        if op in ("agent.quota", "agent.models"):
             settings = agent_settings(self.directory).get(str(args.get("agent", "")))
             if settings is None:
                 raise OperationError("not_found", "No such agent on this device")
             async with self._quota:  # One agent process at a time is enough for a meter.
                 try:
+                    if op == "agent.models":
+                        return await read_models(settings[0])
                     return await read_quota(settings[0])
                 except AgentError as error:
                     raise OperationError(error.code, str(error)) from None
@@ -349,6 +368,8 @@ class Operations:
                     via_file=not mcp,
                     ask=None if duty else ask,
                     duty=duty,
+                    model=_choice(args.get("model")),
+                    effort=_choice(args.get("effort")),
                     # A patch run works in a throwaway copy and delivers its own diff.
                     track=workspace is None,
                 )

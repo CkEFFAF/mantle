@@ -277,3 +277,30 @@ async def test_the_whole_disk_can_be_listed_from_its_root(tmp_path):
     assert {"etc", "tmp"} <= {row["name"] for row in page["entries"]}
     with pytest.raises(OperationError):
         await ops.run("files.stat", {"path": "/"}, quiet)
+
+
+async def test_a_file_is_deleted_only_while_it_has_the_expected_content(tree, tmp_path):
+    ops, root = tree
+    assert "files.delete.v1" in ops.features()
+    file = root / "copy.pdf"
+    file.write_bytes(b"kept")
+    digest = hashlib.sha256(b"kept").hexdigest()
+    args = {"path": str(file), "sha256": digest}
+    for bad in ({"sha256": None}, {"sha256": "short"}, {"path": str(root)}):
+        with pytest.raises(OperationError):
+            await ops.run("files.delete", args | bad, quiet)
+    file.write_bytes(b"edited by its owner")
+    with pytest.raises(OperationError) as changed:
+        await ops.run("files.delete", args, quiet)
+    assert changed.value.code == "version_conflict" and file.exists()
+    file.write_bytes(b"kept")
+    assert (await ops.run("files.delete", args, quiet))["deleted"] is True
+    assert not file.exists() and root.is_dir()
+    with pytest.raises(OperationError) as gone:
+        await ops.run("files.delete", args, quiet)
+    assert gone.value.code == "not_found"
+    outside = tmp_path / "outside.pdf"
+    outside.write_bytes(b"kept")
+    with pytest.raises(OperationError):
+        await ops.run("files.delete", args | {"path": str(outside)}, quiet)
+    assert outside.exists()

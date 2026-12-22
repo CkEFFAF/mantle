@@ -6,7 +6,7 @@ from dataclasses import asdict, replace
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
@@ -153,6 +153,19 @@ async def update_board(
             current, name=body.name, definition=body.definition, baseline_id=body.baseline_id
         )
         return asdict(await service.save(ctx, changed, body.version))
+
+
+@router.delete("/boards/{board_id}", status_code=204, openapi_extra=_META)
+async def delete_board(
+    board_id: UUID,
+    principal: SdkWriter,
+    service: Service,
+    version: Annotated[int, Query(ge=1, le=2_147_483_647)],
+) -> Response:
+    """Remove a board. The runs it shows and the frozen snapshots stay."""
+    with _errors():
+        await service.store.delete_board(principal.tenant(), board_id, version)
+    return Response(status_code=204)
 
 
 @router.post("/board-query", openapi_extra=_META)

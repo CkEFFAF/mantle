@@ -170,6 +170,10 @@ class NativeRuntime(BaseModel):
     kind: Literal["native"]
 
 
+AgentOption = Annotated[str, StringConstraints(pattern=r"^[^\s\x00-\x1f]{1,120}$")]
+"""A value the agent listed itself, see GET /v1/devices/{id}/agents/{agent}/models."""
+
+
 class AcpRuntime(BaseModel):
     """Answer with a coding agent on one of your devices, through ACP."""
 
@@ -179,6 +183,9 @@ class AcpRuntime(BaseModel):
     device_id: UUID
     agent: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")]
     cwd: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+    model: AgentOption | None = None
+    """Nothing means the model set up in the agent itself."""
+    effort: AgentOption | None = None
 
 
 Runtime = Annotated[NativeRuntime | AcpRuntime, Field(discriminator="kind")]
@@ -194,6 +201,9 @@ class LocalAgentExecutor(BaseModel):
     device_id: UUID
     agent: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")]
     cwd: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+    model: AgentOption | None = None
+    """Nothing means the model set up in the agent itself."""
+    effort: AgentOption | None = None
     fallback: Literal["wait", "native"] = "wait"
 
 
@@ -412,7 +422,7 @@ async def _execution(
 ) -> JsonObject | None:
     if choice is None:
         return None
-    data = choice.model_dump(mode="json")
+    data = choice.model_dump(mode="json", exclude_none=True)
     if isinstance(choice, (LocalAgentExecutor, AcpRuntime)):
         try:
             data["cwd"] = normal_path(choice.cwd)

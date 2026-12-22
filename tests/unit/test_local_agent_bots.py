@@ -196,6 +196,7 @@ async def _world(
     records=None,
     research: bool = False,
     research_member: bool = True,
+    runtime: dict[str, JsonValue] = RUNTIME,
 ) -> World:
     clock = FakeClock(START)
     events = InMemoryEventLog(clock)
@@ -208,7 +209,7 @@ async def _world(
     await bots.create(
         ALICE, BotDraft(BOT, "coder", "Coder", "#4f46e5", template, projects=projects), START
     )
-    await bots.update(ALICE, BOT, BotChanges(runtime=RUNTIME), None, START)
+    await bots.update(ALICE, BOT, BotChanges(runtime=runtime), None, START)
     if deny_edits:
         await bots.update(
             ALICE,
@@ -364,6 +365,16 @@ async def test_a_local_agent_bot_asks_once_then_streams_and_keeps_its_session() 
     assert second["prompt"] == "Now add a test for the edge case"
     assert (await world.bot_messages())[-1].text == "Answer 2: done."
     assert len(await world.access.approvals(ALICE, status=None)) == 1  # Asked only once.
+
+
+async def test_the_chosen_model_goes_with_every_turn() -> None:
+    world = await _world(runtime={**RUNTIME, "model": "haiku", "effort": "low"})
+    await world.say("Sort the notes")
+    (pending,) = await world.access.approvals(ALICE)
+    await world.supervisor.decide_approval(ALICE, pending.id, APPROVE_ALWAYS)
+    await world.supervisor.wait_idle()
+    (sent,) = world.device.prompts
+    assert (sent["model"], sent["effort"]) == ("haiku", "low")
 
 
 async def test_denial_ends_an_external_agent_task() -> None:

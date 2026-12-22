@@ -141,13 +141,17 @@ async def test_catalog_visibility_pagination_and_storage(libraries):
         4,
         lib.quota,
     )
-    assert page.next_cursor == first.id
-    assert page.items[0].path == "Papers / a.txt"
-    assert page.items[0].conversation_count == 1
+    assert page.next_cursor == page.items[0].id == second.id  # newest first
     rest = await lib.overview(spaces, None, "all", page.next_cursor, 1)
-    assert rest.items[0].id == second.id and not rest.next_cursor and rest.files == 2
+    assert rest.items[0].id == first.id and not rest.next_cursor and rest.files == 2
+    assert rest.items[0].path == "Papers / a.txt"
+    assert rest.items[0].conversation_count == 1
+    assert rest.items[0].cached and rest.items[0].devices == []
     linked = await lib.overview(spaces, None, "chat", None, 10)
-    assert linked.items == page.items
+    assert linked.items == rest.items
+    for search, found in (("PAPERS / A", [first.id]), ("b.t", [second.id]), ("%", [])):
+        hits = await lib.overview(spaces, None, "all", None, 10, search)
+        assert [item.id for item in hits.items] == found and hits.files == 2
     assert not (await other.overview(spaces, None, "chat", None, 10)).items
     await lib.change(folder.id, 1, action="delete")
     gone = await lib.overview(spaces, None, "chat", None, 10)
@@ -303,6 +307,51 @@ async def test_all_operations_stay_in_owner_namespace(libraries):
     assert b"".join([part async for part in data]) == b"payload"
 
 
+async def _storage_settings(owner: AsyncClient, other: AsyncClient, urls: DatabaseUrls) -> None:
+    path, device, now = "/v1/library/storage", UUID(int=8900), SystemClock().now()
+    before = await owner.get(path)
+    assert before.status_code == 200 and "no-store" in before.headers["cache-control"]
+    start = before.json()
+    assert (start["supported"], start["copies"], start["hosts"]) == (True, 2, [])
+    assert start["cached_bytes"] == start["bytes"] > 0 and start["waiting_files"] == 0
+    with psycopg.connect(psycopg_url(urls.admin)) as conn:
+        conn.execute(
+            """INSERT INTO public.devices (id,owner_kind,owner_id,name,labels,projects,inventory,
+                 inventory_hash,excluded,public_key,cert_serial,cert_expires_at,enrolled_at,
+                 last_inventory_at,protocol_version,client_version)
+               VALUES (%s,'user',%s,'Lab','{}','{}','{}',%s,'{}',%s,'c8900',%s,%s,%s,4,'0.3.5')""",
+            (device, OWNER, b"h" * 32, device.bytes * 2, now + timedelta(days=9), now, now),
+        )
+    try:
+        host = {"device_id": str(device), "folder": "/data/library", "max_bytes": 1 << 30}
+        body = {"copies": 1, "cache_bytes": 1 << 30, "hosts": [host]}
+        assert (await other.put(path, json=body)).status_code == 404
+        for bad in (
+            {**body, "copies": 4},
+            {**body, "cache_bytes": 1},
+            {**body, "hosts": [{**host, "folder": "relative"}]},
+            {**body, "hosts": [{**host, "max_bytes": 5}]},
+        ):
+            assert (await owner.put(path, json=bad)).status_code == 422
+        saved = await owner.put(path, json=body)
+        assert saved.status_code == 200, saved.text
+        now_kept = saved.json()
+        assert now_kept["hosts"] == [
+            {**host, "used_bytes": 0, "files": 0, "online": False, "error": None}
+        ]
+        assert now_kept["waiting_files"] == now_kept["files"] > 0
+        assert (await owner.get(path)).json()["copies"] == 1
+        assert (await other.get(path)).json()["hosts"] == []
+        # Devices add to what the library may hold; the server's own share is only a cache.
+        assert (await owner.get("/v1/library/overview")).json()["quota"] == 1 << 30
+        cleared = await owner.put(path, json={**body, "hosts": []})
+        assert cleared.json()["hosts"] == [] and cleared.json()["waiting_files"] == 0
+    finally:
+        with psycopg.connect(psycopg_url(urls.admin)) as conn:
+            conn.execute("DELETE FROM public.devices WHERE id=%s", (device,))
+            conn.execute("DELETE FROM public.library_storage WHERE owner_id=%s", (OWNER,))
+
+
 @pytest.mark.integration
 async def test_gateway_library(
     library_db: Database, migrated_database: DatabaseUrls, tmp_path: Path
@@ -364,6 +413,7 @@ async def test_gateway_library(
             ("DELETE", api + "/" + uid + "?version=1"),
             ("POST", api + "/" + uid + "/restore"),
             ("GET", api + "/" + uid + "/content"),
+            ("GET", api + "/" + uid + "/copies"),
             ("GET", api + "/" + uid + "/versions"),
             ("POST", api + "/" + uid + "/versions/" + uid + "/restore"),
             ("POST", uploads),
@@ -371,6 +421,8 @@ async def test_gateway_library(
             ("DELETE", uploads + "/" + uid),
             ("PUT", uploads + "/" + uid + "/parts/1"),
             ("POST", uploads + "/" + uid + "/complete"),
+            ("GET", api + "/storage"),
+            ("PUT", api + "/storage"),
         ):
             refused = await owner.request(method, path)
             assert refused.status_code == 401, (path, refused.text)
@@ -456,6 +508,7 @@ async def test_gateway_library(
             ("GET", ""),
             ("GET", "/versions"),
             ("GET", "/content"),
+            ("GET", "/copies"),
             ("PATCH", ""),
             ("DELETE", "?version=1"),
             ("POST", "/restore"),
@@ -470,6 +523,21 @@ async def test_gateway_library(
         assert get.headers["content-type"] == "image/svg+xml"
         assert get.headers["x-content-type-options"] == "nosniff"
         assert get.headers["content-disposition"].startswith("attachment")
+        # The name decides what may be shown in place; everything else still downloads.
+        plain = await owner.get(file + "/content", params={"inline": True})
+        assert plain.headers["content-disposition"].startswith("attachment")
+        named = await owner.post(
+            uploads, json={"scope_id": ROOT, "name": "图.svg", "size": len(content)}
+        )
+        slot = uploads + "/" + named.json()["id"]
+        assert (await owner.put(slot + "/parts/1", content=content)).is_success
+        picture = api + "/" + (await owner.post(slot + "/complete", json={})).json()["id"]
+        shown = await owner.get(picture + "/content", params={"inline": True})
+        assert shown.headers["content-disposition"].startswith("inline; filename*")
+        assert shown.headers["content-type"] == "image/svg+xml"
+        assert "sandbox" in shown.headers["content-security-policy"]
+        assert (await owner.get(picture + "/copies")).json() == []
+        assert (await owner.delete(picture + "?version=1")).status_code == 204
         partial = await owner.get(file + "/content", headers={"Range": "bytes=2-4"})
         assert partial.status_code == 206 and partial.content == content[2:5]
         assert partial.headers["content-range"] == f"bytes 2-4/{len(content)}"
@@ -514,6 +582,8 @@ async def test_gateway_library(
             "files"
         ] == 0
         assert (await other.get(overview)).json()["files"] == 0
+
+        await _storage_settings(owner, other, migrated_database)
 
         verified = await owner.post("/v1/auth/step-up", json={"password": "synthetic library test"})
         assert verified.status_code == 204

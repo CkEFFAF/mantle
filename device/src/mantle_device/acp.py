@@ -365,8 +365,12 @@ async def run_agent(
     duty: bool = False,
     extra_env: dict[str, str] | None = None,
     track: bool = True,
+    model: str | None = None,
+    effort: str | None = None,
 ) -> dict[str, object]:
     """Run one prompt turn and return the stop reason, the reply text and the session id."""
+    from .agent_models import choose
+
     if shutil.which(command[0]) is None:
         raise AgentError("not_found", f"{command[0]} is not installed on this device")
     process = await asyncio.create_subprocess_exec(
@@ -390,7 +394,7 @@ async def run_agent(
         changes=ChangeLog(cwd, inside) if track and not duty else None,
     )
     reader = asyncio.create_task(client.read())
-    session = session_id
+    session, opened = session_id, None
     handoff = ExitStack()
     try:
         async with asyncio.timeout(timeout):
@@ -415,7 +419,7 @@ async def run_agent(
             if session and can_load:
                 client.replaying = True
                 try:
-                    await client.request(
+                    opened = await client.request(
                         "session/load",
                         {"sessionId": session, "cwd": str(cwd), "mcpServers": servers},
                     )
@@ -436,6 +440,7 @@ async def run_agent(
                     prompt = fallback_prompt
                 if fallback_brief is not None:
                     brief = fallback_brief
+            await choose(client, session, opened, model, effort)
             try:
                 content = handoff.enter_context(
                     brief_prompt(cwd, inside, prompt, brief, via_file=via_file)

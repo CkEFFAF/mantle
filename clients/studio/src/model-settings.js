@@ -7,28 +7,40 @@ const namedSites = ['Kimi','阿里云百炼','智谱','SiliconFlow','火山引�
 const presets = Object.entries(providers).map(([adapter,[label]])=>({adapter,label}))
   .concat(namedSites.map(label=>({adapter:'openai_compat',label})));
 const phases = {peak:'高峰', off_peak:'低谷', standard:'标准时段'};
-const windows = {rolling_5h:'滚动 5 小时', weekly:'每周', monthly:'每月'};
+const windows = {rolling_5h:'5 小时', weekly:'每周', monthly:'每月'};
 const captions = {tools:'工具',json:'JSON',vision:'图像',reasoning:'推理'};
 const validModels = (rows, a) => rows.filter(m => m.account_id === a.id && m.adapter === a.adapter && modelValid(m));
 const shownHint = hint => typeof hint === 'string' && /^.{0,3}…(?:.{4})?$/u.test(hint) ? hint : '已配置';
-const pricing = card => {
-  if (card?.kind === 'deepseek') return phases[card.period] || '时段未知';
+const left = at => {
+  const m = Math.ceil((Date.parse(at) - Date.now()) / 60000);
+  return m > 0 ? (m >= 1440 ? Math.round(m / 1440) + ' 天' : m >= 60 ? Math.round(m / 60) + ' 小时' : m + ' 分钟') + '后重置' : '';
+};
+// How much of each plan window is used, shortest window first.
+const meters = card => {
+  if (card?.kind === 'deepseek') return `<p class="v6phase ${card.period==='peak'?'peak':''}">${phases[card.period] || '时段未知'}</p>`;
   if (card?.kind !== 'opencode_go') return '';
-  return card.windows.filter(w=>Object.hasOwn(windows,w.kind) && w.percent_used != null)
-    .map(w=>windows[w.kind] + ' · ' + w.percent_used + '%').join(' / ') || '暂无额度数据';
+  const rows = Object.entries(windows).flatMap(([kind,name]) => {
+    const w = card.windows.find(row => row.kind === kind && row.percent_used != null);
+    const over = w?.resets_at && Date.parse(w.resets_at) <= Date.now(), used = over ? 0 : Number(w?.percent_used);
+    if (!w || !Number.isFinite(used)) return [];
+    const reset = over ? '已重置' : left(w.resets_at), shown = used > 0 && used < 1 ? '<1' : Math.round(used);
+    return [`<div class="v6win ${used>=95?'hot':used>=80?'warn':''}" title="${name}额度已用 ${shown}%${reset?'，'+reset:''}">
+      <span>${name}</span><b>${shown}%</b><i style="--v:${Math.min(used,100)}%"></i><small>${reset}</small></div>`];
+  });
+  return rows.length ? `<div class="v6wins">${rows.join('')}</div>` : '<p class="small muted v6phase">暂无额度数据</p>';
 };
 const button = (action, text, extra='') => `<button type="button" class="btn sm2" data-model="${action}" ${extra}>${text}</button>`;
 // Bots, workspaces and spending limits refer to the first five by name. The rest are
 // used by the gateway itself in the background.
 const purposes = [
-  ['chat','聊天与日常','对话、批注回复、论文精读'],
-  ['reasoning','质量优先','供 Bot 和工作面选用'],
-  ['fast','省钱 / 快速','供 Bot 和工作面选用'],
-  ['long-context','长上下文','供 Bot 和工作面选用'],
-  ['vision','图像','供 Bot 和工作面选用'],
-  ['summarize','摘要与整理','压缩长对话、整理经过'],
-  ['distill','记忆提取','从对话中提炼记忆'],
-  ['classify','判断分类','选择由哪个 Bot 接手'],
+  ['chat','chat','聊天与日常','对话、批注回复、论文精读'],
+  ['reasoning','medal','质量优先','供 Bot 和工作面选用'],
+  ['fast','bolt','省钱 / 快速','供 Bot 和工作面选用'],
+  ['long-context','book','长上下文','供 Bot 和工作面选用'],
+  ['vision','image','图像','供 Bot 和工作面选用'],
+  ['summarize','layers','摘要与整理','压缩长对话、整理经过'],
+  ['distill','brain','记忆提取','从对话中提炼记忆'],
+  ['classify','branch','判断分类','选择由哪个 Bot 接手'],
 ];
 const pending = (name, text) => `<label class="v5f"><span>${name}</span><input class="field" disabled value="${text}"></label>`;
 
@@ -44,7 +56,7 @@ export function mountModels(ctx) {
   const ownBots = a => live.bots.filter(b => Object.values(b.model_profiles || {}).some(
     list => Array.isArray(list) && list.some(m => m.account_id === a.id)));
   const inUse = a => (profiles || []).filter(p => p.bindings.some(m => m.account_id === a.id)).map(p => p.profile);
-  const quota = a => pricing(usage.find(c => c.account_id === a.id));
+  const quota = a => meters(usage.find(c => c.account_id === a.id));
   const banner = text => { if (active()) root.querySelector('[data-model-note]').textContent = text };
   const fresh = n => active() && n === revision;
   function close(restore=false) {
@@ -160,7 +172,7 @@ export function mountModels(ctx) {
   function uses() {
     const options = choices();
     const same = (m,b) => m.account_id === b?.account_id && m.model === b?.model;
-    return '<div class="v6use">'+purposes.map(([key,name,hint])=>{
+    return '<div class="v6use">'+purposes.map(([key,icon,name,hint])=>{
       const route = profiles?.find(p => p.profile === key), plain = simpleRoute(route);
       const slots = plain && route ? route.bindings : [];
       const lost = slots.some(b => !options.some(m => same(m,b)));
@@ -170,10 +182,10 @@ export function mountModels(ctx) {
         return `<select class="field" data-use="${key}" data-slot="${slot}" aria-label="${name}${slot?' · 备用':''}" ${off}>
           <option value="" ${bound?'':'selected'}>${first}</option>
           ${bound && at<0?`<option value="keep" selected disabled>${esc(bound.model)}（不可用）</option>`:''}
-          ${options.map((m,i)=>`<option value="${i}" ${bound && i===at?'selected':''}>${esc(accounts.find(a=>a.id===m.account_id).label)} · ${esc(m.model)}</option>`).join('')}</select>`;
+          ${options.map((m,i)=>`<option value="${i}" ${bound && i===at?'selected':''}>${esc(m.model)} · ${esc(accounts.find(a=>a.id===m.account_id).label)}</option>`).join('')}</select>`;
       };
-      return `<div class="v6u"><span>${name}</span>${pick(0,!profiles?'读取失败':!plain?'高级路由（多个模型或带条件）':!options.length?'没有可用模型':'自动选择')}
-        ${slots.length?pick(1,'不设备用'):''}<small class="muted">${lost?'所选模型已停用或移除，请重新选择。':hint}</small></div>`;
+      return `<div class="v6u"><i class="chico">${ic(icon,16)}</i><div><b>${name}</b><small class="${lost?'bad':'muted'}">${lost?'所选模型已停用或移除，请重新选择。':hint}</small></div><div class="v6pick">${pick(0,!profiles?'读取失败':!plain?'高级路由（多个模型或带条件）':!options.length?'没有可用模型':'自动选择')}
+        ${slots.length?pick(1,'不设备用'):''}</div></div>`;
     }).join('')+'</div>';
   }
   async function setUse(select) {
@@ -187,7 +199,7 @@ export function mountModels(ctx) {
     else next.splice(slot,slot ? 1 : 2);
     const twice = next.length === 2 && next[0].account_id === next[1].account_id && next[0].model === next[1].model;
     if (twice) next.pop();
-    const name = purposes.find(p => p[0] === key)[1];
+    const name = purposes.find(p => p[0] === key)[2];
     await exclusive(async () => {
       select.disabled = true;
       try {
@@ -205,24 +217,24 @@ export function mountModels(ctx) {
     const [,logo,tone] = providers[a.adapter], models = accountModels(a);
     const state = a.status === 'ok' ? 'on' : ['invalid','unreachable'].includes(a.status) ? 'bad' : '';
     const url = cloudUrl(a.base_url || providers[a.adapter][3]);
+    if (!a.id) return `<div class="v6card new" data-card="${index}" role="button" tabindex="0" aria-label="配置 ${esc(a.label)}">
+      <span class="v6logo ${tone}">${logo}</span><div><b>${esc(a.label)}</b><small class="muted">${esc(url.replace('https://','') || '自填 HTTPS 地址')}</small></div>${ic('plus',15)}</div>`;
     const note = quota(a);
     const monthly = monthlyLimits(limits,a.id);
     const spend = monthly.length===1 && monthly[0].spent != null ?
       '本月 '+monthly[0].spent+' '+monthly[0].unit.toUpperCase() : '';
-    return `<div class="v6card ${a.id?'on':''} ${state==='bad'?'err':''}" data-card="${index}" role="button" tabindex="0">
+    return `<div class="v6card on ${state==='bad'?'err':''}" data-card="${index}" role="button" tabindex="0">
       <div class="v6h"><span class="v6logo ${tone}">${logo}</span><b>${esc(a.label)}</b>
-      <span class="v6st ${state}"><i></i>${a.id ? statusText[a.status] : '未配置'}</span></div>
-      <dl class="v6kv"><dt>Base URL</dt><dd>${esc(url || (a.id?'地址已隐藏':'自填 HTTPS 地址'))}</dd>
-      ${a.id?`<dt>API Key</dt><dd class="mono">${esc(shownHint(a.masked_hint))}</dd>
+      <span class="v6st ${state}"><i></i>${statusText[a.status]}</span></div>
+      <dl class="v6kv"><dt>Base URL</dt><dd>${esc(url || '地址已隐藏')}</dd>
+      <dt>API Key</dt><dd class="mono">${esc(shownHint(a.masked_hint))}</dd>
         <dt>模型</dt><dd>${models.filter(m=>m.enabled).length} / ${models.length} 个启用</dd>
-        <dt>用途</dt><dd>${esc(inUse(a).map(key => purposes.find(p => p[0] === key)?.[1] || key).join('、') || (profiles?'未指定路由':'暂无数据'))}</dd>`:
-        '<dt>模型</dt><dd class="muted">配置后获取模型列表</dd>'}</dl>
-      ${note?`<p class="v6note small">${esc(note)}</p>`:''}
-      <div class="v6f">${a.id?`<span class="small muted">${esc(a.kind==='instance'?'实例共享 · 只读':spend)}</span>
+        <dt>用途</dt><dd>${esc(inUse(a).map(key => purposes.find(p => p[0] === key)?.[2] || key).join('、') || (profiles?'未指定路由':'暂无数据'))}</dd></dl>
+      ${note}
+      <div class="v6f"><span class="small muted">${esc(a.kind==='instance'?'实例共享 · 只读':spend)}</span>
         <span class="v6who">${ownBots(a).slice(0,4).map(b=>av(live.keyOf[b.id],true)).join('')}</span>
         <span class="v6ic">${a.kind==='user'?`<button class="iconbtn sm" data-model="probe" aria-label="测试连接">${ic('play',13)}</button>`:''}
-          <button class="iconbtn sm" aria-label="配置 ${esc(a.label)}">${ic('gear',13)}</button></span>`:
-        `<span class="pill2">${esc(a.adapter)}</span><button class="link small">配置 ${esc(a.label)}</button>`}</div></div>`;
+          <button class="iconbtn sm" aria-label="配置 ${esc(a.label)}">${ic('gear',13)}</button></span></div></div>`;
   }
   function localCard(d, index) {
     return `<div class="v6card" data-card="${index}" tabindex="0" role="button"><div class="v6h">
@@ -243,8 +255,10 @@ export function mountModels(ctx) {
       <button role="tab" data-model="local" aria-selected="${tab==='local'}">本地 <small class="muted">${local?.length ?? ''}</small></button>
       <button class="iconbtn sm" data-model="refresh" aria-label="重新读取">${ic('refresh',14)}</button></div>
       <p class="small muted" role="status" data-model-note></p>
-      <div class="v6grid">${tab==='cloud' ? cloud.map(card).join('') : !local ? '正在读取设备…' :
-        local.map(localCard).join('') || (note?'':'暂无已登记的个人设备。')}</div>`;
+      ${tab==='cloud' ? (accounts.length ? `<div class="v6grid have">${accounts.map(card).join('')}</div>` : '') +
+        `<h3 class="v6more">可以接入</h3><div class="v6grid slim">${cloud.slice(accounts.length).map((a,i)=>card(a,accounts.length+i)).join('')}</div>` :
+        `<div class="v6grid">${!local ? '正在读取设备…' :
+        local.map(localCard).join('') || (note?'':'暂无已登记的个人设备。')}</div>`}`;
     banner(note);
     if (tab==='local' && !local) void readLocal();
   }
@@ -330,8 +344,8 @@ export function mountModels(ctx) {
           '<span class="small muted">实例共享账号。连接由管理员管理，模型开关只影响自己。</span>'}
        ${limit?`<label class="v5f"><span>月度上限 · ${limit.unit.toUpperCase()}</span><input class="field" name="amount" inputmode="decimal" value="${esc(limit.amount)}"><small class="muted">达到上限时${actions[limit.action] || '沿用现有规则'}</small></label>`:
           pending('月度上限',!limits?'读取失败':monthly.length?'在用量中管理':'未设单独上限')}
-       ${a.adapter==='deepseek'?pending('计价时段',esc(meter||'网关计价')):''}
-       ${a.adapter==='opencode_go'?pending('额度窗口',esc(meter||'暂无额度数据')):''}
+       ${a.adapter==='deepseek'?`<div class="v5f"><span>计价时段</span>${meter||'<p class="small muted v6phase">网关计价</p>'}</div>`:''}
+       ${a.adapter==='opencode_go'?`<div class="v5f"><span>额度</span>${meter||'<p class="small muted v6phase">暂无额度数据</p>'}</div>`:''}
        <label class="v5f"><span>备注（可选）</span><textarea name="note" class="kta" rows="2" maxlength="500" ${disabled} placeholder="例如：实验室共用，月底结算">${esc(a.note||'')}</textarea></label>
        ${existing?`${own?`<div class="v6btns">${button('test',ic('play',13)+' 测试连接')}${button('list',ic('upload',13)+' 获取模型列表')}</div>`:''}
        <div class="v6mh"><b class="small">管理模型</b><label class="ksearch">${ic('searchS',12)}<input name="filter" type="search" placeholder="搜索模型 ID 或名称"></label></div>

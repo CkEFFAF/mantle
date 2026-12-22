@@ -628,10 +628,34 @@
             "title": "Device Id",
             "type": "string"
           },
+          "effort": {
+            "anyOf": [
+              {
+                "pattern": "^[^\\s\\x00-\\x1f]{1,120}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effort"
+          },
           "kind": {
             "const": "acp",
             "title": "Kind",
             "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "pattern": "^[^\\s\\x00-\\x1f]{1,120}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
           }
         },
         "required": [
@@ -1136,6 +1160,127 @@
           "sessions"
         ],
         "title": "AgentInventory",
+        "type": "object"
+      },
+      "AgentModel": {
+        "properties": {
+          "about": {
+            "default": "",
+            "maxLength": 200,
+            "title": "About",
+            "type": "string"
+          },
+          "efforts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AgentOption"
+                },
+                "maxItems": 60,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Efforts"
+          },
+          "id": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 80,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "AgentModel",
+        "type": "object"
+      },
+      "AgentModels": {
+        "description": "What an agent can answer with. ``trouble`` tells why there is nothing newer.",
+        "properties": {
+          "current": {
+            "default": "",
+            "title": "Current",
+            "type": "string"
+          },
+          "effort": {
+            "default": "",
+            "title": "Effort",
+            "type": "string"
+          },
+          "models": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AgentModel"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "pending": {
+            "default": false,
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "read_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read At"
+          },
+          "trouble": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QuotaTrouble"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "AgentModels",
+        "type": "object"
+      },
+      "AgentOption": {
+        "properties": {
+          "about": {
+            "default": "",
+            "maxLength": 200,
+            "title": "About",
+            "type": "string"
+          },
+          "id": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 80,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "AgentOption",
         "type": "object"
       },
       "AgentQuota": {
@@ -4351,9 +4496,22 @@
       },
       "CatalogFile": {
         "properties": {
+          "cached": {
+            "default": true,
+            "title": "Cached",
+            "type": "boolean"
+          },
           "conversation_count": {
             "title": "Conversation Count",
             "type": "integer"
+          },
+          "devices": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Devices",
+            "type": "array"
           },
           "id": {
             "format": "uuid",
@@ -12169,6 +12327,32 @@
         "title": "FileBody",
         "type": "object"
       },
+      "FileCopy": {
+        "description": "Where a device keeps the current version.",
+        "properties": {
+          "checked_at": {
+            "format": "date-time",
+            "title": "Checked At",
+            "type": "string"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "path",
+          "checked_at"
+        ],
+        "title": "FileCopy",
+        "type": "object"
+      },
       "FileFilter": {
         "enum": [
           "all",
@@ -14073,6 +14257,86 @@
           "excerpt"
         ],
         "title": "HitReply",
+        "type": "object"
+      },
+      "HostBody": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "folder": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Folder",
+            "type": "string"
+          },
+          "max_bytes": {
+            "maximum": 1125899906842624.0,
+            "minimum": 104857600.0,
+            "title": "Max Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device_id",
+          "folder",
+          "max_bytes"
+        ],
+        "title": "HostBody",
+        "type": "object"
+      },
+      "HostReply": {
+        "properties": {
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "files": {
+            "title": "Files",
+            "type": "integer"
+          },
+          "folder": {
+            "title": "Folder",
+            "type": "string"
+          },
+          "max_bytes": {
+            "title": "Max Bytes",
+            "type": "integer"
+          },
+          "online": {
+            "title": "Online",
+            "type": "boolean"
+          },
+          "used_bytes": {
+            "title": "Used Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device_id",
+          "folder",
+          "max_bytes",
+          "used_bytes",
+          "files",
+          "online",
+          "error"
+        ],
+        "title": "HostReply",
         "type": "object"
       },
       "HostSummary": {
@@ -16610,6 +16874,119 @@
         "title": "LibraryReply",
         "type": "object"
       },
+      "LibraryStorageBody": {
+        "additionalProperties": false,
+        "properties": {
+          "cache_bytes": {
+            "maximum": 1125899906842624.0,
+            "minimum": 104857600.0,
+            "title": "Cache Bytes",
+            "type": "integer"
+          },
+          "copies": {
+            "enum": [
+              1,
+              2,
+              3
+            ],
+            "title": "Copies",
+            "type": "integer"
+          },
+          "hosts": {
+            "items": {
+              "$ref": "#/components/schemas/HostBody"
+            },
+            "maxItems": 20,
+            "title": "Hosts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "copies",
+          "cache_bytes",
+          "hosts"
+        ],
+        "title": "LibraryStorageBody",
+        "type": "object"
+      },
+      "LibraryStorageReply": {
+        "properties": {
+          "bytes": {
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "cache_bytes": {
+            "title": "Cache Bytes",
+            "type": "integer"
+          },
+          "cached_bytes": {
+            "title": "Cached Bytes",
+            "type": "integer"
+          },
+          "copies": {
+            "title": "Copies",
+            "type": "integer"
+          },
+          "files": {
+            "title": "Files",
+            "type": "integer"
+          },
+          "hosts": {
+            "items": {
+              "$ref": "#/components/schemas/HostReply"
+            },
+            "title": "Hosts",
+            "type": "array"
+          },
+          "leaving_files": {
+            "title": "Leaving Files",
+            "type": "integer"
+          },
+          "lost_files": {
+            "title": "Lost Files",
+            "type": "integer"
+          },
+          "server_free_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Server Free Bytes"
+          },
+          "supported": {
+            "title": "Supported",
+            "type": "boolean"
+          },
+          "waiting_bytes": {
+            "title": "Waiting Bytes",
+            "type": "integer"
+          },
+          "waiting_files": {
+            "title": "Waiting Files",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "supported",
+          "copies",
+          "cache_bytes",
+          "cached_bytes",
+          "server_free_bytes",
+          "files",
+          "bytes",
+          "waiting_files",
+          "waiting_bytes",
+          "lost_files",
+          "leaving_files",
+          "hosts"
+        ],
+        "title": "LibraryStorageReply",
+        "type": "object"
+      },
       "LibraryTarget": {
         "additionalProperties": false,
         "properties": {
@@ -17469,6 +17846,18 @@
             "title": "Device Id",
             "type": "string"
           },
+          "effort": {
+            "anyOf": [
+              {
+                "pattern": "^[^\\s\\x00-\\x1f]{1,120}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effort"
+          },
           "fallback": {
             "default": "wait",
             "enum": [
@@ -17482,6 +17871,18 @@
             "const": "local_agent",
             "title": "Kind",
             "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "pattern": "^[^\\s\\x00-\\x1f]{1,120}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
           }
         },
         "required": [
@@ -54735,6 +55136,70 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/devices/{device_id}/agents/{agent}/models": {
+      "get": {
+        "description": "The models and thinking levels an agent on the owner's device offers.",
+        "operationId": "agent_models_v1_devices__device_id__agents__agent__models_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "agent",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+              "title": "Agent",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "fresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Fresh",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModels"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Agent Models",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
     "/v1/devices/{device_id}/capabilities": {
       "get": {
         "operationId": "capabilities_v1_devices__device_id__capabilities_get",
@@ -71432,6 +71897,17 @@
               "title": "Limit",
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 200,
+              "title": "Search",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -71517,6 +71993,119 @@
           }
         },
         "summary": "Library Overview",
+        "tags": [
+          "library"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/library/storage": {
+      "get": {
+        "operationId": "library_storage_v1_library_storage_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryStorageReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          }
+        },
+        "summary": "Library Storage",
+        "tags": [
+          "library"
+        ],
+        "x-mantle-idempotent": false
+      },
+      "put": {
+        "description": "Files move in the background. Those on a device taken off the list are copied away first.",
+        "operationId": "save_library_storage_v1_library_storage_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryStorageBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryStorageReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          }
+        },
+        "summary": "Save Library Storage",
         "tags": [
           "library"
         ],
@@ -71843,6 +72432,7 @@
     },
     "/v1/library/{item_id}/content": {
       "get": {
+        "description": "The file's bytes. ``inline`` shows images, media and PDF in place.",
         "operationId": "file_content_v1_library__item_id__content_get",
         "parameters": [
           {
@@ -71869,6 +72459,16 @@
                 }
               ],
               "title": "Version"
+            }
+          },
+          {
+            "in": "query",
+            "name": "inline",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Inline",
+              "type": "boolean"
             }
           },
           {
@@ -71993,6 +72593,113 @@
           }
         },
         "summary": "File Content",
+        "tags": [
+          "library"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/library/{item_id}/copies": {
+      "get": {
+        "operationId": "file_copies_v1_library__item_id__copies_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FileCopy"
+                  },
+                  "title": "Response File Copies V1 Library  Item Id  Copies Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Grant or CSRF check failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Resource unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Version, upload or sibling name conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Part too large or quota exceeded"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid input, part or digest"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Storage unavailable"
+          }
+        },
+        "summary": "File Copies",
         "tags": [
           "library"
         ],
@@ -85347,6 +86054,93 @@
       }
     },
     "/v1/research/boards/{board_id}": {
+      "delete": {
+        "description": "Remove a board. The runs it shows and the frozen snapshots stay.",
+        "operationId": "delete_board_v1_research_boards__board_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "board_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Board Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Delete Board",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      },
       "get": {
         "operationId": "get_board_v1_research_boards__board_id__get",
         "parameters": [

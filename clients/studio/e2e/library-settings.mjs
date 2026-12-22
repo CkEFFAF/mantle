@@ -21,9 +21,9 @@ const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll
 const base={active:()=>true,uid,esc,ic:()=>'',mgH:(title,description,buttons)=>title+description+buttons};
 const scope='user:'+uid,space={id:id(2),scope_id:scope+'/domain:research',title:'科研'};
 space.hub_id=space.scope_id+'/project:hub';
-const row={id:id(3),path:'docs / <img>.txt',scope_id:scope,version_id:id(6),size:21,uploaded:true,
+const row={id:id(4),cached:true,devices:[],path:'docs / <img>.txt',scope_id:scope,version_id:id(6),size:21,uploaded:true,
   updated_at:'2026-12-14T06:10:00Z',conversation_count:2};
-const next={...row,id:id(4),path:'next.txt',uploaded:false,conversation_count:0};
+const next={...row,id:id(3),path:'next.txt',uploaded:false,conversation_count:0};
 const rev={id:row.version_id,item_id:row.id,message:'<script>x</script>',size:row.size,created_at:row.updated_at};
 const writes=[],requests=[],parts=[];
 let actor=uid,wrong=false,late,fail,stale=false,swap=false,dest,scoped=false;
@@ -32,6 +32,9 @@ const API={
   session:async()=>'fixture',
   async get(path) {
     if (path==='/v1/auth/session') return {user_id:actor,csrf_token:'fixture'};
+    if (path==='/v1/library/storage') return {supported:true,copies:2,cache_bytes:2048,cached_bytes:80,server_free_bytes:4096,
+      files:2,bytes:80,waiting_files:0,waiting_bytes:0,lost_files:0,leaving_files:0,hosts:[]};
+    if (path==='/v1/devices/pulse') return {items:[]};
     requests.push(path);
     if (path.startsWith('/v1/library/overview?')) {
       const query=new URL(path,win.location.href).searchParams;
@@ -68,7 +71,12 @@ const open=async(workspace=null)=>{
   scoped=!!workspace;
   await mount(root,{cache:emptySection(dom.window),...base,workspace,API});
 };
-const detail='[data-files="'+row.id+'"]';
+// Version history is an entry of the row's menu.
+async function history() {
+  await click('[data-menu="'+row.id+'"]');
+  const entry=[...win.document.querySelectorAll('#libmenu button')].find(b=>b.textContent.endsWith('历史版本'));
+  assert.ok(entry);entry.click();await tick();
+}
 async function upload() {
   const picker=q('[type=file]');
   const file=new win.File(['abcdefg'],'sample.txt');
@@ -77,19 +85,19 @@ async function upload() {
   await tick();
 }
 await open();
-assert.ok(has('80 B')&&has('120 B')&&has(row.path)&&!q('img'));
+assert.ok(has('80 B / 120 B')&&has('<img>.txt')&&!q('img'));
 assert.ok(!q('[data-source=dev]')&&!q('[data-source=bot]'));
 await click('[data-files=next]');
 assert.ok(has('next.txt')&&requests.at(-1).includes('cursor='+row.id));
-await click(detail);
+await history();
 assert.ok(has(rev.message)&&!q('script'));
 assert.equal(q('a[download]').getAttribute('href'),'/v1/library/'+row.id+'/content?version='+row.version_id);
 await click('[data-files=older]');
 assert.equal(all('a[download]').length,2);
-await click(detail);
+await history();
 stale=true;
-await click(detail);
-assert.ok(has('文件已更新')&&!q('a'));
+await history();
+assert.ok(has('文件已更新')&&!q('a[download]'));
 stale=false;
 late=true;
 await click('[data-source=chat]');
@@ -118,19 +126,19 @@ assert.equal(writes.at(-1)[0],'DELETE');
 assert.ok(has('超过容量')&&!has('untrusted'));
 fail=null;
 wrong=true;await open();
-assert.ok(q('[data-files=retry]')&&!has(row.path));
+assert.ok(q('[data-files=retry]')&&!has('<img>.txt'));
 wrong=false;
 await click('[data-files=retry]');
-assert.ok(has(row.path));
+assert.ok(has('<img>.txt'));
 swap=true;
 const offset=parts.length,prior=writes.length;
 await upload();
 assert.equal(parts.length-offset,1);
 assert.equal(writes.length-prior,1);
-assert.ok(has('登录账号已变化')&&!has(row.path));
+assert.ok(has('登录账号已变化')&&!has('<img>.txt'));
 actor=uid;swap=false;
 await open();
-assert.ok(has(row.path)&&!has('已上传'));
+assert.ok(has('<img>.txt')&&!has('已上传'));
 const start=writes.length;
 actor=id(22);
 await upload();

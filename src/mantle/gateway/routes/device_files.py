@@ -37,6 +37,7 @@ from mantle.substrate.events_protocol import EventActor, EventDraft
 from mantle.substrate.protocol import Owner
 
 from ..authentication import identity_database, require_grant
+from ..shown import shown_policy, shown_type
 from .devices import RegistryDependency
 from .sharing import ShareStoreDependency
 
@@ -62,30 +63,6 @@ _BINARY = {"application/octet-stream": {"schema": {"type": "string", "format": "
 Reader = Annotated[Principal, Depends(require_grant(GrantOperation.FILES_READ))]
 Writer = Annotated[Principal, Depends(require_grant(GrantOperation.FILES_WRITE))]
 _PRIVATE = {"Cache-Control": "private, no-store", "X-Mantle-Trust": "untrusted"}
-
-
-# What a browser may show in place. Anything else, HTML included, only downloads.
-_SHOWN = {
-    "avif": "image/avif",
-    "bmp": "image/bmp",
-    "gif": "image/gif",
-    "ico": "image/x-icon",
-    "jpeg": "image/jpeg",
-    "jpg": "image/jpeg",
-    "png": "image/png",
-    "svg": "image/svg+xml",
-    "webp": "image/webp",
-    "flac": "audio/flac",
-    "m4a": "audio/mp4",
-    "mp3": "audio/mpeg",
-    "ogg": "audio/ogg",
-    "wav": "audio/wav",
-    "m4v": "video/mp4",
-    "mov": "video/quicktime",
-    "mp4": "video/mp4",
-    "webm": "video/webm",
-    "pdf": "application/pdf",
-}
 
 
 class DeviceFileSearch(BaseModel):
@@ -319,11 +296,7 @@ async def device_file_download(
     await service.read(path, start, 1, info.version)
     kind = PureWindowsPath if path[1:2] == ":" else PurePosixPath
     name = kind(path).name
-    shown = _SHOWN.get(name.rpartition(".")[2].casefold()) if inline else None
-    # The browser's PDF viewer does not run inside a sandbox; it never runs the page's origin.
-    policy = "default-src 'none'; frame-ancestors 'self'"
-    if shown != "application/pdf":
-        policy += "; style-src 'unsafe-inline'; sandbox"
+    shown = shown_type(name) if inline else None
     return StreamingResponse(
         service.stream(path, start, end, info.version),
         status_code=206 if part else 200,
@@ -334,7 +307,7 @@ async def device_file_download(
             "Content-Disposition": f"{'inline' if shown else 'attachment'}; "
             f"filename*=UTF-8''{quote(name, safe='')}",
             "Content-Length": str(end - start),
-            "Content-Security-Policy": policy,
+            "Content-Security-Policy": shown_policy(shown),
             "ETag": tag,
             "X-Content-Type-Options": "nosniff",
             **({"Content-Range": f"bytes {start}-{end - 1}/{info.size}"} if part else {}),

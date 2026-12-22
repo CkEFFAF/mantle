@@ -827,6 +827,8 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
 - 看板定义新增部件 `{"type": "query", …}`，与原有四种部件并存。结构为：`select`（`rows` 显式引用：`idea/variant`、运行 UUID、基线编号，每行可单独设 `point`；`idea` 选该想法的全部变体；`runs` 取 `latest` 或 `all`）→ `metrics`（键或通配，按所选运行的键展开，最多 60 个）或 `result`（结构化结果键）→ `point`（`series` / `last` / `best` 按某指标的最优步 / `at` 在任意轴的某个值）→ `transforms`（`aggregate` 聚合同一变体的多次运行，支持 mean/std/min/max/n；`delta` / `ratio` 相对 first、parent 或第几行，带九级分级；`sort`；`top`；数组可用 `normalize` 按行、列或全局归一，`diff` 相对参考行求差，`top_cells` 取前 K 个非对角格）→ `view` / `encode`，原样交给前端。
 - 接口：`POST /board-query {scope, query}` 预览单个查询；`GET /board-catalog?scope` 列出标量键及出现的运行数、可作轴的键（`step`，以及取值为整数的 epoch 等键）和结构化结果目录。计算是确定的，不调用模型。
 
+**看板界面（2026-12-22 重做）**：编辑窗口独立、可拖动，左侧部件列表，中间实时预览，右侧设置；提供 7 种模板，选中即按真实数据画图。面板卡片的 ⋯ 与右键菜单可编辑、复制、移动、删除，删除可撤销。图形按实际像素宽度绘制，悬停显示数值，不同指标不共用坐标轴。`DELETE /v1/research/boards/{id}?version=` 删除整个看板，版本不符返回 `409`，跨租户返回 `404`；应用角色的删除权限由迁移 0105 授予。
+
 ### 4.21 Bot 提案：采纳并执行
 
 - 新增 `POST /candidates/{id}/apply {scope, version}`，只限所有者浏览器会话（与 decide 相同）。它用与手动操作相同的服务执行一次提案，成功后把候选标记为 accepted，并返回新建或修改对象的编号。执行不了时（版本已变化、引用对象不在本项目、提交队列时该变体还没有过命令可沿用、字段缺失）返回 422 并在 `details.reason` 说明原因，候选保持 pending。原有 `decide` 不变，仍表示「只采纳为草稿」或拒绝。

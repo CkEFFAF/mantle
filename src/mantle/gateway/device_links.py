@@ -27,6 +27,7 @@ from mantle.core.device_pki import DeviceAuthority
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
 from mantle.fabric.links import DeviceLinks, DeviceSocket, SocketClosed
+from mantle.files.spread import SpreadBlobs
 from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.devices import PostgresDeviceRegistry, device_link_notifications
@@ -38,6 +39,8 @@ from mantle.substrate.sync_protocol import Report
 
 from .client_updates import ClientUpdates, load_release
 from .device_loads import LoadReader
+from .device_work import LinkBridge
+from .library_spread import Spreader
 from .path_sampling import PathSampler
 from .readiness import DatabaseProvider
 from .relay_keeper import RelayKeeper
@@ -296,11 +299,23 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
             app.state.relay_keeper = keeper
             loads = app.state.device_loads = LoadReader(links, clock, ids)
             updates: ClientUpdates = app.state.client_updates
+            blobs = getattr(app.state, "library_objects", None)
+            spreader = None
+            if isinstance(blobs, SpreadBlobs):
+
+                async def bridge() -> LinkBridge | None:
+                    db = await app.state.databases.get()
+                    return None if db is None else LinkBridge(lambda: links, db, clock)
+
+                spreader = Spreader(links, blobs, bridge, clock, ids)
+                app.state.library_spreader = blobs.remote = spreader
             while True:
                 await asyncio.sleep(10)
                 try:
                     db = await app.state.databases.get()
                     if db is not None:
+                        if spreader is not None:
+                            spreader.tick()
                         registry = PostgresDeviceRegistry(db, PostgresEventLog(db, clock))
 
                         async def find(
@@ -324,9 +339,12 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
                 with suppress(asyncio.CancelledError):
                     await sampling
                 await app.state.device_loads.close()
+                if (spreader := getattr(app.state, "library_spreader", None)) is not None:
+                    await spreader.close()
             await app.state.client_updates.close()
-            if (quotas := getattr(app.state, "agent_quotas", None)) is not None:
-                await quotas.close()
+            for name in ("agent_quotas", "agent_models"):
+                if (reader := getattr(app.state, name, None)) is not None:
+                    await reader.close()
             if monitor is not None:
                 monitor.cancel()
                 with suppress(asyncio.CancelledError):

@@ -17,7 +17,9 @@ async function ownHosts(API) {
   return {hosts,agents};
 }
 
-const executionFields = `<div class="aqbox" data-quota-box hidden></div><div class="v5f" data-agent hidden><span>工作目录（在那台设备上）</span><input class="field" name="cwd" autocomplete="off" spellcheck="false" placeholder="/home/me/project 或 D:\\work">
+const modelWhy = {old_client:'设备客户端版本太旧，更新后才能选模型',unsupported:'这个 Agent 不支持选择模型',slow:'Agent 没有及时回应',failed:'没有读取到模型',unreachable:'设备离线，读不到模型列表'};
+const effortNames = {default:'默认',none:'不思考',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'很高',max:'最高'};
+const executionFields = `<div class="aqbox" data-quota-box hidden></div><div class="v5row2" data-models hidden><label class="v5f"><span>模型</span><select class="field" name="agentModel"></select></label><label class="v5f"><span>思考强度</span><select class="field" name="agentEffort"></select></label><small class="muted" data-model-note role="status"></small></div><div class="v5f" data-agent hidden><span>工作目录（在那台设备上）</span><input class="field" name="cwd" autocomplete="off" spellcheck="false" placeholder="/home/me/project 或 D:\\work">
   <label class="v5ck"><input type="checkbox" name="fallback">设备离线时改用内置模型</label></div>`;
 function executionPicker(target, bot, {agents,hosts}, {API, esc, changed}) {
   const was = bot.runtime?.kind === 'acp' ? bot.runtime : null, mode = target.querySelector('[data-execution]'), more = target.querySelector('[data-agent]');
@@ -44,6 +46,41 @@ function executionPicker(target, bot, {agents,hosts}, {API, esc, changed}) {
   document.addEventListener('mantle:quotas', meter);
   quotaTips(API, {esc,agentName});
   if (agents.length) void quotaRead(API);
+  // What the agent itself lists. A saved choice stays selectable while the device is away.
+  const models = target.querySelector('[data-models]'), pick = models.querySelector('[name=agentModel]'), think = models.querySelector('[name=agentEffort]'), say = models.querySelector('[data-model-note]');
+  const lists = {}, wanted = {model:was?.model || '',effort:was?.effort || ''};
+  let locked = false;
+  const fill = (el, rows, value, first) => {
+    if (value && !rows.some(r => r.id === value)) rows = [{id:value,name:effortNames[value] && el === think ? effortNames[value] : value}, ...rows];
+    el.innerHTML = `<option value="">${esc(first)}</option>` + rows.map(r => `<option value="${esc(r.id)}"${r.about ? ` title="${esc(r.about)}"` : ''}>${esc(r.name)}</option>`).join('');
+    el.value = value;
+    el.disabled = locked || !rows.length;
+  };
+  const drawModels = () => {
+    const list = lists[mode.value], rows = list?.models || [], own = rows.find(r => r.id === (wanted.model || list?.current));
+    const plain = id => rows.find(r => r.id === id)?.name || id, levels = (own?.efforts || []).filter(e => e.id !== 'default');
+    models.hidden = mode.value === 'native';
+    fill(pick, rows.filter(r => r.id !== 'default').map(r => ({...r,name:r.name + (r.about && r.about !== r.name ? ' — ' + r.about : '')})), wanted.model, 'Agent 自己的设置' + (list?.current ? '（' + plain(list.current) + '）' : ''));
+    fill(think, levels.map(e => ({...e,name:effortNames[e.id] || e.name})), own?.efforts?.length === 0 ? '' : wanted.effort, own?.efforts?.length === 0 ? '这个模型没有这一项' : '默认');
+    say.textContent = !list ? '正在从设备读取可用模型…' : list.trouble && !rows.length ? modelWhy[list.trouble] || modelWhy.failed : '';
+  };
+  const readModels = async () => {
+    const key = mode.value, [device, agent] = key.split('|');
+    drawModels();
+    if (!agent || lists[key]?.models.length) return;
+    for (let i = 0; i < 6; i++) {
+      const got = await API.get(`/v1/devices/${device}/agents/${agent}/models`).catch(() => ({models:[],trouble:'failed'}));
+      if (!pick.isConnected) return;
+      if (got.pending && !got.models?.length) { await new Promise(r => setTimeout(r, 1500)); continue }
+      lists[key] = {...got,models:Array.isArray(got.models) ? got.models : []};
+      if (mode.value === key) { drawModels(); changed() }
+      return;
+    }
+    lists[key] = {models:[],trouble:'slow'};
+    if (mode.value === key) drawModels();
+  };
+  pick.onchange = () => { wanted.model = pick.value; drawModels(); if (think.value !== wanted.effort) wanted.effort = think.value; changed() };
+  think.onchange = () => { wanted.effort = think.value; changed() };
   const paint = async () => {
     const device = mode.value.split('|')[0];
     more.hidden = mode.value === 'native';
@@ -56,22 +93,23 @@ function executionPicker(target, bot, {agents,hosts}, {API, esc, changed}) {
     if (!typed && mode.value.startsWith(device) && start) cwd.value = start;
     changed();
   };
-  mode.onchange = () => { if (!was || mode.value !== now) typed = false; void paint() };
+  mode.onchange = () => { const same = was && mode.value === now; if (!same) typed = false; Object.assign(wanted, {model:same ? was.model || '' : '',effort:same ? was.effort || '' : ''}); void readModels(); void paint() };
   cwd.oninput = () => { typed = true; changed() };
   fallback.onchange = changed;
   more.hidden = !was;
   setTimeout(meter);
+  if (was) void readModels();
   const value = () => {
     const [device_id, agent] = mode.value.split('|');
-    return agent ? {kind:'local_agent',device_id,agent,cwd:cwd.value.trim(),fallback:fallback.checked ? 'native' : 'wait'} : {kind:'native',profile:'chat'};
+    return agent ? {kind:'local_agent',device_id,agent,cwd:cwd.value.trim(),fallback:fallback.checked ? 'native' : 'wait',...(wanted.model ? {model:wanted.model} : {}),...(wanted.effort ? {effort:wanted.effort} : {})} : {kind:'native',profile:'chat'};
   };
   return {
-    lock(on) { cwd.disabled = fallback.disabled = on; mode.disabled = on || mode.options.length < 2 },
+    lock(on) { locked = on; drawModels(); cwd.disabled = fallback.disabled = on; mode.disabled = on || mode.options.length < 2 },
     device: () => mode.value === 'native' ? null : mode.value.split('|')[0],
     bad: () => mode.value !== 'native' && !isPath(cwd.value.trim()) ? '请填写那台设备上的完整目录，例如 /home/me/project 或 D:\\work。' : '',
     change() {
       const next = value();
-      if (mode.value === now && (!was || next.cwd === (was.cwd || '') && next.fallback === (was.fallback || 'wait'))) return;
+      if (mode.value === now && (!was || next.cwd === (was.cwd || '') && next.fallback === (was.fallback || 'wait') && (next.model || '') === (was.model || '') && (next.effort || '') === (was.effort || ''))) return;
       return next;
     },
   };

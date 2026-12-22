@@ -9,7 +9,7 @@ function liveModelsSection() {
     if (!active() || root.dataset.started) return;
     root.dataset.started = '1';
     try {
-      const { mountModels } = await import('/studio/model-settings.js?v=__MODEL_SETTINGS_TAG__');
+      const [{ mountModels }] = await Promise.all([import('/studio/model-settings.js?v=__MODEL_SETTINGS_TAG__'), settingsCss()]);
       if (!active()) return;
       const detach = mountModels({cache:settingsCache.section(owner,'models','all'), root, owner, active, live:LIVE, mgH, av, ic, esc, stepUp});
       modelSettings.detach = () => { detach(); modelSettings.detach = null };

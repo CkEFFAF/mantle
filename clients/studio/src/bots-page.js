@@ -27,7 +27,7 @@ export function mountBots(host) {
   }
   const local = bot => bot.runtime?.kind && bot.runtime.kind !== 'native';
   function model(bot) {
-    if (local(bot)) return agentName(bot.runtime.agent || 'Agent');
+    if (local(bot)) return agentName(bot.runtime.agent || 'Agent') + (bot.runtime.model ? ' · ' + bot.runtime.model : '');
     const own = Object.values(bot.model_profiles || {}).find(v => typeof v === 'string' || v?.model);
     return (typeof own === 'string' ? own : own?.model) || (extra?.chat ? extra.chat + '（默认）' : '默认模型');
   }

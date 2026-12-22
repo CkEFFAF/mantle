@@ -13,7 +13,7 @@ from mantle_protocol.model_completion import LocalCompletionRequest, LocalMessag
 from mantle.attention.delivery import DeliveryService, Dispatcher
 from mantle.attention.service import Attention
 from mantle.auth.mail import MailMessage, SmtpMailer
-from mantle.auth.principal import background_principal, with_memberships
+from mantle.auth.principal import background_principal, background_tenant, with_memberships
 from mantle.automation.service import TriggerEngine
 from mantle.automation.workflows import WorkflowEngine
 from mantle.core.clock import SystemClock
@@ -30,6 +30,7 @@ from mantle.files.documents import Documents
 from mantle.files.objects import Staging, backend
 from mantle.files.office_preview import convert
 from mantle.files.service import Library
+from mantle.files.spread import library_backend
 from mantle.gateway.routes.papers import worker_papers
 from mantle.importer.service import ImportService
 from mantle.memory.nightly import maintain, schedule_nights
@@ -63,6 +64,7 @@ from mantle.substrate.inbox_protocol import DELIVER
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job
 from mantle.substrate.library import PostgresLibraryStore
+from mantle.substrate.library_copies import PostgresLibraryCopies
 from mantle.substrate.library_protocol import (
     COMPACT,
     CONVERT,
@@ -149,7 +151,12 @@ def library_worker(database: Database, config: Settings, clock: Clock) -> Worker
     kinds = tuple(k for k in LIBRARY_JOBS if k != CONVERT or config.office_preview_enabled)
     queue = PostgresJobQueue(database, kinds=kinds)
     worker = Worker(queue, clock, execution_seconds=900)
-    objects = backend(config)
+
+    async def copies() -> PostgresLibraryCopies:
+        return PostgresLibraryCopies(database)
+
+    # Only the server process reaches devices. Ask it for the file and wait a little.
+    objects = library_backend(config, copies, clock, background_tenant, wait_s=60)
     staging = Staging(config.storage_path)
     store = PostgresLibraryStore(database, clock)
     ids = UUID7Source(clock)

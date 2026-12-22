@@ -33,9 +33,9 @@ const fixtures = () => ({ '/v1/auth/session': { user_id: me, csrf_token: 'fixtur
   '/v1/bots': [{ id: bot, name: '实验执行', status: 'active', role: 'research', version: 1, instructions: '', projects: [], runtime: { kind: 'native' }, model_profiles: {}, allowed_devices: [], home_device: null }],
   '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/scopes': { items: [], next_cursor: null }, '/v1/conversations': [], '/v1/role-templates': [],
   '/v1/devices/overview': { items: cards }, '/v1/me/mfa': mfa, '/v1/me/sessions': sessions,
-  ['/v1/devices/' + gpu + '/inventory']: { data: { system: { family: 'linux', hostname: 'lab-1' }, accelerators: { gpus: [{ model: 'RTX 3090', vram_gb: 24 }] },
-    storage: { mounts: [{ mount: '/home', device: '/dev/sda1', free_bytes: 100 * 2 ** 30, size_bytes: 400 * 2 ** 30 }, { mount: '/snap/x', device: '/dev/loop1', free_bytes: 0, size_bytes: 2 ** 34 }] },
-    network: { interfaces: [{ name: 'lo', addresses: ['127.0.0.1'] }, { name: 'eth0', addresses: ['192.0.2.9', 'fe80::1'] }] } }, excluded: [], hash: 'x', updated_at: at },
+  ['/v1/devices/' + gpu + '/inventory']: { data: { system: { family: 'linux', hostname: 'lab-1', version: '6.8.0-53-generic', architecture: 'x86_64' }, processor_memory: { model: 'AMD Ryzen 9 5950X', cores: 16, threads: 32, ram_bytes: 64 * 2 ** 30 }, accelerators: { gpus: [{ model: 'RTX 3090', vram_gb: 24 }] },
+    storage: { mounts: [{ mount: '/home', device: '/dev/sda1', free_bytes: 100 * 2 ** 30, size_bytes: 400 * 2 ** 30 }, { mount: '/home/shared', device: '/dev/sda1', free_bytes: 100 * 2 ** 30, size_bytes: 400 * 2 ** 30 }, { mount: '/snap/x', device: '/dev/loop1', free_bytes: 0, size_bytes: 2 ** 34 }] },
+    network: { interfaces: [{ name: 'lo', addresses: ['127.0.0.1'] }, { name: 'eth0', addresses: ['192.0.2.9', 'fe80::1'] }, { name: 'docker0', addresses: ['172.17.0.1'] }] } }, excluded: [], hash: 'x', updated_at: at },
   ['/v1/devices/' + gpu + '/capabilities']: [{ capability: 'files.read', version: 1, health: 'ok', updated_at: at, attributes: {}, policy: {} }],
   ['/v1/devices/' + gpu + '/agents']: { items: [{ id: id(60), adapter: 'claude', available: true, auth_status: 'needs_login', tier: 'acp', detected_at: at }], sessions: [] },
   ['/v1/devices/' + gpu + '/folder-grants']: folders, ['/v1/devices/' + gpu + '/grants']: grants,
@@ -113,8 +113,14 @@ try {
   await shot('cards')
   await page.locator('#manage-' + gpu).click()
   await drawer.getByText('lab-1').waitFor()
-  const facts = await drawer.locator('dl').innerText()
-  assert.match(facts, /\/home 可用 100 \/ 400 GiB/); assert.match(facts, /192\.0\.2\.9/); assert.doesNotMatch(facts, /snap|127\.0/)
+  // One disk mounted twice is one bar, container bridges are folded, and every fact has a drawing.
+  const facts = (await drawer.locator('.ambody').innerText()).replace(/\s+/g, ' ')
+  assert.match(facts, /\/home等 2 处 可用 100 GB \/ 400 GB 75%/); assert.match(facts, /192\.0\.2\.9/); assert.match(facts, /1 个容器网络/); assert.doesNotMatch(facts, /snap|127\.0/)
+  assert.equal(await drawer.locator('.amdisk').count(), 1)
+  assert.equal(await drawer.locator('.amtile:not(:has(svg))').count(), 0)
+  // Every account row leads with an icon.
+  assert.equal(await page.locator('#mgmt .v4cols .srow').count(), 5)
+  assert.equal(await page.locator('#mgmt .v4cols .srow .chico svg').count(), 5)
   // The client: a failed update says why, the switch and the button act, and the change over is followed.
   const own3 = drawer.locator('[data-client]')
   await own3.getByText('0.3.4 装好后连不上服务器，已退回 0.3.3').waitFor()
