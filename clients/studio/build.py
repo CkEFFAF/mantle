@@ -131,6 +131,7 @@ def main() -> None:
     (DIST / "account-devices.js").write_text(account, encoding="utf-8", newline="\n")
     live = live.replace("__ACCOUNT_TAG__", tag(account))
     editor = (ROOT / "src/bot-editor.js").read_text(encoding="utf-8")
+    editor += "\n" + (ROOT / "src/bot-capabilities.js").read_text(encoding="utf-8")
     (DIST / "bot-editor.js").write_text(editor, encoding="utf-8", newline="\n")
     live = live.replace("__BOT_EDITOR_TAG__", tag(editor))
     accounts = (ROOT / "src/model-accounts.js").read_text(encoding="utf-8")

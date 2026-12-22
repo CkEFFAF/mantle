@@ -19,6 +19,16 @@ window.addEventListener('click', async event => {
     openBotEditor({
       anchor, key, id, owner, available, LIVE, API, esc, ic, av, toast, reloadWorkspaces,
       canChat: () => WS[S.ws]?.convs.some(c => c.id === key),
+      automation(data) {
+        automationCheck(data,'all',LIVE.spaces);
+        if (!data.bots.some(b=>b.bot_id===id)) throw Error();
+        return {badge:automationContent('all','card',id,{data}),
+          items:data.items.filter(row=>row.enabled && row.bot_id===id)};
+      },
+      openMemory(bot) {
+        if (!available() || bot.id!==id) return;
+        openPrivateMemory(owner,bot);
+      },
       chat() {
         S.mg.s = null;
         renderMgmt();

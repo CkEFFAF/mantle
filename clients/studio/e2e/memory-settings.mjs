@@ -35,11 +35,14 @@ const line={id:id(42),memory_id:note.id,operation:'demote',after:{version:note.v
 const maintenance={actor:'writer',target_owner_id:uid,target_id:note.id,action:'memory.demote',
   after_version:3,created_at:line.created_at,undoable:true};
 const writes=[],reads=[],unexpected=[];
+const privateBot={id:id(25),scope:'user:'+uid+'/agent:one',name:'伙伴 <img>'};
+let privatePage;
 function unexpectedPath(path){unexpected.push(path);throw Error(path)}
 const API={
   async get(path) {
     reads.push(path);
     if (path==='/v1/auth/session') return {user_id:account,csrf_token:'offline'};
+    if (path.startsWith(base+'/access?bot_id=')) return structuredClone(privatePage);
     if (unavailable && (path===base+'/settings'||path.startsWith(base+'/questions'))) throw Object.assign(Error('unavailable'),{status:404});
     if (path===base+'/settings') return structuredClone(policy);
     if (path===base+'/questions?limit=50') return structuredClone(questions);
@@ -103,16 +106,44 @@ const click=async sel=>{required(sel).click();await settle()};
 const op=name=>`[data-mem-op="${name}"]`;
 const space=key=>`[data-space="${key}"]`;
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
-async function open(ws='all') {
+async function open(ws='all', bot) {
   main.id='mgmt';
   main.innerHTML='<section></section><nav class="mgnav"><button data-s="memory"></button></nav>';
   const root=main.firstChild;
-  mount(root,{ws,uid,active:()=>root.isConnected,API,bots:[],esc,ic:()=>'',mgH:(a,b,c)=>a+b+c,
+  mount(root,{ws,uid,privateBot:bot,active:()=>root.isConnected,API,bots:[],esc,ic:()=>'',mgH:(a,b,c)=>a+b+c,
     stepUp:async()=>{stepped=true;if (simulateAccountSwitch) account=editor;return true},
     MKIND:{fact:'事实',knowledge:'知识'},TIER:{confirmed:['已确认','run']}});
   await settle();
 }
 
+const scoped={...note,scope_id:privateBot.scope};
+const approval={memory_id:scoped.id,version:scoped.version,bot_id:id(15),run_id:id(16),state:'pending'};
+privatePage={items:[scoped],grants:[approval],next_cursor:'page2'};
+await open('all',privateBot);
+assert.ok(!find('img,script,[data-space]'));
+assert.ok(!reads.includes(base+'/spaces'));
+assert.match(main.textContent,/伙伴 <img> · Bot 私有/);
+required('[name=q]').value='原文';
+required('.mfilt').dispatchEvent(new win.Event('submit',{bubbles:true,cancelable:true}));
+await settle();
+privatePage={items:[{...scoped,id:id(26)}],grants:[],next_cursor:null};
+await click(op('more'));
+assert.equal(main.querySelectorAll('[data-mem-id]').length,2);
+assert.ok(find(op('once')));
+const request=new URL(reads.filter(path=>path.startsWith(base+'/access?')).at(-1),win.location.href);
+assert.deepEqual(Object.fromEntries(request.searchParams),{bot_id:privateBot.id,q:'原文',cursor:'page2'});
+for (const [item,otherGrants] of [[note,[]],[{...scoped,owner_id:other},[]],
+    [{...scoped,scope_id:privateBot.scope+'/project:other'},[]],[scoped,[{...approval,memory_id:id(26)}]]]) {
+  privatePage={items:[item],grants:otherGrants,next_cursor:null};
+  await click(op('refresh'));
+  assert.match(main.textContent,/无法读取记忆/);
+  assert.doesNotMatch(main.textContent,/联系人/);
+  assert.ok(!find(op('once')));
+}
+await click(op('clear-bot'));
+assert.ok(find(space(lab)));
+assert.ok(!reads.filter(path=>path.startsWith(base+'/access?')).at(-1).includes('bot_id'));
+assert.equal(writes.length,0);
 await open();
 assert.ok(!find('img,script'));
 await click(op('share'));

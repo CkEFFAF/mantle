@@ -23,6 +23,7 @@ const id = n => '10000000-0000-4000-8000-' + String(n).padStart(12,'0');
 const owner = id(1);
 const bots = Array.from({length:5}, (_, i) => ({
   id:id(10+i), name:'研究员', status:'active', instructions:'说明 '+i, version:3,
+  slug:'reader-'+i, scope_id:'user:'+owner+'/agent:reader-'+i,
   projects:[], runtime:{kind:'native'}, tools:['read'], skills:[], permission_mode:{preset:'ask_for_risky'},
 }));
 const spaces = ['research','learning','daily'].map((key,i) => ({
@@ -54,12 +55,40 @@ const connector = {
 const isolated = {...connector, id:id(51), name:'跨工作面', workspaces:[spaces[1].id]};
 const connectors = [connector, isolated];
 const grants = new Map(), grantWrites = [];
+const memoryRequests = [];
+let holdPreview;
+function report(bot) {
+  const agent=bot.runtime.kind==='acp', host=bot.runtime.device_id || id(80);
+  const at='2026-12-22T00:00:00Z';
+  return {
+    bot_id:bot.id, version:bot.version, status:bot.status,
+    workspaces:spaces.filter(w=>w.bot_ids.includes(bot.id)).map(w=>({id:w.id,title:w.title,primary:true})),
+    executor:agent?{kind:'local_agent',agent:bot.runtime.agent,device_id:host,fallback:'native'}:
+      {kind:'native',profile:'chat'},
+    devices:agent?[{id:host,name:'工作站',preferred:true,allowed:true,online:true}]:[],
+    tools:[{name:'read',source:'explicit',action_class:'read'},
+      {name:'workspace.docs',source:'workspace',action_class:'record.write'}],
+    skills:[{name:'<img data-skill>',source:'builtin',pinned:true}],
+    connectors:[...grants.values()].filter(g=>g.bot_id===bot.id).flatMap(g=>g.tools.map(tool=>({
+      workspace_id:spaces[0].id,connector_id:g.connector_id,name:'外部笔记',tool,action_class:'read',decision:'ask',
+    }))),
+    permissions:{read:'allow','device.share':'deny','memory.write':'ask','agent.elevate':'ask','job.move':'deny',
+      'trigger.create':'ask','share.outside_project':'deny'},
+    memory:{private_count:7,recent:[{at,hits:2,decision:'allow'}],
+      scopes:[{workspace_id:spaces[0].id,roots:['user:'+owner,bot.scope_id,spaces[0].scope_id+'/project:lab']}]},
+    recent_tasks:[{created_at:at,status:'done'}],pending:1,running:2,automation_count:3,duties:['learning.write'],
+  };
+}
 let catalogs = 0, grantFailure, staleRead, wrongBot;
 let failure, holdRead, holdSession, failRefresh = false, editor;
 win.fetch = async (url, opts={}) => {
   const path = url.split('?')[0];
   if (path === '/v1/auth/session' && holdSession) return holdSession;
   if (path === '/v1/workspaces' && failRefresh) return Response.json({}, {status:503});
+  if (path === '/v1/memory/access') {
+    memoryRequests.push(new URLSearchParams(url.split('?')[1]));
+    return Response.json({items:[],grants:[],next_cursor:null});
+  }
   if (path === '/v1/connectors') {
     catalogs++;
     return Response.json({items:connectors});
@@ -67,6 +96,7 @@ win.fetch = async (url, opts={}) => {
   if (!path.startsWith('/v1/bots/')) return Response.json(fixtures[path] ?? []);
   const [, , , botID, action, cid] = path.split('/');
   const bot = bots.find(b=>b.id===botID);
+  if (action === 'capabilities') return holdPreview || Response.json(report(bot));
   if (action === 'connectors') {
     if (opts.method === 'GET') {
       const list = [...grants.values()].filter(g=>g.bot_id===botID);
@@ -97,6 +127,8 @@ win.fetch = async (url, opts={}) => {
   return Response.json(bot);
 };
 win.__localImport = async path => {
+  if (path.startsWith('/studio/memory-access.js?v='))
+    return win.eval('(()=>{'+read('memory-access.js').replace('export function mount','function mount')+';return {mount}})()');
   if (!/^\/studio\/bot-editor\.js\?v=[0-9a-f]{10}$/.test(path)) throw Error('unhandled asset');
   return editor ??= win.eval('(()=>{' + read('bot-editor.js').replace('export function ', 'function ') +
     ';return {openBotEditor}})()');
@@ -249,6 +281,71 @@ try {
   console.log('PASS Studio Bot editor · typed identity, save, reload, conflict, permissions and async races');
 
   failRefresh = false;
+  const preview=section=>q('#botpop [data-preview='+section+']').textContent;
+  await open();
+  assert.match(preview('memberships'),/research · 主工作面/);
+  assert.match(preview('catalog'),/工作面补充workspace.docs/);
+  assert.ok(q('#botpop [data-preview=catalog] [title=写记录]'));
+  assert.equal(q('#botpop [data-activity-badge]').textContent,'3');
+  assert.match(preview('mounted'),/<img data-skill> · 内置 · 置顶/);
+  assert.equal(q('#botpop img[data-skill]'),null);
+  assert.match(preview('policy'),/共享设备禁止写记忆询问/);
+  assert.match(preview('policy'),/提升 Agent 权限询问调整作业禁止创建触发器询问跨项目共享禁止/);
+  assert.match(preview('run'),/教材编写.*自提醒3.*待处理 1 · 运行中 2.*已完成/);
+  assert.match(preview('recall'),/7 条.*Bot 私有.*项目 · lab.*允许 · 2 条/);
+  assert.ok(!preview('recall').includes(owner));
+  const result={failure_streak:0,last_fired_at:null,last_result:null,next_fire_at:null};
+  const summary={...result,schedule:1,remind:1,event:1};
+  const scheduled={...result,name:'检查 <img data-rule>',kind:'schedule',source:'trigger',bot_id:selected.id,enabled:true};
+  fixtures['/v1/automation/overview']={
+    workspace:null,key:null,summary,bots:[{...summary,bot_id:selected.id}],items:[
+      {...scheduled,id:id(37),bot_id:other.id,name:'其他 Bot 的规则'},
+      {...scheduled,id:id(38),enabled:false,name:'停用规则'},
+      {...scheduled,id:id(39),kind:'event',name:'通知'},
+      {...scheduled,id:id(40),next_fire_at:'2026-12-24T09:00:00Z'},
+      {...scheduled,id:id(41),next_fire_at:'2026-12-23T09:00:00Z',kind:'remind',source:'reminder',name:'提醒',failure_streak:2},
+    ],
+  };
+  q('#botpop [data-tab=run]').click();
+  await setImmediate();
+  assert.match(preview('run'),/自动化 · 3.*提醒.*连续失败 2 次.*检查 <img data-rule>.*通知.*等待事件/);
+  assert.doesNotMatch(preview('run'),/其他 Bot|停用规则/);
+  assert.equal(q('#botpop img[data-rule]'),null);
+  assert.equal(doc.querySelectorAll('#botpop [data-activity-badge] i').length,3);
+  delete fixtures['/v1/automation/overview'];
+  type(name(),'草稿');
+  q('#botpop [data-tab=mem]').click();
+  assert.ok(q('#botpop [data-private-memory]').disabled);
+  type(name(),selected.name);
+  q('#botpop [data-private-memory]').click();
+  await setImmediate();
+  assert.equal(q('#botpop'),null);
+  assert.equal(memoryRequests.at(-1)?.get('bot_id'),selected.id);
+  assert.equal(q('#mgmt [data-mem-op=audit]'),null);
+  q('#mgmt [data-mem-op=clear-bot]').click();
+  await setImmediate();
+  assert.equal(memoryRequests.at(-1).has('bot_id'),false);
+  assert.ok(q('#mgmt [data-mem-op=audit]'));
+  holdPreview=new Promise(resolve=>{resume=resolve});
+  await open();
+  type(description(),'保留编辑中的草稿');
+  resume(Response.json(report(selected)));
+  await setImmediate();
+  assert.equal(description().value,'保留编辑中的草稿');
+  assert.ok(q('[data-private-memory]').disabled);
+  holdPreview=new Promise(resolve=>{resume=resolve});
+  await open();
+  session.user_id=id(2);
+  resume(Response.json(report(selected)));
+  await setImmediate();
+  assert.equal(q('#botpop'),null);
+  session.user_id=owner;
+  holdPreview=Response.json(report(other));
+  await open();
+  assert.match(preview('memberships'),/重新打开/);
+  assert.ok(name().readOnly && !q('[data-private-memory]'));
+  holdPreview=null;
+  console.log('PASS Studio Bot capabilities · scope, policy, private memory, drafts and identity races');
   const grantBox = () => q('#botpop [data-grants]');
   const checkboxes = () => [...grantBox().querySelectorAll('input[type=checkbox]')];
   const base = '/v1/bots/'+selected.id+'/connectors/'+connector.id;
@@ -261,6 +358,21 @@ try {
     assert.equal(catalogs, previous+1);
   }
   assert.equal(grantWrites.length,0);
+  holdPreview=Response.json({error:{code:'private-diagnostic'}},{status:503});
+  await capabilities();
+  assert.ok(!q('#botpop').textContent.includes('private-diagnostic'));
+  assert.ok(!name().readOnly);
+  assert.equal(checkboxes().length,0);
+  grants.set(connector.id,{bot_id:selected.id,connector_id:connector.id,grant_id:id(72),tools:['notes.read']});
+  holdPreview=Response.json({},{status:503});
+  await capabilities();
+  assert.equal(checkboxes().length,1);
+  assert.ok(checkboxes()[0].checked && !checkboxes()[0].disabled);
+  assert.match(checkboxes()[0].getAttribute('aria-label'),/保留原授权/);
+  checkboxes()[0].click();
+  assert.ok(!save().disabled);
+  grants.clear();
+  holdPreview=null;
   await capabilities();
   assert.equal(q('img[data-external]'),null);
   assert.ok(!grantBox().textContent.includes('remote-message-hidden'));
@@ -282,6 +394,7 @@ try {
   assert.deepEqual(checkboxes().map(b=>b.checked), [false,false]);
   await capabilities();
   assert.deepEqual(checkboxes().map(b=>b.checked), [true,false]);
+  assert.match(preview('routes'),/外部笔记 · notes.readresearch · 读取资料 · 需询问/);
   checkboxes()[1].click();
   q('#botpop [data-tab=ov]').click();
   q('#botpop [data-tab=cap]').click();
@@ -397,6 +510,8 @@ try {
   assert.equal(checkboxes().length,0);
   other.allowed_devices = [];
   await capabilities(other);
+  assert.equal(q('#botpop [data-execution]').value,'test · 工作站');
+  assert.match(preview('placement'),/首选 · 允许 · 在线.*可能产生费用/);
   assert.ok(checkboxes().length > 0);
   checkboxes()[0].click();
   other.allowed_devices = [id(91)];

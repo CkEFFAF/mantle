@@ -1,5 +1,5 @@
 // The parent settings view owns the account and the workspace selection.
-export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}) {
+export function mount(root,{ws,uid,privateBot,active:mounted,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}) {
   let rows=[], grants=[], selected=null, cursor=null, tab='browse', seq=0, busy=false;
   let spaces=[], group=null, sharedId=null, preview=null, creating=false, stopped=false;
   const active=()=>!stopped && mounted();
@@ -52,8 +52,9 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
   function render(message='') {
     const pending=grants.filter(g=>g.state==='pending').length+(questions?.length||0);
     settingsBadge(root,'memory',tab==='pending'?pending:0,'当前列出的待处理记忆与读取申请');
-    const picker=ws==='all'?shared.picker(spaces,group?.space.group_id)+(creating?shared.create():''):'';
-    const title=mgH('记忆',group?esc(group.space.name):ws==='all'?'个人及各工作面的记忆':'此工作面和成员 Bot 的记忆',btn('refresh','刷新'));
+    const picker=!privateBot && ws==='all'?shared.picker(spaces,group?.space.group_id)+(creating?shared.create():''):'';
+    const title=privateBot?mgH('记忆',esc(privateBot.name)+' · Bot 私有',btn('clear-bot','全部记忆')+btn('refresh','刷新')):
+      mgH('记忆',group?esc(group.space.name):ws==='all'?'个人及各工作面的记忆':'此工作面和成员 Bot 的记忆',btn('refresh','刷新'));
     if (tab==='group') {
       root.innerHTML=title+picker+`<div class="small muted" role="status">${esc(message)}</div>`+
         (group?shared.body(group.space,group,sharedId):'');
@@ -68,12 +69,12 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
       <b class="small muted">层级</b><div class="tchips">${[['','全部'],...Object.entries(TIER).map(([k,v])=>[k,v[0]])].map(([k,v])=>`<button type="button" class="tchip nob" aria-pressed="${filters.tier===k}" data-tier="${k}">${v}</button>`).join('')}</div>
       <b class="small muted">类型</b><div class="tchips">${[['','全部'],...Object.entries(MKIND)].map(([k,v])=>`<button type="button" class="tchip nob" aria-pressed="${filters.kind===k}" data-kind="${k}">${v}</button>`).join('')}</div></form>
       <div class="mlist">${rows.map(card).join('')||'<p class="small muted">没有符合的记忆</p>'}${cursor?btn('more','加载更多'):''}</div>${detail(selected)}</div>`;
-    root.innerHTML=title+picker+
+    root.innerHTML=title+picker+(privateBot?'':
       `<div class="mtabs" role="tablist"><button role="tab" data-mem-op="browse" aria-selected="${tab==='browse'}">${ic('grid',14)}浏览</button>
       <button role="tab" data-mem-op="pending" aria-selected="${tab==='pending'}">${ic('inbox',14)}待处理${pending?' <em>'+pending+'</em>':''}</button>
       ${ws==='all'?`<button role="tab" data-mem-op="maint" aria-selected="${tab==='maint'}">${ic('history',14)}维护记录</button>`:''}
       <button role="tab" data-mem-op="audit" aria-selected="${tab==='audit'}">${ic('audit',14)}审计</button>
-      ${ws==='all'?`<button role="tab" data-mem-op="set" aria-selected="${tab==='set'}">${ic('gear',14)}规则</button>`:''}</div>
+      ${ws==='all'?`<button role="tab" data-mem-op="set" aria-selected="${tab==='set'}">${ic('gear',14)}规则</button>`:''}</div>`)+`
       <div class="small muted" role="status">${esc(message)}</div><div class="mtb">${body}</div>`;
     const panel=root.querySelector('[data-governance]');
     refreshPanel=tab==='set'?mountMemoryRules(panel,context):
@@ -85,13 +86,17 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
     preview=group=null; creating=false;
     const p=new URLSearchParams();
     if (ws!=='all') p.set('workspace',ws);
+    if (privateBot) p.set('bot_id',privateBot.id);
     for (const [key,value] of Object.entries(filters)) if (value) p.set(key,value);
     if (more && cursor) p.set('cursor',cursor);
     try {
-      const optional=ws==='all'?[api+'/spaces']:[];
+      const optional=ws==='all' && !privateBot?[api+'/spaces']:[];
       if (ws==='all' && tab==='pending') optional.push(api+'/questions?limit=50');
       const [data,list=[],pending=[]]=await session.read([api+'/access?'+p],optional);
       if (id!==seq || !active()) return;
+      if (privateBot && (!auditUuid(privateBot.id) || !privateBot.scope.startsWith('user:'+uid+'/agent:') ||
+          data.items.some(m=>m.scope_id!==privateBot.scope) ||
+          data.grants.some(g=>!data.items.some(m=>m.id===g.memory_id)))) throw Error();
       // Missing optional services must not block sensitive grants or personal editing.
       try {spaces=checkedSpaces(list)} catch {spaces=null}
       try {questions=checkedQuestions(pending)} catch {questions=null}
@@ -99,7 +104,7 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
           !Object.hasOwn(TIER,m.tier) || !Object.hasOwn(MKIND,m.kind) || typeof m.content!=='string' || !countOK(m.version)) ||
           !Array.isArray(data.grants) || data.grants.some(g=>!auditUuid(g.memory_id) || !auditUuid(g.bot_id))) throw Error();
       rows=more?rows.concat(data.items):data.items;
-      grants=data.grants; cursor=data.next_cursor;
+      grants=privateBot && more?grants.concat(data.grants):data.grants; cursor=data.next_cursor;
       selected=tab==='browse'?rows.find(m=>m.id===selected?.id)||rows[0]:null;
       render(message);
     } catch {
@@ -188,6 +193,11 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
     const button=e.target.closest('button');
     if (!button || !active() || busy) return;
     const {memOp:op,memId,kind,tier}=button.dataset;
+    if (op==='clear-bot' && privateBot) {
+      privateBot=null;
+      selected=cursor=null;rows=[];grants=[];
+      return load();
+    }
     const statement=root.querySelector('textarea[name=statement]');
     if (statement && statement.value!==statement.defaultValue && ['share','save','forget','confirm-forget'].includes(op)) {
       root.querySelector('[role=status]').textContent='请先保存修改的记忆正文。';

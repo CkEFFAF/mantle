@@ -134,36 +134,34 @@ async function writeGrant(API, path, botId, change) {
   if (actual?.grant_id !== saved?.grant_id || (actual && !sameTools(actual.tools,tools))) throw Error();
 }
 
-function fields(bot, spaces, esc) {
+function fields(bot, esc) {
   const runtime = bot.runtime?.kind === 'acp' ? '本机 Agent · ' + bot.runtime.agent : '内置模型';
-  const members = spaces.filter(w => w.bot_ids.includes(bot.id));
-  const counts = members.flatMap(w => (w.bots || []).filter(b => b.bot_id === bot.id)
-    .map(b => ({title:w.title || w.key, pending:b.pending, running:b.running})));
-  const tags = (items, empty) => items.map(item => `<span class="pill2">${esc(item)}</span>`).join('') ||
-    `<span class="small muted">${empty}</span>`;
+  const part = key => `<div data-preview="${key}" class="v5f small" style="overflow-wrap:anywhere">正在读取…</div>`;
   return `<div data-section="ov" role="tabpanel" class="v5pb">
     <label class="v5f"><span>名称</span><input class="field" name="name" required autocomplete="off"></label>
     <label class="v5f"><span>角色说明</span><textarea name="instructions" class="kta" rows="2"></textarea></label>
     <div class="v5row2">
-      <label class="v5f"><span>执行方式</span><input class="field" disabled value="${esc(runtime)}"></label>
+      <label class="v5f"><span>执行方式</span><input class="field" data-execution disabled value="${esc(runtime)}"></label>
       <label class="v5f"><span>说话风格</span><input class="field" disabled placeholder="待定"></label>
     </div>
-    <div class="v5f"><span>工作面</span><div class="v5tags">${tags(members.map(w => w.title || w.key), '未加入工作面')}</div></div>
+    <div class="v5f"><span>工作面</span>${part('memberships')}</div>
+    ${part('placement')}
     <div class="v5f"><span>能联系你的通道</span><div class="small muted">单独通道设置待定</div></div>
   </div>
   <div data-section="cap" role="tabpanel" class="v5pb" hidden>
-    <div class="v5f"><span>工具</span><div class="v5tags">${tags(bot.tools || [], '未配置工具')}</div></div>
-    <div class="v5f"><span>技能</span><div class="v5tags">${tags((bot.skills || []).map(s => s.builtin || '个人技能'), '未挂载技能')}</div></div>
+    <div class="v5f"><span>技能</span>${part('mounted')}</div>
     <div class="v5f"><span>外部工具</span><div data-grants class="small" role="status">正在读取…</div></div>
+    <details class="v5f"><summary>外部工具范围预览</summary>${part('routes')}</details>
+    <details class="v5f" open><summary>内置工具</summary>${part('catalog')}</details>
     <div class="v5f"><span>权限模式</span>${policies[bot.permission_mode?.preset] || '待确认'}</div>
+    ${part('policy')}
   </div>
   <div data-section="mem" role="tabpanel" class="v5pb" hidden>
-    <div class="v5f"><span>能读的记忆</span>请在「记忆」中查看每条记忆的可读范围和审批状态。</div>
+    ${part('recall')}
   </div>
   <div data-section="run" role="tabpanel" class="v5pb" hidden>
     <div class="v5f"><span>运行状态</span>${states[bot.status] || '未知'}</div>
-    ${counts.map(b => `<div class="v5perm small"><span>${esc(b.title)}</span>
-      <span>待处理 ${esc(b.pending)} · 运行中 ${esc(b.running)}</span></div>`).join('')}
+    ${part('run')}
   </div>`;
 }
 
@@ -176,6 +174,7 @@ export function openBotEditor(ctx) {
   root.setAttribute('role', 'dialog');
   root.setAttribute('aria-label', 'Bot 详情');
   root.innerHTML = `<div class="v5ph">${av(key)}<div class="v5name"><b>Bot 详情</b><span class="small muted"></span></div>
+    <span data-activity-badge></span>
     <button class="iconbtn sm" type="button" aria-label="关闭" data-close>${ic('x',15)}</button></div>
     <div data-body></div><div class="small" data-message role="status">正在读取…</div>`;
   document.body.append(root);
@@ -195,6 +194,7 @@ export function openBotEditor(ctx) {
     window.removeEventListener('click', outside, true);
     window.removeEventListener('resize', place);
     window.removeEventListener('pagehide', close);
+    document.removeEventListener('visibilitychange', visibility);
     if (closePrevious === close) closePrevious = null;
   }
   function dismiss() {
@@ -208,6 +208,14 @@ export function openBotEditor(ctx) {
     dismiss();
   }
   function outside(event) { if (!root.contains(event.target)) close() }
+  async function visibility() {
+    if (document.hidden) {root.style.display='none';return}
+    try {
+      await verifyOwner(owner,active);
+      if (active() && !document.hidden) {root.style.display='';place()}
+    } catch {close()}
+  }
+  document.addEventListener('visibilitychange',visibility);
   closePrevious = close;
   window.addEventListener('keydown', escape, true);
   window.addEventListener('click', outside, true);
@@ -226,6 +234,7 @@ export function openBotEditor(ctx) {
       await verifyOwner(owner, active);
       if (!active()) return close();
       const bot = await API.get(path);
+      await verifyOwner(owner,active);
       if (!active()) return close();
       if (!valid(bot)) throw Error();
       show(bot);
@@ -241,7 +250,7 @@ export function openBotEditor(ctx) {
     const paused = bot.status === 'paused';
     q('[data-body]').innerHTML = `<div class="mtabs v5tabs" role="tablist">
       ${tabs.map(([t,label]) => `<button role="tab" aria-selected="${t === 'ov'}" data-tab="${t}">${label}</button>`).join('')}
-      </div>${fields(bot, Object.values(LIVE.spaces || {}), esc)}`;
+      </div>${fields(bot, esc)}`;
     root.insertAdjacentHTML('beforeend', `<div class="v5pf">
       <button class="btn sm2" data-status>${paused ? '恢复' : '暂停'}</button>
       <button class="btn sm2" data-chat>${ic('chat',13)} 对话</button>
@@ -255,15 +264,80 @@ export function openBotEditor(ctx) {
     let busy = false, locked = false, requested = false, groups = [];
     const grantBox = q('[data-grants]');
     const pendingGrants = () => groups.map(group=>group.change()).filter(Boolean);
+    let scopes;
+    async function loadPreview() {
+      try {
+        const report=await API.get(path+'/capabilities');
+        await verifyOwner(owner,active);
+        if (!active()) return;
+        const view=capabilitySections(report,bot,owner,esc);
+        scopes=report.workspaces.map(w=>({id:w.id,bot_ids:[bot.id]}));
+        if (report.automation_count>0)
+          q('[data-activity-badge]').innerHTML=`<span class="abadge" title="已启用触发器与自提醒"><i>${ic('grid',10)}${report.automation_count}</i></span>`;
+        q('[data-execution]').value=view.execution;
+        q('[data-execution]').title=view.execution;
+        for (const node of root.querySelectorAll('[data-preview]')) node.innerHTML=view[node.dataset.preview];
+        const memory=q('[data-private-memory]');
+        if (memory) memory.onclick=async()=>{
+          if (memory.disabled || busy || !active()) return;
+          try {
+            await verifyOwner(owner,active);
+            if (!active() || busy || memory.disabled) return;
+            close();
+            ctx.openMemory(bot);
+          } catch {close();ctx.toast(errors[401])}
+        };
+      } catch (err) {
+        if (!active()) return;
+        if (err.status===401) {close();ctx.toast(errors[401]);return}
+        if ([403,404,409].includes(err.status)) locked=true;
+        const seen=new Set();
+        for (const node of root.querySelectorAll('[data-preview]')) {
+          const panel=node.closest('[data-section]');
+          node.textContent=seen.has(panel)?'':errors[err.status] || '详情暂不可用，请重新打开。';
+          seen.add(panel);
+        }
+      }
+      controls();
+      place();
+    }
+    const preview=loadPreview();
+    let activityRequested=false;
+    async function loadActivity() {
+      activityRequested=true;
+      await preview;
+      const area=q('[data-activity]');
+      if (!area || !active() || locked) return;
+      try {
+        await verifyOwner(owner,active);
+        if (!active()) return;
+        const response=await API.get('/v1/automation/overview');
+        await verifyOwner(owner,active);
+        if (!active() || locked) return;
+        const {badge,items}=ctx.automation(response);
+        area.innerHTML=scheduledRows(items,esc);
+        q('[data-activity-badge]').innerHTML=badge;
+      } catch (err) {
+        if (!active()) return;
+        if (err.status===401) {close();ctx.toast(errors[401]);return}
+        const label=document.createElement('div');
+        label.className='small muted';
+        label.textContent='自动化明细暂不可用。';
+        area.append(label);
+      }
+      place();
+    }
     async function loadGrants() {
       requested = true;
       try {
         await verifyOwner(owner,active);
         if (!active()) return;
-        const [catalog, rows] = await Promise.all([API.get('/v1/connectors'), API.get(path + '/connectors')]);
+        const [catalog, rows] = await Promise.all([API.get('/v1/connectors'), API.get(path + '/connectors'),preview]);
         await verifyOwner(owner,active);
         if (!active()) return;
-        groups = renderGrants(grantBox, bot, Object.values(LIVE.spaces || {}), catalog, rows);
+        // A failed preview still permits revocation, never additions from cached memberships.
+        groups = renderGrants(grantBox, bot, scopes ?? [], catalog, rows);
+        if (!scopes && !groups.length) grantBox.textContent='工作面范围无法确认，暂不能新增授权。';
         controls();
       } catch (err) {
         if (!active()) return;
@@ -284,11 +358,17 @@ export function openBotEditor(ctx) {
       for (const group of groups) group.lock(busy || locked);
       save.disabled = busy || locked || !dirty;
       status.disabled = busy || locked || dirty || !['active','paused'].includes(bot.status);
+      const memory=q('[data-private-memory]');
+      if (memory) {
+        memory.disabled=busy || locked || dirty;
+        memory.title=dirty?'请先保存改动':'查看这个 Bot 的私有记忆';
+      }
       chat.disabled = busy || locked || !canChat();
       name.readOnly = instructions.readOnly = busy || locked;
     }
     function select(tab) {
       if (tab === 'cap' && !requested) void loadGrants();
+      if (tab === 'run' && !activityRequested) void loadActivity();
       for (const button of root.querySelectorAll('[data-tab]'))
         button.setAttribute('aria-selected', String(button.dataset.tab === tab));
       for (const panel of root.querySelectorAll('[data-section]')) panel.hidden = panel.dataset.section !== tab;

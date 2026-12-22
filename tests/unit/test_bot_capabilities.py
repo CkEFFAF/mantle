@@ -3,12 +3,14 @@
 from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
+from typing import get_args
 from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
 
 from mantle.core.fakes import FakeClock
+from mantle.core.permissions import ActionClass
 from mantle.core.tenancy import TenantContext
 from mantle.runtime.bot_capabilities import CapabilityService
 from mantle.runtime.tools import Tool, ToolRegistry
@@ -127,6 +129,7 @@ async def test_preview_intersects_domains_roots_and_policy_and_drops_revoked_mem
     assert len(report.memory.recent) == 1 and report.memory.recent[0].hits == 1
     assert len(report.recent_tasks) == 1 and "private-task-title" not in repr(report)
     assert not hasattr(report.recent_tasks[0], "title")
+    assert set(report.permissions) == set(get_args(ActionClass.__value__))
     assert report.permissions["device.share"] == "deny"
     assert (report.pending, report.running, report.automation_count) == (1, 2, 3)
     await service.workspaces.replace_bots(USER, UUID(int=1), 1, (), service.clock.now())
