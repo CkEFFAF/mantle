@@ -27,7 +27,7 @@ from .daily_tasks import hand_to_bot, wake_task_dispatch
 router = APIRouter(prefix="/v1/learning", tags=["learning"])
 type Question = Annotated[
     str,
-    StringConstraints(strip_whitespace=True, min_length=1, max_length=1000, pattern=r"^[^\x00]+$"),
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=2400, pattern=r"^[^\x00]+$"),
 ]
 type Text = Annotated[
     str,

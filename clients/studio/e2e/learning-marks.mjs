@@ -22,6 +22,7 @@ try {
   const base={book_id:'book',kind:'comment',color:'yellow',ink:[],replies:[],section_revision:1,
     orphaned:false,version:1,created_at:'2026-11-02T00:00:00Z'}
   const anchor={chapter_id:'a',section_id:'sa',block_idx:0,sid:'s_1',offset:0}
+  const uid=n=>'00000000-0000-4000-8000-'+n.toString(16).padStart(12,'0'), coach=uid(9)
   const records=[
     {...base,id:'old',anchor:{...anchor,quote:'读懂向量',sid:'s_old'},body:'可定位'+raw},
     {...base,id:'ambiguous',anchor:{...anchor,quote:'一次'},body:'重复片段'},
@@ -47,6 +48,11 @@ try {
       {revision:2,created_at:'2026-11-02T00:00:00Z',source:'修改',blocks:sa.blocks},
     ],
   }
+  data['/v1/bots']=[{id:coach,slug:'study-coach',name:'学习教练',status:'active',runtime:{kind:'native'},projects:['learning/project:hub']}]
+  data['/v1/workspaces/bootstrap'][2].bot_ids=[coach]
+  data['/v1/conversations/'+uid(1)+'/messages']=[
+    {id:uid(2),author_kind:'user',author_id:'owner',status:'complete',content:[{type:'text',text:'问'}]},
+    {id:uid(3),author_kind:'bot',author_id:coach,status:'complete',content:[{type:'text',text:'Bot 的回答'}]}]
   const files={'/':'index.html','/studio/app.css':'app.css','/studio/app.js':'app.js'}
   let delay, deny, conflict=false, lost=false, next=0
   const hold=path=>{
@@ -81,10 +87,17 @@ try {
     }
     if (path.endsWith('/replies')) {
       const row=records.find(a=>a.id===path.split('/').at(-2))
-      row.replies=[...row.replies,{who:'me',text:body.text,at:'2026-11-03T00:00:00Z'}]
+      row.replies=[...row.replies,body.message_id?{who:'bot:coach',name:'学习教练',text:'Bot 的回答'+raw,at:'2026-11-03T00:00:00Z'}:
+        {who:'me',text:body.text,at:'2026-11-03T00:00:00Z'}]
       row.version++
       return route.fulfill({json:row})
     }
+    if (req.method()==='PATCH') {
+      const row=records.find(a=>a.id===path.split('/').at(-1))
+      Object.assign(row,{body:body.body,version:row.version+1})
+      return route.fulfill({json:row})
+    }
+    if (path==='/v1/learning/ask') return route.fulfill({json:{bot_id:coach,conversation_id:uid(1),message_id:uid(2),source_title:'',source_quote:''}})
     if (req.method()==='DELETE') {
       const i=records.findIndex(a=>a.id===path.split('/').at(-1))
       if (i!==-1) { records.splice(i,1); return route.fulfill({status:204}) }
@@ -156,16 +169,33 @@ try {
   await act('save').click()
   await mine.getByText('补充'+raw).waitFor()
   assert.deepEqual(writes[3],['POST',marks+'/new3/replies',{text:'补充'+raw,version:1},'fixture'])
-  await mine.getByText('删除').click()
-  await mine.waitFor({state:'detached'})
-  assert.equal(writes[4][1],'/v1/learning/annotations/new3?version=2')
+  await mine.getByText('编辑',{exact:true}).click()
+  const editor=page.locator('[data-mform] textarea')
+  assert.equal(await editor.inputValue(),'我的批注'+raw)
+  await editor.fill('改过的批注'+raw)
+  await act('save').click()
+  const edited=rail.locator('[data-mcard]').filter({hasText:'改过的批注'})
+  await edited.waitFor()
+  assert.deepEqual(writes[4],['PATCH',marks+'/new3',{body:'改过的批注'+raw,version:2},'fixture'])
+  // The answer is filed by message id. The server reads its text and author.
+  await edited.getByText('请 Bot 回答').click()
+  const pop=page.locator('[data-reader-pop]')
+  assert.equal(await pop.locator('[aria-label="问题"]').inputValue(),'改过的批注'+raw)
+  await pop.locator('[aria-label="提问"]').click()
+  await pop.locator('[data-qact=reply]').click()
+  await edited.getByText('Bot 的回答'+raw).waitFor()
+  await edited.getByText('学习教练').waitFor()
+  assert.deepEqual(writes[6],['POST',marks+'/new3/replies',{message_id:uid(3),version:3},'fixture'])
+  await edited.getByText('删除').click()
+  await edited.waitFor({state:'detached'})
+  assert.equal(writes[7][1],'/v1/learning/annotations/new3?version=4')
   assert.equal(await page.locator('[data-live-book] img[src=x]').count(),0)
 
   // A lost acknowledgement forces read-back, never a blind retry.
   lost=true
   await pick(2,4,'yellow')
   await first.locator('.hl-y').waitFor()
-  assert.equal(writes.length,6)
+  assert.equal(writes.length,9)
   // A changed section must invalidate a stale selection and reload authoritative content.
   conflict=true
   sa.version++
@@ -177,7 +207,7 @@ try {
   await first.filter({hasText:'已重写文本'}).waitFor()
   await rail.getByText('可定位'+raw).waitFor()
   assert.equal(await first.locator('mark').count(),0)
-  assert.equal(writes.length,7)
+  assert.equal(writes.length,10)
   assert.doesNotMatch(await rail.innerText(),/过期的输入/)
   assert.equal(await rail.getByText('原文已改').count(),7)
   const late=hold(rev)

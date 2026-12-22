@@ -206,7 +206,7 @@ function readerBlock(b,r,k,j) {
       return `${label}<sup class="cite"><button data-act="readerCite" data-i="${i-1}" aria-label="出处 ${i}">${i}</button></sup>`;
     }).join('')}</p>`;
     case 'sum': case 'ans30':
-      return `<div class="lsum"><b>${b.t==='sum'?'小结':'面试怎么答（30 秒）'}</b><span>${readerText(b.text)}</span></div>`;
+      return `<div class="lsum"><b>${b.t==='sum'?'小结':'面试怎么答（30 秒）'}</b><span>${readerText(b.text)}</span>${b.t==='ans30'?'<button class="link small" data-eact="card">存为面试卡片</button>':''}</div>`;
     case 'note': return `<div class="bnote">${ic('help',15)}<span>易错：${readerText(b.text)}</span></div>`;
     case 'list': return `<ol>${b.items.map(t=>`<li>${readerText(t)}</li>`).join('')}</ol>`;
     case 'flow': return blockHtml(['flow',{t:esc(b.title),steps:b.steps.map(pair=>pair.map(esc))}]);

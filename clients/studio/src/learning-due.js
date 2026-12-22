@@ -55,7 +55,8 @@ function liveDueHtml(p) {
     `<details class="exam"><summary>${ic('medal',14)} 掌握度 ${lvPill(mastery.level)} · 已确认 ${esc(mastery.confirmed_links)} 条联系</summary>
       <ul class="examl">${mastery.checks.map(c=>`<li class="${c.ok?'ok':''}">${c.ok?ic('check',13):'○'} L${esc(c.level)} ${esc(c.label)}</li>`).join('')}</ul></details>`:'';
   const card=node?`<div class="kbox"><div class="rvnode"><div style="flex:1;min-width:min(100%,150px)">
-    <h2 style="margin:0">${esc(node.label)}</h2><p style="margin:4px 0">${esc(node.gist||'')}</p>
+    <h2 style="margin:0">${esc(node.label)}</h2>${node.gist?/[?？]\s*$/.test(node.label)?
+      `<details style="margin:4px 0"><summary class="small">想好了再看答案</summary><p style="margin:4px 0">${esc(node.gist)}</p></details>`:`<p style="margin:4px 0">${esc(node.gist)}</p>`:''}
     <span class="small muted">${have.length}/6 个角度 · ${esc(memory)}</span></div>${hexSvg(id,have)}</div>
     ${checks}
     ${row?`<div class="ksr" style="margin-top:8px"><b>回忆难度</b>${dueRatings.map((label,i)=>`<button class="btn sm2" data-due="rate" data-rating="${i+1}" ${off}>${label}</button>`).join('')}</div>`:''}</div>

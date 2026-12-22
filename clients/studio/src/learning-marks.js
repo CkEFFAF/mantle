@@ -181,12 +181,12 @@ function markCaption(anchor) {
 }
 function markComposer(m) {
   if (!m.form) return '';
-  const f=m.form, reply=!!f.reply, off=m.busy?'disabled':'';
+  const f=m.form, reply=!!f.reply, edit=!!f.edit, off=m.busy?'disabled':'';
   return `<div class="cmc on" data-mform>
-    <b>${reply?'回复批注':'添加批注'}</b><span class="cmq nq">${esc(markCaption(f.anchor))}</span>
+    <b>${reply?'回复批注':edit?'编辑批注':'添加批注'}</b><span class="cmq nq">${esc(markCaption(f.anchor))}</span>
     <textarea class="cmta" aria-label="${reply?'回复内容':'批注内容'}" maxlength="${reply?1000:2000}" rows="3" ${off}>${esc(f.text)}</textarea>
     <div class="cmbtn"><button class="btn sm2" data-mact="cancel" ${off}>取消</button>
-    <button class="btn primary sm2" data-mact="save" ${off}>${reply?'保存回复':'保存批注'}</button></div></div>`;
+    <button class="btn primary sm2" data-mact="save" ${off}>${reply?'保存回复':edit?'保存修改':'保存批注'}</button></div></div>`;
 }
 function readerMarkRail(r) {
   const m=r.marks;
@@ -199,16 +199,22 @@ function readerMarkRail(r) {
     return `<div class="cmc" data-mcard="${x.i}">
       <div class="cmh">${x.num?`<span class="cmb">${x.num}</span> 批注`:a.kind==='highlight'?'勾画':'图上标注'}
         ${x.pos?'':'<span class="small muted">原文已改</span>'}
-        <div class="cmtools"><button class="tool" data-mact="delete" data-mi="${x.i}" ${off}>删除</button></div></div>
+        <div class="cmtools">${x.num?`<button class="tool" data-mact="rewrite" data-mi="${x.i}" ${off}>编辑</button>`:''}<button class="tool" data-mact="delete" data-mi="${x.i}" ${off}>删除</button></div></div>
       <button class="link cmq" data-mact="jump" data-mi="${x.i}" ${x.pos?'':'disabled'}>${esc(markCaption(a.anchor))}</button>
       ${a.body?`<p class="cmt">${esc(a.body)}</p>`:''}
-      ${a.replies.map(p=>`<div class="cmr"><b>${p.who==='me'?'我':esc(p.who||'回复')}</b><p>${esc(p.text)}</p></div>`).join('')}
-      ${x.num && a.replies.length<50 ? `<button class="link cmrb" data-mact="reply" data-mi="${x.i}" ${off}>回复</button>`:''}</div>`;
+      ${a.replies.map(p=>`<div class="cmr"><b>${p.who==='me'?'我':esc(p.name||p.who||'回复')}</b><p style="white-space:pre-wrap">${esc(p.text)}</p></div>`).join('')}
+      ${x.num && a.replies.length<50 ? `<button class="link cmrb" data-mact="reply" data-mi="${x.i}" ${off}>回复</button>${x.pos && !x.pos.visual?` <button class="link cmrb" data-mact="askReply" data-mi="${x.i}" ${off}>请 Bot 回答</button>`:''}`:''}</div>`;
   }).join('');
   return history+`<div class="rcard" data-mrail><div class="row"><b>本章标注</b>
       <button class="tool" data-mact="reload" ${m.loading || m.busy?'disabled':''}>刷新</button></div>
     ${m.total>=2000?'<p class="small muted">本书已达读取上限，请整理后再新增标注。</p>':''}
     <div class="cmside">${markComposer(m)}${rows || `<span class="small muted">${m.loading?'正在读取标注…':m.error?'无法读取标注，请刷新':'选中一句里的文字，添加批注或勾画。'}</span>`}</div></div>`;
+}
+// The bot sees the current passage and the comment. The user files its answer as a reply.
+function askForMark(r,x,element) {
+  const s=r.sections[x.k], line=s.blocks[x.pos.j].s[x.pos.n];
+  openReaderQuestion(r,x.k,x.pos.j,element,{chapter_id:r.chapter.id,section_id:s.id,block_idx:x.pos.j,sid:line.sid,
+    quote:x.a.anchor.quote,offset:Array.from(markText(line.text).slice(0,x.pos.start)).length},{draft:x.a.body,reply:x.a});
 }
 function mayAddMark(m) {
   if (reader?.edits?.busy || reader?.edits?.form) { toast('请先处理当前修改或补充'); return false }
@@ -217,10 +223,10 @@ function mayAddMark(m) {
   if (m.error || m.total>=2000) { toast(m.error?'请先刷新标注':'本书标注已达读取上限'); return false }
   return true;
 }
-function markForm(m,anchor,text='',reply=null) {
+function markForm(m,anchor,text='',reply=null,edit=null) {
   if (reader?.edits?.busy || reader?.edits?.form) return toast('请先处理当前修改或补充');
   if (m.busy || (m.form?.text && !confirm('放弃尚未保存的批注内容？'))) return;
-  m.form={anchor,text,reply};
+  m.form={anchor,text,reply,edit};
   updateMarkViews(reader); scrollMark('[data-mform]');
   document.querySelector('[data-live-book] [data-mform] textarea')?.focus({preventScroll:true});
 }
@@ -236,17 +242,18 @@ function sameAnchor(a,b) {
   return Object.keys(a).length===Object.keys(b).length &&
     Object.keys(a).every(k=>Object.hasOwn(b,k) && JSON.stringify(a[k])===JSON.stringify(b[k]));
 }
-async function writeReaderMark(r,m,{anchor,text='',color,reply,remove}) {
+async function writeReaderMark(r,m,{anchor,text='',color,reply,remove,edit,message}) {
   if (!markCurrent(r,m) || m.busy || m.loading || m.error || S.readerView) return;
   if (r.edits?.busy || r.edits?.form) return toast('请先处理当前修改或补充');
   if (r.saving) { toast('正在保存本章，请稍后再试'); return }
   const s=r.sections.find(s=>s.id===anchor.section_id);
   if (!s || r.chapter.id!==anchor.chapter_id) return;
   const body=text.trim();
-  if (!remove && !color && (!body || body.length>(reply?1000:2000))) {
+  if (edit && body===edit.body) { m.form=null; updateMarkViews(reader); return }
+  if (!remove && !color && !message && (!body || body.length>(reply?1000:2000))) {
     toast('请检查批注内容和长度'); return;
   }
-  const current=remove||reply;
+  const current=remove||reply||edit;
   if (current ? !m.rows.includes(current) : !mayAddMark(m)) return;
   m.busy=true;
   updateMarkViews(reader);
@@ -255,7 +262,8 @@ async function writeReaderMark(r,m,{anchor,text='',color,reply,remove}) {
     if (!markCurrent(r,m)) return;
     const kind=color?'highlight':'comment';
     const saved=remove ? await API.req('DELETE',`/v1/learning/annotations/${remove.id}?version=${remove.version}`) :
-      reply ? await API.post(`${markUrl(r)}/${reply.id}/replies`,{text:body,version:reply.version}) :
+      reply ? await API.post(`${markUrl(r)}/${reply.id}/replies`,message?{message_id:message,version:reply.version}:{text:body,version:reply.version}) :
+      edit ? await API.req('PATCH',`${markUrl(r)}/${edit.id}`,{body,version:edit.version}) :
       await API.post(markUrl(r),{anchor,body,kind,color:color||'yellow',expected_revision:s.revision});
     if (!markCurrent(r,m)) return;
     await learningOwner(r.owner);
@@ -274,19 +282,23 @@ async function writeReaderMark(r,m,{anchor,text='',color,reply,remove}) {
       if (reply) {
         if (saved.id!==reply.id || saved.kind!==reply.kind || saved.version!==reply.version+1 ||
             saved.section_revision!==reply.section_revision || saved.replies.length!==reply.replies.length+1 ||
-            saved.replies.at(-1).text!==body || saved.replies.at(-1).who!=='me') throw Error();
+            (message ? saved.replies.at(-1).who==='me' : saved.replies.at(-1).text!==body || saved.replies.at(-1).who!=='me')) throw Error();
         m.rows[m.rows.indexOf(reply)]=saved;
+      } else if (edit) {
+        if (saved.id!==edit.id || saved.body!==body || saved.version!==edit.version+1 ||
+            saved.replies.length!==edit.replies.length) throw Error();
+        m.rows[m.rows.indexOf(edit)]=saved;
       } else {
         if (saved.kind!==kind || saved.body!==body || saved.color!==(color||'yellow') ||
             saved.section_revision!==s.revision || saved.version!==1 || m.rows.some(a=>a.id===saved.id)) throw Error();
         m.rows.push(saved); m.total++;
       }
-      if (!color) m.form=null;
+      if (!color && !message) m.form=null;
     }
     indexReaderMarks(r,m);
     m.busy=false; updateMarkViews(r,true);
     if (!remove && !color) scrollMark(`[data-mcard="${m.items.find(x=>x.a===saved).i}"]`);
-    toast(remove?'已删除标注':reply?'已保存回复':color?'已保存勾画':'已保存批注');
+    toast(remove?'已删除标注':reply?'已保存回复':edit?'已修改批注':color?'已保存勾画':'已保存批注');
   } catch (e) {
     if (!markCurrent(r,m)) return;
     m.busy=false;
@@ -374,6 +386,8 @@ document.addEventListener('click',e=>{
       if (!m.loading && !m.busy && (!m.form?.text || confirm('放弃尚未保存的批注内容？'))) { initReaderMarks(r); updateMarkViews(reader) }
       return;
     case 'reply': if (x?.num) markForm(m,x.a.anchor,'',x.a); return;
+    case 'rewrite': if (x?.num) markForm(m,x.a.anchor,x.a.body,null,x.a); return;
+    case 'askReply': if (x?.num && x.pos && !x.pos.visual) askForMark(r,x,b); return;
     case 'cancel': if (!m.busy) { m.form=null; updateMarkViews(reader) } return;
     case 'save': if (m.form) void writeReaderMark(r,m,m.form); return;
     case 'delete':

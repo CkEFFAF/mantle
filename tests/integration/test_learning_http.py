@@ -28,8 +28,11 @@ from mantle.gateway.app import create_app
 from mantle.learning.content import Library
 from mantle.runtime.model import ModelCall, ModelPiece, ModelReply, ModelUnavailable
 from mantle.substrate.auth import PostgresAuthStore
+from mantle.substrate.conversations import PostgresConversationStore
+from mantle.substrate.conversations_protocol import ConversationDraft, MessageDraft
 from mantle.substrate.database import Database
 from mantle.substrate.duties import PostgresDutyStore
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.learning_content import PostgresContentStore
 from mantle.substrate.tasks import PostgresTaskStore
@@ -992,13 +995,66 @@ async def test_learning_web_http(
             assert (await owner.post(reply_path, json=reply_data, headers=mine)).json()[
                 "version"
             ] == 2
+            comment, wording = f"{annotations}/{mark_id}", {"body": "叶子节点", "version": 1}
+            assert (await owner.patch(comment, json=wording, headers=mine)).status_code == 409
+            wording["version"] = 2
+            assert (await owner.patch(comment, json=wording)).status_code == 403
+            assert (await stranger.patch(comment, json=wording, headers=theirs)).status_code == 404
+            assert (
+                await owner.patch(comment, json={**wording, "body": ""}, headers=mine)
+            ).status_code == 422
+            events = PostgresEventLog(db, SystemClock())
+            chats = PostgresConversationStore(db, events)
+            scope = f"user:{OWNER}"
+            answered = await chats.create(
+                TenantContext(OWNER),
+                ConversationDraft(UUID(int=9101), "quick", scope, "问", (UUID(writer),)),
+                SystemClock().now(),
+            )
+            said = [
+                await chats.post(
+                    TenantContext(OWNER),
+                    MessageDraft(
+                        UUID(int=9102 + n),
+                        answered.id,
+                        kind,
+                        who,
+                        role,
+                        [{"type": "text", "text": "叶子存整行"}],
+                        "叶子存整行",
+                    ),
+                    SystemClock().now(),
+                )
+                for n, (kind, who, role) in enumerate(
+                    (("bot", UUID(writer), "assistant"), ("user", OWNER, "user"))
+                )
+            ]
+            filed = {"message_id": str(UUID(int=9102)), "version": 2}
+            assert len(said) == 2
+            for wrong in ({"text": "x"}, {"message_id": None}):
+                assert (
+                    await owner.post(reply_path, json={**filed, **wrong}, headers=mine)
+                ).status_code == 422
+            assert (
+                await owner.post(
+                    reply_path, json={**filed, "message_id": str(UUID(int=9103))}, headers=mine
+                )
+            ).status_code == 404
+            assert (await stranger.post(reply_path, json=filed, headers=theirs)).status_code == 404
+            signed = await owner.post(reply_path, json=filed, headers=mine)
+            assert signed.status_code == 200
+            assert signed.json()["replies"][-1]["who"] == f"bot:{writer}"
+            assert signed.json()["replies"][-1]["text"] == "叶子存整行"
+            wording["version"] = 3
+            reworded = await owner.patch(comment, json=wording, headers=mine)
+            assert reworded.json()["body"] == "叶子节点" and reworded.json()["version"] == 4
             remove_mark = f"/v1/learning/annotations/{mark_id}"
             assert (await owner.delete(remove_mark, headers=mine)).status_code == 422
             assert (await owner.delete(remove_mark + "?version=1", headers=mine)).status_code == 409
             assert (
-                await stranger.delete(remove_mark + "?version=2", headers=theirs)
+                await stranger.delete(remove_mark + "?version=4", headers=theirs)
             ).status_code == 404
-            assert (await owner.delete(remove_mark + "?version=2", headers=mine)).status_code == 204
+            assert (await owner.delete(remove_mark + "?version=4", headers=mine)).status_code == 204
             sentence = {
                 "chapter_id": chapter["id"],
                 "section_id": str(section.id),

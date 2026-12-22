@@ -1,5 +1,6 @@
 """Prepare tenant-bound learning snapshots and persist checked candidates only."""
 
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import cast
@@ -290,6 +291,19 @@ class LearningDrafts:
                 reason=str(output.get("reason", "")),
             )
             draft_id = edit.id
+            for option in cast(list[JsonObject], output.get("alternatives", [])):
+                # The first version is saved. An unusable extra one must not fail the task.
+                with suppress(InvalidLearning, LearningConflict):
+                    await self.marks.suggest(
+                        ctx,
+                        key,
+                        int(str(output["block_idx"])),
+                        str(option["edited"]),
+                        expected_revision=int(str(revision)) if revision is not None else None,
+                        expected_version=int(str(current["section_version"])),
+                        source=f"agent:{author}"[:80],
+                        reason=str(option.get("reason", "")),
+                    )
         elif duty == "learning.feynman.check":
             await self.exams.practice.coach_check(
                 ctx,
