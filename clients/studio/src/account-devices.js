@@ -147,6 +147,11 @@ function joinRoutes(items) {
   }
 }
 
+const BLOCKED = {
+  refused: ({ from, link }) => '「' + from.row.name + '」拒绝了这条接入。请在它上面重新允许别名 ' + link.alias,
+  unreachable: ({ from, link }) => '「' + from.row.name + '」的 SSH 连不上它。请检查它是否开机，以及在「' + from.row.name + '」上能否免密运行 ssh ' + link.alias + ' mantle --help',
+};
+
 function routeLabel(device) {
   const { row, node } = device;
   if (row.shared_by || !Array.isArray(node?.path)) return UNAVAILABLE;
@@ -232,7 +237,8 @@ function renderCard(device, { ic, esc }) {
   // Offline behind another device: say which end is missing, and offer what can be done about it.
   const via = !online && device.via, up = via && via.from.row.status === 'online';
   const never = via && via.link.status === 'pending' && !via.link.last_probe_at;
-  const entry = !via ? '' : `<div class="dvvia">${ic('link2',13)}<span>${esc(never ? '已登记，还没有允许连接' : up ? '与「' + via.from.row.name + '」的通道断开，正在自动重连' : '经「' + via.from.row.name + '」接入，它离线了，上线后自动重连')}</span>
+  const entry = !via ? '' : `<div class="dvvia">${ic('link2',13)}<span>${esc(never ? '已登记，还没有允许连接' : up ? !via.from.node?.relay ? '「' + via.from.row.name + '」现在不能中转：它需要装有 OpenSSH' :
+      BLOCKED[via.link.blocked]?.(via) || '与「' + via.from.row.name + '」的通道断开，正在自动重连' : '经「' + via.from.row.name + '」接入，它离线了，上线后自动重连')}</span>
     ${up ? never ? `<button type="button" class="btn sm2" data-pair-relay="${via.link.id}">完成接入</button>` : `<button type="button" class="btn sm2" id="reconnect-${row.id}" data-reconnect="${row.id}">立即重连</button>` : ''}</div>`;
   const kv = (label, value, title) => value
     ? `<dt>${label}</dt><dd title="${esc(title || value)}">${esc(value)}</dd>` : '';

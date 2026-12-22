@@ -9,12 +9,15 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import batched
+from typing import Literal
 from uuid import UUID
 
 from mantle.auth.principal import background_principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.substrate.paths_protocol import PathLink, PathStore
+
+type Blocked = Literal["refused", "unreachable"]
 
 _LOG = logging.getLogger(__name__)
 _WAITS = tuple(timedelta(seconds=s) for s in (30, 60, 120, 300))
@@ -26,6 +29,7 @@ class _Attempt:
     connection: UUID
     count: int
     due: datetime
+    refused: bool = False
 
 
 class RelayKeeper:
@@ -38,6 +42,13 @@ class RelayKeeper:
         self._locks = locks
         self._attempts: dict[UUID, _Attempt] = {}
         self._idle: dict[UUID, tuple[frozenset[UUID], datetime]] = {}
+
+    def blocked(self, link: UUID) -> Blocked | None:
+        """Why a link stays down: the relay said no, or the target never came through."""
+        last = self._attempts.get(link)
+        if last is None:
+            return None
+        return "refused" if last.refused else "unreachable" if last.count > 1 else None
 
     async def tick(self, store: PathStore) -> None:
         owners: dict[UUID, dict[UUID, UUID]] = {}
@@ -86,6 +97,8 @@ class RelayKeeper:
         if lock.locked():
             return  # The owner is working on this link right now.
         count = last.count if last else 0
+        refused = False
+        outcome = "unavailable"
         async with lock:
             try:
                 reply = await self._links.invoke(
@@ -96,9 +109,13 @@ class RelayKeeper:
                     run_id=self._ids(),
                     timeout_s=15,
                 )
-                if not reply.ok:
-                    count = len(_WAITS)  # Refused locally; only the relay's owner can change that.
+                code = reply.error.code.value if reply.error else "failed"
+                refused = not reply.ok and code == "forbidden"
+                outcome = "opened" if reply.ok else code
             except (TimeoutError, DeviceUnavailable):
                 pass
-        wait = _WAITS[min(count, len(_WAITS) - 1)]
-        self._attempts[row.id] = _Attempt(connection, count + 1, self._clock.now() + wait)
+        _LOG.info("Relay link %s reopening: %s", row.id, outcome)
+        # Only the relay's owner can change a refusal, so there is no hurry to ask again.
+        wait = _WAITS[-1 if refused else min(count, len(_WAITS) - 1)]
+        due = self._clock.now() + wait
+        self._attempts[row.id] = _Attempt(connection, count + 1, due, refused)

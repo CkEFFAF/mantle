@@ -44,6 +44,7 @@ async def test_offline_target_is_reopened_and_retried_with_growing_waits():
         run_id=UUID(int=86),
         timeout_s=15,
     )
+    assert keeper.blocked(LINK.id) is None
     for number, wait in enumerate((30, 60, 120, 300, 300), start=1):
         clock.advance(timedelta(seconds=wait - 1))
         await keeper.tick(store)
@@ -51,6 +52,7 @@ async def test_offline_target_is_reopened_and_retried_with_growing_waits():
         clock.advance(timedelta(seconds=1))
         await keeper.tick(store)
         assert links.invoke.await_count == number + 1
+        assert keeper.blocked(LINK.id) == "unreachable"
 
 
 async def test_relay_coming_back_is_retried_at_once():
@@ -100,6 +102,7 @@ async def test_local_refusal_waits_five_minutes():
         ok=False, error=ErrorPayload(code="forbidden", message="no")
     )
     await keeper.tick(store)
+    assert keeper.blocked(LINK.id) == "refused"
     clock.advance(timedelta(seconds=299))
     await keeper.tick(store)
     assert links.invoke.await_count == 1

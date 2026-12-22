@@ -288,6 +288,7 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
         async def sample_routes() -> None:
             sampler = PathSampler(links, clock, ids, app.state.path_locks)
             keeper = RelayKeeper(links, clock, ids, app.state.path_locks)
+            app.state.relay_keeper = keeper
             while True:
                 await asyncio.sleep(10)
                 try:

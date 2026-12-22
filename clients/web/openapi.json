@@ -2693,6 +2693,13 @@
         "title": "BlockReply",
         "type": "object"
       },
+      "Blocked": {
+        "enum": [
+          "refused",
+          "unreachable"
+        ],
+        "type": "string"
+      },
       "BlocksReply": {
         "additionalProperties": false,
         "properties": {
@@ -16595,6 +16602,16 @@
               }
             ],
             "title": "Bandwidth Mbps"
+          },
+          "blocked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Blocked"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "created_at": {
             "format": "date-time",

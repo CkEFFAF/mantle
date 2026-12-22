@@ -22,6 +22,7 @@ from mantle.substrate.paths_protocol import LinkConflict, LinkMissing, LinkStatu
 
 from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database
 from ..device_work import LinkBridge, bridge
+from ..relay_keeper import Blocked, RelayKeeper
 from .devices import enrollment_service
 
 router = APIRouter(prefix="/v1/devices", tags=["network"])
@@ -46,6 +47,7 @@ class LinkView(BaseModel):
     last_probe_at: datetime | None
     rtt_ms: float | None
     bandwidth_mbps: float | None
+    blocked: Blocked | None = None
 
 
 class NodeView(BaseModel):
@@ -182,7 +184,12 @@ def topology(
         and links
         and links.confirmed(ctx.user_id, r.from_device, r.to_device, r.id, r.last_probe_at)
     }
-    return _graph(views, rows, verified)
+    graph = _graph(views, rows, verified)
+    keeper: RelayKeeper | None = getattr(request.app.state, "relay_keeper", None)
+    for link in graph.links:
+        if keeper and link.status == "unavailable":
+            link.blocked = keeper.blocked(link.id)
+    return graph
 
 
 @router.post("/{device_id}/links", status_code=201, openapi_extra=_WRITE)

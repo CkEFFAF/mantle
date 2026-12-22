@@ -10041,6 +10041,8 @@ export interface components {
             /** Translation */
             translation?: string | null;
         };
+        /** @enum {string} */
+        Blocked: "refused" | "unreachable";
         /** BlocksReply */
         BlocksReply: {
             /** Items */
@@ -14979,6 +14981,7 @@ export interface components {
             alias: string;
             /** Bandwidth Mbps */
             bandwidth_mbps: number | null;
+            blocked?: components["schemas"]["Blocked"] | null;
             /**
              * Created At
              * Format: date-time
