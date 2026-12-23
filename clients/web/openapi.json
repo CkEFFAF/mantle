@@ -7798,7 +7798,7 @@
         "additionalProperties": false,
         "properties": {
           "kind": {
-            "$ref": "#/components/schemas/RefKind"
+            "$ref": "#/components/schemas/mantle__substrate__refs_protocol__RefKind"
           },
           "scope": {
             "maxLength": 1024,
@@ -12042,6 +12042,41 @@
           "source_id"
         ],
         "title": "EvidenceReply",
+        "type": "object"
+      },
+      "ExcerptReply": {
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "page",
+          "kind",
+          "label"
+        ],
+        "title": "ExcerptReply",
         "type": "object"
       },
       "ExcerptSelection": {
@@ -22376,6 +22411,178 @@
         "title": "NotifyNode",
         "type": "object"
       },
+      "ObjectCard": {
+        "properties": {
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "facts": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Facts",
+            "type": "object"
+          },
+          "into": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectRelation"
+            },
+            "title": "Into",
+            "type": "array"
+          },
+          "object": {
+            "$ref": "#/components/schemas/ObjectReply"
+          },
+          "out": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectRelation"
+            },
+            "title": "Out",
+            "type": "array"
+          }
+        },
+        "required": [
+          "object",
+          "body",
+          "facts",
+          "out",
+          "into"
+        ],
+        "title": "ObjectCard",
+        "type": "object"
+      },
+      "ObjectRelation": {
+        "properties": {
+          "anchor": {
+            "title": "Anchor",
+            "type": "string"
+          },
+          "object": {
+            "$ref": "#/components/schemas/ObjectReply"
+          },
+          "rel": {
+            "title": "Rel",
+            "type": "string"
+          }
+        },
+        "required": [
+          "object",
+          "rel",
+          "anchor"
+        ],
+        "title": "ObjectRelation",
+        "type": "object"
+      },
+      "ObjectReply": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/mantle__substrate__research_refs_protocol__RefKind"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "ref",
+          "title",
+          "status",
+          "summary",
+          "updated_at"
+        ],
+        "title": "ObjectReply",
+        "type": "object"
+      },
+      "ObjectResolve": {
+        "additionalProperties": false,
+        "properties": {
+          "refs": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Refs",
+            "type": "array"
+          },
+          "scope": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "refs"
+        ],
+        "title": "ObjectResolve",
+        "type": "object"
+      },
+      "ObjectSearch": {
+        "additionalProperties": false,
+        "properties": {
+          "kinds": {
+            "items": {
+              "$ref": "#/components/schemas/mantle__substrate__research_refs_protocol__RefKind"
+            },
+            "maxItems": 11,
+            "title": "Kinds",
+            "type": "array"
+          },
+          "q": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Q",
+            "type": "string"
+          },
+          "scope": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope"
+        ],
+        "title": "ObjectSearch",
+        "type": "object"
+      },
       "OfficeLaunch": {
         "properties": {
           "access_token": {
@@ -26510,15 +26717,6 @@
       "RefId": {
         "type": "string"
       },
-      "RefKind": {
-        "enum": [
-          "record",
-          "memory",
-          "scope",
-          "url"
-        ],
-        "type": "string"
-      },
       "RefReply": {
         "properties": {
           "created_at": {
@@ -26537,7 +26735,7 @@
             "type": "string"
           },
           "kind": {
-            "$ref": "#/components/schemas/RefKind"
+            "$ref": "#/components/schemas/mantle__substrate__refs_protocol__RefKind"
           },
           "scope_id": {
             "title": "Scope Id",
@@ -27725,6 +27923,41 @@
           "config"
         ],
         "title": "ResolveReply",
+        "type": "object"
+      },
+      "ResolvedObject": {
+        "properties": {
+          "excerpt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExcerptReply"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "object": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObjectReply"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "object",
+          "excerpt"
+        ],
+        "title": "ResolvedObject",
         "type": "object"
       },
       "ResolvedRef": {
@@ -40908,6 +41141,31 @@
         ],
         "title": "Predicate",
         "type": "object"
+      },
+      "mantle__substrate__refs_protocol__RefKind": {
+        "enum": [
+          "record",
+          "memory",
+          "scope",
+          "url"
+        ],
+        "type": "string"
+      },
+      "mantle__substrate__research_refs_protocol__RefKind": {
+        "enum": [
+          "idea",
+          "variant",
+          "finding",
+          "claim",
+          "doc",
+          "baseline",
+          "snapshot",
+          "board",
+          "report",
+          "run",
+          "paper"
+        ],
+        "type": "string"
       },
       "mantle__substrate__research_runs_protocol__Outcome": {
         "enum": [
@@ -94167,6 +94425,267 @@
           "research"
         ],
         "x-mantle-idempotent": false
+      }
+    },
+    "/v1/research/refs/resolve": {
+      "post": {
+        "description": "What ``[[...]]`` stands for, in the order asked.",
+        "operationId": "resolve_objects_v1_research_refs_resolve_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObjectResolve"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ResolvedObject"
+                  },
+                  "title": "Response Resolve Objects V1 Research Refs Resolve Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Resolve Objects",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/research/refs/search": {
+      "post": {
+        "description": "Up to 30 objects of the project, papers included; the latest first when nothing is typed.",
+        "operationId": "search_objects_v1_research_refs_search_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObjectSearch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ObjectReply"
+                  },
+                  "title": "Response Search Objects V1 Research Refs Search Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Search Objects",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/research/refs/{kind}/{object_id}": {
+      "get": {
+        "description": "One object with what it refers to and what refers to it.",
+        "operationId": "object_card_v1_research_refs__kind___object_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "idea",
+                "variant",
+                "finding",
+                "claim",
+                "doc",
+                "baseline",
+                "snapshot",
+                "board",
+                "report",
+                "run",
+                "paper"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "object_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Object Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": true,
+            "schema": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "title": "Scope",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObjectCard"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Object Card",
+        "tags": [
+          "research"
+        ]
       }
     },
     "/v1/research/reminders": {

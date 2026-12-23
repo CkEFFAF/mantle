@@ -11,7 +11,7 @@ from mantle.core.tenancy import TenantContext
 from .protocol import UnitOfWork
 from .research_protocol import InvalidResearch, ResearchNotFound, check_scope
 
-SEARCH_KINDS = ("idea", "variant", "finding", "claim", "doc")
+SEARCH_KINDS = ("idea", "variant", "finding", "claim", "doc", "paper")
 LINK_KINDS = (*SEARCH_KINDS, "run", "baseline", "board", "snapshot", "report", "queue_item")
 LIMIT = 30
 # Also used by PostgreSQL before searching, so the query cannot probe a hidden field.

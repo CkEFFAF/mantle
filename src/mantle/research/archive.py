@@ -6,7 +6,6 @@ loop. Deriving copies the parent's config and code refs unless given. Structural
 save). Manual links are the only ones a person can delete.
 """
 
-import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -24,19 +23,7 @@ from mantle.substrate.research_protocol import (
     Variant,
     check_scope,
 )
-
-MENTION = re.compile(r"\[\[([^\[\]\n]{1,120})\]\]")
-CODE = re.compile(r"([FCBTGDM])-(\d{1,4})")
-RUN = re.compile(r"r-(\d{1,8})")
-_CODE_KIND = {
-    "F": "finding",
-    "C": "claim",
-    "B": "baseline",
-    "T": "doc",
-    "G": "board",
-    "D": "doc",
-    "M": "message",
-}
+from mantle.substrate.research_refs_protocol import refs_in
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,15 +36,6 @@ class Backlinks:
 class Tree:
     idea: Idea
     variants: list[Variant]
-
-
-def mentions(text: str) -> list[str]:
-    seen: list[str] = []
-    for match in MENTION.finditer(text):
-        ref = match.group(1).strip()
-        if ref and ref not in seen:
-            seen.append(ref)
-    return seen[:64]
 
 
 def _matches(q: str, idea: Idea, variants: list[Variant]) -> bool:
@@ -251,38 +229,33 @@ class Archive:
             if link.origin == "mention":
                 await self.store.delete_link(ctx, link.id)
         made: list[Link] = []
-        for ref in mentions(text):
-            code, run = CODE.fullmatch(ref), RUN.fullmatch(ref)
-            if code:
-                made.append(
-                    await self.link(
-                        ctx,
-                        src_kind,
-                        src_id,
-                        _CODE_KIND[code.group(1)],
-                        "mentions",
-                        dst_key=f"{scope_id}#{ref}"[:400],
-                        origin="mention",
-                    )
-                )
-            elif run:
-                made.append(
-                    await self.link(
-                        ctx, src_kind, src_id, "run", "mentions", dst_key=ref, origin="mention"
-                    )
-                )
-            else:
+        for ref in refs_in(text):
+            if ref.kind in ("idea", "variant"):
                 try:
-                    idea, variant = await self.resolve(ctx, ref, scope_id)
+                    idea, variant = await self.resolve(ctx, ref.raw, scope_id)
                 except ResearchNotFound:
                     continue
-                kind, target = ("variant", variant.id) if variant else ("idea", idea.id)
-                if target != src_id:
-                    made.append(
-                        await self.link(
-                            ctx, src_kind, src_id, kind, "mentions", dst_id=target, origin="mention"
-                        )
-                    )
+                target, key = variant.id if variant else idea.id, None
+                if target == src_id:
+                    continue
+            elif ref.id is None:
+                target, key = None, f"{scope_id}#{ref.raw}"[:400]
+            elif ref.anchor:
+                target, key = None, f"{ref.id}#{ref.anchor}"
+            else:
+                target, key = ref.id, None
+            made.append(
+                await self.link(
+                    ctx,
+                    src_kind,
+                    src_id,
+                    ref.kind,
+                    "mentions",
+                    dst_id=target,
+                    dst_key=key,
+                    origin="mention",
+                )
+            )
         return made
 
     async def link(

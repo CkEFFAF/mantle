@@ -55,7 +55,9 @@ _LIBRARY_PAPER = """
     FOR SHARE
 """
 _RECORD_PAPER = """
-    SELECT id FROM public.records WHERE owner_id=$1 AND scope_id=$2 AND id=$3 FOR SHARE
+    SELECT id FROM public.records WHERE owner_id=$1 AND scope_id=$2 AND id=$3
+    UNION ALL SELECT id FROM public.papers
+    WHERE owner_id=$1 AND (scope_id IS NULL OR scope_id=$2) AND id=$3
 """
 _C_LOCK = _C_GET + " FOR NO KEY UPDATE"
 _C_NEW = (

@@ -7798,6 +7798,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/research/refs/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve Objects
+         * @description What ``[[...]]`` stands for, in the order asked.
+         */
+        post: operations["resolve_objects_v1_research_refs_resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/research/refs/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Search Objects
+         * @description Up to 30 objects of the project, papers included; the latest first when nothing is typed.
+         */
+        post: operations["search_objects_v1_research_refs_search_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/research/refs/{kind}/{object_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Object Card
+         * @description One object with what it refers to and what refers to it.
+         */
+        get: operations["object_card_v1_research_refs__kind___object_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/research/reminders": {
         parameters: {
             query?: never;
@@ -12604,7 +12664,7 @@ export interface components {
         };
         /** CreateRef */
         CreateRef: {
-            kind: components["schemas"]["RefKind"];
+            kind: components["schemas"]["mantle__substrate__refs_protocol__RefKind"];
             /** Scope */
             scope: string;
             /** Target */
@@ -14170,6 +14230,17 @@ export interface components {
             quote: string;
             /** Source Id */
             source_id: string | null;
+        };
+        /** ExcerptReply */
+        ExcerptReply: {
+            /** Kind */
+            kind: string;
+            /** Label */
+            label: string;
+            /** Page */
+            page: number | null;
+            /** Text */
+            text: string;
         };
         /**
          * ExcerptSelection
@@ -17752,6 +17823,66 @@ export interface components {
             /** Text */
             text: string;
         };
+        /** ObjectCard */
+        ObjectCard: {
+            /** Body */
+            body: string;
+            /** Facts */
+            facts: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /** Into */
+            into: components["schemas"]["ObjectRelation"][];
+            object: components["schemas"]["ObjectReply"];
+            /** Out */
+            out: components["schemas"]["ObjectRelation"][];
+        };
+        /** ObjectRelation */
+        ObjectRelation: {
+            /** Anchor */
+            anchor: string;
+            object: components["schemas"]["ObjectReply"];
+            /** Rel */
+            rel: string;
+        };
+        /** ObjectReply */
+        ObjectReply: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            kind: components["schemas"]["mantle__substrate__research_refs_protocol__RefKind"];
+            /** Ref */
+            ref: string;
+            /** Status */
+            status: string;
+            /** Summary */
+            summary: string;
+            /** Title */
+            title: string;
+            /** Updated At */
+            updated_at: string | null;
+        };
+        /** ObjectResolve */
+        ObjectResolve: {
+            /** Refs */
+            refs: string[];
+            /** Scope */
+            scope: string;
+        };
+        /** ObjectSearch */
+        ObjectSearch: {
+            /** Kinds */
+            kinds?: components["schemas"]["mantle__substrate__research_refs_protocol__RefKind"][];
+            /**
+             * Q
+             * @default
+             */
+            q: string;
+            /** Scope */
+            scope: string;
+        };
         /** OfficeLaunch */
         OfficeLaunch: {
             /** Access Token */
@@ -19163,8 +19294,6 @@ export interface components {
             task_id: string;
         };
         RefId: string;
-        /** @enum {string} */
-        RefKind: "record" | "memory" | "scope" | "url";
         /** RefReply */
         RefReply: {
             /**
@@ -19182,7 +19311,7 @@ export interface components {
              * Format: uuid
              */
             id: string;
-            kind: components["schemas"]["RefKind"];
+            kind: components["schemas"]["mantle__substrate__refs_protocol__RefKind"];
             /** Scope Id */
             scope_id: string;
             /** Snapshot */
@@ -19597,6 +19726,13 @@ export interface components {
             idea_id: string;
             /** Variant Id */
             variant_id: string | null;
+        };
+        /** ResolvedObject */
+        ResolvedObject: {
+            excerpt: components["schemas"]["ExcerptReply"] | null;
+            object: components["schemas"]["ObjectReply"] | null;
+            /** Ref */
+            ref: string;
         };
         /** ResolvedRef */
         ResolvedRef: {
@@ -24081,6 +24217,10 @@ export interface components {
             /** Value */
             value?: components["schemas"]["Scalar"] | components["schemas"]["Scalar"][];
         };
+        /** @enum {string} */
+        mantle__substrate__refs_protocol__RefKind: "record" | "memory" | "scope" | "url";
+        /** @enum {string} */
+        mantle__substrate__research_refs_protocol__RefKind: "idea" | "variant" | "finding" | "claim" | "doc" | "baseline" | "snapshot" | "board" | "report" | "run" | "paper";
         /** @enum {string} */
         mantle__substrate__research_runs_protocol__Outcome: "poor" | "invalid";
         /** @enum {string} */
@@ -64770,6 +64910,187 @@ export interface operations {
                 };
             };
             /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    resolve_objects_v1_research_refs_resolve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ObjectResolve"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResolvedObject"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    search_objects_v1_research_refs_search_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ObjectSearch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObjectReply"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    object_card_v1_research_refs__kind___object_id__get: {
+        parameters: {
+            query: {
+                scope: string;
+            };
+            header?: never;
+            path: {
+                kind: "idea" | "variant" | "finding" | "claim" | "doc" | "baseline" | "snapshot" | "board" | "report" | "run" | "paper";
+                object_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObjectCard"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
             422: {
                 headers: {
                     [name: string]: unknown;
