@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import timedelta
 from itertools import count
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
 import pytest
@@ -23,6 +24,7 @@ from mantle.gateway.app import create_app
 from mantle.gateway.memory_writes import memory_writer_store, register_memory_writer
 from mantle.gateway.model_router import RouterCaller
 from mantle.memory.episodes import IDLE_FOR
+from mantle.models.embedding import EmbeddingNotConfigured
 from mantle.ops.jobs import Worker
 from mantle.runtime.model import ModelCall, ModelPiece, ModelReply
 from mantle.substrate.conversations import PostgresConversationStore
@@ -215,7 +217,7 @@ async def test_writer_routes_a_leased_batch_and_resolves_a_question(
         Settings(features=frozenset({"m1", "m2", "m3"})), ids=lambda: UUID(int=next(sequence))
     )
     app.state.conversation_clock = clock
-    app.state.model_router = object()
+    app.state.model_router = Mock(embed=AsyncMock(side_effect=EmbeddingNotConfigured))
     writer = memory_writer_store(app, episode_db)
     queue = PostgresJobQueue(episode_db, kinds=(WRITE_MEMORY,))
     (first_job,) = await queue.claim("background", 1, 30, clock.now())

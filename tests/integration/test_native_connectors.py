@@ -21,6 +21,7 @@ from mantle.fabric.connector_catalog import discover_tools
 from mantle.gateway.connector_calls import ConnectorCalls, usage_budget
 from mantle.gateway.model_router import RouterCaller
 from mantle.gateway.supervision import _supervisor
+from mantle.models.embedding import EmbeddingNotConfigured
 from mantle.runtime.agent import AgentRuntime, RunHandle
 from mantle.runtime.fakes import ScriptedModel
 from mantle.runtime.model import CallRef, ModelPiece, ModelReply
@@ -326,6 +327,7 @@ async def test_gateway_approval_wake_and_isolated_read(
     peer = state.connector_transport = Peer()
     state.model_router = AsyncMock()
     state.model_router.context_budget.return_value = ((32768,), 3.0)
+    state.model_router.embed.side_effect = EmbeddingNotConfigured
     chat, extraction = [], []
 
     async def stream(self, ctx, call):

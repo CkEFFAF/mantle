@@ -33,6 +33,7 @@ APP_ADMIN_FUNCTIONS = {
     "due_memory_maintenance",
     "research_report_projects",
     "defer_episode_job",
+    "embedding_accounts_exist",
     "settle_memory_write",
     "clear_finished_summary_job",
     "complete_job",

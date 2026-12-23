@@ -23,6 +23,7 @@ from mantle.fabric.links import DeviceLinks
 from mantle.gateway.connector_calls import ConnectorCalls, usage_budget
 from mantle.gateway.model_router import RouterCaller
 from mantle.gateway.supervision import _supervisor
+from mantle.models.embedding import EmbeddingNotConfigured
 from mantle.runtime.agent import RunHandle
 from mantle.runtime.agent_questions import AgentQuestions
 from mantle.runtime.agent_tools import AgentToolCalls
@@ -404,6 +405,7 @@ async def test_supervisor_acp_connector_wake(
         links.invoke.side_effect = stdio_invoke
     state.model_router = AsyncMock()
     state.model_router.context_budget.return_value = ((32768,), 3.0)
+    state.model_router.embed.side_effect = EmbeddingNotConfigured
     bridge = AsyncMock()
     bridge.devices.return_value = [
         DeviceView(DEVICE, "Laptop", True, frozenset({"acp", "invoke.v1", "call.v1"}))
