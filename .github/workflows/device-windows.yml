@@ -1,0 +1,39 @@
+name: Mantle device client on Windows
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['device/**', 'packages/mantle-protocol/**', '.github/workflows/device-windows.yml']
+  push:
+    paths: ['device/**', 'packages/mantle-protocol/**', '.github/workflows/device-windows.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  device:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.10.9"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: device/uv.lock
+      - name: Run the device tests
+        working-directory: device
+        shell: bash
+        run: |
+          set -o pipefail
+          uv run --locked pytest -q --tb=short --ignore=tests/test_idle.py 2>&1 | tee result.txt
+      - name: Show what failed on the run's summary page
+        if: failure()
+        working-directory: device
+        shell: bash
+        run: |
+          grep -E '^(E  |FAILED|ERROR|tests.*Error)' result.txt | head -45 | split -l 15 --filter='
+            text=$(tr -d "\r" | sed "s/%/%25/g" | awk "{printf \"%s%%0A\", \$0}"); echo "::error::$text"' -

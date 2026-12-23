@@ -5,6 +5,7 @@ import base64
 import hashlib
 import os
 import time
+from pathlib import Path
 
 import pytest
 from mantle_device.files import CHUNK, MAX_TEXT, OperationError, set_allowed, set_excluded
@@ -304,3 +305,17 @@ async def test_a_file_is_deleted_only_while_it_has_the_expected_content(tree, tm
     with pytest.raises(OperationError):
         await ops.run("files.delete", args | {"path": str(outside)}, quiet)
     assert outside.exists()
+
+
+async def test_a_new_device_opens_its_real_home_drives_and_the_folders_between(tmp_path):
+    """What the file panel does first, on the machine the tests run on."""
+    ops = Operations(tmp_path / "config")
+    info = await ops.run("system.info", {}, quiet)
+    home = info["home"]
+    assert info["allowed"]
+    assert any(Path(home).is_relative_to(root) for root in info["allowed"])
+    for path in [*info["allowed"], home, *map(str, Path(home).parents)]:
+        page = await ops.run("files.list", {"path": path, "limit": 500, "links": True}, quiet)
+        assert page["path"] == path
+        names = [row["name"] for row in page["entries"]]
+        assert names == sorted(set(names))
