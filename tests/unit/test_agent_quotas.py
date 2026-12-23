@@ -10,7 +10,13 @@ import pytest
 from mantle_protocol import ErrorCode, ErrorPayload, ResultPayload
 
 from mantle.fabric.links import DeviceUnavailable
-from mantle.gateway.agent_quotas import QuotaReader, minutes, usual_folder
+from mantle.gateway.agent_quotas import (
+    QUOTA_FEATURE,
+    QuotaReader,
+    minutes,
+    plan_used_up,
+    usual_folder,
+)
 
 NOW = datetime(2026, 12, 22, tzinfo=UTC)
 OWNER, DEVICE = UUID(int=1), UUID(int=2)
@@ -130,3 +136,67 @@ async def test_the_agent_is_told_where_it_usually_works(parts: Parts) -> None:
     )
     await reader.read(OWNER, DEVICE, "codex-local", folder=folder)
     assert links.asked == [("agent.quota", {"agent": "codex-local", "cwd": "c:/work/bot"})]
+
+
+def plan(state: str = "exhausted", pool: str = "plan", **meter: Any) -> dict[str, Any]:
+    full = {"label": "5-hour limit", "window": "PT5H", "usedPercent": 100, "resetsAt": RESET}
+    meters = [{**full, "status": "exceeded", **meter}, {"label": "Weekly", "usedPercent": 40}]
+    return {"id": pool, "label": "Plan", "state": state, "meters": meters}
+
+
+CREDITS = {"id": "credits", "label": "Credits", "meters": []}
+
+
+@pytest.mark.parametrize(
+    ("pools", "gone"),
+    [
+        ([plan()], True),
+        ([plan(pool="codex")], True),
+        ([plan(state="")], True),  # An older Codex marks only the full window.
+        ([plan(resetsAt=None)], True),
+        ([plan(), {**CREDITS, "state": "exhausted"}], True),
+        ([plan(), {**CREDITS, "state": "available"}], False),
+        ([plan(state="available")], False),
+        ([plan(state="", status="warning")], False),
+        ([plan(state="available"), plan(pool="seven_day_opus")], False),
+        ([plan(pool="somebody_else")], False),
+        ([plan(resetsAt="2026-12-21T23:00:00Z")], False),  # Already renewed.
+        ([], False),
+    ],
+)
+async def test_only_a_plain_word_from_the_agent_counts_as_used_up(
+    parts: Parts, pools: list[Any], gone: bool
+) -> None:
+    links, _, reader = parts
+    links.answer = {"supported": True, "pools": pools}
+    assert await reader.spent(OWNER, DEVICE, "claude", "/work") is gone
+    assert links.asked == [("agent.quota", {"agent": "claude", "cwd": "/work"})]
+
+
+async def test_a_launch_asks_again_near_the_limit_and_never_trusts_an_old_answer(
+    parts: Parts,
+) -> None:
+    links, clock, reader = parts
+    links.answer = {"supported": True, "pools": [plan()]}
+    assert await reader.spent(OWNER, DEVICE, "claude", "/work")
+    links.answer = {"supported": True, "pools": [plan(state="available", usedPercent=3)]}
+    clock.at += timedelta(seconds=30)  # The limit was lifted meanwhile.
+    assert not await reader.spent(OWNER, DEVICE, "claude", "/work")
+    clock.at += timedelta(seconds=30)  # Far from the limit, a recent answer will do.
+    assert not await reader.spent(OWNER, DEVICE, "claude", "/work")
+    assert len(links.asked) == 2
+    links.answer = {"supported": True, "pools": [plan()]}
+    assert await reader.read(OWNER, DEVICE, "claude", now=True)
+    links.answer = TimeoutError()
+    clock.at += timedelta(seconds=30)
+    assert not await reader.spent(OWNER, DEVICE, "claude", "/work")
+
+
+async def test_a_device_that_cannot_tell_is_not_asked(parts: Parts) -> None:
+    links, clock, _ = parts
+    state = SimpleNamespace(device_clock=clock, device_ids=lambda: OWNER)
+    links.answer = {"supported": True, "pools": [plan()]}
+    for features, asked in ((None, 0), (frozenset({"acp"}), 0), (frozenset({QUOTA_FEATURE}), 1)):
+        links.online = lambda owner, device, features=features: features  # type: ignore[attr-defined]
+        found = await plan_used_up(state, links, OWNER, DEVICE, "claude", "/work")  # type: ignore[arg-type]
+        assert found is bool(asked) and len(links.asked) == asked

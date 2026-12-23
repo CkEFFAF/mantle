@@ -4,7 +4,6 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
-from typing import Literal
 from uuid import UUID
 
 from fastapi import FastAPI
@@ -18,7 +17,7 @@ from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.learning.duties import DUTIES, validate_output
 from mantle.learning.visual_checker import CheckerUnavailable, InvalidVisual, check_frames
 from mantle.learning.visuals import check_visual
-from mantle.runtime.duties import UnavailableBeforeDispatch
+from mantle.runtime.duties import FallbackReason, UnavailableBeforeDispatch
 from mantle.runtime.duty_tools import DutyTools
 from mantle.runtime.permissions import ActionRequest, PermissionEngine, evaluate
 from mantle.runtime.protocol import DeviceOffline
@@ -35,6 +34,7 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 from mantle.substrate.workspaces_protocol import bot_workspace_domains
 
+from .agent_quotas import plan_used_up
 from .routes.agents import Discovery
 
 
@@ -213,11 +213,13 @@ async def run_acp(
         raise PermissionError
     if fallback:
         await verify()
-        reason: Literal["agent_missing", "device_offline"] | None = None
+        reason: FallbackReason | None = None
         if features is None:
             reason = "device_offline"
         elif "agents.v1" in features and await missing_agent(links, ctx, device, agent, ids()):
             reason = "agent_missing"
+        elif await plan_used_up(app.state, links, ctx.user_id, device, agent, cwd):
+            reason = "quota_exhausted"
         if reason is not None:
             enrolled = await PostgresDeviceRegistry(database, events).get(ctx, device)
             if (

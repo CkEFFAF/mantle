@@ -24,9 +24,9 @@ from mantle.substrate.shares_protocol import SharedDevice
 
 from ..agent_quotas import (
     QUOTA_FEATURE,
-    QuotaReader,
     QuotaTrouble,
     QuotaWindow,
+    quota_reader,
     usual_folder,
 )
 from ..authentication import BrowserPrincipal, identity_database
@@ -384,9 +384,7 @@ async def agent_quotas(
     links: DeviceLinks | None = getattr(state, "device_links", None)
     if links is None:
         return AgentQuotas(items=[])
-    reader: QuotaReader | None = getattr(state, "agent_quotas", None)
-    if reader is None:
-        reader = state.agent_quotas = QuotaReader(links, state.device_clock, state.device_ids)
+    reader = quota_reader(state, links)
     tenant = principal.tenant()
     own, _ = await visible_devices(principal, store, shares, state.device_clock.now())
     database = await identity_database(request)

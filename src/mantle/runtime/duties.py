@@ -41,10 +41,13 @@ class Plan:
 type DeviceCall = Callable[[TenantContext, Bot, DutyTask, str], Awaitable[JsonObject]]
 
 
+type FallbackReason = Literal["device_offline", "agent_missing", "quota_exhausted"]
+
+
 class UnavailableBeforeDispatch(DeviceOffline):
     """Only raised after affirmative authorization and before any ACP job was sent."""
 
-    def __init__(self, reason: Literal["device_offline", "agent_missing"]) -> None:
+    def __init__(self, reason: FallbackReason) -> None:
         super().__init__(reason)
         self.reason = reason
 

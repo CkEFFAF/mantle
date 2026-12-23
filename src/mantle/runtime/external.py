@@ -126,6 +126,12 @@ class AgentBrief:
     report_use: Callable[[str], Awaitable[None]] | None = None
 
 
+_WHY_SWITCHED = {
+    "device_offline": "设备离线",
+    "agent_missing": "设备上没有检测到这个 Agent",
+    "quota_exhausted": "本地 Agent 的额度已用完",
+}
+
 type PrepareBriefs = Callable[
     [RunHandle, str, frozenset[UUID] | None], Awaitable[tuple[AgentBrief, AgentBrief | None]]
 ]
@@ -169,18 +175,20 @@ class ExternalRuntime:
         ids: IdSource,
         history: History,
         prepare_briefs: PrepareBriefs | None = None,
-        background: History | None = None,
+        background: Callable[[TenantContext, Task, bool], Awaitable[list[Message]]] | None = None,
         permissions: ToolPermissions | None = None,
         read_external: ReadExternal | None = None,
         ledger: AgentStore | None = None,
         questions: AgentQuestions | None = None,
         agent_tools: "AgentToolCalls | None" = None,
         confirm_absence: Callable[[TenantContext, UUID, str, bool], Awaitable[bool]] | None = None,
+        used_up: Callable[[TenantContext, UUID, str, str], Awaitable[bool]] | None = None,
         resume_mcp: Callable[[TenantContext, UUID, Run, UUID], Awaitable[ToolResult]] | None = None,
     ) -> None:
         self._questions = questions
         self._agent_tools = agent_tools
         self._confirm_absence = confirm_absence
+        self._used_up = used_up
         self._resume_mcp = resume_mcp
         self._ledger = ledger
         self._permissions = permissions
@@ -262,17 +270,7 @@ class ExternalRuntime:
         if _SESSION in handle.run.checkpoint and fits(handle.run.checkpoint):
             return handle.run.checkpoint, handle.task.id
         ctx, task = handle.tenant, handle.task
-        candidates = [task.id]
-        if task.conversation_id is not None:
-            others = await self._tasks.list_tasks(
-                ctx, TaskFilter(bot_id=task.bot_id, conversation_id=task.conversation_id), limit=20
-            )
-            candidates += [
-                other.id
-                for other in others
-                if other.id != task.id and other.conversation_id == task.conversation_id
-            ]
-        for task_id in candidates:
+        for task_id in [task.id, *(other.id for other in await self._others(handle))]:
             for run in reversed(await self._tasks.runs(ctx, task_id)):
                 if _SESSION in run.checkpoint and fits(run.checkpoint):
                     return run.checkpoint, task_id
@@ -344,6 +342,40 @@ class ExternalRuntime:
             return f"{request}\n\nRecent conversation:\n{context}", sources, None
         return request, sources, None
 
+    async def _others(self, handle: RunHandle) -> list[Task]:
+        """This bot's other tasks in the same conversation, newest first."""
+        ctx, task = handle.tenant, handle.task
+        if task.conversation_id is None:
+            return []
+        found = await self._tasks.list_tasks(
+            ctx, TaskFilter(bot_id=task.bot_id, conversation_id=task.conversation_id), limit=20
+        )
+        return [t for t in found if t.id != task.id and t.conversation_id == task.conversation_id]
+
+    async def _unfinished_session(self, handle: RunHandle) -> bool:
+        """An earlier turn of the agent here that did not end well may still matter to it."""
+        if _SESSION in handle.run.checkpoint:
+            return True
+        ended = [handle.task, *await self._others(handle)]
+        for task in ended:
+            if task.id != handle.task.id and task.status == "done":
+                continue
+            for run in await self._tasks.runs(handle.tenant, task.id):
+                if _SESSION in run.checkpoint:
+                    return True
+        return False
+
+    async def _stood_in(self, handle: RunHandle, saved: "_Session | None") -> bool:
+        """Whether the built-in model answered here since the agent's session last ran."""
+        others = await self._others(handle)
+        since = next((t.created_at for t in others if saved and t.id == saved.task_id), None)
+        if saved is not None and saved.task_id == handle.task.id:
+            since = handle.task.created_at
+        return any(
+            "executor_fallback" in t.progress and (since is None or t.created_at >= since)
+            for t in others
+        )
+
     async def _can_switch(
         self,
         handle: RunHandle,
@@ -362,7 +394,7 @@ class ExternalRuntime:
             or handle.task.has_device_job
             or handle.task.trigger_id
             or handle.task.workflow_run_id
-            or await self._session_checkpoint(handle) is not None
+            or await self._unfinished_session(handle)
         ):
             return False
         current = await self._tasks.get_run(ctx, run.id)
@@ -381,7 +413,9 @@ class ExternalRuntime:
         except ToolError:
             return False
         if check.use.explicit:
-            return False
+            # The owner approves each start on the device, so there is no standing grant to
+            # look for. Nothing starts there now, and the owner chose the stand-in beforehand.
+            return True
         return await self._access.use(ctx, device, "agent", cwd, bot.id, consume=False) is not None
 
     async def _switch(
@@ -407,9 +441,10 @@ class ExternalRuntime:
             {**handle.task.progress, "executor_fallback": marker},
             fence=(run, self._clock.now()),
         )
-        why = "设备离线" if reason == "device_offline" else "设备上没有检测到这个 Agent"
         yield RunEvent(
-            "message", f"{why}，已按你的设置切换到服务器模型，可能产生费用。", checkpoint
+            "message",
+            f"{_WHY_SWITCHED[reason]}，已按你的设置切换到服务器模型，可能产生费用。",
+            checkpoint,
         )
         switched = replace(handle, run=replace(run, checkpoint=checkpoint))
         async with aclosing(native.execute(switched)) as generated:
@@ -616,6 +651,19 @@ class ExternalRuntime:
                     return
                 unavailable = True
                 reason = "The local agent is unavailable"
+        if (
+            not unavailable
+            and native is not None
+            and self._used_up is not None
+            and await self._can_switch(handle, device_id, cwd, agent)
+            and await self._used_up(ctx, device_id, agent, cwd)
+            # Asking takes seconds: the grant, the lease and the run are checked again.
+            and await self._can_switch(handle, device_id, cwd, agent)
+        ):
+            async with aclosing(self._switch(handle, "quota_exhausted", native)) as switched:
+                async for switch_event in switched:
+                    yield switch_event
+            return
         if unavailable:
             await self._save_sources(handle, {device_ref})
             yield RunEvent("question", reason, {"wait_on": "device"}, "untrusted", device_source)
@@ -892,7 +940,8 @@ class ExternalRuntime:
                 args["brief"] = initial.text
         if self._background is not None and not scope:
             # After the briefs, so other tasks do not steer what is recalled for this one.
-            around = await self._background(ctx, handle.task)
+            # The agent's session does not hold what the built-in model said in its place.
+            around = await self._background(ctx, handle.task, await self._stood_in(handle, saved))
             blocks = []
             for item in around:
                 ref = (item.references or (f"task:{handle.task.id}",))[0]

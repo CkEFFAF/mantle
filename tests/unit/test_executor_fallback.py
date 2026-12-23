@@ -11,7 +11,7 @@ from mantle.core.fakes import FakeClock
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.runtime.agent import AgentRuntime, RunEvent, RunHandle
-from mantle.runtime.devices import DeviceOffline, DeviceView
+from mantle.runtime.devices import DeviceOffline, DeviceView, InvokeOutcome
 from mantle.runtime.external import ExternalRuntime, RuntimeSelector
 from mantle.runtime.fakes import ScriptedModel
 from mantle.runtime.model import ModelReply
@@ -26,7 +26,7 @@ from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
 from mantle.substrate.device_access_protocol import FolderGrant
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.tasks_fakes import InMemoryTaskStore
-from mantle.substrate.tasks_protocol import TaskDraft
+from mantle.substrate.tasks_protocol import TaskDraft, Transition
 
 ALICE = TenantContext(UUID(int=1001))
 BOT = UUID(int=1002)
@@ -48,6 +48,8 @@ class Case:
     tasks: InMemoryTaskStore
     device: AsyncMock
     probe: AsyncMock
+    used_up: AsyncMock
+    background: AsyncMock
     access: InMemoryDeviceAccessStore
 
     async def run(self) -> list[RunEvent]:
@@ -99,6 +101,8 @@ async def _case(
         DeviceView(LAPTOP, "Laptop", online, frozenset({"invoke.v1", "agents.v1", "acp"}))
     ]
     probe = AsyncMock(return_value=True)
+    used_up = AsyncMock(return_value=False)
+    background = AsyncMock(return_value=[])
     tasks = InMemoryTaskStore(events, lambda ctx, key: (2, "active") if key == BOT else None)
     service = TaskService(tasks, clock, ids)
     task = await service.create(ALICE, TaskDraft(ids(), BOT, "review", {}, conversation_id=ids()))
@@ -128,6 +132,8 @@ async def _case(
             access=access,
             permissions=permissions,
             confirm_absence=probe,
+            used_up=used_up,
+            background=background,
             ledger=ledger,
         )
         if external
@@ -140,6 +146,8 @@ async def _case(
         tasks,
         device,
         probe,
+        used_up,
+        background,
         access,
     )
 
@@ -191,14 +199,14 @@ async def test_home_device_does_not_override_an_explicit_allowlist() -> None:
     case.probe.assert_not_awaited()
 
 
-@pytest.mark.parametrize("reason", ["bound", "grant", "deny", "ask", "external", "policy"])
+@pytest.mark.parametrize("reason", ["bound", "grant", "deny", "external", "policy"])
 async def test_invalid_or_missing_authority_does_not_fall_back(reason: str) -> None:
     case = await _case(
         bound=reason != "bound",
         grant=reason != "grant",
         external=reason != "external",
         policy=reason != "policy",
-        mode=reason if reason in {"ask", "deny"} else "allow",
+        mode="deny" if reason == "deny" else "allow",
     )
     await case.run()
     assert not case.model.calls and not case.device.invoke.await_count
@@ -313,3 +321,87 @@ async def test_switch_does_not_restart_acp_after_a_native_interruption() -> None
     assert events[-1].kind == "done" and len(case.model.calls) == 1
     assert not case.device.invoke.await_count
     case.probe.assert_awaited_once()
+
+
+@pytest.mark.parametrize("grant", [True, False])
+async def test_a_bot_that_asks_before_each_start_still_hands_over(grant: bool) -> None:
+    """The approval is for starting the agent on the device, which does not happen here."""
+    case = await _case(mode="ask", grant=grant)
+    events = await case.run()
+    assert "设备离线" in events[0].text and events[-1].kind == "done"
+    assert len(case.model.calls) == 1 and not case.device.invoke.await_count
+    assert not await case.access.approvals(ALICE)
+
+
+async def test_a_used_up_plan_hands_over_before_anything_starts() -> None:
+    case = await _case(online=True, mode="ask")
+    case.probe.return_value = False  # The agent is there.
+    case.used_up.return_value = True
+    events = await case.run()
+    assert "额度已用完" in events[0].text and "可能产生费用" in events[0].text
+    assert events[-1].kind == "done" and len(case.model.calls) == 1
+    case.used_up.assert_awaited_once_with(ALICE, LAPTOP, "claude", RUNTIME["cwd"])
+    assert not case.device.invoke.await_count and not await case.access.approvals(ALICE)
+    task = await case.tasks.get(ALICE, case.handle.task.id)
+    assert task and isinstance(marker := task.progress["executor_fallback"], dict)
+    assert marker["reason"] == "quota_exhausted"
+
+
+@pytest.mark.parametrize("why", ["quota_left", "waits", "started", "denied", "revoked"])
+async def test_a_used_up_plan_moves_only_untouched_work_the_owner_allowed(why: str) -> None:
+    case = await _case(
+        online=True,
+        spec={**RUNTIME, "fallback": "wait"} if why == "waits" else None,
+        mode="deny" if why == "denied" else "allow",
+    )
+    case.probe.return_value = False
+
+    async def answer(*args: object) -> bool:
+        if why == "revoked":
+            (grant,) = await case.access.grants(ALICE, LAPTOP)
+            await case.access.revoke(ALICE, grant.id)
+        return why != "quota_left"
+
+    case.used_up.side_effect = answer
+    if why == "started":
+        run = replace(case.handle.run, checkpoint={"acp_active_version": 2})
+        case.handle = replace(case.handle, run=run)
+    await case.run()
+    assert not case.model.calls
+    assert case.used_up.await_count == (why in ("quota_left", "revoked"))
+
+
+async def _earlier(case: Case, *, ended: bool, native: bool = False, key: int = 3000) -> None:
+    clock = FakeClock(START)
+    service = TaskService(case.tasks, clock, lambda: UUID(int=key + 1))
+    chat = case.handle.task.conversation_id
+    task = await service.create(
+        ALICE, TaskDraft(UUID(int=key), BOT, "earlier", {}, conversation_id=chat)
+    )
+    (run,) = await case.tasks.runs(ALICE, task.id)
+    held: JsonObject = {"executor_fallback": {"to": "native"}}
+    session: JsonObject = {"acp_session": "earlier", "acp_bot_version": case.handle.bot.version}
+    await case.tasks.checkpoint(
+        ALICE, run.id, held if native else session, held if native else None
+    )
+    if ended:
+        await service.move(ALICE, task.id, Transition("done"))
+
+
+async def test_a_new_message_hands_over_after_the_agents_finished_turns() -> None:
+    case = await _case()
+    await _earlier(case, ended=True)
+    events = await case.run()
+    assert events[-1].kind == "done" and len(case.model.calls) == 1
+
+
+@pytest.mark.parametrize("native", [True, False])
+async def test_the_agent_is_told_what_was_said_in_its_place(native: bool) -> None:
+    case = await _case(online=True, policy=False)
+    await _earlier(case, ended=True)
+    if native:
+        await _earlier(case, ended=True, native=True, key=3100)
+    case.device.invoke.return_value = InvokeOutcome(True, {"text": "back"})
+    await case.run()
+    (call,) = case.background.await_args_list
+    assert call.args == (ALICE, case.handle.task, native)

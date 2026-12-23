@@ -112,6 +112,7 @@ from mantle.substrate.workflows import PostgresWorkflowStore
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from .agent_briefs import AgentBriefs
+from .agent_quotas import plan_used_up
 from .authentication import identity_database
 from .comment_jobs import follow_comments
 from .connector_calls import ConnectorCalls, usage_budget
@@ -911,9 +912,16 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             return False
         return await missing_agent(links, ctx, device, agent, ids())
 
+    async def used_up(ctx: TenantContext, device: UUID, agent: str, cwd: str) -> bool:
+        links = getattr(app.state, "device_links", None)
+        return links is not None and await plan_used_up(
+            app.state, links, ctx.user_id, device, agent, cwd
+        )
+
     external = ExternalRuntime(
         agent_tools=app.state.agent_tool_calls,
         confirm_absence=confirm_absence,
+        used_up=used_up,
         questions=questions,
         resume_mcp=app.state.agent_tool_calls.resume if questions else None,
         ledger=PostgresAgentStore(database)

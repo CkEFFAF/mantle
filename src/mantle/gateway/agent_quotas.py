@@ -10,7 +10,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from mantle_protocol import ErrorPayload
@@ -30,6 +30,12 @@ _FRESH = timedelta(minutes=5)
 _AGAIN = timedelta(seconds=20)
 _KEEP = timedelta(hours=12)
 _TIMEOUT_S = 60.0
+_LAUNCH_WAIT_S = 8.0
+_NEARLY = 80.0
+_PLANS = frozenset({"plan", "codex"})
+"""The pool every turn of Claude Code or Codex draws on. Others limit one model only."""
+_PAID = frozenset({"extra_usage", "credits"})
+"""What the agent goes on with, by itself, once the plan is used up."""
 _DURATION = re.compile(r"P(?:(\d{1,3})W)?(?:(\d{1,3})D)?(?:T(?:(\d{1,4})H)?(?:(\d{1,5})M)?)?")
 
 _REASONS: tuple[tuple[QuotaTrouble, re.Pattern[str]], ...] = (
@@ -67,12 +73,15 @@ class _Meter(BaseModel):
     model_config = ConfigDict(extra="ignore")
     label: str = Field(default="", max_length=80)
     window: str = Field(default="", max_length=80)
+    status: str = Field(default="", max_length=80)
     used_percent: float | None = Field(default=None, alias="usedPercent", ge=0, le=1000)
     resets_at: AwareDatetime | None = Field(default=None, alias="resetsAt")
 
 
 class _Pool(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    id: str = Field(default="", max_length=80)
+    state: str = Field(default="", max_length=20)
     label: str = Field(default="", max_length=80)
     meters: list[_Meter] = Field(default_factory=list, max_length=16)
 
@@ -108,11 +117,32 @@ def windows(report: _Report) -> tuple[QuotaWindow, ...]:
 
 
 @dataclass(frozen=True, slots=True)
+class UsedUp:
+    """The agent said its plan is used up. ``until`` is absent when it gave no reset time."""
+
+    until: datetime | None = None
+
+
+def used_up(report: _Report) -> UsedUp | None:
+    """Only the agent's own clear word counts, never a percentage: an unknown pool, a limit of
+    one model, or credits the agent can still spend all leave it able to work."""
+    plan = next((p for p in report.pools if p.id in _PLANS), None)
+    if plan is None or any(p.id in _PAID and p.state == "available" for p in report.pools):
+        return None
+    full = [m for m in plan.meters if m.status == "exceeded"]
+    if plan.state != "exhausted" and (plan.state or not full):
+        return None
+    resets = [m.resets_at for m in full if m.resets_at is not None]
+    return UsedUp(max(resets) if resets and len(resets) == len(full) else None)
+
+
+@dataclass(frozen=True, slots=True)
 class QuotaReading:
     asked: datetime
     windows: tuple[QuotaWindow, ...] = ()
     taken: datetime | None = None
     trouble: QuotaTrouble | None = None
+    used_up: UsedUp | None = None
 
 
 type _Key = tuple[UUID, str]
@@ -155,7 +185,9 @@ class QuotaReader:
                 report = _Report.model_validate(reply.data)
                 now = self._clock.now()
                 if report.supported:
-                    self._held[key] = QuotaReading(now, windows(report), now)
+                    self._held[key] = QuotaReading(
+                        now, windows(report), now, used_up=used_up(report)
+                    )
                 else:
                     self._held[key] = QuotaReading(now, trouble="unsupported")
                 return
@@ -175,7 +207,7 @@ class QuotaReader:
     def held(self, device: UUID, agent: str) -> QuotaReading | None:
         found = self._held.get((device, agent))
         if found and found.taken and self._clock.now() - found.taken > _KEEP:
-            return replace(found, windows=(), taken=None)
+            return replace(found, windows=(), taken=None, used_up=None)
         return found
 
     def pending(self, device: UUID, agent: str) -> bool:
@@ -202,8 +234,45 @@ class QuotaReader:
             await asyncio.wait({task}, timeout=wait_s)
         return self.held(device, agent)
 
+    async def spent(self, owner: UUID, device: UUID, agent: str, folder: str) -> bool:
+        """Whether the agent has just said that its plan is used up, asked before a launch.
+        No answer in time, or an unclear one, is a no: the agent is then started as usual."""
+        held = self.held(device, agent)
+        near = held is not None and (
+            held.used_up is not None or any(w.used_percent >= _NEARLY for w in held.windows)
+        )
+        found = await self.read(
+            owner, device, agent, now=near, wait_s=_LAUNCH_WAIT_S, folder=folder
+        )
+        now = self._clock.now()
+        return (
+            found is not None
+            and found.trouble is None
+            and found.used_up is not None
+            and found.taken is not None
+            and now - found.taken < _FRESH
+            and (found.used_up.until is None or found.used_up.until > now)
+        )
+
     async def close(self) -> None:
         tasks = list(self._asking.values())
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def quota_reader(state: Any, links: DeviceLinks) -> QuotaReader:
+    """The one reader of this server, so pages and launches share an answer."""
+    reader: QuotaReader | None = getattr(state, "agent_quotas", None)
+    if reader is None:
+        reader = state.agent_quotas = QuotaReader(links, state.device_clock, state.device_ids)
+    return reader
+
+
+async def plan_used_up(
+    state: Any, links: DeviceLinks, owner: UUID, device: UUID, agent: str, folder: str
+) -> bool:
+    features = links.online(owner, device)
+    if features is None or QUOTA_FEATURE not in features:
+        return False
+    return await quota_reader(state, links).spent(owner, device, agent, folder)

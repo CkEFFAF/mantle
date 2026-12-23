@@ -20,7 +20,7 @@ async function ownHosts(API) {
 const modelWhy = {old_client:'设备客户端版本太旧，更新后才能选模型',unsupported:'这个 Agent 不支持选择模型',slow:'Agent 没有及时回应',failed:'没有读取到模型',unreachable:'设备离线，读不到模型列表'};
 const effortNames = {default:'默认',none:'不思考',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'很高',max:'最高'};
 const executionFields = `<div class="aqbox" data-quota-box hidden></div><div class="v5row2" data-models hidden><label class="v5f"><span>模型</span><select class="field" name="agentModel"></select></label><label class="v5f"><span>思考强度</span><select class="field" name="agentEffort"></select></label><small class="muted" data-model-note role="status"></small></div><div class="v5f" data-agent hidden><span>工作目录（在那台设备上）</span><input class="field" name="cwd" autocomplete="off" spellcheck="false" placeholder="/home/me/project 或 D:\\work">
-  <label class="v5ck"><input type="checkbox" name="fallback">设备离线时改用内置模型（计入模型用量）</label></div>`;
+  <label class="v5ck"><input type="checkbox" name="fallback">设备离线或额度用完时改用内置模型（计入模型用量）</label></div>`;
 function executionPicker(target, bot, {agents,hosts}, {API, esc, changed}) {
   const was = bot.runtime?.kind === 'acp' ? bot.runtime : null, mode = target.querySelector('[data-execution]'), more = target.querySelector('[data-agent]');
   const now = was ? was.device_id + '|' + was.agent : 'native';

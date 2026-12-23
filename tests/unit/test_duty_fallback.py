@@ -21,7 +21,7 @@ from tests.unit.test_duty_runner import ME
 from tests.unit.test_duty_runner import duty as duty
 
 
-@pytest.mark.parametrize("reason", ["device_offline", "agent_missing"])
+@pytest.mark.parametrize("reason", ["device_offline", "agent_missing", "quota_exhausted"])
 async def test_explicit_switch_persists_before_charge_and_retries_stay_native(duty, reason):
     runner, bot, pending, plan, model, device = duty
     local = replace(bot, runtime={"kind": "acp", "fallback": "native"})
@@ -189,6 +189,30 @@ async def test_preflight_only_explicitly_offline_or_missing_agent(configured):
     with pytest.raises(UnavailableBeforeDispatch, match="agent_missing"):
         await scenario.run(task)
     assert links.invoke.await_args.args == (OWNER, DEVICE, "agent.catalog", {})
+
+
+@pytest.mark.parametrize("state", ["exhausted", "available"])
+async def test_a_used_up_plan_is_known_before_the_duty_is_sent(configured, state):
+    scenario, task, enrolled, links = configured
+    enrolled.status = "online"
+    links.online.return_value = DutyAgent(AsyncMock()).features | {"agents.v1", "agent.quota.v1"}
+    scenario.app.state.device_clock = scenario.clock
+
+    async def answer(owner, device, op, args, **kwargs):
+        if op == "agent.quota":
+            pool = {"id": "codex", "state": state, "meters": []}
+            return ResultPayload(ok=True, data={"supported": True, "pools": [pool]})
+        if op == "agent.catalog":
+            item = {"adapter": "codex", "tier": "acp", "available": True}
+            return ResultPayload(ok=True, data={"items": [item]})
+        raise DeviceUnavailable
+
+    links.invoke.side_effect = answer
+    with pytest.raises(DeviceOffline) as error:
+        await scenario.run(task)
+    assert isinstance(error.value, UnavailableBeforeDispatch) is (state == "exhausted")
+    sent = [call.args[2] for call in links.invoke.await_args_list]
+    assert sent == ["agent.catalog", "agent.quota", *["agent.run"][: state == "available"]]
 
 
 @pytest.mark.parametrize(

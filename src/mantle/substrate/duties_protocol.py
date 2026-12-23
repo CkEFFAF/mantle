@@ -14,7 +14,7 @@ from .research_events_protocol import FINGERPRINT
 from .research_protocol import InvalidResearch, check_scope
 
 type DutyStatus = Literal["queued", "running", "waiting", "failed", "cancelled", "done"]
-type ExecutionMode = Literal["local_agent", "device_offline", "agent_missing"]
+type ExecutionMode = Literal["local_agent", "device_offline", "agent_missing", "quota_exhausted"]
 type DutyResult = Literal["done", "failed", "waiting"]
 LEASE_TTL = timedelta(hours=24)
 DUTY_RUN = "duty.run"
@@ -174,6 +174,7 @@ def recorded(task: DutyTask, lease_id: UUID, mode: ExecutionMode, now: datetime)
         "local_agent",
         "device_offline",
         "agent_missing",
+        "quota_exhausted",
     ):
         raise DutyConflict
     if task.executor is not None:
