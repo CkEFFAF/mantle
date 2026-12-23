@@ -486,9 +486,38 @@ async def test_an_answer_cut_short_is_a_bounded_failure_not_a_wait(
     monkeypatch.setattr(world.router, "_open", cut)
     with pytest.raises(ProviderRequestError):
         await world.router.complete(ALICE, _route("summarize", background=True))
-    # Room for models that reason before they write.
-    assert asked == [8192]
+    # Room for models that reason before they write, and once more when that was not enough.
+    assert asked == [8192, 32_768]
     assert (await world.router.background_state(ALICE, "summarize")).problem == "incomplete"
+
+
+async def test_a_model_that_only_reasoned_is_asked_again_with_more_room(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_devices(world, monkeypatch)
+    await _profile(world, "summarize", (OPENAI, "sim-chat"))
+    asked: list[int | None] = []
+
+    class Thinker:
+        last_limits = RateLimits()
+
+        async def complete(self, request: ModelRequest) -> ModelResponse:
+            asked.append(request.max_output_tokens)
+            if request.max_output_tokens == 8192:
+                return ModelResponse("", 5, 8192, model="sim-chat", finish_reason="length")
+            return ModelResponse("Done", 5, 15_612, model="sim-chat")
+
+    @asynccontextmanager
+    async def thinker(ctx: TenantContext, account: UUID) -> AsyncIterator[Thinker]:
+        yield Thinker()
+
+    monkeypatch.setattr(world.router, "_open", thinker)
+    for _ in range(2):
+        routed = await world.router.complete(ALICE, _route("summarize", background=True))
+        assert routed.response.content == "Done"
+    # Known by now: the second time starts with the room it needs.
+    assert asked == [8192, 32_768, 32_768]
+    assert (await world.router.background_state(ALICE, "summarize")).problem is None
 
 
 async def test_failover_follows_the_profile_and_records_every_attempt(world: World) -> None:

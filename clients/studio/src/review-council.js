@@ -18,6 +18,7 @@ const css = `
 .rvseat input,.rvseat textarea,.rvseat select,.rvnote{box-sizing:border-box;width:100%;min-width:0;border:1px solid transparent;border-radius:8px;padding:5px 7px;background:transparent;color:inherit;font:inherit;line-height:1.55;resize:none}
 .rvseat input{font-weight:600;font-size:14px}.rvseat textarea{field-sizing:content;min-height:32px}.rvseat select,.rvnote{border-color:var(--line);background:var(--surface)}
 .rvseat :is(input,textarea):hover,.rvseat :is(input,textarea):focus{border-color:var(--line)}
+.rvwho{display:flex;flex-wrap:wrap;gap:6px}.rvwho button{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 10px 4px 5px;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:inherit;font-size:13px;line-height:1.4;text-align:left}.rvwho small{color:var(--muted)}.rvwho [aria-pressed=true]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--surface))}
 .rvkept{display:flex;flex-wrap:wrap;gap:6px}.rvkept>span{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:14px;background:var(--surface);font-size:12.5px}
 .rvkept button{height:26px;padding:0 4px 0 10px;color:inherit}.rvkept button+button{padding:0 8px 0 2px;color:var(--muted)}
 .rvs{display:grid;gap:2px;padding:6px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
@@ -56,31 +57,51 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
     el.setAttribute('aria-label', '审议院');
     el.innerHTML = '<div class="rvb"></div><footer class="rvf" hidden></footer>';
     const main = el.querySelector('.rvb'), foot = el.querySelector('.rvf');
-    let c = null, lenses = [], draft = null, on = null, busy = '', error = '', failed = false, timer = 0, shut = false;
+    let c = null, lenses = [], draft = null, on = null, busy = '', error = '', failed = false, timer = 0, shut = false, typing = false;
     box.classList.add('rv'); box.append(el);
     const mine = () => { if (!kept.has(c.id)) kept.set(c.id, { ticks: new Set(), words: new Map(), edit: new Set(), own: [] }); return kept.get(c.id) };
     const able = () => (LIVE.bots || []).filter(b => b.status === 'active' && b.projects?.includes(scope));
     const opinions = () => c.seats.flatMap(s => s.opinions.map(o => ({ ...o, key: s.id + ':' + o.index, seat: s })));
-    const reading = () => c?.status === 'planning' && !draft || c?.status === 'reviewing';
+    const reading = () => c?.status === 'planning' || c?.status === 'reviewing';
 
     /* ---------- choosing who looks at what ---------- */
-    const fresh = () => { const all = able(), other = all.find(b => b.id !== author) || all[0]; return { lens: '', looks_at: '', why: '', bot_id: other?.id || '' } };
+    // `only`: the Bots picked by hand, none means whoever suits. `own`: written or changed by hand. `set`: its Bot was.
+    const blank = (seats = []) => ({ note: c.note, seats, only: new Set() });
+    const many = id => draft.seats.filter(s => s.bot_id === id).length;
+    const least = ids => ids.reduce((a, b) => many(b) < many(a) ? b : a, ids[0]);
+    const fresh = () => {
+      const all = able().map(b => b.id), others = all.filter(b => b !== author), from = draft?.only.size ? all.filter(b => draft.only.has(b)) : others.length ? others : all;
+      return { lens: '', looks_at: '', why: '', own: true, bot_id: (draft ? least(from) : from[0]) || '' };
+    };
+    // Only the picked Bots read, about equally many viewpoints each; what was set by hand stays.
+    function spread() {
+      const ids = [...draft.only], room = Math.ceil(draft.seats.length / ids.length), kept = new Map(), left = [];
+      if (!ids.length) return;
+      for (const s of [...draft.seats].sort((a, b) => !!b.set - !!a.set)) {
+        const n = kept.get(s.bot_id) || 0;
+        if (draft.only.has(s.bot_id) && (s.set || n < room)) kept.set(s.bot_id, n + 1); else left.push(s);
+      }
+      for (const s of left) { s.bot_id = ids.reduce((a, b) => (kept.get(b) || 0) < (kept.get(a) || 0) ? b : a); s.set = false; kept.set(s.bot_id, (kept.get(s.bot_id) || 0) + 1) }
+    }
     function choose() {
-      const bots = able(), left = lenses.filter(l => !draft.seats.some(s => s.lens === l.lens));
+      const bots = able(), wait = c.status === 'planning', left = lenses.filter(l => !draft.seats.some(s => s.lens === l.lens));
       main.innerHTML = `<div class="rvh"><h3>请谁来看，看什么</h3>${c.status === 'ready' ? '<button class="link" data-rv="replan">重新提视角</button>' : ''}</div>
-        ${c.plan_failed ? '<p class="rvtell">这次没能自动提出视角（模型没有回答）。可以自己写，或重新提一次。</p>' : draft.seats.length ? '<p class="small muted" style="margin:0">按这份内容现提的，可以改、删、加，也可以换 Bot。</p>' : ''}
-        <input class="rvnote" data-rv-note maxlength="1000" placeholder="这次重点看什么（可不填），例如：数字能不能复算" aria-label="这次重点看什么" value="${esc(draft.note)}">
-        ${draft.seats.map((s, i) => `<section class="rvseat" data-seat="${i}"><div><input data-rv-field="lens" maxlength="40" aria-label="视角" placeholder="视角，例如：划分有没有泄漏" value="${esc(s.lens)}">
+        ${wait ? `<div class="rvwait" role="status"><i class="rvspin"></i><div>正在读这份内容，想该从哪些角度看 ${clock(c.updated_at)}<br><small class="muted">想好会自动加到下面。可以先选 Bot、写重点，也可以自己加视角直接开始。</small></div></div>` : ''}
+        ${bots.length ? `<div class="small muted">请哪些 Bot 来看（不选就自动搭配）</div><div class="rvwho" role="group" aria-label="请哪些 Bot 来看">${bots.map(b => `<button id="rv-who-${b.id}" data-rv="who" data-id="${b.id}" aria-pressed="${draft.only.has(b.id)}">${face(b.id)}<span>${esc(b.name)} <small>${esc(runs(b))}${b.id === author ? '（起草者）' : ''}</small></span></button>`).join('')}</div>` : ''}
+        ${wait ? '' : c.plan_failed ? '<p class="rvtell">这次没能自动提出视角（模型没有回答）。可以自己写，或重新提一次。</p>' : draft.seats.length ? '<p class="small muted" style="margin:0">按这份内容现提的，可以改、删、加，也可以换 Bot。</p>' : ''}
+        <input class="rvnote" id="rv-note" data-rv-note maxlength="1000" placeholder="这次重点看什么（可不填），例如：数字能不能复算" aria-label="这次重点看什么" value="${esc(draft.note)}">
+        ${draft.seats.map((s, i) => `<section class="rvseat" data-seat="${i}"><div><input id="rv-lens-${i}" data-rv-field="lens" maxlength="40" aria-label="视角" placeholder="视角，例如：划分有没有泄漏" value="${esc(s.lens)}">
           <button class="link small" data-rv="keep" data-i="${i}" title="以后审别的内容时可以直接选">存下</button><button class="iconbtn" data-rv="drop" data-i="${i}" title="去掉" aria-label="去掉这个视角">${ic('x', 15)}</button></div>
-          <textarea data-rv-field="looks_at" rows="2" maxlength="400" aria-label="具体看什么" placeholder="具体检查什么">${esc(s.looks_at)}</textarea>${s.why ? `<p class="why">${esc(s.why)}</p>` : ''}
+          <textarea id="rv-looks-${i}" data-rv-field="looks_at" rows="2" maxlength="400" aria-label="具体看什么" placeholder="具体检查什么">${esc(s.looks_at)}</textarea>${s.why ? `<p class="why">${esc(s.why)}</p>` : ''}
           <div><select data-rv-field="bot_id" aria-label="由谁来看">${bots.map(b => `<option value="${b.id}"${b.id === s.bot_id ? ' selected' : ''}>${esc(b.name)} · ${esc(runs(b))}${b.id === author ? '（起草者）' : ''}</option>`).join('')}</select></div></section>`).join('')}
         ${draft.seats.length < 8 ? `<div class="rvh"><button class="btn sm2" data-rv="add">${ic('plus', 14)}加一个视角</button></div>` : ''}
         ${left.length ? `<div class="small muted">存下的视角</div><div class="rvkept">${left.map(l => `<span><button data-rv="use" data-id="${l.id}" title="${esc(l.looks_at)}">${esc(l.lens)}</button><button data-rv="forget" data-id="${l.id}" aria-label="删掉存下的「${esc(l.lens)}」">${ic('x', 12)}</button></span>`).join('')}</div>` : ''}
         ${error ? `<p class="rvtell bad" role="alert">${esc(error)}</p>` : ''}`;
       const count = new Map();
       for (const s of draft.seats) count.set(s.bot_id, (count.get(s.bot_id) || 0) + 1);
-      footer(`<span>${bots.length ? draft.seats.length ? `各看各的，共 ${draft.seats.length} 次：${[...count].map(([b, n]) => esc(name(b)) + ' ' + n + ' 次').join('、')}` : '先加一个视角' : '这个项目里没有可用的 Bot'}</span>
-        <button class="btn primary sm2" data-rv="start" ${busy || !draft.seats.length || !bots.length ? 'disabled' : ''}>${busy === 'start' ? '正在开始…' : '开始审议'}</button>`);
+      const idle = draft.seats.length ? bots.filter(b => draft.only.has(b.id) && !count.has(b.id)) : [];
+      footer(`<span>${bots.length ? draft.seats.length ? `各看各的，共 ${draft.seats.length} 次：${[...count].map(([b, n]) => esc(name(b)) + ' ' + n + ' 次').join('、')}${idle.length ? `。${idle.map(b => esc(b.name)).join('、')}还没分到视角，可以再加一个` : ''}` : wait ? '等视角提好，或自己加一个' : '先加一个视角' : '这个项目里没有可用的 Bot'}</span>
+        <button class="btn primary sm2" data-rv="start" ${busy || !draft.seats.length || !bots.length ? 'disabled' : ''}>${busy === 'start' ? '正在开始…' : wait && draft.seats.length ? '不等了，开始审议' : '开始审议'}</button>`);
     }
 
     /* ---------- what they said ---------- */
@@ -125,10 +146,7 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
       if (failed) { main.innerHTML = uiState('error', '审议院没有打开', { action: '<button class="btn sm2" data-rv="load">重试</button>' }); footer('') }
       else if (!c) { main.innerHTML = error ? `<p class="rvtell bad" role="alert">${esc(error)}</p>` : uiState('loading', '正在打开审议院…', { lines: 3 }); footer('') }
       else if (draft) choose();
-      else if (c.status === 'planning') {
-        main.innerHTML = `<div class="rvwait" role="status"><i class="rvspin"></i><div>正在读这份内容，想想该从哪些角度看 ${clock(c.updated_at)}</div></div><div class="rvh"><button class="link" data-rv="self">不等了，自己写视角</button></div>`;
-        footer('');
-      } else review();
+      else review();
       main.scrollTop = at;
       const back = id0 && document.getElementById(id0);
       if (back) { back.focus({ preventScroll: true }); back.setSelectionRange?.(...sel) }
@@ -170,8 +188,16 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
       const before = c;
       c = next;
       if (!next) return;
-      if (next.status === 'ready' && (before?.id !== next.id || before.version !== next.version) || next.status !== 'ready' && next.status !== 'planning') draft = null;
-      if (next.status === 'ready' && !draft) draft = { note: next.note, seats: next.seats.length ? next.seats.map(({ lens, looks_at, why, bot_id }) => ({ lens, looks_at, why, bot_id })) : [fresh()] };
+      if (next.status !== 'ready' && next.status !== 'planning' || before && before.id !== next.id) draft = null;
+      if (next.status === 'planning') draft ||= blank();
+      if (next.status === 'ready' && (!draft || before.version !== next.version)) {
+        // The proposals join what was already picked and written while they were being thought up.
+        draft ||= blank();
+        const own = draft.seats.filter(s => s.own), names = new Set(own.map(s => s.lens.trim()));
+        draft.seats = [...own, ...next.seats.filter(s => !names.has(s.lens)).map(({ lens, looks_at, why, bot_id }) => ({ lens, looks_at, why, bot_id }))].slice(0, 8);
+        if (!draft.seats.length) draft.seats.push(fresh());
+        spread();
+      }
       const keys = new Set(opinions().map(o => o.key)), m = mine();
       for (const key of m.ticks) if (!keys.has(key)) m.ticks.delete(key);
     }
@@ -209,10 +235,10 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
       if (shut || !reading()) return;
       timer = setTimeout(async () => {
         if (!box.isConnected) return close();
-        if (!document.hidden && !busy) {
+        if (!document.hidden && !busy && !typing) {
           try {
             const was = JSON.stringify(c), next = await API.get('/v1/reviews/' + c.id);
-            if (!busy && !shut && next.id === c.id && JSON.stringify(next) !== was) { take(next); paint() }
+            if (!busy && !typing && !shut && next.id === c.id && JSON.stringify(next) !== was) { take(next); paint() }
           } catch { /* The server may be away for a moment. */ }
         }
         follow();
@@ -221,7 +247,8 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
     const ticking = setInterval(() => { for (const t of el.querySelectorAll('[data-rv-from]')) t.textContent = spent(t.dataset.rvFrom) }, 1000);
 
     const act = {
-      load, self: () => { draft = { note: c.note, seats: [fresh()] }; paint() },
+      load,
+      who: b => { const id = b.dataset.id; draft.only.delete(id) || draft.only.add(id); spread(); paint(); document.getElementById('rv-who-' + id)?.focus() },
       add: () => { draft.seats.push(fresh()); paint(); [...main.querySelectorAll('[data-rv-field=lens]')].at(-1)?.focus() },
       drop: b => { draft.seats.splice(b.dataset.i, 1); paint() },
       use: b => { const l = lenses.find(x => x.id === b.dataset.id); if (draft.seats.length < 8) draft.seats.push({ ...fresh(), lens: l.lens, looks_at: l.looks_at }); draft.seats = draft.seats.filter(s => s.lens.trim() || s.looks_at.trim()); paint() },
@@ -231,8 +258,8 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
         try { await API.post('/v1/reviews/lenses', { lens: s.lens, looks_at: s.looks_at }); lenses = (await API.get('/v1/reviews?' + new URLSearchParams({ kind, scope, subject_id: id }))).lenses; toast('已存下，以后可以直接选'); paint() } catch { toast('没有存下，请重试') }
       },
       async forget(b) { try { await API.req('DELETE', '/v1/reviews/lenses/' + b.dataset.id) } catch (e) { if (e.status !== 404) return toast('没有删掉，请重试') } lenses = lenses.filter(l => l.id !== b.dataset.id); paint() },
-      async replan() { const note = draft.note; if (await call('replan', 'replan', { version: c.version, note })) { draft = null; paint(); follow() } },
-      start: () => call('start', 'start', { version: c.version, note: draft.note, seats: draft.seats.map(s => ({ ...s, lens: s.lens.trim(), looks_at: s.looks_at.trim() })) }),
+      async replan() { if (await call('replan', 'replan', { version: c.version, note: draft.note })) { draft.seats = draft.seats.filter(s => s.own && (s.lens.trim() || s.looks_at.trim())); paint() } },
+      start: () => call('start', 'start', { version: c.version, note: draft.note, seats: draft.seats.map(s => ({ lens: s.lens.trim(), looks_at: s.looks_at.trim(), why: s.why, bot_id: s.bot_id })) }),
       stop: () => call('stop', 'stop', { version: c.version }),
       retry: b => call('retry', `seats/${b.dataset.id}/retry`),
       async again() {
@@ -267,16 +294,19 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
     el.addEventListener('change', e => {
       const o = e.target.closest('.rvo'), d = e.target.dataset;
       if (o && e.target.type === 'checkbox') { const t = mine().ticks; e.target.checked ? t.add(o.dataset.key) : t.delete(o.dataset.key); paint() }
-      else if (d.rvField === 'bot_id') { draft.seats[e.target.closest('[data-seat]').dataset.seat].bot_id = e.target.value; paint() }
+      else if (d.rvField === 'bot_id') { const s = draft.seats[e.target.closest('[data-seat]').dataset.seat]; s.bot_id = e.target.value; s.set = true; if (draft.only.size) draft.only.add(s.bot_id); paint() }
       else if (d.rvOwn !== undefined) paint();
     });
     el.addEventListener('input', e => {
       const d = e.target.dataset;
-      if (d.rvField) draft.seats[e.target.closest('[data-seat]').dataset.seat][d.rvField] = e.target.value;
+      if (d.rvField) Object.assign(draft.seats[e.target.closest('[data-seat]').dataset.seat], { [d.rvField]: e.target.value, ...(d.rvField === 'bot_id' ? {} : { own: true }) });
       else if (d.rvNote !== undefined) draft.note = e.target.value;
       else if (d.rvWords) mine().words.set(d.rvWords, e.target.value);
       else if (d.rvOwn !== undefined) { const before = mine().own[d.rvOwn].trim(); mine().own[d.rvOwn] = e.target.value; if (!before !== !e.target.value.trim()) paint() }
     });
+    // Repainting in the middle of a Chinese word would lose it.
+    el.addEventListener('compositionstart', () => { typing = true });
+    el.addEventListener('compositionend', () => { typing = false });
     function close() {
       shut = true; clearTimeout(timer); clearInterval(ticking);
       for (const key of ['rv-all', 'rv-on']) window.CSS?.highlights?.delete(key);
