@@ -191,13 +191,13 @@ _OWNER_WAITS = """
     )
 """
 _CHAT_WORK = """
-    SELECT r.task_id, r.id, COALESCE(
+    SELECT r.task_id, r.id, r.started_at, COALESCE(
         array_agg(s.message_id ORDER BY s.created_at, s.id)
           FILTER (WHERE s.message_id IS NOT NULL AND s.delivered_at IS NULL), '{}'
     ) AS unread
     FROM public.runs AS r LEFT JOIN public.steering_messages AS s ON s.run_id = r.id
     WHERE r.task_id = ANY($1::uuid[]) AND r.status IN ('running', 'waiting')
-    GROUP BY r.task_id, r.id
+    GROUP BY r.task_id, r.id, r.started_at
 """
 
 
@@ -770,6 +770,7 @@ class PostgresTaskStore:
                 task,
                 runs[task.id]["id"] if task.id in runs else None,
                 tuple(runs[task.id]["unread"]) if task.id in runs else (),
+                runs[task.id]["started_at"] if task.id in runs else None,
             )
             for task in sorted(tasks, key=lambda task: (task.created_at, task.id))
         ]

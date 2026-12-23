@@ -303,6 +303,7 @@ class ChatWork:
     task: Task
     run_id: UUID | None
     unread: tuple[UUID, ...] = ()
+    started_at: datetime | None = None
 
 
 def task_event(ctx: TenantContext, task: Task, event_type: str) -> EventDraft:

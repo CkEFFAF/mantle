@@ -5294,6 +5294,18 @@
             ],
             "title": "Run Id"
           },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
           "status": {
             "$ref": "#/components/schemas/TaskStatus"
           },
@@ -5332,6 +5344,7 @@
           "status",
           "waiting_on",
           "run_id",
+          "started_at",
           "unread"
         ],
         "title": "ChatWorkReply",

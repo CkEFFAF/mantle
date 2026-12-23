@@ -994,6 +994,7 @@ async def test_speaking_up_and_stopping_reach_a_bot_that_is_thinking(
         await until(thinking)
         (row,) = await work()
         assert (row["status"], row["bot_id"], row["unread"]) == ("running", made["id"], [])
+        assert row["started_at"]
         added = await say("只写三点")
 
         async def finished() -> bool:

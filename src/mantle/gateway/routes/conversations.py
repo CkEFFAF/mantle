@@ -146,6 +146,7 @@ class ChatWorkReply(BaseModel):
     status: TaskStatus
     waiting_on: WaitingOn | None
     run_id: UUID | None
+    started_at: datetime | None
     unread: list[UUID]
 
 
@@ -532,6 +533,7 @@ async def list_work(
             status=row.task.status,
             waiting_on=row.task.waiting_on,
             run_id=row.run_id,
+            started_at=row.started_at,
             unread=list(row.unread),
         )
         for row in rows

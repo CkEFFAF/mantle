@@ -617,5 +617,9 @@ class InMemoryTaskStore:
                     s.message_id for s in self._untaken(ctx, run.id) if s.message_id is not None
                 )
             )
-            found.append(ChatWork(task, None if run is None else run.id, unread))
+            found.append(
+                ChatWork(task, run.id, unread, run.started_at)
+                if run is not None
+                else ChatWork(task, None)
+            )
         return sorted(found, key=lambda work: (work.task.created_at, work.task.id))

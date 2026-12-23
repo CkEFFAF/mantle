@@ -37,6 +37,7 @@ const messages = { [group]: [
 const draft = (n, name) => ({ id: id(n), scope_id: spaces[0].hub_id, bot_id: bots[1].id, run_id: id(400), tool: 'research.doc.draft', created_at: at(20), status: 'pending', version: 1, decided_at: null,
   proposal: { kind: 'domain', name, summary: '类别、谓词与划分的统计 <img src=x>', text: '# ' + name + '\n\n设备上没有 /SSG。\n\n<img src=x onerror=alert(1)>\n\n' + '每类样本数见下表。\n\n'.repeat(40) } })
 const drafts = [], work = {}
+let lost = false, ending = 'cancelled'
 let invites = [{ id: id(90), title: '周末读书', host_name: 'carol', invitee_name: 'alice', created_at: at(0), expires_at: '2027-01-01T00:00:00Z', max_uses: 1, uses: 0, code: null }]
 const fixtures = { '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '/v1/me': { username: 'alice' }, '/v1/bots': bots, '/v1/notifications': { items: [] },
   '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/scopes': { items: [], next_cursor: null }, '/v1/conversations': chats,
@@ -67,6 +68,8 @@ try {
     const reply = (json, status = 200) => route.fulfill({ json, status })
     if (path === '/v1/workspaces/bootstrap' || path === '/v1/workspaces') return reply(spaces)
     const [, , kind, key, part, sub] = path.split('/')
+    if (part === 'work' && lost) return route.fulfill({ status: 503 })
+    if (path === '/v1/tasks/' + id(610)) return reply({ id: id(610), status: ending })
     if (kind === 'conversations' && key && verb === 'GET') return reply(part === 'members' ? members[key] : part === 'messages' ? (url.searchParams.get('before') ? [] : messages[key] || []) : part === 'work' ? work[key] || [] : part ? [] : chats.find(c => c.id === key))
     if (path === '/v1/conversation-invitations') return reply(invites)
     if (path === '/v1/research/candidates') return reply(drafts.filter(d => d.scope_id === url.searchParams.get('scope') && d.status === 'pending').map(({ proposal, ...d }) => d))
@@ -220,12 +223,27 @@ try {
   // Work under way: who does what, whether it read my words, something separate, and stop.
   {
     const strip = page.locator('#askWork'), box = page.locator('#ask')
-    const running = (unread = []) => [{ task_id: id(610), bot_id: bots[1].id, title: '写周报 <img src=x>', status: 'running', waiting_on: null, run_id: id(611), unread }]
+    const running = (unread = []) => [{ task_id: id(610), bot_id: bots[1].id, title: '写周报 <img src=x>', status: 'running', waiting_on: null, run_id: id(611), started_at: new Date(Date.now() - 252e3).toISOString(), unread }]
     const look = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
     assert.equal(await strip.count(), 0)
     work[group] = running(); await look()
     await strip.waitFor()
     assert.match(await strip.innerText(), /写作助手 正在做 写周报 <img src=x>/)
+    // It turns and counts, in the strip and at the end of what is being written.
+    messages[group].push({ ...say(39, 'bot', bots[1].id, [{ type: 'text', text: '先看数据' }], { task_id: id(610) }), status: 'streaming' }); await look()
+    const busy = asst.locator('.cvbusy')
+    await busy.waitFor()
+    for (const at of [strip, busy]) {
+      assert.ok(await at.locator('.spin').isVisible())
+      const first = await at.locator('time').innerText()
+      assert.match(first, /^4 分 \d+ 秒$/)
+      await page.waitForFunction(([css, was]) => document.querySelector(css + ' time').textContent !== was, [at === strip ? '#askWork' : '.cvbusy', first])
+    }
+    if (shots) await page.locator('#asst').screenshot({ path: shots + '/busy.png' })
+    // Without an answer from the server it does not pretend to know.
+    lost = true; await strip.getByText('暂时连不上，状态可能不是最新的').waitFor()
+    lost = false; await strip.getByText('暂时连不上').waitFor({ state: 'detached' })
+    messages[group].pop(); await look(); await busy.waitFor({ state: 'detached' })
     await box.fill('只写三点'); await box.press('Enter')
     await page.getByText('只写三点', { exact: true }).waitFor()
     const mine = messages[group].at(-1)
@@ -244,8 +262,16 @@ try {
     assert.equal(writes.at(-1).body.new_topic, true)
     assert.equal(await strip.locator('[data-work-apart]').getAttribute('aria-pressed'), 'false')
     await strip.getByText('停止').click()
-    await strip.waitFor({ state: 'hidden' })
+    // How it ended stays until it is closed, or something else is said.
+    await strip.getByText(/^写作助手 已停止，用时 4 分 \d+ 秒/).waitFor()
+    assert.equal(await strip.locator('.spin').count(), 0)
     assert.equal(writes.at(-1).path, `/v1/runs/${id(611)}/interrupt`)
+    if (shots) await page.locator('#asst').screenshot({ path: shots + '/ended.png' })
+    await strip.getByLabel('知道了').click()
+    await strip.waitFor({ state: 'hidden' })
+    work[group] = running(); await look(); await strip.locator('.spin').waitFor()
+    ending = 'done'; work[group] = []; await strip.getByText(/^写作助手 做完了，用时/).waitFor()
+    await strip.getByLabel('知道了').click(); await strip.waitFor({ state: 'hidden' })
     messages[group].splice(-2); await look()
   }
   // A bot's own question: whole in the chat, its answers over the composer, one tap or my own words.

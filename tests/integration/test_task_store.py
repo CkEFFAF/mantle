@@ -494,6 +494,7 @@ async def test_the_owner_is_heard_at_once_and_the_chat_shows_what_is_unread(worl
     task = await world.tasks.create(ALICE, draft, now())
     (queued,) = await world.tasks.work_in(ALICE, chat.id)
     assert (queued.task.id, queued.run_id, queued.unread) == (task.id, None, ())
+    assert queued.started_at is None
     (run,) = await TaskService(world.tasks, world.clock, world.id).fill(ALICE, bot)
 
     async def said(kind, author):
@@ -511,6 +512,7 @@ async def test_the_owner_is_heard_at_once_and_the_chat_shows_what_is_unread(worl
     assert not await world.tasks.owner_waits(BOB, run.id)
     (work,) = await world.tasks.work_in(ALICE, chat.id)
     assert (work.run_id, work.unread) == (run.id, (from_bot, mine))
+    assert work.started_at == run.started_at
     assert await world.tasks.work_in(BOB, chat.id) == []
     await world.tasks.take_steering(ALICE, run.id, now())
     assert not await world.tasks.owner_waits(ALICE, run.id)

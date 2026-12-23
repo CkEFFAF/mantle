@@ -46,9 +46,13 @@ const CSS = `
 .mem .mm button{color:var(--accent);padding:2px 4px}
 .mem textarea{width:100%;min-height:64px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:inherit;font:inherit;resize:vertical}
 .cvsent{align-self:flex-end;margin-top:2px;font-size:11.5px;color:var(--muted)}
-#askWork{display:flex;flex-direction:column;gap:2px;margin:0 12px 6px;padding:4px 6px 4px 12px;border-radius:12px;background:var(--gray-soft);font-size:12.5px} #askWork[hidden]{display:none}
-#askWork>div{display:flex;align-items:center;gap:8px;min-width:0;min-height:28px} #askWork p{flex:1;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #askWork p small{color:var(--muted);font-size:inherit}
-#askWork>div>i{flex:none;width:7px;height:7px;border-radius:50%;background:var(--accent)} #askWork>div>i.wait{background:var(--muted)} @media (prefers-reduced-motion:no-preference){#askWork>div>i:not(.wait){animation:cvwork 1.4s ease-in-out infinite}} @keyframes cvwork{50%{opacity:.3}}
+#askWork{display:flex;flex-direction:column;gap:2px;margin:0 12px 6px;padding:5px 6px 5px 10px;border:1px solid color-mix(in srgb,var(--accent) 35%,var(--line));border-radius:12px;background:var(--accent-soft);font-size:13px} #askWork[hidden]{display:none}
+#askWork.rest{border-color:var(--line);background:var(--gray-soft)} #askWork.lost{border-color:var(--warn)}
+#askWork>div{display:flex;align-items:center;gap:8px;min-width:0;min-height:30px} #askWork p{flex:1;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #askWork p small{color:var(--muted);font-size:inherit}
+#askWork time,.cvbusy time{flex:none;color:var(--accent-ink);font-variant-numeric:tabular-nums} #askWork>div>i.wait{flex:none;width:8px;height:8px;margin:0 3px;border-radius:50%;background:var(--muted)} #askWork .end{flex:none;display:inline-flex;color:var(--ok)} #askWork .end.bad{color:var(--warn)}
+.spin{flex:none;width:14px;height:14px;box-sizing:border-box;border:2.5px solid color-mix(in srgb,var(--accent) 25%,transparent);border-top-color:var(--accent);border-radius:50%;animation:cvspin .8s linear infinite} @keyframes cvspin{to{transform:rotate(1turn)}}
+@media (prefers-reduced-motion:reduce){.spin{animation:cvwork 2s ease-in-out infinite}} @keyframes cvwork{50%{opacity:.35}}
+.cvbusy{display:flex;width:fit-content;align-items:center;gap:8px;margin-top:8px;padding:5px 12px 5px 9px;border-radius:999px;background:var(--accent-soft);color:var(--accent-ink);font-size:13px;font-weight:500}
 #askWork button{flex:none} #askWork .apart{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:8px;color:var(--muted)} #askWork .apart:hover{color:var(--fg)} #askWork .apart[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-ink)}
 .cnote{margin:0;text-align:center;font-size:12px;color:var(--muted)}
 `;
@@ -65,18 +69,19 @@ const cssId = id => window.CSS.escape(id);
 // 两份动态一起取；取不到时对话照常显示，只是没有标识。
 async function load(id) {
   const get = part => API.get(`/v1/conversations/${id}/${part}`).catch(() => []);
-  const [acts, mems, now] = await Promise.all([get('activity'), get('memories'), get('work')]);
-  took(id, now);
+  const [acts, mems, now] = await Promise.all([get('activity'), get('memories'), API.get(`/v1/conversations/${id}/work`).catch(() => null)]);
+  if (now) took(id, now); else { LOST.add(id); strip() }
   return { acts, mems };
 }
 // 正在做的事（0017 §5）：输入框上方一行，写谁在做什么，可以停下，也可以另开一件事。
 // 你在它工作时说的话，在消息下面写明它看到了没有。
-const WORK = new Map(), HEARD = new Map(), APART = new Set(), STOPPING = new Set();
+const WORK = new Map(), HEARD = new Map(), APART = new Set(), STOPPING = new Set(), ENDED = new Map(), LOST = new Set();
 let workTimer = 0;
 const chatNow = () => S.asst && S.atab === 'chat' && LIVE.chatId?.() || '';
 function took(id, rows) {
-  const was = JSON.stringify(WORK.get(id));
-  WORK.set(id, rows);
+  const before = WORK.get(id) || [], was = JSON.stringify(WORK.get(id));
+  WORK.set(id, rows); LOST.delete(id);
+  for (const w of before) if (w.status === 'running' && !rows.some(x => x.task_id === w.task_id)) void ended(id, w);
   const waits = new Set(rows.flatMap(w => w.unread));
   for (const key of waits) HEARD.set(key, false);
   for (const [key, heard] of HEARD) if (!heard && !waits.has(key)) HEARD.set(key, true);
@@ -85,34 +90,59 @@ function took(id, rows) {
   strip();
   return was !== JSON.stringify(rows);
 }
+// 跑了多久：每秒只改数字，不重画对话。
+const spent = from => { const s = Math.max(0, Math.round((Date.now() - Date.parse(from)) / 1000)), m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分` : m ? `${m} 分 ${s % 60} 秒` : `${s} 秒` };
+const since = from => from ? `<time data-since="${esc(from)}"></time>` : '';
+const tick = () => { for (const t of document.querySelectorAll('time[data-since]')) { const now = spent(t.dataset.since); if (t.textContent !== now) t.textContent = now } };
+setInterval(() => { if (document.visibilityState === 'visible') tick() }, 1000);
+// 做完、没做完、被停下，都留一行，直到你说下一句话或关掉它。
+const END = { done: ['check', '做完了'], failed: ['x', '没有完成'], cancelled: ['x', '已停止'] };
+async function ended(id, w) {
+  const took = w.started_at && spent(w.started_at), task = await API.get('/v1/tasks/' + w.task_id).catch(() => null);
+  if (!END[task?.status]) return;
+  ENDED.set(id, [...(ENDED.get(id) || []).filter(x => x.bot_id !== w.bot_id), { ...w, status: task.status, took }].slice(-3));
+  strip();
+}
+// 正在写的那条消息末尾。
+function busy(r) {
+  const w = (WORK.get(chatNow()) || []).find(x => x.task_id === r.task_id && x.status === 'running');
+  setTimeout(tick, 0);
+  return `<span class="cvbusy" role="status"><i class="spin"></i>正在工作${w ? since(w.started_at) : ''}</span>`;
+}
 const sent = m => `<small class="cvsent" role="status">${HEARD.get(m.id) ? '已送达' : '等这一步做完'}</small>`;
 function strip() {
   const id = chatNow(), rows = (WORK.get(id) || []).filter(w => LIVE.keyOf[w.bot_id] && (w.status !== 'waiting' || w.waiting_on === 'device')), form = document.getElementById('composer');
+  const over = (ENDED.get(id) || []).filter(x => !rows.some(w => w.bot_id === x.bot_id));
   let box = document.getElementById('askWork');
-  if (!box) { if (!rows.length || !form) return; box = Object.assign(document.createElement('div'), { id: 'askWork' }); box.setAttribute('role', 'region'); box.setAttribute('aria-label', '正在做'); form.before(box) }
-  const html = rows.slice(0, 3).map(w => `<div><i class="${w.status === 'running' ? '' : 'wait'}"></i><p title="${esc(w.title)}">${esc(nameOf(w.bot_id))} ${w.status === 'running' ? '正在做' : w.status === 'queued' ? '排队中' : '等设备上线'} <small data-work="${esc(w.title)}" data-by="${LIVE.keyOf[w.bot_id]}" data-bare>${esc(w.title)}</small></p>${
+  if (!box) { if (!rows.length && !over.length || !form) return; box = Object.assign(document.createElement('div'), { id: 'askWork' }); box.setAttribute('role', 'region'); box.setAttribute('aria-label', '正在做'); form.before(box) }
+  const html = rows.slice(0, 3).map(w => `<div><i class="${w.status === 'running' ? 'spin' : 'wait'}"></i><p title="${esc(w.title)}">${esc(nameOf(w.bot_id))} ${w.status === 'running' ? '正在做' : w.status === 'queued' ? '排队中' : '等设备上线'} <small data-work="${esc(w.title)}" data-by="${LIVE.keyOf[w.bot_id]}" data-bare>${esc(w.title)}</small></p>${w.status === 'running' ? since(w.started_at) : ''}${
     w.status === 'running' && w.run_id ? `<button type="button" class="btn sm2" data-work-stop="${esc(w.run_id)}"${STOPPING.has(w.run_id) ? ' disabled' : ''}>${STOPPING.has(w.run_id) ? '正在停…' : '停止'}</button>` : ''}</div>`).join('')
+    + over.map(x => `<div><span class="end${x.status === 'done' ? '' : ' bad'}">${ic(END[x.status][0], 15, 2.5)}</span><p title="${esc(x.title)}">${esc(nameOf(x.bot_id))} ${END[x.status][1]}${x.took ? `，用时 ${x.took}` : ''} <small>${esc(x.title)}</small></p><button type="button" class="iconbtn sm" data-work-seen="${esc(x.task_id)}" aria-label="知道了">${ic('x', 13)}</button></div>`).join('')
+    + (LOST.has(id) && rows.length ? '<div><p><small>暂时连不上，状态可能不是最新的，正在重试</small></p></div>' : '')
     + (rows.length ? `<div><p><small>${rows.length > 3 ? `还有 ${rows.length - 3} 件。` : ''}${APART.has(id) ? '下一条消息会单独开始，不影响正在做的事' : '直接说话，会加进正在做的事'}</small></p><button type="button" class="apart" data-work-apart aria-pressed="${APART.has(id)}">${ic('plus', 12)}另开一件事</button></div>` : '');
-  box.hidden = !rows.length;
+  box.hidden = !rows.length && !over.length; box.classList.toggle('rest', !rows.some(w => w.status === 'running')); box.classList.toggle('lost', LOST.has(id));
   if (box.dataset.html !== html) {
     const held = box.contains(document.activeElement) && document.activeElement.matches('[data-work-apart]');
     box.innerHTML = html; box.dataset.html = html;
     if (held) box.querySelector('[data-work-apart]')?.focus();
+    tick();
   }
   clearTimeout(workTimer);
   if (rows.length) workTimer = setTimeout(async () => {
     if (id !== chatNow() || document.visibilityState !== 'visible') return void (workTimer = setTimeout(strip, 2500));
     const now = await API.get(`/v1/conversations/${id}/work`).catch(() => null);
     // 状态变了，对话里多半也有新内容。
-    if (now ? took(id, now) : (strip(), false)) LIVE.reload?.();
+    if (now ? took(id, now) : (LOST.add(id), strip(), false)) LIVE.reload?.();
   }, 2500);
 }
 // 发送时取走「另开一件事」；发出后恢复。
 const apart = id => APART.has(id) ? { new_topic: true } : {};
-const sentOff = id => { APART.delete(id); strip() };
+const sentOff = id => { APART.delete(id); ENDED.delete(id); strip() };
 document.addEventListener('click', async e => {
   const stop = e.target.closest('[data-work-stop]');
   if (e.target.closest('[data-work-apart]')) { const id = chatNow(); if (!APART.delete(id)) APART.add(id); strip(); if (APART.has(id)) document.getElementById('ask')?.focus() }
+  const seen = e.target.closest('[data-work-seen]');
+  if (seen) { const id = chatNow(); ENDED.set(id, (ENDED.get(id) || []).filter(x => x.task_id !== seen.dataset.workSeen)); return strip() }
   if (!stop) return;
   const run = stop.dataset.workStop;
   STOPPING.add(run); strip();
@@ -397,5 +427,5 @@ document.addEventListener('keydown', e => {
   e.preventDefault(); e.stopPropagation(); close(true);
 }, true);
 
-return { load, chatItems, wakeHtml, whyHtml, open, strip, apart, sentOff };
+return { load, chatItems, wakeHtml, whyHtml, open, strip, busy, apart, sentOff };
 }

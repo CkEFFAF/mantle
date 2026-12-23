@@ -11567,6 +11567,8 @@ export interface components {
             bot_id: string;
             /** Run Id */
             run_id: string | null;
+            /** Started At */
+            started_at: string | null;
             status: components["schemas"]["TaskStatus"];
             /**
              * Task Id

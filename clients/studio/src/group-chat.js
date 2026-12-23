@@ -369,7 +369,7 @@ export function mountChat(host) {
     // The line of the approval already tells how it was decided.
     if (asks?.asking(parent)?.answered && r.content?.length === 1 && r.content[0].type === 'notice' && /^(Approved|Denied)\b/.test(r.content[0].text)) return '';
     const quote = parent && parent.raw?.status !== 'redacted' ? `<div class="cvre">${esc((parent.me ? '你' : parent.name || BOT[parent.by]?.n || '') + '：' + parent.text.slice(0, 60))}</div>` : '';
-    const link = filesOf(m), body = (r.content || []).map(b => block(m, b, list, link)).join('') + (r.status === 'streaming' ? '<span class="cvdots" role="status" aria-label="正在回复"></span>' : r.status === 'failed' ? '<p class="cvnote bad">回复中断了，可以再问一次。</p>' : '');
+    const link = filesOf(m), body = (r.content || []).map(b => block(m, b, list, link)).join('') + (r.status === 'streaming' ? LIVE.acts?.busy(r) || '<span class="cvdots" role="status" aria-label="正在回复"></span>' : r.status === 'failed' ? '<p class="cvnote bad">回复中断了，可以再问一次。</p>' : '');
     const tools = r.status === 'complete' && r.author_kind !== 'system' ? `<div class="cvt"><button type="button" data-chat="reply" data-id="${m.id}">回复</button><button type="button" data-chat="copy" data-id="${m.id}">复制</button>${mine ? `<button type="button" data-chat="redact" data-id="${m.id}">撤回</button>` : ''}</div>` : '';
     if (mine) return `<div class="cvm" data-m="${m.id}"><div class="mine">${quote}${body}</div>${m.sent || ''}${tools}</div>`;
     const badge = m.of && r.author_kind === 'bot' ? `<small class="muted">${esc(m.of)} 的 Bot</small>` : '';
