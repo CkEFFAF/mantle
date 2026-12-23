@@ -185,15 +185,13 @@ async function readBoard(b) {
   } catch { if (!boardLive(b)) return; b.error=true }
   paintBoard(b);
 }
-const boardBots = ()=>LIVE.bots.filter(x=>dutyBot(x.id) && x.status==='active');
 function paintBoard(b) {
   if (!boardLive(b)) return;
   const lesson=b.rows?.[b.row], close=`<button class="iconbtn sm" data-board="close" aria-label="关闭">${ic('x',16)}</button>`;
   const keep=b.box.contains(document.activeElement) ? document.activeElement.dataset.board : 'close';
-  const assigned=DUTY.assigned?.['learning.voice'], bots=boardBots();
+  const assigned=DUTY.assigned?.['learning.voice'];
   const make=`<form data-board-form class="fgact" style="flex-wrap:wrap;gap:8px"><label class="small">负责板书的 Bot
-      <select class="ansbot" name="bot" aria-label="板书 Bot" ${b.busy?'disabled':''}><option value="">选择 Bot</option>${bots.map(x=>
-      `<option value="${esc(x.id)}" ${x.id===(b.bot||assigned)?'selected':''}>${esc(dutyLabel(x.id))}</option>`).join('')}</select></label>
+      <select class="ansbot" name="bot" aria-label="板书 Bot" ${b.busy?'disabled':''}><option value="">选择 Bot</option>${dutyChoices(b.bot||assigned)}</select></label>
     <input class="field" name="ask" maxlength="200" placeholder="想重点讲什么（可留空）" aria-label="板书要求" style="flex:1;min-width:180px" ${b.busy?'disabled':''}>
     <button class="btn ${lesson?'':'primary'} sm2" ${b.busy?'disabled':''}>${lesson?'再做一份':'生成板书'}</button></form>`;
   const say=lesson?.beats[b.at]?.[2];

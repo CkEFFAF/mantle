@@ -25,6 +25,10 @@ const messages = { [group]: [
   say(2, 'user', bob, '好 <img src=x>，@alice 你跑一下\n第二行', { author_name: 'bob', author_of: 'bob', reply_to: id(201) }),
   say(3, 'bot', bobBot.id, '结论：**有效**', { author_name: '研究伙伴', author_of: 'bob' }),
   say(4, 'bot', bots[0].id, [{ type: 'choice', question_id: 'q', prompt: 'Is this about one of my tasks, or something new?', options: [{ id: 'new', label: 'Start a new task' }] }]),
+  say(5, 'bot', bots[1].id, [{ type: 'choice', question_id: 'a1', answered: 'deny', prompt: 'May 写作助手 run `git status; ls "a in b" <i>` in /home/me/x on 工位?\nUntrusted sources: device:' + id(77) + ', message:' + id(201) + ', task:' + id(78),
+    options: [{ id: 'once', label: 'Allow once' }, { id: 'deny', label: 'Deny' }] }]),
+  say(6, 'bot', bots[1].id, [{ type: 'notice', level: 'info', text: 'Denied. Do not try this again; find another way or ask the user.' }]),
+  say(7, 'bot', bots[1].id, [{ type: 'choice', question_id: 'a2', answered: 'once', prompt: 'May 写作助手 run the claude agent in /srv on VPS?', options: [{ id: 'once', label: 'Allow once' }, { id: 'always', label: 'Always allow in this folder' }, { id: 'deny', label: 'Deny' }] }]),
 ] }
 let invites = [{ id: id(90), title: '周末读书', host_name: 'carol', invitee_name: 'alice', created_at: at(0), expires_at: '2027-01-01T00:00:00Z', max_uses: 1, uses: 0, code: null }]
 const fixtures = { '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '/v1/me': { username: 'alice' }, '/v1/bots': bots, '/v1/notifications': { items: [] },
@@ -101,6 +105,17 @@ try {
   assert.equal(await page.locator('#askExtras').isVisible(), false)
   assert.equal(await asst.locator('[data-people-count]').innerText(), '5')
   await shot('chat')
+  // What the server asks in English is read in Chinese; the whole command stays visible, as text.
+  const asks = asst.locator('.cvq', { hasText: '写作助手 想在' })
+  assert.equal(await asks.nth(0).locator('p').innerText(), '写作助手 想在「工位」的 /home/me/x 执行命令：')
+  assert.equal(await asks.nth(0).locator('pre').innerText(), 'git status; ls "a in b" <i>')
+  assert.equal(await asks.nth(0).locator('small').innerText(), '起因里有未经核实的内容，来自一台设备、2 条对话或任务内容')
+  assert.deepEqual(await asks.nth(0).getByRole('button').allInnerTexts(), ['只允许这次', '拒绝'])
+  assert.equal(await asks.nth(1).locator('p').innerText(), '写作助手 想在「VPS」启动 Claude Code，工作文件夹 /srv')
+  assert.deepEqual(await asks.nth(1).getByRole('button').allInnerTexts(), ['只允许这次', '这个文件夹以后都允许', '拒绝'])
+  await asst.getByText('已拒绝，这一步没有执行。').waitFor()
+  assert.doesNotMatch(await asst.innerText(), /Untrusted|Allow once|Denied/)
+  if (shots) await asst.screenshot({ path: shots + '/approvals.png' })
   await asst.getByRole('button', { name: '开始新任务' }).click()
   await page.waitForTimeout(100)
   assert.deepEqual(writes.at(-1), { verb: 'POST', path: `/v1/messages/${id(204)}/choose`, body: { option_id: 'new' } })

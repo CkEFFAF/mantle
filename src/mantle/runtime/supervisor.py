@@ -790,8 +790,14 @@ class Supervisor:
                 continue
             place = task.created_by.get("place")
             wanted = place.get("device_id") if isinstance(place, dict) else None
-            if str(device_id) != (wanted or bot.runtime["device_id"]):
+            own = bot.runtime["device_id"]
+            if str(device_id) not in (wanted or own, own):
                 continue
+            if wanted and str(device_id) != wanted:
+                # Without its agent on the named device the bot waits for its own one instead.
+                runs = await self._tasks.runs(ctx, task.id)
+                if not runs or f"device:{device_id}" not in runs[-1].tainted_by:
+                    continue
             with suppress(TaskConflict, TaskNotFound, RunNotFound):
                 await self._service.move(ctx, task.id, Transition("running"), task.version)
                 await self.start_after_route(ctx, RouteDecision("answer", task.bot_id, task.id))

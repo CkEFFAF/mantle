@@ -1013,19 +1013,35 @@ const DUTY_STATE = { queued: '排队', running: '进行中', waiting: '等待', 
   failed: '失败', cancelled: '已取消', done: '已完成', awaiting_approval: '等你批准', generating: '生成中' };
 const DUTY = { assigned: null, books: [], tasks: [], detail: null, busy: false, refresh: 0, failed: false };
 LIVE.bookTitle = () => DUTY.books.find(b => b.id === S.bk.id)?.title;
-const dutyBot = id => LIVE.bots.find(b => b.id === id && learnBots()?.bot_ids.includes(id));
+// Any bot of the owner can hold a duty; only a member of the workspace has a chat in it.
+const dutyBot = id => LIVE.bots.find(b => b.id === id);
+const dutyMember = id => learnBots()?.bot_ids.includes(id) ? dutyBot(id) : undefined;
 const dutyLabel = id => {
   const b = dutyBot(id);
-  if (!b) return id ? '当前工作面不可用' : '未分配';
+  if (!b) return id ? 'Bot 已不可用' : '未分配';
   const primary = b.model_profiles?.chat?.[0]?.model;
   const route = b.runtime?.kind === 'acp' ? agentAt(b.runtime) : '内置模型 · ' + (primary || '默认');
   return b.name + ' · ' + route + (b.status === 'active' ? '' : '（不可用）');
 };
-function dutyOptions(id) {
-  const options = LIVE.bots.filter(b => dutyBot(b.id) && (b.status === 'active' || b.id === id));
-  return `<option value="">未分配</option>${id && !dutyBot(id) ? `<option selected disabled value="${esc(id)}">当前工作面不可用</option>` : ''}
-    ${options.map(b => `<option value="${esc(b.id)}" ${b.id === id ? 'selected' : ''} ${b.status !== 'active' ? 'disabled' : ''}>${esc(dutyLabel(b.id))}</option>`).join('')}`;
+/* Nobody is there to approve a start in the background: a duty on a device needs it allowed beforehand,
+ * or the task fails at once (gateway/duty_acp.py). The folder grant is checked by the server only. */
+function dutyReady(b) {
+  const mode = b.permission_mode, at = b.runtime?.device_id;
+  if (b.runtime?.kind !== 'acp' || !mode) return true;
+  const rules = (mode.rules || []).filter(r => r.class === 'agent.elevate' && !r.scope && (!r.device || r.device === at));
+  const rule = rules.find(r => r.device) || rules[0];
+  return rule ? rule.decision === 'allow' : mode.preset === 'autopilot_within_limits';
 }
+/* The choices for a duty: members first, then the owner's local agents and the bots of other workspaces. */
+function dutyChoices(id, label = dutyLabel) {
+  const local = b => b.runtime?.kind === 'acp', member = b => !!dutyMember(b.id);
+  const some = LIVE.bots.filter(b => b.status === 'active' || b.id === id);
+  return [['学习成员', some.filter(member)], ['本地 Agent', some.filter(b => !member(b) && local(b))],
+    ['其他工作面的 Bot', some.filter(b => !member(b) && !local(b))]].map(([title, bots]) => bots.length ? `<optgroup label="${title}">${
+    bots.map(b => `<option value="${esc(b.id)}" ${b.id === id ? 'selected' : ''} ${b.status !== 'active' || !dutyReady(b) ? 'disabled' : ''}>${esc(label(b.id))}${dutyReady(b) ? '' : '（需先允许自动启动）'}</option>`).join('')}</optgroup>` : '').join('');
+}
+const dutyOptions = id => `<option value="">未分配</option>${
+  id && !dutyBot(id) ? `<option selected disabled value="${esc(id)}">Bot 已不可用</option>` : ''}${dutyChoices(id)}`;
 const dutyTeam = () => Object.fromEntries(ROLES.map(([role]) => [role, DUTY.assigned?.[DUTY_ROLES[role]] || '']));
 const dutyChips = team => [...new Set(Object.values(team).filter(Boolean))].map(id =>
   `<span class="agc kb-bot sm">${esc(dutyLabel(id))}</span>`).join('');
@@ -1096,7 +1112,8 @@ function dutyWizardStep() {
     <tbody>${ROLES.map(([r,n,d]) => `<tr><th scope="row"><b>${n}</b><small class="muted">${d}</small></th>
     <td><select class="field" data-act="nwAg" data-r="${r}">${dutyOptions(nw.team[r])}</select></td>
     <td>${r === 'outline' ? '必须' : '—'}</td></tr>`).join('')}</tbody></table>
-    <p class="small muted">分工对所有学习空间生效。运行方式由所选 Bot 的配置决定，在设备上运行的 Bot 会等设备上线。</p>`;
+    <p class="small muted">分工对所有学习空间生效。运行方式由所选 Bot 的配置决定，在设备上运行的 Bot 会等设备上线。选其他工作面的 Bot 不会把它加进学习群聊。</p>${LIVE.bots.every(dutyReady) ? '' :
+      '<p class="small muted">分工在后台进行，没法临时问你。要交给本地 Agent，先在它的「能力与权限」里允许「调用设备上的 Agent」，再到设备页把它的工作文件夹授权给 Agent。</p>'}`;
   return `<div class="nwsum">${coverSvg(dutyBook({ title: nw.topic, goal: nw.goalKey }),110)}<div><h3>${esc(nw.topic)}</h3>
     <p class="small muted">${nw.goal} · ${{quick:'速览',sys:'系统学',deep:'深入'}[nw.depth]} · 资料 ${nw.src.length} 份</p>
     <div class="agrow">${ROLES.map(([r,n]) => `<span class="small muted">${n}</span><span class="agc kb-bot sm">${esc(dutyLabel(nw.team[r]))}</span>`).join('')}</div>
@@ -1133,7 +1150,7 @@ function dutyShelfItem(b) {
     <span class="tlf"><span class="small muted">当前分工</span><span class="agrow">${dutyChips(dutyTeam()) || '未分配'}</span></span></span></button></li>`;
 }
 function dutyLog(t) {
-  const ref = t.status === 'done' && dutyBot(t.bot_id);
+  const ref = t.status === 'done' && dutyMember(t.bot_id);
   const role = ROLES.find(([r]) => DUTY_ROLES[r] === t.duty)?.[1] ||
     ({ 'learning.rewrite':'改写', 'learning.questions':'出题' })[t.duty];
   const label = esc(dutyLabel(t.bot_id));
@@ -1194,7 +1211,7 @@ function syncDraftRoom() {
 async function dutyReference(task) {
   const ref = await API.get('/v1/duties/tasks/' + task.id + '/reference');
   const cid = LIVE.keyOf[task.bot_id];
-  if (!dutyBot(task.bot_id) || task.status !== 'done' || ref.bot_id !== task.bot_id || !cid || cid === 'g' ||
+  if (!dutyMember(task.bot_id) || task.status !== 'done' || ref.bot_id !== task.bot_id || !cid || cid === 'g' ||
       LIVE.idOf[cid] !== task.bot_id || !WS.learning.convs.some(c => c.id === cid)) throw Error();
   syncDraftRoom();
   S.ws = 'learning'; S.conv.learning = cid; S.asst = true; S.atab = 'chat'; S.fs = null;

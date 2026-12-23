@@ -7,7 +7,7 @@ export function mountBots(host) {
   let extra = null, extraFor = null;
 
   // The parts of a bot that are not on it: template names, device names and the default model.
-  async function details() {
+  async function details(ready) {
     if (extraFor === LIVE.uid) return;
     extraFor = LIVE.uid;
     const [templates, devices, routes] = await Promise.all(['/v1/role-templates', '/v1/devices', '/v1/routing'].map(p => API.get(p).catch(() => [])));
@@ -15,6 +15,7 @@ export function mountBots(host) {
     extra = { roles: new Map(list(templates).map(t => [t.id, t.name])), devices: new Map(list(devices).map(d => [d.id, d])),
       chat: list(routes).find(r => r.profile === 'chat')?.bindings?.[0]?.model || '' };
     if (S.mg.s === 'bots') paint();
+    ready?.();
   }
   const spacesOf = bot => Object.values(LIVE.spaces).filter(w => w.bots.some(b => b.bot_id === bot.id));
   const load = bot => { const all = spacesOf(bot).map(w => w.bots.find(b => b.bot_id === bot.id)); return { running: Math.max(0, ...all.map(b => b.running || 0)), pending: Math.max(0, ...all.map(b => b.pending || 0)) } };
@@ -127,11 +128,12 @@ export function mountBots(host) {
     run();
   }
 
+/* The roster of a workspace: rows to order and remove, tiles to add. Nothing is saved until 保存成员. */
 function editWorkspaceMembers(row) {
   const members=row.bots.map(({bot_id,primary})=>({bot_id,primary}));
-  const modal=vModal(row.title+' · 工作面 Bot',
-    `<p class="small muted">调整后还是同一个群聊，消息都保留。选择主工作面会替换该 Bot 原来的主工作面。</p>
-     <div data-members-list></div>`,'保存成员', async form=>{
+  const modal=vModal(row.title+' · 成员',
+    `<p class="small muted mbhint">这里的 Bot 也是「${esc(row.title)}」群聊的成员，排在前面的先显示。增减成员不影响已有消息。</p>
+     <div class="mbs" data-members-list></div>`,'保存成员', async form=>{
       if (LIVE.spaces[row.key]?.version!==row.version || LIVE.spaces[row.key]?.id!==row.id)
         throw Error('工作面已更新，请关闭后重新选择');
       const submit=form.querySelector('[type=submit]');
@@ -140,34 +142,47 @@ function editWorkspaceMembers(row) {
       finally { submit.disabled=false }
     },'workspace-members');
   const list=modal.querySelector('[data-members-list]');
-  function paint() {
-    const available=LIVE.bots.filter(b=>!members.some(m=>m.bot_id===b.id));
-    list.innerHTML=sgroup('成员顺序',members.map((m,i)=>{
-      const key=LIVE.keyOf[m.bot_id], name=esc(BOT[key].n);
-      const action=(label,op,disabled=false)=>`<button class="btn sm2" type="button" data-member-action="${op}" data-member-index="${i}"
-        aria-label="${label} ${name}" ${disabled?'disabled':''}>${label}</button>`;
-      return srow(`${av(key,1)} ${name}`,'',`<label class="small"><input type="checkbox" data-primary="${i}" aria-label="设为主工作面 ${name}" ${m.primary?'checked':''}>主工作面</label>
-        ${action('上移','up',i===0)}${action('下移','down',i===members.length-1)}${action('移除','remove')}`);
-    }).join('')+(available.length?srow('添加 Bot','',`<select class="field" aria-label="选择 Bot">${available.map(b=>
-      `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}</select>
-      <button type="button" class="btn sm2" data-member-action="add">加入</button>`):members.length?'':srow('暂无 Bot','','')));
+  const byId=id=>LIVE.bots.find(b=>b.id===id);
+  // The picture only: here a click on it must not open the bot's own card.
+  const face=bot=>LIVE.keyOf[bot.id]?av(LIVE.keyOf[bot.id],1).replace(/ data-studio-bot="[^"]*"/,''):'';
+  const runs=bot=>local(bot)?`本地 Agent · ${esc(extra?.devices.get(bot.runtime.device_id)?.name||'自己的设备')}`:esc(model(bot));
+  const member=({bot_id,primary},i)=>{
+    const bot=byId(bot_id), name=esc(bot?.name||'已移除的 Bot');
+    const tool=(op,label,icon,off=false)=>`<button type="button" class="iconbtn sm" data-member-action="${op}" data-member-index="${i}"
+      aria-label="${label} ${name}" title="${label}" ${off?'disabled':''}>${ic(icon,14)}</button>`;
+    return `<li class="mbr">${bot?face(bot):''}<span class="mbn"><b>${name}</b><small class="muted">${bot?runs(bot):''}</small></span>
+      <button type="button" class="mbp" data-member-action="primary" data-member-index="${i}" aria-pressed="${primary}"
+        aria-label="主工作面 ${name}" title="主工作面：全局列表里它归在这里，每个 Bot 只有一个">${primary?ic('check',12,2.5):''}主工作面</button>
+      <span class="mbt">${tool('up','上移','up',i===0)}${tool('down','下移','up',i===members.length-1)}${tool('remove','移除','x')}</span></li>`;
+  };
+  const tile=bot=>{
+    const home=spacesOf(bot).filter(w=>w.key!==row.key).map(w=>w.title).join('、');
+    return `<button type="button" class="mbadd" data-member-action="add" data-bot="${esc(bot.id)}" aria-label="加入 ${esc(bot.name)}">${face(bot)}<span class="mbn"><b>${esc(bot.name)}</b><small class="muted">${
+      local(bot)?runs(bot).replace('本地 Agent · ',''):esc(home||'未加入工作面')}</small></span>${ic('plus',14)}</button>`;
+  };
+  function paint(focus) {
+    const rest=LIVE.bots.filter(b=>!members.some(m=>m.bot_id===b.id));
+    const group=(title,bots)=>bots.length?`<section><h4>${title}</h4><div class="mbg">${bots.map(tile).join('')}</div></section>`:'';
+    list.innerHTML=`<section><h4>成员 <em>${members.length}</em></h4>${members.length?`<ul class="mbl">${members.map(member).join('')}</ul>`
+      :'<p class="small muted mbnone">还没有成员，从下面点一个加进来。</p>'}</section>
+      ${group('添加本地 Agent',rest.filter(local))}${group(rest.some(local)?'添加其他 Bot':'添加 Bot',rest.filter(b=>!local(b)))}`;
+    if (focus) (list.querySelector(focus) || list.querySelector('button:not(:disabled)'))?.focus({preventScroll:true});
   }
   paint();
-  list.onchange=e=>{
-    if (e.target.matches('[data-primary]')) members[+e.target.dataset.primary].primary=e.target.checked;
-  };
+  if (extraFor!==LIVE.uid || !extra) void details(()=>{ if (modal.isConnected) paint() });
   list.onclick=e=>{
     const btn=e.target.closest('[data-member-action]');
     if (!btn || busy()) return;
     const op=btn.dataset.memberAction, i=+btn.dataset.memberIndex;
-    if (op==='add') members.push({bot_id:list.querySelector('select').value,primary:false});
-    else if (op==='remove') members.splice(i,1);
-    else members.splice(i+(op==='up'?-1:1),0,members.splice(i,1)[0]);
-    paint();
+    const at=(name,n)=>`[data-member-action="${name}"][data-member-index="${n}"]:not(:disabled)`;
+    if (op==='add') { members.push({bot_id:btn.dataset.bot,primary:false}); return paint('.mbadd') }
+    if (op==='primary') { members[i].primary=!members[i].primary; return paint(at(op,i)) }
+    if (op==='remove') { members.splice(i,1); return paint(at(op,Math.min(i,members.length-1))) }
+    const to=i+(op==='up'?-1:1);
+    members.splice(to,0,members.splice(i,1)[0]);
+    paint(`${at(op,to)},${at(op==='up'?'down':'up',to)}`);
   };
 }
-
-
 
 /* A new bot is described in plain words, drafted by the model, checked and changed by the owner, then
  * created. It starts as a member of the workspace's hub project, then joins its roster and group chat. */

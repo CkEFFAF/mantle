@@ -131,7 +131,7 @@ async function liveNoticesLoad() {
     if (appr.status==='fulfilled' && Array.isArray(appr.value)) {
       liveInbox.approvals = appr.value.filter(a=>researchId(a?.id)).map(a=>({
         id:'a:'+a.id,real:a.id,type:'approval',kind:'appr',k:'审批',by:LIVE.keyOf[a.bot_id] || 'g',ws:S.ws,
-        title:a.summary || a.op,body:[a.op_class,a.path].filter(Boolean).join(' · '),
+        title:LIVE.plain?.(a.summary) || a.summary || a.op,body:[a.op_class,a.path].filter(Boolean).join(' · '),
         acts:[['允许一次','primary','已允许'],['拒绝','','已拒绝']],
       }));
     } else if (appr.reason?.status===403) liveInbox.approvals=[];

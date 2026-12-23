@@ -4,11 +4,13 @@ from uuid import UUID
 
 import pytest
 from pydantic import JsonValue
-from test_local_agent_bots import ALICE, LAPTOP, World, _world
+from test_local_agent_bots import ALICE, LAPTOP, RUNTIME, START, World, _world
 
 from mantle.runtime.file_changes import MAX_DIFFS, FileChanges, changed_files
 from mantle.runtime.supervisor import APPROVE_ALWAYS, _spoken
 from mantle.runtime.tools import Tool, ToolContext, ToolRegistry, ToolResult
+from mantle.substrate.agents_fakes import InMemoryAgentStore
+from mantle.substrate.agents_protocol import Adapter
 from mantle.substrate.conversations_protocol import (
     MAX_CHANGED,
     USER_BLOCKS,
@@ -179,3 +181,60 @@ async def test_a_native_bots_writes_wait_for_its_words_and_a_device_is_not_a_bot
     assert task.created_by["place"] == {"device_id": str(VPS), "path": "/srv"}
     (reply,) = await world.bot_messages()
     assert reply.content == [{"type": "text", "text": "写好了"}, {"type": "files", "items": change}]
+
+
+async def _signed_in(*places: tuple[UUID, str]) -> InMemoryAgentStore:
+    """The agents each device reports; one that reports nothing has none."""
+    ledger = InMemoryAgentStore(lambda ctx, d: d in (LAPTOP, VPS), lambda ctx, run: ctx == ALICE)
+    for n, device in enumerate((LAPTOP, VPS)):
+        found = [
+            Adapter(UUID(int=9000 + 10 * n + i), name, "acp", None, "unknown", True, START)
+            for i, (where, name) in enumerate(places)
+            if where == device
+        ]
+        await ledger.refresh(ALICE, device, found, START)
+    return ledger
+
+
+async def test_an_agent_missing_on_the_named_device_works_from_its_own() -> None:
+    world = await _world(ledger=await _signed_in((LAPTOP, "claude")))
+    world.device.inventory, world.device.also = True, (VPS,)
+    await _send(world, "@VPS 看看这个代码库", _place(VPS, "/srv/x"))
+    await _send(world, "@VPS 没选文件夹也行", _place(VPS))
+    await _send(world, "回到本机")
+    assert world.device.used == [LAPTOP] * 3
+    assert {p["cwd"] for p in world.device.prompts} == {"/home/me/project"}
+    first, second, third = (str(p["prompt"]) for p in world.device.prompts)
+    for prompt in (first, second):
+        assert f"VPS (device_id {VPS})" in prompt and "running on Laptop" in prompt
+    assert "/srv/x" in first and "[Mantle]" not in third
+    tasks = await world.tasks.list_tasks(ALICE, TaskFilter(), limit=20)
+    assert {t.status for t in tasks} == {"done"}
+
+
+@pytest.mark.parametrize("name", ["claude", "claude-local"])
+async def test_an_agent_present_on_the_named_device_runs_there(name: str) -> None:
+    # The bot's own device may call it "claude-local"; elsewhere it is plain "claude".
+    runtime: dict[str, JsonValue] = {**RUNTIME, "agent": name}
+    world = await _world(ledger=await _signed_in((LAPTOP, name), (VPS, "claude")), runtime=runtime)
+    world.device.inventory, world.device.also = True, (VPS,)
+    await _send(world, "@VPS 部署", _place(VPS, "/srv/x"))
+    assert (world.device.used, world.device.prompts[0]["cwd"]) == ([VPS], "/srv/x")
+    assert "[Mantle]" not in str(world.device.prompts[0]["prompt"])
+
+
+async def test_work_about_another_device_resumes_when_the_agents_own_returns() -> None:
+    world = await _world(ledger=await _signed_in((LAPTOP, "claude")))
+    world.device.inventory, world.device.also = True, (VPS,)
+    world.device.online = False
+    await _send(world, "@VPS 看看", _place(VPS, "/srv/x"))
+    assert world.device.prompts == []
+    # The named device was never what it waited for.
+    assert await world.supervisor.resume_waiting(ALICE, "device", UUID(int=77)) == 0
+    world.device.online = True
+    assert await world.supervisor.resume_waiting(ALICE, "device", LAPTOP) == 1
+    await world.supervisor.wait_idle()
+    for pending in await world.access.approvals(ALICE):
+        await world.supervisor.decide_approval(ALICE, pending.id, APPROVE_ALWAYS)
+        await world.supervisor.wait_idle()
+    assert world.device.used == [LAPTOP]

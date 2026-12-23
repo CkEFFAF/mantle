@@ -62,7 +62,7 @@ from .agent import (
 from .agent_connectors import UNAVAILABLE
 from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
 from .agent_questions import AgentQuestions
-from .devices import DeviceBridge, DeviceOffline, InvokeOutcome
+from .devices import DeviceBridge, DeviceOffline, DeviceView, InvokeOutcome
 from .file_changes import changed_files
 from .followups import lineage, placed
 from .model import Message
@@ -387,6 +387,27 @@ class ExternalRuntime:
             for t in others
         )
 
+    async def _without_agent(
+        self, ctx: TenantContext, device_id: UUID, agent: str
+    ) -> DeviceView | None:
+        """The named device, when it is known not to have this agent.
+
+        An agent is signed in on few devices. It then stays on its own one and reaches the
+        files through Mantle's device tools. An unknown inventory is not an absence."""
+        device = next((d for d in await self._bridge.devices(ctx) if d.id == device_id), None)
+        if device is None:
+            return None
+        # "codex-local" is one device's own name for it; elsewhere it is plain "codex".
+        for name in dict.fromkeys((agent, agent.split("-", 1)[0])):
+            try:
+                await select_adapter(
+                    self._ledger, ctx, device, name, policy=self._permissions is not None
+                )
+            except AgentMissing:
+                continue
+            return None
+        return device
+
     async def _can_switch(
         self,
         handle: RunHandle,
@@ -514,15 +535,19 @@ class ExternalRuntime:
             return
         own = (device_id, cwd)
         moved = False
+        there: DeviceView | None = None
         if isinstance(wanted := handle.task.created_by.get("place"), dict):
             # The owner named this device in the message; only an explicit list rules it out.
             try:
-                device_id = UUID(str(wanted.get("device_id")))
-                moved = device_id != own[0]
-                if folder := wanted.get("path"):
-                    cwd = normal_path(str(folder))
-                elif moved:
-                    raise ValueError
+                named = UUID(str(wanted.get("device_id")))
+                folder = normal_path(str(wanted["path"])) if wanted.get("path") else None
+                if named != device_id:
+                    there = await self._without_agent(ctx, named, agent)
+                if there is None:
+                    moved = named != device_id
+                    if moved and folder is None:
+                        raise ValueError
+                    device_id, cwd = named, folder or cwd
             except (ValueError, InvalidPath):
                 yield RunEvent(
                     "error", "请在 @设备 时选好工作文件夹，再发一次。", {"code": "device_folder"}
@@ -697,7 +722,7 @@ class ExternalRuntime:
             if moved:
                 yield RunEvent(
                     "error",
-                    f"「{device.name}」上没有可用的 {agent}，换一台设备，或先在那里安装并登录。",
+                    f"「{device.name}」上的 {agent} 刚刚变得不可用，请再发一次。",
                     {"code": "agent_missing"},
                     "untrusted",
                     device_source,
@@ -938,6 +963,17 @@ class ExternalRuntime:
             for field in ("fallback_prompt",) if saved is not None else ("prompt",):
                 if field in args and isinstance(args[field], str):
                     args[field] = f"{preface}\n{args[field]}"
+        if there is not None:
+            # Said every time: a continued session may be about another device.
+            where = (
+                f"[Mantle] You are running on {device.name}. This message is about another "
+                f"device, {there.name} (device_id {there.id}), and its files are not on this "
+                "machine. Reach them with Mantle's device tools and that device_id. "
+                "Do not look for the folder locally."
+            )
+            for field in ("prompt", "fallback_prompt"):
+                if field in args:
+                    args[field] = f"{where}\n\n{args[field]}"
         note = handle.run.checkpoint.get("mcp_completed")
         if isinstance(note, str):
             for field in ("prompt", "fallback_prompt"):

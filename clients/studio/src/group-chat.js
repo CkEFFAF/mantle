@@ -306,8 +306,39 @@ export function mountChat(host) {
       return html ? `<p>${html}</p>` : '';
     }).join('');
   }
-  const NOTE = { 'Is this about one of my tasks, or something new?': '这条消息是接着哪个任务说，还是一件新的事？', 'Start a new task': '开始新任务', Approve: '批准', Deny: '拒绝', 'Always allow': '以后都允许' };
-  const zh = text => NOTE[text] || text;
+  // The server words these for the bot, in English. People read them here in Chinese, old messages included.
+  const NOTE = { 'Is this about one of my tasks, or something new?': '这条消息是接着哪个任务说，还是一件新的事？', 'Start a new task': '开始新任务', Approve: '批准', Deny: '拒绝', 'Always allow': '以后都允许',
+    'Allow once': '只允许这次', 'Always allow in this folder': '这个文件夹以后都允许', 'May I go ahead?': '可以继续吗？', Waiting: '正在等待',
+    'Approved once. Call the tool again to go ahead.': '已允许这一次。', 'Approved for this folder. Call the tool again to go ahead.': '已允许，这个文件夹以后不再询问。',
+    'Denied. Do not try this again; find another way or ask the user.': '已拒绝，这一步没有执行。Bot 会换个办法，或者来问你。', 'Approved once. Resuming the requested operation.': '已允许这一次，继续执行。',
+    'Approved. A rule for this action was saved.': '已允许，并记住了这类操作。', 'Approved once. The agent continues.': '已允许这一次，Agent 继续。', 'Denied. The agent was told no.': '已拒绝，并告诉了 Agent。',
+    'Approval expired or cancelled. The action was not authorized.': '请求已过期或取消，这一步没有执行。', 'The local agent is not installed': '设备上没有装这个 Agent', 'The local agent is unavailable': '本地 Agent 现在不可用',
+    'The local agent inventory is unavailable': '暂时读不到设备上的 Agent 列表', "This bot's agent settings are incomplete": '这个 Bot 的执行方式没有设置完整', "The bot's device is no longer enrolled": '这个 Bot 的设备已经移除',
+    'Agent device is outside the bot placement': '这台设备不在 Bot 允许使用的范围内', 'Agent launch denied by bot policy': 'Bot 的权限设置不允许启动 Agent', 'Agent request denied by policy': 'Bot 的权限设置不允许这一步',
+    'The agent folder is no longer authorized': '工作文件夹的授权已失效', 'The executor changed. Start a new task.': '执行方式变了，请重新发一次', 'Refresh agent inventory and check the policy settings': '请刷新设备上的 Agent 列表，并检查权限设置',
+    'Could not resume the approved agent operation': '没能接着做已批准的操作，请重新发一次', 'The approved operation is no longer available.': '已批准的操作已失效，请重新发一次', 'No model could answer': '没有可用的模型，请检查模型设置',
+    'A usage limit was reached': '用量到上限了', 'The model stream ended early': '模型的回复中断了，请再试一次', 'The run reached its turn limit': '这次任务的步数到上限了，可以让它继续' };
+  const agentOf = id => ({ claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', opencode: 'OpenCode' })[id.split('-')[0]] || id;
+  const SAID = [
+    [/^May (.+?) run `([\s\S]*)` in (.+) on (.+)\?$/, (_, who, code, at, on) => ({ text: `${who} 想在「${on}」的 ${at} 执行命令：`, code })],
+    [/^May (.+?) run the (\S+) agent in (.+) on (.+?)( \(.*\))?\?$/, (_, who, agent, at, on, only) => ({ text: `${who} 想在「${on}」启动 ${agentOf(agent)}，工作文件夹 ${at}${only ? '。只限这次任务，只能读取和回复，不能联网' : ''}` })],
+    [/^May (.+?) (write|read) (.+) on (.+)\?$/, (_, who, op, path, on) => ({ text: `${who} 想${op === 'write' ? '写入' : '读取'}「${on}」上的 ${path}` })],
+    [/^The (\S+) agent on (.+?) asks to: ([\s\S]*)$/, (_, agent, on, what) => ({ text: `「${on}」上的 ${agentOf(agent)} 请求：`, code: what.replace(/^Kind: /gm, '类型：').replace(/^Path: /gm, '文件：') })],
+    [/^Run (\S+) in (.+) on (.+)$/, (_, agent, at, on) => ({ text: `在「${on}」启动 ${agentOf(agent)}，工作文件夹 ${at}` })],
+    [/^(.+) is offline$/, (_, on) => ({ text: `「${on}」离线，上线后会接着做` })],
+  ];
+  function said(raw) {
+    const [text, from] = String(raw || '').split(/\nUntrusted sources: (?=[^\n]*$)/), found = SAID.find(([shape]) => shape.test(text));
+    const out = NOTE[text] ? { text: NOTE[text] } : found ? found[1](...text.match(found[0])) : { text };
+    if (from) {
+      const tags = from.split(', '), on = tags.filter(t => t.startsWith('device:')).map(t => LIVE.hosts?.[t.slice(7)] ? `设备「${LIVE.hosts[t.slice(7)]}」` : '一台设备'), rest = tags.length - on.length;
+      out.from = '起因里有未经核实的内容，来自' + [...on, ...(rest ? [`${rest} 条对话或任务内容`] : [])].join('、');
+    }
+    return out;
+  }
+  const zh = text => said(text).text;
+  LIVE.plain = text => { const { text: line, code } = said(text); return line + (code ? ' ' + code : '') };
+  const question = text => { const { text: line, code, from } = said(text); return `<p>${esc(line)}</p>${code ? `<pre>${esc(code)}</pre>` : ''}${from ? `<small class="muted">${esc(from)}</small>` : ''}` };
   const count1 = i => i.added === undefined ? '' : `<em>${[i.added && `<b>+${i.added}</b>`, i.removed && `<s>−${i.removed}</s>`].filter(Boolean).join(' ')}</em>`;
   const placed = b => `${LIVE.dev(b.device_id, b.name || '设备')}${b.path ? ` · ${esc(b.path)}` : ''}`;
   const unfolded = new Set();
@@ -325,10 +356,10 @@ export function mountChat(host) {
     if (b.type === 'device') return `<p class="cvpl">${placed(b)}</p>`;
     if (b.type === 'file') return `<div class="cvfr">${fileLink(b.device_id, b.path, tail(b.path))}${b.at ? `<small>${esc(b.at)}</small>` : ''}${b.quote ? `<q>${esc(b.quote.slice(0, 160))}</q>` : ''}${b.note ? `<p>${esc(b.note)}</p>` : ''}</div>`;
     if (b.type === 'code') return `<details class="cvf" ${b.text.length < 400 ? 'open' : ''}><summary>${ic('code', 13)} ${esc(b.language || '代码')}</summary><pre>${esc(b.text)}</pre></details>`;
-    if (b.type === 'notice') return `<p class="cvnote ${b.level === 'error' ? 'bad' : ''}">${esc(b.text)}</p>`;
+    if (b.type === 'notice') return `<p class="cvnote ${b.level === 'error' ? 'bad' : ''}">${esc(zh(b.text))}</p>`;
     if (b.type === 'attachment') return `<a class="cvf1" href="/v1/library/${encodeURIComponent(b.library_item_id)}/content" target="_blank" rel="noopener">${ic('clip', 13)} 附件</a>`;
     if (b.type === 'ref') return b.display ? `<p>${esc(b.display)}</p>` : '';
-    if (b.type === 'choice') return `<div class="cvq"><p>${esc(zh(b.prompt))}</p>${b.existing_text ? `<small class="muted">原来：${esc(b.existing_text)}<br>现在：${esc(b.proposed_text || '')}</small>` : ''}<div>${(b.options || []).map(o =>
+    if (b.type === 'choice') return `<div class="cvq">${question(b.prompt)}${b.existing_text ? `<small class="muted">原来：${esc(b.existing_text)}<br>现在：${esc(b.proposed_text || '')}</small>` : ''}<div>${(b.options || []).map(o =>
       `<button type="button" class="btn sm2 ${b.answered === o.id ? 'primary' : ''}" data-chat="choose" data-id="${m.id}" data-option="${esc(o.id)}" ${b.answered || b.memory_question === 'closed' ? 'disabled' : ''}>${esc(zh(o.label))}</button>`).join('')}</div></div>`;
     return '';
   }

@@ -218,11 +218,10 @@ function liveExamDraft(q) {
 }
 function examChapters(m) {
   const drafts=m.drafts;
-  const writers=LIVE.bots.filter(b=>dutyBot(b.id) && b.status==='active');
   const assigned=DUTY.assigned?.['learning.questions'];
   return `<div class="exset"><div class="exf">${examBtn('bank',drafts?'收起草稿':'审核草稿题')}
     <select class="chip" data-ex-field="writer" aria-label="出题 Bot">
-      <option value="">选择出题 Bot</option>${writers.map(b=>`<option value="${esc(b.id)}" ${b.id===(m.writer??assigned)?'selected':''}>${esc(b.name)}</option>`).join('')}</select></div>
+      <option value="">选择出题 Bot</option>${dutyChoices(m.writer??assigned,id=>dutyBot(id).name)}</select></div>
     ${drafts?drafts.map(liveExamDraft).join('')||'<span class="small muted">没有待审核的题目</span>':''}
     ${!m.questions.length&&!drafts?.length?'<p class="small muted">本书暂无已采用的考题，可先由 Bot 出题并审核草稿。</p>':''}</div>
     <div class="exlist">${m.chapters.map(c=>{

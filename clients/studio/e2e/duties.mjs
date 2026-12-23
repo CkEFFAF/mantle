@@ -15,6 +15,9 @@ try {
     { id: 'native', name: '教练', status: 'active', runtime: { kind: 'native' }, model_profiles: { chat: [{ model: 'local' }] } },
     { id: 'device', name: '本地搭档', status: 'active', runtime: { kind: 'acp', agent: 'opencode' } },
     { id: 'foreign', name: '其他工作面', status: 'active', runtime: { kind: 'native' } },
+    { id: 'asks', name: '要先问', status: 'active', runtime: { kind: 'acp', agent: 'claude', device_id: 'd1' }, permission_mode: { preset: 'ask_for_risky', rules: [] } },
+    { id: 'free', name: '已放行', status: 'active', runtime: { kind: 'acp', agent: 'codex', device_id: 'd1' },
+      permission_mode: { preset: 'ask_for_risky', rules: [{ class: 'agent.elevate', decision: 'allow' }] } },
   ]
   const assigned = Object.fromEntries(['extract','outline','write','visual','check','voice'].map(n => ['learning.' + n, null]))
   const task = { id: 'real', bot_id: 'device', duty: 'learning.write', subject: { chapter_id: 'ch' },
@@ -76,14 +79,21 @@ try {
   const choose = r => page.locator('[data-act="nwAg"][data-r="' + r + '"]')
   assert.match(await choose('outline').textContent(), /OpenCode/)
   assert.match(await choose('outline').textContent(), /内置模型 · local/)
-  assert.doesNotMatch(await choose('outline').textContent(), /其他工作面/)
+  // Bots outside the workspace can take a duty too; one that must ask before each start cannot.
+  assert.deepEqual(await choose('outline').locator('optgroup').evaluateAll(gs => gs.map(g => [g.label, [...g.children].map(o => [o.value, o.disabled])])), [
+    ['学习成员', [['native',false],['device',false]]], ['本地 Agent', [['asks',true],['free',false]]], ['其他工作面的 Bot', [['foreign',false]]]])
+  assert.match(await page.locator('#lnew').innerText(), /调用设备上的 Agent/)
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/wizard.png' })
   await choose('outline').selectOption('device')
   await choose('write').selectOption('native')
+  await choose('check').selectOption('foreign')
   await act('nwNext').click()
   await act('nwGo').click()
   await act('dutyApprove').waitFor()
   assert.equal(assigned['learning.outline'],'device')
   assert.equal(assigned['learning.write'],'native')
+  assert.equal(assigned['learning.check'],'foreign')
+  assert.equal(writes.some(w => w.path.endsWith('/bots')),false)
   assert.deepEqual(writes.find(w => w.path === '/v1/duties/tasks').body, {duty:'learning.outline',target_id:'ch'})
   assert.equal(await page.locator('.fglog li').count(),1)
   assert.equal(await page.locator('.fglog script').count(),0)

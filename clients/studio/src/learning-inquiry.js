@@ -52,7 +52,7 @@ function placeReaderPop(p) {
 function readerResponders() {
   const domain=LIVE.scope.learning;
   return ['study-coach','research-partner','reviewer'].map(slug=>LIVE.bots.find(b=>
-    b.slug===slug && dutyBot(b.id) && b.status==='active' &&
+    b.slug===slug && dutyMember(b.id) && b.status==='active' &&
     domain && b.projects?.some(x=>x===domain || x.startsWith(domain+'/')))).filter(Boolean);
 }
 function openReaderQuestion(r,k,j,element,chosen,{draft='',reply=null,polish=false}={}) {
@@ -244,7 +244,7 @@ function openReaderRewrite(r,k,j,element) {
   const p=startReaderPop(r,k,j,element,'AI 改');
   if (!p) return;
   const assigned=p.assigned=DUTY.assigned?.['learning.rewrite'];
-  const members=LIVE.bots.filter(b=>dutyBot(b.id) && b.status==='active' &&
+  const members=LIVE.bots.filter(b=>dutyMember(b.id) && b.status==='active' &&
     b.projects?.some(x=>x===LIVE.scope.learning || x.startsWith(LIVE.scope.learning+'/')));
   const comments=(r.marks?.items||[]).filter(x=>x.k===k && x.pos?.j===j && x.a.body &&
     x.a.section_revision===p.s.revision && x.a.body.length<=460);

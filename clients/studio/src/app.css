@@ -1339,10 +1339,9 @@ ol.mst{margin:0;padding:0;list-style:none;display:grid;gap:0}ol.mst li{display:g
 .mgtop>.scopetabs button{flex:none}
 #mgmt :is([data-workspace-config],[data-workspace-roster]) .srow .sc{min-width:0;max-width:75%}
 #mgmt [data-workspace-roster] .srow .sc>.wrap,[data-workspace-config] .icopick.wrap{justify-content:flex-end}
-#mgmt .bchip,.mgin .sl,.mgin .mgh,.mgin .botc b,#workspace-members .sl{overflow-wrap:anywhere}
+#mgmt .bchip,.mgin .sl,.mgin .mgh,.mgin .botc b{overflow-wrap:anywhere}
 #mgmt .bchip{height:auto;min-height:30px;min-width:0}
-#workspace-members .sc,#workspace-new .field{min-width:0;max-width:100%;flex-wrap:wrap}
-#workspace-members .field{max-width:min(260px,55vw)}
+#workspace-new .field{min-width:0;max-width:100%;flex-wrap:wrap}
 #workspace-new .field{display:block;margin-top:6px;width:100%}
 @media (max-width:900px){
   #mgmt :is([data-workspace-config],[data-workspace-roster]) .srow .sc{max-width:100%}
