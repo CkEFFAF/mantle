@@ -366,8 +366,8 @@ export function mountChat(host) {
     const tools = r.status === 'complete' && r.author_kind !== 'system' ? `<div class="cvt"><button type="button" data-chat="reply" data-id="${m.id}">回复</button><button type="button" data-chat="copy" data-id="${m.id}">复制</button>${mine ? `<button type="button" data-chat="redact" data-id="${m.id}">撤回</button>` : ''}</div>` : '';
     if (mine) return `<div class="cvm" data-m="${m.id}"><div class="mine">${quote}${body}</div>${m.sent || ''}${tools}</div>`;
     const badge = m.of && r.author_kind === 'bot' ? `<small class="muted">${esc(m.of)} 的 Bot</small>` : '';
-    const face = own ? av(own) : r.author_kind === 'system' ? av('g') : letter(who);
-    return `<div class="msg cvo" data-m="${m.id}">${face}<div class="b"><div class="h"><b>${esc(who)}</b>${badge} ${m.t || ''}</div>${quote}${body}${tools}</div></div>`;
+    const face = own ? av(own) : r.author_kind === 'system' ? av('g') : r.author_kind === 'bot' ? `<span class="av gray">${LIVE.face()}</span>` : letter(who);
+    return `<div class="msg cvo" data-m="${m.id}">${face}<div class="b"><div class="h"><b>${esc(who)}</b>${badge} ${m.t || ''}</div>${m.why ? LIVE.acts.whyHtml(m.why) : ''}${quote}${body}${tools}</div></div>`;
   }
   function reply(id) { replies.set(here(), id); extras(); input.focus() }
 

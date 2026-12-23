@@ -12,11 +12,13 @@ from .database import Connection, Database
 from .events_protocol import EventLog
 from .inbox_protocol import (
     DELIVER,
+    NOTICE_TEXT,
     Change,
     Cursor,
     MissingNotice,
     Notice,
     NoticeSource,
+    NoticeTask,
     Preferences,
     StaleSettings,
     View,
@@ -60,6 +62,26 @@ _PAGE = f"""
 _COUNT = """
     SELECT count(*) FROM public.notifications WHERE owner_id=$1 AND read_at IS NULL
       AND delivered->>'in_app'='true' AND (snoozed_until IS NULL OR snoozed_until<=$2)
+"""
+_TASKS = """
+    SELECT n.id AS notice_id,t.title,t.scope_id,t.conversation_id,c.title AS conversation_title,
+      t.waiting_reason,m.id AS message_id,COALESCE(left(m.text,$3),'') AS text
+    FROM (
+      SELECT id,updated_at,(source->>'task_id')::uuid AS task_id FROM public.notifications
+      WHERE owner_id=$1 AND read_at IS NULL AND source ? 'task_id'
+        AND kind IN ('task.done','task.failed','task.waiting')
+        AND delivered->>'in_app'='true' AND (snoozed_until IS NULL OR snoozed_until<=$2)
+      ORDER BY updated_at DESC,id DESC LIMIT 100
+    ) n
+    JOIN public.tasks t ON t.owner_id=$1 AND t.id=n.task_id
+    LEFT JOIN public.conversations c ON c.owner_id=$1 AND c.id=t.conversation_id
+    LEFT JOIN LATERAL (
+      SELECT id,text FROM public.messages
+      WHERE owner_id=$1 AND conversation_id=t.conversation_id AND task_id=t.id
+        AND author_kind='bot' AND status='complete' AND text<>''
+      ORDER BY id DESC LIMIT 1
+    ) m ON true
+    ORDER BY n.updated_at DESC,n.id DESC
 """
 _CHANGE = """
     UPDATE public.notifications SET
@@ -280,6 +302,12 @@ class PostgresInboxStore:
             )
             count = await conn.fetchval(_COUNT, ctx.user_id, now)
         return [_notice(row) for row in rows], int(count)
+
+    @tenant_query
+    async def tasks(self, ctx: TenantContext, now: datetime) -> list[NoticeTask]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_TASKS, ctx.user_id, now, NOTICE_TEXT)
+        return [NoticeTask.model_validate(dict(row)) for row in rows]
 
     @tenant_query
     async def get(self, ctx: TenantContext, key: UUID) -> Notice:

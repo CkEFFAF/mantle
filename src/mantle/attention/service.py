@@ -23,7 +23,7 @@ from mantle.substrate.inbox_protocol import (
 )
 from mantle.substrate.inbox_protocol import quiet_until as quiet_until
 from mantle.substrate.jobs_protocol import Job
-from mantle.substrate.tasks_protocol import TaskStore
+from mantle.substrate.tasks_protocol import HANDOFF_SOURCE, TaskStore
 
 _LABELS: dict[NoticeKind, tuple[Priority, str]] = {
     "task.done": ("normal", "Task completed"),
@@ -177,6 +177,9 @@ class Attention:
             ):
                 return False
             if task.status == "done":
+                if task.created_by.get("source") == HANDOFF_SOURCE:
+                    # A part one bot did for another. The whole is announced when it is done.
+                    return False
                 kind = "task.done"
             elif task.status == "failed":
                 kind = "task.failed"

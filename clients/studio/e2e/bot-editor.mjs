@@ -221,8 +221,10 @@ try {
   assert.equal(q('#botpop'), null);
   assert.equal(q('#mgmt').dataset.s, 'bots');
   q('#mgmt [data-act=mClose]').click();
-  assert.equal(anchor(selected).textContent, '新');
-  assert.equal(anchor(other).textContent, '研');
+  // The new name is in the list; the face stays with the bot.
+  assert.match(anchor(selected).closest('.conv').textContent, new RegExp(newName));
+  assert.doesNotMatch(anchor(other).closest('.conv').textContent, new RegExp(newName));
+  for (const bot of [selected, other]) assert.ok(anchor(bot).querySelector('svg.fc .ey'));
   await open();
   assert.equal(q('img[data-test], img[alt=test]'), null);
   assert.ok(q('#botpop [data-execution][disabled]'));

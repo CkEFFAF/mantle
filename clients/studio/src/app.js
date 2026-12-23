@@ -61,7 +61,7 @@ const BOT = {
   co:{n:'学习教练',i:'学',c:'teal'}, sc:{n:'日程助手',i:'日',c:'amber'}, lf:{n:'生活助理',i:'生',c:'amber'}
 };
 const botAttr = key => /^b[0-9a-f]{32}$/.test(key) ? ' data-studio-bot="'+key+'"' : '';
-const av = (id,sm)=> id==='g' ? `<span class="av group${sm?' sm':''}">${ic('chat',sm?13:15)}</span>` : `<span class="av ${BOT[id].c}${sm?' sm':''}"${botAttr(id)}>${esc(BOT[id].i)}${BOT[id].m||''}</span>`;
+const av = (id,sm)=> id==='g' ? `<span class="av group${sm?' sm':''}">${ic('chat',sm?13:15)}</span>` : `<span class="av ${BOT[id].c}${sm?' sm':''}${BOT[id].st?' '+BOT[id].st:''}"${botAttr(id)}>${BOT[id].f||esc(BOT[id].i)}${BOT[id].m||''}</span>`;
 const WS = {
   research:{name:'科研', sub:'3DSSG · 论文与实验', icon:'book', title:'3DSSG 项目',
     convs:[{id:'g',name:'3DSSG 群聊',st:'研究伙伴、实验员、代码助手',members:['rp','ex','cd']},
@@ -77,31 +77,7 @@ const WS = {
            {id:'sc',name:'日程助手',st:'14:00 组会提醒'},
            {id:'lf',name:'生活助理',st:'购物清单还剩 2 项'}]}
 };
-const MSG = {
-  research:{
-    g:[{me:1,text:'先看 v2 和基线的对比，重点关注尾部谓词。'},
-       {by:'rp',t:'13:12',text:'论文 §3.2 用边特征控制消息权重。要验证它有没有用，先看尾部谓词的召回。',card:'<a class="ref" href="#" data-act="goPaper">'+ic('book',15)+'<span style="flex:1">§3.2 Gated edge pooling</span><span class="small muted">第 5 页 · 定位</span></a>'},
-       {by:'ex',t:'13:15',text:'第 34 轮 mR@50 到了 26.47，比基线高 2.48，提升主要来自尾部谓词。',card:'<a class="ref" href="#" data-act="goExp"><span style="flex:1">edge-pool-v2 · mR@50</span><b class="num">26.47</b><span class="delta" style="margin:0">+2.48</span></a>'}],
-    rp:[{by:'rp',t:'12:40',text:'§3 读完了，阅读重点里新增 3 条：研究目标、门控公式、消融设置。'}],
-    ex:[{by:'ex',t:'13:15',text:'edge-pool-v2 正在跑，预计 2 小时后到第 50 轮。完成后我会在这里汇报，并对比基线 OCRL。'}],
-    cd:[{by:'cd',t:'12:58',text:'0053 设备能力广告 v4 已完成，提交在本地分支 mantle/task-0053。等你在“待处理”里审阅。'}]
-  },
-  learning:{
-    g:[{by:'co',t:'13:02',text:'「消息传递」有 2 张卡你上次标了模糊。先用一个场景讲一遍，再做个小测？'},
-       {me:1,text:'好，用例子讲。'},
-       {by:'co',t:'13:03',text:'房间里有椅子、桌子、台灯。「椅子 靠近 桌子」这条边把桌子的信息传给椅子，门控决定传多少；「台灯 放在 桌子上」这种少见关系，门控会给它更大的权重。',quiz:1}],
-    co:[{by:'co',t:'08:00',text:'今天到期 12 张卡，大约 15 分钟。建议放在组会后 15:30。'}],
-    rp:[{by:'rp',t:'昨天',text:'你在论文里标的 2 段已经做成复习卡草稿，放进了「3D 场景图基础」。'}]
-  },
-  daily:{
-    g:[{by:'sc',t:'08:30',text:'早。今天下午 14:00 有组会，复习卡 12 张，大约 15 分钟。'},
-       {me:1,text:'下午帮我空出 1 小时读论文。'},
-       {by:'sc',t:'13:18',text:'组会后 16:00–17:00 是空的，排在这里？',propose:1},
-       {by:'lf',t:'13:19',text:'顺路的话，购物清单还有 2 项没勾。'}],
-    sc:[{by:'sc',t:'08:30',text:'明早 8:30 的简报会汇总今天的实验结果和待办。'}],
-    lf:[{by:'lf',t:'昨天',text:'洗衣液和牛奶快用完了，已加进购物清单。'}]
-  }
-};
+const MSG = {research:{},learning:{},daily:{}};
 const SUGS = {research:['总结这一节','这段做成复习卡','和基线对比'], learning:['再出一题','把讲解存进笔记','生成 3 张复习卡'], daily:['明天怎么安排','整理待办','晚上提醒我带水']};
 const CTX = {research:'Edge-Aware §1 ¶1', learning:'消息传递机制 · 笔记', daily:'今天的日程和待办'};
 
@@ -112,20 +88,9 @@ const S = {
   ws:'research', conv:{research:'g',learning:'g',daily:'g'},
   side:load('side',true), asst:load('asst',true)&&innerWidth>760, focus:false,
   atab:'chat', rtab:'paper',
-  revealed:false, pos:3, quiz:null, accepted:false,
+  revealed:false, pos:3,
   done:{t1:false,t2:true,t3:false,t4:false,t5:true,t6:false,t7:false},
-  pending:[
-    {id:'p1',kind:'appr',k:'审批',by:'ex',ws:'research',title:'重启 edge-pool-v2',body:'第 35 轮显存不足中断。把 batch size 从 16 降到 12，从第 34 轮检查点继续。',meta:'实验室工作站 · GPU 0',acts:[['允许','primary','已允许重启'],['不要','','已拒绝']]},
-    {id:'p2',kind:'rev',k:'审阅',by:'cd',ws:'research',title:'0053 设备能力广告 v4',body:'改了 6 个文件，测试全部通过。提交在本地分支 mantle/task-0053。',meta:'+412 −87',acts:[['查看改动','','已打开改动'],['合并','primary','已合并到 main']]},
-    {id:'p3',kind:'ask',k:'问题',by:'rp',ws:'research',title:'消融实验用哪个基线？',body:'两个都能跑，OCRL 和论文一致，SGFN 更快。',acts:[['OCRL','primary','已选 OCRL'],['SGFN','','已选 SGFN']]},
-    {id:'p4',kind:'info',k:'通知',by:'sc',ws:'daily',title:'明早 8:30 的简报已排好',body:'包含实验结果、今日复习和日程。',acts:[['知道了','','已标为已读']]}
-  ],
-  tasks:[
-    {by:'ex',ws:'research',title:'edge-pool-v2',st:'运行中 · 第 34/50 轮',p:68},
-    {by:'cd',ws:'research',title:'0053 设备能力广告 v4',st:'等你审阅',p:100,wait:true},
-    {by:'sc',ws:'daily',title:'每日简报汇总',st:'排队 · 等 DeepSeek 低谷（01:30 后）再用 Flash 跑',p:0,wait:true},
-    {by:'co',ws:'learning',title:'从论文选区生成复习卡',st:'运行中 · 2/3 张',p:66}
-  ],
+  pending:[], tasks:[],
   msgs:MSG, toast:null
 };
 if (S.focus) {S.side=false;S.asst=false}
@@ -159,7 +124,7 @@ function sideList(w){
   const row=(c,tile)=>{
     const unread=S.pending.filter(p=>p.ws===S.ws && c.id!=='g' && p.by===c.id).length, note=c.note||'', mark=unread?`<span class="badge">${unread}</span>`:c.unread?'<span class="newdot" title="有新消息"></span>':'';
     return `<div class="siderow${tile===true?' ptile':''}" draggable="${!!LIVE.spaces?.[S.ws]?.id}" data-pin="${c.id}"><button class="conv" data-act="conv" data-id="${c.id}" aria-current="${S.conv[S.ws]===c.id}" title="${esc(c.name)} · ${esc(c.st)}">
-      ${av(c.id,tile!==true&&!c.last)}<span class="meta${c.last&&tile!==true?' two':''}"><b>${esc(c.name)}</b>${note?`<span>${esc(note)}</span>`:''}${c.last&&tile!==true?`<small>${esc(c.last)}</small>`:''}</span>
+      ${av(c.id,tile!==true&&!c.last)}<span class="meta${c.last&&tile!==true?' two':''}"><b>${esc(c.name)}</b>${note?`<span${c.run?` data-work="${esc(note)}" data-by="${c.id}" data-bare`:''}>${esc(note)}</span>`:''}${c.last&&tile!==true?`<small>${esc(c.last)}</small>`:''}</span>
       ${c.run?'<span class="dot-run" title="运行中"></span>':''}${mark}</button>${
       LIVE.spaces?.[S.ws]?.id?`<button class="cmore" data-side="menu" data-id="${c.id}" aria-haspopup="menu" aria-label="${esc(c.name)} 的更多操作">${ic('more',15)}</button>`:''}</div>`};
   const part=(k,name,list,tools='')=>`<div class="sec-label"><button data-side="fold" data-k="${k}" aria-expanded="${!FOLD[k]}"><i>${ic('caret',12,2)}</i>${name} <em>${list.length}</em>${
@@ -217,15 +182,7 @@ function msgHtml(m){
   if(m.note) return `<p class="cnote">${esc(m.note)}</p>`;
   if(m.raw?.id&&LIVE.chat) return LIVE.chat.message(m);
   if(m.me) return `<div class="mine">${esc(m.text)}</div>`;
-  let extra=m.card||'';
-  if(m.quiz){const opts=[['a','A. 按边给每条消息加权'],['b','B. 删掉出现次数少的关系'],['c','C. 代替节点特征']];
-    extra=`<div class="box"><span class="small muted">小测 1/2</span><b>边特征门控的作用是？</b>
-      ${opts.map(([k,l])=>`<button class="opt ${S.quiz===k?(k==='a'?'right':'wrong'):''}" data-act="quiz" data-k="${k}">${l}</button>`).join('')}
-      ${S.quiz?`<p class="small" style="margin:0;color:var(${S.quiz==='a'?'--teal':'--amber'})">${S.quiz==='a'?'对。门控按边缩放消息，不删除任何边。':'再想想：门控只调整每条消息的权重，不删边，也不替代节点特征。'}</p>`:''}</div>`}
-  if(m.propose){extra=`<div class="box"><div style="display:flex;align-items:center;gap:8px">${ic('cal',16)}<b>读 Edge-Aware §2–3</b><span class="small muted" style="margin-left:auto">16:00–17:00</span></div>
-    ${S.accepted?`<div style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ok)">${ic('check',15,2)}已加入日程<button style="margin-left:auto;color:var(--accent);padding:4px" data-act="accept">撤销</button></div>`
-    :`<div style="display:flex;gap:8px"><button class="btn primary" style="flex:1" data-act="accept">加入日程</button><button class="btn" style="flex:1">换个时间</button></div>`}</div>`}
-  return `<div class="msg">${av(m.by)}<div class="b"><div class="h"><b>${esc(m.name || BOT[m.by]?.n || '群聊')}</b>${m.t||''}</div><p>${esc(m.text)}</p>${extra}</div></div>`;
+  return `<div class="msg">${av(m.by)}<div class="b"><div class="h"><b>${esc(m.name || BOT[m.by]?.n || '群聊')}</b>${m.t||''}</div>${m.why?LIVE.acts.whyHtml(m.why):''}<p>${esc(m.text)}</p>${m.card||''}</div></div>`;
 }
 function chatHtml(ws,cid){
   const rows=S.msgs[ws][cid];
@@ -287,13 +244,10 @@ function renderAsst(){
   } else if(S.atab==='pending'){
     const order=[S.ws,...Object.keys(WS).filter(k=>k!==S.ws)];
     body=`<div class="abody scroll">${S.pending.length?order.map(ws=>{const items=S.pending.filter(p=>p.ws===ws);if(!items.length)return '';
-      return `<div class="group-h">${esc(WS[ws].name)}${ws===S.ws?' · 当前':''}</div>`+items.map(p=>`<div class="item">
-        <div class="top2">${av(p.by,1)}<span class="kind ${p.kind}">${p.k}</span><span class="small muted">${esc(BOT[p.by]?.n || '群聊')}</span></div>
-        <b>${esc(p.title)}</b><span style="line-height:1.6">${esc(p.body)}</span>${p.meta?`<span class="small muted">${esc(p.meta)}</span>`:''}
-        <div class="acts">${p.acts.map(([l,cls,done],i)=>`<button class="btn ${cls}" data-act="resolve" data-id="${p.id}" data-i="${i}">${l}</button>`).join('')}</div></div>`).join('')}).join('')
+      return `<div class="group-h">${esc(WS[ws].name)}${ws===S.ws?' · 当前':''}</div>`+LIVE.pendHtml(items)}).join('')
       :pendBlank()}</div>`;
   } else {
-    body=`<div class="abody scroll">${S.tasks.map(k=>`<div class="item"><div class="top2">${av(k.by,1)}<b style="flex:1">${esc(k.title)}</b><span class="tag ${k.ws==='research'?'r':k.ws==='learning'?'l':'d'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
+    body=`<div class="abody scroll">${S.tasks.map(k=>`<div class="item"><div class="top2">${av(k.by,1)}<b style="flex:1" data-work="${esc(k.title)}" data-by="${k.by}">${esc(k.title)}</b><span class="tag ${k.ws==='research'?'r':k.ws==='learning'?'l':'d'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
       <span class="small" style="color:var(${k.wait?'--warn':'--muted'})">${esc(k.st)}</span>${k.p?`<div class="bar"><i style="width:${k.p}%"></i></div>`:''}</div>`).join('')}${LIVE.on?taskLanes():''}</div>`;
   }
   inner.innerHTML=`<div class="asst-head">${av(cid)}<div class="who"><b>${esc(c.name)}</b><span>${esc(c.st)}<i data-quota-of="${esc(cid)}">${resourceView?.badge(cid)||''}</i></span></div>
@@ -910,8 +864,6 @@ P.medal='<circle cx="12" cy="15" r="6"/><path d="M8.5 10.5 6 2h4l2 5 2-5h4l-2.5 
 P.board='<rect x="2" y="4" width="20" height="13" rx="1"/><path d="M8 21h8M12 17v4M6 9h6M6 12h9"/>';
 P.stop='<rect x="6" y="6" width="12" height="12" rx="1"/>';
 P.wand='<path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M15 9h.01M17.8 6.2 19 5M3 21l9-9M12.2 6.2 11 5"/>';
-MSG.learning.g=[{by:'co',t:'08:30',text:'早。「Transformer 注意力机制」还在生成：Codex 画的动图等你批准，审校发现 2 处问题。MySQL 那本今天有 1 个孤立点。'},
- {me:1,text:'先看看动图。'},{by:'co',t:'08:31',text:'在生成工坊里：首末帧检查通过，分 4 步讲「它」怎么给其他词打分。',card:'<button class="ref" data-act="goForge" data-id="tf">'+ic('wand',15)+'<span style="flex:1">打开生成工坊：Transformer 注意力机制</span><span class="small muted">等你批准</span></button>'}];
 
 /*@START_LEARNING@*/
 /* ---------- 学习模块：主题与大纲 / 笔记 / 间隔复习 / 卡片库 / 小测 ---------- */
@@ -2729,9 +2681,6 @@ P.flagS='<path d="M5 21V4h11l-2 4 2 4H5"/>';
 BOT.wk={n:'办事员',i:'办',c:'teal'};BOT.nw={n:'资讯员',i:'讯',c:'accent'};BOT.pf={n:'档案员',i:'档',c:'gray'};
 WS.daily.title=(()=>{const n=new Date();return `${n.getMonth()+1} 月 ${n.getDate()} 日 周${'日一二三四五六'[n.getDay()]}`})();WS.daily.sub='日历 · 目标 · 待办 · 代办';
 WS.daily.convs=[{id:'g',name:'日常群聊',st:'日程助手、生活助理、办事员',members:['sc','lf','wk']},{id:'sc',name:'日程助手',st:'17:00 交本周台账'},{id:'wk',name:'办事员',st:'台账填写中 · 等你确认提交',run:true},{id:'nw',name:'资讯员',st:'今日 AI 热点已发 3 个渠道'},{id:'pf',name:'档案员',st:'从聊天里记下 3 条待确认'},{id:'lf',name:'生活助理',st:'购物清单还剩 2 项'}];
-MSG.daily.wk=[{by:'wk',t:'16:40',text:'本周台账已经填好 4 行，停在「提交」前等你确认。你可以打开「设备代办」看实时画面。',card:'<button class="ref" data-act="dOpen" data-p="ops">'+ic('monitor',15)+'<span style="flex:1">每周台账 · 在线表格</span><span class="small muted">等你确认</span></button>'}];
-MSG.daily.nw=[{by:'nw',t:'08:00',text:'今日 AI 热点 6 条，已发到邮箱、飞书、QQ；微信发送失败，已排队重试。'}];
-MSG.daily.pf=[{by:'pf',t:'昨天',text:'你在和研究伙伴聊天时提到「拿到了校级一等奖学金」，我记成一条获奖待你确认。'}];
 SUGS.daily=['明天怎么安排','把这周进度写成汇报','帮我准备奖学金材料'];
 /* 共享数据 */
 const DTODAY=(()=>{const n=new Date();return `${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}-${String(n.getDate()).padStart(2,'0')}`})();
@@ -3074,8 +3023,6 @@ dailyNav=function(){return `<div class="sec-label"><span>今天 · ${+DTODAY.sli
 /* 待办的「Bot 记下的」并入收件箱 */
 for(let i=TODOS.length-1;i>=0;i--)if(TODOS[i].pending)TODOS.splice(i,1);
 const _todo=PANEL_EXTRA.todo;PANEL_EXTRA.todo=()=>_todo().replace(/<button aria-pressed="[^"]*" data-act="tTab" data-t="inbox">[\s\S]*?<\/button>/,'').replace('</div>\n   ','</div><button class="link small" data-act="dOpen" data-p="inbox" style="align-self:flex-start">'+ic('inbox',12)+' Bot 记下的待办在收件箱里</button>\n   ');
-MSG.daily.wk[0].card='<button class="ref" data-act="rtOpen" data-id="ledger">'+ic('monitor',15)+'<span style="flex:1">例程：每周台账</span><span class="small muted">等你确认</span></button>';
-MSG.daily.pf=[{by:'pf',t:'昨天',text:'你在和研究伙伴聊天时提到「拿到了校一等奖学金」，我放进了收件箱，建议记到集合「个人档案」。',card:'<button class="ref" data-act="dOpen" data-p="inbox">'+ic('inbox',15)+'<span style="flex:1">收件箱 · 7 条待处理</span></button>'}];
 WS.daily.convs.find(c=>c.id==='pf').st='收件箱里 2 条等你放进集合';
 /* 事件 */
 document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b)return;const L=S.life;
@@ -3243,7 +3190,6 @@ function panelHtml(p){
         ${ev('09:00','读 Edge-Aware §1','09:00–10:30','科研','r',1)}${ev('11:00','取快递','11:00–11:30','生活','d',1)}
         <li class="now"><span class="num" style="width:44px">13:20</span><i></i>现在</li>
         ${ev('14:00','组会','14:00–15:00','科研','r')}${ev('15:30','今日复习 12 张','15:30–15:45','学习','l')}
-        ${S.accepted?ev('16:00','读 Edge-Aware §2–3','16:00–17:00 · 日程助手安排','科研','r'):''}
         ${ev('18:30','羽毛球','18:30–20:00','生活','d')}</ol></div>`}
   if(p==='todo'){const groups=[['科研','r',[['t1','整理 edge-pool-v2 第 34 轮结果'],['t2','回复组会议程']]],['学习','l',[['t3','完成今日复习 12 张'],['t4','读完「场景图数据集」一节']]],['生活','d',[['t5','取快递'],['t6','购置生活用品'],['t7','羽毛球带水']]]];
     return `<div class="pad" style="display:flex;flex-direction:column;gap:14px">
@@ -3397,8 +3343,6 @@ document.addEventListener('click',e=>{
     case 'goExp': S.ws='research'; openPanel('exp'); render(); break;
     case 'reveal': S.revealed=true; renderMain(); break;
     case 'rate': S.revealed=false; S.pos=Math.min(12,S.pos+1); renderMain(); break;
-    case 'quiz': S.quiz=b.dataset.k; renderAsst(); break;
-    case 'accept': S.accepted=!S.accepted; renderAsst(); renderMain(); break;
     case 'todo': S.done[b.dataset.id]=b.checked; renderMain(); break;
     case 'resolve': { const p=S.pending.find(x=>x.id===b.dataset.id); const idx=S.pending.indexOf(p); lastResolved={p,idx}; S.pending.splice(idx,1); render(); toast(p.acts[+b.dataset.i][2],true); break; }
     case 'undo': if(lastResolved){S.pending.splice(lastResolved.idx,0,lastResolved.p);lastResolved=null;render();document.getElementById('toast').hidden=true} break;

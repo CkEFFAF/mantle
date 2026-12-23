@@ -353,6 +353,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | CS-04 | Bot 私聊两边可见、带各自背景 | 0017 §4 | ⬜ |
 | CS-05 | 自动审查 | 0017 §6 | ⬜ |
 | CS-06 | 语义搜索可用所有者的 Cloudflare 账户（0110） | m02 §4.6 | 🔶 分支 `m8/topic-followups` |
+| W-34 | 群聊里的私聊与唤醒标识、Bot 头像与状态、能看懂且可跳转的通知、动作图标与带头像的 Bot 选择框 | 0015 §5、§5.3、§5.4 | 🔶 分支 `m8/chat-faces-notices` |
 | W-17 | 群聊协作（点名、所有人、Bot 间交接、唤醒标识）与对话记忆归属，和多人群合并 | 0015、0016 | 🔶 PR #144，并入 `feat/research-learning-finish`，已上线 |
 | W-18 | 文件面板（浏览、图标、预览 / 源代码、下载）；设备默认开放整个文件系统（客户端 0.3.0）；设备卡片精简 | m35 §6.1、0014 §3.1、`docs/development/m4-device-files.md` | 🔶 分支 `feat/research-learning-finish`，已上线 |
 

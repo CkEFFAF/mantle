@@ -1,6 +1,8 @@
 """Routing, quiet hours, priority escalation, suppression and repeat delivery."""
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
@@ -13,6 +15,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.inbox_fakes import InMemoryInboxStore
 from mantle.substrate.inbox_protocol import (
+    DELIVER,
     Channels,
     Digest,
     Intent,
@@ -145,3 +148,40 @@ async def test_urgent_upgrade_keeps_quiet_snooze_and_digest():
     assert updated.snoozed_until == first.created_at + timedelta(hours=8)
     assert (await store.page(USER, "inbox", clock.now()))[0] == []
     assert (await store.page(USER, "digest", updated.snoozed_until))[0] == [updated]
+
+
+@pytest.mark.parametrize(
+    ("source", "status", "announced"),
+    [
+        ("bot_handoff", "done", False),
+        ("bot_handoff", "failed", True),
+        ("bot_handoff_reply", "done", True),
+        (None, "done", True),
+    ],
+)
+async def test_a_part_done_for_another_bot_is_not_announced(source, status, announced):
+    clock = FakeClock()
+    store = InMemoryInboxStore(InMemoryEventLog(clock))
+    task = SimpleNamespace(
+        status=status,
+        waiting_on=None,
+        bot_id=UUID(int=5),
+        conversation_id=UUID(int=6),
+        created_by={"source": source},
+    )
+    job = SimpleNamespace(
+        id=1,
+        kind=DELIVER,
+        owner_id=USER.user_id,
+        payload={"source": "task", "target": str(UUID(int=7)), "status": status, "event_id": 9},
+    )
+    found = await Attention(store, clock, UUID7Source(clock)).consume(
+        USER,
+        job,
+        tasks=SimpleNamespace(get=AsyncMock(return_value=task)),
+        bots=SimpleNamespace(get=AsyncMock(return_value=None)),
+        conversations=SimpleNamespace(),
+        access=SimpleNamespace(),
+    )
+    assert found is announced
+    assert bool(store.items) is announced

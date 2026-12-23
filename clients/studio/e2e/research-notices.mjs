@@ -12,7 +12,7 @@ const projects = [hub,other].map((scope,i)=>({
   id:scope, parent_id:parent, owner_id:user, owner_kind:'user',kind:'project',
   status:'active',title:['光谱研究','代数研究'][i],settings:{},created_at:at,updated_at:at,
 }))
-const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css'],['/studio/desk.js','desk.js'],['/studio/desk-windows.js','desk-windows.js'],['/studio/desk.css','desk.css']])
+const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css'],['/studio/desk.js','desk.js'],['/studio/notices.js','notices.js'],['/studio/desk-windows.js','desk-windows.js'],['/studio/desk.css','desk.css']])
 const origin = 'https://mantle.invalid'
 // Somebody to ask from the small window.
 const helper = '00000099-0000-4000-8000-000000000001'

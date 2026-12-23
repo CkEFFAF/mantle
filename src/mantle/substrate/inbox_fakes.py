@@ -13,6 +13,7 @@ from .inbox_protocol import (
     MissingNotice,
     Notice,
     NoticeSource,
+    NoticeTask,
     Preferences,
     StaleSettings,
     View,
@@ -32,6 +33,7 @@ class InMemoryInboxStore:
         self.events = events
         self.prefs: dict[UUID, Preferences] = {}
         self.items: dict[tuple[UUID, UUID], Notice] = {}
+        self.task_text: dict[tuple[UUID, UUID], NoticeTask] = {}
         self.completed: set[int] = set()
         self.resolved: set[tuple[UUID, UUID]] = set()
 
@@ -115,6 +117,16 @@ class InMemoryInboxStore:
                 rows.append(row)
         rows.sort(key=lambda n: (n.updated_at, n.id), reverse=True)
         return rows[: max(1, min(limit, 101))], count
+
+    async def tasks(self, ctx: TenantContext, now: datetime) -> list[NoticeTask]:
+        rows, _ = await self.page(ctx, "unread", now, limit=100)
+        return [
+            self.task_text[ctx.user_id, row.source.task_id].model_copy(update={"notice_id": row.id})
+            for row in rows
+            if row.source.task_id
+            and row.kind in ("task.done", "task.failed", "task.waiting")
+            and (ctx.user_id, row.source.task_id) in self.task_text
+        ]
 
     async def get(self, ctx: TenantContext, key: UUID) -> Notice:
         if (ctx.user_id, key) not in self.items:
