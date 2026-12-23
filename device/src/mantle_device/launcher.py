@@ -178,16 +178,11 @@ def supervise(argv: list[str]) -> int:
     state = State(config_directory(argv))
     parent = os.getppid() if any(word.startswith("--via-port") for word in argv) else None
     process: subprocess.Popen[bytes] | None = None
-    # Without a console there is nowhere to print, and the client must not open a window for it.
-    unseen: dict[str, Any] = (
-        {}
-        if has_console()
-        else {
-            "stdout": subprocess.DEVNULL,
-            "stderr": subprocess.DEVNULL,
-            "creationflags": NO_WINDOW,
-        }
-    )
+    unseen: dict[str, Any] = {}
+    if not has_console():
+        unseen["creationflags"] = NO_WINDOW
+    if sys.stderr is None:  # Started without a console and without a log to write to.
+        unseen["stdout"] = unseen["stderr"] = subprocess.DEVNULL
 
     def leave(*_: object) -> None:
         raise SystemExit(143)

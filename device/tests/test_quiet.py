@@ -2,6 +2,7 @@
 
 import ast
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -48,12 +49,15 @@ def test_the_client_runs_unseen_only_without_a_console(monkeypatch: pytest.Monke
             return 0
 
     monkeypatch.setattr(launcher.subprocess, "Popen", Ended)
-    for seen in (True, False):
+    for seen, log in ((True, sys.stderr), (False, sys.stderr), (False, None)):
         monkeypatch.setattr(launcher, "has_console", lambda seen=seen: seen)
-        assert launcher.supervise(["device", "run"]) == 0
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "stderr", log)
+            assert launcher.supervise(["device", "run"]) == 0
     assert started[0] == {"stdin": subprocess.PIPE}
-    assert started[1]["creationflags"] == quiet.NO_WINDOW
-    assert started[1]["stdout"] == started[1]["stderr"] == subprocess.DEVNULL
+    # A service without a console may still write to a log.
+    assert started[1] == {"stdin": subprocess.PIPE, "creationflags": quiet.NO_WINDOW}
+    assert started[2]["stdout"] == started[2]["stderr"] == subprocess.DEVNULL
 
 
 SHOWN = (
@@ -73,8 +77,11 @@ def test_a_program_started_without_a_console_shows_no_window(tmp_path: Path) -> 
         "creationflags=NO_WINDOW); "
         f"open({str(out)!r}, 'w').write(json.dumps([has_console(), r.stdout.strip()]))"
     )
+    # The python.exe of a virtual environment starts the real one, which would get a new console.
+    python = getattr(sys, "_base_executable", sys.executable)
     subprocess.run(
-        [sys.executable, "-c", outer],
+        [python, "-c", outer],
+        env={**os.environ, "PYTHONPATH": str(SOURCE.parent)},
         creationflags=subprocess.DETACHED_PROCESS,  # type: ignore[attr-defined]
         timeout=60,
         check=True,
