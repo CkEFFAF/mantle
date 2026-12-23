@@ -344,7 +344,7 @@ export function openBotEditor(ctx) {
         if (!runs) q('[data-execution]').options[0].textContent=q('[data-execution]').title=view.execution;
         if (report.switches?.length) tools=toolPicker(q('[data-tools]'),report.switches,{esc,changed:edited});
         else q('[data-tools]').textContent='工具暂时读取不到，请重新打开卡片。';
-        if (report.executor.kind==='local_agent') q('[data-tools-note]').textContent='它由设备上的 Agent 运行，Agent 自带的工具不在这里，在那台设备上管理。';
+        if (report.executor.kind==='local_agent') q('[data-tools-note]').textContent='它由设备上的 Agent 运行，自带工具在那台设备上管理。对其他设备只能看目录和读文件，然后给你代码或建议。';
         for (const node of root.querySelectorAll('[data-preview]')) node.innerHTML=view[node.dataset.preview];
         const memory=q('[data-private-memory]');
         if (memory) memory.onclick=async()=>{

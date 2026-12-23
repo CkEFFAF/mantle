@@ -1,0 +1,203 @@
+"""A local agent reads the owner's other devices and advises; it cannot change them (0011 §4.2)."""
+
+import asyncio
+import base64
+import json
+from collections.abc import Mapping
+from typing import Any
+from unittest.mock import AsyncMock
+from uuid import UUID
+
+import pytest
+from pydantic import JsonValue
+from test_agent_tool_calls import ALICE, BOB, BOT, LAPTOP, START, _world
+
+from mantle.runtime.agent_questions import AgentQuestions
+from mantle.runtime.agent_tools import AgentToolCalls
+from mantle.runtime.devices import DeviceView, InvokeOutcome, build_device_tools
+from mantle.runtime.permissions import PermissionEngine
+from mantle.runtime.tool_permissions import ToolPermissions
+from mantle.substrate.bots_protocol import BotChanges
+from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
+from mantle.substrate.device_access_protocol import FolderGrant
+from mantle.substrate.tasks_protocol import Run
+
+SERVER, SPARE = UUID(int=5121), UUID(int=5122)
+CODE = "def train(epochs):\n    return epochs\n" * 600
+
+
+class Bridge:
+    def __init__(self) -> None:
+        self.calls: list[tuple[UUID, str, str]] = []
+        self.online = True
+
+    async def devices(self, ctx: object) -> list[DeviceView]:
+        if ctx != ALICE:
+            return []
+        names = {LAPTOP: "Laptop", SERVER: "GPU server", SPARE: "Spare"}
+        return [DeviceView(k, v, self.online, frozenset({"invoke.v1"})) for k, v in names.items()]
+
+    async def invoke(
+        self, ctx: object, device: UUID, op: str, args: Mapping[str, JsonValue], **_: Any
+    ) -> InvokeOutcome:
+        self.calls.append((device, op, str(args["path"])))
+        if op == "files.list":
+            return InvokeOutcome(True, {"entries": [{"kind": "file", "size": 9, "name": "a.py"}]})
+        data = base64.b64encode(CODE.encode()).decode()
+        return InvokeOutcome(True, {"data": data, "eof": True, "offset": 0})
+
+
+class Look:
+    """One running agent session on the laptop, with the real device tools and policy."""
+
+    calls: AgentToolCalls
+    run: Run
+
+    def __init__(self) -> None:
+        self.bridge, self.questions = Bridge(), AgentQuestions()
+        self.access = InMemoryDeviceAccessStore(lambda ctx, _: ctx == ALICE)
+        self.reader = AsyncMock(return_value='{"facts":[]}')
+        self.events: asyncio.Queue[Any] = asyncio.Queue()
+
+    async def start(self) -> "Look":
+        self.calls, _, run_id, self.tasks = await _world(
+            self.reader, self.access, questions=self.questions
+        )
+        bots, clock, numbers = self.calls._bots, self.calls._clock, iter(range(7000, 7999))
+        ids = lambda: UUID(int=next(numbers))  # noqa: E731
+        engine = PermissionEngine(bots, bots._events, clock)  # type: ignore[attr-defined]
+        gate = ToolPermissions(engine, self.access, clock, ids, 600)
+        self.calls._permissions = gate
+        registry = self.calls._registry
+        for tool in build_device_tools(
+            bridge=self.bridge,  # type: ignore[arg-type]
+            access=self.access,
+            clock=clock,
+            ids=ids,
+            permissions=gate,
+        ):
+            registry._tools[tool.name] = tool
+        await self.update()
+        run = await self.tasks.get_run(ALICE, run_id)
+        assert run
+        self.run = run
+        self.questions.open(ALICE, run, self.events)
+        return self
+
+    async def update(self, **changes: Any) -> None:
+        if changes:
+            await self.calls._bots.update(ALICE, BOT, BotChanges(**changes), None, START)
+
+    async def __call__(self, tool: str, ctx: Any = ALICE, **args: JsonValue) -> Any:
+        return await self.calls.call(ctx, LAPTOP, self.run.id, 0, "mantle." + tool, args)
+
+    async def grant(self, root: str) -> None:
+        await self.access.grant(
+            ALICE,
+            FolderGrant(UUID(int=6100), SERVER, root, "files.read", None, None, START),
+        )
+
+    async def names(self) -> set[str]:
+        found = await self("tools")
+        return {tool["name"] for tool in json.loads(found.content)}
+
+
+@pytest.fixture
+async def look() -> Look:
+    return await Look().start()
+
+
+async def test_an_allowed_folder_is_read_word_for_word_and_marked_external(look: Look) -> None:
+    await look.grant("/work")
+    listed = await look("devices.list")
+    assert listed.ok and str(SERVER) in listed.content
+    folder = await look("device.ls", device="GPU server", path="/work")
+    assert folder.ok and "a.py" in folder.content
+    file = await look("device.read", device=str(SERVER), path="/work/a.py")
+    assert file.ok and CODE in file.content and file.content.startswith("<external")
+    look.reader.assert_not_awaited()
+    assert look.bridge.calls == [
+        (SERVER, "files.list", "/work"),
+        (SERVER, "files.read", "/work/a.py"),
+    ]
+
+
+async def test_another_folder_waits_for_the_owner_and_opens_once(look: Look) -> None:
+    await look.grant("/work")
+    asked = {"device": str(SERVER), "path": "/etc/app.conf"}
+    waiting = await look("device.read", **asked)
+    assert waiting.ok and "Waiting for the owner" in waiting.content
+    assert look.bridge.calls == [] and "train" not in waiting.content
+    (review,) = await look.access.approvals(ALICE)
+    assert (review.op, review.device_id, review.path) == ("files.read", SERVER, "/etc/app.conf")
+    await look.access.decide(ALICE, review.id, True, False, UUID(int=6101), START)
+
+    look.questions.close(ALICE, look.run, look.events)
+    run = await _resumable(look)
+    told = await look.calls.resume(ALICE, LAPTOP, run, review.id)
+    assert told.ok and "Call device.read again" in told.content and "train" not in told.content
+    assert look.bridge.calls == []  # Nothing read before the agent asks for it.
+
+    look.questions.open(ALICE, look.run, look.events)
+    other = await look("device.read", **{**asked, "path": "/etc/passwd"})
+    assert "Waiting for the owner" in other.content and look.bridge.calls == []
+    look.questions.close(ALICE, look.run, look.events)
+    look.questions.open(ALICE, look.run, look.events)
+    assert CODE in (await look("device.read", **asked)).content
+    again = await look("device.read", **asked)
+    assert "Waiting for the owner" in again.content and len(look.bridge.calls) == 1
+
+
+async def _resumable(look: Look) -> Run:
+    bot = await look.calls._bots.get(ALICE, BOT)
+    assert bot
+    await look.tasks.checkpoint(ALICE, look.run.id, {"acp_active_version": bot.version}, None)
+    run = await look.tasks.get_run(ALICE, look.run.id)
+    assert run
+    return run
+
+
+async def test_nothing_that_changes_another_device_is_offered(look: Look) -> None:
+    await look.grant("/")
+    names = await look.names()
+    assert {"device.ls", "device.read", "devices.list"} <= names
+    for tool in ("device.write", "device.run", "device.agent", "device.copy"):
+        assert not {tool, "mantle." + tool} & names
+        refused = await look(tool, device=str(SERVER), path="/work/a.py", content="x")
+        assert refused.error == "This tool is not available to agents"
+    assert look.bridge.calls == []
+
+
+async def test_reads_outside_the_bots_reach_are_refused(look: Look) -> None:
+    await look.grant("/")
+    asked = {"device": str(SERVER), "path": "/work/a.py"}
+    assert not (await look("device.read", BOB, **asked)).ok
+    assert not (await look("device.read", device=str(UUID(int=1)), path="/work/a.py")).ok
+    look.bridge.online = False
+    assert "offline" in (await look("device.read", **asked)).error
+    look.bridge.online = True
+    look.questions.close(ALICE, look.run, look.events)
+    assert not (await look("device.read", **asked)).ok
+    assert look.bridge.calls == []
+
+
+async def test_a_switched_off_tool_and_a_denied_read_stay_closed(look: Look) -> None:
+    await look.grant("/")
+    asked = {"device": str(SERVER), "path": "/work/a.py"}
+    rule = {"class": "read", "device": str(SERVER), "decision": "deny"}
+    await look.update(permission_mode={"preset": "custom", "rules": [rule]})
+    assert "does not allow" in (await look("device.read", **asked)).error
+    bot = await look.calls._bots.get(ALICE, BOT)
+    assert bot
+    await look.update(tools=(*bot.tools, "-device.read"))
+    assert not {"device.read", "mantle.device.read"} & await look.names()
+    assert not (await look("device.read", **asked)).ok
+    assert look.bridge.calls == []
+
+
+async def test_a_bot_limited_to_some_devices_reads_only_those(look: Look) -> None:
+    await look.grant("/")
+    await look.update(home_device=LAPTOP, allowed_devices=(LAPTOP, SPARE))
+    await _resumable(look)
+    refused = await look("device.read", device=str(SERVER), path="/work/a.py")
+    assert not refused.ok and look.bridge.calls == []

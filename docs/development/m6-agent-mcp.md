@@ -9,6 +9,7 @@
 | `mantle.tasks.update` | 只更新本次任务，支持 progress、title 和 description。和记录写入一样，在提交事务前复查租约 |
 | `mantle.ask_user` | 在有聊天会话的任务中用 question 和可选 options 提问。停止当前轮，在原会话内回复该问题即可恢复任务 |
 | `mantle.files.share` | 按现有复制服务处理。from_device 须是本次代理所在设备的 UUID，to_device 须是当前用户另一设备的 UUID。指定 from_path、to_path。两端分别鉴权，不接受覆盖已有文件。每次设备操作前确认会话和租约。分享限时 480 秒，预留 120 秒给设备清理与回调 |
+| `mantle.devices.list`、`mantle.device.ls`、`mantle.device.read` | 只读查看当前用户的其他设备，规则见 0011 §4.2。没有写入和执行工具 |
 
 每轮最多送出一个提问或待审批动作。高风险操作等待审批，拒绝后停止，批准后网关从加密存储一次性取回调用，复查参数、权限、版本与租约再执行。执行完成后向下一轮代理提示无需重复该操作，原参数不会写入聊天或检查点。再次启动代理仍按原启动策略判断。MCP 不暴露 agent.permission、任意命令或服务端凭据。未经信任的代理输出无法伪造提问事件。
 

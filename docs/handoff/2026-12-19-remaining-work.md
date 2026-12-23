@@ -365,7 +365,7 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 > **加载体验与设备页（2026-12-22）**：空状态 / 加载态组件、设置预取与缓存、设备页与远程控制的设计见 [0014](../specs/0014-settings-loading-and-devices.md)，其中 UX-01、UX-02 的界面已在分支 `ui/states-devices` 完成。
 >
-> **设备远程（2026-12-22）**：终端、浏览器、桌面已实现，说明见 0014 §3.5.1；代码在 `device/src/mantle_device/remote*.py`、`src/mantle/fabric/remote.py`、`gateway/routes/device_remote.py`、`clients/studio/src/remote.js`。剩余：USB 手机、`device.remote` 授权给他人、本地 Agent 直接操作其他设备（0011 §4.2，目前只能复制文件）。
+> **设备远程（2026-12-22）**：终端、浏览器、桌面已实现，说明见 0014 §3.5.1；代码在 `device/src/mantle_device/remote*.py`、`src/mantle/fabric/remote.py`、`gateway/routes/device_remote.py`、`clients/studio/src/remote.js`。剩余：USB 手机、`device.remote` 授权给他人。本地 Agent 对其他设备按所有者决定只读（0011 §4.2），已实现。
 
 > **群聊协作（2026-12-22）**：点名、会话近况、`bots.handoff`、唤醒标识见 [0015](../specs/0015-group-collaboration.md)，GC-01–GC-05 已实现（PR #144），并入 `feat/research-learning-finish`。多人群里只有点名或回复才启动 Bot。GC-06、GC-07 待做。
 

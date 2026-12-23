@@ -64,8 +64,21 @@ _EXTRA = {
     "tasks.update": "tasks.update",
     "ask_user": "ask_user",
     "files.share": "device.copy",
+    "devices.list": "devices.list",
+    "device.ls": "device.ls",
+    "device.read": "device.read",
     HANDOFF: HANDOFF,
 }
+_LOOKS = {
+    "devices.list": "List the owner's other devices, their ids and whether they are online.",
+    "device.ls": "List a folder on another of the owner's devices. Read only.",
+    "device.read": (
+        "Read a text file on another of the owner's devices, about 32,000 characters at a time. "
+        "Read only: you cannot change files or run commands there. Give the owner the code, "
+        "patch or commands to use instead."
+    ),
+}
+"""An agent looks at other devices and advises (0011 §4.2). Writing and running stay out."""
 MAX_CONTENT = 65_536
 # The device RPC and stdio socket time out at 600s. Leave time to abort staged writes.
 SHARE_TIMEOUT_S = 480.0
@@ -546,7 +559,7 @@ class AgentToolCalls:
             tool = self._registry.get(op)
             if tool is None or (bot and not self._granted(bot, op)):
                 continue
-            description = tool.description
+            description = _LOOKS.get(op, tool.description)
             parameters = tool.parameters
             if op == "device.copy":
                 description = "Copy a path from this device to another owned device. Use canonical device UUIDs. Existing files cannot be replaced."
@@ -752,7 +765,14 @@ class AgentToolCalls:
                         or name in ("skill.load", "skill.file")
                     ):
                         result = replace(result, trust="untrusted")
-                if self._read_external and result.trust == "untrusted" and result.question is None:
+                # Code is of no use as extracted facts. The owner's files arrive word for word, as
+                # they do for a native bot, still marked as external.
+                if (
+                    self._read_external
+                    and result.trust == "untrusted"
+                    and result.question is None
+                    and name not in _LOOKS
+                ):
                     content = await self._read_external(
                         ctx,
                         result.content,
@@ -802,6 +822,12 @@ class AgentToolCalls:
             or not isinstance(args, dict)
         ):
             return rejected
+        if op in _LOOKS:
+            # What a file holds is neither saved nor put in a prompt. The approval covers one
+            # repeat of the same call, which hands the content to the agent as a tool result.
+            return ToolResult(
+                f"The owner allowed the {op} call. Call {op} again with exactly the same arguments."
+            )
         updates: asyncio.Queue[ToolResult] = asyncio.Queue()
         self.questions.open(ctx, run, updates)
         try:
