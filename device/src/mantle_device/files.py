@@ -65,6 +65,10 @@ def _blocked(granted: bool = False) -> OperationError:
     )
 
 
+def _denied() -> OperationError:
+    return OperationError("forbidden", "The device user cannot access that path")
+
+
 def _folders(directory: Path, name: str) -> list[Path]:
     try:
         values = json.loads(_read(directory / name, 64 * 1024))
@@ -225,11 +229,12 @@ def _pin_windows(path: Path, stack: ExitStack) -> None:
     except pywintypes.error as error:
         if error.winerror in (2, 3):
             raise FileNotFoundError from None
-        raise _blocked() from None
-    if (
-        attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
-        or not attributes & stat.FILE_ATTRIBUTE_DIRECTORY
-    ):
+        if error.winerror in (32, 33):
+            raise OperationError("forbidden", "Another program is using this folder") from None
+        raise _denied() from None
+    if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise OperationError("forbidden", "The path runs through a link")
+    if not attributes & stat.FILE_ATTRIBUTE_DIRECTORY:
         raise _blocked()
 
 
@@ -621,7 +626,11 @@ def _refusals(args: dict[str, Any]) -> Iterator[None]:
         raise OperationError("not_found", "No such file or folder") from None
     except FileExistsError:
         raise OperationError("already_exists", "The file already exists") from None
-    except (PermissionError, NotADirectoryError, IsADirectoryError):
+    except PermissionError:
+        if args.get("allowed_root") is not None:
+            raise _blocked(True) from None
+        raise _denied() from None
+    except (NotADirectoryError, IsADirectoryError):
         raise _blocked(args.get("allowed_root") is not None) from None
     except (OSError, ValueError, OverflowError):
         raise OperationError("forbidden", "The device could not access this path") from None

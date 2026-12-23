@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from . import direct, files, guest, jobs, proxy, proxy_socket, relay, status
+from . import direct, files, guest, jobs, proxy, proxy_socket, relay, remote, status
 from .acp import AgentError, agent_settings, available_agents, run_agent
 from .agent_models import read_models
 from .agents import catalog, patch, sandbox
@@ -100,6 +100,7 @@ class Operations:
     relays: relay.Relays = field(init=False)
     sockets: proxy_socket.Sockets = field(init=False)
     _proxy: proxy.LocalProxy = field(init=False)
+    remotes: remote.Remotes = field(init=False)
 
     def __post_init__(self) -> None:
         self._files = files.DeviceFiles(self.directory)
@@ -107,6 +108,7 @@ class Operations:
         self.relays = relay.Relays(self.directory)
         self.sockets = proxy_socket.Sockets(self.directory)
         self._proxy = proxy.LocalProxy(self.directory)
+        self.remotes = remote.Remotes(self.directory)
 
     def features(self) -> tuple[str, ...]:
         return advertised_features(self.local_model)
@@ -115,6 +117,8 @@ class Operations:
         self._stdio.close()
         self._direct.close()
         self._files.close(reconnect=reconnect)
+        if not reconnect:  # A session outlives a short break of the connection.
+            self.remotes.close()
 
     def _inside(self, raw: object, *, must_exist: bool = True, granted_root: object = None) -> Path:
         if not isinstance(raw, str) or not raw or "\x00" in raw:
@@ -182,6 +186,8 @@ class Operations:
             return await self._guests.run(op, args)
         if op.startswith("relay."):
             return await self.relays.run(op, args)
+        if op.startswith("remote."):
+            return await self.remotes.run(op, args)
         if op.startswith("proxy.ws."):
             return await self.sockets.run(op, args)
         if op in ("proxy.http", "proxy.read"):

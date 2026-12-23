@@ -100,6 +100,16 @@ def _arguments() -> argparse.ArgumentParser:
             )
         action.add_argument("port", type=int, choices=range(1, 65536), metavar="PORT")
     proxy_commands.add_parser("list", help="List the allowed ports")
+    distant = commands.add_parser(
+        "remote", help="Terminal, browser and desktop sessions opened from Mantle"
+    )
+    remote_commands = distant.add_subparsers(dest="remote_command", required=True)
+    for name, text in (("allow", "Allow one kind"), ("disallow", "Close one kind")):
+        remote_commands.add_parser(name, help=text).add_argument(
+            "kind", choices=("terminal", "browser", "desktop")
+        )
+    remote_commands.add_parser("list", help="What can be opened from Mantle")
+    remote_commands.add_parser("stop", help="End every running session now")
     return parser
 
 
@@ -301,6 +311,18 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     for port in ports:
                         print(port)
+            case "remote":
+                from . import remote
+
+                if args.remote_command == "stop":
+                    remote.stop_all(config.directory)
+                    print("Running sessions end within a few seconds")
+                elif args.remote_command == "list":
+                    for kind, state_now in remote.available(config.directory).items():
+                        print(f"{kind}\t{state_now}")
+                else:
+                    remote.choose(config.directory, args.kind, args.remote_command == "allow")
+                    print(f"{args.kind}: {remote.available(config.directory)[args.kind]}")
             case "update":
                 state = State(config.directory)
                 if args.auto:

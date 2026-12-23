@@ -15,6 +15,7 @@ SYSTEM_STATUS = "system.status.v1"
 AGENT_QUOTA = "agent.quota.v1"
 AGENT_MODELS = "agent.models.v1"
 CLIENT_UPDATE = "client.update.v1"
+REMOTE = "remote.v1"
 GUEST_IMAGE_ENV = "MANTLE_GUEST_IMAGE"
 
 FEATURES = (
@@ -42,6 +43,7 @@ FEATURES = (
     AGENT_QUOTA,
     AGENT_MODELS,
     CLIENT_UPDATE,
+    REMOTE,
 )
 
 

@@ -539,6 +539,8 @@ async def _invoke(wire: _Wire, operations: SessionOperations, frame: InvokeFrame
             or (frame.p.op.startswith("proxy.ws.") and "proxy.ws.v1" not in wire.negotiated)
         ):
             raise OperationError("forbidden", "Proxy not negotiated")
+        if frame.p.op.startswith("remote.") and "remote.v1" not in wire.negotiated:
+            raise OperationError("forbidden", "Remote sessions not negotiated")
         if frame.p.op == "compute.job" and (not wire.jobs_v1 or frame.p.lease_epoch < 1):
             raise OperationError("forbidden", "Device jobs require a negotiated lease")
         job = (
