@@ -1081,8 +1081,30 @@ function dutyChoices(id, label = dutyLabel) {
   const some = LIVE.bots.filter(b => b.status === 'active' || b.id === id);
   return [['学习成员', some.filter(member)], ['本地 Agent', some.filter(b => !member(b) && local(b))],
     ['其他工作面的 Bot', some.filter(b => !member(b) && !local(b))]].map(([title, bots]) => bots.length ? `<optgroup label="${title}">${
-    bots.map(b => `<option value="${esc(b.id)}" ${b.id === id ? 'selected' : ''} ${b.status !== 'active' || !dutyReady(b) ? 'disabled' : ''}>${esc(label(b.id))}${dutyReady(b) ? '' : '（需先允许自动启动）'}</option>`).join('')}</optgroup>` : '').join('');
+    bots.map(b => `<option value="${esc(b.id)}" ${b.id === id ? 'selected' : ''} ${b.status !== 'active' ? 'disabled' : dutyReady(b) ? '' : 'data-ask'}>${esc(label(b.id))}${dutyReady(b) ? '' : ' · 选它时允许自动启动'}</option>`).join('')}</optgroup>` : '').join('');
 }
+// Choosing an agent that would have to ask first settles that on the spot: the start and its folder, then the choice.
+addEventListener('change', e => {
+  const select = e.target, id = select.selectedOptions?.[0]?.hasAttribute('data-ask') && select.value, bot = id && dutyBot(id);
+  if (!bot) return;
+  e.stopImmediatePropagation();
+  select.value = [...select.options].find(o => o.defaultSelected)?.value || '';
+  const { device_id: device, cwd: root } = bot.runtime, path = `/v1/devices/${device}/folder-grants`;
+  vModal(`让 ${bot.name} 自动启动？`, `<p class="small" style="margin:0;overflow-wrap:anywhere">分工在后台进行，没法临时问你。允许后，${esc(bot.name)} 可以在${LIVE.hosts?.[device] ? `「${esc(LIVE.hosts[device])}」` : '它的设备'}的 <code>${esc(root || '')}</code> 里自己启动，聊天里启动时也不再问你。</p>
+    <p class="small muted" style="margin:0">写文件、运行命令等其他操作照旧按它的权限来。随时可以在它的「能力与权限」里改回。</p>`, '允许并选它', async () => {
+    try {
+      await stepped(async () => {
+        if (!(await API.get(path)).some(g => g.op_class === 'agent' && g.root === root && !g.uses_left && (!g.bot_id || g.bot_id === id))) await API.post(path, { root, op_class: 'agent', bot_id: id });
+        const now = await API.get('/v1/bots/' + id), mode = now.permission_mode;
+        const rules = (mode.rules || []).filter(r => r.class !== 'agent.elevate' || r.scope || r.device && r.device !== device);
+        Object.assign(bot, await API.req('PATCH', '/v1/bots/' + id, { version: now.version, permission_mode: { ...mode, rules: [...rules, { class: 'agent.elevate', device, decision: 'allow' }] } }));
+      });
+    } catch (x) { throw Error(x.code === 'cancelled' ? '没有确认身份，设置没有改变' : `没有改成，请到 ${bot.name} 的「能力与权限」里检查`) }
+    for (const o of document.querySelectorAll('option[data-ask]')) if (o.value === id) { o.removeAttribute('data-ask'); o.text = o.text.replace(/ · 选它时.*/, '') }
+    if (!select.isConnected) return;
+    select.value = id; select.dispatchEvent(new Event('change', { bubbles: true }));
+  }, 'duty-allow');
+}, true);
 const dutyOptions = id => `<option value="">未分配</option>${
   id && !dutyBot(id) ? `<option selected disabled value="${esc(id)}">Bot 已不可用</option>` : ''}${dutyChoices(id)}`;
 const dutyTeam = () => Object.fromEntries(ROLES.map(([role]) => [role, DUTY.assigned?.[DUTY_ROLES[role]] || '']));
@@ -1157,7 +1179,7 @@ function dutyWizardStep() {
     <td><select class="field" data-act="nwAg" data-r="${r}">${dutyOptions(nw.team[r])}</select></td>
     <td>${r === 'outline' ? '必须' : '—'}</td></tr>`).join('')}</tbody></table>
     <p class="small muted">分工对所有学习空间生效。运行方式由所选 Bot 的配置决定，在设备上运行的 Bot 会等设备上线。选其他工作面的 Bot 不会把它加进学习群聊。</p>${LIVE.bots.every(dutyReady) ? '' :
-      '<p class="small muted">分工在后台进行，没法临时问你。要交给本地 Agent，先在它的「能力与权限」里允许「调用设备上的 Agent」，再到设备页把它的工作文件夹授权给 Agent。</p>'}`;
+      '<p class="small muted">分工在后台进行，没法临时问你。选本地 Agent 时会请你允许它自动启动。</p>'}`;
   return `<div class="nwsum">${coverSvg(dutyBook({ title: nw.topic, goal: nw.goalKey }),110)}<div><h3>${esc(nw.topic)}</h3>
     <p class="small muted">${nw.goal} · ${{quick:'速览',sys:'系统学',deep:'深入'}[nw.depth]} · 资料 ${nw.src.length} 份</p>
     <div class="agrow">${ROLES.map(([r,n]) => `<span class="small muted">${n}</span><span class="agc kb-bot sm">${dutyFace(nw.team[r])}${esc(dutyLabel(nw.team[r]))}</span>`).join('')}</div>

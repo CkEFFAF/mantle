@@ -116,6 +116,12 @@ function renderTop(){
     </div>`;
   desk?.windows.all();
 }
+// One row at any width and zoom: what matters least gives way first, a step at a time, until it fits.
+function fitTop(){
+  const bar=document.getElementById('top');
+  for(let step=0;step<8;step++){bar.dataset.fit=step;if(bar.scrollWidth<=bar.clientWidth) break}
+}
+{const bar=document.getElementById('top');new ResizeObserver(fitTop).observe(bar);new MutationObserver(fitTop).observe(bar,{childList:true,subtree:true,attributeFilter:['hidden']})}
 
 /* ---------- 左栏 ---------- */
 // One line per chat or bot. Pinned first, then group chats and bots, each folding on its own.
