@@ -1,13 +1,14 @@
 /* What waits for the owner in a chat: approvals and finished drafts, one at a time over the composer, and the
  * server's English notes in Chinese. Loaded by group-chat.js when a chat first has any of it. */
 export function mountAsks(host) {
-  const { LIVE, S, WS, BOT, API, esc, ic, form, uuid, cidNow, loadMessages, openDraft, toast, vModal, stepped } = host;
+  const { LIVE, S, WS, BOT, API, esc, ic, form, uuid, cidNow, loadMessages, openDraft, toast, vModal, stepped, rich } = host;
   // The server words these for the bot, in English. People read them here in Chinese, old messages included.
   const NOTE = { 'Is this about one of my tasks, or something new?': '这条消息是接着哪个任务说，还是一件新的事？', 'Start a new task': '开始新任务', Approve: '批准', Deny: '拒绝', "Research project is outside the bot's access": '这个 Bot 还不是当前科研项目的成员，不能在这里工作。请在「科研 · 工作面 Bot」里把它加为成员。', 'Always allow': '以后都允许',
     'Allow once': '只允许这次', 'Always allow in this folder': '这个文件夹以后都允许', 'May I go ahead?': '可以继续吗？', Waiting: '正在等待',
     'Approved once. Call the tool again to go ahead.': '已允许这一次。', 'Approved for this folder. Call the tool again to go ahead.': '已允许，这个文件夹以后不再询问。',
     'Denied. Do not try this again; find another way or ask the user.': '已拒绝，这一步没有执行。Bot 会换个办法，或者来问你。', 'Approved once. Resuming the requested operation.': '已允许这一次，继续执行。',
     'Approved. A rule for this action was saved.': '已允许，并记住了这类操作。', 'Approved once. The agent continues.': '已允许这一次，Agent 继续。', 'Denied. The agent was told no.': '已拒绝，并告诉了 Agent。',
+    'Approval expired or cancelled: the user said something first. The action was not done. Follow their message, and ask again only if it is still needed.': '你先说了别的，这一步没有执行。需要时会重新请求。',
     'Approval expired or cancelled. The action was not authorized.': '请求已过期或取消，这一步没有执行。', 'The local agent is not installed': '设备上没有装这个 Agent', 'The local agent is unavailable': '本地 Agent 现在不可用',
     'The local agent inventory is unavailable': '暂时读不到设备上的 Agent 列表', "This bot's agent settings are incomplete": '这个 Bot 的执行方式没有设置完整', "The bot's device is no longer enrolled": '这个 Bot 的设备已经移除',
     'Agent device is outside the bot placement': '这台设备不在 Bot 允许使用的范围内', 'Agent launch denied by bot policy': 'Bot 的权限设置不允许启动 Agent', 'Agent request denied by policy': 'Bot 的权限设置不允许这一步',
@@ -51,6 +52,19 @@ export function mountAsks(host) {
   // An approval takes one line in the chat. The one to decide is in the tray over the composer.
   const approval = b => b.type === 'choice' && ['once', 'deny'].every(id => b.options?.some(o => o.id === id));
   const asking = m => m?.raw && m.raw.status !== 'redacted' && m.raw.content?.find(approval);
+  // What a bot asks in its own words (ask_user): the chat shows it whole, the tray has the answers to tap.
+  const closed = new Set();
+  const asksYou = m => m?.raw && m.raw.status !== 'redacted' && m.raw.content?.[0]?.type === 'choice' && m.raw.content[0].question_id === 'question' ? m.raw.content[0] : null;
+  const shown = () => { const rows = new Map(); for (const m of S.msgs[S.ws]?.[cidNow()] || []) for (const x of m.marks ? m.marks.flatMap(k => (k.tasks || []).flatMap(t => t.log)) : [m]) if (x?.raw) rows.set(x.id, x); return [...rows.values()] };
+  // Answered in words, or followed by a newer question of the same task: nothing to tap any more.
+  const unanswered = (m, rows = shown()) => { const b = asksYou(m); return !!b && !b.answered && !m.raw.author_name && !closed.has(m.id) && !rows.some(x => x.raw.reply_to === m.id && x.raw.author_kind === 'user' || x.raw.task_id === m.raw.task_id && x.raw.created_at > m.raw.created_at && (x.raw.author_kind === 'user' || asksYou(x))) };
+  const questions = () => { const rows = shown(); return rows.filter(m => unanswered(m, rows)) };
+  function questionCard(m) {
+    const b = asksYou(m), picked = b?.options.find(o => o.id === b.answered);
+    if (!b) return '';
+    return `<div class="cvqa">${rich(b.prompt, [])}${picked ? `<p class="cvok">${ic('check', 13)}<span>${esc(picked.label)}</span></p>` : unanswered(m) ? `<button type="button" class="link small" data-chat="toask" data-id="${m.id}">等你回答</button>` : ''}</div>`;
+  }
+  const questionTray = m => `<div class="cvq"><p class="cvqp">${esc(asksYou(m).prompt)}</p><div class="cvop">${asksYou(m).options.map(o => `<button type="button" class="btn sm2" data-chat="choose" data-id="${m.id}" data-option="${esc(o.id)}">${esc(o.label)}</button>`).join('')}<button type="button" class="link small" data-chat="reply" data-id="${m.id}">自己写…</button></div></div>`;
   const waiting = () => (S.msgs[S.ws]?.[cidNow()] || []).flatMap(m => m.marks ? m.marks.flatMap(k => k.asks || []) : [m]).filter(m => { const b = asking(m); return b && !b.answered });
   const whoAsks = m => BOT[LIVE.keyOf[m.raw.author_id]]?.n || m.name || 'Bot';
   // Used while the lines of chat-activity.js are not there; those open the details in a window.
@@ -103,13 +117,13 @@ export function mountAsks(host) {
     let box = document.getElementById('askTray');
     if (!box) { box = Object.assign(document.createElement('div'), { id: 'askTray' }); box.setAttribute('role', 'region'); box.setAttribute('aria-label', '等你处理'); form.before(box) }
     if (drafts.scope !== draftScope()) void loadDrafts();
-    const list = S.asst && S.atab === 'chat' ? [...waiting().map(m => ({ id: m.id, m })), ...(drafts.scope === draftScope() ? drafts.rows : []).map(c => ({ id: 'draft:' + c.id, c }))] : [];
-    const at = Math.max(0, list.findIndex(x => x.id === asked)), one = list[at], { m, c } = one || {};
+    const list = S.asst && S.atab === 'chat' ? [...[...waiting(), ...questions()].map(m => ({ id: m.id, m })), ...(drafts.scope === draftScope() ? drafts.rows : []).map(c => ({ id: 'draft:' + c.id, c }))] : [];
+    const at = Math.max(0, list.findIndex(x => x.id === asked)), one = list[at], { m, c } = one || {}, q = m && asksYou(m);
     box.hidden = !one; asked = one?.id || null;
     const step = (to, label, icon) => `<button type="button" class="iconbtn sm" data-chat="toask" data-id="${list[to]?.id || ''}" aria-label="${label}" ${list[to] ? '' : 'disabled'}>${ic(icon, 14)}</button>`;
-    const head = !one ? '' : `<div class="cvth"><b>${c ? '等你审阅' : '等你批准'}</b>${list.length > 1 ? `<span>${at + 1} / ${list.length}</span>${step(at - 1, '上一项', 'chevL')}${step(at + 1, '下一项', 'chevL')}` : ''}${m ? `<button type="button" class="link small" data-chat="show" data-id="${m.id}">详情</button>` : ''}</div>`;
+    const head = !one ? '' : `<div class="cvth"><b>${c ? '等你审阅' : q ? esc(whoAsks(m)) + ' 问你' : '等你批准'}</b>${list.length > 1 ? `<span>${at + 1} / ${list.length}</span>${step(at - 1, '上一项', 'chevL')}${step(at + 1, '下一项', 'chevL')}` : ''}${m ? `<button type="button" class="link small" data-chat="${q ? 'look' : 'show'}" data-id="${m.id}">${q ? '看原文' : '详情'}</button>` : ''}</div>`;
     const draft = (what, label, extra = '') => `<button type="button" class="btn sm2 ${extra}" data-chat="draft" data-id="${c.id}" data-what="${what}">${label}</button>`;
-    const b = m && asking(m), html = !one ? '' : head + (m
+    const b = m && asking(m), html = !one ? '' : head + (q ? questionTray(m) : m
       ? `<div class="cvq">${question(b.prompt, whoAsks(m))}${LIVE.askButtons(m)}</div>`
       : `<div class="cvq"><p>${esc(BOT[LIVE.keyOf[c.bot_id]]?.n || 'Bot')} 写好了一份${c.kind === 'manual' ? '实验手册' : '领域文档'}草稿</p><button type="button" class="cvdr" data-chat="draft" data-id="${c.id}" data-what="open">${ic('file', 15)}<span><b>${esc(c.name || '文档草稿')}</b><small>${esc(c.summary || '')}</small></span></button><div>${draft('open', '看全文', 'primary')}${draft('back', '退回修改')}${draft('keep', '存进研究库')}</div></div>`);
     if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html }
@@ -118,6 +132,10 @@ export function mountAsks(host) {
   LIVE.askHtml = question;
   async function act(button) {
     if (button.dataset.chat === 'trust') return trust(button.dataset.bot);
+    if (button.dataset.chat === 'look') {
+      const at = document.querySelector(`#abody [data-m="${CSS.escape(button.dataset.id)}"]`);
+      return at ? at.scrollIntoView({ block: 'center', behavior: 'smooth' }) : LIVE.acts?.open(shown().find(m => m.id === button.dataset.id)?.raw.task_id);
+    }
     if (button.dataset.chat === 'toask') {
       asked = button.dataset.id; tray();
       const box = document.getElementById('askTray');
@@ -126,5 +144,5 @@ export function mountAsks(host) {
     button.disabled = true;
     try { await openDraft(drafts.scope, button.dataset.id, button.dataset.what) } catch { toast('草稿没有打开，请重试') } finally { button.disabled = false }
   }
-  return { zh, question, asking, line: approvalLine, tray, loadDrafts, act };
+  return { zh, question, asking, line: approvalLine, card: questionCard, close: id => { closed.add(id); tray() }, tray, loadDrafts, act };
 }

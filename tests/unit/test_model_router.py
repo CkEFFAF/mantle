@@ -18,6 +18,7 @@ from mantle.models.adapters import adapter_for
 from mantle.models.gateway import (
     Adapter,
     Attribution,
+    BackgroundState,
     CatalogEntry,
     LimitReached,
     LocalBackgroundUnavailable,
@@ -27,7 +28,15 @@ from mantle.models.gateway import (
 )
 from mantle.models.health import HealthBoard
 from mantle.models.local_completion import LOCAL_CPU_ACCOUNT, LocalCandidate, LocalCompletion
-from mantle.models.protocol import ModelMessage, ModelRequest, ProviderUnavailable, ToolSpec
+from mantle.models.protocol import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    ProviderRequestError,
+    ProviderUnavailable,
+    RateLimits,
+    ToolSpec,
+)
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.routing_fakes import InMemoryRoutingStore
 from mantle.substrate.usage_fakes import InMemoryUsageStore
@@ -321,6 +330,123 @@ async def test_switching_to_a_local_profile_cannot_open_a_hosted_account(
     with pytest.raises(LocalBackgroundUnavailable):
         await world.router.complete(ALICE, _route())
     assert world.opened == [OPENAI]
+
+
+def _no_devices(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def devices(ctx, run_id):
+        return []
+
+    monkeypatch.setattr(
+        world.router, "_local_completion", LocalCompletion(devices, cpu_url=None, cpu_model=None)
+    )
+
+
+async def test_background_work_uses_the_model_its_owner_chose(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_devices(world, monkeypatch)
+    # Nothing chosen: private text goes to no provider, however many are connected.
+    with pytest.raises(LocalBackgroundUnavailable):
+        await world.router.complete(ALICE, _route("summarize", background=True))
+    assert world.opened == []
+    assert await world.router.background_state(ALICE, "summarize") == BackgroundState("none", None)
+
+    await _profile(world, "summarize", (OPENAI, "sim-unavailable"), (OPENAI, "sim-chat"))
+    reply = await world.router.complete(ALICE, _route("summarize", background=True))
+    assert (reply.account_id, reply.model, reply.trust) == (OPENAI, "sim-chat", "internal")
+    assert [a.outcome for a in reply.attempts] == ["error", "ok"]
+    window = (MONDAY_NOON - timedelta(hours=1), MONDAY_NOON + timedelta(hours=1))
+    (total,) = await world.usage.totals(ALICE, None, *window, account_id=OPENAI)
+    assert total.requests == 2 and total.cost["usd"] > 0
+    assert await world.router.background_state(ALICE, "summarize") == BackgroundState(
+        "chosen", None
+    )
+    # The choice for one kind of work says nothing about the other, nor about other people.
+    with pytest.raises(LocalBackgroundUnavailable):
+        await world.router.complete(ALICE, _route("distill", background=True))
+    with pytest.raises(LocalBackgroundUnavailable):
+        await world.router.complete(
+            TenantContext(UUID(int=3)), _route("summarize", background=True)
+        )
+
+
+async def test_background_work_waits_while_the_chosen_model_cannot_answer(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_devices(world, monkeypatch)
+    await _profile(world, "summarize", (OPENAI, "sim-unavailable"))
+    route = _route("summarize", background=True)
+    with pytest.raises(LocalBackgroundUnavailable):
+        await world.router.complete(ALICE, route)
+    assert await world.router.background_state(ALICE, "summarize") == BackgroundState(
+        "chosen", "error"
+    )
+    world.catalog[:] = [
+        _entry(OPENAI, "sim-unavailable", enabled=False),
+        _entry(OPENAI, "sim-chat"),
+    ]
+    with pytest.raises(LocalBackgroundUnavailable):
+        await world.router.complete(ALICE, route)
+    assert world.opened == [OPENAI]
+    assert await world.router.background_state(ALICE, "summarize") == BackgroundState(
+        "none", "unavailable"
+    )
+
+
+@pytest.mark.parametrize("action", ("pause", "switch"))
+async def test_a_spending_limit_makes_chosen_background_work_wait(
+    world: World, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    _no_devices(world, monkeypatch)
+    await _profile(world, "summarize", (OPENAI, "sim-chat"))
+    await world.usage.create_limit(
+        ALICE,
+        LimitDraft(
+            UUID(int=83),
+            "One a day",
+            {"account": str(OPENAI)},
+            "day",
+            Decimal(1),
+            "requests",
+            action,
+            "chat" if action == "switch" else None,
+        ),
+        world.clock.now(),
+    )
+    route = _route("summarize", background=True)
+    await world.router.complete(ALICE, route)
+    with pytest.raises(LocalBackgroundUnavailable):
+        await world.router.complete(ALICE, route)
+    assert world.opened == [OPENAI]
+    assert await world.router.background_state(ALICE, "summarize") == BackgroundState(
+        "chosen", "limit"
+    )
+
+
+async def test_an_answer_cut_short_is_a_bounded_failure_not_a_wait(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_devices(world, monkeypatch)
+    await _profile(world, "summarize", (OPENAI, "sim-chat"))
+    asked: list[int | None] = []
+
+    class Cut:
+        last_limits = RateLimits()
+
+        async def complete(self, request: ModelRequest) -> ModelResponse:
+            asked.append(request.max_output_tokens)
+            return ModelResponse("Half a", 5, 5, model="sim-chat", finish_reason="length")
+
+    @asynccontextmanager
+    async def cut(ctx: TenantContext, account: UUID) -> AsyncIterator[Cut]:
+        yield Cut()
+
+    monkeypatch.setattr(world.router, "_open", cut)
+    with pytest.raises(ProviderRequestError):
+        await world.router.complete(ALICE, _route("summarize", background=True))
+    # Room for models that reason before they write.
+    assert asked == [8192]
+    assert (await world.router.background_state(ALICE, "summarize")).problem == "incomplete"
 
 
 async def test_failover_follows_the_profile_and_records_every_attempt(world: World) -> None:

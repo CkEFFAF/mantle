@@ -4,15 +4,18 @@
 for, and stops when the model answers without tools, asks the user, is interrupted or
 cancelled, or reaches a limit. Safe points come before every model call and after every
 tool call: there the loop honours cancellation and interrupts, adds steering messages and
-saves a checkpoint.
+saves a checkpoint. What the owner says while the model answers or a tool only reads ends
+that step at once; a tool that changes something finishes first, and the rest of the planned
+calls are dropped (0017 §5).
 """
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+import logging
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Iterable
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -40,6 +43,7 @@ from .model import (
     Message,
     ModelCall,
     ModelCaller,
+    ModelPiece,
     ModelReply,
     ModelUnavailable,
     ToolDef,
@@ -51,6 +55,8 @@ from .tasks import TaskService
 from .tool_permissions import ToolPermissions
 from .tools import Tool, ToolContext, ToolError, ToolRegistry, ToolResult, check_arguments
 
+_LOGGER = logging.getLogger(__name__)
+
 type ReadExternal = Callable[[TenantContext, str, tuple[str, ...], str], Awaitable[str]]
 
 type EventKind = Literal[
@@ -61,6 +67,7 @@ type EventKind = Literal[
     "message",
     "progress",
     "question",
+    "steered",
     "checkpoint",
     "done",
     "error",
@@ -226,6 +233,42 @@ async def workspace_profile(
     return profile if isinstance(profile, str) and profile else baseline
 
 
+STEER_POLL_S = 1.0
+"""How often a running step looks for a message from the owner."""
+_APPROVED = "approval"
+_NOT_RUN = "Not run: the user said something first. Decide again with their message in mind."
+_DID = {
+    "device.write": "写文件",
+    "device.run": "运行命令",
+    "device.read": "读文件",
+    "device.ls": "查看文件夹",
+    "device.copy": "复制文件",
+    "device.agent": "调用本地 Agent",
+    "bots.handoff": "交给其他 Bot",
+    "memory.recall": "查记忆",
+    "tasks.update": "更新进度",
+}
+
+
+def stopped_note(completed: Iterable[str] = ()) -> str:
+    """What the user reads after pressing stop: where the work stands."""
+    names = [line.partition(":")[0] for line in completed]
+    steps = "、".join(dict.fromkeys(_DID.get(name, name) for name in names if name))
+    done = f"停下前做完了：{steps}。" if steps else ""
+    return f"已停止。{done}已经完成的改动不会撤销，发消息可以接着做。"[:500]
+
+
+async def owner_spoke(tasks: TaskStore, ctx: TenantContext, run_id: UUID) -> None:
+    """Returns once the owner has said something, or asked to stop, that the run has not read."""
+    while True:
+        try:
+            if await tasks.owner_waits(ctx, run_id):
+                return
+        except Exception as error:  # noqa: BLE001 - looking again later costs only time.
+            _LOGGER.warning("Looking for steering failed (%s)", type(error).__name__)
+        await asyncio.sleep(STEER_POLL_S)
+
+
 class AgentRuntime:
     def __init__(
         self,
@@ -329,11 +372,56 @@ class AgentRuntime:
         except RunNotFound:
             raise _Stopped(RunEvent("done", data={"status": "stopped"})) from None
         if any(steering.kind == "interrupt" for steering in pending):
-            reason = "Interrupted by the user"
+            done = checkpoint.get("completed_tools")
+            reason = stopped_note(str(line) for line in (done if isinstance(done, list) else ()))
             raise _Stopped(
                 RunEvent("question", reason, {"interrupted": True}),
                 Transition("waiting", "user", reason),
             )
+
+    async def _pieces(self, handle: RunHandle, call: ModelCall) -> AsyncGenerator[ModelPiece, None]:
+        """The model's answer; it breaks off when the owner says something."""
+        queue: asyncio.Queue[ModelPiece | None] = asyncio.Queue()
+
+        async def pump() -> None:
+            try:
+                async for piece in self._model.stream(handle.tenant, call):
+                    queue.put_nowait(piece)
+            finally:
+                queue.put_nowait(None)
+
+        async def listen() -> None:
+            await owner_spoke(self._tasks, handle.tenant, handle.run.id)
+            answer.cancel()
+
+        answer = asyncio.create_task(pump())
+        listener = asyncio.create_task(listen())
+        try:
+            while (piece := await queue.get()) is not None:
+                yield piece
+            await asyncio.wait({answer})
+            if not answer.cancelled():
+                answer.result()
+        finally:
+            for job in (listener, answer):
+                job.cancel()
+            await asyncio.gather(listener, answer, return_exceptions=True)
+
+    async def _read_unless_told(
+        self, handle: RunHandle, reading: Coroutine[Any, Any, ToolResult]
+    ) -> tuple[ToolResult, bool]:
+        """A tool that only reads is not worth waiting for once the owner said something."""
+        work = asyncio.create_task(reading)
+        heard = asyncio.create_task(owner_spoke(self._tasks, handle.tenant, handle.run.id))
+        try:
+            await asyncio.wait({work, heard}, return_when=asyncio.FIRST_COMPLETED)
+            if work.done():
+                return await work, False
+            return ToolResult(_NOT_RUN, ok=False), True
+        finally:
+            for job in (work, heard):
+                job.cancel()
+            await asyncio.gather(work, heard, return_exceptions=True)
 
     async def _call_tool(
         self,
@@ -749,6 +837,7 @@ class AgentRuntime:
                 conversation_id=task.conversation_id,
             )
             reply: ModelReply | None = None
+            partial: list[str] = []
             await _verify_connectors(used)
             try:
                 if isinstance(resume, str):
@@ -775,12 +864,15 @@ class AgentRuntime:
                     resume = None
                     checkpoint.pop("approval_id")
                     checkpoint.pop("native_pending")
-                    reply = ModelReply("", (approved_call,), "approval")
+                    reply = ModelReply("", (approved_call,), _APPROVED)
                 else:
-                    async for piece in self._model.stream(ctx, call):
-                        if piece.kind == "done":
-                            reply = piece.reply
-                        else:
+                    async with aclosing(self._pieces(handle, call)) as pieces:
+                        async for piece in pieces:
+                            if piece.kind == "done":
+                                reply = piece.reply
+                                continue
+                            if piece.kind == "token":
+                                partial.append(piece.text)
                             yield RunEvent(
                                 piece.kind, piece.text, trust=trust, provenance=provenance
                             )
@@ -797,6 +889,17 @@ class AgentRuntime:
                 yield RunEvent("error", "A usage limit was reached", {"code": "limit_reached"})
                 await self._end(handle, Transition("waiting", "quota", "A usage limit was reached"))
                 return
+            if reply is None and await self._tasks.owner_waits(ctx, run.id):
+                # Think again with what the owner just said. The part already shown stays.
+                if text := "".join(partial).strip():
+                    said = text
+                    if self._prepare_prompt is not None:
+                        said = external_text(said, trust, turn_refs[0] if turn_refs else run_ref)
+                    messages.append(Message("assistant", said, trust=trust, references=turn_refs))
+                    yield RunEvent(
+                        "message", text, {"turn": turn, "cut_short": True}, trust, provenance
+                    )
+                continue
             if reply is None:
                 yield RunEvent(
                     "error", "The model stream ended early", {"code": "model_unavailable"}
@@ -838,6 +941,7 @@ class AgentRuntime:
                 external = ref.name.startswith(CONNECTOR_PREFIX)
                 if external and (ref.name not in connectors or index >= limits.max_tool_calls):
                     raise _connector_stop()
+                dropped = False
                 label = (
                     ref.name[:200]
                     if external or not summaries_only or ref.name in tools
@@ -845,6 +949,10 @@ class AgentRuntime:
                 )
                 checkpoint["in_flight_tool"] = label
                 await self._safe_point(handle, steering, checkpoint, tainted)
+                if steering and reply.model != _APPROVED:
+                    checkpoint.pop("in_flight_tool", None)
+                    messages.append(Message("tool", _NOT_RUN, tool_call_id=ref.id))
+                    continue
                 yield RunEvent(
                     "tool_call",
                     ref.name,
@@ -869,6 +977,10 @@ class AgentRuntime:
                         used[ref.name] = connector
                 elif index >= limits.max_tool_calls:
                     result = ToolResult("Too many tool calls in one turn; skipped.", ok=False)
+                elif ref.name in tools and tools[ref.name].action_class in ("read", "files.read"):
+                    result, dropped = await self._read_unless_told(
+                        handle, self._call_tool(handle, tools, ref, trust, tainted)
+                    )
                 else:
                     result = await self._call_tool(handle, tools, ref, trust, tainted)
                 content = result.content[: limits.result_chars]
@@ -951,8 +1063,9 @@ class AgentRuntime:
                     result_trust,
                     tool_source,
                 )
-                failures[ref.name] = 0 if result.ok else failures.get(ref.name, 0) + 1
-                if failures[ref.name] >= limits.same_tool_failures:
+                if not dropped:
+                    failures[ref.name] = 0 if result.ok else failures.get(ref.name, 0) + 1
+                if failures.get(ref.name, 0) >= limits.same_tool_failures:
                     reason = (
                         f"{ref.name} kept failing" if ref.name in tools else "A tool kept failing"
                     )
@@ -972,6 +1085,8 @@ class AgentRuntime:
                     data: dict[str, JsonValue] = {"wait_on": result.wait_on}
                     if result.approval_id is not None:
                         data["approval_id"] = str(result.approval_id)
+                    if result.options:
+                        data["options"] = [*result.options]
                     yield RunEvent(
                         "question",
                         result.question,

@@ -273,6 +273,10 @@ def text_blocks(text: str) -> list[JsonObject]:
     return [{"type": "text", "text": text}] if text else []
 
 
+NEW_TOPIC = "new_topic"
+"""Set in a message's provenance when the user asked for something separate (0017 §5)."""
+
+
 @dataclass(frozen=True, slots=True)
 class Conversation:
     id: UUID

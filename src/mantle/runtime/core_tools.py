@@ -348,10 +348,18 @@ def build_core_tools(
 
     async def ask_user(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         question = str(args["question"]).strip()
-        options = args.get("options")
-        if isinstance(options, list) and options:
-            question += "\n" + "\n".join(f"- {option}" for option in options)
-        return ToolResult("Waiting for the user's answer.", question=question)
+        given = args.get("options")
+        lines = (
+            [" ".join(str(option).split()) for option in given] if isinstance(given, list) else []
+        )
+        options = tuple(dict.fromkeys(line for line in lines if line))
+        if not question:
+            raise ToolError("The question is empty")
+        return ToolResult(
+            "Waiting for the user's answer.",
+            question="\n".join((question, *(f"- {option}" for option in options))),
+            options=options,
+        )
 
     recall_fields: dict[str, JsonValue] = {
         "query": {"type": "string", "minLength": 1, "maxLength": 2000},
@@ -488,7 +496,10 @@ def build_core_tools(
         ),
         Tool(
             "ask_user",
-            "Ask the user a question and wait for the answer before going on.",
+            "Ask the user a question and wait for the answer before going on. Use this whenever you"
+            " need a decision or permission, instead of ending your reply with a question. Give the"
+            " likely answers as options, best first: the user picks one with a tap, or writes their"
+            " own. Keep the question short; explain the details in your reply before calling.",
             {
                 "type": "object",
                 "properties": {

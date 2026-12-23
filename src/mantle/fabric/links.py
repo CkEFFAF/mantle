@@ -77,6 +77,8 @@ INVOKE_FEATURE = "invoke.v1"
 CALL_FEATURE = "call.v1"
 BRIEF_FEATURE = "brief.v1"
 CANCEL_OP = "invoke.cancel"
+AGENT_CANCEL_WAIT_S = 8.0
+"""How long a cancelled agent turn may take to end. Its session is opened again right after."""
 MAX_CALLS = 8
 """Tool calls a device may have in flight at once."""
 
@@ -793,6 +795,8 @@ class DeviceLinks:
             pending.stop_calls()
             if frame_id >= 0:
                 await self._cancel(session, frame_id, run_id)
+                if op == "agent.run":
+                    await asyncio.wait({pending.result}, timeout=AGENT_CANCEL_WAIT_S)
             raise
         finally:
             session.pending.pop(frame_id, None)

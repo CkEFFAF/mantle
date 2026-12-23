@@ -143,6 +143,12 @@ for line in sys.stdin:
     elif method == "session/prompt":
         session = params["sessionId"]
         prompt = params["prompt"][0]["text"]
+        if prompt == "hold":
+            while json.loads(sys.stdin.readline()).get("method") != "session/cancel":
+                pass
+            Path("saved").write_text(session)
+            send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "cancelled"}})
+            continue
         if prompt == "env":
             seen = {k: v for k, v in os.environ.items() if k.startswith("MANTLE_")}
             update(

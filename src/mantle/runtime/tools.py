@@ -150,6 +150,8 @@ class ToolResult:
     trust: TrustLevel = "internal"
     question: str | None = None
     """Set by ``ask_user`` and approvals: the run waits for an answer."""
+    options: tuple[str, ...] = ()
+    """Answers to pick from, for ``ask_user``. ``question`` lists them too, for plain text."""
     wait_on: Literal["user", "approval"] = "user"
     approval_id: UUID | None = None
     references: tuple[RefId, ...] = ()

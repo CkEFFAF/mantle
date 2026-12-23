@@ -33,6 +33,7 @@ from mantle.substrate.events import PostgresEventLog
 
 PASSWORD = "synthetic cherry sky and sandy fields"
 HOSTED_SETTING = "/v1/routing/background/hosted-fallback"
+BACKGROUND_STATUS = "/v1/routing/background/status"
 HOSTED_MODEL = "test-mantle-hosted-budget-2026-01-01"
 
 
@@ -89,6 +90,7 @@ async def test_routing_http_journey(
 
             assert (await owner.get("/v1/routing")).status_code == 401
             assert (await owner.get(HOSTED_SETTING)).status_code == 401
+            assert (await owner.get(BACKGROUND_STATUS)).status_code == 401
             headers = await login(owner, OWNER)
             stranger_headers = await login(stranger, STRANGER)
             binding = {
@@ -229,9 +231,18 @@ async def _exercise_hosted_setting(
         try:
             with pytest.raises(LocalModelUnavailable):
                 _ = [piece async for piece in caller.stream(ctx, summary)]
+            waiting = await owner.get(BACKGROUND_STATUS)
+            assert waiting.headers["Cache-Control"] == "no-store"
+            assert waiting.json() == [
+                {"profile": name, "source": "none", "problem": None}
+                for name in ("distill", "summarize")
+            ]
             active = await owner.put(HOSTED_SETTING, json=enabled, headers=headers)
             assert active.status_code == 200, active.text
             assert active.json()["selection"] == binding
+            assert {row["source"] for row in (await owner.get(BACKGROUND_STATUS)).json()} == {
+                "hosted"
+            }
             conversation = await owner.post(
                 "/v1/conversations", json={"title": "Hosted summary"}, headers=headers
             )

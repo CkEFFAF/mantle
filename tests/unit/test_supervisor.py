@@ -93,6 +93,11 @@ class World:
         return [m for m in page if m.author_kind == "bot"]
 
 
+def several(world: "World") -> None:
+    """A chat with a second bot: there a model still decides what a message is about."""
+    world.conversation = replace(world.conversation, bot_ids=[world.bot_id, UUID(int=3811)])
+
+
 def _reply(content: str = "", *calls: tuple[str, dict[str, object]]) -> ModelReply:
     refs = tuple(CallRef(f"c{i}", name, json.dumps(args)) for i, (name, args) in enumerate(calls))
     return ModelReply(content, refs, "sim-chat")
@@ -252,6 +257,7 @@ async def test_unsure_routing_asks_and_the_choice_decides() -> None:
     world = await _world(
         [], [_classified("steer", 0.4), None, _classified("new_task", 0.9)], execute=False
     )
+    several(world)
     for title in ("Draft the report", "Book the trip"):
         await world.service.create(
             ALICE,
@@ -500,6 +506,7 @@ async def test_labeled_routing_corpus() -> None:
             model["task_id"] = str(task_id)
         script = None if model is None else ModelReply(json.dumps(model), (), "routing-replay")
         world = await _world([], [script], execute=False)
+        several(world)
         task = await world.tasks.create(
             ALICE,
             TaskDraft(
@@ -813,3 +820,64 @@ async def test_words_without_a_name_go_to_whoever_was_working_and_skip_members_w
     assert (steer.decision, steer.task_id) == ("steer", task.id)
     fresh = await route("另外查一下新论文")
     assert (fresh.decision, fresh.bot_id) == ("new_task", lead)
+
+
+async def test_picking_an_offered_answer_resumes_the_task_once() -> None:
+    ask = {"question": "Which week?", "options": ["Next  week", "Next week", " ", "This week"]}
+    world = await _world(
+        [
+            _reply("", ("ask_user", ask)),
+            _reply("", ("ask_user", {"question": "Which day?", "options": ["Monday"]})),
+            _reply("Planned."),
+        ],
+        [],
+    )
+    chat = world.conversation
+    await world.supervisor.handle(ALICE, chat, await world.say("Plan my week"))
+    await world.supervisor.wait_idle()
+    (question,) = await world.bot_messages()
+    assert question.content == [
+        {
+            "type": "choice",
+            "question_id": "question",
+            "prompt": "Which week?",
+            "options": [{"id": "o1", "label": "Next week"}, {"id": "o2", "label": "This week"}],
+        }
+    ]
+    # Read later as plain text, "the second one" still makes sense.
+    assert question.text == "Which week?\n- Next week\n- This week"
+    assert await world.supervisor.choose(ALICE, question, "o3") is None
+    assert await world.supervisor.choose(TenantContext(UUID(int=77)), question, "o1") is None
+    decision = await world.supervisor.choose(ALICE, question, "o2")
+    assert decision is not None and (decision.decision, decision.task_id) == (
+        "answer",
+        question.task_id,
+    )
+    await world.supervisor.wait_idle()
+    page = await world.conversations.messages(ALICE, chat.id, limit=20)
+    (said,) = [m for m in page if m.author_kind == "user" and m.reply_to == question.id]
+    assert (said.text, said.task_id) == ("This week", question.task_id)
+    assert said.trust_for(ALICE.user_id) == "trusted"
+    assert any((m.role, m.content) == ("user", "This week") for m in world.agent.calls[1].messages)
+    # The answered card and any older one are closed; only the question asked last is open.
+    current = await world.conversations.get_message(ALICE, question.id)
+    assert current is not None and current.content[0]["answered"] == "o2"
+    assert await world.supervisor.choose(ALICE, current, "o1") is None
+    assert await world.supervisor.choose(ALICE, question, "o1") is None
+    second = (await world.bot_messages())[-1]
+    assert await world.supervisor.choose(ALICE, second, "o1") is not None
+    await world.supervisor.wait_idle()
+    assert (await world.bot_messages())[-1].text == "Planned."
+
+
+async def test_a_question_answered_in_words_cannot_be_picked_afterwards() -> None:
+    ask = {"question": "Which week?", "options": ["Next week"]}
+    world = await _world([_reply("", ("ask_user", ask)), _reply("Planned.")], [])
+    await world.supervisor.handle(ALICE, world.conversation, await world.say("Plan my week"))
+    await world.supervisor.wait_idle()
+    (question,) = await world.bot_messages()
+    answer = await world.say("In May", reply_to=question.id)
+    await world.supervisor.handle(ALICE, world.conversation, answer)
+    await world.supervisor.wait_idle()
+    assert await world.supervisor.choose(ALICE, question, "o1") is None
+    assert len(world.agent.calls) == 2
