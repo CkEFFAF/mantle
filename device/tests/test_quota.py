@@ -1,6 +1,8 @@
 """The device asks a local agent for its plan usage without sending it a prompt."""
 
+import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -66,6 +68,35 @@ async def test_quota_is_read_without_a_prompt(tmp_path: Path, mode: str) -> None
     assert "session/prompt" not in asked
     assert ("session/new" in asked) is (mode == "session")
     assert AGENT_QUOTA in FEATURES
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows npm shim")
+async def test_default_codex_quota_starts_npx_through_node(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    operations, seen = ready(tmp_path, "direct")
+    npm, binaries = tmp_path / "npm", tmp_path / "node"
+    entry_point = npm / "node_modules" / "npm" / "bin" / "npx-cli.js"
+    entry_point.parent.mkdir(parents=True)
+    entry_point.touch()
+    (npm / "npx.cmd").touch()
+    binaries.mkdir()
+    node = binaries / "node.exe"
+    node.touch()
+    monkeypatch.setenv("PATH", os.pathsep.join((str(npm), str(binaries), os.environ["PATH"])))
+
+    spawn = asyncio.create_subprocess_exec
+
+    async def start(*command: str, **options: object) -> asyncio.subprocess.Process:
+        assert command == (str(node), str(entry_point), "-y", "@agentclientprotocol/codex-acp")
+        return await spawn(
+            sys.executable, str(tmp_path / "agent.py"), "direct", str(seen), **options
+        )
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    report = await ask(operations, "codex")
+    assert isinstance(report, dict) and report["supported"] is True
+    assert seen.read_text("utf-8").split() == ["initialize", "quota/status"]
 
 
 async def test_an_agent_without_quota_says_so(tmp_path: Path) -> None:

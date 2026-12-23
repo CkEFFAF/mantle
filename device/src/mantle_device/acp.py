@@ -93,8 +93,28 @@ def set_agent(directory: Path, name: str, command: list[str] | None, *, mcp: boo
 
 def available_agents(directory: Path) -> list[str]:
     return sorted(
-        name for name, command in configured_agents(directory).items() if shutil.which(command[0])
+        name for name, command in configured_agents(directory).items() if agent_command(command)
     )
+
+
+def agent_command(command: list[str]) -> list[str] | None:
+    if sys.platform != "win32" or command[0] != "npx":
+        return command if shutil.which(command[0]) is not None else None
+
+    # Start npm's Node entry point directly. Windows cannot spawn the bare npx batch shim.
+    folders = [path for entry in os.get_exec_path() if (path := Path(entry)).is_absolute()]
+    for folder in folders:
+        native = folder / "npx.exe"
+        if native.is_file():
+            return [str(native), *command[1:]]
+        entry_point = folder / "node_modules" / "npm" / "bin" / "npx-cli.js"
+        if not (folder / "npx.cmd").is_file() or not entry_point.is_file():
+            continue
+        for node_folder in (folder, *folders):
+            node = node_folder / "node.exe"
+            if node.is_file():
+                return [str(node), str(entry_point), *command[1:]]
+    return None
 
 
 @dataclass(slots=True)
@@ -371,10 +391,11 @@ async def run_agent(
     """Run one prompt turn and return the stop reason, the reply text and the session id."""
     from .agent_models import choose
 
-    if shutil.which(command[0]) is None:
+    resolved = agent_command(command)
+    if resolved is None:
         raise AgentError("not_found", f"{command[0]} is not installed on this device")
     process = await asyncio.create_subprocess_exec(
-        *command,
+        *resolved,
         cwd=cwd,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,

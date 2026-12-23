@@ -4,7 +4,6 @@ No prompt is sent, so reading costs nothing, and the agent's own sign-in stays w
 """
 
 import asyncio
-import shutil
 import sys
 import tempfile
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -15,7 +14,15 @@ from typing import Any
 
 from pydantic import JsonValue
 
-from .acp import MAX_LINE, PROTOCOL_VERSION, AgentError, _agent_environment, _Client, stop_agent
+from .acp import (
+    MAX_LINE,
+    PROTOCOL_VERSION,
+    AgentError,
+    _agent_environment,
+    _Client,
+    agent_command,
+    stop_agent,
+)
 
 type JsonObject = dict[str, JsonValue]
 QUOTA_WAIT_S = 40.0
@@ -67,7 +74,8 @@ async def asking(
     command: list[str], timeout: float, late: str, folder: Path | None = None
 ) -> AsyncGenerator[Asked]:
     """Start an agent only to ask about itself: no prompt, no files and, unless told, no folder."""
-    if shutil.which(command[0]) is None:
+    resolved = agent_command(command)
+    if resolved is None:
         raise AgentError("not_found", "The agent is not installed on this device")
 
     def nowhere(_: object) -> Path:
@@ -78,7 +86,7 @@ async def asking(
     with tempfile.TemporaryDirectory(prefix="mantle-quota-", ignore_cleanup_errors=True) as empty:
         at = str(folder or empty)
         process = await asyncio.create_subprocess_exec(
-            *command,
+            *resolved,
             cwd=at,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
