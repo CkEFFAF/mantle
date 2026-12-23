@@ -59,6 +59,7 @@ from .routes import (
     device_overview,
     device_proxy,
     device_remote,
+    device_sdk,
     device_sync,
     devices,
     documents,
@@ -379,6 +380,7 @@ def create_app(
         # Before the device routes, whose `/{device_id}` would take the word for an id.
         app.include_router(device_overview.router)
         app.include_router(device_client.router)
+        app.include_router(device_sdk.router)
         app.include_router(device_notes.router)
         devices.install(app, config, clock, next_id)
         sharing.install(app)

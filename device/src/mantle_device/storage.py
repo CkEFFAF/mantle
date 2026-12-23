@@ -192,6 +192,7 @@ class Configuration:
         self.vault.delete(current.key)
         self.path.unlink()
         (self.directory / "connection.json").unlink(missing_ok=True)
+        (self.directory / "sdk.key").unlink(missing_ok=True)
 
     @contextmanager
     def running(self):

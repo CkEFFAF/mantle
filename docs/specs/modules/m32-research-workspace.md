@@ -805,8 +805,14 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
 
 ### 4.18 实现 → 运行 → 回报闭环（2026-12-20 所有者）
 
-所有者在项目会话里吩咐设备上的本地 Agent Bot（Claude Code、Codex 等）实现想法，GPU 设备执行，结果回到同一会话，由 Bot 分析后继续迭代。凭据沿用设备上配置的 `MANTLE_URL` / `MANTLE_TOKEN`，本节不增加新的凭据机制。普通 ACP 只从设备继承 Mantle 的 SDK 地址与令牌，当前科研任务的四个标识由设备校验后注入。数据库、测试环境变量及上次运行的标识不传给子进程。职能执行不继承任何 `MANTLE_` 变量，沿用其专用 MCP 授权。
+所有者在项目会话里吩咐设备上的本地 Agent Bot（Claude Code、Codex 等）实现想法，GPU 设备执行，结果回到同一会话，由 Bot 分析后继续迭代。凭据是设备上配置一次的 `MANTLE_URL` / `MANTLE_TOKEN`：由所有者在设备页点「启用实验 SDK」得到（见下），也可以在设备上自己设环境变量，后者优先。每次运行不另发令牌。普通 ACP 只从设备继承 Mantle 的 SDK 地址与令牌，当前科研任务的四个标识由设备校验后注入。数据库、测试环境变量及上次运行的标识不传给子进程。职能执行不继承任何 `MANTLE_` 变量，沿用其专用 MCP 授权。
 
+- **SDK 从哪来（2026-12-23，客户端 0.3.9）**：客户端安装包自带 `mantle_sdk`（`mantle_device/_sdk`，无第三方依赖）。启动 Agent 时把它追加到 `PYTHONPATH` 末尾，并用 `MANTLE_PYTHON` 给出能运行它的解释器。设备上也可以运行 `mantle device sdk ARGS`，例如 `mantle device sdk queue worker`。
+- **启用与停用**：只有设备主人在浏览器里能操作，别人得到 404。
+  - `POST /v1/devices/{id}/sdk` 需要近期身份验证。服务器新建一个个人访问令牌（`user:<本人>/**` 上的 `experiments.read`、`experiments.write`，365 天，名称为「实验 SDK · 设备名 · 设备尾号」），经设备连接（操作 `client.sdk`，特性 `client.sdk.v1`）送达。设备没有保存成功就立即吊销并返回 503；重复启用会换新令牌并吊销旧的；设备离线或客户端太旧返回 409。令牌不出现在响应和日志里。
+  - `DELETE` 立即吊销，设备离线也有效；解除配对时一并吊销。
+  - `GET` 返回是否启用、有效期、最近使用时间，以及设备用自带 SDK 实际访问服务器的结果（`refused`、`unreachable`、`missing`）。只能经跳板机上网的设备会显示连不上，SDK 在那里不可用。
+  - 设备把令牌存在配置目录的 `sdk.key`：Windows 用 DPAPI 加密，其他系统仅本人可读。职能执行拿不到它。
 - **上下文**：本地 Agent 在科研项目会话中运行时，服务端在 `agent.run` 参数里附 `research {scope, conversation_id, bot_id, task_id}`。设备校验后设成 Agent 进程的环境变量 `MANTLE_SCOPE`、`MANTLE_CONVERSATION_ID`、`MANTLE_BOT_ID`、`MANTLE_TASK_ID`，格式不对就忽略。新会话的提示词前附科研流程说明：先读项目手册（`docs onboarding`），读记录和代码库卡片、实现并推送、派生变体、写依据与预期、关联代码、提交队列、给自己设提醒；多种子、扫参与下一步按手册的规矩做（§0.4）。2026-12-21 曾被改为「只读 + 待确认草稿」，与 §0.4 冲突，已恢复：Bot 自己执行这些 SDK 操作，每一步都有审计、可撤销，所有者随时可在会话中叫停。继续中的会话不再重复。职能任务不带这部分。
 - **登记**：`python -m mantle_sdk variant code-refs <变体> --repo <名称|UUID> --commit HEAD --path … [--lines a-b] [--role impl|config|data]`，同一文件加提交号的引用会被替换。对应 SDK `variant_code_ref`。
 - **提交**：`queue submit` 从环境变量读取会话和 Bot，作为 `reply_to` 发送，也可以显式传入。服务端把它存进队列项的 `submitted_by`。多卡任务用 `--gpus N`，可以用 `--device` 指定设备。不指定设备时，由服务端在允许的设备里挑空闲 GPU，并设置 `CUDA_VISIBLE_DEVICES`。

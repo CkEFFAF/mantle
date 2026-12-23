@@ -27,6 +27,7 @@ let transfers = []
 let notes = [{ id: id(90), kind: 'software', title: 'conda <i>', text: '/data/miniconda3\n用 conda activate torch', confirmed: false, author_bot_id: bot, author: 'Codex', version: 1, checked_at: '2026-09-01T00:00:00Z' }]
 const entry = (name, kind, size = 0) => ({ name, kind, size, mtime: 1766000000 })
 const disk = { '/home/me/lab': [entry('notes.txt', 'file', 5), entry('runs', 'dir')], '/home/me/lab/runs': [entry('model.pt', 'file', 3 * 2 ** 30)] }
+const kit = { on: false, own: false, device: 'ready', problem: null, expires_at: null, last_used_at: null }
 const client = { version: '0.3.3', latest: '0.3.4', state: 'available', auto: true, failed: { version: '0.3.4', reason: 'not_connected', needs: null } }
 let changing = 0
 let stepped = false, deleteAfter = null, lastAdmin = true
@@ -69,12 +70,15 @@ try {
       if (changing && !--changing) Object.assign(client, { version: '0.3.4', state: 'current' })
       return reply(client)
     }
+    if (path === '/v1/devices/' + gpu + '/sdk' && verb === 'GET') return reply(kit)
     if (path === '/v1/transfers/queue/recent') return reply({ items: transfers })
     if (verb === 'GET') return path === '/v1/devices/' + guest + '/capabilities' ? reply([]) : reply(fixtures()[path] ?? [])
     const body = request.postDataJSON()
     writes.push([verb, path + url.search, body])
     if (path === '/v1/auth/step-up') { stepped = body.password === 'right'; return route.fulfill({ status: stepped ? 204 : 401, headers: { 'X-CSRF-Token': 'after' } }) }
     if (/revoke$|\/invitations$|\/me\/(password|totp|passkeys)/.test(path) && !path.startsWith('/v1/grants/') && !stepped) return reply({ error: { code: 'step_up_required' } }, 401)
+    if (path === '/v1/devices/' + gpu + '/sdk') return reply(Object.assign(kit, verb === 'POST'
+      ? { on: true, problem: 'unreachable', expires_at: '2027-12-23T00:00:00Z' } : { on: false, problem: null, expires_at: null }))
     if (path === '/v1/devices/' + gpu + '/client') { Object.assign(client, body); return reply(client) }
     if (path === '/v1/devices/' + gpu + '/client/update') { changing = 2; Object.assign(client, { state: 'waiting', failed: null }); return reply(client) }
     if (path === '/v1/devices/' + gpu && verb === 'PATCH') { Object.assign(own, body); return reply(own) }
@@ -142,6 +146,15 @@ try {
   await own3.getByText('等手上的任务结束就换').waitFor()
   assert.equal(await own3.getByRole('button').count(), 0)
   await own3.getByText('已是最新').waitFor({ timeout: 9000 })
+  // The experiment SDK: one press on, what the device ran into, one press off.
+  const kitBox = drawer.locator('[data-kit]')
+  await kitBox.getByRole('button', { name: '启用实验 SDK' }).click()
+  await kitBox.getByText('直接连不上服务器').waitFor()
+  assert.match(await kitBox.innerText(), /已启用\s+有效期到 2027/)
+  await kitBox.scrollIntoViewIfNeeded(); await shot('device-sdk')
+  await kitBox.getByRole('button', { name: '停用' }).click()
+  await kitBox.getByText('未启用').waitFor()
+  assert.deepEqual(wrote('/v1/devices/' + gpu + '/sdk').map(w => w[0]), ['POST', 'DELETE'])
   await drawer.getByLabel('名称').fill('新名字')
   await drawer.getByLabel('标签').fill('甲，乙, 甲')
   await drawer.getByRole('button', { name: '保存' }).click()

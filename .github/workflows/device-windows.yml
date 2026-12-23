@@ -3,9 +3,9 @@ name: Mantle device client on Windows
 on:
   workflow_dispatch:
   pull_request:
-    paths: ['device/**', 'packages/mantle-protocol/**', '.github/workflows/device-windows.yml']
+    paths: ['device/**', 'packages/mantle-protocol/**', 'packages/mantle-sdk/**', '.github/workflows/device-windows.yml']
   push:
-    paths: ['device/**', 'packages/mantle-protocol/**', '.github/workflows/device-windows.yml']
+    paths: ['device/**', 'packages/mantle-protocol/**', 'packages/mantle-sdk/**', '.github/workflows/device-windows.yml']
 
 permissions:
   contents: read

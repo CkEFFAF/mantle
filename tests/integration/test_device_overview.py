@@ -416,3 +416,160 @@ async def test_overview_and_summary(
             assert len(reply.json()["items"]) == 100
         budgets = json.loads(Path("bench/budgets.json").read_text())
         assert sorted(took)[18] < budgets["device_overview_100_p95_ms"], took
+
+
+@pytest.mark.integration
+async def test_the_experiment_sdk_is_turned_on_and_off_per_device(
+    migrated_database: DatabaseUrls, registry_db: Database, extra: None, tmp_path: Path
+) -> None:
+    origin = "https://mantle.example.test"
+    clock = FakeClock(SystemClock().now())
+    secrets = tmp_path / "secrets"
+    await _seed(registry_db, secrets, clock)
+    app = create_app(
+        Settings(
+            database_url=SecretStr(migrated_database.app),
+            database_pool_min_size=1,
+            database_pool_max_size=2,
+            secrets_dir=secrets,
+            features=frozenset({"m1", "m2", "m5", "m6"}),
+            public_url=origin,
+            password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
+        )
+    )
+    app.state.device_clock = clock
+    transport = ASGITransport(app=app, client=("192.0.2.117", 12345))
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(base_url=origin, transport=transport) as owner,
+        AsyncClient(base_url=origin, transport=transport) as guest,
+        AsyncClient(base_url=origin, transport=transport) as nobody,
+        asyncio.timeout(40),
+    ):
+        while (db := await app.state.databases.get()) is None:
+            await asyncio.sleep(0.01)
+        auth = PostgresAuthStore(db)
+
+        async def login(client: AsyncClient, ctx: TenantContext) -> dict[str, str]:
+            user = await auth.user_by_id(ctx.user_id)
+            assert user is not None
+            digest = await app.state.password_hasher.hash_new(
+                PASSWORD, username=user.username, email=user.email
+            )
+            await auth.update_user(user.id, {"password_hash": digest})
+            reply = await client.post(
+                "/v1/auth/login", json={"login": user.username, "password": PASSWORD}
+            )
+            assert reply.status_code == 200
+            return {CSRF_HEADER: reply.json()["csrf_token"], "Origin": origin}
+
+        mine, theirs = await login(owner, OWNER), await login(guest, OTHER)
+        at = f"/v1/devices/{DEVICE}/sdk"
+        # Being signed in is not enough to hand out access: the password is asked again.
+        plain = await owner.post(at, headers=mine)
+        assert plain.status_code == 401
+        assert plain.json()["error"]["code"] == "step_up_required"
+        for client, headers in ((owner, mine), (guest, theirs)):
+            stepped = await client.post(
+                "/v1/auth/step-up", json={"password": PASSWORD}, headers=headers
+            )
+            assert stepped.status_code == 204
+            headers[CSRF_HEADER] = stepped.headers[CSRF_HEADER]
+
+        class Links:
+            features: frozenset[str] | None = None
+            held: str | None = None
+            answer = True
+            problem: str | None = None
+
+            def online(self, owner_id: UUID, device_id: UUID) -> frozenset[str] | None:
+                return self.features if owner_id == OWNER.user_id else None
+
+            async def invoke(
+                self, owner_id: UUID, device_id: UUID, op: str, args: dict, **_: object
+            ) -> ResultPayload:
+                assert (owner_id, device_id, op) == (OWNER.user_id, DEVICE, "client.sdk")
+                if not self.answer:
+                    raise TimeoutError
+                if "token" in args:
+                    self.held = args["token"]
+                data = {"own": False, "stored": bool(self.held), "problem": self.problem}
+                return ResultPayload(ok=True, data=data)
+
+        links = Links()
+        app.state.device_links = links
+
+        async def tokens() -> list[dict[str, Any]]:
+            rows = (await owner.get("/v1/tokens")).json()["items"]
+            return [r for r in rows if r["revoked_at"] is None]
+
+        # Nobody else.
+        for call in (nobody.get(at), nobody.post(at), nobody.delete(at)):
+            assert (await call).status_code == 401
+        for call in (
+            guest.get(at),
+            guest.post(at, headers=theirs),
+            guest.delete(at, headers=theirs),
+        ):
+            assert (await call).status_code == 404
+        assert (await owner.post(at)).status_code == 403
+        assert (await owner.get("/v1/devices/not-an-id/sdk")).status_code == 422
+
+        # Offline, or a client that does not know it.
+        seen = await owner.get(at)
+        assert seen.headers["Cache-Control"] == "no-store"
+        assert (seen.json()["on"], seen.json()["device"]) == (False, "offline")
+        assert (await owner.post(at, headers=mine)).status_code == 409
+        links.features = frozenset({"client.update.v1"})
+        assert (await owner.get(at)).json()["device"] == "old"
+        assert (await owner.post(at, headers=mine)).status_code == 409
+        assert await tokens() == []
+
+        # A device that does not take the token leaves no token behind.
+        links.features, links.answer = frozenset({"client.sdk.v1"}), False
+        assert (await owner.get(at)).json()["device"] == "silent"
+        assert (await owner.post(at, headers=mine)).status_code == 503
+        assert await tokens() == []
+
+        links.answer = True
+        turned = await owner.post(at, headers=mine)
+        assert turned.status_code == 200 and turned.json()["on"] is True
+        assert links.held and links.held not in turned.text
+        (token,) = await tokens()
+        assert token["grants"] == [
+            {
+                "scope_pattern": f"user:{OWNER.user_id}/**",
+                "ops": ["experiments.read", "experiments.write"],
+                "confirm": "never",
+            }
+        ]
+        first = {"Authorization": f"Bearer {links.held}"}
+        assert (await nobody.get("/v1/experiment-projects", headers=first)).status_code == 200
+        # Experiments are all it opens.
+        assert (await nobody.get("/v1/devices", headers=first)).status_code == 403
+        assert (await nobody.get(at, headers=first)).status_code in (401, 403)
+
+        # Turning it on again replaces the token.
+        assert (await owner.post(at, headers=mine)).status_code == 200
+        assert len(await tokens()) == 1
+        assert (await nobody.get("/v1/experiment-projects", headers=first)).status_code == 401
+        links.problem = "unreachable"
+        assert (await owner.get(at)).json()["problem"] == "unreachable"
+        kept, links.held, links.problem = links.held, None, None
+        assert (await owner.get(at)).json()["problem"] == "refused"
+        links.held = kept
+
+        # Off works while the device is away.
+        links.features = None
+        second = {"Authorization": f"Bearer {kept}"}
+        off = await owner.delete(at, headers=mine)
+        assert (off.json()["on"], off.json()["device"]) == (False, "offline")
+        assert (await nobody.get("/v1/experiment-projects", headers=second)).status_code == 401
+
+        # Removing the device takes its access with it.
+        links.features = frozenset({"client.sdk.v1"})
+        assert (await owner.post(at, headers=mine)).status_code == 200
+        app.state.device_links = None
+        gone = await owner.post(f"/v1/devices/{DEVICE}/revoke", headers=mine)
+        assert gone.status_code == 204 and await tokens() == []
+        assert (await owner.get(at)).status_code == 404

@@ -334,10 +334,13 @@ _RESEARCH_CONTEXT = frozenset(
 )
 
 
-def _agent_environment(duty: bool, research: dict[str, str] | None) -> dict[str, str]:
+def _agent_environment(
+    duty: bool, research: dict[str, str] | None, sdk: dict[str, str] | None = None
+) -> dict[str, str]:
     """Keep SDK configuration device-local and never inherit another task's context."""
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("MANTLE_")}
     if not duty:
+        env.update(sdk or {})
         for key in ("MANTLE_URL", "MANTLE_TOKEN"):
             if key in os.environ:
                 env[key] = os.environ[key]
@@ -386,6 +389,7 @@ async def run_agent(
     permission_wait: float = PERMISSION_WAIT_S,
     duty: bool = False,
     extra_env: dict[str, str] | None = None,
+    sdk_env: dict[str, str] | None = None,
     track: bool = True,
     model: str | None = None,
     effort: str | None = None,
@@ -403,7 +407,7 @@ async def run_agent(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
         limit=MAX_LINE,
-        env=_agent_environment(duty, extra_env),
+        env=_agent_environment(duty, extra_env, sdk_env),
         start_new_session=sys.platform != "win32",
         creationflags=NO_WINDOW,
     )

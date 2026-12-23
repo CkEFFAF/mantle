@@ -143,6 +143,10 @@ class _ConnectionOperations:
     async def run(
         self, op: str, args: dict[str, Any], emit: "Emit", call: "ToolCall | None"
     ) -> object:
+        if op == "client.sdk":
+            from . import sdk
+
+            return await sdk.run(self._directory, args)
         if op.startswith("client."):
             return await self.updates.run(op, args)
         if self._operations is None:

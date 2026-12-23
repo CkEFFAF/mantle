@@ -413,6 +413,7 @@ class DeviceLinks:
                                 "agent.quota.v1",
                                 "agent.models.v1",
                                 "client.update.v1",
+                                "client.sdk.v1",
                                 "jobs.v1",
                                 "outbox",
                                 "guest.v1",
@@ -743,7 +744,7 @@ class DeviceLinks:
             run_id,
             lease_epoch if op == "agent.run" else None,
         )
-        if op not in ("relay.probe", "system.status", "client.status"):
+        if op not in ("relay.probe", "system.status", "client.status", "client.sdk"):
             session.last_work = self._clock.now()
         frame_id = -1
 

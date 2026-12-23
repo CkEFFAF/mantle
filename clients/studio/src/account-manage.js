@@ -175,6 +175,27 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
       // While it changes over the device is away for a few seconds.
       if (client && (client.state === 'waiting' || (rounds && client.state === 'offline'))) setTimeout(() => { if (turn === asking && ui.alive() && ui.tab === 'info') void readClient(Math.max(rounds - 1, 0)) }, 4000);
     }
+    // The experiment SDK: one press gives this device access, another takes it back.
+    let kit = null, kitTurn = 0;
+    const NO_KIT = { 409: '设备不在线，或客户端还不支持，更新后再试。', 503: '设备没有接收，稍后再试。' };
+    const kitRows = k => {
+      const trouble = { refused: '访问已失效，请重新启用', unreachable: '这台设备直接连不上服务器，SDK 暂时用不了', missing: '客户端里的 SDK 没能启动，请更新客户端' }[k.problem];
+      const reach = { offline: '设备不在线', old: '需要先更新客户端', silent: '设备没有回答' }[k.device];
+      const text = k.on ? ['有效期到 ' + new Date(k.expires_at).toLocaleDateString('zh-CN'), k.last_used_at && '最近使用 ' + time(k.last_used_at), reach].filter(Boolean).join(' · ')
+        : k.own ? '令牌是在设备上自己配置的' : reach ? reach + '，之后可以启用' : '启用后，这台设备上的 Agent 可以登记实验、提交 GPU 队列、读写实验记录';
+      const again = k.device === 'ready' && k.problem === 'refused' && !k.own;
+      return `<li><div>${k.on || k.own ? '已启用' : '未启用'}<small>${esc(text)}</small>${trouble ? `<small class="bad">${esc(trouble)}</small>` : ''}</div>
+        ${k.device === 'silent' ? '<button type="button" class="btn sm2" data-kit-read>重试</button>' : ''}${again || (!k.on && !k.own && k.device === 'ready') ? `<button type="button" class="btn primary sm2" data-kit-on>${again ? '重新启用' : '启用实验 SDK'}</button>` : ''}${k.on ? '<button type="button" class="btn sm2" data-kit-off>停用</button>' : ''}</li>`;
+    };
+    const drawKit = html => { const box = ui.el.querySelector('[data-kit]'); if (box) box.innerHTML = html };
+    async function readKit() {
+      const turn = ++kitTurn;
+      drawKit(kit ? kitRows(kit) : '<li><div>正在问设备…</div></li>');
+      const seen = await API.get(path + '/sdk').catch(() => null);
+      if (turn !== kitTurn || !ui.alive() || ui.tab !== 'info') return;
+      kit = seen || kit;
+      drawKit(kit ? kitRows(kit) : '<li><div>没有读到<small>稍后再看</small></div><button type="button" class="btn sm2" data-kit-read>重试</button></li>');
+    }
     const views = {
       async files() {
         files ??= import('/studio/device-files.js?v=__FILES_TAG__').then(m => m.fileTab({ API, esc, volume, time, toast, row, ui }))
@@ -211,11 +232,11 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
             ${row.enrolled_at ? `<div title="${time(row.enrolled_at)}">${ic('cal', 16)}<small>登记</small><b>${new Date(row.enrolled_at).toLocaleDateString('zh-CN')}</b></div>` : ''}
             ${!mine && row.client_version ? `<div>${ic('refresh', 16)}<small>客户端</small><b>${esc(row.client_version)}</b></div>` : ''}</div>
             <button type="button" class="amid" data-copy-text="${esc(row.id)}" title="复制设备 ID">${ic('key', 14)}<span>设备 ID</span><code>${esc(row.id)}</code>${ic('copy', 14)}</button></section>`;
-        if (mine) setTimeout(readClient);
+        if (mine) setTimeout(() => { void readClient(); void readKit() });
         return (manages ? `<form data-rename class="amname">${input('名称', 'name', `required maxlength="100" value="${esc(row.name)}"`)}
             ${input('标签（用逗号分开）', 'labels', `maxlength="600" value="${esc((row.labels || []).join('，'))}" placeholder="例如：实验室，常开"`)}
             <button class="btn primary sm2">保存</button></form>` : '') + facts +
-          (mine ? '<h4>客户端</h4><ul data-client></ul>' : '') + entries() +
+          (mine ? '<h4>客户端</h4><ul data-client></ul><h4>实验 SDK</h4><ul data-kit></ul>' : '') + entries() +
           (mine ? `<div class="amdanger"><div><h4>解除配对</h4><span class="small muted">设备会断开并失去访问权限，之后需要重新配对。</span></div><button type="button" class="btn sm2 danger" data-unpair>解除配对</button></div>` : '');
       },
       async able() {
@@ -343,6 +364,16 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
         return reload(await ui.act(async () => { await API.req('DELETE', path + '/notes/' + note.id); return true }));
       }
       if ('clientRead' in d) return void readClient();
+      if ('kitRead' in d) return void readKit();
+      if ('kitOn' in d || 'kitOff' in d) {
+        const on = 'kitOn' in d;
+        kitTurn++;
+        b.disabled = true; b.textContent = on ? '正在启用…' : '正在停用…';
+        const done = await ui.act(() => on ? API.post(path + '/sdk') : API.req('DELETE', path + '/sdk'), NO_KIT);
+        if (!ui.alive()) return;
+        if (done) { kit = done; toast(on ? '实验 SDK 已启用' : '实验 SDK 已停用') }
+        return kit ? drawKit(kitRows(kit)) : void readKit();
+      }
       if ('clientNow' in d) {
         asking++;
         b.disabled = true; b.textContent = '正在传…';

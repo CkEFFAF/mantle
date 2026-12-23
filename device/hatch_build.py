@@ -1,4 +1,4 @@
-"""Ship the same trusted diagram modules in direct wheels and wheels from an sdist."""
+"""Ship the diagram modules and the experiment SDK in direct wheels and wheels from an sdist."""
 
 from pathlib import Path
 from typing import Any
@@ -18,3 +18,8 @@ class VisualAssets(BuildHookInterface):
             build_data["force_include"][str(source / f"{module}.js")] = (
                 f"{prefix}mantle_device/_visuals/{module}.js"
             )
+        for path in sorted((root.parent / "packages/mantle-sdk/src/mantle_sdk").iterdir()):
+            if path.suffix == ".py" or path.name == "py.typed":
+                build_data["force_include"][str(path)] = (
+                    f"{prefix}mantle_device/_sdk/mantle_sdk/{path.name}"
+                )

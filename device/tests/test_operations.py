@@ -314,10 +314,14 @@ async def test_a_research_chat_reaches_the_agent_as_environment(
         "MANTLE_CONVERSATION_ID": research["conversation_id"],
         "MANTLE_SCOPE": research["scope"],
         "MANTLE_TASK_ID": research["task_id"],
+        "MANTLE_PYTHON": sys.executable,
         "MANTLE_TOKEN": "configured-on-device",
     }
     plain = await ops.run("agent.run", {"agent": "fake", "cwd": str(work), "prompt": "env"}, quiet)
-    assert json.loads(plain["text"]) == {"MANTLE_TOKEN": "configured-on-device"}  # type: ignore[index]
+    assert json.loads(plain["text"]) == {  # type: ignore[index]
+        "MANTLE_PYTHON": sys.executable,
+        "MANTLE_TOKEN": "configured-on-device",
+    }
     assert research_env({**research, "scope": "user:x/domain:daily/project:y"}) is None
     assert research_env({**research, "bot_id": "not-a-uuid"}) is None
     assert research_env("nope") is None

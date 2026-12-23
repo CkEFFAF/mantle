@@ -58,6 +58,8 @@ def _arguments() -> argparse.ArgumentParser:
     sub.add_parser("list")
     update = commands.add_parser("update", help="Show the client version and automatic updates")
     update.add_argument("--auto", choices=("on", "off"), help="Install new versions by themselves")
+    kit = commands.add_parser("sdk", help="Run the experiment SDK, such as: sdk queue worker")
+    kit.add_argument("argv", nargs=argparse.REMAINDER)
     commands.add_parser("forget", help="Remove this device's local credentials")
     allow = commands.add_parser("allow", help="Let Mantle work inside a folder on this device")
     allow.add_argument("path", type=Path, nargs="?")
@@ -332,6 +334,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Automatic updates {'off' if kept.get('auto') is False else 'on'}")
                 if isinstance(failed := kept.get("failed"), dict):
                     print(f"{failed.get('version')} did not work ({failed.get('reason')})")
+            case "sdk":
+                from . import sdk
+
+                return sdk.command(config.directory, args.argv)
             case "forget":
                 with config.running():
                     config.forget()

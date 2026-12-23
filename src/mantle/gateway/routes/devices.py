@@ -23,8 +23,15 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.shares_protocol import SharedDevice
 
-from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database, require_grant
+from ..authentication import (
+    BrowserPrincipal,
+    RecentPrincipal,
+    TokenDependency,
+    identity_database,
+    require_grant,
+)
 from ..device_links import refresh_after_revocation
+from ..device_tokens import device_tokens
 from ..idempotency import IdempotentRequest, WriteResponse
 from .sharing import ShareStoreDependency
 
@@ -506,15 +513,20 @@ async def revoke(
     idem: IdempotentRequest,
     request: Request,
     background: BackgroundTasks,
+    service: TokenDependency,
 ) -> Response:
     db = await identity_database(request)
     clock: Clock = request.app.state.device_clock
     store = PostgresDeviceRegistry(db, PostgresEventLog(db, clock))
     tenant = principal.tenant()
+    # What the experiment SDK on this device was given ends with the device.
+    given = await device_tokens(service, principal, device_id, clock.now())
 
     async def apply(work: UnitOfWork | None) -> WriteResponse:
         if not await store.revoke(tenant, device_id, clock.now(), work=work):
             raise MantleError(ErrorCode.NOT_FOUND, "Device unavailable", status_code=404)
+        for item in given:
+            await service.revoke(principal, item.info.id, work=work)
         return WriteResponse(204, None)
 
     response = await idem.execute(tenant, None, apply)

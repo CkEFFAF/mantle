@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from . import direct, files, guest, jobs, proxy, proxy_socket, relay, remote, status
+from . import direct, files, guest, jobs, proxy, proxy_socket, relay, remote, sdk, status
 from .acp import AgentError, agent_settings, available_agents, run_agent
 from .agent_models import read_models
 from .agents import catalog, patch, sandbox
@@ -377,6 +377,7 @@ class Operations:
                     emit,
                     session_id=session if isinstance(session, str) else None,
                     extra_env=extra_env,
+                    sdk_env=None if duty else sdk.environment(self.directory),
                     fallback_prompt=fallback if isinstance(fallback, str) else None,
                     timeout=min(float(args.get("timeout_s", 3600)), MAX_TIMEOUT),
                     mcp_servers=servers,
