@@ -57,6 +57,7 @@ from ..authentication import (
     RecentPrincipal,
     identity_database,
 )
+from ..go_catalog import keep_go_catalog, refresh_go_catalog
 from ..idempotency import IdempotentRequest, WriteResponse
 
 router = APIRouter(tags=["model providers"])
@@ -351,11 +352,19 @@ async def delete_provider(account_id: UUID, principal: RecentPrincipal, found: S
 
 
 _CHECK_TIMEOUT = httpx2.Timeout(15.0, connect=5.0)
+# A model that reasons first may be silent for a minute or more, and an answer that is not
+# streamed only arrives once it is complete. Stay below the 135 s a background job may run.
+ANSWER_TIMEOUT = httpx2.Timeout(120.0, connect=5.0)
 
 
 @asynccontextmanager
 async def account_adapter(
-    app: FastAPI, account: ProviderAccount, sealed: SealedSecret, *, hosted: bool = False
+    app: FastAPI,
+    account: ProviderAccount,
+    sealed: SealedSecret,
+    *,
+    hosted: bool = False,
+    timeout: httpx2.Timeout = _CHECK_TIMEOUT,
 ) -> AsyncIterator[ProviderAdapter]:
     """An adapter holding the decrypted credential only while the block runs."""
     cipher: CredentialCipher = app.state.credential_cipher
@@ -364,7 +373,7 @@ async def account_adapter(
     if shared is not None:
         yield adapter_for(account.adapter, account.base_url, key, shared)
         return
-    async with httpx2.AsyncClient(timeout=_CHECK_TIMEOUT, trust_env=not hosted) as client:
+    async with httpx2.AsyncClient(timeout=timeout, trust_env=not hosted) as client:
         yield adapter_for(account.adapter, account.base_url, key, client)
 
 
@@ -413,18 +422,21 @@ async def check_provider(
         _fail(AccountNotFound(account_id))
     reply = await _probe(request, account, sealed)
     await found[0].set_status(ctx, account.id, reply.status, _now(request))
+    if account.adapter == "opencode_go" and reply.status == "ok":
+        await refresh_go_catalog(request.app, found[1], _now(request))
     return reply
 
 
 @router.get("/v1/models", openapi_extra=_READ, responses=_ERRORS)
 async def list_models(
-    response: Response, principal: BrowserPrincipal, found: Stores
+    request: Request, response: Response, principal: BrowserPrincipal, found: Stores
 ) -> list[ModelReply]:
     response.headers["Cache-Control"] = "no-store"
     tenant = principal.tenant()
     accounts = await found[0].list_accounts(tenant)
     choices = await found[0].enabled(tenant)
     catalog = await found[1].list_models()
+    keep_go_catalog(request.app, found[1], accounts, catalog, _now(request))
     return [
         ModelReply(
             account_id=account.id,
@@ -435,7 +447,7 @@ async def list_models(
         )
         for account in accounts
         for entry in catalog
-        if entry.adapter == account.adapter
+        if entry.adapter == account.adapter and not entry.info.get("retired")
     ]
 
 

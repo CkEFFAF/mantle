@@ -22,7 +22,7 @@ const account = {id:id(2),label:'个人 <img>',kind:'user',adapter:'opencode_go'
 const shared = {...account,id:id(3),label:'实例',kind:'instance',adapter:'deepseek'};
 const accounts = [account,shared];
 const model = {account_id:account.id,adapter:account.adapter,model:'sim/chat',info:{tools:true,json:true},enabled:true};
-const other = {...model,model:'sim/vision',info:{vision:true},enabled:true};
+const other = {...model,model:'sim/vision',info:{vision:true,training:true},enabled:true};
 const profiles = [{profile:'chat',version:8,bindings:[{account_id:account.id,model:model.model,conditions:{}}]}];
 const limit = {id:id(4),target:{account:account.id},period:'month',unit:'usd',amount:'15',
   label:'测试限额',version:3,action:'warn',switch_profile:null,spent:'2'};
@@ -218,10 +218,10 @@ try {
   assert.deepEqual(writes.at(-1).body.bindings,bind(other.model,model.model));
   assert.equal(use('chat',1).value,'0');
   assert.equal(use('distill',1),null);
-  // Background work names its provider, offers only models that can do it, and says when it waits.
+  // Background work names its provider, offers every model, and says when it waits.
   const row = key => use(key).closest('.v6u').textContent;
   assert.deepEqual([...use('distill').querySelectorAll('optgroup')].map(g=>g.label),[account.label]);
-  assert.deepEqual([...use('distill').options].map(o=>o.textContent),['只用设备上的本地模型',model.model,'listed']);
+  assert.deepEqual([...use('distill').options].map(o=>o.textContent),['只用设备上的本地模型',model.model,'sim/vision（内容会被用于训练）','listed']);
   assert.equal(use('chat').querySelectorAll('optgroup option').length,3);
   assert.match(row('distill'),/由设备上的本地模型完成/);
   assert.match(row('summarize'),/已暂停：没有可用模型/);

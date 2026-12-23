@@ -6,7 +6,7 @@ from dataclasses import asdict
 
 from mantle.models.protocol import ModelGateway, ModelRequest, ModelResponse
 
-_OPTIONAL = ("tools", "max_output_tokens", "temperature", "tool_calls", "tool_call_id")
+_OPTIONAL = ("tools", "max_output_tokens", "temperature", "tool_calls", "tool_call_id", "api")
 
 
 def _without_unset(value: object) -> object:

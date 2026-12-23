@@ -13,6 +13,7 @@ from typing import Any, Literal, cast
 
 import httpx2
 
+from .go_catalog import described
 from .hosted_completion import OPENAI_BASE_URL, parse_hosted_result
 from .protocol import (
     ModelMessage,
@@ -28,6 +29,7 @@ from .protocol import (
     StreamDelta,
     ToolCall,
 )
+from .responses_api import responses_deltas, responses_payload, responses_result
 
 type AdapterName = Literal["openai_compat", "openai", "deepseek", "opencode_go", "anthropic"]
 _GO_ROOT = "https://opencode.ai/inference/go"
@@ -349,6 +351,63 @@ class OpenCodeGoAdapter(OpenAICompatibleAdapter):
         if official:
             self._metadata_base = f"{_GO_ROOT}/v1"
         self._headers["User-Agent"] = "Mantle"
+        # Models from other vendors keep their own interface next to Chat Completions.
+        root = self._base.removesuffix("/v1").removesuffix("/openai")
+        self._messages = AnthropicAdapter(f"{root}/anthropic", api_key, client)
+
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        if request.api == "messages":
+            self._messages.extra_headers = self._chat_headers(request)
+            try:
+                return await self._messages.complete(request)
+            finally:
+                self.last_limits = self._messages.last_limits
+        if request.api != "responses":
+            return await super().complete(request)
+        try:
+            response = await self._client.post(
+                f"{self._base}/responses",
+                headers=self._chat_headers(request),
+                json=responses_payload(request, stream=False),
+            )
+        except httpx2.HTTPError:
+            raise ProviderUnavailable("Provider could not be reached") from None
+        self.last_limits = rate_limits(response.headers)
+        _raise_for(response)
+        try:
+            body = response.json()
+        except ValueError:
+            raise ProviderUnavailable("Provider returned an unreadable response") from None
+        return responses_result(body)
+
+    async def stream(self, request: ModelRequest) -> AsyncIterator[StreamDelta]:
+        if request.api == "messages":
+            self._messages.extra_headers = self._chat_headers(request)
+            try:
+                async for delta in self._messages.stream(request):
+                    yield delta
+            finally:
+                self.last_limits = self._messages.last_limits
+            return
+        if request.api != "responses":
+            async for delta in super().stream(request):
+                yield delta
+            return
+        try:
+            async with self._client.stream(
+                "POST",
+                f"{self._base}/responses",
+                headers=self._chat_headers(request),
+                json=responses_payload(request, stream=True),
+            ) as response:
+                self.last_limits = rate_limits(response.headers)
+                if response.status_code >= 400:
+                    await response.aread()
+                    _raise_for(response)
+                async for delta in responses_deltas(_sse(response.aiter_lines())):
+                    yield delta
+        except httpx2.HTTPError:
+            raise ProviderUnavailable("Provider stream was interrupted") from None
 
     def _chat_headers(self, request: ModelRequest) -> dict[str, str]:
         # OpenCode Go refuses requests without a session. Work outside a conversation shares one
@@ -358,6 +417,15 @@ class OpenCodeGoAdapter(OpenAICompatibleAdapter):
             opening = request.messages[0].content if request.messages else ""
             session = sha256(f"{request.model}\n{opening}".encode()).hexdigest()
         return {**self._headers, "x-opencode-session": session}
+
+    async def list_models(self) -> list[str]:
+        """Names Mantle can use: the list also holds embedding and decision models."""
+        body = await self._get("/models")
+        return sorted(
+            str(item.get("id"))
+            for item in body.get("data") or []
+            if item.get("id") and ("type" not in item or described(item) is not None)
+        )
 
     async def quotas(self) -> list[QuotaObservation]:
         body = await self._get("/usage")
@@ -418,6 +486,7 @@ class AnthropicAdapter:
             "x-api-key": api_key,
             "anthropic-version": ANTHROPIC_VERSION,
         }
+        self.extra_headers: Mapping[str, str] = {}
         self._client = client
         self.last_limits = RateLimits()
 
@@ -470,7 +539,7 @@ class AnthropicAdapter:
         try:
             response = await self._client.post(
                 f"{self._base}/v1/messages",
-                headers=self._headers,
+                headers={**self.extra_headers, **self._headers},
                 json=self._payload(request, stream=False),
             )
         except httpx2.HTTPError:
@@ -518,7 +587,7 @@ class AnthropicAdapter:
             async with self._client.stream(
                 "POST",
                 f"{self._base}/v1/messages",
-                headers=self._headers,
+                headers={**self.extra_headers, **self._headers},
                 json=self._payload(request, stream=True),
             ) as response:
                 self.last_limits = rate_limits(response.headers)

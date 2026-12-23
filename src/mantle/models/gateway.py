@@ -43,6 +43,8 @@ from .limits import blocks, period_bounds
 from .local_completion import LOCAL_BACKGROUND_PROFILES, LocalCompletion
 from .pricing import Price, cost, parse_prices, price_at, rate_period
 from .protocol import (
+    CHAT_APIS,
+    ChatApi,
     ModelRequest,
     ModelResponse,
     ProviderError,
@@ -195,6 +197,23 @@ def _prompt_bytes(request: ModelRequest) -> int:
     )
 
 
+def _bare_json(text: str) -> str:
+    """The object inside an answer from a model that wraps it in a code fence or a remark."""
+    start, end = text.find("{"), text.rfind("}")
+    if text.lstrip().startswith("{") or not 0 <= start < end:
+        return text
+    inner = text[start : end + 1]
+    try:
+        json.loads(inner)
+    except ValueError:
+        return text
+    return inner
+
+
+def _api(entry: CatalogEntry) -> ChatApi | None:
+    return next((api for api in CHAT_APIS if api == entry.info.get("api")), None)
+
+
 def _context_window(entry: CatalogEntry) -> int:
     size = entry.info.get("context_window")
     return size if type(size) is int and 1024 <= size <= 2_000_000 else _DEFAULT_CONTEXT_WINDOW
@@ -280,7 +299,7 @@ class ModelRouter:
         profile: str = "chat",
     ) -> tuple[tuple[int, ...], float]:
         """Return eligible profile windows and a conservative estimate across fallback providers."""
-        bindings, entries = await self._resolved_catalog(
+        bindings, entries, _ = await self._resolved_catalog(
             ctx, profile, (profile_layer(bot_profiles),)
         )
         eligible = [
@@ -328,26 +347,32 @@ class ModelRouter:
 
     async def _resolved_catalog(
         self, ctx: TenantContext, profile: str, layers: Sequence[Mapping[str, Sequence[Binding]]]
-    ) -> tuple[list[Binding], dict[tuple[UUID, str], CatalogEntry]]:
+    ) -> tuple[list[Binding], dict[tuple[UUID, str], CatalogEntry], bool]:
+        """The models to try, everything on offer, and whether somebody chose the former."""
         entries = {(e.account_id, e.model): e for e in await self._catalog(ctx)}
         user_layer = {
             p.profile: [_binding(raw) for raw in p.bindings]
             for p in await self._routing.profiles(ctx)
         }
         bindings = resolve(profile, [user_layer, *layers])
+        chosen = bool(bindings)
         # Background work reads private conversations: it never picks a provider by itself.
         if not bindings and not self._on_device(profile):
             bindings = [
                 Binding(e.account_id, e.model)
-                for e in sorted(entries.values(), key=lambda e: (e.adapter, e.model))
-                if e.enabled
+                for e in sorted(
+                    entries.values(),
+                    key=lambda e: (e.info.get("discovered") is True, e.adapter, e.model),
+                )
+                # A provider that trains on what it is sent has to be chosen by the owner.
+                if e.enabled and e.info.get("training") is not True
             ]
-        return bindings, entries
+        return bindings, entries, chosen
 
     async def _candidates(
         self, ctx: TenantContext, route: RouteRequest, profile: str
     ) -> tuple[list[Binding], dict[tuple[UUID, str], CatalogEntry], Situation]:
-        bindings, entries = await self._resolved_catalog(ctx, profile, route.layers)
+        bindings, entries, chosen = await self._resolved_catalog(ctx, profile, route.layers)
         now = self._clock.now()
         request = route.request
         tokens_in, tokens_out = _estimate_tokens(request)
@@ -373,7 +398,9 @@ class ModelRouter:
         needs = set()
         if request.tools:
             needs.add("tools")
-        if request.response_format == "json_object":
+        # Work the owner gave to a model runs there even without a JSON mode: the prompt asks
+        # for JSON and the reader checks it. Automatic choice keeps to models that have one.
+        if request.response_format == "json_object" and not chosen:
             needs.add("json")
         situation = Situation(
             needs=frozenset(needs),
@@ -833,7 +860,10 @@ class ModelRouter:
             held, warnings = await self._reserve(
                 ctx, route, binding, entry, situation.estimates.get(key)
             )
-            request = replace(route.request, model=binding.model)
+            request = replace(route.request, model=binding.model, api=_api(entry))
+            wants_json = request.response_format == "json_object"
+            if wants_json and entry.info.get("json") is not True:
+                request = replace(request, response_format="text")
             if request.max_output_tokens is None and any(isinstance(k, tuple) for k, _ in held):
                 request = replace(request, max_output_tokens=_DEFAULT_OUTPUT)
             started = self._clock.now()
@@ -876,6 +906,8 @@ class ModelRouter:
                 raise NoRouteAvailable([*attempts, Attempt(*key, "empty_stream")])
             breaker.record(True)
             await self._record(ctx, route, entry, started, "ok", response, first, held=held)
+            if wants_json:
+                response = replace(response, content=_bare_json(response.content))
             attempts.append(Attempt(binding.account_id, binding.model, "ok"))
             if sticky_key is not None:
                 if len(self._sticky) >= _STICKY_LIMIT:

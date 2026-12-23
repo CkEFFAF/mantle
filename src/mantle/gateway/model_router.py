@@ -65,7 +65,7 @@ from mantle.substrate.usage import PostgresUsageStore
 from .authentication import identity_database
 from .device_work import LinkBridge
 from .hosted_embeddings import OwnerEmbeddings
-from .routes.providers import account_adapter
+from .routes.providers import ANSWER_TIMEOUT, account_adapter
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -115,13 +115,13 @@ def build_router(app: FastAPI, database: Database, clock: Clock) -> ModelRouter:
             for account in accounts
             if account.status != "invalid"
             for model in models
-            if model.adapter == account.adapter
+            if model.adapter == account.adapter and not model.info.get("retired")
         ]
 
     @asynccontextmanager
     async def open_account(ctx: TenantContext, account_id: UUID) -> AsyncIterator[Adapter]:
         account, sealed = await providers.credential(ctx, account_id)
-        async with account_adapter(app, account, sealed) as adapter:
+        async with account_adapter(app, account, sealed, timeout=ANSWER_TIMEOUT) as adapter:
             yield adapter
 
     @asynccontextmanager
@@ -132,7 +132,9 @@ def build_router(app: FastAPI, database: Database, clock: Clock) -> ModelRouter:
             raise ProviderUnavailable("The hosted fallback account is unavailable") from None
         if not _can_host_background(account):
             raise ProviderUnavailable("The hosted fallback account is unavailable")
-        async with account_adapter(app, account, sealed, hosted=True) as adapter:
+        async with account_adapter(
+            app, account, sealed, hosted=True, timeout=ANSWER_TIMEOUT
+        ) as adapter:
             yield adapter
 
     local_enabled: bool = app.state.local_background_models

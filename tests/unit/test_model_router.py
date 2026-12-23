@@ -14,7 +14,7 @@ from mantle_protocol.model_completion import LocalCompletionResult, model_id_fea
 
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
-from mantle.models.adapters import adapter_for
+from mantle.models.adapters import OpenAICompatibleAdapter, adapter_for
 from mantle.models.gateway import (
     Adapter,
     Attribution,
@@ -368,6 +368,48 @@ async def test_background_work_uses_the_model_its_owner_chose(
         await world.router.complete(
             TenantContext(UUID(int=3)), _route("summarize", background=True)
         )
+
+
+async def test_a_chosen_model_without_a_json_mode_still_does_the_work(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_devices(world, monkeypatch)
+    world.catalog[:] = [_entry(OPENAI, "sim-chat", json=False)]
+    seen: list[ModelRequest] = []
+
+    async def answer(self: object, request: ModelRequest) -> ModelResponse:
+        seen.append(request)
+        return ModelResponse('Here it is:\n```json\n{"episodes": []}\n```', 3, 4)
+
+    monkeypatch.setattr(OpenAICompatibleAdapter, "complete", answer)
+    asked = replace(_route().request, response_format="json_object")
+    route = _route("summarize", background=True, request=asked)
+    await _profile(world, "summarize", (OPENAI, "sim-chat"))
+    reply = await world.router.complete(ALICE, route)
+    assert reply.response.content == '{"episodes": []}'
+    assert seen[0].response_format == "text"
+    # Nobody chose it for this kind of work, so automatic choice keeps to JSON models.
+    with pytest.raises(NoRouteAvailable) as refused:
+        await world.router.complete(ALICE, _route("classify", request=asked))
+    assert [a.outcome for a in refused.value.attempts] == ["capability"]
+
+
+async def test_automatic_choice_prefers_known_models_and_never_trains(world: World) -> None:
+    world.catalog[:] = [
+        _entry(DEEPSEEK, "sim-chat", discovered=True),
+        _entry(DEEPSEEK, "a-stealth", training=True),
+        _entry(OPENAI, "sim-unavailable"),
+    ]
+    reply = await world.router.complete(ALICE, _route())
+    assert [(a.model, a.outcome) for a in reply.attempts] == [
+        ("sim-unavailable", "error"),
+        ("sim-chat", "ok"),
+    ]
+    world.catalog[:] = [_entry(OPENAI, "sim-chat", training=True)]
+    with pytest.raises(NoRouteAvailable):
+        await world.router.complete(ALICE, _route())
+    await _profile(world, "chat", (OPENAI, "sim-chat"))
+    assert (await world.router.complete(ALICE, _route())).model == "sim-chat"
 
 
 async def test_background_work_waits_while_the_chosen_model_cannot_answer(

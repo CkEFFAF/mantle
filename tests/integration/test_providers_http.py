@@ -228,6 +228,33 @@ async def test_provider_check_sets_the_account_status(
                 finally:
                     app.state.embedding_http = original
             assert not await embedding_accounts_exist(db)
+
+            def go(request: Request) -> Response:
+                model = {"id": "go/new", "type": "chat", "api": {"messages": {}}}
+                return Response(200, json={"data": [*listing, model]})
+
+            listing: list[dict[str, object]] = [
+                {"id": "go/old", "type": "chat", "api": {"responses": {}}}
+            ]
+            added = await owner.post(
+                "/v1/providers",
+                json={"adapter": "opencode_go", "label": "Go", "credential": KEY},
+                headers={**headers, "Idempotency-Key": str(UUID(int=1997))},
+            )
+            assert added.status_code == 201, added.text
+            async with AsyncClient(transport=MockTransport(go)) as cloud:
+                app.state.provider_http = cloud
+                for expected in (["go/new", "go/old"], ["go/new"]):
+                    tested = await owner.post(
+                        f"/v1/providers/{added.json()['id']}/test", headers=headers
+                    )
+                    assert tested.json() == {"status": "ok", "models": expected}
+                    offered = (await owner.get("/v1/models")).json()
+                    # A model the provider stopped listing is no longer offered.
+                    assert sorted(m["model"] for m in offered) == expected
+                    assert {m["info"]["listed"] for m in offered} == {True}
+                    listing.clear()
+                app.state.provider_http = simulator
             shared = await owner.post(
                 "/admin/v1/providers", json={**cloudflare, "base_url": address}, headers=headers
             )
@@ -235,7 +262,8 @@ async def test_provider_check_sets_the_account_status(
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             conn.execute(
-                "DELETE FROM admin.models WHERE adapter = 'openai_compat' AND model = 'sim/chat'"
+                "DELETE FROM admin.models WHERE adapter = 'opencode_go'"
+                " OR (adapter = 'openai_compat' AND model = 'sim/chat')"
             )
             conn.execute(
                 "DELETE FROM public.provider_accounts WHERE owner_id = ANY(%s::uuid[])",

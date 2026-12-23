@@ -198,7 +198,7 @@ export function mountModels(ctx) {
           <option value="" ${bound?'':'selected'}>${first}</option>
           ${bound && at<0?`<option value="keep" selected disabled>${esc(bound.model)}（不可用）</option>`:''}
           ${accounts.map(a => {
-            const own = options.map((m,i)=>m.account_id===a.id && (!behind || m.info?.json || i===at) ? `<option value="${i}" ${bound && i===at?'selected':''}>${esc(m.model)}</option>` : '').join('');
+            const own = options.map((m,i)=>m.account_id===a.id ? `<option value="${i}" ${bound && i===at?'selected':''}>${esc(m.model)}${m.info?.training?'（内容会被用于训练）':''}</option>` : '').join('');
             return own && `<optgroup label="${esc(a.label)}">${own}</optgroup>`;
           }).join('')}</select>`;
       };
@@ -332,17 +332,20 @@ export function mountModels(ctx) {
         <div class="v6mn"><b>${esc(m.model)}</b><span class="v6caps">
         ${Object.entries(captions).filter(([key])=>info[key]===true).map(([,name])=>
           `<span class="v6cap c-${name}">${name}</span>`).join('')}
+        ${info.training?'<span class="v6cap">内容会被用于训练</span>':''}
         ${info.context_window ? `<span class="v6cap">上下文 ${esc(info.context_window)}</span>` : ''}
         ${known?'':`<span class="small muted">${live.me?.is_admin?'':'待管理员登记'}</span>`}</span></div>
         ${!known && live.me?.is_admin?`<button type="button" class="btn sm2" data-register="${i-registered.length}">登记</button>`:''}</div>`;
     }).join('') || '<div class="v6m small muted">暂无匹配模型</div>';
   }
+  const reread = async () => { catalog = (await api.get('/v1/models')).filter(modelValid) };
   async function probe(a) {
     const result = await api.write('POST','/v1/providers/'+a.id+'/test',{});
     if (!['ok','invalid','unreachable'].includes(result?.status) || !Array.isArray(result.models)) throw Error();
     const names = result.models.filter(m => typeof m==='string' && /^[a-zA-Z0-9@_.:/-]{1,128}$/.test(m));
     probes.set(a.id,[...new Set(names)]);
     a.status = result.status;
+    if (a.adapter==='opencode_go') await reread();
     if (a.status==='ok' && a.adapter==='cloudflare') return '连接正常，过去的对话会在后台建立索引。';
     return a.status==='ok' ? '连接正常，供应商返回 '+names.length+' 个模型。' : statusText[a.status]+'，请核对配置。';
   }
@@ -509,7 +512,7 @@ export function mountModels(ctx) {
         if (!await ctx.stepUp() || !active() || drawer?.el !== el) return say('已取消验证，没有登记。');
         await api.write('PUT',path,body);
       }
-      catalog = (await api.get('/v1/models')).filter(modelValid);
+      await reread();
       entry.remove();
       say('已登记 '+name+'。');
       list();

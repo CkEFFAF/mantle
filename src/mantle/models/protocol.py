@@ -8,6 +8,8 @@ from typing import Literal, Protocol
 from pydantic import JsonValue
 
 type Role = Literal["system", "user", "assistant", "developer", "tool"]
+type ChatApi = Literal["chat-completions", "messages", "responses"]
+CHAT_APIS: tuple[ChatApi, ...] = ("chat-completions", "messages", "responses")
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +45,8 @@ class ModelRequest:
     temperature: float | None = None
     session_id: str | None = None
     hosted_fallback: bool = False
+    api: ChatApi | None = None
+    """Which of a provider's interfaces this model speaks; unset means its usual one."""
 
 
 @dataclass(frozen=True, slots=True)
