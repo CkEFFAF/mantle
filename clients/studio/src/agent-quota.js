@@ -3,7 +3,8 @@ const quotaLabel = w => ({300:['5h','5 小时'],1440:['日','每天'],10080:['�
 const quotaGone = w => w.resets_at && Date.parse(w.resets_at) <= Date.now();
 const quotaLevel = v => v >= 95 ? ' hot' : v >= 80 ? ' warn' : '';
 const quotaWhy = {old_client:'更新这台设备的 Mantle 客户端（0.3.1 起）后可以显示额度',unsupported:'这个 Agent 的接入程序不报告额度，换成新版后可以显示',
-  slow:'Agent 没有及时回答，稍后再试',failed:'没有读到额度，可能要先在这台设备上登录',unreachable:'设备没有连上来'};
+  slow:'Agent 没有及时回答，稍后再试',failed:'Agent 没有给出额度，可以点刷新再试',login:'这台设备上的 Agent 没有登录订阅账号：在那台设备的终端登录后再刷新（Codex 用 codex login，Claude Code 用 claude 后输入 /login）',
+  exited:'Agent 的接入程序没有启动成功：在那台设备上检查安装，或更新后重启 Mantle 客户端',network:'那台设备连不上 Agent 的服务，检查网络或代理后再刷新',unreachable:'设备没有连上来'};
 const quotaFind = (API, device, agent) => API.quotas?.items.find(q => q.device_id === device && q.agent === agent);
 // Several weekly limits can exist, one for each model: the plan's own come first and are the ones on the ring.
 const quotaMain = q => ['5h','周'].map(tag => q.windows.find(w => quotaLabel(w)[0] === tag)).filter(Boolean);

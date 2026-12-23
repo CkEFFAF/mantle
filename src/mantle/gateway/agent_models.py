@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from mantle.core.protocol import Clock, IdSource
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 
-from .agent_quotas import QuotaTrouble
+from .agent_quotas import QuotaTrouble, why
 
 MODELS_FEATURE = "agent.models.v1"
 _LOG = logging.getLogger(__name__)
@@ -87,6 +87,7 @@ class ModelReader:
                     else ModelReading(now, trouble="unsupported")
                 )
                 return
+            trouble = why(reply.error)
         except TimeoutError:
             trouble = "slow"
         except DeviceUnavailable:

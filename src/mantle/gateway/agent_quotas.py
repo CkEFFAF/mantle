@@ -12,12 +12,15 @@ from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
+from mantle_protocol import ErrorPayload
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from mantle.core.protocol import Clock, IdSource
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 
-type QuotaTrouble = Literal["old_client", "unsupported", "slow", "failed", "unreachable"]
+type QuotaTrouble = Literal[
+    "old_client", "unsupported", "slow", "failed", "unreachable", "login", "exited", "network"
+]
 
 QUOTA_FEATURE = "agent.quota.v1"
 _LOG = logging.getLogger(__name__)
@@ -26,6 +29,26 @@ _AGAIN = timedelta(seconds=20)
 _KEEP = timedelta(hours=12)
 _TIMEOUT_S = 60.0
 _DURATION = re.compile(r"P(?:(\d{1,3})W)?(?:(\d{1,3})D)?(?:T(?:(\d{1,4})H)?(?:(\d{1,5})M)?)?")
+
+_REASONS: tuple[tuple[QuotaTrouble, re.Pattern[str]], ...] = (
+    (
+        "login",
+        re.compile(r"authenticat|unauthori[sz]ed|\b401\b|log(?:ged)? ?in|sign(?:ed)? ?in", re.I),
+    ),
+    ("exited", re.compile(r"^The agent (?:exited|is not installed)", re.I)),
+    (
+        "network",
+        re.compile(
+            r"network|error sending request|fetch|connect|ENOTFOUND|ETIMEDOUT|\bDNS\b|\b403\b", re.I
+        ),
+    ),
+)
+
+
+def why(error: ErrorPayload | None) -> QuotaTrouble:
+    """What the person can do about it. The agent's own words are neither kept nor logged."""
+    words = error.message if error else ""
+    return next((name for name, pattern in _REASONS if pattern.search(words)), "failed")
 
 
 class QuotaWindow(BaseModel):
@@ -121,7 +144,7 @@ class QuotaReader:
                 else:
                     self._held[key] = QuotaReading(now, trouble="unsupported")
                 return
-            trouble = "failed"
+            trouble = why(reply.error)
         except TimeoutError:
             trouble = "slow"
         except DeviceUnavailable:

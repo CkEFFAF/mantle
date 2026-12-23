@@ -62,7 +62,7 @@ function executionPicker(target, bot, {agents,hosts}, {API, esc, changed}) {
     models.hidden = mode.value === 'native';
     fill(pick, rows.filter(r => r.id !== 'default').map(r => ({...r,name:r.name + (r.about && r.about !== r.name ? ' — ' + r.about : '')})), wanted.model, 'Agent 自己的设置' + (list?.current ? '（' + plain(list.current) + '）' : ''));
     fill(think, levels.map(e => ({...e,name:effortNames[e.id] || e.name})), own?.efforts?.length === 0 ? '' : wanted.effort, own?.efforts?.length === 0 ? '这个模型没有这一项' : '默认');
-    say.textContent = !list ? '正在从设备读取可用模型…' : list.trouble && !rows.length ? modelWhy[list.trouble] || modelWhy.failed : '';
+    say.textContent = !list ? '正在从设备读取可用模型…' : list.trouble && !rows.length ? modelWhy[list.trouble] || quotaWhy[list.trouble] || modelWhy.failed : '';
   };
   const readModels = async () => {
     const key = mode.value, [device, agent] = key.split('|');

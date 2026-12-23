@@ -42,6 +42,9 @@ class Links:
             await self.gate.wait()
         if isinstance(self.answer, Exception):
             raise self.answer
+        if isinstance(self.answer, str):
+            error = ErrorPayload(code=ErrorCode.INTERNAL_ERROR, message=self.answer)
+            return ResultPayload(ok=False, error=error)
         if isinstance(self.answer, ErrorCode):
             return ResultPayload(ok=False, error=ErrorPayload(code=self.answer, message="no"))
         return ResultPayload(ok=True, data=self.answer)
@@ -78,6 +81,9 @@ async def test_windows_are_read_and_kept_for_a_while(parts: Parts) -> None:
     [
         (ErrorCode.INTERNAL_ERROR, "failed"),
         ({"pools": []}, "failed"),
+        ("Authentication required", "login"),
+        ("The agent exited", "exited"),
+        ("error sending request for url (https://example.invalid)", "network"),
         (TimeoutError(), "slow"),
         (DeviceUnavailable("gone"), "unreachable"),
     ],
