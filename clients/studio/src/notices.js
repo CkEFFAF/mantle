@@ -91,7 +91,8 @@ export function mountNotices({ LIVE, S, WS, BOT, API, esc, av, toast, hhmm, conv
       seen.add(n.id);
     }
     // Finished in the chat on the screen: the reader has it already.
-    const here = S.asst && S.atab==='chat' && !document.hidden && S.ws+':'+S.conv[S.ws];
+    // A panel in full screen covers the chat.
+    const here = S.asst && S.atab==='chat' && !S.fs && !document.hidden && S.ws+':'+S.conv[S.ws];
     const read = items.filter(n=>n.done && n.go && n.go.place.join(':')===here).map(n=>n.real);
     if (read.length) setTimeout(()=>void noticesRead(read),0);
     return items.filter(n=>!read.includes(n.real));

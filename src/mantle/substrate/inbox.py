@@ -77,7 +77,8 @@ _TASKS = """
     LEFT JOIN public.conversations c ON c.owner_id=$1 AND c.id=t.conversation_id
     LEFT JOIN LATERAL (
       SELECT id,text FROM public.messages
-      WHERE owner_id=$1 AND conversation_id=t.conversation_id AND task_id=t.id
+      -- Ids grow with time: nothing older than the task is looked at.
+      WHERE owner_id=$1 AND conversation_id=t.conversation_id AND id>t.id AND task_id=t.id
         AND author_kind='bot' AND status='complete' AND text<>''
       ORDER BY id DESC LIMIT 1
     ) m ON true

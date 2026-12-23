@@ -177,8 +177,10 @@ class Attention:
             ):
                 return False
             if task.status == "done":
-                if task.created_by.get("source") == HANDOFF_SOURCE:
-                    # A part one bot did for another. The whole is announced when it is done.
+                made = task.created_by
+                if made.get("source") == HANDOFF_SOURCE and made.get("reply_task_id"):
+                    # A part one bot did for another, who reports the whole. Without a report
+                    # back nobody else would say that it is done.
                     return False
                 kind = "task.done"
             elif task.status == "failed":

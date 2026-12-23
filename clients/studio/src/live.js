@@ -1357,6 +1357,9 @@ async function liveLearning() {
     known:[], trunk:[], more:[], links0:[], chapters:[], notes:[], materials:[], feyn:[] };
   if (!COURSES[S.lc]) S.lc = Object.keys(COURSES)[0];
 }
+// Titles and labels come from imported material and bots, and the older learning views put them into markup as they are.
+const harmless = v => typeof v === 'string' ? v.replace(/[<>"]/g, c => ({ '<': '＜', '>': '＞', '"': '＂' })[c])
+  : Array.isArray(v) ? v.map(harmless) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, harmless(x)])) : v;
 function installLearningGraph(s,g,materials) {
   LEARN.graphs.set(s.id, g); LEARN.sources.set(s.id, materials);
   const role = new Map(g.memberships.map(m => [m.node_id, m]));
@@ -1366,7 +1369,7 @@ function installLearningGraph(s,g,materials) {
   const trunkIds = new Set(trunk.map(n => n.id));
   const more = g.nodes.filter(n => !knownIds.has(n.id) && !trunkIds.has(n.id));
   const latest = materials[0];
-  COURSES[s.id] = {
+  COURSES[s.id] = harmless({
     id: s.id, title: s.title, cover: s.title, desc: { interview: '面试准备', research: '科研入门', work: '工作上手', hobby: '兴趣' }[s.kind] || '',
     total: g.nodes.length, _real: true,
     known: known.map(n => [n.id, n.label]), trunk: trunk.map(n => [n.id, n.label, n.gist || '']), more: more.map(n => [n.id, n.label]),
@@ -1375,11 +1378,11 @@ function installLearningGraph(s,g,materials) {
       sugg: g.suggestions.map(l => [l.src, l.dst, LT_NAME[l.type] || '待定', l.reason || (l.evidence[0]?.quote ? '原文：' + l.evidence[0].quote : '')]),
       ask: g.nodes.length >= 2 ? [g.nodes[0].id, (known[0] || g.nodes[1]).id, '对立', `「${g.nodes[0].label}」和「${(known[0] || g.nodes[1]).label}」最大的不同是什么？用你自己的话写一句。`] : null },
     revSugg: null,
-  };
+  });
   const prev = S.lc; S.lc = s.id;
   const k = km();
   k.joined = g.memberships.filter(m => m.state === 'joined').map(m => m.node_id);
-  k.links = g.links.map(l => ({ a: l.src, b: l.dst, t: LT_NAME[l.type] || '待定', x: l.note || l.reason || '', s: l.verified ? 'ok' : 'pending', mine: l.origin === 'user', _id: l.id, _v: l.version }));
+  k.links = g.links.map(l => ({ a: l.src, b: l.dst, t: LT_NAME[l.type] || '待定', x: harmless(l.note || l.reason || ''), s: l.verified ? 'ok' : 'pending', mine: l.origin === 'user', _id: l.id, _v: l.version }));
   k.hookDec = {}; k.trunkSet = trunk.length > 0 && trunk.every(n => role.get(n.id)?.state === 'joined');
   k.unknown = g.nodes.filter(n => n.known_state === 'unsure').map(n => n.id);
   if (!k._seen) { k.mode = g.suggestions.length ? 'hook' : 'preview'; k._seen = true }

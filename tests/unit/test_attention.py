@@ -151,15 +151,16 @@ async def test_urgent_upgrade_keeps_quiet_snooze_and_digest():
 
 
 @pytest.mark.parametrize(
-    ("source", "status", "announced"),
+    ("made", "status", "announced"),
     [
-        ("bot_handoff", "done", False),
-        ("bot_handoff", "failed", True),
-        ("bot_handoff_reply", "done", True),
-        (None, "done", True),
+        ({"source": "bot_handoff", "reply_task_id": "t"}, "done", False),
+        ({"source": "bot_handoff"}, "done", True),
+        ({"source": "bot_handoff", "reply_task_id": "t"}, "failed", True),
+        ({"source": "bot_handoff_reply"}, "done", True),
+        ({"source": None}, "done", True),
     ],
 )
-async def test_a_part_done_for_another_bot_is_not_announced(source, status, announced):
+async def test_a_part_done_for_another_bot_is_not_announced(made, status, announced):
     clock = FakeClock()
     store = InMemoryInboxStore(InMemoryEventLog(clock))
     task = SimpleNamespace(
@@ -167,7 +168,7 @@ async def test_a_part_done_for_another_bot_is_not_announced(source, status, anno
         waiting_on=None,
         bot_id=UUID(int=5),
         conversation_id=UUID(int=6),
-        created_by={"source": source},
+        created_by=made,
     )
     job = SimpleNamespace(
         id=1,

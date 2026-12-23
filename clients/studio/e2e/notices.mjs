@@ -68,9 +68,16 @@ try {
   await page.goto(origin+'/',{waitUntil:'networkidle'})
   // The part that words them did not load: nothing is lost or marked read, and the next look tries again.
   assert.deepEqual(reads,[])
-  failKit=false
-  // Finished in the chat on the screen: read already.
+  // A panel in full screen covers the chat: what finished there stays unread.
   await page.waitForFunction(()=>document.querySelector('#asst .msg'))
+  await page.locator('[data-act="fsOn"]').first().click()
+  await page.locator('.fsph').first().waitFor({state:'attached'})
+  failKit=false
+  for (let i=0;i<6;i++) { await pulse(); await page.waitForTimeout(150) }
+  assert.deepEqual(reads,[])
+  await page.keyboard.press('Escape')
+  await page.locator('.fsph').first().waitFor({state:'detached'})
+  // Finished in the chat on the screen: read already.
   for (let i=0;i<20&&!reads.length;i++) { await pulse(); await page.waitForTimeout(150) }
   assert.deepEqual(reads,[[id(301)]])
 
