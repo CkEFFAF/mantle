@@ -70,6 +70,7 @@ from .group_chat import find_mentions
 from .handoffs import roster_note
 from .model import Message as ModelMessage
 from .model import ModelCall, ModelCaller
+from .research_context import is_research_project
 from .tasks import TaskService
 
 CONFIDENT = 0.75
@@ -238,6 +239,12 @@ def followed_history(
 
 def _active(task: Task) -> bool:
     return task.status in ("queued", "running", "waiting", "paused")
+
+
+def _can_work(bot: Bot, conversation: Conversation) -> bool:
+    """A member without the research project would refuse every request made there."""
+    scope = conversation.scope_id
+    return bot.status == "active" and (not is_research_project(scope) or scope in bot.projects)
 
 
 def _to_task(task: Task) -> RouteDecision:
@@ -1130,7 +1137,35 @@ class Supervisor:
                     "ask", members[0].id, recipients=tuple(bot.id for bot in members[:8])
                 ),
             )
-        return (await self._route_to_bot(ctx, conversation, message, members[0]),)
+        able = [b for b in members if _can_work(b, conversation)] or members
+        last = await self._last_at_work(ctx, conversation, message, able)
+        if last is None or last.id == able[0].id:
+            return (await self._route_to_bot(ctx, conversation, message, able[0]),)
+        decision = await self._route_to_bot(ctx, conversation, message, last)
+        if decision.decision == "new_task" and decision.continues is None:
+            # Something new is for the lead, like any first request.
+            decision = RouteDecision("new_task", able[0].id)
+        return (decision,)
+
+    async def _last_at_work(
+        self, ctx: TenantContext, conversation: Conversation, message: Message, able: list[Bot]
+    ) -> Bot | None:
+        """Who the user was just working with here: words without a name are often for them."""
+        rows = await self._tasks.list_tasks(
+            ctx, TaskFilter(conversation_id=conversation.id), limit=20
+        )
+        recent = [
+            task
+            for task in rows
+            if task.created_by.get("kind") == "user"
+            and task.workflow_run_id is None
+            and (_active(task) or message.created_at - task.updated_at <= RECENTLY_FINISHED)
+        ]
+        found = {bot.id: bot for bot in able}
+        recent = [task for task in recent if task.bot_id in found]
+        if not recent:
+            return None
+        return found[max(recent, key=lambda task: (task.updated_at, task.id)).bot_id]
 
     async def _answered(
         self, ctx: TenantContext, message: Message, members: list[Bot]

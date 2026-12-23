@@ -1,5 +1,6 @@
-/* Markdown for the library and the file panel. The build puts this text inside each of the two modules,
- * which provide `esc`, `chip` (a reference such as [[F-12]]) and `mathReady` (redraw once KaTeX is here). */
+/* Markdown for the library, the file panel and the chat. The build puts this text inside each module, which
+ * provides `esc`, `chip` (a reference such as [[F-12]]) and `mathReady` (redraw once KaTeX is here). `codes` maps
+ * references to entries; the chat's also turns code and links into files (`open`) and marks names (`names`). */
 let math = window.katex || null, mathWait = null;
 function needMath() {
   mathWait ??= new Promise((ok,no) => {
@@ -17,12 +18,15 @@ function tex(source,display) {
 function inline(text,codes) {
   const kept = [], keep = html => `\u0001${kept.push(html) - 1}\u0002`;
   const out = esc(text.replace(/[\u0001\u0002]/g,'')
-    .replace(/`([^`]+)`/g,(_,t) => keep(`<code>${esc(t)}</code>`))
+    .replace(/`([^`]+)`/g,(_,t) => keep(codes.open?.(t,t) || `<code>${esc(t)}</code>`))
     .replace(/(?<![\\$])\$(?!\s)((?:[^$\\\n]|\\.)+?)(?<!\s)\$(?!\d)/g,(_,t) => keep(tex(t,false)))
     .replace(/\[\[\s*([DFMC]-\d{1,4})\s*\]\]/g,(all,code) => codes.has(code) ? keep(chip(codes.get(code))) : all)
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,(_,name,url) => keep(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer nofollow">${esc(name)}</a>`)))
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,(_,name,url) => keep(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer nofollow">${esc(name)}</a>`))
+    .replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g,(all,name,to) => { const html = codes.open?.(to,name); return html ? keep(html) : all }))
     .replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/(?<!\*)\*([^*\s][^*]*)\*(?!\*)/g,'<i>$1</i>').replace(/~~([^~]+)~~/g,'<s>$1</s>');
-  return out.replace(/\u0001(\d+)\u0002/g,(_,n) => kept[n]);
+  // A link's name may hold code that was set aside before it.
+  const back = html => html.replace(/\u0001(\d+)\u0002/g,(_,n) => back(kept[n]));
+  return back(codes.names ? codes.names(out) : out);
 }
 const cells = line => line.trim().replace(/^\||\|$/g,'').split(/(?<!\\)\|/).map(cell => cell.trim().replace(/\\\|/g,'|'));
 function markdown(text,codes) {

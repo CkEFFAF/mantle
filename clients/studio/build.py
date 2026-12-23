@@ -184,8 +184,19 @@ def main() -> None:
     (DIST / "settings-pages.css").write_text(pages_css, encoding="utf-8", newline="\n")
     live = live.replace("__PAGES_CSS__", tag(pages_css))
     chat_css = (ROOT / "src/group-chat.css").read_text(encoding="utf-8")
+    markdown = (ROOT / "src/markdown.js").read_text(encoding="utf-8")
     for name, mark in (("group-chat.js", "__CHAT_TAG__"), ("bots-page.js", "__BOTS_TAG__")):
         text = (ROOT / "src" / name).read_text(encoding="utf-8")
+        if name == "group-chat.js":
+            for part, spot in (
+                ("chat-asks.js", "__ASKS_TAG__"),
+                ("chat-markdown.js", "__CHAT_MD_TAG__"),
+            ):
+                piece = (ROOT / "src" / part).read_text(encoding="utf-8")
+                piece = lean(piece.replace("/*@MARKDOWN@*/", markdown).replace("__KATEX__", KATEX))
+                (DIST / part).write_text(piece, encoding="utf-8", newline="\n")
+                text = text.replace(spot, tag(piece))
+            text = lean(text)
         if name == "bots-page.js":
             for part in ("bot-controls.js", "agent-quota.js"):
                 text += "\n" + (ROOT / "src" / part).read_text(encoding="utf-8")
@@ -193,7 +204,6 @@ def main() -> None:
         live = live.replace(mark, tag(text))
     kb_css = (ROOT / "src/library-view.css").read_text(encoding="utf-8")
     kb = (ROOT / "src/library-view.js").read_text(encoding="utf-8")
-    markdown = (ROOT / "src/markdown.js").read_text(encoding="utf-8")
     office = lean((ROOT / "src/office.js").read_text(encoding="utf-8"))
     (DIST / "office.js").write_text(office, encoding="utf-8", newline="\n")
     panel_css = (ROOT / "src/files-panel.css").read_text(encoding="utf-8")

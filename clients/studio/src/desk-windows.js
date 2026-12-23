@@ -126,6 +126,7 @@ export function askWindow({ S, WS, BOT, LIVE, API, ic, esc, av, load, save, uiSt
     } catch (error) { problem = error.code === 'workspace_changed' ? '工作面成员刚刚变过，请再发一次' : '没有发出去，请重试'; asked ||= !!problem; win?.redraw('ask') }
     finally { busy = false; if (button?.isConnected) button.disabled = false }
   }
+  document.addEventListener('mantle:chat-parts', () => win?.redraw('ask'));
   const pick = id => { clearTimeout(timer); cid = id; from = null; asked = false; problem = ''; save('ask.bot', { ...load('ask.bot', {}), [ws]: id }); win?.redraw('ask') };
   return {
     bind(w) { win = w },

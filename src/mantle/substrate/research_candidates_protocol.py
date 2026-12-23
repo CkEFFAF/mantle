@@ -129,4 +129,6 @@ class CandidateStore(Protocol):
         status: CandidateDecision,
         expected: int,
         now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Candidate: ...

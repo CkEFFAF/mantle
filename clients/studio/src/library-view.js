@@ -34,46 +34,112 @@ const draftOf = state => state?.drafts?.find(c => 'draft:' + c.id===state.select
 const when = at => new Date(at).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 const draftRows = state => state.drafts?.length ? `<div class="kbh">${ic('bell',13)}待你确认<span class="num">${state.drafts.length}</span></div>` + state.drafts.map(c =>
   `<button class="kbi${state.selected==='draft:' + c.id?' on':''}" data-kb="draft" data-id="${c.id}"><span class="kbl"><span class="kbid">${when(c.created_at)}</span><span class="kbs warn">草稿</span></span><span class="kbt">${esc(c.title || author(c) + ' 起草的文档')}</span></button>`).join('') : '';
+// The same draft is read in the library page or in a window of its own, opened from a chat. A window's
+// state carries `box`; a decision taken from the chat without opening it has neither.
+const paint = state => state.box ? draftPaint(state) : state.alone ? undefined : libraryPaint();
+const shown = state => state.alone ? !state.box || state.box.isConnected : libraryCurrent(state);
 async function openDraft(state,id) {
   const c = state.drafts?.find(x => x.id===id);
   if (!c) return;
-  state.selected = 'draft:' + id; state.notice = ''; libraryPaint();
+  state.selected = 'draft:' + id; state.notice = ''; paint(state);
   if (c.proposal) return;
   try {
     const d = await API.get('/v1/research/candidates/' + id + '?scope=' + encodeURIComponent(state.scope)), p = d.proposal;
     if (d.id!==id || ![p?.name,p?.text,p?.summary].every(v => typeof v==='string')) throw Error();
-    Object.assign(c,{proposal:p,version:d.version,title:p.name,failed:false});
+    Object.assign(c,{proposal:p,version:d.version,title:p.name,failed:false,created_at:d.created_at,bot_id:d.bot_id,note:d.status==='pending'?c.note:'这份草稿已经处理过了。',done:d.status!=='pending'});
   } catch { c.failed = true }
-  if (libraryCurrent(state)) libraryPaint();
+  if (shown(state)) paint(state);
 }
 function draftView(state,c) {
-  const p = c.proposal, off = !p || c.busy ? 'disabled' : '';
-  return `<div class="xdoc"><div class="xcrumb small muted">${esc(author(c))} 起草 · ${when(c.created_at)}</div>
-    <div class="xhead"><h2>${esc(c.title || '文档草稿')}</h2>${p?`<span class="pill2">${p.kind==='manual'?'实验手册':'领域文档'}</span>`:''}<span class="xhact">
-    ${state.rows.size?'':`<button class="btn sm2" data-kb="undraft">返回</button>`}<button class="btn sm2" data-kb="drop" data-id="${c.id}" ${off}>不要</button>
-    <button class="btn primary sm2" data-kb="keep" data-id="${c.id}" ${off}>${c.busy?'正在保存…':'存进研究库'}</button></span></div>
+  const p = c.proposal, off = !p || c.busy || c.done ? 'disabled' : '', name = author(c);
+  return `<div class="xdoc"><div class="xcrumb small muted">${esc(name)} 起草${c.created_at?' · ' + when(c.created_at):''}</div>
+    <div class="xhead"><h2>${esc(c.title || '文档草稿')}</h2>${p?`<span class="pill2">${p.kind==='manual'?'实验手册':'领域文档'}</span>`:''}</div>
+    <div class="kbdo">${state.alone || state.rows.size?'':`<button class="btn sm2" data-kb="undraft">返回</button>`}
+    <button class="btn primary sm2" data-kb="keep" data-id="${c.id}" ${off}>${c.busy==='keep'?'正在保存…':'存进研究库'}</button>
+    <button class="btn sm2" data-kb="back" data-id="${c.id}" aria-expanded="${!!c.back}" ${off}>${ic('pen',14)}退回修改</button>
+    <button class="btn sm2" data-kb="drop" data-id="${c.id}" ${off}>不要</button></div>
+    ${c.back?`<form class="kbback" data-draft-back="${c.id}"><label for="kb-back-${c.id}">哪里要改？</label>
+      <textarea class="cmta" id="kb-back-${c.id}" rows="4" maxlength="4000" required placeholder="例如：第 2 节的路径说明不要写进去；谓词表补上每类的样本数">${esc(c.words || '')}</textarea>
+      <div><button class="btn primary sm2" ${off}>${c.busy==='back'?'正在退回…':`退回给 ${esc(name)}`}</button><button type="button" class="btn sm2" data-kb="back" data-id="${c.id}" ${off}>取消</button><span class="small muted">意见会发到原来的对话，改好后重新交给你看。</span></div></form>`:''}
     ${c.note?`<div class="xcta" role="alert">${esc(c.note)}</div>`:''}
     ${p?`<div class="small muted">${esc(p.summary)}</div><div class="xbody kbmd">${markdown(p.text,byCode(state))}</div>`:
       c.failed?uiState('error','草稿没有读到',{action:`<button class="btn sm2" data-kb="draft" data-id="${c.id}">重试</button>`}):uiState('loading','正在读取草稿…',{lines:4})}</div>`;
 }
-async function decideDraft(state,id,keep) {
-  const c = state.drafts?.find(x => x.id===id);
-  if (!c?.proposal || c.busy || !keep && !confirm('不要这份草稿？它不会存进研究库。')) return;
-  c.busy = true; c.note = ''; libraryPaint();
-  const send = () => API.post(`/v1/research/candidates/${id}/${keep?'apply':'decide'}`,{scope:state.scope,version:c.version,...(keep?{}:{status:'rejected'})});
+const didDraft = {keep:'已存进研究库',drop:'已删掉草稿',back:'已退回，改好后会重新交给你看'};
+async function decideDraft(state,id,what) {
+  const c = state.drafts?.find(x => x.id===id), words = c?.words?.trim();
+  if (!c?.proposal || c.busy || c.done || what==='back' && !words || what==='drop' && !confirm('不要这份草稿？它不会存进研究库。')) return;
+  c.busy = what; c.note = ''; paint(state);
+  const send = () => API.post(`/v1/research/candidates/${id}/${{keep:'apply',drop:'decide',back:'return'}[what]}`,
+    {scope:state.scope,version:c.version,...(what==='drop'?{status:'rejected'}:what==='back'?{note:words}:{})});
   try {
     const reply = await send().catch(async error => {
       if (error.code!=='step_up_required') throw error;
       if (!await h.stepUp()) throw {cancelled:true};
       return send();
     });
-    toast(keep ? '已存进研究库' : '已删掉草稿');
-    if (libraryCurrent(state)) await libraryFetch(state.scope,keep ? 'doc:' + reply.applied.doc_id : null);
+    toast(didDraft[what]);
+    state.close?.();
+    const page = h.library();
+    if (libraryCurrent(page) && page.scope===state.scope) await libraryFetch(state.scope,what==='keep' ? 'doc:' + reply.applied.doc_id : null);
+    LIVE.draftsChanged?.();
+    return true;
   } catch (error) {
     c.busy = false;
-    c.note = error.cancelled ? '' : error.status===409 ? '这份草稿已经处理过了，请刷新。' : error.status===422 ? error.details?.reason || '没有存进去：名称或正文不符合要求。' : '没有成功，请重试。';
-    if (libraryCurrent(state)) libraryPaint();
+    c.done = error.status===409;
+    c.note = error.cancelled ? '' : c.done ? '这份草稿已经处理过了。' : error.status===422 ? error.details?.reason || '没有成功：名称、正文或意见不符合要求。' : '没有成功，请重试。';
+    if (c.done) LIVE.draftsChanged?.();
+    if (shown(state)) paint(state);
   }
+}
+function toggleBack(state,id) {
+  const c = state.drafts?.find(x => x.id===id);
+  if (!c || c.busy || c.done) return;
+  c.back = !c.back; paint(state);
+  if (c.back) document.getElementById('kb-back-' + id)?.focus();
+}
+// What is being written survives a repaint and a cancelled form.
+document.addEventListener('input',e => {
+  const f = e.target.closest?.('[data-draft-back]'), c = f && draftHost(f)?.drafts?.find(x => x.id===f.dataset.draftBack);
+  if (c) c.words = e.target.value;
+});
+document.addEventListener('submit',e => {
+  const f = e.target.closest?.('[data-draft-back]');
+  if (!f) return;
+  e.preventDefault(); void decideDraft(draftHost(f),f.dataset.draftBack,'back');
+});
+let window1 = null;
+const draftHost = el => window1?.box?.contains(el) ? window1 : h.library();
+function draftPaint(state) {
+  const c = state.drafts[0], body = state.box.querySelector('.kbwb'), at = body.scrollTop, box = body.querySelector('textarea'), focus = box && box===document.activeElement && [box.selectionStart,box.selectionEnd];
+  body.innerHTML = draftView(state,c); body.scrollTop = at;
+  if (focus) { const next = body.querySelector('textarea'); next?.focus(); next?.setSelectionRange(...focus) }
+}
+/* `what`: keep decides at once and opens only if that fails, back opens with the form for the owner's words. */
+async function draftWindow(scope,id,what,movable) {
+  const page = h.library(), state = {scope,alone:true,rows:page?.scope===scope ? page.rows : new Map(),drafts:[{id}]};
+  if (what==='keep') {
+    await openDraft(state,id);
+    if (await decideDraft(state,id,'keep')) return;
+  }
+  window1?.close();
+  const box = state.box = Object.assign(document.createElement('section'),{className:'kbwin',tabIndex:-1,innerHTML:
+    `<header tabindex="0" title="按住拖动"><b>文档草稿</b><button type="button" class="iconbtn" data-kb="close" aria-label="关闭">${ic('x',16)}</button></header><div class="kbwb scroll"></div>`});
+  box.setAttribute('role','dialog'); box.setAttribute('aria-label','文档草稿');
+  state.close = () => { box.remove(); if (window1===state) window1 = null };
+  window1 = state;
+  document.body.append(box);
+  const put = movable(box,'header',() => {});
+  if (innerWidth>760) put((innerWidth - box.offsetWidth) / 2,(innerHeight - box.offsetHeight) / 2);
+  box.addEventListener('click',e => {
+    const b = e.target.closest('button[data-kb]');
+    if (b?.dataset.kb==='close') state.close(); else if (b) act(b,state);
+  });
+  box.addEventListener('keydown',e => { if (e.key==='Escape') { e.stopPropagation(); state.close() } });
+  if (what==='back') state.drafts[0].back = true;
+  draftPaint(state); box.focus({preventScroll:true});
+  await openDraft(state,id);
+  if (what==='back') document.getElementById('kb-back-' + id)?.focus();
 }
 function list(state) {
   if (state.error) return '';
@@ -342,11 +408,12 @@ function act(button,state,row) {
   if (button.hasAttribute('data-library-study') || libraryChapter!==undefined) return void study(state,row,libraryChapter);
   if (libraryCheck || libraryState) return void save(state,row,libraryCheck || libraryState);
   if (kb==='draft') return void openDraft(state,id);
-  if (kb==='keep' || kb==='drop') return void decideDraft(state,id,kb==='keep');
+  if (kb==='keep' || kb==='drop') return void decideDraft(state,id,kb);
+  if (kb==='back') return toggleBack(state,id);
   if (kb==='undraft') { state.selected = null; return libraryPaint() }
   if (kb==='only') { only = id; return libraryPaint() }
   if (kb==='new') return void create(state,id);
   if (kb==='edit' && row) return row.type==='finding' ? findingForm(state,row) : row.type==='claim' ? claimForm(state,row) : docForm(state,row);
 }
-return {list,detail,act,canStudy};
+return {list,detail,act,canStudy,draftWindow};
 }

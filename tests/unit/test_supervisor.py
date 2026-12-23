@@ -18,7 +18,13 @@ from mantle.runtime.agent import AgentRuntime
 from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.fakes import ScriptedModel
 from mantle.runtime.model import CallRef, ModelReply
-from mantle.runtime.supervisor import NEW, Supervisor, conversation_history, model_message
+from mantle.runtime.supervisor import (
+    NEW,
+    RouteDecision,
+    Supervisor,
+    conversation_history,
+    model_message,
+)
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tools import ToolRegistry
 from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
@@ -776,3 +782,34 @@ async def test_wake_compacts_changes_tracks_questions_and_never_injects_titles()
     packet = WakeBuilder().build(task, resumed, facts, ())
     assert packet.cause == "resumed after approval (approved)"
     assert "PRIVATE" not in packet.last_state and "verify" in packet.last_state
+
+
+async def test_words_without_a_name_go_to_whoever_was_working_and_skip_members_without_access() -> (
+    None
+):
+    world = await _world([], [None], execute=False)
+    scope = f"user:{ALICE.user_id}/domain:research/project:hub"
+    outsider, lead, worker = world.bot_id, UUID(int=3890), UUID(int=3891)
+    for key, name in ((lead, "研究伙伴"), (worker, "Claude")):
+        draft = BotDraft(key, f"b{key.int}", name, "#4f46e5", sample_template(), projects=(scope,))
+        await world.supervisor._bots.create(ALICE, draft, START)
+    chat = replace(world.conversation, scope_id=scope, bot_ids=[outsider, lead, worker])
+
+    async def route(text: str) -> RouteDecision:
+        (decision,) = await world.supervisor.route(ALICE, chat, await world.say(text))
+        return decision
+
+    world.tasks._bots = lambda ctx, key: (3, "active")
+    # The first member cannot open the project, so the next one leads.
+    assert (await route("看看进度")).bot_id == lead
+    task = TaskDraft(
+        world.id(), worker, "先验", {"kind": "user"}, conversation_id=world.conversation.id
+    )
+    await world.tasks.create(ALICE, task, world.clock.now())
+    asked = await route("路径别写进去")
+    assert (asked.decision, asked.bot_id, asked.candidates) == ("ask", worker, (task.id,))
+    world.classifier._replies += [_classified("steer", 0.9, task.id), _classified("new_task", 0.9)]
+    steer = await route("路径别写进去")
+    assert (steer.decision, steer.task_id) == ("steer", task.id)
+    fresh = await route("另外查一下新论文")
+    assert (fresh.decision, fresh.bot_id) == ("new_task", lead)

@@ -25,7 +25,7 @@ from mantle.substrate.workspaces_protocol import WorkspaceStore
 from .memory_defaults import bind_memory
 from .model import CallRef
 from .permissions import ActionRequest, PermissionEngine
-from .research_policy import RESEARCH_WRITES, is_research_tool, research_category
+from .research_policy import DOC_DRAFT, RESEARCH_WRITES, is_research_tool, research_category
 from .research_tools import validate_research
 from .shared_memory_policy import PROPOSE_SHARED, shared_project
 from .tools import DEVICE_NOTE, Tool, ToolContext, ToolError, ToolResult
@@ -401,10 +401,11 @@ class ToolPermissions:
         for key in ("id", "version", "type", "kind", *named):
             if args.get(key) is not None:
                 summary_parts.append(f"{key}={str(args[key])[:80]}")
-        if tool.name == DEVICE_NOTE:
+        if tool.name in (DEVICE_NOTE, DOC_DRAFT):
             # Notes about a device always come from looking at it. They are kept as external
-            # text whatever the bot says, so the source is not a reason to ask each time. The
-            # owner's own rules for writing memory still apply.
+            # text whatever the bot says, so the source is not a reason to ask each time. A
+            # document draft only waits for the owner, who reads all of it before it is kept;
+            # a question before that would show less. The owner's own rules still apply.
             call = replace(
                 call, trust="internal", tainted_by=(), run=replace(call.run, tainted_by=())
             )

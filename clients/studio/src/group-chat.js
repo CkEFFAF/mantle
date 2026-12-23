@@ -4,9 +4,10 @@ const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const TEXT_FILE = /\.(txt|md|markdown|csv|tsv|json|jsonl|ya?ml|toml|ini|xml|html?|css|jsx?|tsx?|mjs|py|ipynb|java|c|h|cc|cpp|hpp|rs|go|rb|php|sh|sql|tex|bib|log|diff|patch)$/i;
 const INLINE_BYTES = 60000, FILE_BYTES = 200 * 1024 * 1024;
 
+const asksScope = (LIVE, S, cid) => (cid === 'g' ? LIVE.spaces?.[S.ws]?.hub_id : LIVE.rooms[cid]?.scope_id)?.includes('/domain:research/project:');
 export function mountChat(host) {
   const { LIVE, S, WS, BOT, API, workspaceSave, esc, ic, av, toast, vModal, uiState, hhmm, load, save, stepped, lastLine,
-    convId, fileMark, loadMessages, reloadWorkspaces, renderAsst, renderSide } = host;
+    convId, fileMark, openDraft, loadMessages, reloadWorkspaces, renderAsst, renderSide } = host;
   const people = new Map();      // conversation id -> the last member list
   const replies = new Map();     // conversation id -> the message being answered
   const files = new Map();       // chat -> [{name, block}], for the next message
@@ -107,6 +108,8 @@ export function mountChat(host) {
       if (what === 'at') return startMention();
       if (what === 'attach') return pick();
       if (what === 'call') { S.atab = 'chat'; renderAsst(); return insert(button.dataset.name) }
+      if (what === 'toask' || what === 'draft') return void await asks?.act(button);
+      if (what === 'show') return document.querySelector(`#abody [data-m="${button.dataset.id}"]`)?.scrollIntoView({ block: 'center' });
       if (what === 'unreply') { replies.delete(id); return extras() }
       if (what === 'place') return void place(places.get(room()));
       if (what === 'unplace') return put(null);
@@ -295,50 +298,33 @@ export function mountChat(host) {
       return hit ? [hit.device_id, hit.path] : home && PATH.test(path) && path[0] !== '~' ? [home, path] : null;
     };
   }
+  // Two parts come when a chat first needs them: Markdown, and what waits for the owner (approvals, drafts, notes).
+  let markdown = null, asks = null;
+  const fetching = new Map();
+  const need = (name, run) => { if (!fetching.has(name)) fetching.set(name, run().then(() => { renderAsst(); document.dispatchEvent(new Event('mantle:chat-parts')) }, () => { setTimeout(() => fetching.delete(name), 5000) })) };
+  const needAsks = () => asks || need('asks', async () => {
+    const m = await import('/studio/chat-asks.js?v=__ASKS_TAG__');
+    asks = m.mountAsks({ LIVE, S, WS, BOT, API, esc, ic, form, uuid, cidNow, loadMessages, openDraft, toast });
+    void asks.loadDrafts();
+  });
+  const MARKS = /[`*|#$~>\[]|^\s*(?:[-+]|\d+[.)])\s|^\s*-{3}/m;
   function rich(text, list, link = () => null) {
-    return esc(text).split(/(```[\s\S]*?(?:```|$))/).map((part, i) => {
-      if (i % 2) return `<pre>${part.replace(/^```[^\n]*\n?/, '').replace(/```$/, '')}</pre>`;
-      const plain = x => x.replace(/&(amp|lt|gt|quot|#39);/g, (_, k) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[k]), kept = [];
-      const keep = (all, path, label) => { const to = link(plain(path)); return to ? `\0${kept.push(fileLink(...to, plain(label))) - 1}\0` : all };
-      let html = part.replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g, (all, label, path) => keep(all, path, label)).replace(/`([^`\n]+)`/g, (all, x) => keep(`<code>${x}</code>`, x, x)).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/^#{1,4} +(.+)$/gm, '<b>$1</b>').replace(/^[-*] +/gm, '• ');
-      if (list.length) html = html.replace(new RegExp('[@＠](?:' + list.join('|') + ')', 'gi'), m => `<span class="cvat">${m}</span>`);
-      html = html.trim().replace(/\0(\d+)\0/g, (_, i) => kept[i]);
-      return html ? `<p>${html}</p>` : '';
-    }).join('');
-  }
-  // The server words these for the bot, in English. People read them here in Chinese, old messages included.
-  const NOTE = { 'Is this about one of my tasks, or something new?': '这条消息是接着哪个任务说，还是一件新的事？', 'Start a new task': '开始新任务', Approve: '批准', Deny: '拒绝', 'Always allow': '以后都允许',
-    'Allow once': '只允许这次', 'Always allow in this folder': '这个文件夹以后都允许', 'May I go ahead?': '可以继续吗？', Waiting: '正在等待',
-    'Approved once. Call the tool again to go ahead.': '已允许这一次。', 'Approved for this folder. Call the tool again to go ahead.': '已允许，这个文件夹以后不再询问。',
-    'Denied. Do not try this again; find another way or ask the user.': '已拒绝，这一步没有执行。Bot 会换个办法，或者来问你。', 'Approved once. Resuming the requested operation.': '已允许这一次，继续执行。',
-    'Approved. A rule for this action was saved.': '已允许，并记住了这类操作。', 'Approved once. The agent continues.': '已允许这一次，Agent 继续。', 'Denied. The agent was told no.': '已拒绝，并告诉了 Agent。',
-    'Approval expired or cancelled. The action was not authorized.': '请求已过期或取消，这一步没有执行。', 'The local agent is not installed': '设备上没有装这个 Agent', 'The local agent is unavailable': '本地 Agent 现在不可用',
-    'The local agent inventory is unavailable': '暂时读不到设备上的 Agent 列表', "This bot's agent settings are incomplete": '这个 Bot 的执行方式没有设置完整', "The bot's device is no longer enrolled": '这个 Bot 的设备已经移除',
-    'Agent device is outside the bot placement': '这台设备不在 Bot 允许使用的范围内', 'Agent launch denied by bot policy': 'Bot 的权限设置不允许启动 Agent', 'Agent request denied by policy': 'Bot 的权限设置不允许这一步',
-    'The agent folder is no longer authorized': '工作文件夹的授权已失效', 'The executor changed. Start a new task.': '执行方式变了，请重新发一次', 'Refresh agent inventory and check the policy settings': '请刷新设备上的 Agent 列表，并检查权限设置',
-    'Could not resume the approved agent operation': '没能接着做已批准的操作，请重新发一次', 'The approved operation is no longer available.': '已批准的操作已失效，请重新发一次', 'No model could answer': '没有可用的模型，请检查模型设置',
-    'A usage limit was reached': '用量到上限了', 'The model stream ended early': '模型的回复中断了，请再试一次', 'The run reached its turn limit': '这次任务的步数到上限了，可以让它继续' };
-  const agentOf = id => ({ claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', opencode: 'OpenCode' })[id.split('-')[0]] || id;
-  const SAID = [
-    [/^May (.+?) run `([\s\S]*)` in (.+) on (.+)\?$/, (_, who, code, at, on) => ({ text: `${who} 想在「${on}」的 ${at} 执行命令：`, code })],
-    [/^May (.+?) run the (\S+) agent in (.+) on (.+?)( \(.*\))?\?$/, (_, who, agent, at, on, only) => ({ text: `${who} 想在「${on}」启动 ${agentOf(agent)}，工作文件夹 ${at}${only ? '。只限这次任务，只能读取和回复，不能联网' : ''}` })],
-    [/^May (.+?) (write|read) (.+) on (.+)\?$/, (_, who, op, path, on) => ({ text: `${who} 想${op === 'write' ? '写入' : '读取'}「${on}」上的 ${path}` })],
-    [/^The (\S+) agent on (.+?) asks to: ([\s\S]*)$/, (_, agent, on, what) => ({ text: `「${on}」上的 ${agentOf(agent)} 请求：`, code: what.replace(/^Kind: /gm, '类型：').replace(/^Path: /gm, '文件：') })],
-    [/^Run (\S+) in (.+) on (.+)$/, (_, agent, at, on) => ({ text: `在「${on}」启动 ${agentOf(agent)}，工作文件夹 ${at}` })],
-    [/^(.+) is offline$/, (_, on) => ({ text: `「${on}」离线，上线后会接着做` })],
-  ];
-  function said(raw) {
-    const [text, from] = String(raw || '').split(/\nUntrusted sources: (?=[^\n]*$)/), found = SAID.find(([shape]) => shape.test(text));
-    const out = NOTE[text] ? { text: NOTE[text] } : found ? found[1](...text.match(found[0])) : { text };
-    if (from) {
-      const tags = from.split(', '), on = tags.filter(t => t.startsWith('device:')).map(t => LIVE.hosts?.[t.slice(7)] ? `设备「${LIVE.hosts[t.slice(7)]}」` : '一台设备'), rest = tags.length - on.length;
-      out.from = '起因里有未经核实的内容，来自' + [...on, ...(rest ? [`${rest} 条对话或任务内容`] : [])].join('、');
+    const at = list.length && new RegExp('[@＠](?:' + list.join('|') + ')', 'gi');
+    const names = html => at ? html.replace(at, m => `<span class="cvat">${m}</span>`) : html;
+    if (MARKS.test(text)) {
+      if (markdown) return markdown(text.trim(), { has: () => false, names, open: (path, label) => { const to = link(path); return to && fileLink(...to, label) } });
+      need('markdown', async () => { markdown = (await import('/studio/chat-markdown.js?v=__CHAT_MD_TAG__')).chatMarkdown({ esc, mathReady: () => renderAsst() }) });
     }
-    return out;
+    return text.trim() ? `<p>${names(esc(text.trim()))}</p>` : '';
   }
-  const zh = text => said(text).text;
-  LIVE.plain = text => { const { text: line, code } = said(text); return line + (code ? ' ' + code : '') };
-  const question = text => { const { text: line, code, from } = said(text); return `<p>${esc(line)}</p>${code ? `<pre>${esc(code)}</pre>` : ''}${from ? `<small class="muted">${esc(from)}</small>` : ''}` };
+  const zh = text => { if (asks) return asks.zh(text); needAsks(); return text };
+  const question = text => { if (asks) return asks.question(text); needAsks(); return `<p>${esc(text)}</p>` };
+  const isAsk = m => m?.raw && m.raw.status !== 'redacted' && m.raw.content?.some(b => b.type === 'choice' && b.options?.some(o => o.id === 'once'));
+  // In a project's chat a draft may be waiting even when nothing was asked.
+  function tray() {
+    if (asks) return asks.tray();
+    if (LIVE.on && (asksScope(LIVE, S, cidNow()) || S.msgs[S.ws]?.[cidNow()]?.some(isAsk))) needAsks();
+  }
   const count1 = i => i.added === undefined ? '' : `<em>${[i.added && `<b>+${i.added}</b>`, i.removed && `<s>−${i.removed}</s>`].filter(Boolean).join(' ')}</em>`;
   const placed = b => `${LIVE.dev(b.device_id, b.name || '设备')}${b.path ? ` · ${esc(b.path)}` : ''}`;
   const unfolded = new Set();
@@ -368,7 +354,10 @@ export function mountChat(host) {
     const own = LIVE.keyOf[r.author_id];
     const who = mine ? '你' : m.name || BOT[own]?.n || (r.author_kind === 'system' ? 'Mantle' : 'Bot');
     if (r.status === 'redacted') return `<div class="cvgone">${esc(who)} 撤回了一条消息</div>`;
-    const parent = r.reply_to && find(r.reply_to);
+    const parent = r.reply_to && find(r.reply_to), ask = asks ? asks.asking(m) : isAsk(m);
+    if (ask) { if (asks) return asks.line(m, ask); needAsks(); return '' }
+    // The line of the approval already tells how it was decided.
+    if (asks?.asking(parent)?.answered && r.content?.length === 1 && r.content[0].type === 'notice' && /^(Approved|Denied)\b/.test(r.content[0].text)) return '';
     const quote = parent && parent.raw?.status !== 'redacted' ? `<div class="cvre">${esc((parent.me ? '你' : parent.name || BOT[parent.by]?.n || '') + '：' + parent.text.slice(0, 60))}</div>` : '';
     const link = filesOf(m), body = (r.content || []).map(b => block(m, b, list, link)).join('') + (r.status === 'streaming' ? '<span class="cvdots" role="status" aria-label="正在回复"></span>' : r.status === 'failed' ? '<p class="cvnote bad">回复中断了，可以再问一次。</p>' : '');
     const tools = r.status === 'complete' && r.author_kind !== 'system' ? `<div class="cvt"><button type="button" data-chat="reply" data-id="${m.id}">回复</button><button type="button" data-chat="copy" data-id="${m.id}">复制</button>${mine ? `<button type="button" data-chat="redact" data-id="${m.id}">撤回</button>` : ''}</div>` : '';
@@ -381,6 +370,7 @@ export function mountChat(host) {
 
   // Composer --------------------------------------------------------------------------------
   function extras() {
+    tray();
     let box = document.getElementById('askExtras');
     if (!box) { box = document.createElement('div'); box.id = 'askExtras'; form.prepend(box) }
     count();
@@ -581,7 +571,7 @@ export function mountChat(host) {
       if (!frame.op || frame.op === 'resync') hint();
     };
   }
-  const hint = () => { clearTimeout(hintTimer); hintTimer = setTimeout(() => void loadMessages(S.ws, cidNow()), 150) };
+  const hint = () => { clearTimeout(hintTimer); hintTimer = setTimeout(() => { void loadMessages(S.ws, cidNow()); void asks?.loadDrafts() }, 150) };
   function follow() {
     const id = LIVE.on && S.asst ? here() || null : null;
     if (id === following) return;
@@ -607,6 +597,7 @@ export function mountChat(host) {
   }
   let known = null;
   async function tick() {
+    void asks?.loadDrafts();
     const [chats, waiting] = await Promise.all([API.get('/v1/conversations?limit=200').catch(() => null), API.get('/v1/conversation-invitations').catch(() => null)]);
     let changed = false;
     if (Array.isArray(waiting)) { const usable = waiting.filter(i => uuid.test(i.id)); changed = usable.length !== invites.length; invites = usable; LIVE.invites = usable.length }

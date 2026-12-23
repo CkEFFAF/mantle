@@ -23,19 +23,26 @@ const say = (n, author_kind, author_id, content, extra = {}) => ({ id: id(200 + 
 const messages = { [group]: [
   say(1, 'user', me, '先看第三节'),
   say(2, 'user', bob, '好 <img src=x>，@alice 你跑一下\n第二行', { author_name: 'bob', author_of: 'bob', reply_to: id(201) }),
-  say(3, 'bot', bobBot.id, '结论：**有效**', { author_name: '研究伙伴', author_of: 'bob' }),
+  say(3, 'bot', bobBot.id, '结论：**有效**\n\n### 请这样处理\n\n| 草稿 | 内容 | 处理 |\n|---|---|---|\n| `01a2a1c7…` | 修订稿，主文档或附表 | **确认** |\n| `01a2a1b1…` | 最早的主文档 | 拒绝 |\n\n- **主文档**：数据清单\n- **附表**：26 个谓词', { author_name: '研究伙伴', author_of: 'bob' }),
   say(4, 'bot', bots[0].id, [{ type: 'choice', question_id: 'q', prompt: 'Is this about one of my tasks, or something new?', options: [{ id: 'new', label: 'Start a new task' }] }]),
   say(5, 'bot', bots[1].id, [{ type: 'choice', question_id: 'a1', answered: 'deny', prompt: 'May 写作助手 run `git status; ls "a in b" <i>` in /home/me/x on 工位?\nUntrusted sources: device:' + id(77) + ', message:' + id(201) + ', task:' + id(78),
     options: [{ id: 'once', label: 'Allow once' }, { id: 'deny', label: 'Deny' }] }]),
-  say(6, 'bot', bots[1].id, [{ type: 'notice', level: 'info', text: 'Denied. Do not try this again; find another way or ask the user.' }]),
+  say(6, 'bot', bots[1].id, [{ type: 'notice', level: 'info', text: 'Denied. Do not try this again; find another way or ask the user.' }], { reply_to: id(205) }),
   say(7, 'bot', bots[1].id, [{ type: 'choice', question_id: 'a2', answered: 'once', prompt: 'May 写作助手 run the claude agent in /srv on VPS?', options: [{ id: 'once', label: 'Allow once' }, { id: 'always', label: 'Always allow in this folder' }, { id: 'deny', label: 'Deny' }] }]),
+  say(8, 'bot', bots[1].id, [{ type: 'notice', level: 'info', text: 'Approval expired or cancelled. The action was not authorized.' }], { reply_to: id(205) }),
+  say(9, 'bot', bots[1].id, [{ type: 'choice', question_id: 'a3', answered: null, prompt: `research.doc.draft · user:${me}/domain:research/project:hub · kind=domain · 5110 chars · 5ffe2573052b\nUntrusted sources: device:` + id(77),
+    options: [{ id: 'once', label: 'Allow once' }, { id: 'deny', label: 'Deny' }] }]),
+  say(10, 'bot', bots[1].id, [{ type: 'choice', question_id: 'a4', answered: null, prompt: 'May 写作助手 run `rm -r out` in /srv on VPS?', options: [{ id: 'once', label: 'Allow once' }, { id: 'deny', label: 'Deny' }] }]),
 ] }
+const draft = (n, name) => ({ id: id(n), scope_id: spaces[0].hub_id, bot_id: bots[1].id, run_id: id(400), tool: 'research.doc.draft', created_at: at(20), status: 'pending', version: 1, decided_at: null,
+  proposal: { kind: 'domain', name, summary: '类别、谓词与划分的统计 <img src=x>', text: '# ' + name + '\n\n设备上没有 /SSG。\n\n<img src=x onerror=alert(1)>\n\n' + '每类样本数见下表。\n\n'.repeat(40) } })
+const drafts = []
 let invites = [{ id: id(90), title: '周末读书', host_name: 'carol', invitee_name: 'alice', created_at: at(0), expires_at: '2027-01-01T00:00:00Z', max_uses: 1, uses: 0, code: null }]
 const fixtures = { '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '/v1/me': { username: 'alice' }, '/v1/bots': bots, '/v1/notifications': { items: [] },
   '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/scopes': { items: [], next_cursor: null }, '/v1/conversations': chats,
   '/v1/role-templates': [{ id: 'research', name: '研究员', instructions: '' }] }
 const origin = 'https://mantle.invalid'
-const files = new Map([['/', 'index.html'], ['/studio/boot.js', 'boot.js'], ['/studio/app.js', 'app.js'], ['/studio/app.css', 'app.css'], ['/studio/papers.js', 'papers.js'], ['/studio/papers.css', 'papers.css']])
+const files = new Map([['/', 'index.html'], ['/studio/boot.js', 'boot.js'], ['/studio/app.js', 'app.js'], ['/studio/app.css', 'app.css'], ['/studio/library-view.js', 'library-view.js'], ['/studio/library-view.css', 'library-view.css'], ['/studio/papers.js', 'papers.js'], ['/studio/papers.css', 'papers.css']])
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
 const shots = process.env.SHOTS
 if (shots) mkdirSync(shots, { recursive: true })
@@ -48,7 +55,7 @@ try {
     window.WebSocket = class { constructor() { this.readyState = 0; this.sent = []; sockets.push(this); setTimeout(() => { this.readyState = 1; this.onopen?.() }) } send(x) { this.sent.push(JSON.parse(x)) } close() {} }
   })
   const errors = [], writes = []
-  let next = 10
+  let next = 20
   page.on('pageerror', error => { errors.push(error.message); console.error(error.stack) })
   page.on('dialog', dialog => dialog.accept())
   await page.route('**/*', async route => {
@@ -62,9 +69,18 @@ try {
     const [, , kind, key, part, sub] = path.split('/')
     if (kind === 'conversations' && key && verb === 'GET') return reply(part === 'members' ? members[key] : part === 'messages' ? (url.searchParams.get('before') ? [] : messages[key] || []) : chats.find(c => c.id === key))
     if (path === '/v1/conversation-invitations') return reply(invites)
+    if (path === '/v1/research/candidates') return reply(drafts.filter(d => d.scope_id === url.searchParams.get('scope') && d.status === 'pending').map(({ proposal, ...d }) => d))
+    if (path.startsWith('/v1/research/candidates/') && verb === 'GET') return reply(drafts.find(d => path.endsWith(d.id)))
     if (verb === 'GET') return reply(fixtures[path] ?? [])
     const body = request.postDataJSON()
     writes.push({ verb, path, body })
+    if (path.startsWith('/v1/research/candidates/')) {
+      const draft = drafts.find(d => path.includes(d.id))
+      if (path.endsWith('/apply') && draft.id === id(402)) return reply({ error: { code: 'validation_failed', details: { reason: '资料里已有同名文档，请让 Bot 换个名字' } } }, 422)
+      draft.status = path.endsWith('/apply') ? 'accepted' : 'rejected'
+      return reply(path.endsWith('/apply') ? { candidate: draft, applied: { doc_id: id(500), code: 'D-07' } } : draft)
+    }
+    if (kind === 'messages' && part === 'choose') { const block = messages[group].find(m => m.id === key).content[0]; block.answered = body.option_id }
     if (kind === 'conversations' && part === 'messages') { const made = say(next++, 'user', me, body.content, { reply_to: body.reply_to ?? null }); (messages[key] ||= []).push(made); return reply(made, 201) }
     if (kind === 'conversations' && part === 'invitations') {
       if (body.username === 'nobody') return reply({ error: { code: 'not_found' } }, 404)
@@ -100,22 +116,77 @@ try {
   assert.equal(await asst.locator('.mine').count(), 1)
   assert.match(await asst.locator('.cvo').nth(0).innerText(), /bob[\s\S]*先看第三节[\s\S]*<img src=x>/)
   assert.equal(await asst.locator('.abody img').count(), 0)
+  // Bots write Markdown: a table is a table, and a long one scrolls inside the message.
+  const sheet = asst.locator('.cvo table')
+  assert.deepEqual(await sheet.locator('th').allInnerTexts(), ['草稿', '内容', '处理'])
+  assert.deepEqual(await sheet.locator('tbody tr').nth(0).locator('td').allInnerTexts(), ['01a2a1c7…', '修订稿，主文档或附表', '确认'])
+  assert.deepEqual(await asst.locator('.cvo li').allInnerTexts(), ['主文档：数据清单', '附表：26 个谓词'])
+  assert.ok(await asst.evaluate(el => el.querySelector('.abody').scrollWidth <= el.querySelector('.abody').clientWidth))
+  if (shots) { await sheet.scrollIntoViewIfNeeded(); await asst.screenshot({ path: shots + '/chat-markdown.png' }) }
   assert.match(await asst.locator('.cvo').nth(1).innerText(), /研究伙伴[\s\S]*bob 的 Bot[\s\S]*有效/)
   assert.equal(await asst.locator('.cvat').innerText(), '@alice')
   assert.equal(await page.locator('#askExtras').isVisible(), false)
   assert.equal(await asst.locator('[data-people-count]').innerText(), '5')
   await shot('chat')
   // What the server asks in English is read in Chinese; the whole command stays visible, as text.
-  const asks = asst.locator('.cvq', { hasText: '写作助手 想在' })
-  assert.equal(await asks.nth(0).locator('p').innerText(), '写作助手 想在「工位」的 /home/me/x 执行命令：')
-  assert.equal(await asks.nth(0).locator('pre').innerText(), 'git status; ls "a in b" <i>')
-  assert.equal(await asks.nth(0).locator('small').innerText(), '起因里有未经核实的内容，来自一台设备、2 条对话或任务内容')
-  assert.deepEqual(await asks.nth(0).getByRole('button').allInnerTexts(), ['只允许这次', '拒绝'])
-  assert.equal(await asks.nth(1).locator('p').innerText(), '写作助手 想在「VPS」启动 Claude Code，工作文件夹 /srv')
-  assert.deepEqual(await asks.nth(1).getByRole('button').allInnerTexts(), ['只允许这次', '这个文件夹以后都允许', '拒绝'])
-  await asst.getByText('已拒绝，这一步没有执行。').waitFor()
-  assert.doesNotMatch(await asst.innerText(), /Untrusted|Allow once|Denied/)
+  // A decided approval is one line; opening it shows everything.
+  const lines = asst.locator('.abody .cvap')
+  assert.deepEqual((await lines.locator('b').allInnerTexts()), ['未允许', '已允许', '等你批准', '等你批准'])
+  await lines.nth(0).locator('summary').click()
+  assert.equal(await lines.nth(0).locator('p').innerText(), '写作助手 想在「工位」的 /home/me/x 执行命令：')
+  assert.equal(await lines.nth(0).locator('pre').innerText(), 'git status; ls "a in b" <i>')
+  assert.equal(await lines.nth(0).locator('small').innerText(), '起因里有未经核实的内容，来自一台设备、2 条对话或任务内容')
+  assert.match(await lines.nth(1).innerText(), /写作助手 想在「VPS」启动 Claude Code，工作文件夹 \/srv/)
+  // The outcome is told by the line; an expired one keeps its own words.
+  assert.equal(await asst.getByText('已拒绝，这一步没有执行。').count(), 0)
+  await asst.getByText('请求已过期或取消，这一步没有执行。').waitFor()
+  assert.doesNotMatch(await asst.innerText(), /Untrusted|Allow once|Denied|expired/)
+  // What waits for me is decided over the composer, one at a time.
+  const tray = page.locator('#askTray')
+  assert.match(await tray.innerText(), /等你批准[\s\S]*1 \/ 2[\s\S]*写作助手 想往研究库提交一份文档草稿（科研工作面，类型 domain，约 5110 字符）/)
   if (shots) await asst.screenshot({ path: shots + '/approvals.png' })
+  await tray.getByRole('button', { name: '下一项' }).click()
+  assert.match(await tray.innerText(), /2 \/ 2[\s\S]*rm -r out/)
+  assert.deepEqual(await tray.locator('[data-option]').allInnerTexts(), ['只允许这次', '拒绝'])
+  await lines.nth(2).click()
+  assert.match(await tray.innerText(), /1 \/ 2/)
+  await tray.getByRole('button', { name: '只允许这次' }).click()
+  await tray.getByText('rm -r out').waitFor()
+  assert.deepEqual(writes.at(-1), { verb: 'POST', path: `/v1/messages/${id(209)}/choose`, body: { option_id: 'once' } })
+  assert.doesNotMatch(await tray.innerText(), /\/ 2/)
+  await tray.getByRole('button', { name: '拒绝' }).click()
+  await tray.waitFor({ state: 'hidden' })
+  // A finished draft waits here by name. It is read in a window of its own and can go back with a note.
+  drafts.push(draft(401, '3DSSG 数据集先验'), draft(402, '谓词表'))
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await tray.getByText('谓词表').or(tray.getByText('3DSSG 数据集先验')).first().waitFor()
+  assert.match(await tray.innerText(), /等你审阅[\s\S]*1 \/ 2[\s\S]*写作助手 写好了一份领域文档草稿/)
+  if (await tray.getByText('谓词表').count()) await tray.getByRole('button', { name: '下一项' }).click()
+  if (shots) await asst.screenshot({ path: shots + '/draft-tray.png' })
+  await tray.getByRole('button', { name: '看全文' }).click()
+  const reader = page.getByRole('dialog', { name: '文档草稿' })
+  await reader.getByText('设备上没有 /SSG。').waitFor()
+  assert.equal(await reader.locator('img').count(), 0)
+  await reader.getByRole('button', { name: '退回修改' }).click()
+  const words = reader.getByLabel('哪里要改？')
+  await reader.getByRole('button', { name: '退回给 写作助手' }).click()
+  assert.ok(!writes.some(w => w.path.endsWith('/return')))
+  await words.fill('路径别写进去')
+  if (shots) await page.screenshot({ path: shots + '/draft-window.png' })
+  await reader.getByRole('button', { name: '退回给 写作助手' }).click()
+  await reader.waitFor({ state: 'hidden' })
+  assert.deepEqual(writes.findLast(w => w.path.includes('/candidates/')), { verb: 'POST', path: `/v1/research/candidates/${id(401)}/return`, body: { scope: spaces[0].hub_id, version: 1, note: '路径别写进去' } })
+  await tray.getByText('谓词表').waitFor()
+  assert.doesNotMatch(await tray.innerText(), /\/ 2|3DSSG/)
+  // Keeping it takes one click; if that fails the window opens and says why.
+  await tray.getByRole('button', { name: '存进研究库' }).click()
+  await reader.getByText('资料里已有同名文档，请让 Bot 换个名字').waitFor()
+  await page.setViewportSize({ width: 390, height: 800 })
+  assert.deepEqual(await reader.evaluate(el => [el.offsetWidth, el.offsetHeight, el.querySelector('.kbwb').scrollWidth <= el.offsetWidth]), [390, 800, true])
+  if (shots) await page.screenshot({ path: shots + '/draft-phone.png' })
+  await page.setViewportSize({ width: 1600, height: 900 })
+  await reader.getByRole('button', { name: '不要' }).click()
+  await tray.waitFor({ state: 'hidden' })
   await asst.getByRole('button', { name: '开始新任务' }).click()
   await page.waitForTimeout(100)
   assert.deepEqual(writes.at(-1), { verb: 'POST', path: `/v1/messages/${id(204)}/choose`, body: { option_id: 'new' } })

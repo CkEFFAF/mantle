@@ -6,7 +6,7 @@ from mantle.auth.fakes import FakeAuth
 from mantle.auth.principal import _issue_principal, background_principal
 from mantle.core.principal import PrincipalKind
 from mantle.gateway import authentication
-from mantle.gateway.routes import research_candidates
+from mantle.gateway.routes import conversations, research_candidates
 from mantle.substrate.research_candidates_fakes import InMemoryCandidateStore
 from mantle.substrate.research_candidates_protocol import (
     Candidate,
@@ -202,3 +202,38 @@ async def test_apply_failure_keeps_the_candidate_pending(api, review, monkeypatc
         f"candidates/{row.id}/apply", json={"scope": SCOPE, "version": 1}
     )
     assert foreign.status_code == 404
+
+
+async def test_sending_a_draft_back_needs_the_owner_words_and_an_open_chat(
+    api, review, monkeypatch
+):
+    store, row = review
+    path = f"candidates/{row.id}/return"
+    body = {"scope": SCOPE, "version": 1, "note": "路径别写进去"}
+    chat = [None]
+
+    async def written_in(stores, tenant, detail):
+        return chat[0]
+
+    monkeypatch.setattr(research_candidates, "_written_in", written_in)
+    api.app.dependency_overrides[conversations.found] = lambda: None
+    assert (await api.client.post(path, json=body)).status_code == 401
+    api.token("experiments.read", "experiments.write")
+    assert (await api.client.post(path, json=body)).status_code == 401
+    api.browser(OTHER)
+    assert (await api.client.post(path, json=body)).status_code == 404
+    api.browser()
+    for changes, status in (
+        ({"note": ""}, 422),
+        ({"note": " \n "}, 422),
+        ({"note": "x" * 4001}, 422),
+        ({"version": 2}, 409),
+        ({"scope": SCOPE + "-other"}, 404),
+    ):
+        assert (await api.client.post(path, json=body | changes)).status_code == status
+    refused = await api.client.post(path, json=body)
+    assert refused.status_code == 422 and "对话" in refused.json()["error"]["details"]["reason"]
+    # Only documents go back this way, even with a chat to send them to.
+    chat[0] = (api.lab.next_id(), api.lab.next_id(), True)
+    assert (await api.client.post(path, json=body)).status_code == 422
+    assert await store.get(ME, SCOPE, row.id) == row

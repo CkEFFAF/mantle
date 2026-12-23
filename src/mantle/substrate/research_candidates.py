@@ -175,10 +175,12 @@ class PostgresCandidateStore(ResearchChanges):
         status: CandidateDecision,
         expected: int,
         now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Candidate:
         if status not in ("accepted", "rejected"):
             raise InvalidCandidate("status")
-        async with self._db.unit_of_work(ctx) as unit:
+        async with self._db.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._db, ctx)
             row = await conn.fetchrow(
                 _DECIDE, ctx.user_id, scope_id, candidate_id, status, now, expected

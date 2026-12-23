@@ -255,7 +255,7 @@
 | `research.backlinks` | read | |
 | `research.idea.create` / `research.variant.derive` | `research.archive.write` | 派生变体必须写 `change_summary` |
 | `research.finding.add` / `research.finding.update` | `research.finding.write` | 必须至少链接一个变体或运行作为证据 |
-| `research.doc.draft` | `research.archive.write` | 起草领域文档或手册（Markdown，≤18,000 字）。随科研项目自动可用；只存为待确认草稿，所有者在研究库里采纳后才建文档并登记（0104） |
+| `research.doc.draft` | `research.archive.write` | 起草领域文档或手册（Markdown，≤18,000 字）。随科研项目自动可用；只存为待确认草稿，所有者在研究库或项目群聊里采纳后才建文档并登记（0104）；提交时不因来源再次询问；`POST /v1/research/candidates/{id}/return`（`scope`、`version`、`note`，仅浏览器会话）退回修改 |
 | `research.claim.update` | `research.finding.write` | |
 | `research.queue.submit` | `research.queue.submit` | |
 | `research.queue.reorder` | `research.queue.reorder` | 同 `PUT /queue/order` 语义 |

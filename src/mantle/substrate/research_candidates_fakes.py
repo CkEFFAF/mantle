@@ -105,6 +105,8 @@ class InMemoryCandidateStore:
         status: CandidateDecision,
         expected: int,
         now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Candidate:
         if status not in ("accepted", "rejected"):
             raise InvalidCandidate("status")

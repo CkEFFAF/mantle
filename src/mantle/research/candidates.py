@@ -6,6 +6,7 @@ from uuid import UUID
 
 from mantle.core.principal import Principal, PrincipalKind
 from mantle.core.protocol import Clock, JsonObject
+from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.research_candidates_protocol import (
     Candidate,
     CandidateDecision,
@@ -93,6 +94,8 @@ class Review:
         candidate_id: UUID,
         status: CandidateDecision,
         version: int,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Summary:
         """An accepted proposal stays in the candidate store as an owner draft."""
         if not _browser(principal):
@@ -105,6 +108,6 @@ class Review:
         ):
             raise InvalidCandidate("decision")
         row = await self.store.decide(
-            principal.tenant(), scope, candidate_id, status, version, self.clock.now()
+            principal.tenant(), scope, candidate_id, status, version, self.clock.now(), work=work
         )
         return _summary(row, scope)

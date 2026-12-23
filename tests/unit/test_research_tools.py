@@ -19,7 +19,12 @@ from mantle.runtime.agent_tools import AGENT_TOOLS, AgentToolCalls
 from mantle.runtime.fakes import ScriptedModel
 from mantle.runtime.model import CallRef, ModelReply
 from mantle.runtime.permissions import PermissionEngine
-from mantle.runtime.research_tools import RESEARCH_READS, RESEARCH_WRITES, build_research_tools
+from mantle.runtime.research_policy import DOC_DRAFT
+from mantle.runtime.research_tools import (
+    RESEARCH_READS,
+    RESEARCH_WRITES,
+    build_research_tools,
+)
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tool_permissions import ToolPermissions
 from mantle.runtime.tools import Tool, ToolContext, ToolError, ToolRegistry
@@ -425,7 +430,30 @@ async def _device_world(
     return world, mcp, laptop, updates
 
 
-@pytest.mark.parametrize("name", RESEARCH_WRITES)
+async def test_a_draft_is_asked_about_once_when_the_owner_reads_it() -> None:
+    # The library shows all of it before it is kept, so what the bot read is no reason to ask.
+    world, mcp, laptop, _ = await _device_world()
+    run = world.ctx.run
+    key = (USER, laptop, run.id, run.lease_epoch)
+    saved = await mcp.call(*key, "mantle." + DOC_DRAFT, EXAMPLES[DOC_DRAFT])
+    assert saved.ok and "pending confirmation" in saved.content
+    assert world.calls == [("draft", DOC_DRAFT, PROJECT, EXAMPLES[DOC_DRAFT])]
+    assert not await world.access.approvals(USER)
+
+
+@pytest.mark.parametrize("decision", ("ask", "deny"))
+async def test_the_owners_own_rule_for_drafts_still_applies(decision: str) -> None:
+    world, mcp, laptop, _ = await _device_world(
+        rule={"class": "record.write", "decision": decision}
+    )
+    run = world.ctx.run
+    key = (USER, laptop, run.id, run.lease_epoch)
+    result = await mcp.call(*key, "mantle." + DOC_DRAFT, EXAMPLES[DOC_DRAFT])
+    assert not world.calls
+    assert ("Waiting for the owner" in result.content) == (decision == "ask") == result.ok
+
+
+@pytest.mark.parametrize("name", [n for n in RESEARCH_WRITES if n != DOC_DRAFT])
 async def test_a_local_agent_proposes_after_the_owner_agrees(name: str) -> None:
     world, mcp, laptop, updates = await _device_world()
     run = world.ctx.run

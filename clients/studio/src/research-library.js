@@ -177,6 +177,13 @@ function libraryLoad() {
     libraryKinds,libraryStates,libraryChecks,libraryTypes,libraryCurrent,libraryKey,libraryDoc,libraryRead,libraryFetch,libraryPaint,stepUp:() => stepUp(),variants:() => researchCurrent?.scope===liveResearchScope() ? researchCurrent : null}))
     .then(view => { libraryView = view; libraryFailed = false }, () => { libraryWait = null; libraryFailed = true }).then(libraryPaint);
 }
+// A chat opens a draft in a window of its own; the reader comes with the library.
+async function openDraftWindow(scope,id,what) {
+  if (!libraryView) { libraryLoad(); await libraryWait }
+  const windows = await import('/studio/desk-windows.js?v=__WINDOWS_TAG__');
+  if (!libraryView) throw Error();
+  await libraryView.draftWindow(scope,id,what,windows.movable);
+}
 kbList = () => libraryView && libraryCurrent(researchLibrary) ? libraryView.list(researchLibrary) : '';
 const libraryDetail = state => libraryView ? libraryView.detail(state) : `<div class="xdoc">${libraryFailed ?
   uiState('error','研究库没有加载出来',{action:'<button class="btn sm2" data-library-reload>重试</button>'}) :
