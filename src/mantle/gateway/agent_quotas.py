@@ -7,6 +7,7 @@ few seconds. It happens only when a page asks, and the last answer is kept.
 import asyncio
 import logging
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Literal
@@ -15,8 +16,9 @@ from uuid import UUID
 from mantle_protocol import ErrorPayload
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
-from mantle.core.protocol import Clock, IdSource
+from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
+from mantle.substrate.bots_protocol import Bot
 
 type QuotaTrouble = Literal[
     "old_client", "unsupported", "slow", "failed", "unreachable", "login", "exited", "network"
@@ -116,6 +118,16 @@ class QuotaReading:
 type _Key = tuple[UUID, str]
 
 
+def usual_folder(bots: Iterable[Bot], device: UUID, agent: str) -> str | None:
+    """Where a bot of the owner runs this agent. A command may start only from there."""
+    for bot in bots:
+        runs = bot.runtime
+        if runs.get("device_id") == str(device) and runs.get("agent") == agent:
+            folder = runs.get("cwd")
+            return folder if isinstance(folder, str) and folder else None
+    return None
+
+
 class QuotaReader:
     """Asks one agent at most once at a time, however many pages watch."""
 
@@ -124,15 +136,18 @@ class QuotaReader:
         self._held: dict[_Key, QuotaReading] = {}
         self._asking: dict[_Key, asyncio.Task[None]] = {}
 
-    async def _ask(self, owner: UUID, key: _Key) -> None:
+    async def _ask(self, owner: UUID, key: _Key, folder: str | None) -> None:
         device, agent = key
+        args: JsonObject = {"agent": agent}
+        if folder:
+            args["cwd"] = folder
         trouble: QuotaTrouble
         try:
             reply = await self._links.invoke(
                 owner,
                 device,
                 "agent.quota",
-                {"agent": agent},
+                args,
                 run_id=self._ids(),
                 timeout_s=_TIMEOUT_S,
             )
@@ -167,7 +182,14 @@ class QuotaReader:
         return (device, agent) in self._asking
 
     async def read(
-        self, owner: UUID, device: UUID, agent: str, *, now: bool = False, wait_s: float = 4
+        self,
+        owner: UUID,
+        device: UUID,
+        agent: str,
+        *,
+        now: bool = False,
+        wait_s: float = 4,
+        folder: str | None = None,
     ) -> QuotaReading | None:
         """The last reading, renewed when it is old. A slow agent does not hold the page up."""
         key = (device, agent)
@@ -175,7 +197,7 @@ class QuotaReader:
         if held is None or self._clock.now() - held.asked >= (_AGAIN if now else _FRESH):
             task = self._asking.get(key)
             if task is None:
-                task = self._asking[key] = asyncio.create_task(self._ask(owner, key))
+                task = self._asking[key] = asyncio.create_task(self._ask(owner, key, folder))
                 task.add_done_callback(lambda _: self._asking.pop(key, None))
             await asyncio.wait({task}, timeout=wait_s)
         return self.held(device, agent)

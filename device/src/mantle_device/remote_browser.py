@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .errors import OperationError
 from .remote import clean_environment, number, refuse
 
 ANSWER_S = 15.0
@@ -239,7 +240,7 @@ class Browser:
         self._tabs: dict[str, dict[str, str]] = {}
         self._sessions: dict[str, str] = {}
         self._active: str | None = None
-        self._quality = 60
+        self._quality = 80
         self._looking = False
         self._changing = asyncio.Lock()
         self._chores: set[asyncio.Task[None]] = set()
@@ -373,14 +374,24 @@ class Browser:
             deviceScaleFactor=1,
             mobile=False,
         )
-        await self.pipe.call(
-            "Page.startScreencast",
-            session,
-            format="jpeg",
-            quality=self._quality,
-            maxWidth=width,
-            maxHeight=height,
-        )
+        for last in (False, False, False, False, True):
+            # Chrome refuses to start again while it is sending, so a new size needs a stop first.
+            # It also refuses for a moment while a page is being replaced by the next one.
+            try:
+                await self.pipe.call("Page.stopScreencast", session)
+                await self.pipe.call(
+                    "Page.startScreencast",
+                    session,
+                    format="jpeg",
+                    quality=self._quality,
+                    maxWidth=width,
+                    maxHeight=height,
+                )
+                return
+            except OperationError as error:
+                if last or error.code != "state_conflict":
+                    raise
+            await asyncio.sleep(0.2)
 
     def _session(self) -> str:
         session = self._sessions.get(self._active or "")

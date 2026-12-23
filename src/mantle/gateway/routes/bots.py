@@ -204,7 +204,8 @@ class LocalAgentExecutor(BaseModel):
     model: AgentOption | None = None
     """Nothing means the model set up in the agent itself."""
     effort: AgentOption | None = None
-    fallback: Literal["wait", "native"] = "wait"
+    fallback: Literal["wait", "native"] = "native"
+    """What a new choice of agent does while its device is away. Stored bots keep theirs."""
 
 
 Executor = Annotated[NativeExecutor | LocalAgentExecutor, Field(discriminator="kind")]

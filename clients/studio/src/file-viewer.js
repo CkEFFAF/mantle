@@ -19,7 +19,9 @@ const volume = n => { const units = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; wh
 const filesApi = id => '/v1/devices/' + id + '/files';
 const fileAddress = (id, path, inline) => filesApi(id) + '/download?' + new URLSearchParams({ path, ...(inline ? { inline: 'true' } : {}) });
 const day = at => { const d = new Date(at * 1000), now = new Date(); return d.toLocaleString('zh-CN', d.getFullYear() === now.getFullYear() ? { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' } : { year: 'numeric', month: 'numeric', day: 'numeric' }) };
-const fileProblem = e => e?.offline ? '网络断开了' : ({ 403: '没有权限访问', 404: '打不开：路径不存在、设备上没有读取权限，或不在允许的文件夹内', 409: '文件刚被修改，或设备客户端版本过旧', 422: '请填写完整路径', 429: '同时传输太多，请稍后再试', 503: '设备离线', 504: '设备没有及时回应' })[e?.status] || '没有读取成功';
+const FILE_WHY = { missing: '这个路径不存在', outside: '不在这台设备允许的文件夹内（在设备上运行 mantle device allow --all 可开放全部）', denied: '运行设备客户端的系统账户没有读取权限',
+  in_use: '这个文件夹正被另一个程序占用', link: '路径经过一个链接，请从实际位置打开', unreadable: '设备上的系统拒绝读取这个位置' };
+const fileProblem = e => e?.offline ? '网络断开了' : FILE_WHY[e?.details?.reason] || ({ 403: '没有权限访问', 404: '打不开：路径不存在、设备上没有读取权限，或不在允许的文件夹内', 409: '文件刚被修改，或设备客户端版本过旧', 422: '请填写完整路径', 429: '同时传输太多，请稍后再试', 503: '设备离线', 504: '设备没有及时回应' })[e?.status] || '没有读取成功';
 
 /* view(): the element to fill. tools(file): more buttons for its header. painted(file, body): after every drawing. */
 function fileViewer({ API, esc, ic, fileMark, uiState }, { view, device, close = '关闭', tools = () => '', painted = () => {}, pdf = null, source: from = null }) {

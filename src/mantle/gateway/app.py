@@ -56,6 +56,7 @@ from .routes import (
     device_files,
     device_overview,
     device_proxy,
+    device_remote,
     device_sync,
     devices,
     documents,
@@ -395,6 +396,7 @@ def create_app(
             skills.install(app, clock=clock, ids=next_id)
             install_device_work(app, clock=clock, ids=next_id)
             device_proxy.install(app, config)
+            device_remote.install(app, clock=clock, ids=next_id)
             experiments.install(app, clock=clock, ids=next_id)
             tasks.install(app, clock=clock, ids=next_id)
             if "m5" in config.features:

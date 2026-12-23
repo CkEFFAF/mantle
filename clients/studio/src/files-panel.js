@@ -27,9 +27,9 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
   }
   async function enter(id, path) {
     const now = ++turn, online = devices.find(d => d.id === id)?.status === 'online';
-    leave(); picking = false; device = id; places = null; folder = null; entries = []; next = null; found = null; filter = ''; problem = online ? null : '设备离线，上线后点刷新。'; busy = online;
+    leave(); picking = false; device = id; places = null; folder = null; entries = []; next = null; found = null; filter = ''; problem = online ? null : '设备离线，上线后会自动打开。'; busy = online;
     paint();
-    if (!online) return;
+    if (!online) return void back(id, path, now);
     try {
       const reply = await API.post('/v1/devices/' + id + '/invoke', { op: 'system.info', args: {}, timeout_s: 20 });
       if (now !== turn) return;
@@ -39,8 +39,29 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
       const last = load(store, {})?.folders?.[id];
       if (!roots.length) return paint();
       const start = path || (last && roots.some(r => inside(last, r)) ? last : home || roots[0]);
-      if (!await go(start) && start !== (home || roots[0]) && !path) await go(home || roots[0]);
-    } catch (e) { if (now === turn) { busy = false; problem = fileProblem(e); paint() } }
+      // One folder that cannot be read must not close the whole device: try the next place.
+      const first = [];
+      for (const place of path ? [start] : [...new Set([start, home, ...roots].filter(Boolean))]) {
+        const at = turn;
+        const done = await go(place);
+        if (done === null) return back(id, path, turn);
+        if (done) { if (first[0] && folder === place) { problem = first[0] + ' 已改为打开这里。'; paint() } return }
+        if (turn !== at + 1) return;
+        first.push(problem);
+      }
+      problem = first[0]; paint();
+    } catch (e) { if (now === turn) { busy = false; problem = fileProblem(e); paint(); if (e?.status === 503) back(id, path, now) } }
+  }
+  // A device is away for some seconds whenever it reconnects. Open it once it is there again.
+  function back(id, path, asked) {
+    setTimeout(async () => {
+      if (asked !== turn || !LIVE.on) return;
+      if (!root.isConnected || document.hidden) return back(id, path, asked);
+      const reply = await API.get('/v1/devices/overview').catch(() => null);
+      if (asked !== turn) return;
+      if (reply?.items.find(c => c.device.id === id)?.device.status !== 'online') return back(id, path, asked);
+      void start(id, path);
+    }, 5000);
   }
   async function go(path, cursor) {
     const now = ++turn;
@@ -57,7 +78,7 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
     } catch (e) {
       if (now !== turn) return true;
       busy = false; problem = `「${path}」${fileProblem(e)}`; paint();
-      return false;
+      return e?.status === 503 ? null : false;
     }
   }
   async function search(word) {
@@ -105,7 +126,7 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
   }
   function list() {
     if (picking) return chooser();
-    if (places && !places.roots.length) return uiState('empty', '这台设备没有开放文件夹', { icon: 'file', hint: '在设备上运行 mantle device allow /（Windows 用 C:\\），再点刷新。客户端 0.3.0 起默认开放整个文件系统。' });
+    if (places && !places.roots.length) return uiState('empty', '这台设备没有开放文件夹', { icon: 'file', hint: '在设备上运行 mantle device allow --all 开放整个文件系统，再点刷新。' });
     if (problem && !folder) return uiState('error', problem, { action: '<button type="button" class="btn sm2" data-fp="refresh">重试</button>' });
     if (!folder) return uiState('loading', '正在读取设备…', { lines: 5 });
     const shown = rows(), arrow = key => order === key ? (down ? ' ↓' : ' ↑') : '', hidden = found || dots ? 0 : entries.filter(e => e.name[0] === '.').length;
@@ -180,6 +201,6 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
   void start();
   return {
     mount(slot) { if (root.parentNode !== slot) slot.replaceChildren(root) },
-    show(id, path) { if (S.mg?.s) { S.mg.s = null; renderMgmt() } openPanel('files'); render(); if (!id) void start(); else if (picking || id !== device || path) void start(id, path) },
+    show(id, path) { if (S.mg?.s) { S.mg.s = null; renderMgmt() } openPanel('files'); render(); if (!id) void start(); else if (picking || problem || id !== device || path) void start(id, path) },
   };
 }

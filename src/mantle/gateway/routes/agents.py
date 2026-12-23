@@ -17,10 +17,12 @@ from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.substrate.agents import PostgresAgentStore
 from mantle.substrate.agents_protocol import Adapter, Tier
+from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.database import Database
+from mantle.substrate.events import PostgresEventLog
 
 from ..agent_models import MODELS_FEATURE, AgentModel, ModelReader
-from ..agent_quotas import QuotaTrouble
+from ..agent_quotas import QuotaTrouble, usual_folder
 from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database
 from ..device_work import bridge
 
@@ -151,7 +153,8 @@ async def agent_models(
     ctx, state = principal.tenant(), request.app.state
     if not await (await bridge(request)).owned(ctx, device_id):
         raise MantleError(ErrorCode.NOT_FOUND, "Device unavailable", status_code=404)
-    installs = await PostgresAgentStore(await identity_database(request)).installs(ctx, device_id)
+    database = await identity_database(request)
+    installs = await PostgresAgentStore(database).installs(ctx, device_id)
     if not any(i.adapter == agent and i.tier == "acp" for i in installs):
         raise MantleError(ErrorCode.NOT_FOUND, "Agent unavailable", status_code=404)
     links: DeviceLinks | None = getattr(state, "device_links", None)
@@ -163,7 +166,11 @@ async def agent_models(
     reader: ModelReader | None = getattr(state, "agent_models", None)
     if reader is None:
         reader = state.agent_models = ModelReader(links, state.device_clock, state.device_ids)
-    found = await reader.read(ctx.user_id, device_id, agent, now=fresh)
+    bots = await PostgresBotStore(
+        database, PostgresEventLog(database, state.device_clock)
+    ).list_bots(ctx)
+    folder = usual_folder(bots, device_id, agent)
+    found = await reader.read(ctx.user_id, device_id, agent, now=fresh, folder=folder)
     pending = reader.pending(device_id, agent)
     if found is None:
         return AgentModels(pending=pending)

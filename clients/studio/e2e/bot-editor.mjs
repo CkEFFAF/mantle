@@ -655,7 +655,7 @@ try {
   q('#vstep form').requestSubmit();
   await setImmediate();
   await setImmediate();
-  assert.deepEqual(writes.at(-1).body.executor,{kind:'local_agent',device_id:id(90),agent:'claude',cwd:'/srv/notes',fallback:'wait'});
+  assert.deepEqual(writes.at(-1).body.executor,{kind:'local_agent',device_id:id(90),agent:'claude',cwd:'/srv/notes',fallback:'native'});
   assert.ok(!q('#botpop'));
   await open(thinker);
   await setImmediate();
@@ -674,7 +674,7 @@ try {
   assert.equal(levelOf().selectedOptions[0].textContent,'高');
   save().click();
   await setImmediate();
-  assert.deepEqual(writes.at(-1).body.executor,{kind:'local_agent',device_id:id(90),agent:'claude',cwd:'/srv/notes',fallback:'wait',model:'opus',effort:'high'});
+  assert.deepEqual(writes.at(-1).body.executor,{kind:'local_agent',device_id:id(90),agent:'claude',cwd:'/srv/notes',fallback:'native',model:'opus',effort:'high'});
   modelReply={models:[],trouble:'old_client'};
   await open(thinker);
   await setImmediate();

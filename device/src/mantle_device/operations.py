@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,7 +34,7 @@ from .features import FEATURES as FEATURES
 from .features import advertised_features
 from .files import allowed_roots
 from .local_model import LocalModel
-from .quota import read_quota
+from .quota import read_quota, where_it_starts
 
 # Keep the pre-files.v2 configuration helper available to existing integrations.
 set_allowed = files.set_allowed
@@ -140,6 +140,15 @@ class Operations:
                 raise OperationError("forbidden", "The path is outside the granted folder")
         return target
 
+    def _starts(self, usual: object) -> list[Path]:
+        """Allowed folders an agent may be asked from, the one it usually works in first."""
+        found = [root for root in allowed_roots(self.directory) if root.is_dir()][:2]
+        with suppress(OperationError, OSError):
+            folder = self._inside(usual)
+            if folder.is_dir():
+                found = [folder, *(root for root in found if root != folder)]
+        return found
+
     async def run(
         self, op: str, args: dict[str, Any], emit: Emit, call: ToolCall | None = None
     ) -> object:
@@ -174,10 +183,12 @@ class Operations:
             if settings is None:
                 raise OperationError("not_found", "No such agent on this device")
             async with self._quota:  # One agent process at a time is enough for a meter.
+                read = read_models if op == "agent.models" else read_quota
+                folders = self._starts(args.get("cwd"))
                 try:
-                    if op == "agent.models":
-                        return await read_models(settings[0])
-                    return await read_quota(settings[0])
+                    return await where_it_starts(
+                        folders, lambda folder: read(settings[0], folder=folder)
+                    )
                 except AgentError as error:
                     raise OperationError(error.code, str(error)) from None
         if op.startswith("transfer."):

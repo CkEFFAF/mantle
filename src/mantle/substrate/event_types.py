@@ -146,6 +146,14 @@ class _GuestJobPayload(_DevicePayload):
     stage: Literal["started", "finished", "failed", "cancelled"]
 
 
+class _RemotePayload(_DevicePayload):
+    remote_id: UUID
+    kind: Literal["terminal", "browser", "desktop"]
+    reason: (
+        Literal["closed", "idle", "expired", "left", "device_offline", "device_ended"] | None
+    ) = None
+
+
 class _GroupPayload(_UserPayload):
     group_id: UUID
     member_id: UUID | None = None
@@ -474,6 +482,8 @@ _EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
         "device.inventory_changed": _DevicePayload,
         "device.updated": _DevicePayload,
         "device.revoked": _DevicePayload,
+        "device.remote_started": _RemotePayload,
+        "device.remote_ended": _RemotePayload,
         "invitation.created": _InvitationPayload,
         "invitation.redeemed": _InvitationPayload,
         "invitation.confirmed": _InvitationPayload,

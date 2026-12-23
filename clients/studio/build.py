@@ -15,6 +15,9 @@ ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT.parent.parent / "docs/design/prototypes/research-workspace.html"
 DIST = ROOT / "dist"
 PDFJS = "6.5.438"  # vendor/pdfjs-<version>: pdf.min.mjs and its worker, fonts and character maps.
+XTERM = (
+    "6.0.0"  # vendor/xterm-<version>: @xterm/xterm and its fit add-on as modules, and the style.
+)
 KATEX = "0.19.1"  # vendor/katex-<version>: the MIT npm package's script, style and woff2 fonts.
 
 
@@ -102,6 +105,7 @@ def main() -> None:
         "research.js",
         "papers-loader.js",
         "files-loader.js",
+        "remote-loader.js",
         "learning-loader.js",
         "phone.js",
     )
@@ -219,6 +223,12 @@ def main() -> None:
     (DIST / "board.css").write_text(board_css, encoding="utf-8", newline="\n")
     live = live.replace("__BOARD_TAG__", tag(board)).replace("__BOARD_CSS__", tag(board_css))
     live = live.replace("__WINDOWS_TAG__", tag(windows))
+    distant_css = (ROOT / "src/remote.css").read_text(encoding="utf-8")
+    distant = lean((ROOT / "src/remote.js").read_text(encoding="utf-8"))
+    distant = distant.replace("__XTERM__", XTERM).replace("__WINDOWS_TAG__", tag(windows))
+    (DIST / "remote.js").write_text(distant, encoding="utf-8", newline="\n")
+    (DIST / "remote.css").write_text(distant_css, encoding="utf-8", newline="\n")
+    live = live.replace("__REMOTE_TAG__", tag(distant)).replace("__REMOTE_CSS__", tag(distant_css))
     library = "\n".join(
         [
             (ROOT / "src" / part).read_text(encoding="utf-8")
@@ -284,6 +294,7 @@ def main() -> None:
     (DIST / "papers.js").write_text(papers, encoding="utf-8", newline="\n")
     (DIST / "papers.css").write_text(papers_css, encoding="utf-8", newline="\n")
     live = live.replace("__PAPERS_TAG__", tag(papers))
+    shutil.copytree(ROOT / f"vendor/xterm-{XTERM}", DIST / f"xterm-{XTERM}")
     shutil.copytree(ROOT / f"vendor/katex-{KATEX}", DIST / f"katex-{KATEX}")
     shutil.copytree(ROOT / f"vendor/pdfjs-{PDFJS}", DIST / f"pdfjs-{PDFJS}")
     js, learning_prototype = split_learning(js)

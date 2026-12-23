@@ -29,6 +29,8 @@
 @media (max-width:760px){.pairway{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.pairwait::before{animation:none}}
 #mgmt .dvspec{display:grid;gap:3px;min-width:0}#mgmt .dvspec p{display:flex;align-items:baseline;gap:8px;margin:0;min-width:0}#mgmt .dvspec b{font-size:15px;font-weight:600;overflow-wrap:anywhere}#mgmt .dvspec p span{flex:none;font-size:12.5px;color:var(--muted)}#mgmt .dvspec small{font-size:12.5px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
+#mgmt .dvacts{display:flex;flex-wrap:wrap;gap:6px;margin-top:auto;padding-top:2px}#mgmt .dvacts .btn{display:inline-flex;align-items:center;justify-content:center;flex:1 1 auto;gap:4px;padding:0 5px;font-weight:400;font-size:12.5px;white-space:nowrap}
+@media (max-width:760px){.rmgo{display:none!important}}
 /* Channels */
 [data-notification-channels]{container-type:inline-size;max-width:860px}[data-notification-channels] [role=status]:empty{display:none}[data-notification-channels] .mg3{margin:22px 0 8px}
 .chcard{border:1px solid var(--line);border-radius:12px;background:var(--surface)}.chrow{display:flex;align-items:center;gap:12px;padding:10px 16px;min-height:54px;box-sizing:border-box}.chcard>.chrow+.chrow,.chitem+.chitem,.chcard>.chpick+.chrow{border-top:1px solid var(--line2)}

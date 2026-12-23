@@ -7,7 +7,7 @@ import asyncio
 import shutil
 import sys
 import tempfile
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,8 +63,10 @@ class Asked:
 
 
 @asynccontextmanager
-async def asking(command: list[str], timeout: float, late: str) -> AsyncGenerator[Asked]:
-    """Start an agent only to ask about itself: no prompt, no files and an empty folder."""
+async def asking(
+    command: list[str], timeout: float, late: str, folder: Path | None = None
+) -> AsyncGenerator[Asked]:
+    """Start an agent only to ask about itself: no prompt, no files and, unless told, no folder."""
     if shutil.which(command[0]) is None:
         raise AgentError("not_found", "The agent is not installed on this device")
 
@@ -74,9 +76,10 @@ async def asking(command: list[str], timeout: float, late: str) -> AsyncGenerato
     async def quiet(_level: str, _text: str) -> None: ...
 
     with tempfile.TemporaryDirectory(prefix="mantle-quota-", ignore_cleanup_errors=True) as empty:
+        at = str(folder or empty)
         process = await asyncio.create_subprocess_exec(
             *command,
-            cwd=empty,
+            cwd=at,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
@@ -100,16 +103,31 @@ async def asking(command: list[str], timeout: float, late: str) -> AsyncGenerato
                     },
                 )
                 able = started.get("agentCapabilities") if isinstance(started, dict) else None
-                yield Asked(client, empty, able if isinstance(able, dict) else {})
+                yield Asked(client, at, able if isinstance(able, dict) else {})
         except TimeoutError:
             raise AgentError("timeout", late) from None
         finally:
             await stop_agent(process, reader)
 
 
-async def read_quota(command: list[str], *, timeout: float = QUOTA_WAIT_S) -> JsonObject:
+async def where_it_starts[T](folders: list[Path], ask: Callable[[Path | None], Awaitable[T]]) -> T:
+    """A command the owner wrote may only work from their own folders, so an agent that leaves
+    at once in an empty one is asked again there."""
+    for folder in (None, *folders):
+        try:
+            return await ask(folder)
+        except AgentError as error:
+            if error.code != "agent_exited" or folder == (folders[-1] if folders else None):
+                raise
+    raise AssertionError("unreachable")
+
+
+async def read_quota(
+    command: list[str], *, timeout: float = QUOTA_WAIT_S, folder: Path | None = None
+) -> JsonObject:
     """``supported`` is false for an agent that does not report a quota."""
-    async with asking(command, timeout, "The agent did not report its quota in time") as agent:
+    late = "The agent did not report its quota in time"
+    async with asking(command, timeout, late, folder) as agent:
         if "quota" not in agent.able:
             return {"supported": False, "pools": []}
         pools = _pools(await agent.client.request("quota/status", {}))

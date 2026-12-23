@@ -24,6 +24,8 @@ const disk = { '/': [row('etc', 'dir'), row('home', 'dir')], '/home': [row('me',
   '/home/me': [...Object.keys(contents).map(name => row(name, 'file')), row('runs 10', 'dir'), row('runs 9', 'dir'), row('data', 'dir', { target: '/mnt/data' })], '/mnt/data': [row('empty', 'dir')], '/mnt/data/empty': [],
   'C:\\': [row('Users', 'dir')], 'C:\\Users': [row('notes.txt', 'file')] }
 contents['notes.txt'] = 'win'
+const winHome = 'C:\\Users\\me'
+let winAway = false
 const origin = 'https://mantle.invalid', dist = name => new URL('../dist/' + name, import.meta.url)
 const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob: data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
@@ -48,9 +50,11 @@ try {
     if (path === '/v1/scopes') return reply({ items: [], next_cursor: null })
     if (path === '/v1/notifications') return reply({ items: [] })
     if (path === '/v1/daily/calendar') return reply({ events: [], marks: [] })
-    if (path === '/v1/devices/overview') return reply({ items: [device(old, '旧设备'), device(win, 'Windows 电脑'), device(lab, '3090 服务器'), device(id(5), '关机', 'offline')] })
+    if (path === '/v1/devices/overview') return reply({ items: [device(old, '旧设备'), device(win, 'Windows 电脑', winAway ? 'offline' : 'online'), device(lab, '3090 服务器'), device(id(5), '关机', 'offline')] })
     const m = /^\/v1\/devices\/([^/]+)\/(invoke|files.*)$/.exec(path)
-    if (m?.[2] === 'invoke') return reply({ ok: true, data: { allowed: m[1] === lab ? ['/'] : m[1] === win ? ['C:\\'] : [], ...(m[1] === lab ? { home: '/home/me' } : {}) }, logs: [] })
+    if (winAway && m?.[1] === win) return reply({ error: { code: 'device_unavailable' } }, 503)
+    if (m?.[2] === 'invoke') return reply({ ok: true, data: { allowed: m[1] === lab ? ['/'] : m[1] === win ? ['C:\\'] : [], ...(m[1] === lab ? { home: '/home/me' } : m[1] === win ? { home: winHome } : {}) }, logs: [] })
+    if (m?.[2] === 'files' && q === winHome) return reply({ error: { code: 'not_found', details: { reason: 'denied' } } }, 404)
     if (m?.[2] === 'files') return disk[q] ? reply({ path: q, entries: disk[q], next_cursor: null, truncated: false }) : reply({ error: { code: 'not_found' } }, 404)
     if (m?.[2] === 'files/search') { searches.push(request.postDataJSON()); return reply({ matches: [{ ...row('train.py', 'file'), path: '/home/me/train.py' }], truncated: true }) }
     if (m) {
@@ -186,11 +190,21 @@ try {
   await page.keyboard.press('Escape')
 
   await fp.locator('[data-fp-device]').selectOption(win)
+  // A home that cannot be read says why, and the drive opens in its place.
+  assert.match(await fp.locator('.fperr', { hasText: '已改为' }).innerText(), /C:\\Users\\me」运行设备客户端的系统账户没有读取权限 已改为打开这里/)
   await fp.locator('.fprow>button', { hasText: 'Users' }).click()
   await fp.locator('.fprow>button', { hasText: 'notes.txt' }).click()
   await body.getByText('win', { exact: true }).waitFor()
   await fp.locator('[data-fp-device]').selectOption(old)
-  await fp.getByText('mantle device allow /').waitFor()
+  await fp.getByText('mantle device allow --all').waitFor()
+  // A device that is away opens by itself once it is back, and asking again tries again.
+  winAway = true
+  await page.evaluate(d => document.body.insertAdjacentHTML('beforeend', `<button id="probe" data-files-open="${d}">x</button>`), win)
+  const ask = () => page.locator('#probe').evaluate(b => b.click())
+  await ask()
+  await fp.getByText('设备离线，上线后会自动打开。').waitFor()
+  winAway = false
+  await fp.locator('.fprow', { hasText: 'notes.txt' }).waitFor({ timeout: 9000 })
   // From a device card in settings: the settings close and that device is shown.
   await page.goto(origin + '/studio/?settings=account')
   await page.locator('#mgmt [data-files-open]').first().waitFor()

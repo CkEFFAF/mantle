@@ -1,5 +1,6 @@
 """HTTP file operations over a live, authenticated device link."""
 
+import logging
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Literal
 from urllib.parse import quote
@@ -73,11 +74,26 @@ class DeviceFileSearch(BaseModel):
     limit: int = Field(ge=1, le=200, strict=True, default=100)
 
 
-def _failure(code: ErrorCode | None) -> MantleError:
+# The device's own fixed sentences. Anything else it says is neither logged nor passed on.
+_REASONS = {
+    "No such file or folder": "missing",
+    "The path is outside the allowed folders": "outside",
+    "The device user cannot access that path": "denied",
+    "Another program is using this folder": "in_use",
+    "The path runs through a link": "link",
+    "The device could not access this path": "unreadable",
+}
+_LOG = logging.getLogger("mantle.gateway.device_files")
+
+
+def _failure(code: ErrorCode | None, reason: str | None = None) -> MantleError:
     if code is ErrorCode.VERSION_CONFLICT:
         return changed()
     if code in (ErrorCode.NOT_FOUND, ErrorCode.FORBIDDEN):
-        return unavailable()
+        hidden = unavailable()
+        if reason is not None:
+            hidden.details = {"reason": reason}
+        return hidden
     if code is ErrorCode.VALIDATION_FAILED:
         return MantleError(code, "Invalid file request or search pattern", status_code=422)
     if code is ErrorCode.RANGE_NOT_SATISFIABLE:
@@ -183,7 +199,17 @@ async def _service(
         if not write and owner != ctx.user_id and await access() != (owner, boundary):
             raise unavailable()
         if not result.ok:
-            raise _failure(ErrorCode(result.error.code.value) if result.error else None)
+            code = ErrorCode(result.error.code.value) if result.error else None
+            reason = _REASONS.get(result.error.message) if result.error else None
+            _LOG.info(
+                "Device %s refused %s: %s, %s",
+                device_id,
+                op,
+                code and code.value,
+                reason or "other",
+            )
+            # Only the owner learns why; a guest cannot tell a hidden path from a missing one.
+            raise _failure(code, reason if owner == ctx.user_id else None)
         return result.data
 
     return DeviceFileService(call)

@@ -594,6 +594,10 @@ mark.xq{background:var(--hl);color:inherit;border-radius:2px}
 .ptab2{min-width:640px}.ptab2 th,.ptab2 td{white-space:nowrap;vertical-align:middle}
 .permsel{height:28px;border-radius:7px;border:1px solid var(--line);padding:0 6px;font-size:12.5px;background:var(--surface)}
 .permsel.p-auto{background:var(--ok-soft);color:var(--ok)}.permsel.p-ask{background:var(--amber-soft);color:var(--amber)}.permsel.p-deny{color:var(--muted)}
+.grantbar{display:flex;flex-wrap:wrap;align-items:end;gap:10px 14px;margin:2px 0 10px}.grantbar>[data-grant-runs]{min-height:38px;display:flex;align-items:center}
+.grantpick{display:flex;flex-direction:column;gap:4px;flex:0 1 230px;min-width:0}.grantpick .field{width:100%}
+.grantnote{display:flex;flex-direction:column;gap:4px;margin:0;padding:12px 14px;border-radius:10px;background:var(--panel);font-size:13px}.grantnote span{color:var(--muted)}
+.grantlist{min-width:0}.grantlist th code{display:block;margin-top:1px;font-weight:400;font-size:11.5px;color:var(--muted);background:none;padding:0;overflow-wrap:anywhere}.grantlist td.r{white-space:nowrap}
 .aud{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid var(--line);border-radius:10px}
 .aud.undone{opacity:.55}.audm{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;font-size:13px}
 .kcard2{border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px}

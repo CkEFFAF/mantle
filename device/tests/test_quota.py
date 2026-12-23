@@ -8,7 +8,7 @@ import pytest
 from mantle_device import quota
 from mantle_device.acp import set_agent
 from mantle_device.features import AGENT_QUOTA, FEATURES
-from mantle_device.operations import OperationError, Operations
+from mantle_device.operations import OperationError, Operations, set_allowed
 
 # A stand-in agent: MODE says how it answers, SEEN records what it was asked.
 AGENT = """
@@ -72,6 +72,27 @@ async def test_an_agent_without_quota_says_so(tmp_path: Path) -> None:
     operations, seen = ready(tmp_path, "none")
     assert await ask(operations) == {"supported": False, "pools": []}
     assert seen.read_text("utf-8").split() == ["initialize"]
+
+
+async def test_a_command_that_needs_the_owners_folder_is_asked_again_there(tmp_path: Path) -> None:
+    operations, seen = ready(tmp_path, "direct")
+    work = tmp_path / "work"
+    work.mkdir()
+    (tmp_path / "agent.py").rename(work / "agent.py")
+    set_agent(operations.directory, "claude", [sys.executable, "agent.py", "direct", str(seen)])
+    with pytest.raises(OperationError) as failed:  # No folder is allowed, so none is tried.
+        await ask(operations)
+    assert failed.value.code == "agent_exited"
+    set_allowed(operations.directory, [tmp_path])
+    with pytest.raises(OperationError):
+        await ask(operations)
+    asked = {"agent": "claude", "cwd": str(work)}
+    found = await operations.run("agent.quota", asked, lambda *_: None)  # type: ignore[arg-type]
+    assert isinstance(found, dict) and found["supported"] is True
+    assert "session/prompt" not in seen.read_text("utf-8")
+    set_allowed(operations.directory, [tmp_path / "config"])
+    with pytest.raises(OperationError):  # A folder that is not allowed is never used.
+        await operations.run("agent.quota", asked, lambda *_: None)  # type: ignore[arg-type]
 
 
 async def test_failures_are_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

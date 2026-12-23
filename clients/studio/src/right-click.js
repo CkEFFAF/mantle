@@ -22,7 +22,7 @@ export function rightClick({ LIVE, S, WS, BOT, PN, API, esc, ic, toast, save, re
   }
   function device(id) {
     const d = devices().find(x => x.id === id), name = d?.name || document.querySelector(`#manage-${id}`)?.closest('.dvcard')?.querySelector('b')?.textContent || '设备', off = d?.health === 'offline' || !!document.querySelector(`#manage-${id}`)?.closest('.dvcard.off');
-    return [item('folder', '浏览文件', () => { S.mg.s = null; renderMgmt(); void LIVE.files(id) }, off), item('chat', '让当前对话在这里工作', () => { S.mg.s = null; renderMgmt(); void workHere(id, name) }, off),
+    return [item('folder', '浏览文件', () => { S.mg.s = null; renderMgmt(); void LIVE.files(id) }, off), ...(innerWidth > 760 ? LIVE.remoteKinds(d?.family || document.querySelector(`.dvacts [data-remote=desktop][data-device="${id}"]`) && 'windows').map(([kind, icon, label]) => item(icon, '打开' + label, () => LIVE.remote(kind, { id, name }), off)) : []), item('chat', '让当前对话在这里工作', () => { S.mg.s = null; renderMgmt(); void workHere(id, name) }, off),
       item('gear', '管理设备', () => manage(id)), item('copy', '复制设备名', () => copy(name))];
   }
   function file(id, path, dir, more = []) {

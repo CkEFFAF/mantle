@@ -185,7 +185,7 @@ settingsCache.swr(key, load, paint)   // 有缓存先 paint(旧值, {stale:true}
 
 在概览接口中以 `health: online|unstable|offline` 和 `flags:[outdated, cert_expiring]` 返回，前端不自行推断。
 
-### 3.5 远程控制（待开发，依赖设备协议升级）
+### 3.5 远程控制（终端、浏览器、桌面已实现，客户端 0.3.6；USB 手机待开发）
 
 四个入口（终端 / 浏览器 / 桌面 / USB 手机）是否可用，**只看设备在能力广告里声明了什么**，界面不硬编码。声明了就启用对应按钮，没有声明的按钮显示「此设备未开启」，并可点击查看开启方法。
 
@@ -202,6 +202,19 @@ settingsCache.swr(key, load, paint)   // 有缓存先 paint(旧值, {stale:true}
 - 每次会话写审计事件：开始、结束、发起人、方式，不记录画面和按键内容。
 - Bot 不能发起远程控制会话，只能使用 D-09 的代办会话（有停点和用户接管）。
 - 统一放进路线图中的「设备协议升级」批次（R-06、R-16、P-07、D-09、D-10、W-05），新增工作项 **W-10 设备远程控制**。
+
+#### 3.5.1 实现说明（2026-12-22）
+
+- **协议**：设备协商 `remote.v1`，操作为 `remote.status / ask / open / read / write / close`。读写都带递增编号，断线重连后不重复、不丢失。设备不接受未协商的远程操作。
+- **接口**：`GET /v1/devices/{id}/remote` 返回三种方式各自的可用状态，`POST …/remote/consent` 请设备弹出桌面授权询问，`POST …/remote-sessions` 开启会话（需 step-up），`WS /v1/remote-sessions/{id}` 传输。会话编号只对开启它的登录会话有效，未登录关闭码 4401，会话不存在或属于他人关闭码 4404。
+- **谁能用**：目前只有属主。`device.remote` 还不能授予他人，共享设备上没有这些入口，被共享者请求一律返回 404。这比本节的要求更严。
+- **终端**：设备用户自己的 shell，Linux / macOS 为 pty，Windows 为 ConPTY。关闭窗口时结束该会话启动的全部进程。
+- **浏览器**：设备上另起的无界面 Chrome / Edge，使用临时用户目录，看不到用户平时浏览器里的登录状态。只接受 http / https 地址，拒绝下载，拒绝以 root 运行。因此没有复用 D-09 / D-10 的代办会话。
+- **桌面**：仅 Windows。首次使用需在那台电脑上点「是」，或运行 `mantle device remote allow desktop`。控制期间屏幕上有提示条，可在那里断开。锁屏时没有画面。
+- **设备端管理**：`mantle device remote list|stop|allow|disallow`。终端与浏览器会话在设备上没有弹窗提示，用 `list` 查看，用 `stop` 断开。
+- **时限**：空闲 15 分钟、最长 2 小时；页面断开 90 秒后设备自行结束会话；一台设备同时最多 4 个。
+- **审计**：`device.remote_started` / `device.remote_ended` 只记发起人、方式和结束原因，不含地址、画面和按键。
+- **界面**：设备卡片、顶栏文件旁、右键菜单都可进入，每个会话是独立窗口。手机界面不显示这些入口。
 
 ### 3.6 测试
 
@@ -225,7 +238,7 @@ settingsCache.swr(key, load, paint)   // 有缓存先 paint(旧值, {stale:true}
 | UX-04 | `GET /v1/devices/overview` + ETag；`GET /v1/settings/summary` | ✅ 见 §2.4 |
 | UX-05 | `WS /v1/ws` 设备与设置事件，替代 30 秒轮询 | 🔶 `devices` 频道已接；`device.job`、`settings.changed` 待做 |
 | UX-06 | 设备管理抽屉五个页签、状态细化、正在执行 | 🔶 抽屉与正在执行已完成；单项能力停用、`outdated` 待做 |
-| W-10 | 设备远程控制（终端 / 浏览器 / 桌面 / USB 手机） | ⬜ 随设备协议升级 |
+| W-10 | 设备远程控制（终端 / 浏览器 / 桌面 / USB 手机） | 🔶 终端 / 浏览器 / 桌面已实现（客户端 0.3.6，§3.5.1）；USB 手机待开发 |
 | — | Caddy 静态资源 `immutable` 缓存头 | 配置已写入 `docs/deploy/studio.md`，待在服务器上应用 |
 
 ## 附录 A. 内网设备接入与通道自动重连（2026-12-22）
@@ -260,3 +273,5 @@ settingsCache.swr(key, load, paint)   // 有缓存先 paint(旧值, {stale:true}
 - **模型列表**：设备客户端 0.3.5 起协商 `agent.models.v1`。客户端开一个空会话，读取适配器报告的模型与思考强度，不发送消息。`GET /v1/devices/{id}/agents/{agent}/models` 返回列表和当前默认值；Bot 编辑器据此提供选择，留空则沿用设备上的默认值。旧客户端显示需要更新的说明。
 - **处理器型号**：Linux 客户端 0.3.5 起从 `/proc/cpuinfo` 读取型号，之前只报告 `x86_64`。
 - **设备详情**：系统、处理器、内存、显卡为带图标的卡片。同一块盘的多处挂载合并为一条用量条（85% 起变橙，95% 起变红）。网络地址可点击复制，容器网桥收起。证书显示剩余天数，设备 ID 可复制。
+
+- **额度与模型读取的启动目录**（客户端 0.3.6）：先在空的临时目录启动 Agent。若它启动后立即退出，再依次到该 Bot 平时的工作目录和设备已授权的目录重试一次。服务器在 `agent.quota` / `agent.models` 中附带该目录 `cwd`，设备只使用自己已授权的目录。全程仍不发送消息。

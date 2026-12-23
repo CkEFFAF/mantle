@@ -196,6 +196,8 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "exp.run.custom",
         "exp.queue.dispatched",
         "exp.queue.failed_to_start",
+        "device.remote_started",
+        "device.remote_ended",
         "exp.queue.held",
         "exp.gpu.freed",
         "exp.gpu.busy",

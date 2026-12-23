@@ -6,6 +6,7 @@ Agents list them when a session opens: current ones as ``configOptions`` with th
 
 import asyncio
 from dataclasses import dataclass
+from pathlib import Path
 
 from pydantic import JsonValue
 
@@ -108,8 +109,11 @@ async def choose(
             await _set(client, session, levels, effort, reply)
 
 
-async def read_models(command: list[str], *, timeout: float = QUOTA_WAIT_S) -> JsonObject:
-    async with asking(command, timeout, "The agent did not list its models in time") as agent:
+async def read_models(
+    command: list[str], *, timeout: float = QUOTA_WAIT_S, folder: Path | None = None
+) -> JsonObject:
+    late = "The agent did not list its models in time"
+    async with asking(command, timeout, late, folder) as agent:
         reply: object = await agent.client.request(
             "session/new", {"cwd": agent.folder, "mcpServers": []}
         )

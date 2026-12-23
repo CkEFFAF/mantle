@@ -13,6 +13,7 @@ from mantle.core.protocol import Clock, JsonObject
 from mantle.core.settings import Settings
 from mantle.fabric.links import DeviceLinks
 from mantle.substrate.agents import PostgresAgentStore
+from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.device_activity import PostgresDeviceActivity
 from mantle.substrate.device_activity_protocol import DeviceWork, WorkKind, WorkState
 from mantle.substrate.devices_protocol import Device
@@ -21,7 +22,13 @@ from mantle.substrate.paths import PostgresPathStore
 from mantle.substrate.research_queue import PostgresQueueStore
 from mantle.substrate.shares_protocol import SharedDevice
 
-from ..agent_quotas import QUOTA_FEATURE, QuotaReader, QuotaTrouble, QuotaWindow
+from ..agent_quotas import (
+    QUOTA_FEATURE,
+    QuotaReader,
+    QuotaTrouble,
+    QuotaWindow,
+    usual_folder,
+)
 from ..authentication import BrowserPrincipal, identity_database
 from ..conditional import tagged
 from ..device_loads import STATUS_FEATURE, DeviceLoad, GpuLoad, LoadReader, Trouble, way
@@ -94,6 +101,7 @@ class DeviceCard(BaseModel):
 class Pulse(BaseModel):
     id: UUID
     name: str
+    family: str | None = None
     health: Health
     measured: bool
     """False when the client is too old to report how busy the device is."""
@@ -290,7 +298,7 @@ async def device_pulse(
         features = links.online(tenant.user_id, row.id) if links else None
         measured = features is not None and STATUS_FEATURE in features
         excluded = row.excluded or ()
-        known = summarize(row.inventory or {}, tuple(excluded)).gpus
+        about = summarize(row.inventory or {}, tuple(excluded))
         how = way(features, row)
         reading = None
         if reader is not None and how is not None:
@@ -328,6 +336,7 @@ async def device_pulse(
                 hidden |= dict.fromkeys(("disk_used_bytes", "disk_total_bytes"))
             load = load.model_copy(update=hidden)
         return Pulse(
+            family=about.family,
             id=row.id,
             name=row.name,
             health=state,
@@ -336,7 +345,7 @@ async def device_pulse(
             load_at=at,
             load_error=reading.trouble if reading else None,
             pending=reader is not None and reader.pending(row.id),
-            gpu_models=[g.model for g in known],
+            gpu_models=[g.model for g in about.gpus],
             job=running[row.id].title[:120] if row.id in running else None,
         )
 
@@ -380,14 +389,20 @@ async def agent_quotas(
         reader = state.agent_quotas = QuotaReader(links, state.device_clock, state.device_ids)
     tenant = principal.tenant()
     own, _ = await visible_devices(principal, store, shares, state.device_clock.now())
-    installs = PostgresAgentStore(await identity_database(request))
+    database = await identity_database(request)
+    installs = PostgresAgentStore(database)
+    bots = await PostgresBotStore(
+        database, PostgresEventLog(database, state.device_clock)
+    ).list_bots(tenant)
 
     async def one(row: Device, agent: str, able: bool) -> AgentQuota:
         found = AgentQuota(device_id=row.id, device=row.name, agent=agent)
         if not able:
             found.trouble = "old_client"
             return found
-        reading = await reader.read(tenant.user_id, row.id, agent, now=fresh)
+        reading = await reader.read(
+            tenant.user_id, row.id, agent, now=fresh, folder=usual_folder(bots, row.id, agent)
+        )
         found.pending = reader.pending(row.id, agent)
         if reading is not None:
             found.windows, found.read_at = list(reading.windows), reading.taken

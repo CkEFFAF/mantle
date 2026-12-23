@@ -25,7 +25,7 @@ const fixtures = {
 const tools=['research.ideas','research.queue.submit','device.info']
 const member=(n,name,projects,kind='native')=>({id:id(n),name,projects,status:'active',tools,version:1,executor:{kind}})
 let active=member(2,'主实验员 <img src=x>',[hub,other])
-const local=member(3,'代理',[hub],'local_agent')
+let local={...member(3,'代理',[hub]),executor:{kind:'local_agent',device_id:id(9),agent:'codex-local',cwd:'/work',fallback:'wait'}}
 const hidden=member(4,'其他项目成员',[other])
 const paused={...member(5,'暂停成员',[hub]),status:'paused'}
 const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true})
@@ -33,7 +33,7 @@ try {
   const context = await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:1410,height:890}})
   const page = await context.newPage()
   page.setDefaultTimeout(6000)
-  const errors=[],patches=[],previews=[]
+  const errors=[],patches=[],previews=[],spares=[]
   let mode='step'
   page.on('pageerror',err=>errors.push(err.message))
   await page.addInitScript(()=>{
@@ -64,6 +64,13 @@ try {
       active={...active,version:active.version+1,tools:['device.info',...patch.research_tools]}
       return reply(active)
     }
+    if (path==='/v1/bots/'+local.id && req.method()==='PATCH') {
+      const {version,executor}=req.postDataJSON()
+      spares.push({version,executor})
+      if (!spares[1]) return reply({error:{code:'step_up_required'}},401)
+      local={...local,version:version+1,executor}
+      return reply(local)
+    }
     if (req.method()!=='GET') errors.push(path)
     return reply([])
   })
@@ -75,10 +82,39 @@ try {
   const save=panel.locator('[data-grant-save]')
   await field.waitFor()
   assert.equal(await panel.locator('select[data-grant-tool^="research."]').count(),12)
-  assert.equal(await panel.locator('select').count(),13)
+  assert.equal(await panel.locator('select[data-grant-tool]').count(),13)
+  // One Bot at a time; every member of the project can be picked and nobody else.
+  const pick=panel.locator('[data-grant-pick]')
+  assert.deepEqual(await pick.locator('option').allTextContents(),['主实验员 <img src=x>','代理','暂停成员（已暂停）'])
+  assert.equal(await pick.inputValue(),active.id)
   assert.equal(await panel.locator('select[data-grant-tool="bot.remind"]').inputValue(),'deny')
   assert.equal(await panel.locator('img').count(),0)
+  assert.equal(await panel.locator('[data-grant-fallback]').count(),0)
+  await pick.selectOption(paused.id)
+  assert.match(await panel.innerText(),/未启用/)
+  assert.equal(await panel.locator('[data-grant-tool]').count(),0)
+  await pick.selectOption(local.id)
   assert.match(await panel.innerText(),/在设备上运行，只读/)
+  assert.equal(await panel.locator('[data-grant-tool]').count(),0)
+  const spare=panel.locator('[data-grant-fallback]')
+  assert.equal(await spare.inputValue(),'wait')
+  await spare.selectOption('native')
+  await page.locator('#vstep').click({position:{x:2,y:2}})
+  await panel.locator('[data-grant-fallback]:enabled').waitFor()
+  assert.equal(await spare.inputValue(),'wait')
+  await spare.selectOption('native')
+  await panel.getByText(/会改用内置模型/).waitFor()
+  assert.equal(await spare.inputValue(),'native')
+  assert.deepEqual(spares[1],{version:1,executor:{kind:'local_agent',device_id:id(9),agent:'codex-local',cwd:'/work',fallback:'native'}})
+  if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS+'/perm-local.png'})
+  await page.reload({waitUntil:'networkidle'})  // The last Bot looked at is remembered.
+  await page.locator('[data-rules-view="perm"]').click()
+  await spare.waitFor()
+  assert.equal(await pick.inputValue(),local.id)
+  await pick.selectOption(active.id)
+  await field.waitFor()
+  if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS+'/perm-native.png'})
+  if (process.env.SHOTS) { await page.setViewportSize({width:520,height:800}); await page.screenshot({path:process.env.SHOTS+'/perm-small.png'}); await page.setViewportSize({width:1410,height:890}) }
   assert.doesNotMatch(await panel.innerText(),/其他项目成员/)
   assert.equal(await field.inputValue(),'deny')
   await panel.locator('[data-grant-preview="'+tool+'"]').click()
@@ -116,7 +152,7 @@ try {
   assert.equal(patches[3].version,3)
   await field.selectOption('ask')
   await page.locator('#top [data-research-project]').selectOption(other)
-  await panel.getByText('其他项目成员').waitFor()
+  await panel.locator('[data-grant-pick] option',{hasText:'其他项目成员'}).waitFor({state:'attached'})
   assert.equal(await save.count(),0)
   assert.equal(patches.length,4)
   assert.deepEqual(errors,[])

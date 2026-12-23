@@ -36,17 +36,24 @@ def test_round_trip_wait_and_explicit_paid_fallback():
             UpdateBot.model_validate({"version": 1, "executor": invalid})
 
 
+def test_a_new_choice_of_agent_uses_the_built_in_model_while_its_device_is_away():
+    assert LocalAgentExecutor.model_validate(LOCAL).fallback == "native"
+    assert LocalAgentExecutor.model_validate({**LOCAL, "fallback": "wait"}).fallback == "wait"
+
+
 async def test_owned_device_required_even_if_shared_and_legacy_inputs_default_to_wait():
     device = SimpleNamespace(owner_id=ME.user_id, revoked_at=None)
     registry = SimpleNamespace(get=AsyncMock(return_value=device))
     found = SimpleNamespace(devices=registry)
-    local = LocalAgentExecutor.model_validate(dict(LOCAL, cwd="/lab/./"))
+    local = LocalAgentExecutor.model_validate(dict(LOCAL, cwd="/lab/./", fallback="wait"))
     old = AcpRuntime.model_validate(dict(LOCAL, kind="acp"))
     assert (
         (await _execution(ME, found, local))
         == (await _execution(ME, found, old))
         == dict(LOCAL, kind="acp")
     )
+    chosen = LocalAgentExecutor.model_validate(LOCAL)
+    assert await _execution(ME, found, chosen) == dict(LOCAL, kind="acp", fallback="native")
     device.owner_id = UUID(int=777)
     with pytest.raises(MantleError) as denied:
         await _execution(ME, found, local)

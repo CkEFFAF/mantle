@@ -262,7 +262,7 @@ try {
   await making.getByRole('button', { name: '创建' }).click()
   await asst.locator('.asst-head').getByText('审稿搭档').waitFor()
   const made = writes.find(w => w.path === '/v1/bots').body
-  assert.deepEqual(made.executor, { kind: 'local_agent', device_id: id(70), agent: 'claude', cwd: '/home/me', fallback: 'wait' })
+  assert.deepEqual(made.executor, { kind: 'local_agent', device_id: id(70), agent: 'claude', cwd: '/home/me', fallback: 'native' })
   assert.deepEqual(made.placement, { home_device: id(70), allowed_devices: [] })
   const { executor: _where, placement: _reach, ...card } = made
   assert.deepEqual({ ...card, slug: '' }, { template: 'reviewer', name: '审稿搭档', slug: '', instructions: '逐段检查论证。', style: '温和', projects: [lab.hub_id] })

@@ -35,7 +35,13 @@ jobs:
           set -o pipefail
           # Two halves of the files side by side. The nightly run measures test_idle.py.
           files=$(ls tests/test_*.py | grep -v test_idle | awk -v odd=${{ matrix.part == 'first' && 1 || 0 }} 'NR % 2 == odd')
-          uv run --locked pytest -q --tb=short --durations=5 $files 2>&1 | tee result.txt
+          uv run --locked pytest -q -rs --tb=short --durations=5 $files 2>&1 | tee result.txt
+      - name: Show what was skipped on the run's summary page
+        working-directory: device
+        shell: bash
+        run: |
+          text=$(grep -E '^SKIPPED' result.txt | tr -d "\r" | cut -c1-200 | head -20 | sed "s/%/%25/g" | awk '{printf "%s%%0A", $0}')
+          echo "::notice::skipped: ${text:-nothing}"
       - name: Show what failed on the run's summary page
         if: failure()
         working-directory: device

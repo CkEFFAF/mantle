@@ -125,7 +125,7 @@ try {
   assert.deepEqual(await names(), ['置顶', '设置', '暂停', '移出工作面'])
   await page.keyboard.press('Escape')
   await side.locator('.sdl>li').first().click({ button: 'right' })
-  assert.deepEqual(await names(), ['浏览文件', '让当前对话在这里工作', '管理设备', '复制设备名'])
+  assert.deepEqual(await names(), ['浏览文件', '打开终端', '打开浏览器', '让当前对话在这里工作', '管理设备', '复制设备名'])
   await page.keyboard.press('Escape')
   assert.equal(await menu.count(), 0)
 

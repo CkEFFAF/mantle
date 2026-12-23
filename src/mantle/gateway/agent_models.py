@@ -12,7 +12,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from mantle.core.protocol import Clock, IdSource
+from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 
 from .agent_quotas import QuotaTrouble, why
@@ -67,15 +67,18 @@ class ModelReader:
         self._held: dict[_Key, ModelReading] = {}
         self._asking: dict[_Key, asyncio.Task[None]] = {}
 
-    async def _ask(self, owner: UUID, key: _Key) -> None:
+    async def _ask(self, owner: UUID, key: _Key, folder: str | None) -> None:
         device, agent = key
+        args: JsonObject = {"agent": agent}
+        if folder:
+            args["cwd"] = folder
         trouble: QuotaTrouble = "failed"
         try:
             reply = await self._links.invoke(
                 owner,
                 device,
                 "agent.models",
-                {"agent": agent},
+                args,
                 run_id=self._ids(),
                 timeout_s=_TIMEOUT_S,
             )
@@ -103,7 +106,14 @@ class ModelReader:
         return (device, agent) in self._asking
 
     async def read(
-        self, owner: UUID, device: UUID, agent: str, *, now: bool = False, wait_s: float = 12
+        self,
+        owner: UUID,
+        device: UUID,
+        agent: str,
+        *,
+        now: bool = False,
+        wait_s: float = 12,
+        folder: str | None = None,
     ) -> ModelReading | None:
         key = (device, agent)
         held = self._held.get(key)
@@ -111,7 +121,7 @@ class ModelReader:
         if held is None or self._clock.now() - held.asked >= wait:
             task = self._asking.get(key)
             if task is None:
-                task = self._asking[key] = asyncio.create_task(self._ask(owner, key))
+                task = self._asking[key] = asyncio.create_task(self._ask(owner, key, folder))
                 task.add_done_callback(lambda _: self._asking.pop(key, None))
             # A list that is only old is shown at once and renewed behind it.
             await asyncio.wait({task}, timeout=0 if held and held.models and not now else wait_s)

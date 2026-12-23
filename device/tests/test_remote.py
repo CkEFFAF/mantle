@@ -280,6 +280,11 @@ async def test_a_browser_shows_a_local_page_and_takes_mouse_keys_and_text(tmp_pa
         frame = next(e for e in page.events if e["t"] == "frame")
         assert base64.b64decode(frame["d"])[:3] == b"\xff\xd8\xff" and frame["w"] == 800
 
+        # The window is made smaller, several times in a row as when it is dragged.
+        await page.write({"t": "size", "w": 700, "h": 500})
+        await page.write({"t": "size", "w": 640, "h": 480}, {"t": "size", "w": 600, "h": 400})
+        await page.until(lambda p: any(e["t"] == "frame" and e["w"] == 600 for e in p.events))
+
         def click(x, y):
             at = {"t": "mouse", "x": x, "y": y, "b": "left", "c": 1}
             return {**at, "k": "down", "bs": 1}, {**at, "k": "up"}

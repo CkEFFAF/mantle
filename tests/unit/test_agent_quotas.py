@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid5
 
@@ -9,7 +10,7 @@ import pytest
 from mantle_protocol import ErrorCode, ErrorPayload, ResultPayload
 
 from mantle.fabric.links import DeviceUnavailable
-from mantle.gateway.agent_quotas import QuotaReader, minutes
+from mantle.gateway.agent_quotas import QuotaReader, minutes, usual_folder
 
 NOW = datetime(2026, 12, 22, tzinfo=UTC)
 OWNER, DEVICE = UUID(int=1), UUID(int=2)
@@ -116,3 +117,16 @@ def test_durations() -> None:
     assert [minutes(x) for x in ("PT5H", "P7D", "P1W", "PT90M", "P1M", "", "P", "x")] == [
         300, 10080, 10080, 90, None, None, None, None
     ]  # fmt: skip
+
+
+async def test_the_agent_is_told_where_it_usually_works(parts: Parts) -> None:
+    links, _, reader = parts
+    runs = {"kind": "acp", "device_id": str(DEVICE), "agent": "codex-local", "cwd": "c:/work/bot"}
+    bots: Any = [SimpleNamespace(runtime={"kind": "native"}), SimpleNamespace(runtime=runs)]
+    folder = usual_folder(bots, DEVICE, "codex-local")
+    assert folder == "c:/work/bot"
+    assert (
+        usual_folder(bots, DEVICE, "claude") is None and usual_folder(bots, OWNER, "codex") is None
+    )
+    await reader.read(OWNER, DEVICE, "codex-local", folder=folder)
+    assert links.asked == [("agent.quota", {"agent": "codex-local", "cwd": "c:/work/bot"})]

@@ -53,6 +53,13 @@ class PeerFiles:
             return [], ResultPayload(
                 ok=False, error=ErrorPayload(code=ErrorCode.FORBIDDEN, message="private diagnostic")
             )
+        if args.get("path") == "/work/locked":
+            return [], ResultPayload(
+                ok=False,
+                error=ErrorPayload(
+                    code=ErrorCode.FORBIDDEN, message="The device user cannot access that path"
+                ),
+            )
         if call.op == "files.list":
             data = {
                 "path": "/work",
@@ -236,6 +243,9 @@ async def test_device_files(
                             FILES + "/content", params={"path": "/work/denied"}
                         )
                         assert hidden.status_code == 404 and "diagnostic" not in hidden.text
+                        locked = await owner.get(FILES, params={"path": "/work/locked"})
+                        assert locked.status_code == 404
+                        assert locked.json()["error"]["details"] == {"reason": "denied"}
                         match = await owner.post(FILES + "/search", json=search, headers=headers)
                         assert match.json()["matches"][0]["path"] == PATH
                         missing = await owner.post(FILES + "/search", json=search)

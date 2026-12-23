@@ -13,6 +13,8 @@ researchProposals.set('bot.remind',{label:'Bot 自提醒',action:'research.archi
 // Drafting a document comes with the project, like the readers; the owner decides on each draft.
 const researchGrantNames = new Set([...researchReadTools,'research.doc.draft',...researchProposals.keys()]);
 let researchPermissions = null;
+const grantPicked = 'mantle.permission-bot:';
+const grantAsk = fn=>{ try { return fn() } catch { return null } };
 
 function livePermissionsReset() { researchPermissions = null }
 function grantCurrent(s) {
@@ -34,6 +36,7 @@ function grantBot(raw,scope) {
   const reason = local ? '在设备上运行，只读' : !native || unknown ? '请核对工具版本' :
     raw.status!=='active' ? '未启用' : '';
   return {id:raw.id,name:raw.name,version:raw.version,projects:raw.projects.length,reason,
+    status:raw.status,executor:raw.executor?.kind==='local_agent'?raw.executor:null,
     tools:new Set(raw.tools.filter(n=>researchGrantNames.has(n)))};
 }
 async function grantLoad(scope,message='') {
@@ -59,6 +62,16 @@ function livePermissionsBind() {
     return livePermissionsReset();
   if (!grantCurrent(researchPermissions)) void grantLoad(liveResearchScope());
 }
+// One Bot at a time: the last one looked at in this project, or the first that can be changed.
+function grantChosen(s) {
+  const bots=[...s.bots.values()], last=s.picked || grantAsk(()=>localStorage.getItem(grantPicked+s.scope));
+  return s.bots.get(last) || bots.find(b=>!b.reason) || bots[0];
+}
+const grantWhy = {
+  '在设备上运行，只读':'它由设备上的 Agent 运行，自带工具在那台设备上管理。在本项目里它只能查询，不能提交提案。',
+  '未启用':'这个 Bot 没有启用，启用后才能修改权限。',
+  '请核对工具版本':'这个 Bot 带有当前页面不认识的工具，为避免误改，这里只能查看。',
+};
 function livePermissionsPanel() {
   const s=researchPermissions;
   const wrap = content=>`<div data-live-permissions>${content}</div>`;
@@ -75,16 +88,43 @@ function livePermissionsPanel() {
     此授权影响该 Bot 所属的全部项目（${draft.bot.projects} 个）。</span>
     <button class="btn sm2" data-grant-cancel ${s.busy?'disabled':''}>取消</button>
     <button class="btn sm2 primary" data-grant-save ${s.busy?'disabled':''}>${s.busy?'提交中…':'确认更改'}</button></div>` : '';
-  const rows=[...researchProposals].map(([tool,{label,action}])=>`<tr><th scope="row">${label}${tool.endsWith('test_eval.request')?ic('shield',12):''}</th>
-    <td><code>${action}</code></td>${bots.map(bot=>{
-      if (bot.reason) return `<td class="muted small">${bot.reason}</td>`;
-      const selected=bot.tools.has(tool);
-      return `<td><select class="permsel p-${selected?'ask':'deny'}" aria-label="${esc(bot.name)} · ${label}" data-grant-bot="${bot.id}" data-grant-tool="${tool}" ${draft?'disabled':''}>
+  const bot=grantChosen(s), off=draft || s.busy ? 'disabled' : '';
+  const names=bots.map(b=>`<option value="${b.id}" ${b===bot?'selected':''}>${esc(b.name)}${b.status==='paused'?'（已暂停）':''}</option>`).join('');
+  const spare=bot.executor ? `<label class="grantpick"><span class="small muted">设备离线时</span><select class="field" data-grant-fallback ${off}>
+      <option value="native" ${bot.executor.fallback==='native'?'selected':''}>改用内置模型（计入模型用量）</option>
+      <option value="wait" ${bot.executor.fallback==='native'?'':'selected'}>等设备上线</option></select></label>` : '';
+  const picker=`<div class="grantbar"><label class="grantpick"><span class="small muted">Bot</span><select class="field" data-grant-pick ${off}>${names}</select></label>${spare}
+    <span class="small muted" data-grant-runs>${bot.executor?esc(agentAt(bot.executor)):bot.reason==='在设备上运行，只读'?'设备上的 Agent':'内置模型'}</span></div>`;
+  if (bot.reason) return wrap(header+picker+`<p class="grantnote"><b>${bot.reason}</b><span>${grantWhy[bot.reason]}</span></p>`);
+  const rows=[...researchProposals].map(([tool,{label,action}])=>{
+    const selected=bot.tools.has(tool);
+    return `<tr><th scope="row">${label}${tool.endsWith('test_eval.request')?ic('shield',12):''}<code>${action}</code></th>
+      <td class="r"><select class="permsel p-${selected?'ask':'deny'}" aria-label="${esc(bot.name)} · ${label}" data-grant-bot="${bot.id}" data-grant-tool="${tool}" ${off}>
         <option value="deny" ${selected?'':'selected'}>禁止</option><option value="ask" ${selected?'selected':''}>仅提案</option></select>
-        <button class="iconbtn sm" data-grant-preview="${tool}" data-grant-bot="${bot.id}" aria-label="预览${esc(bot.name)}的${label}策略" title="预览执行策略" ${draft?'disabled':''}>${ic('shield',13)}</button></td>`;
-    }).join('')}</tr>`).join('');
-  return wrap(header+confirm+`<div class="tbl"><table class="ptab ptab2"><thead><tr><th scope="col">动作</th><th scope="col">策略</th>
-    ${bots.map(bot=>`<th scope="col">${esc(bot.name)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`);
+        <button class="iconbtn sm" data-grant-preview="${tool}" data-grant-bot="${bot.id}" aria-label="预览${esc(bot.name)}的${label}策略" title="预览执行策略" ${off}>${ic('shield',13)}</button></td></tr>`;
+  }).join('');
+  return wrap(header+picker+confirm+`<div class="tbl"><table class="ptab grantlist"><thead><tr><th scope="col">动作</th><th scope="col" class="r">权限</th></tr></thead><tbody>${rows}</tbody></table></div>`);
+}
+// What a Bot on a device does while that device is away.
+async function grantFallback(s,bot,fallback) {
+  s.busy=true; s.message=''; grantPaint(s);
+  const send=()=>API.patch('/v1/bots/'+bot.id,{version:bot.version,executor:{...bot.executor,fallback}});
+  try {
+    let reply;
+    try { reply=await send() }
+    catch (err) {
+      if (err.code!=='step_up_required') throw err;
+      if (!await stepUp() || !grantCurrent(s)) return;
+      reply=await send();
+    }
+    if (!grantCurrent(s)) return;
+    const saved=grantBot(reply,s.scope);
+    if (!saved || saved.id!==bot.id || saved.executor?.fallback!==fallback) throw new Error();
+    s.bots.set(bot.id,saved);
+    s.message=fallback==='native' ? bot.name+' 的设备离线时会改用内置模型。' : bot.name+' 会等设备上线。';
+  } catch (err) {
+    if (grantCurrent(s)) return grantLoad(s.scope,err.status===409 ? '这个 Bot 刚被改过，已重新读取，请核对后再操作。' : '无法确认变更结果，已重新读取，请核对。');
+  } finally { s.busy=false; grantPaint(s) }
 }
 async function grantPreview(s,bot,tool) {
   const {label,action}=researchProposals.get(tool);
@@ -135,6 +175,15 @@ async function grantSave(s) {
   }
 }
 document.addEventListener('change',e=>{
+  const pick=e.target.closest('[data-live-permissions] :is([data-grant-pick],[data-grant-fallback])'), now=researchPermissions;
+  if (pick && grantCurrent(now) && !now.draft && !now.busy) {
+    if (pick.hasAttribute('data-grant-fallback')) { const bot=grantChosen(now); if (bot?.executor) void grantFallback(now,bot,pick.value); return }
+    now.picked=pick.value; now.message=''; now.preview=null;
+    grantAsk(()=>localStorage.setItem(grantPicked+now.scope,pick.value));
+    grantPaint(now);
+    document.querySelector('[data-grant-pick]')?.focus();
+    return;
+  }
   const el=e.target.closest('[data-live-permissions] [data-grant-tool]'), s=researchPermissions;
   if (!el || !grantCurrent(s) || s.draft) return;
   const bot=s.bots.get(el.dataset.grantBot), tool=el.dataset.grantTool, add=el.value==='ask';
