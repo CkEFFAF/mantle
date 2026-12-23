@@ -1,0 +1,289 @@
+/* The review council (0018): several Bots read one piece of content from viewpoints proposed for it,
+ * the owner ticks what is right, and that goes back to the author. Opened beside the content. */
+const css = `
+.kbwin.rv{display:grid;grid-template:44px minmax(0,1fr)/minmax(0,1fr) minmax(340px,41%);width:min(1280px,calc(100vw - 24px));height:min(860px,calc(100vh - 24px))}
+.kbwin.rv>header{grid-column:1/-1}
+.rv0{display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--line2);background:var(--panel);font-size:13.5px}
+.rvb{flex:1;min-height:0;overflow:auto;padding:14px 16px;display:flex;flex-direction:column;gap:12px;overflow-wrap:anywhere}
+.rvb>*{flex:none}
+.rvf{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 16px;border-top:1px solid var(--line2);background:var(--surface)}
+.rvf span{flex:1;min-width:140px;font-size:12.5px;line-height:1.5;color:var(--muted)}
+.rvh{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0}.rvh h3{margin:0;font-size:14.5px;flex:1}.rvh .link{font-size:12.5px}
+.rvwait{display:flex;align-items:center;gap:10px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);line-height:1.6}
+.rvwait time,.rvs time{color:var(--accent-ink);font-variant-numeric:tabular-nums}
+.rvspin{flex:none;width:14px;height:14px;box-sizing:border-box;border:2.5px solid color-mix(in srgb,var(--accent) 25%,transparent);border-top-color:var(--accent);border-radius:50%;animation:rvspin .8s linear infinite}@keyframes rvspin{to{transform:rotate(1turn)}}
+@media (prefers-reduced-motion:reduce){.rvspin{animation:rvdim 2s ease-in-out infinite}@keyframes rvdim{50%{opacity:.35}}}
+.rvseat{display:grid;gap:6px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.rvseat .link{flex:none}.rvseat>div{display:flex;align-items:center;gap:8px;min-width:0}.rvseat .why{margin:0;font-size:12.5px;line-height:1.55;color:var(--muted)}
+.rvseat input,.rvseat textarea,.rvseat select,.rvnote{box-sizing:border-box;width:100%;min-width:0;border:1px solid transparent;border-radius:8px;padding:5px 7px;background:transparent;color:inherit;font:inherit;line-height:1.55;resize:none}
+.rvseat input{font-weight:600;font-size:14px}.rvseat textarea{field-sizing:content;min-height:32px}.rvseat select,.rvnote{border-color:var(--line);background:var(--surface)}
+.rvseat :is(input,textarea):hover,.rvseat :is(input,textarea):focus{border-color:var(--line)}
+.rvkept{display:flex;flex-wrap:wrap;gap:6px}.rvkept>span{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:14px;background:var(--surface);font-size:12.5px}
+.rvkept button{height:26px;padding:0 4px 0 10px;color:inherit}.rvkept button+button{padding:0 8px 0 2px;color:var(--muted)}
+.rvs{display:grid;gap:2px;padding:6px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.rvs>div{display:flex;align-items:center;gap:8px;min-height:30px;min-width:0}.rvs b{font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rvs small{flex:none;font-size:12.5px;color:var(--muted)}.rvs small.bad{color:var(--rose)}
+.rvg{display:grid;gap:8px}.rvg.many{padding:8px;border:1px dashed var(--line);border-radius:14px}.rvg>em{font-style:normal;font-size:12px;color:var(--accent-ink)}
+.rvo{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface);cursor:pointer}
+.rvo.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}.rvo>input{width:18px;height:18px;margin:2px 0 0;accent-color:var(--accent)}
+.rvo p{margin:0;line-height:1.65}.rvo .fix{color:var(--fg)}.rvo .fix::before{content:'改法 ';color:var(--muted);font-size:12px}
+.rvo>div{display:grid;gap:6px;min-width:0}.rvo .by{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;color:var(--muted)}.rvo .by .link{margin-left:auto;font-size:12px}
+.rvo blockquote{margin:0;padding-left:8px;border-left:2px solid var(--line);font-size:12.5px;line-height:1.5;color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.rvl{padding:0 6px;border-radius:6px;line-height:19px;background:var(--gray-soft)}.rvl.l3{background:var(--rose-soft);color:var(--rose)}.rvl.l2{background:var(--amber-soft);color:var(--amber)}
+.rv0 .cmta{margin:0;box-sizing:border-box}.rvtell{margin:0;padding:10px 12px;border-radius:10px;background:var(--gray-soft);line-height:1.6}.rvtell.bad{background:var(--rose-soft);color:var(--rose)}
+::highlight(rv-all){background-color:rgb(250 204 21/.24)}
+::highlight(rv-on){background-color:rgb(250 204 21/.6)}
+@media (max-width:760px){.kbwin.rv{grid-template:44px minmax(0,2fr) minmax(0,3fr)/minmax(0,1fr);width:100%;height:100%}.rv0{border-left:0;border-top:1px solid var(--line);box-shadow:0 -8px 24px var(--shadow)}.rvb{padding:12px 14px}.rvf{padding:8px 14px}.rvf .btn{flex:1}.rvf span{flex-basis:100%}.rvseat :is(input,textarea,select),.rvnote,.rv0 .cmta{font-size:16px}}
+`;
+const LEVEL = { 3: '必须改', 2: '建议改', 1: '可改可不改' };
+const ACTIVE = new Set(['queued', 'running', 'waiting']);
+const skip = /[\s*_`#>|~]/;
+// Bare text and where each character came from, so a quote is found across bold marks and lines.
+const bare = text => { let out = ''; const at = []; for (let i = 0; i < text.length; i++) if (!skip.test(text[i])) { out += text[i]; at.push(i) } return [out, at] };
+
+export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
+  document.head.append(Object.assign(document.createElement('style'), { textContent: css }));
+  const kept = new Map();   // What was ticked and written, by council, while the page is open.
+  const bot = id => LIVE.bots?.find(b => b.id === id), name = id => bot(id)?.name || 'Bot';
+  const face = id => LIVE.keyOf[id] ? av(LIVE.keyOf[id], 1).replace(/ data-studio-bot="[^"]*"/, '') : `<span class="av gray sm">${LIVE.face()}</span>`;
+  const agent = r => ({ claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', opencode: 'OpenCode' })[r.agent?.split('-')[0]] || r.agent;
+  const runs = b => b.runtime?.kind === 'acp' ? agent(b.runtime) : b.model_profiles?.chat?.[0]?.model || '内置模型';
+  const spent = (from, to = Date.now()) => { const s = Math.max(0, Math.round((to - new Date(from)) / 1000)); return s < 60 ? s + ' 秒' : Math.floor(s / 60) + ' 分 ' + String(s % 60).padStart(2, '0') + ' 秒' };
+  const clock = from => `<time data-rv-from="${esc(from)}">${spent(from)}</time>`;
+
+  /* `box` is the window, `text()` the element that shows the content; `sent()` runs once it went back. */
+  function open({ box, text, kind, scope, id, version, author, sent }) {
+    const el = Object.assign(document.createElement('aside'), { className: 'rv0' });
+    el.setAttribute('aria-label', '审议院');
+    el.innerHTML = '<div class="rvb"></div><footer class="rvf" hidden></footer>';
+    const main = el.querySelector('.rvb'), foot = el.querySelector('.rvf');
+    let c = null, lenses = [], draft = null, on = null, busy = '', error = '', failed = false, timer = 0, shut = false;
+    box.classList.add('rv'); box.append(el);
+    const mine = () => { if (!kept.has(c.id)) kept.set(c.id, { ticks: new Set(), words: new Map(), edit: new Set(), own: [] }); return kept.get(c.id) };
+    const able = () => (LIVE.bots || []).filter(b => b.status === 'active' && b.projects?.includes(scope));
+    const opinions = () => c.seats.flatMap(s => s.opinions.map(o => ({ ...o, key: s.id + ':' + o.index, seat: s })));
+    const reading = () => c?.status === 'planning' && !draft || c?.status === 'reviewing';
+
+    /* ---------- choosing who looks at what ---------- */
+    const fresh = () => { const all = able(), other = all.find(b => b.id !== author) || all[0]; return { lens: '', looks_at: '', why: '', bot_id: other?.id || '' } };
+    function choose() {
+      const bots = able(), left = lenses.filter(l => !draft.seats.some(s => s.lens === l.lens));
+      main.innerHTML = `<div class="rvh"><h3>请谁来看，看什么</h3>${c.status === 'ready' ? '<button class="link" data-rv="replan">重新提视角</button>' : ''}</div>
+        ${c.plan_failed ? '<p class="rvtell">这次没能自动提出视角（模型没有回答）。可以自己写，或重新提一次。</p>' : draft.seats.length ? '<p class="small muted" style="margin:0">按这份内容现提的，可以改、删、加，也可以换 Bot。</p>' : ''}
+        <input class="rvnote" data-rv-note maxlength="1000" placeholder="这次重点看什么（可不填），例如：数字能不能复算" aria-label="这次重点看什么" value="${esc(draft.note)}">
+        ${draft.seats.map((s, i) => `<section class="rvseat" data-seat="${i}"><div><input data-rv-field="lens" maxlength="40" aria-label="视角" placeholder="视角，例如：划分有没有泄漏" value="${esc(s.lens)}">
+          <button class="link small" data-rv="keep" data-i="${i}" title="以后审别的内容时可以直接选">存下</button><button class="iconbtn" data-rv="drop" data-i="${i}" title="去掉" aria-label="去掉这个视角">${ic('x', 15)}</button></div>
+          <textarea data-rv-field="looks_at" rows="2" maxlength="400" aria-label="具体看什么" placeholder="具体检查什么">${esc(s.looks_at)}</textarea>${s.why ? `<p class="why">${esc(s.why)}</p>` : ''}
+          <div><select data-rv-field="bot_id" aria-label="由谁来看">${bots.map(b => `<option value="${b.id}"${b.id === s.bot_id ? ' selected' : ''}>${esc(b.name)} · ${esc(runs(b))}${b.id === author ? '（起草者）' : ''}</option>`).join('')}</select></div></section>`).join('')}
+        ${draft.seats.length < 8 ? `<div class="rvh"><button class="btn sm2" data-rv="add">${ic('plus', 14)}加一个视角</button></div>` : ''}
+        ${left.length ? `<div class="small muted">存下的视角</div><div class="rvkept">${left.map(l => `<span><button data-rv="use" data-id="${l.id}" title="${esc(l.looks_at)}">${esc(l.lens)}</button><button data-rv="forget" data-id="${l.id}" aria-label="删掉存下的「${esc(l.lens)}」">${ic('x', 12)}</button></span>`).join('')}</div>` : ''}
+        ${error ? `<p class="rvtell bad" role="alert">${esc(error)}</p>` : ''}`;
+      const count = new Map();
+      for (const s of draft.seats) count.set(s.bot_id, (count.get(s.bot_id) || 0) + 1);
+      footer(`<span>${bots.length ? draft.seats.length ? `各看各的，共 ${draft.seats.length} 次：${[...count].map(([b, n]) => esc(name(b)) + ' ' + n + ' 次').join('、')}` : '先加一个视角' : '这个项目里没有可用的 Bot'}</span>
+        <button class="btn primary sm2" data-rv="start" ${busy || !draft.seats.length || !bots.length ? 'disabled' : ''}>${busy === 'start' ? '正在开始…' : '开始审议'}</button>`);
+    }
+
+    /* ---------- what they said ---------- */
+    function seatLine(s) {
+      const n = s.opinions.length;
+      const state = s.status === 'running' ? `<i class="rvspin"></i><small>正在看 ${clock(s.started_at)}</small>` : s.status === 'queued' ? '<small>排队中</small>' : s.status === 'waiting' ? '<small>等设备上线</small>'
+        : s.status === 'done' ? `<small>${n ? n + ' 条意见' : '没有要改的'} · ${spent(s.started_at, new Date(s.ended_at))}</small>` : s.status === 'cancelled' ? '<small>已停止</small>'
+          : `<small class="bad">没审成</small>${c.current && /^(reviewing|done)$/.test(c.status) ? `<button class="btn sm2" data-rv="retry" data-id="${s.id}" ${busy ? 'disabled' : ''}>重试</button>` : ''}`;
+      return `<div title="${esc(s.looks_at)}">${face(s.bot_id)}<b>${esc(s.lens)}</b>${state}</div>`;
+    }
+    function card(o, m, off) {
+      const words = m.words.get(o.key), edit = m.edit.has(o.key);
+      return `<article class="rvo${on === o.key ? ' on' : ''}" data-key="${o.key}"><input type="checkbox" aria-label="采纳：${esc(o.problem.slice(0, 60))}" ${m.ticks.has(o.key) ? 'checked' : ''} ${off ? 'disabled' : ''}>
+        <div><div class="by"><span class="rvl l${o.importance}">${LEVEL[o.importance]}</span>${face(o.seat.bot_id)}${esc(name(o.seat.bot_id))} · ${esc(o.seat.lens)}${off ? '' : `<button class="link" data-rv="edit" data-key="${o.key}">${edit ? '用原话' : '改写'}</button>`}</div>
+        <blockquote>${esc(o.quote.replace(/\*\*|`|^#+ /g, ''))}</blockquote>${edit ? `<textarea class="cmta" id="rv-${o.key}" data-rv-words="${o.key}" rows="4" maxlength="4000" aria-label="改写这条意见">${esc(words ?? o.suggestion)}</textarea>` : `<p>${esc(o.problem)}</p><p class="fix">${esc(o.suggestion)}</p>`}</div></article>`;
+    }
+    function review() {
+      const m = mine(), all = opinions(), off = !c.current || c.status === 'adopted' || !!busy, live = c.status === 'reviewing';
+      const groups = new Map();
+      for (const o of all) groups.set(o.place, [...(groups.get(o.place) || []), o]);
+      const top = g => Math.max(...g.map(o => o.importance));
+      const sorted = [...groups.values()].sort((a, b) => top(b) - top(a) || new Set(b.map(o => o.seat.id)).size - new Set(a.map(o => o.seat.id)).size || a[0].start - b[0].start);
+      const urgent = all.filter(o => o.importance === 3), every = urgent.length && urgent.every(o => m.ticks.has(o.key));
+      const tell = c.status === 'adopted' ? `已采纳 ${c.adopted} 条，退给${name(author)}修改。` : !c.current ? '这些意见针对上一版，不能直接采纳。' : c.status === 'stopped' ? '审议已停止，已经提出的意见仍可采纳。' : '';
+      main.innerHTML = `<div class="rvh"><h3>${live ? '正在审议' : '审议结果'}</h3>${live ? `<button class="link" data-rv="stop" ${busy ? 'disabled' : ''}>停止</button>` : c.current ? `<button class="link" data-rv="again" ${busy ? 'disabled' : ''}>重新审一次</button>` : ''}</div>
+        ${tell ? `<p class="rvtell">${esc(tell)}</p>` : ''}<div class="rvs">${c.seats.map(seatLine).join('')}</div>
+        ${live ? '<p class="small muted" style="margin:0">可以先关掉窗口，审完会通知你。</p>' : ''}
+        ${all.length ? `<div class="rvh"><h3>${all.length} 条意见</h3>${off || !urgent.length ? '' : `<button class="link" data-rv="urgent">${every ? '取消' : '勾选'}「必须改」的 ${urgent.length} 条</button>`}</div>` : live ? '' : c.seats.some(s => s.status === 'done') ? '<p class="rvtell">审完了，没有提出要改的地方。</p>' : ''}
+        ${sorted.map(g => { const who = new Set(g.map(o => o.seat.id)).size; return `<div class="rvg${g.length > 1 ? ' many' : ''}">${who > 1 ? `<em>${who} 个视角都提到这一处</em>` : ''}${g.sort((a, b) => b.importance - a.importance).map(o => card(o, m, off)).join('')}</div>` }).join('')}
+        ${m.own.map((w, i) => `<section class="rvseat"><div><b style="flex:1">我的意见</b><button class="iconbtn" data-rv="unown" data-i="${i}" aria-label="去掉这条">${ic('x', 15)}</button></div><textarea class="cmta" id="rv-own-${i}" data-rv-own="${i}" rows="2" maxlength="4000" aria-label="我的意见" ${off ? 'disabled' : ''}>${esc(w)}</textarea></section>`).join('')}
+        ${off || m.own.length > 19 ? '' : `<div class="rvh"><button class="btn sm2" data-rv="own">${ic('plus', 14)}加一条自己的</button></div>`}
+        ${error ? `<p class="rvtell bad" role="alert">${esc(error)}</p>` : ''}`;
+      if (off && busy !== 'adopt') return footer('');
+      const n = m.ticks.size + m.own.filter(w => w.trim()).length;
+      footer(`<span>${n ? `勾选的会发给${esc(name(author))}，改好后重新交给你看${live ? '；还在看的会停下' : ''}。` : '勾选你同意的意见。'}</span><button class="btn primary sm2" data-rv="adopt" ${n && !busy ? '' : 'disabled'}>${busy === 'adopt' ? '正在退回…' : n ? `采纳 ${n} 条，退回修改` : '采纳，退回修改'}</button>`);
+    }
+    const footer = html => { foot.hidden = !html; foot.innerHTML = html };
+
+    function paint() {
+      if (shut) return;
+      const a = document.activeElement, id0 = main.contains(a) && a.id, sel = id0 && [a.selectionStart, a.selectionEnd], at = main.scrollTop;
+      if (failed) { main.innerHTML = uiState('error', '审议院没有打开', { action: '<button class="btn sm2" data-rv="load">重试</button>' }); footer('') }
+      else if (!c) { main.innerHTML = error ? `<p class="rvtell bad" role="alert">${esc(error)}</p>` : uiState('loading', '正在打开审议院…', { lines: 3 }); footer('') }
+      else if (draft) choose();
+      else if (c.status === 'planning') {
+        main.innerHTML = `<div class="rvwait" role="status"><i class="rvspin"></i><div>正在读这份内容，想想该从哪些角度看 ${clock(c.updated_at)}</div></div><div class="rvh"><button class="link" data-rv="self">不等了，自己写视角</button></div>`;
+        footer('');
+      } else review();
+      main.scrollTop = at;
+      const back = id0 && document.getElementById(id0);
+      if (back) { back.focus({ preventScroll: true }); back.setSelectionRange?.(...sel) }
+      mark();
+    }
+
+    /* ---------- the sentences in the text ---------- */
+    function ranges() {
+      const root = text(), out = new Map();
+      if (!root || !c || draft) return out;
+      const nodes = [], walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let all = '';
+      const at = [];
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) { nodes.push(n); const [t, where] = bare(n.data); all += t; for (const w of where) at.push([n, w]) }
+      for (const o of opinions()) {
+        // Links and formulas look different once shown: then the longest piece that is there will do.
+        const whole = bare(o.quote)[0], pieces = [whole, ...o.quote.split(/[\n|[\]()$]+/).map(p => bare(p)[0]).filter(p => p.length > 5).sort((a, b) => b.length - a.length)];
+        const piece = pieces.find(p => p && all.includes(p));
+        if (!piece) continue;
+        const from = all.indexOf(piece), r = document.createRange();
+        r.setStart(...at[from]); r.setEnd(at[from + piece.length - 1][0], at[from + piece.length - 1][1] + 1);
+        out.set(o.key, r);
+      }
+      return out;
+    }
+    function mark(go) {
+      const found = c && !draft && c.seats.length ? ranges() : new Map(), one = found.get(on);
+      if (window.CSS?.highlights) {
+        CSS.highlights.set('rv-all', new Highlight(...found.values()));
+        CSS.highlights.set('rv-on', new Highlight(...(one ? [one] : [])));
+      }
+      if (!go || !one) return;
+      const view = box.querySelector('.kbwb'), r = one.getBoundingClientRect(), v = view.getBoundingClientRect();
+      view.scrollBy({ top: r.top - v.top - v.height / 3, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
+    }
+
+    /* ---------- talking to the server ---------- */
+    function take(next) {
+      const before = c;
+      c = next;
+      if (!next) return;
+      if (next.status === 'ready' && (before?.id !== next.id || before.version !== next.version) || next.status !== 'ready' && next.status !== 'planning') draft = null;
+      if (next.status === 'ready' && !draft) draft = { note: next.note, seats: next.seats.length ? next.seats.map(({ lens, looks_at, why, bot_id }) => ({ lens, looks_at, why, bot_id })) : [fresh()] };
+      const keys = new Set(opinions().map(o => o.key)), m = mine();
+      for (const key of m.ticks) if (!keys.has(key)) m.ticks.delete(key);
+    }
+    async function load() {
+      failed = false; error = '';
+      paint();
+      try {
+        const page = await API.get('/v1/reviews?' + new URLSearchParams({ kind, scope, subject_id: id }));
+        if (shut) return;
+        lenses = page.lenses; take(page.council);
+        if (!page.council || page.council.status === 'stopped' && !opinions().length) await convene();
+      } catch { failed = true }
+      paint(); follow();
+    }
+    async function convene(note = '') {
+      try { take(await API.post('/v1/reviews', { kind, scope, subject_id: id, version, note })) }
+      catch (e) {
+        if (e.status === 409) { c = null; error = '这份内容已经处理过了，不能再审。' } else throw e;
+      }
+    }
+    async function call(what, path, body) {
+      if (busy) return;
+      busy = what; error = ''; paint();
+      try { take(await API.post(`/v1/reviews/${c.id}/${path}`, body)); return true }
+      catch (e) {
+        if (e.status === 409) {
+          error = '审议的状态变了，已经刷新，请再看一下。';
+          try { take(await API.get('/v1/reviews/' + c.id)) } catch { /* The next look will tell. */ }
+        } else error = e.status === 422 ? e.details?.reason || '内容不完整：每个视角都要有名字和检查内容。' : e.status === 404 ? '有 Bot 已停用或不在这个项目里，请换一个。' : '没有成功，请重试。';
+      } finally { busy = ''; paint(); follow() }
+    }
+    // Every few seconds, only while something is under way and the page is visible.
+    function follow() {
+      clearTimeout(timer);
+      if (shut || !reading()) return;
+      timer = setTimeout(async () => {
+        if (!box.isConnected) return close();
+        if (!document.hidden && !busy) {
+          try {
+            const was = JSON.stringify(c), next = await API.get('/v1/reviews/' + c.id);
+            if (!busy && !shut && next.id === c.id && JSON.stringify(next) !== was) { take(next); paint() }
+          } catch { /* The server may be away for a moment. */ }
+        }
+        follow();
+      }, 2500);
+    }
+    const ticking = setInterval(() => { for (const t of el.querySelectorAll('[data-rv-from]')) t.textContent = spent(t.dataset.rvFrom) }, 1000);
+
+    const act = {
+      load, self: () => { draft = { note: c.note, seats: [fresh()] }; paint() },
+      add: () => { draft.seats.push(fresh()); paint(); [...main.querySelectorAll('[data-rv-field=lens]')].at(-1)?.focus() },
+      drop: b => { draft.seats.splice(b.dataset.i, 1); paint() },
+      use: b => { const l = lenses.find(x => x.id === b.dataset.id); if (draft.seats.length < 8) draft.seats.push({ ...fresh(), lens: l.lens, looks_at: l.looks_at }); draft.seats = draft.seats.filter(s => s.lens.trim() || s.looks_at.trim()); paint() },
+      async keep(b) {
+        const s = draft.seats[b.dataset.i];
+        if (!s.lens.trim() || !s.looks_at.trim()) return toast('先写好视角和检查内容');
+        try { await API.post('/v1/reviews/lenses', { lens: s.lens, looks_at: s.looks_at }); lenses = (await API.get('/v1/reviews?' + new URLSearchParams({ kind, scope, subject_id: id }))).lenses; toast('已存下，以后可以直接选'); paint() } catch { toast('没有存下，请重试') }
+      },
+      async forget(b) { try { await API.req('DELETE', '/v1/reviews/lenses/' + b.dataset.id) } catch (e) { if (e.status !== 404) return toast('没有删掉，请重试') } lenses = lenses.filter(l => l.id !== b.dataset.id); paint() },
+      async replan() { const note = draft.note; if (await call('replan', 'replan', { version: c.version, note })) { draft = null; paint(); follow() } },
+      start: () => call('start', 'start', { version: c.version, note: draft.note, seats: draft.seats.map(s => ({ ...s, lens: s.lens.trim(), looks_at: s.looks_at.trim() })) }),
+      stop: () => call('stop', 'stop', { version: c.version }),
+      retry: b => call('retry', `seats/${b.dataset.id}/retry`),
+      async again() {
+        if (mine().ticks.size && !confirm('重新审一次？现在勾选的意见不会带过去。')) return;
+        const old = c; busy = 'again'; error = ''; paint();
+        try { await convene(old.note) } catch { c = old; error = '没有成功，请重试。' } finally { busy = '' }
+        paint(); follow();
+      },
+      urgent: () => { const t = mine().ticks, u = opinions().filter(o => o.importance === 3), every = u.every(o => t.has(o.key)); for (const o of u) every ? t.delete(o.key) : t.add(o.key); paint() },
+      edit: b => { const m = mine(), key = b.dataset.key, o = opinions().find(x => x.key === key); if (m.edit.delete(key)) m.words.delete(key); else { m.edit.add(key); m.words.set(key, o.suggestion); m.ticks.add(key) } paint(); document.getElementById('rv-' + key)?.focus() },
+      own: () => { mine().own.push(''); paint(); document.getElementById('rv-own-' + (mine().own.length - 1))?.focus() },
+      unown: b => { mine().own.splice(b.dataset.i, 1); paint() },
+      async adopt() {
+        const m = mine();
+        const picks = [...m.ticks].map(key => { const o = opinions().find(x => x.key === key), words = m.words.get(key)?.trim(); return { seat_id: o.seat.id, index: o.index, ...(m.edit.has(key) && words ? { text: words } : {}), at: o.start } }).sort((a, b) => a.at - b.at).map(({ at, ...p }) => p);
+        const done = await call('adopt', 'adopt', { version: c.version, picks, own: m.own.filter(w => w.trim()) });
+        if (!done) return;
+        kept.delete(c.id);
+        toast(`已采纳 ${c.adopted} 条，退回给${name(author)}修改`);
+        sent();
+      },
+    };
+    el.addEventListener('click', e => {
+      const b = e.target.closest('[data-rv]');
+      if (b) { e.stopPropagation(); return void (b.disabled || act[b.dataset.rv](b)) }
+      const o = e.target.closest('.rvo');
+      if (!o || e.target.matches('input,textarea')) return;
+      on = o.dataset.key;
+      for (const x of el.querySelectorAll('.rvo')) x.classList.toggle('on', x === o);
+      mark(true);
+    });
+    el.addEventListener('change', e => {
+      const o = e.target.closest('.rvo'), d = e.target.dataset;
+      if (o && e.target.type === 'checkbox') { const t = mine().ticks; e.target.checked ? t.add(o.dataset.key) : t.delete(o.dataset.key); paint() }
+      else if (d.rvField === 'bot_id') { draft.seats[e.target.closest('[data-seat]').dataset.seat].bot_id = e.target.value; paint() }
+      else if (d.rvOwn !== undefined) paint();
+    });
+    el.addEventListener('input', e => {
+      const d = e.target.dataset;
+      if (d.rvField) draft.seats[e.target.closest('[data-seat]').dataset.seat][d.rvField] = e.target.value;
+      else if (d.rvNote !== undefined) draft.note = e.target.value;
+      else if (d.rvWords) mine().words.set(d.rvWords, e.target.value);
+      else if (d.rvOwn !== undefined) { const before = mine().own[d.rvOwn].trim(); mine().own[d.rvOwn] = e.target.value; if (!before !== !e.target.value.trim()) paint() }
+    });
+    function close() {
+      shut = true; clearTimeout(timer); clearInterval(ticking);
+      for (const key of ['rv-all', 'rv-on']) window.CSS?.highlights?.delete(key);
+      box.classList.remove('rv'); el.remove();
+    }
+    void load();
+    return { close, repaint: () => mark(), council: () => c?.id };
+  }
+  return { open };
+}

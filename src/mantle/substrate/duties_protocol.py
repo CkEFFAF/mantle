@@ -38,6 +38,8 @@ class DutyDuplicate(DutyConflict):
 
 DIAGNOSE = "research.diagnose"
 REMIND = "bot.remind"
+OPINION = "review.opinion"
+"""One viewpoint of a review council (0018). The owner names the bot each time."""
 DIAGNOSIS_COOLDOWN = timedelta(hours=1)
 DIAGNOSIS_WINDOW = timedelta(days=1)
 
@@ -117,8 +119,9 @@ def diagnosis_request(ctx: TenantContext, task: DutyTask) -> DiagnosisRequest:
 
 
 def check_duty(duty: str) -> None:
-    # Self-reminders belong to the proposing bot, never to an assignable duty.
-    if duty == REMIND or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,95}", duty):
+    # Self-reminders belong to the proposing bot and opinions to a council, never to an
+    # assignable duty.
+    if duty in (REMIND, OPINION) or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,95}", duty):
         raise DutyConflict
 
 

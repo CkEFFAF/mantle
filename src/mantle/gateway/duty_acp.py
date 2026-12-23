@@ -17,6 +17,7 @@ from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.learning.duties import DUTIES, validate_output
 from mantle.learning.visual_checker import CheckerUnavailable, InvalidVisual, check_frames
 from mantle.learning.visuals import check_visual
+from mantle.review.opinions import check as check_opinions
 from mantle.runtime.duties import FallbackReason, UnavailableBeforeDispatch
 from mantle.runtime.duty_tools import DutyTools
 from mantle.runtime.permissions import ActionRequest, PermissionEngine, evaluate
@@ -29,7 +30,7 @@ from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.device_access_protocol import normal_path
 from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.duties import PostgresDutyStore
-from mantle.substrate.duties_protocol import DutyTask
+from mantle.substrate.duties_protocol import OPINION, DutyTask
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 from mantle.substrate.workspaces_protocol import bot_workspace_domains
@@ -163,8 +164,12 @@ async def run_acp(
     # The adapter and directory come exclusively from the owner's bot configuration.
     # The untrusted prompt cannot add arguments, resume a session or invoke other tools.
     action = ActionRequest(bot.id, run_id, "agent.elevate", task.scope_id or bot.scope_id, device)
+    # The owner names the bots of a council one by one and starts it, which answers the question a
+    # bot would otherwise have to ask (0018 §4). A refusal still holds.
+    chosen = task.duty == OPINION
+    allowed = ("allow", "ask") if chosen else ("allow",)
     decision = await PermissionEngine(bots, events, clock).decide(ctx, action, version=bot.version)
-    if decision.result != "allow":
+    if decision.result not in allowed:
         raise PermissionError
     root = await access.use(ctx, device, "agent", cwd, bot.id, consume=False)
     if root is None:
@@ -177,8 +182,9 @@ async def run_acp(
             or current.version != bot.version
             or current.runtime != runtime
             or not may_launch(current.runtime, device, current.home_device, current.allowed_devices)
-            or evaluate(current, action, clock.now()).result != "allow"
-            or (await duties.assignments(ctx)).get(task.duty) != bot.id
+            or evaluate(current, action, clock.now()).result not in allowed
+            or not chosen
+            and (await duties.assignments(ctx)).get(task.duty) != bot.id
             or (
                 task.duty == "learning.rewrite"
                 and "block" in task.input
@@ -206,10 +212,12 @@ async def run_acp(
             raise PermissionError
 
     def validate(draft: JsonObject) -> None:
+        if chosen:
+            return check_opinions(task.input, draft)
         validate_output(task.duty, task.subject, task.input, draft)
 
     spec = DUTIES.get(task.duty)
-    if spec is None:
+    if spec is None and not chosen:
         raise PermissionError
     if fallback:
         await verify()
@@ -250,7 +258,9 @@ async def run_acp(
         if _active(app).get(run_id) is not turn:
             raise PermissionError
 
-    tools = DutyTools(ctx, bot, task.input, spec.tools, validate, inspect_visual=inspect_visual)
+    tools = DutyTools(
+        ctx, bot, task.input, spec.tools if spec else (), validate, inspect_visual=inspect_visual
+    )
     timeout = min(3600.0, (task.lease_until - clock.now()).total_seconds())
     if timeout <= 0:
         raise PermissionError

@@ -1,6 +1,6 @@
 """Owner review of project candidates. Only a browser can read the draft text."""
 
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from typing import Annotated, Any
 from uuid import UUID
@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.core.principal import Principal
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
 from mantle.research.candidates import Detail, Review, Summary
@@ -17,6 +18,7 @@ from mantle.substrate.conversations_protocol import (
     MessageDraft,
     validate_content,
 )
+from mantle.substrate.database import DatabaseUnitOfWork
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.research_candidates import PostgresCandidateStore
 from mantle.substrate.research_candidates_protocol import (
@@ -129,67 +131,95 @@ async def return_candidate(
     """Send a document draft back: the bot gets the owner's words in the chat it was written in,
     as part of the same task, and drafts again. Both happen or neither does."""
     with _errors(response):
-        detail = await service.get(principal, body.scope, candidate_id)
-        if (
-            not isinstance(detail, Detail)
-            or detail.status != "pending"
-            or detail.version != body.version
-        ):
-            raise CandidateConflict
         tenant = principal.tenant()
-        chat = await _written_in(stores, tenant, detail)
-        if detail.tool != "research.doc.draft" or chat is None:
-            raise MantleError(
-                ErrorCode.VALIDATION_FAILED,
-                "This proposal cannot be sent back",
-                status_code=422,
-                details={
-                    "reason": "这份草稿所在的对话已经不在了，不能退回。可以不要它，再重新交代。"
-                },
-            )
-        conversation_id, task_id, native = chat
-        name, note = str(detail.proposal["name"]), body.note.strip()
-        blocks: list[JsonValue] = [
-            {
-                "type": "text",
-                "text": f"退回草稿「{name}」，请按下面的意见修改，改好后重新提交整份草稿：\n\n{note}",
-            }
-        ]
-        if native:
-            # A local agent still has the draft in its session; a model turn starts without it.
-            blocks.append(
-                {"type": "code", "language": "markdown", "text": str(detail.proposal["text"])}
-            )
-        content, text = validate_content(blocks, allowed=USER_BLOCKS)
-        trust, provenance = principal.content_source()
-        now = stores.clock.now()
+        send = await draft_return(
+            stores, service, principal, body.scope, candidate_id, body.version, body.note
+        )
         async with stores.database.unit_of_work(tenant) as work:
-            summary = await service.decide(
-                principal, body.scope, candidate_id, "rejected", body.version, work=work
-            )
-            message = await stores.store.post(
-                tenant,
-                MessageDraft(
-                    stores.ids(),
-                    conversation_id,
-                    "user",
-                    tenant.user_id,
-                    "user",
-                    content,
-                    text,
-                    task_id=task_id,
-                    trust=trust,
-                    provenance=provenance,
-                    via="session",
-                ),
-                now,
-                work=work,
-            )
-            await stores.jobs.enqueue(
-                route_job(tenant, conversation_id, message.id, now), now, work=work
-            )
+            summary = await send(work)
         request.app.state.supervision_wake.set()
         return summary
+
+
+type SendDraft = Callable[[DatabaseUnitOfWork], Awaitable[Summary]]
+
+
+async def draft_return(
+    stores: Stores,
+    service: Review,
+    principal: Principal,
+    scope: str,
+    candidate_id: UUID,
+    version: int,
+    note: str,
+) -> SendDraft:
+    """Everything is read and checked first. The result sends it within the caller's transaction,
+    and the caller wakes the supervisor once that has committed."""
+    detail = await service.get(principal, scope, candidate_id)
+    if not isinstance(detail, Detail) or detail.status != "pending" or detail.version != version:
+        raise CandidateConflict
+    tenant = principal.tenant()
+    chat = await _written_in(stores, tenant, detail)
+    if detail.tool != "research.doc.draft" or chat is None:
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED,
+            "This proposal cannot be sent back",
+            status_code=422,
+            details={"reason": "这份草稿所在的对话已经不在了，不能退回。可以不要它，再重新交代。"},
+        )
+    conversation_id, task_id, native = chat
+    name = str(detail.proposal["name"])
+    blocks: list[JsonValue] = [
+        {
+            "type": "text",
+            "text": f"退回草稿「{name}」，请按下面的意见修改，改好后重新提交整份草稿：\n\n{note.strip()}",
+        }
+    ]
+    if native:
+        # A local agent still has the draft in its session; a model turn starts without it.
+        blocks.append(
+            {"type": "code", "language": "markdown", "text": str(detail.proposal["text"])}
+        )
+    content, text = validate_content(blocks, allowed=USER_BLOCKS)
+    trust, provenance = principal.content_source()
+
+    async def send(work: DatabaseUnitOfWork) -> Summary:
+        now = stores.clock.now()
+        summary = await service.decide(
+            principal, scope, candidate_id, "rejected", version, work=work
+        )
+        message = await stores.store.post(
+            tenant,
+            MessageDraft(
+                stores.ids(),
+                conversation_id,
+                "user",
+                tenant.user_id,
+                "user",
+                content,
+                text,
+                task_id=task_id,
+                trust=trust,
+                provenance=provenance,
+                via="session",
+            ),
+            now,
+            work=work,
+        )
+        await stores.jobs.enqueue(
+            route_job(tenant, conversation_id, message.id, now), now, work=work
+        )
+        return summary
+
+    return send
+
+
+async def draft_request(stores: Stores, tenant: TenantContext, detail: Detail) -> str:
+    """What the bot was asked for when it wrote this draft."""
+    tasks = PostgresTaskStore(stores.database, PostgresEventLog(stores.database, stores.clock))
+    run = await tasks.get_run(tenant, detail.run_id)
+    task = None if run is None else await tasks.get(tenant, run.task_id)
+    return "" if task is None else task.description or task.title
 
 
 async def _written_in(

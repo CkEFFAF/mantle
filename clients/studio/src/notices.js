@@ -1,5 +1,5 @@
 /* Notices that say what happened and lead there: what needs an answer as cards, finished work as a list of results (0015 §5.3). */
-export function mountNotices({ LIVE, S, WS, BOT, API, esc, av, toast, hhmm, convId, sideGo, spaceOfScope, researchId, liveInbox, noticesPaint, closeXm }) {
+export function mountNotices({ LIVE, S, WS, BOT, API, esc, av, toast, hhmm, convId, sideGo, spaceOfScope, researchId, liveInbox, noticesPaint, closeXm, openDraft }) {
   // What needs an answer comes first, as cards. Finished work is a list of results: a row opens the message.
   function pendHtml(items){
     const done=items.filter(p=>p.done), card=p=>`<div class="item${p.kind==='info'?'':' needs'}"><div class="top2">${av(p.by,1)}<span class="kind ${p.kind}">${p.k}</span><span class="small muted">${esc(BOT[p.by]?.n || '群聊')}</span></div>
@@ -86,6 +86,10 @@ export function mountNotices({ LIVE, S, WS, BOT, API, esc, av, toast, hhmm, conv
       } else if (n.kind==='learning.exam.due') {
         items.push({...item,by:'g',ws:'learning',title:'定期考核到时间了',body:'题目已经备好，在考核中心的「定期考核」里开始。',
           open:'learning/exam',acts:[['去考核','primary','已打开考核中心'],['知道了','','已标为已读']]});
+      } else if (n.kind==='review.done') {
+        // Seen already when the council is on the screen.
+        items.push({...item,by:'g',ws:S.ws,title:'审议院审完了',body:'各个视角的意见都在，勾选你同意的，退回修改。',review:n.source?.review_id,
+          done:LIVE.council?.()===n.source?.review_id && !document.hidden,acts:[['看意见','primary',''],['知道了','','已标为已读']]});
       } else if (n.kind==='research.notice' || firing!=null) {
         if (n.kind!=='research.notice' || !researchId(firing) || firings.has(firing)) continue;
         items.push({...item,by:'g',ws:'research',firing});
@@ -104,9 +108,12 @@ export function mountNotices({ LIVE, S, WS, BOT, API, esc, av, toast, hhmm, conv
     // Finished in the chat on the screen: the reader has it already.
     // A panel in full screen covers the chat.
     const here = S.asst && S.atab==='chat' && !S.fs && !document.hidden && S.ws+':'+S.conv[S.ws];
-    const read = items.filter(n=>n.done && n.go && n.go.place.join(':')===here).map(n=>n.real);
+    const read = items.filter(n=>n.done && (n.review || n.go && n.go.place.join(':')===here)).map(n=>n.real);
     if (read.length) setTimeout(()=>void noticesRead(read),0);
     return items.filter(n=>!read.includes(n.real));
   }
-  return { html: pendHtml, items: noticeItems, go: noticeGo, task: taskGo };
+  async function reviewGo(id) {
+    try { const c = await API.get('/v1/reviews/'+id); await openDraft(c.scope,c.subject_id,'council') } catch { toast('没有打开，请重试') }
+  }
+  return { html: pendHtml, items: noticeItems, go: noticeGo, task: taskGo, review: reviewGo };
 }

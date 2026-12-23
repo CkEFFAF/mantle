@@ -103,6 +103,7 @@ from mantle.substrate.research_reports import PostgresReportStore
 from mantle.substrate.research_results import PostgresResultStore
 from mantle.substrate.research_rules import PostgresRuleStore
 from mantle.substrate.research_runs import PostgresRunInfoStore
+from mantle.substrate.reviews import PostgresReviewStore
 from mantle.substrate.rooms import PostgresRoomStore
 from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.scopes import PostgresScopeStore
@@ -151,6 +152,13 @@ TENANT_DEVICE_QUERIES = {
     "PostgresHandoffDocumentStore.add",  # test_handoff_documents.py
     "PostgresHandoffDocumentStore.get",
     "PostgresHandoffDocumentStore.of_task",
+    *(
+        f"PostgresReviewStore.{name}"  # test_review_store.py
+        for name in (
+            *("open", "get", "latest", "planned", "replan", "start", "retry", "settle"),
+            *("stop", "adopt", "history", "lenses", "keep", "forget"),
+        )
+    ),
     *(
         f"PostgresDeviceNoteStore.{name}"  # test_device_note_store.py
         for name in ("of_device", "counts", "confirmed", "observe", "add", "edit", "remove")
@@ -610,6 +618,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresExamPlanStore,
             PostgresAgentStore,
             PostgresHandoffDocumentStore,
+            PostgresReviewStore,
             PostgresDeviceNoteStore,
             PostgresDeviceSync,
             PostgresTransferStore,

@@ -94,6 +94,7 @@ from .routes import (
     refs,
     registration,
     research,
+    reviews,
     rooms,
     routing,
     scopes,
@@ -424,6 +425,7 @@ def create_app(
             learning.install(app, clock=clock, ids=next_id)
             app.include_router(duties.router)
             research.install(app, clock=clock, ids=next_id)
+            app.include_router(reviews.router)
             papers.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
                 episodes.install(app)

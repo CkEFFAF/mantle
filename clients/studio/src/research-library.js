@@ -171,7 +171,7 @@ function libraryChip(row) {
 /* The list, the reader and the forms load with the first library panel (library-view.js). */
 let libraryView = null, libraryWait = null, libraryFailed = false;
 function libraryLoad() {
-  libraryWait ??= import('/studio/library-view.js?v=__KB_TAG__').then(m => m.mountLibrary({API,LIVE,S,libraryChip,libraryTitle,esc,ic,hlq,uiState,toast,
+  libraryWait ??= import('/studio/library-view.js?v=__KB_TAG__').then(m => m.mountLibrary({API,LIVE,S,av,draftWindow:openDraftWindow,libraryChip,libraryTitle,esc,ic,hlq,uiState,toast,
     researchId,researchRevision,liveResearchScope,liveResearchVariant,researchProjects,activateLearning,
     library:() => researchLibrary,learning:() => learningRuntime,chaptersPath:learningResearchPath + 'chapters?project_id=',
     libraryKinds,libraryStates,libraryChecks,libraryTypes,libraryCurrent,libraryKey,libraryDoc,libraryRead,libraryFetch,libraryPaint,stepUp:() => stepUp(),variants:() => researchCurrent?.scope===liveResearchScope() ? researchCurrent : null}))

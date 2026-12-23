@@ -6886,6 +6886,278 @@
         "title": "CopySkill",
         "type": "object"
       },
+      "CouncilAdopt": {
+        "additionalProperties": false,
+        "properties": {
+          "own": {
+            "items": {
+              "maxLength": 4000,
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Own",
+            "type": "array"
+          },
+          "picks": {
+            "items": {
+              "$ref": "#/components/schemas/Picked"
+            },
+            "maxItems": 80,
+            "title": "Picks",
+            "type": "array"
+          },
+          "version": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "CouncilAdopt",
+        "type": "object"
+      },
+      "CouncilChange": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "CouncilChange",
+        "type": "object"
+      },
+      "CouncilConvene": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/CouncilSubject"
+          },
+          "note": {
+            "default": "",
+            "maxLength": 1000,
+            "title": "Note",
+            "type": "string"
+          },
+          "scope": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Scope",
+            "type": "string"
+          },
+          "subject_id": {
+            "format": "uuid",
+            "title": "Subject Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "scope",
+          "subject_id",
+          "version"
+        ],
+        "title": "CouncilConvene",
+        "type": "object"
+      },
+      "CouncilPage": {
+        "properties": {
+          "council": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CouncilReply"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lenses": {
+            "items": {
+              "$ref": "#/components/schemas/LensReply"
+            },
+            "title": "Lenses",
+            "type": "array"
+          }
+        },
+        "required": [
+          "council",
+          "lenses"
+        ],
+        "title": "CouncilPage",
+        "type": "object"
+      },
+      "CouncilReplan": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "default": "",
+            "maxLength": 1000,
+            "title": "Note",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "CouncilReplan",
+        "type": "object"
+      },
+      "CouncilReply": {
+        "properties": {
+          "adopted": {
+            "title": "Adopted",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "current": {
+            "title": "Current",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SubjectKind"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "plan_failed": {
+            "title": "Plan Failed",
+            "type": "boolean"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "seats": {
+            "items": {
+              "$ref": "#/components/schemas/SeatReply"
+            },
+            "title": "Seats",
+            "type": "array"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CouncilStatus"
+          },
+          "subject_id": {
+            "format": "uuid",
+            "title": "Subject Id",
+            "type": "string"
+          },
+          "subject_version": {
+            "title": "Subject Version",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "scope",
+          "subject_id",
+          "subject_version",
+          "current",
+          "title",
+          "note",
+          "status",
+          "plan_failed",
+          "version",
+          "created_at",
+          "updated_at",
+          "seats",
+          "adopted"
+        ],
+        "title": "CouncilReply",
+        "type": "object"
+      },
+      "CouncilStart": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "default": "",
+            "maxLength": 1000,
+            "title": "Note",
+            "type": "string"
+          },
+          "seats": {
+            "items": {
+              "$ref": "#/components/schemas/Viewpoint"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Seats",
+            "type": "array"
+          },
+          "version": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "seats"
+        ],
+        "title": "CouncilStart",
+        "type": "object"
+      },
+      "CouncilStatus": {
+        "enum": [
+          "planning",
+          "ready",
+          "reviewing",
+          "done",
+          "stopped",
+          "adopted"
+        ],
+        "type": "string"
+      },
+      "CouncilSubject": {
+        "const": "research_draft",
+        "type": "string"
+      },
       "CreateAccount": {
         "additionalProperties": false,
         "properties": {
@@ -10281,6 +10553,17 @@
         ],
         "title": "DueReply",
         "type": "object"
+      },
+      "DutyStatus": {
+        "enum": [
+          "queued",
+          "running",
+          "waiting",
+          "failed",
+          "cancelled",
+          "done"
+        ],
+        "type": "string"
       },
       "Edit": {
         "additionalProperties": false,
@@ -16517,6 +16800,31 @@
         "type": "object"
       },
       "JsonValue": {},
+      "KeepLens": {
+        "additionalProperties": false,
+        "properties": {
+          "lens": {
+            "maxLength": 40,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Lens",
+            "type": "string"
+          },
+          "looks_at": {
+            "maxLength": 400,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Looks At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lens",
+          "looks_at"
+        ],
+        "title": "KeepLens",
+        "type": "object"
+      },
       "KeyResultBody": {
         "additionalProperties": false,
         "properties": {
@@ -16863,6 +17171,30 @@
           "updated_at"
         ],
         "title": "LayoutReply",
+        "type": "object"
+      },
+      "LensReply": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "lens": {
+            "title": "Lens",
+            "type": "string"
+          },
+          "looks_at": {
+            "title": "Looks At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "lens",
+          "looks_at"
+        ],
+        "title": "LensReply",
         "type": "object"
       },
       "LessonBody": {
@@ -21634,6 +21966,7 @@
           "research.notice",
           "connector.tools_changed",
           "learning.exam.due",
+          "review.done",
           "digest.ready"
         ],
         "type": "string"
@@ -21809,6 +22142,18 @@
               }
             ],
             "title": "Research Firing Id"
+          },
+          "review_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Id"
           },
           "task_id": {
             "anyOf": [
@@ -22255,6 +22600,54 @@
           "exists"
         ],
         "type": "string"
+      },
+      "OpinionReply": {
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "importance": {
+            "title": "Importance",
+            "type": "integer"
+          },
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "place": {
+            "title": "Place",
+            "type": "integer"
+          },
+          "problem": {
+            "title": "Problem",
+            "type": "string"
+          },
+          "quote": {
+            "title": "Quote",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          },
+          "suggestion": {
+            "title": "Suggestion",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "quote",
+          "start",
+          "end",
+          "problem",
+          "suggestion",
+          "importance",
+          "place"
+        ],
+        "title": "OpinionReply",
+        "type": "object"
       },
       "OrderBody": {
         "additionalProperties": false,
@@ -23823,6 +24216,40 @@
           "bots"
         ],
         "title": "PersonReply",
+        "type": "object"
+      },
+      "Picked": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "maximum": 99.0,
+            "minimum": 0.0,
+            "title": "Index",
+            "type": "integer"
+          },
+          "seat_id": {
+            "format": "uuid",
+            "title": "Seat Id",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "required": [
+          "seat_id",
+          "index"
+        ],
+        "title": "Picked",
         "type": "object"
       },
       "PinBody": {
@@ -28591,6 +29018,86 @@
         "title": "SearchReply",
         "type": "object"
       },
+      "SeatReply": {
+        "properties": {
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "lens": {
+            "title": "Lens",
+            "type": "string"
+          },
+          "looks_at": {
+            "title": "Looks At",
+            "type": "string"
+          },
+          "opinions": {
+            "items": {
+              "$ref": "#/components/schemas/OpinionReply"
+            },
+            "title": "Opinions",
+            "type": "array"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DutyStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "lens",
+          "looks_at",
+          "why",
+          "bot_id",
+          "status",
+          "started_at",
+          "ended_at",
+          "opinions"
+        ],
+        "title": "SeatReply",
+        "type": "object"
+      },
       "Seconds": {
         "maximum": 31622400.0,
         "minimum": 1.0,
@@ -30092,6 +30599,15 @@
         },
         "title": "StopRules",
         "type": "object"
+      },
+      "SubjectKind": {
+        "enum": [
+          "research_draft",
+          "learning_section",
+          "learning_visual",
+          "learning_question"
+        ],
+        "type": "string"
       },
       "Submission": {
         "additionalProperties": false,
@@ -33590,6 +34106,43 @@
           "created_at"
         ],
         "title": "VersionReply",
+        "type": "object"
+      },
+      "Viewpoint": {
+        "additionalProperties": false,
+        "properties": {
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "lens": {
+            "maxLength": 40,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Lens",
+            "type": "string"
+          },
+          "looks_at": {
+            "maxLength": 400,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Looks At",
+            "type": "string"
+          },
+          "why": {
+            "default": "",
+            "maxLength": 400,
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lens",
+          "looks_at",
+          "bot_id"
+        ],
+        "title": "Viewpoint",
         "type": "object"
       },
       "VisualAttempt": {
@@ -98402,6 +98955,900 @@
         "summary": "Set Subject Template",
         "tags": [
           "research"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/reviews": {
+      "get": {
+        "description": "The latest council on this content, and the viewpoints the owner kept.",
+        "operationId": "latest_review_v1_reviews_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "const": "research_draft",
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": true,
+            "schema": {
+              "title": "Scope",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "subject_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Subject Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CouncilPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Latest Review",
+        "tags": [
+          "reviews"
+        ]
+      },
+      "post": {
+        "description": "Open a council: a model reads the content and proposes who should look at what.",
+        "operationId": "convene_review_v1_reviews_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CouncilConvene"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CouncilReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Convene Review",
+        "tags": [
+          "reviews"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/reviews/lenses": {
+      "post": {
+        "description": "Keep a viewpoint for later. The same name replaces the earlier one.",
+        "operationId": "keep_lens_v1_reviews_lenses_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeepLens"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Keep Lens",
+        "tags": [
+          "reviews"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/reviews/lenses/{lens_id}": {
+      "delete": {
+        "operationId": "forget_lens_v1_reviews_lenses__lens_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lens_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Lens Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Forget Lens",
+        "tags": [
+          "reviews"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/reviews/{council_id}": {
+      "get": {
+        "operationId": "get_review_v1_reviews__council_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "council_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Council Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CouncilReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Get Review",
+        "tags": [
+          "reviews"
+        ]
+      }
+    },
+    "/v1/reviews/{council_id}/adopt": {
+      "post": {
+        "description": "Send what the owner ticked back to the author. Recording it and sending it is one step.",
+        "operationId": "adopt_review_v1_reviews__council_id__adopt_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "council_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Council Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CouncilAdopt"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CouncilReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Adopt Review",
+        "tags": [
+          "reviews"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/reviews/{council_id}/replan": {
+      "post": {
+        "description": "Propose other viewpoints, with the owner's words in mind.",
+        "operationId": "replan_review_v1_reviews__council_id__replan_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "council_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Council Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CouncilReplan"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CouncilReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Replan Review",
+        "tags": [
+          "reviews"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/reviews/{council_id}/seats/{seat_id}/retry": {
+      "post": {
+        "operationId": "retry_review_seat_v1_reviews__council_id__seats__seat_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "council_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Council Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "seat_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Seat Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CouncilReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Retry Review Seat",
+        "tags": [
+          "reviews"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/reviews/{council_id}/start": {
+      "post": {
+        "description": "The owner's final list of viewpoints; each one becomes a separate, read-only task.",
+        "operationId": "start_review_v1_reviews__council_id__start_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "council_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Council Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CouncilStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CouncilReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Start Review",
+        "tags": [
+          "reviews"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/reviews/{council_id}/stop": {
+      "post": {
+        "description": "Finished opinions stay and can still be adopted.",
+        "operationId": "stop_review_v1_reviews__council_id__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "council_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Council Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CouncilChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CouncilReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Stop Review",
+        "tags": [
+          "reviews"
         ],
         "x-mantle-idempotent": false
       }

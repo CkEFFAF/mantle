@@ -21,7 +21,7 @@ from mantle.substrate.database import Database
 from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
 from mantle.substrate.device_access_protocol import FolderGrant
 from mantle.substrate.duties_fakes import InMemoryDutyStore
-from mantle.substrate.duties_protocol import DutyConflict, DutyTask
+from mantle.substrate.duties_protocol import OPINION, DutyConflict, DutyTask
 from mantle.substrate.events_fakes import InMemoryEventLog
 from sim.duty_agent import DutyAgent
 
@@ -368,3 +368,40 @@ async def test_visual_submit_fences_late_results_and_never_falls_back_to_text(mo
         await s.run(task)
     assert checks == (1 if revoked else 3)
     assert not s.app.state.duty_turns
+
+
+async def test_a_council_seat_runs_when_the_owner_named_the_bot_unless_it_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """0018 §4: starting a council answers "may this agent run?". It never overrules a refusal."""
+    s = Scenario(monkeypatch)
+    await s.grant()
+    lease = s.app.state.device_ids()
+    task = DutyTask(
+        s.app.state.device_ids(),
+        BOT,
+        OPINION,
+        {"project": f"user:{OWNER}/project:lab"},
+        {"content": "Compare neighbors."},
+        s.clock.now(),
+    )
+    s.tasks._save(ME, task)
+    task = await s.tasks.claim(ME, task.id, lease, s.clock.now())
+    opinion = {"quote": "neighbors", "problem": "p", "suggestion": "s", "importance": 2}
+
+    async def script(run: UUID, epoch: int) -> JsonObject:
+        listed = await duty_acp.dispatch_duty_call(
+            s.app, OWNER, DEVICE, run, epoch, "mantle.tools", {}
+        )
+        assert listed is not None and json.loads(listed.content) == []  # Reading only.
+        return {"opinions": [opinion]}
+
+    device = DutyAgent(script)
+    s.app.state.device_links = device
+    rule = {"class": "agent.elevate", "decision": "deny", "device": str(DEVICE)}
+    s.bot = replace(s.bot, permission_mode={"preset": "custom", "rules": [rule]})
+    with pytest.raises(PermissionError):
+        await s.run(task)
+    assert not device.runs
+    s.bot = replace(s.bot, permission_mode={"preset": "ask_for_risky"})
+    assert await s.run(task) == {"opinions": [opinion]}

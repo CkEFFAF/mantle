@@ -57,7 +57,7 @@ function noticesPaint() {
 // How a notice reads, where it leads and how the list looks load with the first one (notices.js, 0015 §5.3).
 let noticeWait=null, noticeKit=null;
 const noticeView=()=>noticeWait ??= import('/studio/notices.js?v=__NOTICES_TAG__')
-  .then(m=>noticeKit=m.mountNotices({LIVE,S,WS,BOT,API,esc,av,toast,hhmm,convId,sideGo,spaceOfScope,researchId,liveInbox,noticesPaint,closeXm:()=>{ if (S.xmWin) { S.xmWin=null; renderXm() } }}))
+  .then(m=>noticeKit=m.mountNotices({LIVE,S,WS,BOT,API,esc,av,toast,hhmm,convId,sideGo,spaceOfScope,researchId,liveInbox,noticesPaint,openDraft:openDraftWindow,closeXm:()=>{ if (S.xmWin) { S.xmWin=null; renderXm() } }}))
   .catch(()=>{noticeWait=null});
 LIVE.taskItems = taskItems;
 document.addEventListener('click',e=>{ const b=e.target.closest?.('[data-task-go]'); if (b) void noticeView().then(()=>{ if (!noticeKit) toast('没有打开，请重试'); else if (noticeKit.task(b.dataset.taskGo)) desk?.windows.close('tasks') }) });
@@ -153,6 +153,7 @@ async function liveNoticesResolve(p,i) {
     noticesPaint();
     if (p.open && i===0) location.hash = p.open;
     if (p.go && i===0) return noticeKit.go(p.go);
+    if (p.review && i===0) return noticeKit.review(p.review);
     if (!p.firing || project===noticeProject) toast(p.acts[i][2]);
   } catch (err) {
     if (!p.firing || project===noticeProject)

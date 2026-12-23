@@ -24,6 +24,7 @@ async def schedule_notice(
         "research",
         "connector",
         "learning",
+        "review",
     ],
     target: UUID,
     event_id: int | None = None,

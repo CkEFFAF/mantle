@@ -1,7 +1,7 @@
 /* RS-3. What the research library shows: the list, one entry with its links, and the forms. Text comes
  * from people and Bots, so Markdown is escaped first and only a fixed set of marks becomes elements. */
 export function mountLibrary(h) {
-const {API,LIVE,S,libraryChip:chip,libraryTitle:titleOf,esc,ic,hlq,uiState,toast,researchId,libraryKinds,libraryStates,libraryChecks,libraryTypes,libraryCurrent,
+const {API,LIVE,S,av,libraryChip:chip,libraryTitle:titleOf,esc,ic,hlq,uiState,toast,researchId,libraryKinds,libraryStates,libraryChecks,libraryTypes,libraryCurrent,
   libraryKey,libraryDoc,libraryRead,libraryFetch,libraryPaint} = h;
 document.head.append(Object.assign(document.createElement('link'),{rel:'stylesheet',href:'/studio/library-view.css?v=__KB_CSS__'}));
 const groups = [
@@ -62,7 +62,7 @@ async function openDraft(state,id) {
 function draftView(state,c) {
   const p = c.proposal, off = !p || c.busy || c.done ? 'disabled' : '', name = author(c);
   return `<div class="xdoc"><div class="xcrumb small muted">${esc(name)} 起草${c.created_at?' · ' + when(c.created_at):''}</div>
-    <div class="xhead"><h2>${esc(c.title || '文档草稿')}</h2>${p?`<span class="pill2">${p.kind==='manual'?'实验手册':'领域文档'}</span>`:''}</div>
+    <div class="xhead"><h2>${esc(c.title || '文档草稿')}</h2>${p?`<span class="pill2">${p.kind==='manual'?'实验手册':'领域文档'}</span>`:''}${state.alone || !p || c.done?'':`<button class="btn sm2" data-kb="council" data-id="${c.id}" style="margin-left:auto" title="请几个 Bot 从不同视角提意见">${ic('users',14)}审议院</button>`}</div>
     <div class="kbdo">${state.alone || state.rows.size?'':`<button class="btn sm2" data-kb="undraft">返回</button>`}
     <button class="btn primary sm2" data-kb="keep" data-id="${c.id}" ${off}>${c.busy==='keep'?'正在保存…':'存进研究库'}</button>
     <button class="btn sm2" data-kb="back" data-id="${c.id}" aria-expanded="${!!c.back}" ${off}>${ic('pen',14)}退回修改</button>
@@ -118,11 +118,32 @@ document.addEventListener('submit',e => {
   e.preventDefault(); void decideDraft(draftHost(f),f.dataset.draftBack,'back');
 });
 let window1 = null;
+LIVE.council = () => window1?.council?.council();
 const draftHost = el => window1?.box?.contains(el) ? window1 : h.library();
 function draftPaint(state) {
   const c = state.drafts[0], body = state.box.querySelector('.kbwb'), at = body.scrollTop, box = body.querySelector('textarea'), focus = box && box===document.activeElement && [box.selectionStart,box.selectionEnd];
   body.innerHTML = draftView(state,c); body.scrollTop = at;
   if (focus) { const next = body.querySelector('textarea'); next?.focus(); next?.setSelectionRange(...focus) }
+  state.box.querySelector('[data-kb=council]').hidden = !c.proposal || c.done && !state.council;
+  state.council?.repaint();
+}
+// Several Bots read the draft from different sides; what the owner ticks goes back to the author (0018).
+let hall = null;
+async function council(state) {
+  const c = state.drafts[0], tab = state.box.querySelector('[data-kb=council]');
+  if (state.council) { state.council.close(); state.council = null }
+  else if (c.proposal && !state.opening) {
+    state.opening = true;
+    try {
+      hall ??= import('/studio/review-council.js?v=__COUNCIL_TAG__').then(m => m.mountCouncil({LIVE,API,av,esc,ic,uiState,toast}));
+      const room = await hall;
+      if (!state.box.isConnected) return;
+      state.council = room.open({box:state.box,text:() => state.box.querySelector('.kbmd'),kind:'research_draft',scope:state.scope,id:c.id,version:c.version,author:c.bot_id,
+        sent() { state.close(); if (h.library()?.scope===state.scope && libraryCurrent(h.library())) void libraryFetch(state.scope,null); LIVE.draftsChanged?.() }});
+    } catch { hall = null; toast('审议院没有打开，请重试') } finally { state.opening = false }
+  }
+  tab.setAttribute('aria-pressed',!!state.council);
+  state.fit?.();
 }
 /* `what`: keep decides at once and opens only if that fails, back opens with the form for the owner's words. */
 async function draftWindow(scope,id,what,movable) {
@@ -133,22 +154,24 @@ async function draftWindow(scope,id,what,movable) {
   }
   window1?.close();
   const box = state.box = Object.assign(document.createElement('section'),{className:'kbwin',tabIndex:-1,innerHTML:
-    `<header tabindex="0" title="按住拖动"><b>文档草稿</b><button type="button" class="iconbtn" data-kb="close" aria-label="关闭">${ic('x',16)}</button></header><div class="kbwb scroll"></div>`});
+    `<header tabindex="0" title="按住拖动"><b>文档草稿</b><button type="button" class="btn sm2" data-kb="council" aria-pressed="false" title="请几个 Bot 从不同视角提意见" hidden>${ic('users',14)}审议院</button><button type="button" class="iconbtn" data-kb="close" aria-label="关闭">${ic('x',16)}</button></header><div class="kbwb scroll"></div>`});
   box.setAttribute('role','dialog'); box.setAttribute('aria-label','文档草稿');
-  state.close = () => { box.remove(); if (window1===state) window1 = null };
+  state.close = () => { state.council?.close(); box.remove(); if (window1===state) window1 = null };
   window1 = state;
   document.body.append(box);
   const put = movable(box,'header',() => {});
-  if (innerWidth>760) put((innerWidth - box.offsetWidth) / 2,(innerHeight - box.offsetHeight) / 2);
+  // Wider with the council beside the text, so it is placed again; a size set by hand is let go.
+  (state.fit = () => { box.style.width = box.style.height = ''; if (innerWidth>760) put((innerWidth - box.offsetWidth) / 2,(innerHeight - box.offsetHeight) / 2) })();
   box.addEventListener('click',e => {
     const b = e.target.closest('button[data-kb]');
-    if (b?.dataset.kb==='close') state.close(); else if (b) act(b,state);
+    if (b?.dataset.kb==='close') state.close(); else if (b?.dataset.kb==='council') void council(state); else if (b) act(b,state);
   });
   box.addEventListener('keydown',e => { if (e.key==='Escape') { e.stopPropagation(); state.close() } });
   if (what==='back') state.drafts[0].back = true;
   draftPaint(state); box.focus({preventScroll:true});
   await openDraft(state,id);
   if (what==='back') document.getElementById('kb-back-' + id)?.focus();
+  if (what==='council') await council(state);
 }
 function list(state) {
   if (state.error) return '';
@@ -419,6 +442,7 @@ function act(button,state,row) {
   if (kb==='draft') return void openDraft(state,id);
   if (kb==='keep' || kb==='drop') return void decideDraft(state,id,kb);
   if (kb==='back') return toggleBack(state,id);
+  if (kb==='council') return void h.draftWindow(state.scope,id,'council').catch(() => toast('审议院没有打开，请重试'));
   if (kb==='undraft') { state.selected = null; return libraryPaint() }
   if (kb==='only') { only = id; return libraryPaint() }
   if (kb==='new') return void create(state,id);

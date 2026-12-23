@@ -36,6 +36,8 @@ class Plan:
     budget: int | None = None
     guidance: tuple[Skill, ...] = ()
     workspace: str | None = None
+    place: str | None = None
+    """The project the material belongs to, when that is not where the bot lives."""
 
 
 type DeviceCall = Callable[[TenantContext, Bot, DutyTask, str], Awaitable[JsonObject]]
@@ -104,7 +106,7 @@ class DutyRunner:
             (Message("system", instruction), Message("user", data, trust="untrusted")),
             bot_profiles=bot.model_profiles,
             bot_id=bot.id,
-            scope_id=plan.project or bot.scope_id,
+            scope_id=plan.project or plan.place or bot.scope_id,
             task_id=task.id,
             response_format="json_object",
             max_output_tokens=plan.max_output,

@@ -122,7 +122,7 @@ forbidden_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.gateway", "mantle.bench", "mantle.evals",
-    "mantle.workspaces", "mantle.daily", "mantle.learning", "mantle.research",
+    "mantle.workspaces", "mantle.daily", "mantle.learning", "mantle.research", "mantle.review",
 ]
 
 [[tool.importlinter.contracts]]
@@ -138,7 +138,7 @@ modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.evals",
-    "mantle.workspaces", "mantle.daily", "mantle.learning", "mantle.research",
+    "mantle.workspaces", "mantle.daily", "mantle.learning", "mantle.research", "mantle.review",
 ]
 
 [[tool.importlinter.contracts]]
@@ -148,7 +148,7 @@ source_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.bench", "mantle.evals",
-    "mantle.workspaces", "mantle.daily", "mantle.learning", "mantle.research",
+    "mantle.workspaces", "mantle.daily", "mantle.learning", "mantle.research", "mantle.review",
 ]
 forbidden_modules = ["mantle.substrate"]
 ignore_imports = [
@@ -223,6 +223,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.research_records_protocol",
     "mantle.** -> mantle.substrate.research_code_protocol",
     "mantle.** -> mantle.substrate.handoff_documents_protocol",
+    "mantle.** -> mantle.substrate.reviews_protocol",
     "mantle.** -> mantle.substrate.device_notes_protocol",
     "mantle.** -> mantle.substrate.research_results_protocol",
     "mantle.** -> mantle.substrate.research_lookup_protocol",
@@ -249,7 +250,7 @@ source_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.bench", "mantle.evals",
-    "mantle.workspaces", "mantle.daily", "mantle.learning", "mantle.research",
+    "mantle.workspaces", "mantle.daily", "mantle.learning", "mantle.research", "mantle.review",
 ]
 forbidden_modules = ["mantle.gateway"]
 

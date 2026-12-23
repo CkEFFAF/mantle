@@ -34,7 +34,7 @@ from .duties_protocol import (
     verify_lease,
 )
 from .jobs import PostgresJobQueue
-from .jobs_protocol import JobDraft
+from .jobs_protocol import JobDraft, Lane
 from .protocol import UnitOfWork
 from .registry import tenant_query
 from .research_changes import ResearchChanges
@@ -174,7 +174,13 @@ async def _reserve(
 
 
 async def _enqueue_task(
-    database: Database, ctx: TenantContext, unit: DatabaseUnitOfWork, task: DutyTask
+    database: Database,
+    ctx: TenantContext,
+    unit: DatabaseUnitOfWork,
+    task: DutyTask,
+    *,
+    kind: str = DUTY_RUN,
+    lane: Lane = "background",
 ) -> None:
     conn = unit.connection_for(database, ctx)
     try:
@@ -196,10 +202,10 @@ async def _enqueue_task(
         raise DutyConflict from None
     await PostgresJobQueue(database).enqueue(
         JobDraft(
-            "background",
-            DUTY_RUN,
+            lane,
+            kind,
             task.created_at,
-            f"duty.run:{task.id}",
+            f"{kind}:{task.id}",
             ctx.user_id,
             {"task_id": str(task.id)},
         ),

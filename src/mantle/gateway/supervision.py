@@ -3,7 +3,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
@@ -145,6 +145,7 @@ from .readiness import DatabaseProvider
 from .report_jobs import ReportWake, follow_reports
 from .research_context import ResearchSources
 from .research_tools import project_tools
+from .review_jobs import plan_worker, review_worker
 from .routes.daily import build_inbox
 from .routes.learning import bot_callables as learning_callables
 from .routes.learning_content import content_callables
@@ -1211,13 +1212,15 @@ async def run_supervision(app: FastAPI, config: Settings) -> AsyncIterator[None]
             with suppress(TimeoutError):
                 await asyncio.wait_for(wake.wait(), POLL_INTERVAL)
 
-    async def follow_duties() -> None:
+    async def follow_duties(
+        build: Callable[[FastAPI, Database], Worker] = duty_worker,
+    ) -> None:
         worker: Worker | None = None
         while True:
             try:
                 database = await provider.get()
                 if worker is None and database is not None and await database.schema_ready():
-                    worker = duty_worker(app, database)
+                    worker = build(app, database)
                 if worker is not None and await worker.run_once():
                     continue
             except* CONNECTION_ERRORS:
@@ -1257,6 +1260,8 @@ async def run_supervision(app: FastAPI, config: Settings) -> AsyncIterator[None]
     followers = [routes, runs, asyncio.create_task(follow_reports(app), name="mantle-reports")]
     if getattr(app.state, "run_bots", True):
         followers.append(asyncio.create_task(follow_duties(), name="mantle-duties"))
+        followers.append(asyncio.create_task(follow_duties(plan_worker), name="mantle-councils"))
+        followers.append(asyncio.create_task(follow_duties(review_worker), name="mantle-reviews"))
     followers.append(
         asyncio.create_task(
             follow_papers(app, lambda db: RouterCaller(process_router(app, db))),

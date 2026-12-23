@@ -29,6 +29,7 @@ type NoticeKind = Literal[
     "research.notice",
     "connector.tools_changed",
     "learning.exam.due",
+    "review.done",
     "digest.ready",
 ]
 type Change = Literal["read", "unread", "snooze", "resume"]
@@ -98,6 +99,7 @@ class NoticeSource(Model):
     research_firing_id: UUID | None = None
     connector_change_id: UUID | None = None
     exam_plan_id: UUID | None = None
+    review_id: UUID | None = None
     event_id: int | None = None
 
 
@@ -151,6 +153,7 @@ class Intent(Model):
             or self.source.research_firing_id
             or self.source.connector_change_id
             or self.source.exam_plan_id
+            or self.source.review_id
             or self.source.digest_id
         )
         if target is None:
