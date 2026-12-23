@@ -445,6 +445,8 @@ TENANT_TASK_QUERIES = {
         "check_lease",
         "steer",
         "take_steering",
+        "owner_waits",
+        "work_in",
     )
 }
 # The fake/PostgreSQL cases for these methods live in test_bot_store.py.
@@ -468,6 +470,7 @@ TENANT_DEVICE_ACCESS_QUERIES = {
         "agent_request",
         "close_agent_requests",
         "expire",
+        "withdraw",
         "approvals",
         "get",
         "decide",

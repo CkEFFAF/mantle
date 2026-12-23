@@ -248,6 +248,35 @@ async def test_an_acp_agent_runs_in_an_allowed_folder(ops: Operations, tmp_path:
     assert missing.value.code == "not_found"
 
 
+async def test_a_cancelled_agent_turn_names_its_session_and_ends_in_order(
+    ops: Operations, tmp_path: Path
+) -> None:
+    from mantle_device.acp import set_agent
+
+    set_agent(
+        ops.directory,
+        "fake",
+        [sys.executable, str(Path(__file__).with_name("fake_acp_agent.py"))],
+    )
+    opened = asyncio.Event()
+
+    async def collect(level: str, message: str) -> None:
+        if json.loads(message) == {"acp": "session", "id": "s-1"}:
+            opened.set()
+
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    args = {"agent": "fake", "cwd": str(work), "allowed_root": str(work), "prompt": "hold"}
+    turn = asyncio.create_task(ops.run("agent.run", args, collect))
+    await asyncio.wait_for(opened.wait(), 10)
+    await asyncio.sleep(0.2)
+    turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    # The agent was asked to stop and could write its session down before it ended.
+    assert (work / "saved").read_text() == "s-1"
+
+
 async def test_a_research_chat_reaches_the_agent_as_environment(
     ops: Operations, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

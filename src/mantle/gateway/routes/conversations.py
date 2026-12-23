@@ -21,6 +21,7 @@ from mantle.core.trust import content_trust, recorded_origin
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.conversations_protocol import (
+    NEW_TOPIC,
     USER_BLOCKS,
     Conversation,
     ConversationArchived,
@@ -136,6 +137,18 @@ class ActivityReply(BaseModel):
     updated_at: datetime
 
 
+class ChatWorkReply(BaseModel):
+    """What a bot is doing in the chat, and the messages it has not read yet (0017 §5)."""
+
+    task_id: UUID
+    bot_id: UUID
+    title: str
+    status: TaskStatus
+    waiting_on: WaitingOn | None
+    run_id: UUID | None
+    unread: list[UUID]
+
+
 class WrittenMemoryReply(BaseModel):
     """A memory learned in the chat, without its text (0016 §5)."""
 
@@ -194,6 +207,8 @@ class PostMessage(BaseModel):
     reply_to: UUID | None = None
     thread_id: UUID | None = None
     task_id: UUID | None = None
+    new_topic: bool = False
+    """Start something separate instead of adding to the work under way."""
 
 
 class EditMessage(BaseModel):
@@ -491,6 +506,39 @@ async def list_activity(
 
 
 @router.get(
+    "/v1/conversations/{conversation_id}/work",
+    response_model=list[ChatWorkReply],
+    openapi_extra=_READ,
+    responses=_ERRORS,
+)
+async def list_work(
+    conversation_id: UUID, response: Response, principal: CurrentPrincipal, stores: Stores
+) -> list[ChatWorkReply]:
+    """Unfinished work, oldest first. Browser sessions only, like the activity."""
+    response.headers["Cache-Control"] = "no-store"
+    tenant = principal.tenant()
+    if (
+        principal.kind is not PrincipalKind.SESSION
+        or await stores.store.get(tenant, conversation_id) is None
+    ):
+        _not_found()
+    events = PostgresEventLog(stores.database, stores.clock)
+    rows = await PostgresTaskStore(stores.database, events).work_in(tenant, conversation_id)
+    return [
+        ChatWorkReply(
+            task_id=row.task.id,
+            bot_id=row.task.bot_id,
+            title=row.task.title,
+            status=row.task.status,
+            waiting_on=row.task.waiting_on,
+            run_id=row.run_id,
+            unread=list(row.unread),
+        )
+        for row in rows
+    ]
+
+
+@router.get(
     "/v1/conversations/{conversation_id}/memories",
     response_model=list[WrittenMemoryReply],
     openapi_extra=_READ,
@@ -568,6 +616,8 @@ async def post_message(
 
     async def post(work: UnitOfWork | None) -> WriteResponse:
         trust, provenance = principal.content_source()
+        if body.new_topic:
+            provenance = {**provenance, NEW_TOPIC: True}
         draft = MessageDraft(
             stores.ids(),
             conversation_id,

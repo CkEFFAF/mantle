@@ -35,6 +35,11 @@ const CSS = `
 .mem .mm{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)} .mem .mm span:first-child{flex:1;min-width:0}
 .mem .mm button{color:var(--accent);padding:2px 4px}
 .mem textarea{width:100%;min-height:64px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:inherit;font:inherit;resize:vertical}
+.cvsent{align-self:flex-end;margin-top:2px;font-size:11.5px;color:var(--muted)}
+#askWork{display:flex;flex-direction:column;gap:2px;margin:0 12px 6px;padding:4px 6px 4px 12px;border-radius:12px;background:var(--gray-soft);font-size:12.5px} #askWork[hidden]{display:none}
+#askWork>div{display:flex;align-items:center;gap:8px;min-width:0;min-height:28px} #askWork p{flex:1;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #askWork p small{color:var(--muted);font-size:inherit}
+#askWork i{flex:none;width:7px;height:7px;border-radius:50%;background:var(--accent)} #askWork i.wait{background:var(--muted)} @media (prefers-reduced-motion:no-preference){#askWork i:not(.wait){animation:cvwork 1.4s ease-in-out infinite}} @keyframes cvwork{50%{opacity:.3}}
+#askWork button{flex:none} #askWork .apart{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:8px;color:var(--muted)} #askWork .apart:hover{color:var(--fg)} #askWork .apart[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-ink)}
 .cnote{margin:0;text-align:center;font-size:12px;color:var(--muted)}
 `;
 export function mount({ LIVE, S, API, BOT, av, esc, ic, hhmm, textOf, msgHtml }) {
@@ -49,9 +54,59 @@ const cssId = id => window.CSS.escape(id);
 // 两份动态一起取；取不到时对话照常显示，只是没有标识。
 async function load(id) {
   const get = part => API.get(`/v1/conversations/${id}/${part}`).catch(() => []);
-  const [acts, mems] = await Promise.all([get('activity'), get('memories')]);
+  const [acts, mems, now] = await Promise.all([get('activity'), get('memories'), get('work')]);
+  took(id, now);
   return { acts, mems };
 }
+// 正在做的事（0017 §5）：输入框上方一行，写谁在做什么，可以停下，也可以另开一件事。
+// 你在它工作时说的话，在消息下面写明它看到了没有。
+const WORK = new Map(), HEARD = new Map(), APART = new Set(), STOPPING = new Set();
+let workTimer = 0;
+const chatNow = () => S.asst && S.atab === 'chat' && LIVE.chatId?.() || '';
+function took(id, rows) {
+  const was = JSON.stringify(WORK.get(id));
+  WORK.set(id, rows);
+  const waits = new Set(rows.flatMap(w => w.unread));
+  for (const key of waits) HEARD.set(key, false);
+  for (const [key, heard] of HEARD) if (!heard && !waits.has(key)) HEARD.set(key, true);
+  for (const run of STOPPING) if (!rows.some(w => w.run_id === run && w.status === 'running')) STOPPING.delete(run);
+  if (!rows.some(w => w.status !== 'waiting')) APART.delete(id);
+  strip();
+  return was !== JSON.stringify(rows);
+}
+const sent = m => `<small class="cvsent" role="status">${HEARD.get(m.id) ? '已送达' : '等这一步做完'}</small>`;
+function strip() {
+  const id = chatNow(), rows = (WORK.get(id) || []).filter(w => LIVE.keyOf[w.bot_id] && (w.status !== 'waiting' || w.waiting_on === 'device')), form = document.getElementById('composer');
+  let box = document.getElementById('askWork');
+  if (!box) { if (!rows.length || !form) return; box = Object.assign(document.createElement('div'), { id: 'askWork' }); box.setAttribute('role', 'region'); box.setAttribute('aria-label', '正在做'); form.before(box) }
+  const html = rows.slice(0, 3).map(w => `<div><i class="${w.status === 'running' ? '' : 'wait'}"></i><p title="${esc(w.title)}">${esc(nameOf(w.bot_id))} ${w.status === 'running' ? '正在做' : w.status === 'queued' ? '排队中' : '等设备上线'} <small>${esc(w.title)}</small></p>${
+    w.status === 'running' && w.run_id ? `<button type="button" class="btn sm2" data-work-stop="${esc(w.run_id)}"${STOPPING.has(w.run_id) ? ' disabled' : ''}>${STOPPING.has(w.run_id) ? '正在停…' : '停止'}</button>` : ''}</div>`).join('')
+    + (rows.length ? `<div><p><small>${rows.length > 3 ? `还有 ${rows.length - 3} 件。` : ''}${APART.has(id) ? '下一条消息会单独开始，不影响正在做的事' : '直接说话，会加进正在做的事'}</small></p><button type="button" class="apart" data-work-apart aria-pressed="${APART.has(id)}">${ic('plus', 12)}另开一件事</button></div>` : '');
+  box.hidden = !rows.length;
+  if (box.dataset.html !== html) {
+    const held = box.contains(document.activeElement) && document.activeElement.matches('[data-work-apart]');
+    box.innerHTML = html; box.dataset.html = html;
+    if (held) box.querySelector('[data-work-apart]')?.focus();
+  }
+  clearTimeout(workTimer);
+  if (rows.length) workTimer = setTimeout(async () => {
+    if (id !== chatNow() || document.visibilityState !== 'visible') return void (workTimer = setTimeout(strip, 2500));
+    const now = await API.get(`/v1/conversations/${id}/work`).catch(() => null);
+    // 状态变了，对话里多半也有新内容。
+    if (now ? took(id, now) : (strip(), false)) LIVE.reload?.();
+  }, 2500);
+}
+// 发送时取走「另开一件事」；发出后恢复。
+const apart = id => APART.has(id) ? { new_topic: true } : {};
+const sentOff = id => { APART.delete(id); strip() };
+document.addEventListener('click', async e => {
+  const stop = e.target.closest('[data-work-stop]');
+  if (e.target.closest('[data-work-apart]')) { const id = chatNow(); if (!APART.delete(id)) APART.add(id); strip(); if (APART.has(id)) document.getElementById('ask')?.focus() }
+  if (!stop) return;
+  const run = stop.dataset.workStop;
+  STOPPING.add(run); strip();
+  try { await API.post(`/v1/runs/${run}/interrupt`) } catch (error) { STOPPING.delete(run); strip(); if (error.status !== 404) LIVE.toast?.('没有停下，请重试') }
+});
 const pairOf = a => [a.from_bot_id, a.bot_id].sort().join('|');
 // 一条标识 { id, key, tasks: [{ a, log }] } 或 { id, key, mems }；key 相同且紧挨着的合并。
 function chatItems(rows, { acts, mems }, show) {
@@ -69,6 +124,7 @@ function chatItems(rows, { acts, mems }, show) {
   for (const m of rows) {
     if (m.author_kind === 'bot' && m.author_name) NAMES.set(m.author_id, m.author_name);
     const entry = tasks.get(m.task_id), text = textOf(m), item = show(m);
+    if (HEARD.has(m.id)) item.sent = sent(m);
     if (asksFor(m)) {
       asked.set(m.id, item);
       add(m.created_at, { mark: { id: m.id, key: 'ask:' + m.author_id, asks: [item] } });
@@ -80,7 +136,8 @@ function chatItems(rows, { acts, mems }, show) {
     SAID.set(m.id, [m.author_name || (m.author_kind === 'user' ? '你' : nameOf(m.author_id)), text]);
     if (entry && m.id === entry.a.message_id) continue;
     if (m.author_kind === 'system' && m.content?.[0]?.type === 'notice') {
-      if (!entry) add(m.created_at, { note: text });
+      // Going on after your answer or approval needs no line of its own.
+      if (!entry && m.content[0].kind !== 'wake') add(m.created_at, { note: text });
       continue;
     }
     entry?.log.push(item);
@@ -104,7 +161,7 @@ const lapsed = m => /^Approval expired/.test(m.told || '');
 // [字, 样式]：等你批准 / 已允许 / 未允许 / 已过期
 function askState(m) {
   const answer = askBlock(m).answered;
-  return lapsed(m) ? ['已过期', 'no'] : !answer ? ['等你批准', 'warn'] : answer === 'deny' ? ['未允许', 'no'] : ['已允许', 'ok'];
+  return lapsed(m) ? [/said something first/.test(m.told) ? '已搁置' : '已过期', 'no'] : !answer ? ['等你批准', 'warn'] : answer === 'deny' ? ['未允许', 'no'] : ['已允许', 'ok'];
 }
 const asker = m => m.name || nameOf(m.raw.author_id);
 // 说法由 chat-asks.js 提供，它读懂服务端的英文提示；没到之前先写概括。
@@ -116,7 +173,7 @@ function askMark(asks) {
   const open = asks.filter(m => askState(m)[1] === 'warn'), last = open[0] || asks.at(-1), states = asks.map(askState);
   const same = states.every(s => s[0] === states[0][0]), count = text => states.filter(s => s[0] === text).length;
   const [text, tone] = open.length ? [open.length > 1 ? `${open.length} 个等你批准` : '等你批准', 'warn'] : same ? states[0]
-    : [['已允许', '未允许', '已过期'].filter(count).map(t => `${t} ${count(t)}`).join('，'), 'no'];
+    : [['已允许', '未允许', '已搁置', '已过期'].filter(count).map(t => `${t} ${count(t)}`).join('，'), 'no'];
   return [askText(last) + (asks.length > 1 ? ` 等 ${asks.length} 个请求` : ''), text, tone];
 }
 function markText({ tasks, mems, asks }) {
@@ -309,5 +366,5 @@ document.addEventListener('keydown', e => {
   e.preventDefault(); e.stopPropagation(); close(true);
 }, true);
 
-return { load, chatItems, wakeHtml, open };
+return { load, chatItems, wakeHtml, open, strip, apart, sentOff };
 }

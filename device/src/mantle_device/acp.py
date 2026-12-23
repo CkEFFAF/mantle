@@ -37,6 +37,7 @@ KNOWN_AGENTS: dict[str, list[str]] = {
 }
 
 PERMISSION_WAIT_S = 900.0
+CANCEL_WAIT_S = 5.0
 UNKNOWN_LIMIT = 15
 """Polls without an approval on the server before the device declines on its own."""
 
@@ -462,19 +463,30 @@ async def run_agent(
                 if fallback_brief is not None:
                     brief = fallback_brief
             await choose(client, session, opened, model, effort)
+            # Known before the turn ends, so a turn cut short can go on in the same session.
+            await emit("info", json.dumps({"acp": "session", "id": session}))
+            turn: asyncio.Task[Any] | None = None
             try:
                 content = handoff.enter_context(
                     brief_prompt(cwd, inside, prompt, brief, via_file=via_file)
                 )
-                finished = await client.request(
-                    "session/prompt",
-                    {"sessionId": session, "prompt": [{"type": "text", "text": content}]},
+                turn = asyncio.create_task(
+                    client.request(
+                        "session/prompt",
+                        {"sessionId": session, "prompt": [{"type": "text", "text": content}]},
+                    )
                 )
+                finished = await asyncio.shield(turn)
             except asyncio.CancelledError:
                 with suppress(TimeoutError, OSError, AgentError):
                     await asyncio.wait_for(
                         client.notify("session/cancel", {"sessionId": session}), 1
                     )
+                if turn is not None:
+                    # The agent answers a cancelled turn once it has written its session down.
+                    await asyncio.wait({turn}, timeout=CANCEL_WAIT_S)
+                    turn.cancel()
+                    await asyncio.gather(turn, return_exceptions=True)
                 raise
     except TimeoutError:
         raise AgentError("timeout", "The agent did not finish in time") from None

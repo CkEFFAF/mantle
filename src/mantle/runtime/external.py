@@ -13,7 +13,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, replace
 from datetime import timedelta
@@ -27,6 +27,7 @@ from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, external_text, origin
 from mantle.substrate.agents_protocol import AgentMissing, AgentStore
+from mantle.substrate.bots_protocol import Bot
 from mantle.substrate.device_access_protocol import (
     AGENT_PERMISSION,
     ApprovalDraft,
@@ -50,6 +51,7 @@ from mantle.substrate.tasks_protocol import (
 )
 
 from .agent import (
+    STEER_POLL_S,
     AgentRuntime,
     History,
     ReadExternal,
@@ -57,6 +59,7 @@ from .agent import (
     RunHandle,
     RunPromptUnavailable,
     connector_in_progress,
+    owner_spoke,
     tainted_sources,
 )
 from .agent_connectors import UNAVAILABLE
@@ -79,8 +82,27 @@ AGENT_TIMEOUT_S = 3600.0
 _SESSION = "acp_session"
 _PENDING_SESSION = "acp_pending_session"
 _DONE = object()
+
+
+@dataclass(frozen=True, slots=True)
+class _Told:
+    """The owner said something, or asked to stop, while the agent works."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Opened:
+    """The agent's session, known before its turn ends."""
+
+    session: str
+
+
+_STEER_NOTE = "The user said this while you were working, so your last turn was cut short."
+
+
 _SENT = "acp_sent_ids"
 _BOT_VERSION = "acp_bot_version"
+_STEERED = "acp_steered"
+"""The user's messages that ended the agent's last turn; its next one starts with them."""
 _PLACE = "acp_place"
 """Device and folder of a session the user moved with ``@``; absent for the bot's own."""
 _MAX_SENT = 1024
@@ -213,6 +235,23 @@ class ExternalRuntime:
         with suppress(RunNotFound, TaskConflict, TaskNotFound):
             await self._service.move(handle.tenant, handle.task.id, change, lease=handle.run)
 
+    async def _told(self, handle: RunHandle) -> tuple[bool, list[str]]:
+        """Take what was said since: whether to stop, and the ids of the messages."""
+        taken = await self._tasks.take_steering(
+            handle.tenant, handle.run.id, self._clock.now(), lease=handle.run
+        )
+        stop = any(item.kind == "interrupt" for item in taken)
+        return stop, [str(item.message_id) for item in taken if item.message_id is not None]
+
+    async def _listen(self, handle: RunHandle, updates: "asyncio.Queue[Any]") -> None:
+        while True:
+            await owner_spoke(self._tasks, handle.tenant, handle.run.id)
+            run = await self._tasks.get_run(handle.tenant, handle.run.id)
+            if run is None or not connector_in_progress(run):
+                return await updates.put(_Told())
+            # An external operation is under way: its outcome must be saved first.
+            await asyncio.sleep(STEER_POLL_S)
+
     async def _save_sources(
         self,
         handle: RunHandle,
@@ -249,6 +288,9 @@ class ExternalRuntime:
         checkpoint.pop(_PENDING_SESSION, None)
         if continuing_session is not None:
             checkpoint[_PENDING_SESSION] = continuing_session
+        if approval_id is None:
+            # The turn that starts now carries them.
+            checkpoint.pop(_STEERED, None)
         await self._tasks.checkpoint(
             handle.tenant,
             run.id,
@@ -257,6 +299,23 @@ class ExternalRuntime:
             fence=(run, self._clock.now()),
             tainted_by=sources,
         )
+
+    @staticmethod
+    def _keep_session(
+        checkpoint: JsonObject,
+        session: str,
+        bot: Bot,
+        place: str | None,
+        sent: frozenset[UUID] | None,
+    ) -> None:
+        for key in (_PLACE, _PENDING_SESSION, _SENT):
+            checkpoint.pop(key, None)
+        checkpoint[_SESSION] = session
+        checkpoint[_BOT_VERSION] = bot.version
+        if place is not None:
+            checkpoint[_PLACE] = place
+        if sent is not None:
+            checkpoint[_SENT] = [str(item) for item in sorted(sent)]
 
     async def _session(
         self, handle: RunHandle, briefed: bool, place: str | None
@@ -289,15 +348,23 @@ class ExternalRuntime:
         *,
         briefed: bool = False,
         fallback: bool = False,
+        steered: Collection[str] = (),
     ) -> tuple[str, set[RefId], str | None]:
         task = handle.task
         if continuing or (briefed and not fallback):
             # The agent remembers its session: send what the user said after its last reply.
+            # A message that cut the reply short may be older than the end of that reply.
             fresh: list[Message] = []
+            replied = False
             for turn in reversed(turns):
                 if turn.role == "assistant":
-                    break
-                if turn.role == "user":
+                    replied = True
+                    if not steered:
+                        break
+                elif turn.role == "user" and (
+                    not replied
+                    or any(ref.removeprefix("message:") in steered for ref in turn.references)
+                ):
                     fresh.append(turn)
             if not fresh and briefed:
                 latest = next((turn for turn in reversed(turns) if turn.role == "user"), None)
@@ -861,6 +928,13 @@ class ExternalRuntime:
                     turns[i] = replace(turn, content=text)
             return turns
 
+        # What the user added before the agent starts is simply part of the request.
+        stop, told = await self._told(handle)
+        if stop:
+            yield RunEvent("steered", data={"stop": True})
+            return
+        earlier = handle.run.checkpoint.get(_STEERED)
+        steered = {*(str(key) for key in (earlier if isinstance(earlier, list) else ())), *told}
         turns = await history(handle.task)
         if self._read_external:
             task = handle.task
@@ -886,8 +960,16 @@ class ExternalRuntime:
             await self._end(handle, Transition("failed", error_code="agent_context"))
             return
         prompt, sources, request_id = self._prompt(
-            handle, turns, session is not None, briefed=briefed
+            handle,
+            turns,
+            session is not None,
+            briefed=briefed,
+            # Cut short before its session was known: tell the new one everything.
+            fallback=isinstance(earlier, list) and session is None,
+            steered=steered,
         )
+        if isinstance(earlier, list) and session is not None:
+            prompt = f"{_STEER_NOTE}\n\n{prompt}"
         # The work this follows up. Its session, when there is one, already holds these turns.
         before = await history(handle.task, self._followed) if self._followed else []
         args: dict[str, JsonValue] = {
@@ -1123,11 +1205,43 @@ class ExternalRuntime:
         if self._questions:
             self._questions.open(ctx, handle.run, updates)
         job = asyncio.create_task(call())
+        listener = asyncio.create_task(self._listen(handle, updates))
+        opened = session
         asked = unasked = 0
         shown: set[object] = set()
         requests: set[str] = set()
         try:
             async for event in _events(updates, device_id):
+                if isinstance(event, _Opened):
+                    opened = event.session
+                    continue
+                if isinstance(event, _Told):
+                    if job.done():
+                        continue  # It just finished. The message starts a follow-up instead.
+                    job.cancel()
+                    with suppress(asyncio.CancelledError, DeviceOffline):
+                        await job
+                    stop, told = await self._told(handle)
+                    kept: JsonObject = {**handle.run.checkpoint, _STEERED: [*told]}
+                    kept["acp_active_version"] = bot.version
+                    kept.pop("mcp_completed", None)
+                    if opened is not None:
+                        knows = initial.ids if initial is not None else frozenset()
+                        if saved is not None and opened == saved.id and delta is not None:
+                            knows = saved.sent | delta.ids
+                        self._keep_session(
+                            kept, opened, bot, place, None if initial is None else knows
+                        )
+                    await self._tasks.checkpoint(
+                        ctx,
+                        handle.run.id,
+                        kept,
+                        None,
+                        fence=(handle.run, self._clock.now()),
+                        tainted_by=sources,
+                    )
+                    yield RunEvent("steered", data={"stop": stop})
+                    return
                 if isinstance(event, ToolResult):
                     job.cancel()
                     with suppress(asyncio.CancelledError, DeviceOffline):
@@ -1138,8 +1252,10 @@ class ExternalRuntime:
                             handle, Transition("failed", error_code="connector_unavailable")
                         )
                         return
-                    question = (event.question or "")[:2000]
+                    question = (event.question or "")[:4000]
                     metadata: JsonObject = {"wait_on": event.wait_on}
+                    if event.options:
+                        metadata["options"] = [*event.options]
                     if event.approval_id:
                         metadata["approval_id"] = str(event.approval_id)
                         # The owner already has this card; the turn only stopped waiting for it.
@@ -1257,6 +1373,7 @@ class ExternalRuntime:
             await self._end(handle, Transition("waiting", "device", reason))
             return
         finally:
+            listener.cancel()
             if self._questions:
                 self._questions.close(ctx, handle.run, updates)
             if not job.done():
@@ -1291,19 +1408,12 @@ class ExternalRuntime:
         text = str(data.get("text") or "").strip() or "(The agent finished without a reply.)"
         session_id = data.get("session_id")
         if isinstance(session_id, str) and 0 < len(session_id) <= 1024:
-            checkpoint: JsonObject = {
-                **handle.run.checkpoint,
-                _SESSION: session_id,
-                _BOT_VERSION: bot.version,
-            }
-            checkpoint.pop(_PLACE, None)
-            if place is not None:
-                checkpoint[_PLACE] = place
-            checkpoint.pop(_PENDING_SESSION, None)
-            checkpoint.pop(_SENT, None)
+            checkpoint: JsonObject = {**handle.run.checkpoint}
+            checkpoint.pop(_STEERED, None)
             checkpoint.pop("mcp_completed", None)
             checkpoint.pop("acp_user_message", None)
             checkpoint.pop("acp_active_version", None)
+            sent: frozenset[UUID] | None = None
             if initial is not None:
                 if (
                     saved is not None
@@ -1316,9 +1426,9 @@ class ExternalRuntime:
                 else:
                     sent = initial.ids
                     used = initial
-                checkpoint[_SENT] = [str(item) for item in sorted(sent)]
                 if used.report_use is not None:
                     await used.report_use(text)
+            self._keep_session(checkpoint, session_id, bot, place, sent)
             with suppress(RunNotFound):
                 await self._tasks.checkpoint(
                     ctx, handle.run.id, checkpoint, None, fence=(handle.run, self._clock.now())
@@ -1334,10 +1444,10 @@ class ExternalRuntime:
 async def _events(
     updates: "asyncio.Queue[Any]",
     device_id: UUID,
-) -> AsyncIterator[RunEvent | _Permission | str | ToolResult]:
+) -> AsyncIterator[RunEvent | _Permission | _Told | _Opened | str | ToolResult]:
     """Turn the device's agent updates into run events until the call ends."""
     while (raw := await updates.get()) is not _DONE:
-        if isinstance(raw, (ToolResult, RunEvent)):
+        if isinstance(raw, (ToolResult, RunEvent, _Told)):
             yield raw
             continue
         try:
@@ -1347,7 +1457,11 @@ async def _events(
         if not isinstance(update, dict):
             continue
         kind = update.get("acp")
-        if kind == "text" and isinstance(update.get("text"), str):
+        if kind == "session":
+            session = update.get("id")
+            if isinstance(session, str) and 0 < len(session) <= 1024:
+                yield _Opened(session)
+        elif kind == "text" and isinstance(update.get("text"), str):
             yield RunEvent("token", update["text"])
         elif kind == "thought" and isinstance(update.get("text"), str):
             yield RunEvent("reasoning", update["text"])

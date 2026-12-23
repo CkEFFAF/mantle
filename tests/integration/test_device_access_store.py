@@ -395,6 +395,17 @@ async def test_agent_permission_requests_are_once_only_and_never_grant(
     assert await store.close_agent_requests(ALICE, RUN_ID, NOW) == []
 
 
+async def test_an_undecided_request_can_be_withdrawn_once(store: DeviceAccessStore) -> None:
+    await _running(store)
+    asked = await store.request(ALICE, _agent_request(4630, "w1"), NOW)
+    assert await store.withdraw(BOB, asked.id, NOW) is None
+    closed = await store.withdraw(ALICE, asked.id, NOW)
+    assert closed is not None and (closed.status, closed.decided_via) == ("cancelled", "rule")
+    assert await store.withdraw(ALICE, asked.id, NOW) is None
+    with pytest.raises(AccessNotFound):
+        await store.decide(ALICE, asked.id, True, False, UUID(int=4631), NOW)
+
+
 @pytest.mark.integration
 async def test_cancellation_closes_reviews_and_rejects_old_lease(access_db: Database) -> None:
     access = PostgresDeviceAccessStore(access_db)

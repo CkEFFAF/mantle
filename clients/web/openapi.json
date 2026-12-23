@@ -2227,6 +2227,42 @@
         "title": "AutopilotLimits",
         "type": "object"
       },
+      "BackgroundReply": {
+        "properties": {
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          },
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "chosen",
+              "device",
+              "hosted",
+              "none"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile",
+          "source",
+          "problem"
+        ],
+        "title": "BackgroundReply",
+        "type": "object"
+      },
       "BacklinksReply": {
         "additionalProperties": false,
         "properties": {
@@ -5215,6 +5251,69 @@
           "final"
         ],
         "type": "string"
+      },
+      "ChatWorkReply": {
+        "description": "What a bot is doing in the chat, and the messages it has not read yet (0017 §5).",
+        "properties": {
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "task_id": {
+            "format": "uuid",
+            "title": "Task Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "unread": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Unread",
+            "type": "array"
+          },
+          "waiting_on": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WaitingOn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "task_id",
+          "bot_id",
+          "title",
+          "status",
+          "waiting_on",
+          "run_id",
+          "unread"
+        ],
+        "title": "ChatWorkReply",
+        "type": "object"
       },
       "CheckReply": {
         "properties": {
@@ -24061,6 +24160,11 @@
             "minItems": 1,
             "title": "Content",
             "type": "array"
+          },
+          "new_topic": {
+            "default": false,
+            "title": "New Topic",
+            "type": "boolean"
           },
           "reply_to": {
             "anyOf": [
@@ -49528,6 +49632,105 @@
           }
         },
         "summary": "Request Summary",
+        "tags": [
+          "conversations"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/conversations/{conversation_id}/work": {
+      "get": {
+        "description": "Unfinished work, oldest first. Browser sessions only, like the activity.",
+        "operationId": "list_work_v1_conversations__conversation_id__work_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ChatWorkReply"
+                  },
+                  "title": "Response List Work V1 Conversations  Conversation Id  Work Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation or message unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The conversation changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid conversation or message"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation storage unavailable"
+          }
+        },
+        "summary": "List Work",
         "tags": [
           "conversations"
         ],
@@ -97854,6 +98057,93 @@
           }
         },
         "summary": "Set Hosted Fallback",
+        "tags": [
+          "routing"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/routing/background/status": {
+      "get": {
+        "description": "Whether summaries and memory extraction have a model now, or are waiting for one.",
+        "operationId": "background_status_v1_routing_background_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BackgroundReply"
+                  },
+                  "title": "Response Background Status V1 Routing Background Status Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Routing profile unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The profile changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid routing profile"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Routing storage unavailable"
+          }
+        },
+        "summary": "Background Status",
         "tags": [
           "routing"
         ],

@@ -196,25 +196,22 @@ def keep_wake(run: Run, checkpoint: JsonObject) -> JsonObject:
     return saved
 
 
+PENDING_ACTION = (
+    "approval_id",
+    "native_pending",
+    "connector_pending",
+    "acp_connector",
+    "acp_standing",
+    "acp_delivery",
+    "mcp_pending",
+)
+"""What a run keeps while an action waits for approval."""
+
+
 def next_attempt_checkpoint(previous: JsonObject) -> JsonObject:
     """Keep completed work but never transfer approval authority across attempts."""
-    return {
-        key: value
-        for key, value in previous.items()
-        if key
-        not in (
-            "approval_id",
-            "native_pending",
-            "connector_pending",
-            "acp_connector",
-            "acp_standing",
-            "acp_delivery",
-            "mcp_pending",
-            "mcp_completed",
-            "wake",
-            "_wake_pending",
-        )
-    }
+    dropped = (*PENDING_ACTION, "mcp_completed", "wake", "_wake_pending")
+    return {key: value for key, value in previous.items() if key not in dropped}
 
 
 def owns_run_lease(
@@ -271,6 +268,8 @@ class Transition:
     summary: str | None = None
     error_code: str | None = None
     lost: bool = False
+    set_aside: bool = False
+    """Go on without the action that waited for approval: the user said something first."""
 
     def __post_init__(self) -> None:
         if (self.to == "waiting") != (self.waiting_on is not None) or (
@@ -295,6 +294,15 @@ class Steering:
     message_id: UUID | None
     kind: SteeringKind
     created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ChatWork:
+    """One unfinished task of a chat, and the user's messages its bot has not read yet."""
+
+    task: Task
+    run_id: UUID | None
+    unread: tuple[UUID, ...] = ()
 
 
 def task_event(ctx: TenantContext, task: Task, event_type: str) -> EventDraft:
@@ -447,4 +455,13 @@ class TaskStore(Protocol):
         self, ctx: TenantContext, run_id: UUID, now: datetime, *, lease: Run | None = None
     ) -> list[Steering]:
         """Undelivered steering for the run, oldest first, marked delivered."""
+        ...
+
+    async def owner_waits(self, ctx: TenantContext, run_id: UUID) -> bool:
+        """Whether the owner said something, or asked to stop, that the run has not taken yet.
+        Another person's message in a shared chat waits for a safe point."""
+        ...
+
+    async def work_in(self, ctx: TenantContext, conversation_id: UUID) -> list[ChatWork]:
+        """The queued, running and waiting tasks of one chat, oldest first."""
         ...

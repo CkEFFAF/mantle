@@ -31,6 +31,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import TrustLevel, content_trust, external_sources, origin
 from mantle.substrate.bots_protocol import Bot, BotStore
 from mantle.substrate.conversations_protocol import (
+    NEW_TOPIC,
     Conversation,
     ConversationStore,
     Message,
@@ -61,7 +62,7 @@ from mantle.substrate.tasks_protocol import (
 )
 from mantle.substrate.wake_protocol import WakePacket
 
-from .agent import AgentRuntime, RunEvent, RunHandle
+from .agent import AgentRuntime, RunEvent, RunHandle, stopped_note
 from .device_jobs import DeviceJobs
 from .external import RuntimeSelector
 from .file_changes import FileChanges
@@ -254,9 +255,36 @@ def _to_task(task: Task) -> RouteDecision:
     return RouteDecision("answer" if waiting else "steer", task.bot_id, task.id)
 
 
+QUESTION = "question"
+"""What a bot asked with ``ask_user``: names the run that waits in the provenance, and marks the
+block for the client."""
+
+
+def _question_blocks(text: str, options: object) -> list[dict[str, object]]:
+    """A bot's own question: buttons for the answers it offers, else ordinary words."""
+    labels = [str(item) for item in options] if isinstance(options, list) else []
+    asked = text.removesuffix("".join(f"\n- {label}" for label in labels))
+    if not labels or not asked.strip():
+        return [{"type": "text", "text": text}]
+    return [
+        {
+            "type": "choice",
+            "question_id": QUESTION,
+            "prompt": asked[:2000],
+            "options": [
+                {"id": f"o{i}", "label": label[:200]} for i, label in enumerate(labels[:8], 1)
+            ],
+        }
+    ]
+
+
 APPROVE_ONCE = "once"
 APPROVE_ALWAYS = "always"
 DENY = "deny"
+ASIDE = (
+    "Approval expired or cancelled: the user said something first. The action was not done. "
+    "Follow their message, and ask again only if it is still needed."
+)
 
 
 def _option(kind: Literal["t", "b"], key: UUID) -> str:
@@ -482,6 +510,7 @@ class Supervisor:
                 instructions = "\n\n".join(part for part in (instructions, note) if part)
             handle = RunHandle(ctx, bot, task, run, instructions, wake)
             await self._stream(handle)
+            await self._left_unread(handle)
         except RunNotFound:
             return
         except Exception as error:  # noqa: BLE001 - isolate a failed run and release its slot.
@@ -542,12 +571,17 @@ class Supervisor:
     async def _stream(self, handle: RunHandle) -> None:
         approval_id: UUID | None = None
         live: list[UUID] = []
+        steered: RunEvent | None = None
         async with aclosing(self._runtime.execute(handle)) as events:
             if handle.task.conversation_id is None:
                 async for item in events:
                     if item.kind == "question" and item.data.get("approval_id"):
                         approval_id = UUID(str(item.data["approval_id"]))
+                    elif item.kind == "steered":
+                        steered = item
                 await self.reconcile_approval(handle.tenant, approval_id)
+                if steered is not None:
+                    await self._go_on(handle, stop=steered.data.get("stop") is True)
                 return
             reply, changes = _StreamingReply(), FileChanges()
             loop = asyncio.get_running_loop()
@@ -595,6 +629,15 @@ class Supervisor:
                         await self._publish(handle, event)
                         if event.data.get("approval_id"):
                             live.append(UUID(str(event.data["approval_id"])))
+                    elif event.kind == "steered":
+                        # What it said before the owner cut in stays in the chat.
+                        files = changes.take()
+                        spoken = RunEvent(
+                            "message", _safe_reply("".join((reply.text, *reply.pending)))
+                        )
+                        if spoken.text or files:
+                            await self._finish_reply(handle, reply, spoken, "complete", files)
+                        reply, steered = _StreamingReply(), event
                     elif event.kind in ("question", "error"):
                         await self._finish_reply(handle, reply, None, "failed")
                         reply = _StreamingReply()
@@ -610,6 +653,64 @@ class Supervisor:
         for asked in live:
             await self.reconcile_approval(handle.tenant, asked)
         await self.reconcile_approval(handle.tenant, approval_id)
+        if steered is not None:
+            await self._go_on(handle, stop=steered.data.get("stop") is True)
+
+    async def _go_on(self, handle: RunHandle, *, stop: bool) -> None:
+        """A local agent's turn was cut short: start the next one with what the owner said, or
+        leave the work standing when they pressed stop."""
+        ctx, task = handle.tenant, handle.task
+        reason = stopped_note()
+        if stop:
+            await self._publish(handle, RunEvent("question", reason, {"interrupted": True}))
+            await self._service.move(
+                ctx, task.id, Transition("waiting", "user", reason), lease=handle.run
+            )
+            return
+        async with self._unit(ctx) as work:
+            now = self._clock.now()
+            await self._tasks.transition(
+                ctx,
+                task.id,
+                Transition("waiting", "user", reason),
+                None,
+                now,
+                lease=handle.run,
+                work=work,
+            )
+            await self._tasks.transition(ctx, task.id, Transition("running"), None, now, work=work)
+        await self.start_after_route(ctx, RouteDecision("answer", task.bot_id, task.id))
+
+    @asynccontextmanager
+    async def _unit(self, ctx: TenantContext) -> AsyncIterator[UnitOfWork | None]:
+        if self._transaction is None:
+            yield None
+            return
+        async with self._transaction(ctx) as work:
+            yield work
+
+    async def _left_unread(self, handle: RunHandle) -> None:
+        """A message that came in just as the work ended: go on with it, never drop it."""
+        ctx = handle.tenant
+        run = await self._tasks.get_run(ctx, handle.run.id)
+        if run is None or run.status == "running":
+            return
+        waiting = [
+            item.message_id
+            for item in await self._tasks.take_steering(ctx, run.id, self._clock.now())
+            if item.message_id is not None
+        ]
+        for message_id in waiting:
+            message = await self._conversations.get_message(ctx, message_id)
+            task = await self._tasks.get(ctx, handle.task.id)
+            if message is None or message.status != "complete" or task is None:
+                continue
+            conversation = await self._conversations.get(ctx, message.conversation_id)
+            if conversation is None or task.status == "cancelled":
+                continue
+            task = await latest_of_topic(self._tasks, ctx, task)
+            with suppress(TaskConflict, TaskNotFound, RunNotFound):
+                await self.apply(ctx, conversation, message, _to_task(task))
 
     async def reconcile_approval(self, ctx: TenantContext, approval_id: UUID | None) -> None:
         if approval_id is None or self._access is None:
@@ -687,6 +788,7 @@ class Supervisor:
         if task.conversation_id is None:
             return
         blocks: list[dict[str, object]] = []
+        asked = ""
         shown = event.data.get("shown") is True
         if shown:
             pass
@@ -716,6 +818,9 @@ class Supervisor:
                     "options": options,
                 }
             ]
+        elif event.kind == "question" and event.data.get("wait_on") == "user" and event.text:
+            asked = _safe_reply(event.text)
+            blocks = _question_blocks(asked, event.data.get("options"))
         elif event.kind == "question":
             blocks = [
                 {
@@ -736,10 +841,15 @@ class Supervisor:
         if not blocks:
             return
         content, text = validate_content(blocks)
+        if asked:
+            # With the options: "the second one" must make sense to whoever reads the chat later.
+            text = asked
         approval = event.data.get("approval_id") if event.kind == "question" and not shown else None
         provenance = dict(event.provenance or origin("bot", f"run:{run.id}", bot_id=bot.id))
         if approval:
             provenance["approval"] = str(approval)
+        if asked:
+            provenance[QUESTION] = str(run.id)
         async with self._publication(handle) as work:
             posted = await self._conversations.post(
                 ctx,
@@ -1111,7 +1221,8 @@ class Supervisor:
             me=me if isinstance(me, str) else None,
             everyone=not conversation.shared,
         )
-        named = await self._task_of(ctx, message)
+        fresh = message.provenance.get(NEW_TOPIC) is True
+        named = None if fresh else await self._task_of(ctx, message)
         if named is not None and named.bot_id in conversation.bot_ids:
             explicit = message.task_id is not None or _TASK_TAG.search(message.text) is not None
             # Replying to one bot while naming another hands the message to the named one.
@@ -1127,7 +1238,7 @@ class Supervisor:
             )
         bot = asked.bots[0] if asked.bots else await self._answered(ctx, message, members)
         if bot is not None:
-            return (await self._route_to_bot(ctx, conversation, message, bot),)
+            return (await self._route_to_bot(ctx, conversation, message, bot, named=True),)
         # People also talk to each other in a shared chat, and "@" may name one of them.
         if not members or conversation.shared:
             return (RouteDecision("chat_only"),)
@@ -1179,13 +1290,32 @@ class Supervisor:
         return next((bot for bot in members if bot.id == parent.author_id), None)
 
     async def _route_to_bot(
-        self, ctx: TenantContext, conversation: Conversation, message: Message, bot: Bot
+        self,
+        ctx: TenantContext,
+        conversation: Conversation,
+        message: Message,
+        bot: Bot,
+        *,
+        named: bool = False,
     ) -> RouteDecision:
+        if message.provenance.get(NEW_TOPIC) is True:
+            return await self._follow_up(ctx, conversation, message, bot)
         active = await self._tasks.list_tasks(
             ctx, TaskFilter(bot_id=bot.id, conversation_id=conversation.id, active_only=True)
         )
         if not active:
             return await self._follow_up(ctx, conversation, message, bot)
+        # What the owner says while a bot works is for that work, without a model deciding.
+        # Timers, workflows and device jobs go on by themselves.
+        current = [
+            task
+            for task in active
+            if task.status in ("queued", "running", "waiting")
+            and not (task.trigger_id or task.workflow_run_id or task.has_device_job)
+        ]
+        alone = len(conversation.bot_ids) == 1 and not conversation.shared
+        if current and (alone or (named and len(current) == 1)):
+            return _to_task(max(current, key=lambda task: (task.updated_at, task.id)))
         finished = await self._finished(ctx, conversation, bot, active)
         decided = await self._classify(ctx, bot, message, active, finished)
         if decided is not None:
@@ -1197,6 +1327,8 @@ class Supervisor:
         self, ctx: TenantContext, conversation: Conversation, message: Message, bot: Bot
     ) -> RouteDecision:
         """A new task that continues finished work, or opens a new topic."""
+        if message.provenance.get(NEW_TOPIC) is True:
+            return RouteDecision("new_task", bot.id)
         finished = await self._finished(ctx, conversation, bot, [])
         if not finished:
             return RouteDecision("new_task", bot.id)
@@ -1287,6 +1419,10 @@ class Supervisor:
             )
             if work is None:
                 await self.start_after_route(ctx, decision)
+        elif task.status == "waiting" and task.waiting_on == "approval":
+            await self._set_aside(ctx, task, work=work)
+            if work is None:
+                await self.start_after_route(ctx, RouteDecision("answer", task.bot_id, task.id))
         elif task.status == "running":
             active = await self._tasks.runs(ctx, task_id, work=work)
             running = next((run for run in reversed(active) if run.status == "running"), None)
@@ -1295,6 +1431,43 @@ class Supervisor:
             await self._tasks.steer(
                 ctx, self._ids(), running.id, "steer", message.id, self._clock.now(), work=work
             )
+
+    async def _set_aside(self, ctx: TenantContext, task: Task, *, work: UnitOfWork | None) -> None:
+        """The owner spoke instead of deciding: close the request and take their message first.
+        The bot asks again if it still needs to."""
+        runs = await self._tasks.runs(ctx, task.id, work=work)
+        run = next((run for run in reversed(runs) if run.status == "waiting"), None)
+        key = None if run is None else run.checkpoint.get("approval_id")
+        if self._access is None or not isinstance(key, str) or task.has_device_job:
+            return
+        now = self._clock.now()
+        closed = await self._access.withdraw(ctx, UUID(key), now, work=work)
+        if closed is None:
+            return  # Decided a moment ago: the task goes on and reads the message there.
+        if closed.message_id is not None and await self._conversations.mark_answered(
+            ctx, closed.message_id, DENY, work=work
+        ):
+            content, text = validate_content([{"type": "notice", "level": "info", "text": ASIDE}])
+            assert task.conversation_id is not None
+            await self._conversations.post(
+                ctx,
+                MessageDraft(
+                    self._ids(),
+                    task.conversation_id,
+                    "bot",
+                    task.bot_id,
+                    "assistant",
+                    content,
+                    text,
+                    task_id=task.id,
+                    reply_to=closed.message_id,
+                ),
+                now,
+                work=work,
+            )
+        await self._tasks.transition(
+            ctx, task.id, Transition("running", set_aside=True), None, now, work=work
+        )
 
     async def start_after_route(self, ctx: TenantContext, decision: RouteDecision) -> None:
         """Start model execution after the routing transaction has committed."""
@@ -1357,10 +1530,63 @@ class Supervisor:
             work=work,
         )
 
+    async def _answer(
+        self, ctx: TenantContext, choice: Message, option_id: str, *, work: UnitOfWork | None
+    ) -> RouteDecision | None:
+        """The picked answer is said in the chat as the user's own words, and the task goes on."""
+        block = choice.content[0] if choice.content else {}
+        options = block.get("options")
+        label = next(
+            (
+                str(o.get("label"))
+                for o in (options if isinstance(options, list) else [])
+                if isinstance(o, dict) and o.get("id") == option_id
+            ),
+            None,
+        )
+        if label is None or choice.author_kind != "bot" or choice.task_id is None:
+            return None
+        task = await self._tasks.get(ctx, choice.task_id, work=work, lock=work is not None)
+        conversation = await self._conversations.get(ctx, choice.conversation_id, work=work)
+        if (
+            task is None
+            or conversation is None
+            or conversation.archived_at is not None
+            or (task.status, task.waiting_on) != ("waiting", "user")
+            # Answered in words since, and the bot now asks something else.
+            or _safe_reply(task.waiting_reason or "") != choice.text[:500]
+        ):
+            return None
+        if not await self._conversations.mark_answered(ctx, choice.id, option_id, work=work):
+            return None
+        content, text = validate_content([{"type": "text", "text": label}])
+        message = await self._conversations.post(
+            ctx,
+            MessageDraft(
+                self._ids(),
+                conversation.id,
+                "user",
+                ctx.user_id,
+                "user",
+                content,
+                text,
+                reply_to=choice.id,
+                provenance=origin("user", f"user:{ctx.user_id}"),
+            ),
+            self._clock.now(),
+            work=work,
+        )
+        decision = _to_task(task)
+        await self.apply(ctx, conversation, message, decision, work=work)
+        return decision
+
     async def choose(
         self, ctx: TenantContext, choice: Message, option_id: str, *, work: UnitOfWork | None = None
     ) -> RouteDecision | None:
-        """Act on the user's answer to a routing question; ``None`` if it was not one."""
+        """Act on the user's answer to a bot's question or to a routing question; ``None`` if it
+        was neither, or is no longer open."""
+        if QUESTION in choice.provenance:
+            return await self._answer(ctx, choice, option_id, work=work)
         if choice.reply_to is None or choice.provenance.get("routing") != "ask":
             return None
         blocks = [b for b in choice.content if b.get("type") == "choice"]

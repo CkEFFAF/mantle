@@ -18,8 +18,10 @@ from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
 from .protocol import Owner, UnitOfWork
 from .tasks_protocol import (
     ACTIVE_RUN,
+    PENDING_ACTION,
     RUN_LEASE_SECONDS,
     TRANSITIONS,
+    ChatWork,
     Run,
     RunNotFound,
     Steering,
@@ -233,7 +235,14 @@ class InMemoryTaskStore:
             run = replace(
                 active,
                 status=run_status,
-                checkpoint={**active.checkpoint, **resume_marker(current, run_status)},
+                checkpoint={
+                    **{
+                        key: value
+                        for key, value in active.checkpoint.items()
+                        if not (change.set_aside and key in PENDING_ACTION)
+                    },
+                    **resume_marker(current, run_status),
+                },
                 ended_at=None if run_status in ACTIVE_RUN else now,
                 summary=change.summary or active.summary,
                 error_code=change.error_code or active.error_code,
@@ -562,3 +571,51 @@ class InMemoryTaskStore:
         for steering in taken:
             self._steering[steering.id] = (ctx.user_id, steering, True)
         return sorted(taken, key=lambda s: (s.created_at, s.id))
+
+    def _untaken(self, ctx: TenantContext, run_id: UUID) -> list[Steering]:
+        found = [
+            steering
+            for owner, steering, delivered in self._steering.values()
+            if owner == ctx.user_id and steering.run_id == run_id and not delivered
+        ]
+        return sorted(found, key=lambda s: (s.created_at, s.id))
+
+    async def owner_waits(self, ctx: TenantContext, run_id: UUID) -> bool:
+        for steering in self._untaken(ctx, run_id):
+            if steering.kind == "interrupt":
+                return True
+            if self.conversations is None:
+                return True
+            if steering.message_id is None:
+                continue
+            message = await self.conversations.get_message(ctx, steering.message_id)
+            if (
+                message is not None
+                and message.author_kind == "user"
+                and message.author_id == ctx.user_id
+            ):
+                return True
+        return False
+
+    async def work_in(self, ctx: TenantContext, conversation_id: UUID) -> list[ChatWork]:
+        found = []
+        for owner, task in self._tasks.values():
+            if (
+                owner != ctx.user_id
+                or task.conversation_id != conversation_id
+                or task.status not in ("queued", "running", "waiting")
+            ):
+                continue
+            run = next(
+                (r for r in self._own_runs(ctx) if r.task_id == task.id and r.status in ACTIVE_RUN),
+                None,
+            )
+            unread = (
+                ()
+                if run is None
+                else tuple(
+                    s.message_id for s in self._untaken(ctx, run.id) if s.message_id is not None
+                )
+            )
+            found.append(ChatWork(task, None if run is None else run.id, unread))
+        return sorted(found, key=lambda work: (work.task.created_at, work.task.id))

@@ -109,7 +109,7 @@ export function mountChat(host) {
       if (what === 'at') return startMention();
       if (what === 'attach') return pick();
       if (what === 'call') { S.atab = 'chat'; renderAsst(); return insert(button.dataset.name) }
-      if (['toask', 'draft', 'trust'].includes(what)) { await needAsks(); return void await asks?.act(button) }
+      if (['toask', 'draft', 'trust', 'look'].includes(what)) { await needAsks(); return void await asks?.act(button) }
       if (what === 'show') return LIVE.acts?.open(button.dataset.id);
       if (what === 'unreply') { replies.delete(id); return extras() }
       if (what === 'place') return void place(places.get(room()));
@@ -139,6 +139,7 @@ export function mountChat(host) {
         try { await stepped(() => API.post('/v1/messages/' + button.dataset.id + '/choose', { option_id: button.dataset.option })) }
         catch (error) {
           box.querySelectorAll('button').forEach(b => { b.disabled = false });
+          if (error.status === 409) asks?.close(button.dataset.id);
           if (error.code !== 'cancelled') toast(say(error, { 409: '这个问题已经处理过了', 404: '这个问题已经失效' }));
         }
         return void loadMessages(S.ws, cidNow());
@@ -305,7 +306,7 @@ export function mountChat(host) {
   const need = (name, run) => { if (!fetching.has(name)) fetching.set(name, run().then(() => { renderAsst(); document.dispatchEvent(new Event('mantle:chat-parts')) }, () => { setTimeout(() => fetching.delete(name), 5000) })); return fetching.get(name) };
   const needAsks = () => asks || need('asks', async () => {
     const m = await import('/studio/chat-asks.js?v=__ASKS_TAG__');
-    asks = m.mountAsks({ LIVE, S, WS, BOT, API, esc, ic, form, uuid, cidNow, loadMessages, openDraft, toast, vModal, stepped });
+    asks = m.mountAsks({ LIVE, S, WS, BOT, API, esc, ic, form, uuid, cidNow, loadMessages, openDraft, toast, vModal, stepped, rich });
     void asks.loadDrafts();
   });
   const MARKS = /[`*|#$~>\[]|^\s*(?:[-+]|\d+[.)])\s|^\s*-{3}/m;
@@ -346,12 +347,13 @@ export function mountChat(host) {
     if (b.type === 'notice') return `<p class="cvnote ${b.level === 'error' ? 'bad' : ''}">${esc(zh(b.text))}</p>`;
     if (b.type === 'attachment') return `<a class="cvf1" href="/v1/library/${encodeURIComponent(b.library_item_id)}/content" target="_blank" rel="noopener">${ic('clip', 13)} 附件</a>`;
     if (b.type === 'ref') return b.display ? `<p>${esc(b.display)}</p>` : '';
+    if (b.type === 'choice' && b.question_id === 'question' && asks) return asks.card(m);
     if (b.type === 'choice') return `<div class="cvq">${question(b.prompt)}${b.existing_text ? `<small class="muted">原来：${esc(b.existing_text)}<br>现在：${esc(b.proposed_text || '')}</small>` : ''}<div>${(b.options || []).map(o =>
       `<button type="button" class="btn sm2 ${b.answered === o.id ? 'primary' : ''}" data-chat="choose" data-id="${m.id}" data-option="${esc(o.id)}" ${b.answered || b.memory_question === 'closed' ? 'disabled' : ''}>${esc(zh(o.label))}</button>`).join('')}</div></div>`;
     return '';
   }
   function message(m) {
-    const r = m.raw, mine = m.me, group = isGroup(cidNow()), list = names();
+    const r = m.raw, mine = m.me, list = names();
     const own = LIVE.keyOf[r.author_id];
     const who = mine ? '你' : m.name || BOT[own]?.n || (r.author_kind === 'system' ? 'Mantle' : 'Bot');
     if (r.status === 'redacted') return `<div class="cvgone">${esc(who)} 撤回了一条消息</div>`;
@@ -362,16 +364,17 @@ export function mountChat(host) {
     const quote = parent && parent.raw?.status !== 'redacted' ? `<div class="cvre">${esc((parent.me ? '你' : parent.name || BOT[parent.by]?.n || '') + '：' + parent.text.slice(0, 60))}</div>` : '';
     const link = filesOf(m), body = (r.content || []).map(b => block(m, b, list, link)).join('') + (r.status === 'streaming' ? '<span class="cvdots" role="status" aria-label="正在回复"></span>' : r.status === 'failed' ? '<p class="cvnote bad">回复中断了，可以再问一次。</p>' : '');
     const tools = r.status === 'complete' && r.author_kind !== 'system' ? `<div class="cvt"><button type="button" data-chat="reply" data-id="${m.id}">回复</button><button type="button" data-chat="copy" data-id="${m.id}">复制</button>${mine ? `<button type="button" data-chat="redact" data-id="${m.id}">撤回</button>` : ''}</div>` : '';
-    if (mine) return `<div class="cvm" data-m="${m.id}"><div class="mine">${quote}${body}</div>${tools}</div>`;
-    const badge = m.of && r.author_kind === 'bot' ? `<small class="muted">${esc(m.of)} 的 Bot</small>` : group && r.author_kind === 'user' ? '' : '';
+    if (mine) return `<div class="cvm" data-m="${m.id}"><div class="mine">${quote}${body}</div>${m.sent || ''}${tools}</div>`;
+    const badge = m.of && r.author_kind === 'bot' ? `<small class="muted">${esc(m.of)} 的 Bot</small>` : '';
     const face = own ? av(own) : r.author_kind === 'system' ? av('g') : letter(who);
     return `<div class="msg cvo" data-m="${m.id}">${face}<div class="b"><div class="h"><b>${esc(who)}</b>${badge} ${m.t || ''}</div>${quote}${body}${tools}</div></div>`;
   }
   function reply(id) { replies.set(here(), id); extras(); input.focus() }
 
   // Composer --------------------------------------------------------------------------------
+  Object.assign(LIVE, { chatId: here, toast, reload: () => loadMessages(S.ws, cidNow()) });
   function extras() {
-    tray();
+    tray(); LIVE.acts?.strip();
     let box = document.getElementById('askExtras');
     if (!box) { box = document.createElement('div'); box.id = 'askExtras'; form.prepend(box) }
     count();
@@ -384,7 +387,7 @@ export function mountChat(host) {
   function outgoing(id) {
     const key = room(), list = files.get(key) || [], answer = replies.get(id), spot = places.get(key);
     if (list.some(f => !f.block)) throw Object.assign(Error(), { code: 'uploading' });
-    return { content: [...list.map(f => f.block), ...(spot ? [spot] : [])], ...(answer ? { reply_to: answer } : {}), done() { files.delete(key); replies.delete(id); if (key === room()) extras() } };
+    return { content: [...list.map(f => f.block), ...(spot ? [spot] : [])], ...(answer ? { reply_to: answer } : {}), ...LIVE.acts?.apart(id), done() { LIVE.acts?.sentOff(id); files.delete(key); replies.delete(id); if (key === room()) extras() } };
   }
   function pick() {
     const id = room();

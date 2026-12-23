@@ -30,8 +30,10 @@ from .tasks_protocol import (
     ACTIVE_RUN,
     DEVICE_RECHECK,
     HANDOFF_FINISHED,
+    PENDING_ACTION,
     RUN_LEASE_SECONDS,
     TRANSITIONS,
+    ChatWork,
     InvalidTask,
     Run,
     RunNotFound,
@@ -99,7 +101,7 @@ _ACTIVE_RUN = f"""
     WHERE task_id = $1 AND status IN ('running', 'waiting') FOR NO KEY UPDATE
 """
 _END_RUN = f"""
-    UPDATE public.runs SET status = $2, checkpoint = checkpoint || $6::jsonb,
+    UPDATE public.runs SET status = $2, checkpoint = (checkpoint - $7::text[]) || $6::jsonb,
       ended_at = CASE WHEN $2 IN ('running', 'waiting') THEN NULL ELSE $3::timestamptz END,
       summary = COALESCE($4, summary), error_code = COALESCE($5, error_code),
       lease_expires_at = CASE WHEN $2 = 'waiting' THEN lease_expires_at ELSE NULL END,
@@ -179,6 +181,23 @@ _TAKE = """
     UPDATE public.steering_messages SET delivered_at = $2
     WHERE run_id = $1 AND delivered_at IS NULL
     RETURNING id, run_id, message_id, kind, created_at
+"""
+_OWNER_WAITS = """
+    SELECT EXISTS (
+        SELECT FROM public.steering_messages AS s
+        LEFT JOIN public.messages AS m ON m.id = s.message_id
+        WHERE s.run_id = $1 AND s.delivered_at IS NULL
+          AND (s.kind = 'interrupt' OR (m.author_kind = 'user' AND m.author_id = $2))
+    )
+"""
+_CHAT_WORK = """
+    SELECT r.task_id, r.id, COALESCE(
+        array_agg(s.message_id ORDER BY s.created_at, s.id)
+          FILTER (WHERE s.message_id IS NOT NULL AND s.delivered_at IS NULL), '{}'
+    ) AS unread
+    FROM public.runs AS r LEFT JOIN public.steering_messages AS s ON s.run_id = r.id
+    WHERE r.task_id = ANY($1::uuid[]) AND r.status IN ('running', 'waiting')
+    GROUP BY r.task_id, r.id
 """
 
 
@@ -461,6 +480,7 @@ class PostgresTaskStore:
                     change.summary,
                     change.error_code,
                     resume_marker(current, run_status),
+                    [*PENDING_ACTION] if change.set_aside else [],
                 )
                 assert ended is not None
                 run = _run(ended)
@@ -732,3 +752,24 @@ class PostgresTaskStore:
                 raise RunNotFound
             rows = await conn.fetch(_TAKE, run_id, now)
         return sorted((_steering(row) for row in rows), key=lambda s: (s.created_at, s.id))
+
+    @tenant_query
+    async def owner_waits(self, ctx: TenantContext, run_id: UUID) -> bool:
+        async with self._database.tenant_transaction(ctx) as conn:
+            return bool(await conn.fetchval(_OWNER_WAITS, run_id, ctx.user_id))
+
+    @tenant_query
+    async def work_in(self, ctx: TenantContext, conversation_id: UUID) -> list[ChatWork]:
+        async with self._database.tenant_transaction(ctx) as conn:
+            found = await conn.fetch(_LIST, None, None, None, conversation_id, True, 50)
+            tasks = [task for row in found if (task := _task(row)).status != "paused"]
+            rows = await conn.fetch(_CHAT_WORK, [task.id for task in tasks])
+        runs = {row["task_id"]: row for row in rows}
+        return [
+            ChatWork(
+                task,
+                runs[task.id]["id"] if task.id in runs else None,
+                tuple(runs[task.id]["unread"]) if task.id in runs else (),
+            )
+            for task in sorted(tasks, key=lambda task: (task.created_at, task.id))
+        ]

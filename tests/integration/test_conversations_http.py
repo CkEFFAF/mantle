@@ -158,6 +158,10 @@ async def test_conversation_http_journey(
             assert (await stranger.get(activity)).status_code == 404
             # Task text and trigger names are for the owner's browser, not a chat token.
             assert (await owner.get(activity, headers=project_token)).status_code == 404
+            work = f"/v1/conversations/{project_id}/work"
+            assert (await owner.get(work)).json() == []
+            assert (await stranger.get(work)).status_code == 404
+            assert (await owner.get(work, headers=project_token)).status_code == 404
             learned = f"/v1/conversations/{project_id}/memories"
             assert (await owner.get(learned)).json() == []
             assert (await stranger.get(learned)).status_code == 404

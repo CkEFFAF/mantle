@@ -36,7 +36,7 @@ const messages = { [group]: [
 ] }
 const draft = (n, name) => ({ id: id(n), scope_id: spaces[0].hub_id, bot_id: bots[1].id, run_id: id(400), tool: 'research.doc.draft', created_at: at(20), status: 'pending', version: 1, decided_at: null,
   proposal: { kind: 'domain', name, summary: '类别、谓词与划分的统计 <img src=x>', text: '# ' + name + '\n\n设备上没有 /SSG。\n\n<img src=x onerror=alert(1)>\n\n' + '每类样本数见下表。\n\n'.repeat(40) } })
-const drafts = []
+const drafts = [], work = {}
 let invites = [{ id: id(90), title: '周末读书', host_name: 'carol', invitee_name: 'alice', created_at: at(0), expires_at: '2027-01-01T00:00:00Z', max_uses: 1, uses: 0, code: null }]
 const fixtures = { '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '/v1/me': { username: 'alice' }, '/v1/bots': bots, '/v1/notifications': { items: [] },
   '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/scopes': { items: [], next_cursor: null }, '/v1/conversations': chats,
@@ -67,7 +67,7 @@ try {
     const reply = (json, status = 200) => route.fulfill({ json, status })
     if (path === '/v1/workspaces/bootstrap' || path === '/v1/workspaces') return reply(spaces)
     const [, , kind, key, part, sub] = path.split('/')
-    if (kind === 'conversations' && key && verb === 'GET') return reply(part === 'members' ? members[key] : part === 'messages' ? (url.searchParams.get('before') ? [] : messages[key] || []) : part ? [] : chats.find(c => c.id === key))
+    if (kind === 'conversations' && key && verb === 'GET') return reply(part === 'members' ? members[key] : part === 'messages' ? (url.searchParams.get('before') ? [] : messages[key] || []) : part === 'work' ? work[key] || [] : part ? [] : chats.find(c => c.id === key))
     if (path === '/v1/conversation-invitations') return reply(invites)
     if (path === '/v1/research/candidates') return reply(drafts.filter(d => d.scope_id === url.searchParams.get('scope') && d.status === 'pending').map(({ proposal, ...d }) => d))
     if (path.startsWith('/v1/research/candidates/') && verb === 'GET') return reply(drafts.find(d => path.endsWith(d.id)))
@@ -80,6 +80,7 @@ try {
       draft.status = path.endsWith('/apply') ? 'accepted' : 'rejected'
       return reply(path.endsWith('/apply') ? { candidate: draft, applied: { doc_id: id(500), code: 'D-07' } } : draft)
     }
+    if (kind === 'runs') { work[group] = []; return route.fulfill({ status: 202 }) }
     if (kind === 'messages' && part === 'choose') { const block = messages[group].find(m => m.id === key).content[0]; block.answered = body.option_id }
     if (kind === 'conversations' && part === 'messages') { const made = say(next++, 'user', me, body.content, { reply_to: body.reply_to ?? null }); (messages[key] ||= []).push(made); return reply(made, 201) }
     if (kind === 'conversations' && part === 'invitations') {
@@ -216,6 +217,66 @@ try {
   await page.setViewportSize({ width: 1600, height: 900 })
   await reader.getByRole('button', { name: '不要' }).click()
   await tray.waitFor({ state: 'hidden' })
+  // Work under way: who does what, whether it read my words, something separate, and stop.
+  {
+    const strip = page.locator('#askWork'), box = page.locator('#ask')
+    const running = (unread = []) => [{ task_id: id(610), bot_id: bots[1].id, title: '写周报 <img src=x>', status: 'running', waiting_on: null, run_id: id(611), unread }]
+    const look = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    assert.equal(await strip.count(), 0)
+    work[group] = running(); await look()
+    await strip.waitFor()
+    assert.match(await strip.innerText(), /写作助手 正在做 写周报 <img src=x>/)
+    await box.fill('只写三点'); await box.press('Enter')
+    await page.getByText('只写三点', { exact: true }).waitFor()
+    const mine = messages[group].at(-1)
+    work[group] = running([mine.id]); await look()
+    const state = page.locator(`[data-m="${mine.id}"] .cvsent`)
+    await state.waitFor(); assert.equal(await state.innerText(), '等这一步做完')
+    assert.equal(writes.at(-1).body.new_topic, undefined)
+    if (shots) await page.locator('#asst').screenshot({ path: shots + '/working.png' })
+    // The strip looks again by itself; the message then says it was read.
+    work[group] = running(); await page.waitForFunction(x => document.querySelector(`[data-m="${x}"] .cvsent`)?.textContent === '已送达', mine.id)
+    await strip.getByText('另开一件事').click()
+    assert.equal(await strip.locator('[data-work-apart]').getAttribute('aria-pressed'), 'true')
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'ask')
+    await box.fill('订酒店'); await box.press('Enter')
+    await page.getByText('订酒店', { exact: true }).waitFor()
+    assert.equal(writes.at(-1).body.new_topic, true)
+    assert.equal(await strip.locator('[data-work-apart]').getAttribute('aria-pressed'), 'false')
+    await strip.getByText('停止').click()
+    await strip.waitFor({ state: 'hidden' })
+    assert.equal(writes.at(-1).path, `/v1/runs/${id(611)}/interrupt`)
+    messages[group].splice(-2); await look()
+  }
+  // A bot's own question: whole in the chat, its answers over the composer, one tap or my own words.
+  const asked = (n, prompt, options) => say(n, 'bot', bots[1].id, [{ type: 'choice', question_id: 'question', prompt, options: options.map((label, i) => ({ id: 'o' + (i + 1), label })) }], { task_id: id(601) })
+  const again = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  messages[group].push(asked(40, '是否允许我在 **SSG3090** 上运行分析脚本？只用 CPU。', ['允许在 SSG3090 上按这个范围执行，只写 /home/x/3dssg_prior，不改别的 <img src=x>', '不在那里执行，我来开放目录']))
+  await again()
+  await tray.getByText('写作助手 问你').waitFor()
+  assert.equal(await asst.locator('.cvqa b').innerText(), 'SSG3090')
+  assert.equal(await asst.locator('.abody .cvqa [data-option]').count(), 0)
+  assert.equal(await tray.locator('[data-option]').count(), 2)
+  assert.equal(await tray.locator('img').count(), 0)
+  assert.ok(await tray.locator('[data-option]').first().evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1))
+  if (shots) await asst.screenshot({ path: shots + '/question.png' })
+  await tray.getByRole('button', { name: '自己写…' }).click()
+  assert.match(await page.locator('#askExtras').innerText(), /回复 写作助手：是否允许/)
+  await page.getByRole('button', { name: '取消回复' }).click()
+  await tray.getByRole('button', { name: '不在那里执行' }).click()
+  await tray.waitFor({ state: 'hidden' })
+  assert.deepEqual(writes.at(-1), { verb: 'POST', path: `/v1/messages/${id(240)}/choose`, body: { option_id: 'o2' } })
+  assert.equal(await asst.locator('.cvqa .cvok').innerText(), '不在那里执行，我来开放目录')
+  // Answered in words: nothing is left to tap.
+  messages[group].push(asked(41, '哪一天？', ['周一']))
+  await again()
+  await tray.getByText('哪一天？').waitFor()
+  messages[group].push(say(42, 'user', me, '周五', { task_id: id(601) }))
+  await again()
+  await tray.waitFor({ state: 'hidden' })
+  assert.equal(await asst.getByRole('button', { name: '等你回答' }).count(), 0)
+  messages[group].splice(-3)
+  await again()
   await asst.getByRole('button', { name: '开始新任务' }).click()
   await page.waitForTimeout(100)
   assert.deepEqual(writes.at(-1), { verb: 'POST', path: `/v1/messages/${id(204)}/choose`, body: { option_id: 'new' } })

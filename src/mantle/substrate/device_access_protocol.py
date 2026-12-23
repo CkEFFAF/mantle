@@ -22,6 +22,8 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.tasks_protocol import Run
 
+from .protocol import UnitOfWork
+
 type OpClass = Literal["files.read", "files.write", "shell", "agent"]
 type ApprovalStatus = Literal["pending", "approved", "denied", "expired", "cancelled"]
 type ApprovalClass = OpClass | Literal["permission"]
@@ -250,6 +252,18 @@ class DeviceAccessStore(Protocol):
 
     async def expire(self, ctx: TenantContext, approval_id: UUID, now: datetime) -> Approval | None:
         """Close a due review or return its current state for reconciliation."""
+        ...
+
+    async def withdraw(
+        self,
+        ctx: TenantContext,
+        approval_id: UUID,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> Approval | None:
+        """Close a request nobody decided: its bot does something else first. ``None`` if it was
+        decided or closed before."""
         ...
 
     async def agent_request(

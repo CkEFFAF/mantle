@@ -5,7 +5,7 @@ from datetime import timedelta
 from uuid import UUID
 
 import pytest
-from test_supervisor import ALICE, World, _classified, _reply, _world
+from test_supervisor import ALICE, World, _classified, _reply, _world, several
 
 from mantle.runtime.followups import MAX_LINEAGE, lineage, lineage_messages, topic_at
 from mantle.runtime.supervisor import followed_history
@@ -123,6 +123,7 @@ async def test_outside_text_does_not_reach_the_classifier() -> None:
 
 async def test_a_choice_still_works_when_the_task_ended_meanwhile() -> None:
     world = await _world([], [None], execute=False)
+    several(world)
     done = await _finish(world, await _task(world, "Draft"))
     active = await _task(world, "Trip")
     message = await world.say("Shorter please")

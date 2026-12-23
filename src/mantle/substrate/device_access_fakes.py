@@ -23,6 +23,7 @@ from .device_access_protocol import (
     device_root,
     filesystem,
 )
+from .protocol import UnitOfWork
 
 type Owns = Callable[[TenantContext, UUID], bool]
 """Whether the caller owns a device or a bot with this id."""
@@ -297,3 +298,19 @@ class InMemoryDeviceAccessStore:
             current = replace(current, status="expired", decided_at=now, decided_via="rule")
             self._approvals[approval_id] = (ctx.user_id, current)
         return current
+
+    async def withdraw(
+        self,
+        ctx: TenantContext,
+        approval_id: UUID,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> Approval | None:
+        current = await self.get(ctx, approval_id)
+        if current is None or current.status != "pending":
+            return None
+        self._invocations.pop(approval_id, None)
+        closed = replace(current, status="cancelled", decided_at=now, decided_via="rule")
+        self._approvals[approval_id] = (ctx.user_id, closed)
+        return closed
