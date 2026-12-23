@@ -4,6 +4,9 @@ param(
 )
 
 $executable = (Resolve-Path -LiteralPath $MantleExecutable).Path
+# Installed next to it from client 0.3.8: the same command without a black window.
+$background = Join-Path (Split-Path $executable) 'mantle-background.exe'
+if (Test-Path -LiteralPath $background) { $executable = $background }
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $action = New-ScheduledTaskAction -Execute $executable -Argument 'device run'
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user

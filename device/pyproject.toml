@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mantle-device"
-version = "0.3.7"
+version = "0.3.8"
 description = "Mantle device enrollment and connectivity client"
 requires-python = ">=3.12"
 dependencies = [
@@ -20,6 +20,10 @@ dependencies = [
 
 [project.scripts]
 mantle = "mantle_device.launcher:main"
+
+# The same command without a console window, for the Windows logon task.
+[project.gui-scripts]
+mantle-background = "mantle_device.launcher:main"
 
 [dependency-groups]
 dev = ["pytest>=8.3,<10", "pytest-asyncio>=0.25,<2"]

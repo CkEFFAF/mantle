@@ -23,6 +23,7 @@ from .acp import (
     agent_command,
     stop_agent,
 )
+from .quiet import NO_WINDOW
 
 type JsonObject = dict[str, JsonValue]
 QUOTA_WAIT_S = 40.0
@@ -94,6 +95,7 @@ async def asking(
             limit=MAX_LINE,
             env=_agent_environment(True, None),
             start_new_session=sys.platform != "win32",
+            creationflags=NO_WINDOW,
         )
         client = _Client(process, nowhere, quiet, duty=True)
         reader = asyncio.create_task(client.read())

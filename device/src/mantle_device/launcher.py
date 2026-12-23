@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from . import VERSION
+from .quiet import NO_WINDOW, has_console, hide_own_console
 
 RESTART, NOT_CONNECTED, BUSY = 75, 76, 77
 STOP_S = 15
@@ -144,6 +145,7 @@ def child(argv: list[str]) -> int:
 
     if _runs(argv):
         _leave_with_parent()
+        hide_own_console()
     return command(argv)
 
 
@@ -176,6 +178,16 @@ def supervise(argv: list[str]) -> int:
     state = State(config_directory(argv))
     parent = os.getppid() if any(word.startswith("--via-port") for word in argv) else None
     process: subprocess.Popen[bytes] | None = None
+    # Without a console there is nowhere to print, and the client must not open a window for it.
+    unseen: dict[str, Any] = (
+        {}
+        if has_console()
+        else {
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "creationflags": NO_WINDOW,
+        }
+    )
 
     def leave(*_: object) -> None:
         raise SystemExit(143)
@@ -184,7 +196,7 @@ def supervise(argv: list[str]) -> int:
     try:
         while True:
             version, folder = state.chosen(VERSION)
-            process = subprocess.Popen(_command(folder, argv), stdin=subprocess.PIPE)
+            process = subprocess.Popen(_command(folder, argv), stdin=subprocess.PIPE, **unseen)
             code = _wait(process, parent)
             if code is None:
                 return 0

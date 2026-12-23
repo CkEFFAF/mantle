@@ -9,13 +9,13 @@ import json
 import math
 import os
 import re
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from .errors import OperationError
+from .quiet import NO_WINDOW
 
 _LIMIT = 512 * 1024
 _VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
@@ -60,7 +60,7 @@ async def _spawn(argv: tuple[str, ...]) -> asyncio.subprocess.Process:
         cwd=str(Path(argv[0]).parent),
         env={"SystemRoot": os.environ["SystemRoot"]} if sys.platform == "win32" else {},
         start_new_session=sys.platform != "win32",
-        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        creationflags=NO_WINDOW,
     )
 
 

@@ -11,6 +11,8 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
+from .quiet import NO_WINDOW
+
 PREFIX = "mantle.learning.visual."
 WRITE = PREFIX + "write"
 SUBMIT = PREFIX + "submit"
@@ -86,6 +88,7 @@ def _run(node: Path, payload: str) -> str:
         stderr=subprocess.DEVNULL,
         timeout=4,
         check=True,
+        creationflags=NO_WINDOW,
     )
     if not result.stdout or len(result.stdout) > 512 * 1024:
         raise ValueError

@@ -16,7 +16,7 @@ The client uses system HTTPS trust by default. For a deployment using a private 
 
 `mantle device forget` removes the local enrollment and key. Revoke the corresponding device in the Mantle server to invalidate its registration.
 
-The [packaging directory](packaging/) contains a systemd user unit, a launchd agent and a Windows Scheduled Task example. Use the installed `mantle` executable path and the same user account that enrolled the device. For launchd, replace the example home directory before installing the agent.
+The [packaging directory](packaging/) contains a systemd user unit, a launchd agent and a Windows Scheduled Task example. Use the installed `mantle` executable path and the same user account that enrolled the device. For launchd, replace the example home directory before installing the agent. On Windows the task runs `mantle-background`, the same command without a console window; an installation older than 0.3.8 lacks it and the client hides the window itself.
 
 ## Device files
 

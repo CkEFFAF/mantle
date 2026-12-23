@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from ..files import OperationError
+from ..quiet import NO_WINDOW
 
 ACTIONS = ["workspace.read", "reply"]
 
@@ -76,6 +77,7 @@ async def isolated(command: list[str], root: Path) -> AsyncIterator[list[str]]:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
+            creationflags=NO_WINDOW,
         )
         try:
             await asyncio.wait_for(cleanup.wait(), timeout=10)

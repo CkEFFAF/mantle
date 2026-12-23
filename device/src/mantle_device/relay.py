@@ -16,6 +16,7 @@ from uuid import UUID
 
 from . import features
 from .files import OperationError
+from .quiet import NO_WINDOW
 from .storage import Configuration, atomic_write
 
 FEATURE = features.RELAY
@@ -211,6 +212,7 @@ async def _check_alias(alias: str) -> None:
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
+        creationflags=NO_WINDOW,
     )
     assert check.stdout is not None
     try:
@@ -284,6 +286,7 @@ async def _open_enrollment(directory: Path, permit: Permit, origin: str) -> _Tun
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,
+                creationflags=NO_WINDOW,
             )
             assert proc.stderr is not None
             try:
@@ -344,6 +347,7 @@ class Relays:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
+                creationflags=NO_WINDOW,
             )
         except OSError:
             raise OperationError("service_unavailable", "SSH client unavailable") from None

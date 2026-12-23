@@ -25,6 +25,7 @@ from typing import Any
 from .brief import brief_prompt
 from .changes import ChangeLog, read_text
 from .errors import DeviceError
+from .quiet import NO_WINDOW
 from .storage import _read, atomic_write
 
 PROTOCOL_VERSION = 1
@@ -404,6 +405,7 @@ async def run_agent(
         limit=MAX_LINE,
         env=_agent_environment(duty, extra_env),
         start_new_session=sys.platform != "win32",
+        creationflags=NO_WINDOW,
     )
     servers = list(mcp_servers or [])
     client = _Client(

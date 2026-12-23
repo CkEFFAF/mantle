@@ -28,6 +28,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from . import VERSION
 from .errors import DeviceError, OperationError
 from .launcher import State, parts
+from .quiet import NO_WINDOW
 
 # Releases are signed off the server; the matching key never leaves the release machine.
 KEYS = ("JhRQc659KzX54gBjoHcmtQAg/eL2oMtApKGwe9jynfY=",)
@@ -105,6 +106,7 @@ def _check(folder: Path) -> str:
         capture_output=True,
         timeout=60,
         check=False,
+        creationflags=NO_WINDOW,
     )
     return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
 

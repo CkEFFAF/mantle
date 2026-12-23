@@ -16,6 +16,7 @@ from pydantic import JsonValue
 
 from . import VERSION
 from .errors import DeviceError
+from .quiet import NO_WINDOW
 
 type JsonObject = dict[str, JsonValue]
 
@@ -39,6 +40,7 @@ def _run(command: str, *args: str) -> str:
             timeout=3,
             check=False,
             errors="replace",
+            creationflags=NO_WINDOW,
         )
     except (OSError, subprocess.TimeoutExpired):
         return ""
@@ -84,7 +86,7 @@ def _windows_processor_snapshot(libraries: Path) -> tuple[str, int] | None:
             ],
             capture_output=True,
             encoding="utf-8",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            creationflags=NO_WINDOW,
             timeout=3,
             check=True,
         )

@@ -13,7 +13,6 @@ import os
 import platform
 import re
 import socket
-import subprocess
 import sys
 import time
 from collections.abc import Awaitable, Callable
@@ -34,6 +33,7 @@ from .features import FEATURES as FEATURES
 from .features import advertised_features
 from .files import allowed_roots
 from .local_model import LocalModel
+from .quiet import NO_WINDOW
 from .quota import read_quota, where_it_starts
 
 # Keep the pre-files.v2 configuration helper available to existing integrations.
@@ -442,13 +442,13 @@ class Operations:
             process = await asyncio.create_subprocess_exec(
                 *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                start_new_session=sys.platform != "win32",
+                start_new_session=sys.platform != "win32", creationflags=NO_WINDOW,
             )  # fmt: skip
         elif isinstance(command, str) and command.strip():
             process = await asyncio.create_subprocess_shell(
                 command, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                start_new_session=sys.platform != "win32",
+                start_new_session=sys.platform != "win32", creationflags=NO_WINDOW,
             )  # fmt: skip
         else:
             raise OperationError("validation_failed", "Give argv (a list) or a command")
@@ -526,7 +526,7 @@ async def _stop(process: asyncio.subprocess.Process) -> None:
                 str(process.pid),
                 "/T",
                 "/F",
-                creationflags=subprocess.CREATE_NO_WINDOW,
+                creationflags=NO_WINDOW,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
             )

@@ -148,6 +148,7 @@ def stub(state: State, version: str, body: str) -> None:
     package = state.folder(version) / "mantle_device"
     package.mkdir(parents=True)
     shutil.copy(SOURCE / "launcher.py", package)
+    shutil.copy(SOURCE / "quiet.py", package)
     (package / "__init__.py").write_text(f"VERSION = {version!r}\n")
     (package / "cli.py").write_text("import os, sys, time, json\ndef main(argv):\n    " + body)
 

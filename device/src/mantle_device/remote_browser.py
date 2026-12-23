@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .errors import OperationError
+from .quiet import NO_WINDOW
 from .remote import clean_environment, number, refuse
 
 ANSWER_S = 15.0
@@ -127,7 +128,9 @@ class _Pipe:
                     os.set_handle_inheritable(handle, True)
                 flags.insert(2, f"--remote-debugging-io-pipes={handles[0]},{handles[1]}")
                 start = subprocess.STARTUPINFO(lpAttributeList={"handle_list": handles})
-                self.process = subprocess.Popen([program, *flags], startupinfo=start, **options)
+                self.process = subprocess.Popen(
+                    [program, *flags], startupinfo=start, creationflags=NO_WINDOW, **options
+                )
             else:
                 self.process = subprocess.Popen(
                     [

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..files import OperationError
+from ..quiet import NO_WINDOW
 from ..storage import atomic_write
 
 
@@ -19,6 +20,7 @@ async def _git(cwd: Path, *args: str, output: bool = False) -> bytes:
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE if output else asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
+        creationflags=NO_WINDOW,
     )
     try:
         async with asyncio.timeout(60):
