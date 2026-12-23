@@ -63,7 +63,7 @@ function NewLesson({ items, open }: { items: Collection; open: (id: string) => v
       const { chat, key } = attempt.current
       responseData(await api.POST('/v1/conversations/{conversation_id}/messages', {
         params: { path: { conversation_id: chat } }, headers: { 'Idempotency-Key': key },
-        body: { content: [{ type: 'text', text: prompt }] },
+        body: { content: [{ type: 'text', text: prompt }], new_topic: false },
       }))
       await items.save({ title: name, category, chat }, undefined, row => open(row.id))
     })

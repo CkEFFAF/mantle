@@ -15,7 +15,7 @@ import work from '../workbench/workbench.module.css'
 import { HostedFallback } from './hosted-fallback'
 import { ProviderNavigation } from './navigation'
 import { adapters, hostedFallbackQuery, modelsQuery, providerNames, providerQuery, routingQuery } from './queries'
-import type { Adapter, Model, Provider } from './queries'
+import type { ChatAdapter, Model, Provider } from './queries'
 import styles from './providers.module.css'
 
 type Binding = components['schemas']['BindingBody-Input']
@@ -31,7 +31,7 @@ function CatalogForm({ close }: { close: () => void }) {
   const query = useQueryClient()
   const confirm = useStepUp()
   const save = useAction()
-  const [adapter, setAdapter] = useState<Adapter>(adapters[0])
+  const [adapter, setAdapter] = useState<ChatAdapter>(adapters[0])
   const [hosted, setHosted] = useState(false)
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -58,7 +58,7 @@ function CatalogForm({ close }: { close: () => void }) {
 
   return <form className={shared.form} onSubmit={submit}>
     <label className={shared.field}>{t('m2.provider.adapter')}<select name="adapter" value={adapter}
-      onChange={(event) => setAdapter(event.target.value as Adapter)} required>
+      onChange={(event) => setAdapter(event.target.value as ChatAdapter)} required>
       {adapters.map((adapter) => <option key={adapter} value={adapter}>{providerNames[adapter]}</option>)}
     </select></label>
     <Input label={t('m2.provider.modelId')} name="model" maxLength={128} required pattern="[A-Za-z0-9_.:@\/\-]+" />

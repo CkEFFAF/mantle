@@ -84,7 +84,7 @@ export function QuickChat({ bot, project, draft, image }: { bot: Bot; project?: 
       responseData(await api.POST('/v1/conversations/{conversation_id}/messages', {
         params: { path: { conversation_id: id } }, headers: { 'Idempotency-Key': attempt.current.key },
         body: { content: [{ type: 'text', text: content }, ...(attach && upload.current
-          ? [{ type: 'attachment', library_item_id: upload.current }] : [])] },
+          ? [{ type: 'attachment', library_item_id: upload.current }] : [])], new_topic: false },
       }))
       attempt.current = undefined
       edit('')
