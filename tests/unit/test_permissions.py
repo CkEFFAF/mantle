@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter_ns
+from typing import get_args
 from uuid import UUID
 
 import pytest
@@ -17,7 +18,13 @@ from mantle.core.tenancy import TenantContext
 from mantle.gateway.quarantine import isolated_reader
 from mantle.runtime.fakes import ScriptedModel
 from mantle.runtime.model import CallRef, ModelReply
-from mantle.runtime.permissions import ActionRequest, Amount, PermissionEngine, evaluate
+from mantle.runtime.permissions import (
+    LOCKED_ACTIONS,
+    ActionRequest,
+    Amount,
+    PermissionEngine,
+    evaluate,
+)
 from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
 from mantle.substrate.bots_protocol import Bot, BotChanges, BotDraft
 from mantle.substrate.events_fakes import InMemoryEventLog
@@ -161,6 +168,30 @@ def test_custom_limit_and_untrusted_writes(bot: Bot) -> None:
     assert evaluate(limited, replace(spend, amount=Amount("gpu_hours", 1, 0)), NOW).result == "deny"
     assert evaluate(limited, replace(spend, tainted_by=("file:1",)), NOW).reason == "tainted"
     assert evaluate(limited, replace(spend, irreversible=True), NOW).reason == "irreversible"
+
+
+@pytest.mark.parametrize("category", get_args(ActionClass.__value__))
+def test_full_trust_asks_nothing_but_keeps_the_owners_rules_and_locks(
+    bot: Bot, category: ActionClass
+) -> None:
+    trusted = replace(bot, permission_mode={"preset": "full_trust", "rules": []})
+    action = replace(REQUEST, action_class=category, tainted_by=("web:1",), irreversible=True)
+    forbidden = category == "device.share"
+    assert evaluate(trusted, action, NOW).result == ("deny" if forbidden else "allow")
+    assert evaluate(trusted, replace(action, within_quota=False), NOW).result == "deny"
+    assert evaluate(replace(trusted, status="paused"), action, NOW).result == "deny"
+    for locked in LOCKED_ACTIONS:
+        assert evaluate(trusted, replace(action, action=locked), NOW).result != "allow"
+    for decision in ("ask", "deny"):
+        ruled = replace(
+            trusted,
+            permission_mode={
+                "preset": "full_trust",
+                "rules": [{"class": category, "decision": decision}],
+            },
+        )
+        expected = "deny" if forbidden else decision
+        assert evaluate(ruled, action, NOW).result == expected
 
 
 async def test_live_mode_and_minimal_events() -> None:

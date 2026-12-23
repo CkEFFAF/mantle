@@ -18,6 +18,7 @@ from .events import PostgresEventLog
 from .registry import tenant_query
 from .usage_protocol import (
     HOSTED_DAILY_MICROUSD,
+    DailyUsage,
     GroupBy,
     HostedPreference,
     HostedPreferenceConflict,
@@ -69,6 +70,15 @@ _BUCKET = """
       cost = h.cost + EXCLUDED.cost,
       requests = h.requests + 1,
       errors = h.errors + EXCLUDED.errors
+"""
+_DAILY_USAGE = """
+    SELECT (hour AT TIME ZONE 'UTC')::date AS day, scope_id, bot_id, model, currency,
+           pg_catalog.sum(requests)::bigint AS requests,
+           (pg_catalog.sum(input_tokens) + pg_catalog.sum(output_tokens))::bigint AS tokens,
+           CASE WHEN currency IS NOT NULL THEN pg_catalog.sum(cost) END AS cost
+    FROM public.usage_hourly
+    WHERE owner_kind = 'user' AND owner_id = $1 AND hour >= $2 AND hour < $3
+    GROUP BY 1, scope_id, bot_id, model, currency
 """
 _TOTALS = """
     SELECT CASE $3::text
@@ -388,6 +398,26 @@ class PostgresUsageStore:
         async with self._database.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(_PROMPT_CALIBRATION, ctx.user_id, start, end)
         return {row["prompt_adapter"]: row["ratio"] for row in rows}
+
+    @tenant_query
+    async def daily_usage(
+        self, ctx: TenantContext, start: datetime, end: datetime
+    ) -> list[DailyUsage]:
+        async with self._database.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_DAILY_USAGE, ctx.user_id, start, end)
+        return [
+            DailyUsage(
+                row["day"],
+                row["scope_id"],
+                row["bot_id"],
+                row["model"],
+                row["currency"],
+                row["requests"],
+                row["tokens"],
+                row["cost"],
+            )
+            for row in rows
+        ]
 
     @tenant_query
     async def totals(

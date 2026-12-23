@@ -53,6 +53,13 @@ class PeerFiles:
             return [], ResultPayload(
                 ok=False, error=ErrorPayload(code=ErrorCode.FORBIDDEN, message="private diagnostic")
             )
+        if args.get("path") == "/work/locked":
+            return [], ResultPayload(
+                ok=False,
+                error=ErrorPayload(
+                    code=ErrorCode.FORBIDDEN, message="The device user cannot access that path"
+                ),
+            )
         if call.op == "files.list":
             data = {
                 "path": "/work",
@@ -164,6 +171,7 @@ async def test_device_files(
                     ("GET", "", {"params": {"path": "/work"}}),
                     ("GET", "/stat", {"params": query}),
                     ("GET", "/content", {"params": query}),
+                    ("GET", "/download", {"params": query}),
                     ("POST", "/search", {"json": search}),
                     ("PUT", "/content", {"params": save, "content": b"hi"}),
                 ]:
@@ -200,6 +208,33 @@ async def test_device_files(
                         )
                         assert got.headers["content-disposition"] == "attachment"
                         assert peer.invokes[-1].args["version"] == "1:1"
+                        whole = await owner.get(FILES + "/download", params=query)
+                        assert whole.status_code == 200 and whole.content == fs.content
+                        assert whole.headers["content-length"] == str(len(fs.content))
+                        assert whole.headers["content-type"] == "application/octet-stream"
+                        assert "notes.txt" in whole.headers["content-disposition"]
+                        tail = await owner.get(
+                            FILES + "/download", params=query, headers={"Range": "bytes=-4"}
+                        )
+                        assert (tail.status_code, tail.content) == (206, b"tail")
+                        size = len(fs.content)
+                        assert (
+                            tail.headers["content-range"] == f"bytes {size - 4}-{size - 1}/{size}"
+                        )
+                        moved = await owner.get(
+                            FILES + "/download",
+                            params=query,
+                            headers={"Range": "bytes=1-2", "If-Range": '"9:9"'},
+                        )
+                        assert moved.status_code == 200 and len(moved.content) == size
+                        beyond = await owner.get(
+                            FILES + "/download", params=query, headers={"Range": f"bytes={size}-"}
+                        )
+                        assert beyond.status_code == 416
+                        closed = await owner.get(
+                            FILES + "/download", params={"path": "/work/denied"}
+                        )
+                        assert closed.status_code == 404
                         bad = await owner.get(
                             FILES + "/content", params={**query, "length": MAX_CONTENT + 1}
                         )
@@ -208,6 +243,9 @@ async def test_device_files(
                             FILES + "/content", params={"path": "/work/denied"}
                         )
                         assert hidden.status_code == 404 and "diagnostic" not in hidden.text
+                        locked = await owner.get(FILES, params={"path": "/work/locked"})
+                        assert locked.status_code == 404
+                        assert locked.json()["error"]["details"] == {"reason": "denied"}
                         match = await owner.post(FILES + "/search", json=search, headers=headers)
                         assert match.json()["matches"][0]["path"] == PATH
                         missing = await owner.post(FILES + "/search", json=search)

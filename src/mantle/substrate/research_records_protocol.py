@@ -1,0 +1,159 @@
+"""Experiment-record templates and inheritance (m32 §4.16; owner 2026-12-20).
+
+Most parameters and metrics are shared across variants; only a few differ. So:
+- a **record template** (metrics to show, primary metric, baselines, figures, pinned params) is
+  set for the project and only adjusted by ideas and variants (merge, with ``remove``);
+- a variant with ``inherit_config`` stores only its overrides; its effective config is the
+  parent's effective config with the overrides merged in (``null`` removes a key).
+"""
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Literal, Protocol
+from uuid import UUID
+
+from mantle.core.protocol import JsonObject
+from mantle.core.tenancy import TenantContext
+
+from .research_protocol import InvalidResearch, check_scope
+
+type Subject = Literal["project", "idea", "variant"]
+SPEC_KEYS = frozenset(
+    {"metrics", "primary", "baselines", "figures", "params", "remove", "eval_set"}
+)
+
+
+class ExpRecordNotFound(LookupError):
+    pass
+
+
+class ExpRecordConflict(ValueError):
+    def __init__(self, current: int) -> None:
+        super().__init__("version_conflict")
+        self.current = current
+
+
+class InvalidExpRecord(ValueError):
+    """The message names the field."""
+
+
+@dataclass(frozen=True, slots=True)
+class ExpRecord:
+    scope_id: str
+    subject: Subject
+    subject_id: UUID | None
+    spec: JsonObject = field(default_factory=dict)
+    inherit_config: bool = False
+    version: int = 1
+    notes: JsonObject = field(default_factory=dict)
+    """Why the variant exists and what came of it: rationale, decided_from, hypothesis, analysis."""
+    updated_at: datetime | None = None
+
+
+def subject_key(
+    ctx: TenantContext, scope_id: str, subject: Subject, subject_id: UUID | None
+) -> str:
+    try:
+        check_scope(ctx, scope_id)
+    except InvalidResearch:
+        raise ExpRecordNotFound from None
+    if subject == "project" and subject_id is None:
+        return "project"
+    if subject in ("idea", "variant") and isinstance(subject_id, UUID):
+        return str(subject_id)
+    raise InvalidExpRecord("subject")
+
+
+def check_spec(spec: JsonObject) -> None:
+    if set(spec) - SPEC_KEYS:
+        raise InvalidExpRecord("spec")
+    if len(json.dumps(spec)) > 16384:
+        raise InvalidExpRecord("spec")
+    metrics: Any = spec.get("metrics", [])
+    if not isinstance(metrics, list) or len(metrics) > 20:
+        raise InvalidExpRecord("metrics")
+    for m in metrics:
+        if (
+            not isinstance(m, dict)
+            or not isinstance(m.get("key"), str)
+            or not 0 < len(m["key"]) <= 160
+        ):
+            raise InvalidExpRecord("metrics")
+        if m.get("goal", "max") not in ("max", "min") or m.get("pick", "latest") not in (
+            "latest",
+            "best_val",
+        ):
+            raise InvalidExpRecord("metrics")
+    for key in ("baselines", "params", "remove"):
+        value: Any = spec.get(key, [])
+        if (
+            not isinstance(value, list)
+            or len(value) > 40
+            or any(not isinstance(v, str) or len(v) > 160 for v in value)
+        ):
+            raise InvalidExpRecord(key)
+    figures: Any = spec.get("figures", [])
+    if (
+        not isinstance(figures, list)
+        or len(figures) > 6
+        or any(not isinstance(f, dict) or f.get("kind") not in ("curve", "bars") for f in figures)
+    ):
+        raise InvalidExpRecord("figures")
+    if spec.get("primary") is not None and not isinstance(spec.get("primary"), str):
+        raise InvalidExpRecord("primary")
+    if spec.get("eval_set", "val") not in ("val", "test"):
+        raise InvalidExpRecord("eval_set")
+
+
+NOTE_LIMITS = {"rationale": 2000, "hypothesis": 1000, "analysis": 4000}
+EXPECT = ("up", "down", "flat")
+
+
+def check_notes(notes: JsonObject) -> None:
+    if len(json.dumps(notes, ensure_ascii=False).encode()) > 16384:
+        raise InvalidExpRecord("notes")
+    if set(notes) - {"rationale", "hypothesis", "analysis", "decided_from", "expect"}:
+        raise InvalidExpRecord("notes")
+    for key, limit in NOTE_LIMITS.items():
+        value = notes.get(key, "")
+        if not isinstance(value, str) or len(value) > limit:
+            raise InvalidExpRecord(key)
+    refs: Any = notes.get("decided_from", [])
+    if not isinstance(refs, list) or len(refs) > 10:
+        raise InvalidExpRecord("decided_from")
+    for ref in refs:
+        if (
+            not isinstance(ref, dict)
+            or ref.get("kind")
+            not in ("finding", "message", "doc", "run", "variant", "report", "claim", "paper")
+            or not isinstance(ref.get("id") or ref.get("key"), str)
+        ):
+            raise InvalidExpRecord("decided_from")
+    expect: Any = notes.get("expect", {})
+    if (
+        not isinstance(expect, dict)
+        or len(expect) > 20
+        or any(v not in EXPECT for v in expect.values())
+    ):
+        raise InvalidExpRecord("expect")
+
+
+class ExpRecordStore(Protocol):
+    async def get(
+        self, ctx: TenantContext, scope_id: str, subject: Subject, subject_id: UUID | None
+    ) -> ExpRecord | None:
+        """None means no template. Missing project or mismatched subject raises ExpRecordNotFound."""
+        ...
+
+    async def save(
+        self, ctx: TenantContext, record: ExpRecord, now: datetime, *, expected: int | None = None
+    ) -> ExpRecord:
+        """Insert (expected None, fails if present) or update at ``expected`` version."""
+        ...
+
+    async def many(
+        self, ctx: TenantContext, scope_id: str, subject_ids: list[UUID]
+    ) -> list[ExpRecord]:
+        """Records of these ideas / variants in one go (for lineages)."""
+        ...

@@ -5,6 +5,7 @@ import base64
 import hashlib
 import os
 import time
+from pathlib import Path
 
 import pytest
 from mantle_device.files import CHUNK, MAX_TEXT, OperationError, set_allowed, set_excluded
@@ -136,6 +137,22 @@ async def test_no_traversal_links_or_narrower_grant_escape(tree, tmp_path):
     assert result["matches"] == []
 
 
+async def test_a_boundary_above_the_allowed_folder_writes_one_new_path(tree, tmp_path):
+    """What the server sends for a write approved once: the top of the filesystem."""
+    ops, root = tree
+    path = root / "new" / "deep" / "note.md"
+    data = {"data": base64.b64encode(b"copied").decode(), "base_hash": None}
+    for bad, boundary in ((path, path), (tmp_path / "outside.md", tmp_path.anchor)):
+        with pytest.raises(OperationError) as refused:
+            await ops.run(
+                "files.write", {"path": str(bad), "allowed_root": str(boundary), **data}, quiet
+            )
+        assert refused.value.code == "forbidden"
+    args = {"path": str(path), "allowed_root": path.anchor, "parents": True, **data}
+    await ops.run("files.write", args, quiet)
+    assert path.read_bytes() == b"copied"
+
+
 async def test_save_preserves_stale_edits_and_only_one_winner(tree):
     ops, root = tree
     path = root / "note.md"
@@ -242,3 +259,79 @@ async def test_transfer_chunk_digest_is_checked_before_a_staged_write(tree):
     assert held["offset"] == 7 and held["chunk_sha256"] == digest
     await ops.run("files.write", key | {"mode": "commit", "offset": 7, "sha256": digest}, quiet)
     assert target.read_bytes() == b"content"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Links need a privilege on Windows")
+async def test_links_show_where_they_lead_only_inside_the_allowed_folders(tree, tmp_path):
+    ops, root = tree
+    (root / "data").mkdir()
+    (root / "data" / "log.txt").write_text("hi")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    for name, target in [("latest", root / "data"), ("log", root / "data" / "log.txt")]:
+        (root / name).symlink_to(target)
+    (root / "away").symlink_to(outside)
+    (root / "gone").symlink_to(root / "missing")
+    (root / "loop").symlink_to(root / "loop")
+    plain = await ops.run("files.list", {"path": str(root)}, quiet)
+    assert [row["name"] for row in plain["entries"]] == ["data"]
+    page = await ops.run("files.list", {"path": str(root), "links": True}, quiet)
+    assert [(r["name"], r["kind"], r.get("target")) for r in page["entries"]] == [
+        ("data", "dir", None),
+        ("latest", "dir", str(root / "data")),
+        ("log", "file", str(root / "data" / "log.txt")),
+    ]
+    with pytest.raises(OperationError):
+        await ops.run("files.list", {"path": str(root / "latest")}, quiet)
+    shared = {"path": str(root), "links": True, "allowed_root": str(root)}
+    assert len((await ops.run("files.list", shared, quiet))["entries"]) == 3
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX root")
+async def test_the_whole_disk_can_be_listed_from_its_root(tmp_path):
+    ops = Operations(tmp_path)
+    page = await ops.run("files.list", {"path": "/", "links": True}, quiet)
+    assert {"etc", "tmp"} <= {row["name"] for row in page["entries"]}
+    with pytest.raises(OperationError):
+        await ops.run("files.stat", {"path": "/"}, quiet)
+
+
+async def test_a_file_is_deleted_only_while_it_has_the_expected_content(tree, tmp_path):
+    ops, root = tree
+    assert "files.delete.v1" in ops.features()
+    file = root / "copy.pdf"
+    file.write_bytes(b"kept")
+    digest = hashlib.sha256(b"kept").hexdigest()
+    args = {"path": str(file), "sha256": digest}
+    for bad in ({"sha256": None}, {"sha256": "short"}, {"path": str(root)}):
+        with pytest.raises(OperationError):
+            await ops.run("files.delete", args | bad, quiet)
+    file.write_bytes(b"edited by its owner")
+    with pytest.raises(OperationError) as changed:
+        await ops.run("files.delete", args, quiet)
+    assert changed.value.code == "version_conflict" and file.exists()
+    file.write_bytes(b"kept")
+    assert (await ops.run("files.delete", args, quiet))["deleted"] is True
+    assert not file.exists() and root.is_dir()
+    with pytest.raises(OperationError) as gone:
+        await ops.run("files.delete", args, quiet)
+    assert gone.value.code == "not_found"
+    outside = tmp_path / "outside.pdf"
+    outside.write_bytes(b"kept")
+    with pytest.raises(OperationError):
+        await ops.run("files.delete", args | {"path": str(outside)}, quiet)
+    assert outside.exists()
+
+
+async def test_a_new_device_opens_its_real_home_drives_and_the_folders_between(tmp_path):
+    """What the file panel does first, on the machine the tests run on."""
+    ops = Operations(tmp_path / "config")
+    info = await ops.run("system.info", {}, quiet)
+    home = info["home"]
+    assert info["allowed"]
+    assert any(Path(home).is_relative_to(root) for root in info["allowed"])
+    for path in [*info["allowed"], home, *map(str, Path(home).parents)]:
+        page = await ops.run("files.list", {"path": path, "limit": 500, "links": True}, quiet)
+        assert page["path"] == path
+        names = [row["name"] for row in page["entries"]]
+        assert names == sorted(set(names))

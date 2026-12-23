@@ -157,7 +157,7 @@ export function ConversationView({ id, docked = false, focus }: { id: string; do
     const sent = responseData(await api.POST('/v1/conversations/{conversation_id}/messages', {
       params: { path: { conversation_id: id } },
       headers: { 'Idempotency-Key': key },
-      body: { content: [{ type: 'text', text: draft.text }], reply_to: draft.replyTo },
+      body: { content: [{ type: 'text', text: draft.text }], reply_to: draft.replyTo, new_topic: false },
     }))
     pinned.current = true
     query.setQueryData<InfiniteData<ChatMessage[]>>(messageKey(user, id), (data) => {

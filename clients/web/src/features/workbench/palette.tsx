@@ -4,7 +4,7 @@ import { useNavigate } from '@tanstack/react-router'
 import {
   Activity, ArrowDown, ArrowUp, ArrowUpRight, BookOpen, Bot, ChartNoAxesColumn, CornerDownLeft,
   File, FileText, FlaskConical, Folder, History, Inbox, Laptop, LayoutGrid, MessageCircle, MessageSquarePlus,
-  Search, Settings2, Table2, User, UserPlus, X,
+  Search, Settings2, Table2, User, UserPlus, Bell, Cable, FileUp, FolderPlus, GitBranch, Network, Timer, Workflow,
 } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
@@ -12,13 +12,22 @@ import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { responseData } from '../../api/result'
 import { commandsEn, commandsZh } from '../../i18n/commands'
-import { useViewer } from '../auth/viewer'
+import { useViewer, useSignOut } from '../auth/viewer'
+import { useAction } from '../../ui/use-action'
+import { ActionError } from '../../ui/workspace'
+import { requestInstall, useInstallStatus } from '../../app/pwa'
+import { lastSurface } from '../surfaces/preference'
+import { useWorkbench } from './layout'
 import { botsQuery, projectOptions } from './queries'
 import { local, nextIndex, parse, prefixes } from './commands'
 import type { Command, Hit } from './commands'
 import styles from './palette.module.css'
 
 const icons = {
+  research: FlaskConical, learning: BookOpen, daily: Table2, experimentSetup: FlaskConical, importMaterial: FileUp,
+  connectors: Cable, admin: Settings2, inspect: Search, agents: Laptop, preferences: Settings2,
+  createProject: FolderPlus, examples: BookOpen, automation: Timer, workflows: Workflow, network: Network,
+  importHistory: FileUp, providers: Cable, models: Settings2, channels: Bell, git: GitBranch,
   workspace: LayoutGrid, library: Folder, documents: FileText, records: Table2, tasks: Activity, inbox: Inbox, actions: History, templates: Table2,
   devices: Laptop, usage: ChartNoAxesColumn, experiments: FlaskConical, settings: Settings2,
   newConversation: MessageSquarePlus, newBot: UserPlus, file: File, record: Table2,
@@ -67,7 +76,24 @@ export default function Palette({ close, newChat, memory }: Props) {
   const list = useId()
   const { prefix, text, kinds: scoped, remote } = parse(value)
   const kinds: Hit['kind'][] | undefined = scoped ?? (memory ? undefined : ['record', 'message', 'file', 'task', 'bot', 'user'])
-  const names = (i18n.language.startsWith('zh') ? commandsZh : commandsEn).name
+  const zh = i18n.language.startsWith('zh')
+  const { recent, openTool, inspect } = useWorkbench()
+  const install = useInstallStatus()
+  const [help, explain] = useState(false)
+  const signOut = useSignOut()
+  const logout = useAction()
+  const latest = lastSurface(profile.user_id, client.getQueryData(projectOptions(profile.user_id).queryKey) ?? [])
+  const names = { ...(zh ? commandsZh : commandsEn).name }
+  if (recent.course) names.learning = (zh ? '学习 · ' : 'Learning · ') + recent.course
+  const blank = !value.trim()
+  const jumps: Command[] = ['research', 'learning', 'library']
+  if (latest.space === 'daily') jumps.unshift('daily')
+  else if (latest.space === 'learning') jumps.unshift(...jumps.splice(1, 1))
+  const sections: { title: string; options: Command[] }[] = [
+    { title: zh ? '跳转' : 'Jump to', options: jumps },
+    { title: zh ? '新建' : 'Create', options: ['experimentSetup', 'createProject', 'importMaterial'] },
+    { title: zh ? '设置' : 'Settings', options: ['providers', 'connectors', 'channels', 'devices', 'usage', ...(profile.is_admin ? ['admin' as const] : [])] },
+  ]
   const pending = remote && value !== settled
   useEffect(() => {
     if (!remote) return
@@ -81,7 +107,8 @@ export default function Palette({ close, newChat, memory }: Props) {
       signal, params: { query: { q: text, kinds, limit: 24 } },
     })),
   })
-  const shortcuts = local(value, names, memory)
+  const shortcuts = blank ? sections.flatMap(section => section.options)
+    : local(value, names, memory).filter(id => import.meta.env.DEV || id !== 'examples').filter(command => command !== 'admin' || profile.is_admin)
   const data = remote && !pending && !search.isError ? search.data : undefined
   const hits = (data?.items ?? []).filter((item) => memory || item.kind !== 'memory')
   const results: Result[] = [...shortcuts.map((command) => ({ command })), ...hits.map((hit) => ({ hit }))]
@@ -99,16 +126,36 @@ export default function Palette({ close, newChat, memory }: Props) {
     if ('command' in result) {
       close()
       switch (result.command) {
+        case 'research': void navigate({ to: '/workspace', search: { space: 'research', scope: latest.scope, open: 'experiments' } }); break
+        case 'learning': void navigate({ to: '/workspace', search: { space: 'learning', open: 'overview' } }); break
+        case 'daily': void navigate({ to: '/workspace', search: { space: 'daily', open: 'records' } }); break
+        case 'experimentSetup': openTool({ view: 'experiment' }); break
+        case 'importMaterial': void navigate({ to: '/workspace', search: { space: 'learning', tool: 'import' } }); break
+        case 'inspect': inspect(); break
+        case 'preferences': openTool({ view: 'preferences' }); break
+        case 'agents': openTool({ view: 'agents' }); break
+        case 'connectors': openTool({ view: 'connectors' }); break
+        case 'admin': if (profile.is_admin) openTool({ view: 'admin' }); break
         case 'newConversation': newChat(); break
         case 'newBot': void navigate({ to: '/bots/new' }); break
         case 'documents':
         case 'records': void navigate({ to: '/p/$panel', params: { panel: result.command } }); break
-        case 'settings': void navigate({ to: '/settings/security' }); break
-        case 'workspace': void navigate({ to: '/workspace' }); break
+        case 'settings': openTool({ view: 'security' }); break
+        case 'workspace': void navigate({ to: '/workspace', search: { view: 'live' } }); break
+        case 'createProject': void navigate({ to: '/workspace', search: { view: 'create' } }); break
+        case 'examples': void navigate({ to: '/workspace', search: { view: 'example' } }); break
+        case 'automation': openTool({ view: 'automation' }); break
+        case 'workflows': void navigate({ to: '/automations/workflows' }); break
+        case 'network': void navigate({ to: '/network' }); break
+        case 'importHistory': void navigate({ to: '/imports' }); break
+        case 'providers': openTool({ view: 'models' }); break
+        case 'models': openTool({ view: 'models', service: 'models' }); break
+        case 'channels': openTool({ view: 'channels' }); break
+        case 'git': void navigate({ to: '/workspace', search: { tool: 'git' } }); break
         case 'library': void navigate({ to: '/library' }); break
-        case 'devices': void navigate({ to: '/devices' }); break
+        case 'devices': openTool({ view: 'devices' }); break
         case 'memory': void navigate({ to: '/memory' }); break
-        case 'usage': void navigate({ to: '/usage' }); break
+        case 'usage': openTool({ view: 'models', service: 'usage' }); break
         case 'experiments': void navigate({ to: '/experiments' }); break
         case 'inbox': void navigate({ to: '/inbox' }); break
         case 'templates': void navigate({ to: '/templates' }); break
@@ -171,14 +218,14 @@ export default function Palette({ close, newChat, memory }: Props) {
             aria-activedescendant={!selected && results.length ? option : undefined}
             placeholder={t('commands.placeholder')} maxLength={500} value={value}
             onChange={(event) => update(event.target.value)} onKeyDown={onKey} />
-          <Dialog.Close aria-label={t('commands.close')}><X size={18} /></Dialog.Close>
+          <Dialog.Close title={t('commands.close')}><kbd>Esc</kbd></Dialog.Close>
         </div>
-        <div className={styles.filters} role="group" aria-label={t('commands.shortcuts')}>
+        {!blank && <div className={styles.filters} role="group" aria-label={t('commands.shortcuts')}>
           {prefixes.map((key) => <button key={key} aria-pressed={key === prefix}
             onClick={() => { update((key === prefix ? '' : key) + text); field.current?.focus() }}>
             <kbd>{key}</kbd>{t('commands.prefix.' + key)}
           </button>)}
-        </div>
+        </div>}
         {selected?.kind === 'record' ? <RecordPreview key={selected.id} hit={selected} back={back} /> :
           selected ? <div className={styles.person}>
           <User size={30} /><strong>@{selected.title}</strong>
@@ -189,7 +236,20 @@ export default function Palette({ close, newChat, memory }: Props) {
           }}>{t(copied ? 'commands.copied' : 'commands.copy')}</button>}
         </div> : <>
           <div className={styles.list} id={list} role="listbox" aria-label={t('commands.results')} aria-busy={busy}>
-            {results.map((result, i) => {
+            {blank ? sections.map((section, sectionIndex) =>
+              <div key={section.title} role="group" aria-label={section.title} className={styles.section}>
+                <h3 aria-hidden="true">{section.title}</h3>
+                <div className={sectionIndex === 0 ? undefined : styles.columns}>
+                  {section.options.map(command => {
+                    const i = shortcuts.indexOf(command)
+                    return <div key={command} id={list + '-' + i} role="option" aria-selected={i === current}
+                      className={styles.row} onPointerMove={() => select(i)} onClick={() => go({ command })}>
+                      <span>{names[command]}</span>
+                      {command === latest.space && <small>{zh ? '最近' : 'Recent'}</small>}
+                    </div>
+                  })}
+                </div>
+              </div>) : results.map((result, i) => {
               const hit = 'hit' in result ? result.hit : undefined
               const Icon = 'hit' in result ? icons[result.hit.kind] : icons[result.command]
               const title = 'hit' in result ? result.hit.title : names[result.command]
@@ -211,8 +271,19 @@ export default function Palette({ close, newChat, memory }: Props) {
               : !results.length ? t(text ? 'commands.noMatch' : 'commands.prompt') : ''}
           </div>
         </>}
-        <footer className={styles.footer}><ArrowUp size={13} /><ArrowDown size={13} />{t('commands.move')}
-          <CornerDownLeft size={14} />{t('commands.enter')}<kbd>Esc</kbd>{t('commands.close')}</footer>
+        {help && <div className={styles.guide}>{t('mobile.' + install)}</div>}
+        <ActionError error={logout.error} />
+        <footer className={styles.footer}>
+          <span><ArrowUp size={13} /><ArrowDown size={13} />{t('commands.move')}
+            <CornerDownLeft size={14} />Enter {t('commands.enter')}</span>
+          <button type="button" disabled={logout.busy} onClick={() => {
+            if (window.confirm(zh ? '退出当前账户？' : 'Sign out of Mantle?')) void logout.action(signOut)
+          }}>{t('auth.logout')}</button>
+          {install !== 'installed' && <button disabled={install === 'pending'} onClick={() => {
+            if (install === 'ready') void requestInstall()
+            else explain(!help)
+          }}>{zh ? '安装客户端' : 'Install app'}</button>}
+        </footer>
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>

@@ -20,6 +20,7 @@ from mantle.gateway.realtime import (
     can_read,
     channel_matches,
     dispatch,
+    frame,
 )
 from mantle.substrate.events_fakes import InMemoryEventLog, InMemoryOutbox
 from mantle.substrate.events_protocol import (
@@ -58,6 +59,24 @@ def test_visibility_follows_the_tenant_read_rule() -> None:
     assert can_read(alice, Owner.global_())
     assert not can_read(alice, Owner.user(UUID(int=2)))
     assert not can_read(alice, Owner.group(UUID(int=10)))
+
+
+def test_device_channel_carries_only_the_changed_id() -> None:
+    row = _stream(1, Owner.user(ALICE))
+    device = str(UUID(int=5))
+    payload = {"user_id": str(ALICE), "device_id": device, "grantee_id": str(LAB)}
+    for kind in ("device.online", "device.offline", "device.inventory_changed", "grant.revoked"):
+        changed = replace(row, event=replace(row.event, type=kind, payload=payload))
+        assert channel_matches("devices", changed)
+        assert frame("devices", changed) == {
+            "ch": "devices",
+            "seq": changed.position.encode(),
+            "type": kind,
+            "data": {"device_id": device},
+        }
+        grouped = replace(changed, event=replace(changed.event, owner=Owner.group(LAB)))
+        assert not channel_matches("devices", grouped)
+    assert not channel_matches("devices", row)
 
 
 def test_notification_events_are_private_to_the_inbox_channel() -> None:

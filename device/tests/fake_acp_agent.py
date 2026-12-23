@@ -11,7 +11,7 @@ ids = count(100)
 servers: list[dict[str, object]] = []
 
 
-def use_mantle_tools(*, remember: bool = False) -> str:
+def use_mantle_tools(*, remember: bool = False, visual: bool = False) -> str:
     """Start the MCP server Mantle handed us and call one tool, as a real agent would."""
     if not servers:
         return "no-mcp"
@@ -33,6 +33,44 @@ def use_mantle_tools(*, remember: bool = False) -> str:
 
     ask(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
     tools = ask(2, "tools/list", {})["result"]["tools"]  # type: ignore[index]
+    if visual:
+        prefix = "mantle.learning.visual."
+
+        def author(op: str, args: dict[str, object]) -> str:
+            answer = ask(next(ids), "tools/call", {"name": prefix + op, "arguments": args})
+            result = answer["result"]
+            assert not result["isError"]
+            return result["content"][0]["text"]
+
+        try:
+            response = author("ids", {"recipe": "pipeline", "data": {"items": ["提取", "排序"]}})
+            spec = json.loads(response)["spec"]
+            explanation = {
+                "what": "排序流程",
+                "steps": ["提取", "排序"],
+                "legend": "流程图",
+                "myths": ["误区一", "误区二"],
+                "remember": "先提取",
+                "quiz": {"q": "先做什么", "a": "提取"},
+            }
+            issues = json.loads(author("check", {"spec": spec, "explanation": explanation}))
+            assert not any(i["level"] == "error" for i in issues)
+            assert author("sheet", {"spec": spec}).startswith("<svg ")
+            assert author("render", {"spec": spec, "step": 0}).startswith("<svg ")
+            return author(
+                "submit",
+                {
+                    "space_id": "00000000-0000-4000-8000-000000000001",
+                    "key": "flow",
+                    "kind": "flow",
+                    "title": "排序流程",
+                    "spec": spec,
+                    "explanation": explanation,
+                },
+            )
+        finally:
+            process.stdin.close()
+            process.wait(5)
     name = "memory.remember" if remember else "memory.recall"
     arguments = (
         {"kind": "fact", "content": "Validation uses split B."} if remember else {"query": "split"}
@@ -105,6 +143,23 @@ for line in sys.stdin:
     elif method == "session/prompt":
         session = params["sessionId"]
         prompt = params["prompt"][0]["text"]
+        if prompt == "hold":
+            while json.loads(sys.stdin.readline()).get("method") != "session/cancel":
+                pass
+            Path("saved").write_text(session)
+            send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "cancelled"}})
+            continue
+        if prompt == "env":
+            seen = {k: v for k, v in os.environ.items() if k.startswith("MANTLE_")}
+            update(
+                session,
+                {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": json.dumps(seen, sort_keys=True)},
+                },
+            )
+            send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
+            continue
         if prompt.endswith("inspect-brief"):
             handoff = Path(".mantle/context.md")
             content = handoff.read_text(encoding="utf-8") if handoff.exists() else None
@@ -119,7 +174,9 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
             continue
         if prompt.startswith("mcp|") or prompt.endswith("mcp|remember"):
-            text = use_mantle_tools(remember=prompt.endswith("mcp|remember"))
+            text = use_mantle_tools(
+                remember=prompt.endswith("mcp|remember"), visual=prompt == "mcp|visual"
+            )
             update(
                 session,
                 {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}},
@@ -164,6 +221,21 @@ for line in sys.stdin:
             session,
             {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"},
         )
+        if prompt.startswith("duty|"):
+            text = json.dumps(
+                {
+                    "permission": chosen,
+                    "read_denied": "error" in read,
+                    "write_denied": "error" in written,
+                    "mcp": bool(servers),
+                }
+            )
+            update(
+                session,
+                {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}},
+            )
+            send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
+            continue
         text = (
             f"chose={chosen} read={read['result']['content'].strip()} outside={'error' in outside}"
         )

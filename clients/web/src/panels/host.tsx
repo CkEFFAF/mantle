@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { Component, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Component, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useViewer } from '../features/auth/viewer'
@@ -13,6 +13,11 @@ import { theme } from './contract'
 import type { PanelContext, PanelDefinition, PanelParams, PanelSize, PinTarget, WorkspaceData } from './contract'
 import { panelRegistry } from './registry'
 import { ActivePanel } from './sdk'
+import { Loading } from '../ui/workspace'
+
+import { variant } from '../features/surfaces/desk'
+
+const SurfaceView = lazy(() => import('../features/surfaces/views'))
 
 type Question = Parameters<PanelContext['confirm']>[0]
 
@@ -126,8 +131,12 @@ export function PanelHost({ id, workspace, definition, params, open }: {
   const View = definition.component
   return <div className={styles.panel} ref={element} data-panel={id} data-size={size}>
     <Boundary key={id} fallback={<p role="alert" className={shared.error}>{t('panels.failed')}</p>}>
-      <Suspense fallback={<p role="status">{t('loading')}</p>}>
-        <ActivePanel.Provider value={panel}><View workspace={workspace} panel={panel} /></ActivePanel.Provider>
+      <Suspense fallback={<Loading />}>
+        <ActivePanel.Provider value={panel}>
+          {variant(workspace, id, false)
+            ? <SurfaceView id={id} workspace={workspace} panel={panel}><View workspace={workspace} panel={panel} /></SurfaceView>
+            : <View workspace={workspace} panel={panel} />}
+        </ActivePanel.Provider>
       </Suspense>
     </Boundary>
     {dialog}

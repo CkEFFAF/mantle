@@ -52,6 +52,10 @@ class PostgresEventLog:
         self._database = database
         self._clock = clock
 
+    @property
+    def clock(self) -> Clock:
+        return self._clock
+
     @asynccontextmanager
     async def _connection(
         self, ctx: TenantContext, uow: UnitOfWork | None

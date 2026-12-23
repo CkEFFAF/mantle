@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useMatch } from '@tanstack/react-router'
-import { ExternalLink } from 'lucide-react'
+import { ArrowLeft, Check, ChevronDown, ExternalLink, ListChecks, Plus, RefreshCw, Search, Workflow, X } from 'lucide-react'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -19,12 +19,14 @@ import work from '../workbench/workbench.module.css'
 import { HandoffButton } from '../continuity/button'
 import styles from './tasks.module.css'
 import { LateResults } from './late-results'
+import { TaskDialog } from './create'
+import { Cameo } from '../companion/animal'
 
 const statuses = ['queued', 'running', 'waiting', 'paused', 'done', 'failed', 'cancelled'] as const
 const canPause = new Set<TaskStatus>(['queued', 'running', 'waiting'])
 const canCancel = new Set<TaskStatus>(['queued', 'running', 'waiting', 'paused'])
 
-export function TaskCard({ task, bot, compact }: { task: Task | components['schemas']['PanelTask']; bot?: Bot; compact?: boolean }) {
+export function TaskCard({ task, bot, compact, inline }: { inline?: boolean; task: Task | components['schemas']['PanelTask']; bot?: Bot; compact?: boolean }) {
   const { t, i18n } = useTranslation()
   const { profile } = useViewer()
   const query = useQueryClient()
@@ -70,9 +72,9 @@ export function TaskCard({ task, bot, compact }: { task: Task | components['sche
     })
   }
 
-  return <article className={styles.card} data-compact={compact || undefined}>
+  return <article className={styles.card} data-inline={inline || undefined} data-compact={compact || undefined}>
     <div className={styles.heading}>
-      <BotAvatar bot={bot} />
+      <BotAvatar bot={bot} working={task.status === 'running'} />
       <div className={styles.identity}>
         <h3>{task.title}</h3>
         {'model' in task && (task.device || task.model) && <p>{[task.device, task.model].filter(Boolean).join(' · ')}</p>}
@@ -90,16 +92,16 @@ export function TaskCard({ task, bot, compact }: { task: Task | components['sche
       {task.status === 'paused' && <button type="button" onClick={() => control('resume')} disabled={action.busy}>{t('m2.task.resume')}</button>}
       {canCancel.has(task.status) && <button type="button" onClick={() => setCancel(!cancel)} disabled={action.busy}
         aria-expanded={cancel}>{t('m2.task.cancel')}</button>}
-      {!compact && <HandoffButton source={{ kind: 'task', id: task.id, name: task.title }} />}
+      {!compact && !inline && <HandoffButton source={{ kind: 'task', id: task.id, name: task.title }} />}
       {!compact && <button type="button" onClick={() => setEditing(!editing)} aria-expanded={editing}>{t('m2.task.rename')}</button>}
       <button type="button" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>{t('m2.task.logs')}</button>
-      {task.conversation_id && <Link to="/c/$conversationId" params={{ conversationId: task.conversation_id }}
+      {!inline && task.conversation_id && <Link to="/c/$conversationId" params={{ conversationId: task.conversation_id }}
         aria-label={conversationAction} title={conversationAction}>
         <ExternalLink size={12} />{(!compact || task.waiting_on === 'user') && conversationAction}
       </Link>}
-      {task.waiting_on === 'approval' && <Link to="/approvals">{t('inbox.approvals')}</Link>}
-      {task.waiting_on === 'quota' && <Link to="/usage">{t('m2.meter.limits')}</Link>}
-      {task.waiting_on === 'device' && <Link to="/devices">{t('m2.device')}</Link>}
+      {!inline && task.waiting_on === 'approval' && <Link to="/approvals">{t('inbox.approvals')}</Link>}
+      {!inline && task.waiting_on === 'quota' && <Link to="/usage">{t('m2.meter.limits')}</Link>}
+      {!inline && task.waiting_on === 'device' && <Link to="/devices">{t('m2.device')}</Link>}
     </div>
     {cancel && <div className={styles.confirm}>
       <span>{t('m2.task.confirmCancel')}</span>
@@ -154,39 +156,94 @@ export function TaskPanel({ filter = {}, compact = false }: { filter?: TaskFilte
   </section>
 }
 
+function TaskEmpty({ filtered, clear, create, hasBot }: {
+  filtered: boolean; clear: () => void; create: () => void; hasBot: boolean
+}) {
+  const { t, i18n } = useTranslation()
+  const zh = i18n.language.startsWith('zh')
+  return <div className={styles.empty}>
+    <div className={styles.paper} aria-hidden="true">
+      <div>{[1, 2, 3].map(n => <i key={n}>{n === 1 && <Check size={10} strokeWidth={3} />}</i>)}</div>
+      <span><Cameo kind="research" /></span>
+    </div>
+    <h2>{filtered ? t('m2.emptyFilter') : zh ? '还没有任务' : 'No tasks yet'}</h2>
+    <p>{filtered ? zh ? '换个关键词，或清除筛选条件。' : 'Try a different search or clear the filters.'
+      : hasBot ? zh ? '把一件事交给 Bot，在这里跟进进度和结果。' : 'Give your bot a task and follow its progress here.'
+      : zh ? '先创建一位 Bot，再交给它第一件事。' : 'Create a bot to take your first task.'}</p>
+    <button className={styles.primary} onClick={filtered ? clear : create}>
+      {filtered ? <X size={15} /> : <Plus size={16} />}
+      {filtered ? zh ? '清除筛选' : 'Clear filters' : hasBot ? zh ? '新建任务' : 'New task' : zh ? '创建 Bot' : 'Create bot'}
+    </button>
+  </div>
+}
+
 export function TasksPage({ initialBot = '', scope }: { initialBot?: string; scope?: string }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const zh = i18n.language.startsWith('zh')
   const { profile } = useViewer()
+  const { connection } = useWorkbench()
   const bots = useQuery(botsQuery(profile.user_id))
   const features = useQuery(workspaceFeatures)
   const [bot, setBot] = useState(initialBot)
   const [status, setStatus] = useState<TaskStatus | ''>('')
+  const [term, search] = useState('')
+  const [composing, compose] = useState(false)
+  const [created, setCreated] = useState<Task>()
   const focus = useMatch({ from: '/workspace/m2/tasks', shouldThrow: false })?.search.focus
+  const single = !!focus && !scope && !initialBot
+  const tasks = useQuery({ ...tasksQuery(profile.user_id, { scope, bot: bot || undefined, status: status || undefined, limit: 200 }),
+    enabled: !single, refetchInterval: connection === 'live' ? false : 5_000 })
   const selected = useQuery({
-    queryKey: [...m2Key(profile.user_id), 'tasks', 'focus', focus], enabled: !!focus, retry: false, gcTime: 0,
+    queryKey: [...m2Key(profile.user_id), 'tasks', 'focus', focus], enabled: single, retry: false, gcTime: 0,
     queryFn: async ({ signal }) => responseData(await api.GET('/v1/tasks/{task_id}', {
       params: { path: { task_id: focus ?? '' } }, signal,
     })),
   })
-  if (focus && !scope && !initialBot) return <div className={work.page}>
-    <Link to="/tasks" search={{}} className={shared.button}>{t('commands.back')}</Link>
+  if (single) return <div className={styles.board}>
+    <Link to="/tasks" search={{}} className={styles.return}><ArrowLeft size={15} />{t('commands.back')}</Link>
     <QueryStatus {...selected} />
     {selected.isSuccess && selected.isFetchedAfterMount && selected.data.id === focus && <TaskCard key={focus} task={selected.data}
       bot={bots.data?.find((entry) => entry.id === selected.data.bot_id)} />}
   </div>
-  return <div className={work.page}>
-    <div className={work.buttonRow}>
-      {features.data?.approvals && <Link className={shared.button} to="/automations" search={{ bot: bot || undefined }}>{t('auto.title')}</Link>}
-      <label className={shared.field}>{t('m2.bot')}<select value={bot} onChange={(event) => setBot(event.target.value)}>
+  const filtered = !!(status || bot || term.trim())
+  const rows = (tasks.data ?? []).filter(task => task.title.toLocaleLowerCase().includes(term.trim().toLocaleLowerCase()))
+  const empty = tasks.isSuccess && !rows.length && !filtered
+  const reset = () => { setBot(''); setStatus(''); search('') }
+  return <div className={styles.board} data-task-board="">
+    <header className={styles.title}>
+      <h1><ListChecks size={21} />{zh ? '任务看板' : 'Tasks'}</h1>
+      {features.data?.approvals && <Link className={styles.tool} to="/automations" search={{ bot: bot || undefined }}>
+        <Workflow size={15} />{t('auto.title')}</Link>}
+      {!empty && <button className={styles.primary} onClick={() => compose(true)}>
+        <Plus size={15} />{zh ? '新建任务' : 'New task'}</button>}
+    </header>
+    {created && <div role="status" className={styles.created}>
+      <Check size={16} /><span>{zh ? '已创建任务' : 'Task created'} · {created.title}</span>
+      <button aria-label={zh ? '关闭' : 'Close'} onClick={() => setCreated(undefined)}><X size={14} /></button>
+    </div>}
+    {!empty && <div className={styles.filters}>
+      <label className={styles.search}>
+        <Search size={15} /><input type="search" aria-label={zh ? '搜索任务' : 'Search tasks'}
+          placeholder={zh ? '搜索任务' : 'Search tasks'} value={term} onChange={e => search(e.target.value)} />
+      </label>
+      <label><select aria-label={t('m2.bot')} value={bot} onChange={e => setBot(e.target.value)}>
         <option value="">{t('m2.task.allBots')}</option>
-        {bots.data?.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-      </select></label>
-      <label className={shared.field}>{t('m2.task.filter')}<select value={status}
-        onChange={(event) => setStatus(statuses.find((value) => value === event.target.value) ?? '')}>
+        {bots.data?.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+      </select><ChevronDown size={13} /></label>
+      <label><select aria-label={t('m2.task.filter')} value={status}
+        onChange={e => setStatus(statuses.find(value => value === e.target.value) ?? '')}>
         <option value="">{t('m2.task.allStates')}</option>
-        {statuses.map((value) => <option key={value} value={value}>{t(`m2.task.state.${value}`)}</option>)}
-      </select></label>
-    </div>
-    <TaskPanel filter={{ scope, bot: bot || undefined, status: status || undefined, limit: 200 }} />
+        {statuses.map(value => <option key={value} value={value}>{t('m2.task.state.' + value)}</option>)}
+      </select><ChevronDown size={13} /></label>
+      <button className={styles.tool} aria-label={t('m2.refresh')} title={t('m2.refresh')}
+        disabled={tasks.isFetching} onClick={() => void tasks.refetch()}><RefreshCw size={14} /></button>
+    </div>}
+    <QueryStatus {...tasks} />
+    {tasks.isSuccess && (rows.length ? <section className={styles.rows} aria-label={t('m2.task.all')}>
+      {rows.map(task => <TaskCard key={task.id} task={task} bot={bots.data?.find(b => b.id === task.bot_id)} />)}
+    </section> : <TaskEmpty filtered={filtered} clear={reset} create={() => compose(true)}
+      hasBot={!!bots.data?.some(b => !scope || b.projects.includes(scope))} />)}
+    {composing && <TaskDialog initialBot={bot} scope={scope} onClose={() => compose(false)}
+      onCreated={task => { compose(false); reset(); setCreated(task) }} />}
   </div>
 }

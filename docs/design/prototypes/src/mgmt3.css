@@ -1,0 +1,27 @@
+/* ---------- 设置布局 v2 ---------- */
+.mgtop{gap:12px}.scopetabs{display:flex;gap:2px;padding:3px;border-radius:10px;background:var(--gray-soft);margin-left:8px;overflow-x:auto}
+.scopetabs button{display:inline-flex;gap:6px;align-items:center;height:30px;padding:0 12px;border-radius:8px;font-size:13.5px;color:var(--muted);white-space:nowrap}.scopetabs button[aria-selected="true"]{background:var(--surface);color:var(--fg);font-weight:600;box-shadow:0 1px 3px var(--shadow)}.scopetabs .addws{padding:0 8px}
+.mgsearch{margin-left:auto;width:220px}
+.mgb{grid-template-columns:210px minmax(0,1fr)}
+.mgnav{gap:1px;padding:12px 10px}.mgscope{display:flex;flex-direction:column;gap:2px;padding:4px 10px 10px;font-weight:600;font-size:14px;border-bottom:1px solid var(--line2);margin-bottom:4px}.mgscope small{font-weight:400;font-size:11.5px}
+.mgnav .mgg{padding:10px 10px 4px;font-size:11.5px}.mgnav button{padding:7px 10px;font-size:13.5px}
+.mgmain{padding:24px 32px 48px;display:block}.mgin{max-width:960px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+.mgh h2{font-size:22px}
+.sgroup h3{margin:4px 0 8px;font-size:13px;color:var(--muted);font-weight:600}
+.sgbox{border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow:hidden}
+.srow{display:flex;gap:16px;align-items:center;justify-content:space-between;padding:12px 16px;border-top:1px solid var(--line2)}.srow:first-child{border-top:0}
+.sl{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}.sl b{font-size:14px;font-weight:500}.sl small{font-size:12px}
+.sc{flex:none;display:flex;gap:6px;align-items:center;justify-content:flex-end}.sc.wrap,.wrap{flex-wrap:wrap;display:flex;gap:6px}.sc .field{height:34px;font-size:13px}
+.icopick{display:flex;gap:4px}.icopick .iconbtn[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent)}
+.bchip{display:inline-flex;gap:6px;align-items:center;height:30px;padding:0 10px 0 4px;border-radius:15px;border:1px solid var(--line);font-size:13px;background:var(--surface)}
+.switch{position:relative;display:inline-block;width:38px;height:22px}.switch input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}.switch span{position:absolute;inset:0;border-radius:11px;background:var(--line);transition:background .15s;pointer-events:none}.switch span::after{content:'';position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s;box-shadow:0 1px 2px rgba(0,0,0,.2)}.switch input:checked+span{background:var(--accent)}.switch input:checked+span::after{transform:translateX(16px)}.switch input:focus-visible+span{box-shadow:0 0 0 3px var(--accent-soft)}
+.btn.danger{color:var(--rose);border-color:color-mix(in srgb,var(--rose) 40%,transparent)}
+/* 原有内容收紧 */
+.mgin .mstats{grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}.mgin .mgst{padding:10px 14px;flex-direction:row;align-items:center;gap:10px;border-radius:12px}.mgin .mgst b{font-size:20px;margin-left:auto}.mgin .mgst .mi{width:28px;height:28px;margin:0}.mgin .mgst small{position:static;font-size:11px}
+.mgin .chg{grid-template-columns:1fr;gap:0;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--surface)}.mgin .chc{flex-direction:row;align-items:center;gap:12px;border:0;border-top:1px solid var(--line2);border-radius:0;padding:10px 16px}.mgin .chc:first-child{border-top:0}.mgin .chc .row{flex:0 0 200px}.mgin .chc>span.small{flex:1}.mgin .chc .fgact{margin:0 0 0 auto}.mgin .chc.bad{border-left:3px solid var(--rose)}
+.mgin .botg{grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}
+.mgin .mhero{padding:12px 16px}.mgin .mhi{width:40px;height:40px}
+@media (max-width:900px){.mgsearch{display:none}.mgb{grid-template-columns:1fr}.mgnav{flex-direction:row;flex-wrap:nowrap;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line)}.mgscope,.mgnav .mgg{display:none}.mgmain{padding:16px}.srow{flex-direction:column;align-items:stretch}.sc{justify-content:flex-start}.mgin .chc{flex-wrap:wrap}.mgin .chc .row{flex-basis:100%}}
+.mgin .mgst span.small{white-space:nowrap}.mgscope{flex-direction:row;flex-wrap:wrap;align-items:center;gap:4px 6px}.mgscope small{flex-basis:100%}
+@media (max-width:900px){.mgnav button{white-space:nowrap;flex:none}}
+@media (max-width:900px){.mgb{grid-template-rows:auto minmax(0,1fr)}.mgnav{padding:6px 10px;align-items:center;height:auto}}

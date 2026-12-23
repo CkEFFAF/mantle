@@ -11,7 +11,7 @@ export const experimentsEn = {
   delete: 'Delete experiment', confirmDelete: 'Delete this experiment and all its metrics?', confirm: 'Delete',
   cancel: 'Cancel', markFinished: 'Mark finished', markFailed: 'Mark failed', onlyDifferences: 'Only differences',
   missing: 'Unavailable', live: 'Updating every 10 seconds', points: '{{count}} points',
-  start: 'Log from a training script', startHint: 'Create a personal access token with the “Write experiments” permission, then:',
+  start: 'Log from a training script', startHint: 'Create a token with “Write experiments” access and connect your training script to see live metrics here.',
   tokenLink: 'Create a token',
   state: { running: 'Running', finished: 'Finished', failed: 'Failed', crashed: 'Crashed' },
 }
@@ -29,7 +29,7 @@ export const experimentsZh: typeof experimentsEn = {
   delete: '删除实验', confirmDelete: '删除此实验及其全部指标？', confirm: '删除',
   cancel: '取消', markFinished: '标记为完成', markFailed: '标记为失败', onlyDifferences: '只看差异',
   missing: '不可用', live: '每 10 秒更新', points: '{{count}} 个点',
-  start: '从训练脚本上报', startHint: '创建一个带有“写入实验”权限的个人访问令牌，然后：',
+  start: '从训练脚本上报', startHint: '创建带有「写入实验」权限的令牌，接入训练脚本后就能在这里查看指标曲线。',
   tokenLink: '创建令牌',
   state: { running: '运行中', finished: '已完成', failed: '失败', crashed: '已中断' },
 }

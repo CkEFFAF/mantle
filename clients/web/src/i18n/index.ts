@@ -1,6 +1,8 @@
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import { adminEn, adminZh } from './admin'
+import { toolsEn, toolsZh } from './tools'
+import { startEn, startZh } from './start'
 import { authEn, authZh } from './auth'
 import { devicesEn, devicesZh } from './devices'
 import { experimentsEn, experimentsZh } from './experiments'
@@ -26,6 +28,8 @@ import { securityEn, securityZh, workspaceEn, workspaceZh } from './workspace'
 const en = {
   loading: 'Connecting to Mantle…',
   ready: 'Mantle is online',
+  tools: toolsEn,
+  start: startEn,
   auth: authEn,
   admin: adminEn,
   devices: devicesEn,
@@ -67,6 +71,8 @@ const en = {
 const zh = {
   loading: '正在连接 Mantle…',
   ready: 'Mantle 已上线',
+  tools: toolsZh,
+  start: startZh,
   auth: authZh,
   admin: adminZh,
   devices: devicesZh,

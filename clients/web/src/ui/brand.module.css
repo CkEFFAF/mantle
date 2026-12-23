@@ -1,0 +1,13 @@
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  font: 600 25px/1 var(--display-font);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.brand svg { width: 1.15em; height: 1.15em; }
+:root[data-appearance='dark'] .brand svg { filter: brightness(1.36); }
+@media (prefers-color-scheme: dark) { :root:not([data-appearance='light']) .brand svg { filter: brightness(1.36); } }
+@media (max-width: 680px) { .brand { font-size: 21px; gap: 5px; } }

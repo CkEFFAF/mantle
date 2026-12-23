@@ -27,6 +27,7 @@ from mantle.substrate.transfers_protocol import (
     TransferBusy,
     TransferConflict,
     TransferMissing,
+    TransferRoute,
 )
 
 from ..authentication import BrowserPrincipal, authorize_scope, identity_database
@@ -76,7 +77,7 @@ class _TransferInfo[T](BaseModel):
     dest_path: str
     on_conflict: ConflictPolicy
     status: State
-    route: Literal["via_server"] = "via_server"
+    route: TransferRoute
     size: int | None
     bytes_done: int
     chunk_size: int

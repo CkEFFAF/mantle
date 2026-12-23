@@ -20,7 +20,10 @@ from .device_access_protocol import (
     FolderGrant,
     OpClass,
     covers,
+    device_root,
+    filesystem,
 )
+from .protocol import UnitOfWork
 
 type Owns = Callable[[TenantContext, UUID], bool]
 """Whether the caller owns a device or a bot with this id."""
@@ -115,7 +118,16 @@ class InMemoryDeviceAccessStore:
                         ctx.user_id,
                         replace(found, uses_left=found.uses_left - 1),
                     )
-            return found.root
+            return device_root(found.root, path, op_class)
+        bot = await self._bots.get(ctx, bot_id) if self._bots else None
+        if (
+            bot is not None
+            and bot.status == "active"
+            and bot.permission_mode.get("preset") == "full_trust"
+            and not (approval and approval.explicit)
+            and self._owns(ctx, device_id)
+        ):
+            return filesystem(path)
         return None
 
     async def request(self, ctx: TenantContext, draft: ApprovalDraft, now: datetime) -> Approval:
@@ -286,3 +298,19 @@ class InMemoryDeviceAccessStore:
             current = replace(current, status="expired", decided_at=now, decided_via="rule")
             self._approvals[approval_id] = (ctx.user_id, current)
         return current
+
+    async def withdraw(
+        self,
+        ctx: TenantContext,
+        approval_id: UUID,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> Approval | None:
+        current = await self.get(ctx, approval_id)
+        if current is None or current.status != "pending":
+            return None
+        self._invocations.pop(approval_id, None)
+        closed = replace(current, status="cancelled", decided_at=now, decided_via="rule")
+        self._approvals[approval_id] = (ctx.user_id, closed)
+        return closed

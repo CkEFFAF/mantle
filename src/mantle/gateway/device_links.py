@@ -27,16 +27,23 @@ from mantle.core.device_pki import DeviceAuthority
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
 from mantle.fabric.links import DeviceLinks, DeviceSocket, SocketClosed
+from mantle.files.spread import SpreadBlobs
 from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.devices import PostgresDeviceRegistry, device_link_notifications
+from mantle.substrate.devices_protocol import Device
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.paths import PostgresPathStore
 from mantle.substrate.sync import PostgresDeviceSync
 from mantle.substrate.sync_protocol import Report
 
+from .client_updates import ClientUpdates, load_release
+from .device_loads import LoadReader
+from .device_work import LinkBridge
+from .library_spread import Spreader
 from .path_sampling import PathSampler
 from .readiness import DatabaseProvider
+from .relay_keeper import RelayKeeper
 
 DEVICE_PATH = "/device/v4"
 _LOG = logging.getLogger(__name__)
@@ -189,6 +196,8 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
     ids: IdSource = app.state.device_ids
     links = DeviceLinks(authority, clock, ids, heartbeat_s=config.device_heartbeat_s)
     app.state.device_links = links
+    release = await asyncio.to_thread(load_release, config.device_client_dir)
+    app.state.client_updates = ClientUpdates(links, clock, ids, release)
 
     async def resume(owner: UUID, device_id: UUID) -> None:
         if getattr(app.state, "supervision_clock", None) is None:
@@ -236,6 +245,11 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
         tool: str,
         args: dict[str, JsonValue],
     ) -> CallResultPayload:
+        from .duty_acp import dispatch_duty_call
+
+        duty_reply = await dispatch_duty_call(app, owner, device_id, run_id, epoch, tool, args)
+        if duty_reply is not None:
+            return duty_reply
         database = await app.state.databases.get()
         if database is None or getattr(app.state, "supervision_clock", None) is None:
             return CallResultPayload(ok=False, error="Mantle is not ready for tool calls")
@@ -281,11 +295,37 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
 
         async def sample_routes() -> None:
             sampler = PathSampler(links, clock, ids, app.state.path_locks)
+            keeper = RelayKeeper(links, clock, ids, app.state.path_locks)
+            app.state.relay_keeper = keeper
+            loads = app.state.device_loads = LoadReader(links, clock, ids)
+            updates: ClientUpdates = app.state.client_updates
+            blobs = getattr(app.state, "library_objects", None)
+            spreader = None
+            if isinstance(blobs, SpreadBlobs):
+
+                async def bridge() -> LinkBridge | None:
+                    db = await app.state.databases.get()
+                    return None if db is None else LinkBridge(lambda: links, db, clock)
+
+                spreader = Spreader(links, blobs, bridge, clock, ids)
+                app.state.library_spreader = blobs.remote = spreader
             while True:
                 await asyncio.sleep(10)
                 try:
                     db = await app.state.databases.get()
                     if db is not None:
+                        if spreader is not None:
+                            spreader.tick()
+                        registry = PostgresDeviceRegistry(db, PostgresEventLog(db, clock))
+
+                        async def find(
+                            owner: UUID, device: UUID, store: PostgresDeviceRegistry = registry
+                        ) -> Device | None:
+                            return await store.get(background_principal(owner).tenant(), device)
+
+                        await loads.tick(find)
+                        await updates.tick(find)
+                        await keeper.tick(PostgresPathStore(db))
                         await sampler.tick(PostgresPathStore(db))
                 except CONNECTION_ERRORS:
                     _LOG.warning("Relay sampling storage unavailable")
@@ -298,6 +338,13 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
                 sampling.cancel()
                 with suppress(asyncio.CancelledError):
                     await sampling
+                await app.state.device_loads.close()
+                if (spreader := getattr(app.state, "library_spreader", None)) is not None:
+                    await spreader.close()
+            await app.state.client_updates.close()
+            for name in ("agent_quotas", "agent_models"):
+                if (reader := getattr(app.state, name, None)) is not None:
+                    await reader.close()
             if monitor is not None:
                 monitor.cancel()
                 with suppress(asyncio.CancelledError):

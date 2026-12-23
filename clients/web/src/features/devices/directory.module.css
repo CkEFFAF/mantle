@@ -1,0 +1,59 @@
+.directory {
+  --accent: light-dark(var(--primary), #b3c1ff);
+  container: devices / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  width: 100%;
+  min-width: 0;
+  gap: 10px;
+  color: var(--ink);
+}
+.bar, .bar a, .directory h2, .status, .history button, .empty { display: flex; align-items: center; gap: 7px; }
+.bar { flex-wrap: wrap; }
+.bar h1 { font-size: 20px; margin: 0 auto 0 0; }
+.bar a, .bar button { min-height: 34px; font-size: 13px; border-radius: 8px; padding: 6px 10px; line-height: 1.35; white-space: nowrap; }
+.bar a { color: var(--muted); border: 1px solid var(--border); background: var(--surface); text-decoration: none; }
+.bar a:hover { color: var(--accent); border-color: var(--accent); }
+.directory h2 { margin: 10px 0 0; font-size: 13px; font-weight: 550; color: var(--muted); }
+.directory h2 small { font-size: 12px; font-variant-numeric: tabular-nums; }
+.rows { list-style: none; margin: 0; padding: 0; overflow: hidden; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.rows li + li { border-top: 1px solid var(--border); }
+.rows a {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) auto 15px;
+  align-items: center;
+  padding: 14px;
+  gap: 12px;
+  color: var(--ink);
+  text-decoration: none;
+}
+.rows a:focus-visible { outline-offset: -3px; }
+.rows a:hover { background: var(--canvas); }
+.icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 11px; background: var(--sidebar); color: var(--accent); }
+.info { min-width: 0; display: grid; gap: 5px; }
+.info strong { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.info small { font-size: 12px; color: var(--muted); line-height: 1.4; }
+.status { gap: 5px; color: var(--muted); font-size: 12px; }
+.status::before { content: ''; background: currentColor; width: 6px; height: 6px; border-radius: 50%; }
+.rows a[data-status=online] .status { color: var(--success); }
+.rows a[data-status=online] .status::before { background: light-dark(#19926c, #70dac0); }
+.arrow, .rows a[data-status=revoked] :is(strong, .icon) { color: var(--muted); }
+.history button { color: var(--muted); width: 100%; min-height: 36px; padding: 6px 2px; background: transparent; border: 0; font-size: 12px; cursor: pointer; }
+.history button:hover { color: var(--accent); }
+.history button[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+.empty { color: var(--muted); justify-content: center; padding: 35px 12px; font-size: 14px; background: var(--surface); border: 1px dashed var(--border); border-radius: 12px; }
+@container devices (max-width: 570px) {
+  .bar a span { display: none; }
+  .bar a { padding: 8px; }
+  .bar h1 { font-size: 16px; }
+  .rows a { padding: 12px 10px; gap: 8px; grid-template-columns: 33px minmax(0, 1fr) auto 14px; }
+  .icon { width: 33px; height: 33px; }
+}
+@container devices (max-width: 346px) {
+  .bar { gap: 4px; }
+  .bar :is(button, a) { padding: 6px; font-size: 12px; }
+  .rows a { grid-template-columns: 30px minmax(0, 1fr) auto; }
+  .arrow { display: none; }
+  .info small { font-size: 11px; }
+}

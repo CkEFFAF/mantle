@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ..files import OperationError
+from ..quiet import NO_WINDOW
 
 type Emit = Callable[[str, str], Awaitable[None]]
 
@@ -55,6 +56,7 @@ async def run(
             stderr=asyncio.subprocess.DEVNULL,
             start_new_session=sys.platform != "win32",
             limit=1024 * 1024,
+            creationflags=NO_WINDOW,
         )
     except BaseException:
         if master is not None:

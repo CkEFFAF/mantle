@@ -81,6 +81,8 @@ async def conversation_db(migrated_database: DatabaseUrls) -> AsyncIterator[Data
         owners = ([ALICE.user_id, BOB.user_id],)
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             for statement in (
+                "DELETE FROM admin.jobs WHERE owner_id = ANY(%s::uuid[])"
+                " AND kind = 'conversation.quick.expire'",
                 "DELETE FROM public.summaries WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.messages WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.conversations WHERE owner_id = ANY(%s::uuid[])",
@@ -182,6 +184,7 @@ async def test_messages_page_backwards_and_change_safely(world: World) -> None:
     ids = [await world.say(ALICE, chat.id, f"message {n} vector database") for n in range(5)]
     listed = await world.store.list_conversations(ALICE)
     assert [c.id for c in listed] == [chat.id, quiet.id]  # Recent activity first.
+    assert [c.latest for c in listed] == ["message 4 vector database", None]
 
     newest = await world.store.messages(ALICE, chat.id, limit=2)
     assert [m.id for m in newest] == ids[3:]
@@ -346,3 +349,52 @@ async def test_summary_coverage_stops_at_an_unfinished_message(world: World) -> 
     assert remaining is not None and (remaining.after_id, remaining.through_id) == (first, last)
     batch = await world.store.summary_batch(ALICE, remaining)
     assert batch is not None and [message.id for message in batch.messages] == [middle.id, last]
+
+
+async def test_quick_threads_hide_expire_and_can_be_kept(world: World) -> None:
+    """0007 §4.2: hidden from lists, archived after 7 idle days, redacted 30 days later."""
+    now = world.clock.now()
+    bot = await world.bot(ALICE)
+    root = f"user:{ALICE.user_id}"
+    quick = await world.store.create(
+        ALICE, ConversationDraft(world.id(), "quick", root, "问一句", (bot,)), now
+    )
+    assert quick.kind == "quick"
+    assert quick.id not in {c.id for c in await world.store.list_conversations(ALICE)}
+    message = await world.store.post(
+        ALICE,
+        MessageDraft(world.id(), quick.id, "user", ALICE.user_id, "user", [], "quicksample"),
+        now,
+    )
+    assert await world.store.get(ALICE, quick.id) is not None
+    assert await world.store.search(ALICE, "quicksample") == []
+    assert await world.store.expire_quick(BOB, quick.id, now) is None
+    idle = now + timedelta(days=7)
+    assert await world.store.expire_quick(ALICE, quick.id, now + timedelta(days=1)) == idle
+    tombstone = await world.store.expire_quick(ALICE, quick.id, idle)
+    assert tombstone == idle + timedelta(days=30)
+    archived = await world.store.get(ALICE, quick.id)
+    assert archived is not None and archived.archived_at == idle
+    with pytest.raises(ConversationNotFound):
+        await world.store.keep(ALICE, quick.id, idle)
+    assert await world.store.expire_quick(ALICE, quick.id, idle + timedelta(days=1)) == tombstone
+    assert await world.store.expire_quick(ALICE, quick.id, tombstone) is None
+    gone = await world.store.get_message(ALICE, message.id)
+    assert gone is not None and gone.status == "redacted" and gone.text == ""
+
+    other = await world.store.create(
+        ALICE, ConversationDraft(world.id(), "quick", root, None, (bot,)), now
+    )
+    saved_message = await world.store.post(
+        ALICE,
+        MessageDraft(world.id(), other.id, "user", ALICE.user_id, "user", [], "quicksample"),
+        now,
+    )
+    with pytest.raises(ConversationNotFound):
+        await world.store.keep(BOB, other.id, now)
+    kept = await world.store.keep(ALICE, other.id, now)
+    assert kept.kind == "direct" and kept.version == other.version + 1
+    assert kept.id in {c.id for c in await world.store.list_conversations(ALICE)}
+    assert [m.id for m in await world.store.search(ALICE, "quicksample")] == [saved_message.id]
+    assert await world.store.expire_quick(ALICE, other.id, now + timedelta(days=8)) is None
+    assert (await world.store.get(ALICE, other.id)).archived_at is None  # type: ignore[union-attr]

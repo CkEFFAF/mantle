@@ -14,11 +14,13 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from . import features
 from .files import OperationError
+from .quiet import NO_WINDOW
 from .storage import Configuration, atomic_write
 
-FEATURE = "relay.v1"
-ENROLL_FEATURE = "relay.enroll.v1"
+FEATURE = features.RELAY
+ENROLL_FEATURE = features.RELAY_ENROLL
 _ALIAS = re.compile("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}")
 
 
@@ -88,7 +90,7 @@ def configure(directory: Path, alias: str, port: int | None, target: UUID | None
         if target is None:
             raise ValueError("Target is required")
         entries[alias] = (port, str(target))
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if (permit := pending(directory)) and permit.alias == alias:
         (directory / "relay-enrollment.json").unlink(missing_ok=True)
     atomic_write(directory / "relays.json", json.dumps(entries).encode())
@@ -210,6 +212,7 @@ async def _check_alias(alias: str) -> None:
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
+        creationflags=NO_WINDOW,
     )
     assert check.stdout is not None
     try:
@@ -283,6 +286,7 @@ async def _open_enrollment(directory: Path, permit: Permit, origin: str) -> _Tun
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,
+                creationflags=NO_WINDOW,
             )
             assert proc.stderr is not None
             try:
@@ -343,6 +347,7 @@ class Relays:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
+                creationflags=NO_WINDOW,
             )
         except OSError:
             raise OperationError("service_unavailable", "SSH client unavailable") from None

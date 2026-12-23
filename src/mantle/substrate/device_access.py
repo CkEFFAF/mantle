@@ -27,13 +27,15 @@ from .device_access_protocol import (
     OpClass,
     Review,
     covers,
+    device_root,
+    filesystem,
 )
 from .events import PostgresEventLog
 from .events_protocol import EventActor, EventDraft
 from .inbox_delivery import schedule_notice
 from .jobs import PostgresJobQueue
 from .jobs_protocol import JobDraft
-from .protocol import Owner
+from .protocol import Owner, UnitOfWork
 from .registry import tenant_query
 from .sealed_json import Unavailable, seal, unseal
 from .tasks_protocol import Run
@@ -65,6 +67,11 @@ _CANDIDATES = f"""
       ))
     ORDER BY uses_left IS NOT NULL, created_at
     FOR UPDATE
+"""
+_TRUSTED = """
+    SELECT 1 FROM public.bots AS b JOIN public.devices AS d ON d.owner_id = b.owner_id
+    WHERE b.id = $1 AND d.id = $2 AND b.status = 'active'
+      AND b.permission_mode->>'preset' = 'full_trust'
 """
 _SPEND = """
     UPDATE public.device_folder_grants SET uses_left = uses_left - 1
@@ -138,6 +145,11 @@ _EXPIRE = f"""
 _CANCEL = f"""
     UPDATE public.approvals SET status = 'cancelled', decided_at = $2, decided_via = 'rule', invocation = NULL
     WHERE run_id = $1 AND status = 'pending' AND action IS NOT NULL
+    RETURNING {_APPROVAL}
+"""
+_WITHDRAW = f"""
+    UPDATE public.approvals SET status = 'cancelled', decided_at = $2, decided_via = 'rule', invocation = NULL
+    WHERE id = $1 AND status = 'pending'
     RETURNING {_APPROVAL}
 """
 _TAKE = """
@@ -285,7 +297,11 @@ class PostgresDeviceAccessStore:
                 if consume and found.uses_left is not None:
                     await conn.execute(_SPEND, found.id)
                     await conn.execute(_SPENT, found.id)
-                return found.root
+                return device_root(found.root, path, op_class)
+            if not (approval and approval.explicit) and await conn.fetchval(
+                _TRUSTED, bot_id, device_id
+            ):
+                return filesystem(path)
         return None
 
     @tenant_query
@@ -505,6 +521,24 @@ class PostgresDeviceAccessStore:
                 return expired
             row = await conn.fetchrow(_GET, approval_id)
             return None if row is None else _approval(row)
+
+    @tenant_query
+    async def withdraw(
+        self,
+        ctx: TenantContext,
+        approval_id: UUID,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> Approval | None:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            row = await conn.fetchrow(_WITHDRAW, approval_id, now)
+            if row is None:
+                return None
+            closed = _approval(row)
+            await record_approval(self._database, self._events, ctx, unit, closed, now)
+            return closed
 
 
 async def record_approval(

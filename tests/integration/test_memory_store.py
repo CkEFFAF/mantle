@@ -10,13 +10,20 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from conftest import GLOBAL_ROOT, ROOT, DatabaseUrls, psycopg_url
+from isolated_postgres import isolated_database
 from psycopg.types.json import Jsonb
 
 from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import GLOBAL_OWNER_ID, TenantContext
 from mantle.core.trust import origin
-from mantle.models.embedding import DIMENSIONS, QWEN, EmbeddingGateway, EmbedResult
+from mantle.models.embedding import (
+    DIMENSIONS,
+    QWEN,
+    EmbeddingGateway,
+    EmbeddingUnavailable,
+    EmbedResult,
+)
 from mantle.ops.jobs import Worker
 from mantle.substrate.context_protocol import ContextSearch
 from mantle.substrate.context_source import PostgresContextSource
@@ -194,6 +201,22 @@ async def test_personal_browse_filters_before_paging_and_ignores_shared_rows(
         MemoryBrowse(text="\x00")
 
 
+async def test_active_count_only_covers_the_owners_exact_scope(stores: Stores) -> None:
+    root = await stores.project()
+    now = stores.clock.now()
+    expiry = now + timedelta(minutes=2)
+    await stores.remember(2871, root, "temporary", valid_until=expiry)
+    await stores.remember(2872, root, "permanent")
+    await stores.remember(2873, ALICE_ROOT, "unrelated")
+    assert await stores.memory.active_count(WRITER, root, now) == 2
+    assert await stores.memory.active_count(WRITER, root, expiry) == 1
+    assert await stores.memory.active_count(WRITER, ALICE_ROOT, now) == 1
+    with pytest.raises(MemoryNotFound):
+        await stores.memory.active_count(READER, root, now)
+    with pytest.raises(MemoryNotFound):
+        await stores.memory.active_count(WRITER, LAB_ROOT, now)
+
+
 async def test_remember_update_and_retract(stores: Stores) -> None:
     project = await stores.project()
     memory_id = await stores.remember(2110, project, "Alice prefers PyTorch over JAX")
@@ -295,14 +318,17 @@ async def test_a_user_can_confirm_memory_by_editing_its_content(stores: Stores) 
 
 @pytest.mark.integration
 def test_legacy_memory_tiers_and_expired_rows_survive_migration(
-    migrated_database: DatabaseUrls,
+    database_urls: DatabaseUrls, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = Config(str(ROOT / "alembic.ini"))
     first, second, third, fourth = (UUID(int=96_030 + i) for i in range(4))
     ids = [first, second, third, fourth]
-    url = psycopg_url(migrated_database.admin)
-    command.downgrade(config, "0038")
-    try:
+    # Its own database: undoing 0039 drops grants that later tests in a shared one rely on.
+    with isolated_database(database_urls) as own:
+        monkeypatch.setenv("MANTLE_MIGRATION_DATABASE_URL", own.owner)
+        url = own.admin
+        command.upgrade(config, "head")
+        command.downgrade(config, "0038")
         with psycopg.connect(url) as db:
             db.execute(
                 "INSERT INTO public.scopes (id, owner_kind, owner_id, kind) "
@@ -355,11 +381,7 @@ def test_legacy_memory_tiers_and_expired_rows_survive_migration(
                 "SELECT 1 FROM public.memory_search_terms WHERE memory_id = %s AND term = 'calibration'",
                 (second,),
             ).fetchone() == (1,)
-    finally:
         command.upgrade(config, "head")
-        with psycopg.connect(url) as db:
-            db.execute("DELETE FROM public.memory_items WHERE id = ANY(%s::uuid[])", (ids,))
-            db.execute("DELETE FROM public.scopes WHERE id = %s", (ALICE_ROOT,))
 
 
 async def test_group_memory_follows_group_roles(stores: Stores) -> None:
@@ -479,6 +501,14 @@ async def test_recall_ranks_by_text_vector_and_scope(stores: Stores) -> None:
     assert after == []
     wrong = await stores.memory.feedback(WRITER, cpu, "wrong", now)
     assert wrong.status == "archived" and wrong.feedback == -1
+    with pytest.raises(MemoryConflict):
+        await stores.memory.feedback(WRITER, cpu, "archive", now)
+    back = await stores.memory.feedback(WRITER, cpu, "restore", now)
+    assert (back.status, back.feedback, back.statement_at) == ("active", -1, now)
+    kept = await stores.memory.feedback(WRITER, cpu, "archive", now)
+    assert kept.status == "archived" and kept.feedback == -1
+    archived = await stores.memory.browse(WRITER, MemoryBrowse(at=now, status="archived"))
+    assert [item.id for item in archived] == [cpu]
 
 
 async def test_writer_prefers_vector_neighbors_with_text_as_a_fallback(stores: Stores) -> None:
@@ -556,6 +586,31 @@ async def test_memory_writes_queue_local_embeddings_in_the_same_transaction(
         assert await worker.run_once() == 1
         assert sent[-1] == "Revised fixture"
         assert await worker.run_once() == 0
+
+        # An outage makes the job wait; it keeps its attempts and asks the loop to rest.
+        await memory.update(WRITER, draft.id, MemoryChanges(content="Third"), 2, clock.now())
+        rests = []
+        waiting = Worker(queue, clock)
+
+        class Down:
+            model = QWEN
+
+            async def embed(self, texts, *, purpose="document"):
+                raise EmbeddingUnavailable("fixture")
+
+        register_memory_embeddings(
+            waiting,
+            memory_db,
+            EmbeddingGateway(Down(), usage, clock),
+            clock,
+            lambda: rests.append(1),
+        )
+        for _ in range(12):
+            assert await waiting.run_once() == 1
+            assert await waiting.run_once() == 0
+            clock.advance(timedelta(minutes=1, seconds=1))
+        assert len(rests) == 12
+        assert await worker.run_once() == 1 and sent[-1] == "Third"
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             conn.execute(

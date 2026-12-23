@@ -107,8 +107,9 @@ async def test_personal_accounts_stay_with_their_owner(stores: Stores) -> None:
 
     later = now + timedelta(minutes=1)
     renamed = await stores.accounts.update(
-        ALICE_CTX, account.id, AccountChanges(label="Main"), 1, later
+        ALICE_CTX, account.id, AccountChanges(label="Main", note="Lab budget"), 1, later
     )
+    assert account.note == "" and renamed.note == "Lab budget"
     assert renamed.label == "Main" and renamed.version == 2 and renamed.status == "unchecked"
     with pytest.raises(AccountConflict):
         await stores.accounts.update(ALICE_CTX, account.id, AccountChanges(label="x"), 1, later)
@@ -119,6 +120,7 @@ async def test_personal_accounts_stay_with_their_owner(stores: Stores) -> None:
     rotated = await stores.accounts.update(
         ALICE_CTX, account.id, AccountChanges(secret=new_secret, masked_hint=NEW_HINT), 2, later
     )
+    assert rotated.note == "Lab budget"
     assert rotated.status == "unchecked" and rotated.masked_hint == "sk-…0000"
     assert (await stores.accounts.credential(ALICE_CTX, account.id))[1] == new_secret
 

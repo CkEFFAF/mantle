@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from http import HTTPStatus
 
+import httpx2
 import uvicorn
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -25,6 +26,8 @@ from mantle.core.settings import Settings
 from mantle.models.embedding import LocalEmbedder
 from mantle.runtime.transfer_jobs import TransferJobs
 from mantle.substrate.events import PostgresOutbox
+from mantle.substrate.memory_access_record import AccessLogUnavailable
+from mantle.substrate.memory_protocol import MemoryNotFound
 
 from .conversation_summaries import run_summaries
 from .device_links import install_challenge, run_device_links
@@ -37,20 +40,30 @@ from .realtime import install as install_realtime
 from .realtime import run_realtime
 from .routes import (
     account,
+    account_data,
     actions,
     admin,
     agents,
+    bot_connectors,
     bots,
     channels,
     comments,
+    connectors,
     context,
     continuity,
     conversations,
+    daily,
+    device_client,
     device_files,
+    device_notes,
+    device_overview,
     device_proxy,
+    device_remote,
+    device_sdk,
     device_sync,
     devices,
     documents,
+    duties,
     episodes,
     evaluations,
     experiments,
@@ -59,24 +72,35 @@ from .routes import (
     imports,
     inbox,
     layouts,
+    learning,
     library,
+    library_storage,
     login,
     mcp,
     memory,
+    memory_audit,
+    memory_policy,
+    memory_spaces,
     mfa,
     network,
     office,
     panels,
+    papers,
     passkeys,
+    protected_memory,
     providers,
     records,
     recovery,
     refs,
     registration,
+    research,
+    rooms,
     routing,
     scopes,
     search,
+    settings_summary,
     sharing,
+    skills,
     slider,
     step_up,
     tasks,
@@ -85,6 +109,7 @@ from .routes import (
     triggers,
     usage,
     workflows,
+    workspaces,
 )
 from .supervision import install as install_supervision
 from .supervision import on_event, run_supervision
@@ -161,6 +186,7 @@ def create_app(
         app.state.password_hasher = passwords
         observed.password_queue.set_function(lambda: passwords.waiting)
         app.state.credential_cipher = CredentialCipher(secrets.data_key)
+        databases.audit_failure = observed.memory_audit_failures.inc
         databases.action_ids = next_id
         databases.action_keys = secrets.data_key
         app.state.databases = databases
@@ -189,6 +215,7 @@ def create_app(
             running = getattr(app.state, "supervisor", None)
             if running is not None:
                 await running.shutdown()
+            await app.state.embedding_http.aclose()
             await databases.close()
 
     app = FastAPI(
@@ -207,6 +234,10 @@ def create_app(
     app.state.approval_seconds = config.approval_seconds
     app.state.local_model_url = config.local_model_url
     app.state.local_model = config.local_model
+    # Reused between searches, because a new TLS connection costs as much as the answer.
+    app.state.embedding_http = httpx2.AsyncClient(
+        trust_env=False, limits=httpx2.Limits(max_connections=8, keepalive_expiry=120)
+    )
     app.state.embedder = (
         LocalEmbedder(config.embedding_socket, config.embedding_model)
         if "m3" in config.features and config.embedding_socket is not None
@@ -221,6 +252,19 @@ def create_app(
     @app.exception_handler(MantleError)
     async def mantle_error(request: Request, error: MantleError) -> JSONResponse:
         return _error_response(request, error)
+
+    @app.exception_handler(MemoryNotFound)
+    async def missing_memory(request: Request, error: MemoryNotFound) -> JSONResponse:
+        return _error_response(
+            request, MantleError(ErrorCode.NOT_FOUND, "Memory unavailable", status_code=404)
+        )
+
+    @app.exception_handler(AccessLogUnavailable)
+    async def audit_error(request: Request, error: AccessLogUnavailable) -> JSONResponse:
+        return _error_response(
+            request,
+            MantleError(ErrorCode.SERVICE_UNAVAILABLE, "Memory audit unavailable", status_code=503),
+        )
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, error: HTTPException) -> JSONResponse:
@@ -242,8 +286,18 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
+        issues = error.errors()
+        if any(issue["type"] == "locked_action" for issue in issues):
+            return _error_response(
+                request,
+                MantleError(
+                    ErrorCode.LOCKED_ACTION,
+                    "This action requires confirmation",
+                    status_code=422,
+                ),
+            )
         fields: list[JsonValue] = [
-            {"location": list(issue["loc"]), "type": issue["type"]} for issue in error.errors()
+            {"location": list(issue["loc"]), "type": issue["type"]} for issue in issues
         ]
         return _error_response(
             request,
@@ -306,6 +360,7 @@ def create_app(
         )
         login.install(app, clock=clock, ids=next_id, mailer=mailer, metrics=observed)
         account.install(app)
+        account_data.install(app)
         recovery.install(app, clock=clock, ids=next_id, mailer=mailer, public_url=config.public_url)
         mfa.install(app, clock=clock, ids=next_id)
         step_up.install(app)
@@ -322,6 +377,11 @@ def create_app(
             app.include_router(transfers.router)
             app.include_router(device_sync.router)
             app.include_router(guest.router)
+        # Before the device routes, whose `/{device_id}` would take the word for an id.
+        app.include_router(device_overview.router)
+        app.include_router(device_client.router)
+        app.include_router(device_sdk.router)
+        app.include_router(device_notes.router)
         devices.install(app, config, clock, next_id)
         sharing.install(app)
         if config.device_endpoint is not None and config.device_auth == "challenge":
@@ -330,15 +390,23 @@ def create_app(
             groups.install(app, clock=clock, ids=next_id)
             scopes.install(app, clock=clock, ids=next_id)
             records.install(app, clock=clock, ids=next_id)
+            if "m3" in config.features:
+                memory_audit.configure(app, clock, next_id)
+                memory_policy.install(app)
+                protected_memory.configure(app, clock, next_id)
+            app.include_router(memory_spaces.router)
             memory.install(app, clock=clock, ids=next_id)
             refs.install(app, clock=clock, ids=next_id)
             search.install(app, clock=clock, expanded="m4" in config.features)
             providers.install(app, clock=clock, ids=next_id)
             usage.install(app, clock=clock, ids=next_id)
+            app.include_router(settings_summary.router)
             routing.install(app, clock=clock)
             bots.install(app, clock=clock, ids=next_id)
+            skills.install(app, clock=clock, ids=next_id)
             install_device_work(app, clock=clock, ids=next_id)
             device_proxy.install(app, config)
+            device_remote.install(app, clock=clock, ids=next_id)
             experiments.install(app, clock=clock, ids=next_id)
             tasks.install(app, clock=clock, ids=next_id)
             if "m5" in config.features:
@@ -348,6 +416,15 @@ def create_app(
                 app.state.workflow_import_slots = asyncio.Semaphore(2)
                 app.include_router(workflows.router)
             conversations.install(app, clock=clock, ids=next_id)
+            rooms.install(app)
+            workspaces.install(app, clock=clock, ids=next_id)
+            connectors.configure(app, clock, next_id)
+            app.include_router(bot_connectors.router)
+            daily.install(app, clock=clock, ids=next_id, public_url=config.public_url)
+            learning.install(app, clock=clock, ids=next_id)
+            app.include_router(duties.router)
+            research.install(app, clock=clock, ids=next_id)
+            papers.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
                 episodes.install(app)
                 evaluations.install(app)
@@ -362,6 +439,8 @@ def create_app(
                 actions.install(app, clock=clock)
                 layouts.install(app, clock=clock, ids=next_id)
                 continuity.install(app)
+                # Before the library, whose /v1/library/{item_id} would match it.
+                app.include_router(library_storage.router)
                 library.install(app, config, clock, next_id)
                 if "m6" in config.features:
                     app.include_router(transfers.library_router)

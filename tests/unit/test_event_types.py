@@ -11,13 +11,63 @@ from mantle.substrate.protocol import Owner
 _REFERENCE = "019be5b9-704a-781e-8430-30a86548d3dc"
 
 
+def test_connector_events_carry_only_identifiers_and_counts() -> None:
+    event: dict[str, JsonValue] = {"connector_id": _REFERENCE, "operation": "created", "version": 1}
+    assert validate_event_payload("connector.changed", event) == event
+    updated: dict[str, JsonValue] = {
+        **event,
+        "operation": "tools_changed",
+        "change_id": _REFERENCE,
+        "added": 2,
+        "removed": 0,
+        "changed": 1,
+    }
+    assert validate_event_payload("connector.tools_changed", updated) == updated
+    for field in ("body", "secret", "authorization"):
+        assert (
+            validate_event_payload("connector.tools_changed", {**updated, field: "private"})
+            == updated
+        )
+    for field in ("endpoint", "tool_parameters", "description", "url"):
+        with pytest.raises(EventValidationError):
+            validate_event_payload("connector.tools_changed", {**updated, field: "untrusted"})
+    with pytest.raises(EventValidationError):
+        validate_event_payload("connector.tools_changed", {**updated, "changed": 201})
+
+
+@pytest.mark.parametrize("operation", ["created", "replaced", "revoked"])
+def test_grant_audit_exposes_only_resource_ids_and_operation(operation: str) -> None:
+    kind = "bot.connector.changed"
+    payload: dict[str, JsonValue] = {
+        "bot_id": _REFERENCE,
+        "connector_id": _REFERENCE,
+        "grant_id": _REFERENCE,
+        "operation": operation,
+    }
+    assert validate_event_payload(kind, payload) == payload
+    for key in ("endpoint", "tool_parameters", "tools", "url", "result"):
+        with pytest.raises(EventValidationError):
+            validate_event_payload(kind, {**payload, key: "untrusted"})
+    for key in payload:
+        with pytest.raises(EventValidationError):
+            validate_event_payload(kind, {**payload, key: "invalid"})
+
+
 def test_m26_event_types_have_closed_json_schemas() -> None:
     assert set(EVENT_SCHEMAS) == {
+        "connector.changed",
+        "bot.connector.changed",
+        "connector.tools_changed",
+        "learning.exam.due",
         "user.registered",
         "user.verified",
         "user.approved",
         "user.suspended",
         "user.reactivated",
+        "user.promoted",
+        "user.demoted",
+        "user.deletion_requested",
+        "user.deletion_cancelled",
         "user.mfa_reset",
         "user.deleted",
         "login.succeeded",
@@ -77,9 +127,20 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "record.linked",
         "record.unlinked",
         "memory.created",
+        "memory.sensitive_requested",
+        "memory.sensitive_decided",
+        "learning.review.due",
         "memory.updated",
+        "memory.shared",
+        "memory.proposal.created",
+        "memory.proposal.decided",
         "memory.maintained",
         "memory.written",
+        "memory.read",
+        "memory.access_checked",
+        "memory.protected_created",
+        "daily.secret.revealed",
+        "memory.protected_forgotten",
         "memory.retracted",
         "memory.feedback",
         "episode.closed",
@@ -124,6 +185,43 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "message.delta",
         "message.updated",
         "message.completed",
+        "exp.run.started",
+        "exp.run.stage",
+        "exp.run.check",
+        "exp.run.error",
+        "exp.run.nonfinite",
+        "exp.run.stalled",
+        "exp.run.stopped",
+        "exp.run.finished",
+        "exp.run.custom",
+        "exp.queue.dispatched",
+        "exp.queue.failed_to_start",
+        "device.remote_started",
+        "device.remote_ended",
+        "exp.queue.held",
+        "exp.gpu.freed",
+        "exp.gpu.busy",
+        "exp.device.offline",
+        "research.auto.fired",
+        "research.idea.changed",
+        "research.variant.changed",
+        "research.run.ended",
+        "research.queue.changed",
+        "research.queue.dispatched",
+        "research.test_eval.requested",
+        "research.test_eval.completed",
+        "research.finding.changed",
+        "research.baseline.changed",
+        "research.doc.revised",
+        "research.report.ready",
+        "research.run.changed",
+        "research.claim.changed",
+        "research.board.changed",
+        "research.candidate.changed",
+        "research.reminder.changed",
+        "research.snapshot.stale",
+        "paper.assist.updated",
+        "paper.parse.updated",
         "summary.created",
     }
     assert all(schema["additionalProperties"] is False for schema in EVENT_SCHEMAS.values())

@@ -1,0 +1,20 @@
+{
+  "renderer": "1",
+  "title": "B+ 树：等值查找和范围扫描",
+  "skin": "studio",
+  "components": [
+    {"id": "tree", "type": "pagetree", "levels": [[["10","20"]], [["6"],["16"],["26"]], [["1","3","5"],["6","8","9"],["10","13","15"],["16","18","19"],["20","23","25"],["26","28","30"]]], "chain": true, "at": [20, 24, 600, 230]},
+    {"id": "q", "type": "label", "text": "WHERE id = {lo}", "size": 13, "at": [24, 276, 300, 18]},
+    {"id": "io", "type": "label", "text": "读了 {min(step, 3)} 页 · 每页一次磁盘 IO", "role": "q", "size": 13, "at": [24, 300, 340, 18]}
+  ],
+  "params": [{"id": "lo", "label": "查找 id", "min": 1, "max": 30, "step": 1, "default": 15}],
+  "tips": {"tree.l0.p0": "根页常驻缓冲池，几乎不读磁盘", "tree.chain": "叶子页之间的链表：范围查询不用回到根"},
+  "steps": [
+    {"say": "从根页开始，比较 id 落在哪个区间。读第 1 页。", "narrate": "从根页开始，比较 id 落在哪个区间。这是第一页。", "hi": ["tree.l0.p0"]},
+    {"say": "到第二层再比较一次。读第 2 页。", "narrate": "到第二层再比较一次，读第二页。", "hi": ["tree.l1.p{child(lo)}"], "path": ["tree.l0.p0", "tree.l1.p{child(lo)}"],
+     "ask": {"q": "查找 15，下一步该读第二层的哪一页？", "answer": ["tree.l1.p1"], "hint": "15 在 10 和 20 之间。", "explain": "根页里 15 落在 10 到 20 之间，指向中间那一页。"}},
+    {"say": "到叶子页找到这个键。等值查找一共读 3 页。", "narrate": "到叶子页，找到这个键。等值查找一共只读三页。", "hi": ["tree.l2.p{leaf(lo)}"], "o": ["tree.keys[{key(lo)}]"], "path": ["tree.l0.p0", "tree.l1.p{child(lo)}", "tree.l2.p{leaf(lo)}"],
+     "cues": [{"word": "这个键", "o": ["tree.keys[{key(lo)}]"]}]},
+    {"say": "范围查询：顺着叶子之间的链表往右走，不回到根。", "narrate": "范围查询时，顺着叶子之间的链表一直往右走，不用回到根。", "scan": "tree.chain"}
+  ]
+}

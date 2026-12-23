@@ -12,6 +12,7 @@ import type { Row } from '../comments/anchor'
 import { CommentToggle } from '../comments/space'
 import { resolveY, selectedY } from '../comments/yjs'
 import ui from './documents.module.css'
+import { Loading } from '../../ui/workspace'
 
 const Markup = lazy(() => import('../viewers/markup').then(({ Markup }) => ({ default: Markup })))
 
@@ -84,7 +85,7 @@ export default function Markdown({ doc }: { doc: Y.Doc }) {
     </div>
     <div className={ui.scroll}>
       <div hidden={preview} className={ui.paper} ref={mount} />
-      {preview && <Suspense fallback={<p>{t('loading')}</p>}><Preview body={body} /></Suspense>}
+      {preview && <Suspense fallback={<Loading />}><Preview body={body} /></Suspense>}
     </div>
   </>
 }

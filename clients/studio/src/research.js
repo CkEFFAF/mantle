@@ -1,0 +1,335 @@
+/* Frozen research workspace. Only the bootstrapped account's active research projects
+ * are selectable. Each switch owns its requests, queue draft and report cache. */
+const researchProjects = new Map();
+const researchId = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+const researchLabels = { idea:'想法', active:'推进中', concluded:'已结论', abandoned:'已放弃', ready:'已就绪', queued:'排队', running:'运行中', done:'已完成' };
+const researchState = status => ({running:'run',queued:'queue',concluded:'done',done:'done',abandoned:'fail'})[status] || 'idea';
+const researchStatus = status => `<span class="pill2 ${researchState(status)}">${esc(researchLabels[status] || '未知')}</span>`;
+let researchCurrent = null, researchIndex = 0, researchIndexError = false;
+function liveResearchScope() { return researchCurrent?.scope || '' }
+function liveResearchVariant(id) {
+  const v = researchCurrent?.variants.get(id);
+  return v ? {idea:researchCurrent.ideas.get(v.idea_id).slug, slug:v.slug, title:v.title} : null;
+}
+function liveResearchOpenVariant(id) {
+  const state = researchCurrent, v = state?.variants.get(id);
+  if (!v) { toast('当前项目中找不到此变体'); return }
+  state.selected = v.idea_id;
+  state.variant = id;
+  S.xopen[v.idea_id] = true;
+  S.browse.exp = false;
+  if (S.ws !== 'research') { S.ws = 'research'; render() }
+  openPanel('exprec');
+  renderMain();
+  void researchLoadRuns(state, id);
+}
+function researchReset() {
+  const last = researchCurrent;
+  if (last && !last.error && last.ideas.size) keepResearch(last.scope, 'archive', last);
+  liveResearchSubscriptionReset();
+  liveGpuReset();
+  researchCurrent = null;
+  void liveProjectBots();
+  S.xq.exp = ''; S.xf = 'all'; S.xopen = {}; S.browse.exp = false;
+  WS.research.title = '科研';
+  liveNoticesReset();
+  liveRulesReset();
+  liveQueueReset(); liveReportReset(); liveLibraryReset(); liveDraftReset(); liveBoardReset(); liveBaselineReset();
+}
+async function liveResearchStart() {
+  const index = ++researchIndex;
+  const parent = 'user:' + LIVE.uid + '/domain:research';
+  const project = id => typeof id === 'string' && id.startsWith(parent + '/project:') &&
+    /^[a-z0-9][a-z0-9-]{0,63}$/.test(id.slice(parent.length + 9));
+  const hub = LIVE.hub.research;
+  const options = new Map();
+  researchIndexError = false;
+  if (LIVE.scope.research === parent) {
+    const cursors = new Set();
+    try {
+      let cursor = '';
+      do {
+        const params = new URLSearchParams({parent,limit:'100'});
+        if (cursor) params.set('cursor',cursor);
+        const page = await API.get('/v1/scopes?' + params);
+        if (index !== researchIndex) return;
+        for (const row of page.items) {
+          if (row.kind === 'project' && row.parent_id === parent && row.status === 'active' &&
+              row.owner_kind === 'user' && row.owner_id === LIVE.uid && project(row.id)) {
+            options.set(row.id, row.title || row.id.split(':').pop());
+          }
+        }
+        cursor = page.next_cursor;
+        if (cursor && cursors.has(cursor)) throw new Error('cursor');
+        cursors.add(cursor);
+      } while (cursor);
+    } catch {
+      if (index !== researchIndex) return;
+      options.clear();
+      researchIndexError = true;
+      // A fresh bootstrap also proves membership of the workspace's own hub.
+      if (project(hub)) options.set(hub,'科研项目');
+    }
+  }
+  if (index !== researchIndex) return;
+  const prior = liveResearchScope();
+  researchProjects.clear();
+  options.forEach((label,id) => researchProjects.set(id,label));
+  const scope = options.has(prior) ? prior : options.has(hub) ? hub : options.keys().next().value;
+  if (scope) await researchSelect(scope);
+  else {
+    researchReset();
+    if (S.ws === 'research') { renderTop(); renderMain() }
+  }
+}
+async function researchSelect(scope) {
+  if (!researchProjects.has(scope)) return;
+  researchReset();
+  const kept = keptResearch(scope, 'archive');
+  const state = researchCurrent = {
+    scope, loading:!kept, ideas:kept?.ideas || new Map(), variants:kept?.variants || new Map(),
+    runs:new Map([...kept?.runs || []].filter(([,rows]) => rows)), summaries:new Map(), opened:new Set(),
+    selected:kept?.selected, variant:kept?.variant, old:new Set(kept?.runs.keys()),
+  };
+  if (kept?.selected) S.xopen[kept.selected] = true;
+  WS.research.title = researchProjects.get(scope);
+  void liveProjectBots();
+  if (S.ws === 'research') { renderTop(); renderMain() }
+  void liveQueueLoad(scope);
+  await researchLoadArchive(state);
+}
+async function researchLoadArchive(state, paint = renderMain) {
+  const revision = state.revision = (state.revision || 0) + 1;
+  // Known records stay on screen while they are read again.
+  state.loading = !state.ideas.size; state.error = false; state.code = null; state.codeOrigin = null;
+  liveCodePaint();
+  try {
+    const result = await API.get('/v1/research/ideas?scope=' + encodeURIComponent(state.scope));
+    if (researchCurrent !== state || revision !== state.revision) return;
+    const ideas = new Map(), variants = new Map();
+    for (const idea of result) {
+      if (!researchId(idea.id) || idea.scope_id !== state.scope || ideas.has(idea.id)) throw new Error('idea');
+      ideas.set(idea.id,idea);
+      for (const v of idea.variants) {
+        if (!researchId(v.id) || v.idea_id !== idea.id || variants.has(v.id)) throw new Error('variant');
+        variants.set(v.id,v);
+      }
+    }
+    state.ideas = ideas; state.variants = variants;
+    if (!ideas.has(state.selected)) state.selected = ideas.keys().next().value;
+    const idea = ideas.get(state.selected);
+    if (idea) {
+      S.xopen[idea.id] = true;
+      if (variants.get(state.variant)?.idea_id !== idea.id) state.variant = idea.variants[0]?.id;
+    } else state.variant = null;
+  } catch (error) {
+    if (researchCurrent !== state || revision !== state.revision) return;
+    if (state.ideas.size && passing(error)) {
+      state.loading = false;
+      toast('实验记录更新失败，显示的是上次读到的内容');
+      return;
+    }
+    state.error = true; state.ideas.clear(); state.variants.clear(); state.runs.clear(); state.variant = null;
+  }
+  for (const id of state.runs.keys()) if (!state.variants.has(id)) state.runs.delete(id);
+  state.old = new Set(state.runs.keys()); state.summaries.clear(); state.loading = false;
+  if (S.ws === 'research') paint();
+  if (state.variant) void researchLoadRuns(state,state.variant);
+}
+async function researchLoadRuns(state,id) {
+  const old = state.old?.delete(id) && state.runs.get(id);
+  if (!state.variants.has(id) || state.runs.has(id) && !old) return;
+  if (!old) state.runs.set(id,null);
+  const revision = state.revision;
+  let rows;
+  try {
+    rows = await API.get('/v1/research/runs?variant_id=' + encodeURIComponent(id));
+    if (!Array.isArray(rows) || rows.some(row => row.variant_id !== id || !researchId(row.experiment_id))) throw new Error('run');
+  } catch (error) { rows = old && passing(error) ? old : false }
+  if (state !== researchCurrent || revision !== state.revision) return;
+  state.runs.set(id,rows);
+  liveCodePaint();
+  liveBaselinePaint();
+  liveBoardPaint();
+  if (state.variant === id) document.querySelectorAll('[data-live-runs]').forEach(el => researchPaintRuns(el,researchRuns(state,id)));
+}
+// An open test review keeps its form.
+function researchPaintRuns(el,html) {
+  const review = el.querySelector('[data-test-review][open]');
+  el.innerHTML = html;
+  if (review) el.querySelector('[data-test-review]')?.replaceWith(review);
+}
+const researchSummaryText = summary => summary === false ? '暂时无法获取摘要，重新展开以重试' : !summary ? '正在读取摘要…' :
+  [['minutes','分钟'],['gpu_hours','GPU 小时'],['errors','次错误']].filter(([key]) => Number.isFinite(summary[key]))
+    .map(([key,unit]) => summary[key] + ' ' + unit).join(' · ') || '尚无摘要';
+async function researchLoadSummary(detail) {
+  const state = researchCurrent, id = detail.dataset.researchRun;
+  if (!state || !detail.open || !state.runs.get(state.variant)?.some?.(r => r.experiment_id === id)) return;
+  const revision = state.revision;
+  if (state.summaries.has(id) && state.summaries.get(id) !== false) return;
+  state.summaries.set(id,null);
+  let result;
+  try {
+    result = await API.get('/v1/research/runs/' + id + '/summary');
+    if (result.run_id !== id) throw new Error('summary');
+  } catch { result = false }
+  if (state !== researchCurrent || revision !== state.revision) return;
+  state.summaries.set(id,result);
+  document.querySelectorAll('[data-research-run="' + id + '"] [data-summary]').forEach(el => { el.textContent = researchSummaryText(result) });
+}
+function researchRuns(state,id) {
+  const rows = state.runs.get(id);
+  if (!rows) return rows === false ? '<span class="small muted">运行记录加载失败</span> <button class="btn sm2" data-research-refresh>重试</button>' : '<span class="small muted">正在读取运行记录…</span>';
+  if (!rows.length) return '<span class="small muted">还没有运行记录</span>';
+  const ends = {finished:'完成',failed:'失败',crashed:'崩溃',stopped_by_user:'用户停止',stopped_by_bot:'Bot 停止',stopped_by_rule:'规则停止'};
+  return `<h4>${ic('history',14)}运行 <span class="muted num">${rows.length}</span></h4>` + rows.map(row => {
+    const key = row.experiment_id, snap = row.snapshot || {};
+    const status = row.end_reason ? ends[row.end_reason] || '已结束' : '运行中';
+    const tone = status === '运行中' ? 'run' : status === '完成' ? 'ok' : 'warn';
+    const git = snap.git?.commit;
+    return `<details class="rrun" data-research-run="${key}"${state.opened.has(key) ? ' open' : ''}><summary><span class="rst ${tone}">${status}</span><code>${key.slice(0,8)}</code><span class="small muted">${row.updated_at ? esc(hhmm(row.updated_at)) : ''}</span></summary>
+      <p class="rreason" data-summary>${esc(researchSummaryText(state.summaries.get(key)))}</p>
+      <dl class="xdl rsnap"><dt>运行编号</dt><dd><code>${key}</code></dd>
+      <dt>种子</dt><dd>${Number.isSafeInteger(snap.seed) ? snap.seed : '—'}</dd>
+      <dt>代码</dt><dd>${typeof git === 'string' && /^[a-f0-9]{7,64}$/i.test(git) ? git : '—'}</dd>
+      <dt>检查点</dt><dd>${Array.isArray(snap.checkpoints) ? snap.checkpoints.length : 0}</dd></dl></details>`;
+  }).join('') + `<details class="rtest" data-test-review="${id}"><summary>${ic('shield',14)} 测试集评测</summary><div data-eval-content></div></details>`;
+}
+
+function researchTree() {
+  const state = researchCurrent;
+  if (!state || state.loading || state.error) return '';
+  const q = S.xq.exp.trim().toLowerCase();
+  const matches = fields => fields.join(' ').toLowerCase().includes(q);
+  let html = '';
+  for (const i of state.ideas.values()) {
+    const hit = matches([i.title,i.slug,i.origin,...i.tags]);
+    const vs = i.variants.filter(v => (S.xf === 'all' || S.xf === researchState(v.status)) &&
+      (hit || matches([v.slug,v.title,v.change_summary,v.result_summary])));
+    if (!vs.length && !(hit && (S.xf === 'all' || S.xf === researchState(i.status)))) continue;
+    const open = !!(q || S.xf !== 'all' || S.xopen[i.id]);
+    html += `<div class="xi${state.selected === i.id?' on':''}"><button class="xcaret" data-act="xToggle" data-id="${i.id}" aria-expanded="${open}" aria-label="展开或收起 ${esc(i.slug)}">${ic('caret',13)}</button>
+      <button class="xih" data-research-idea="${i.id}"><span class="sd ${researchState(i.status)}"></span><span class="xit"><b>${hlq(i.title,q)}</b><span class="small muted">${hlq(i.slug,q)} · ${i.variants.length} 个变体</span></span></button></div>`;
+    if (open) html += `<div class="xvs">${vs.map(v => `<button class="xv${state.variant === v.id?' on':''}" style="padding-left:${v.parent_id?24:10}px" data-research-variant="${v.id}"><span class="sd ${researchState(v.status)}"></span><span class="xvn">${hlq(v.slug,q)}</span>${hlq(v.title,q)}</button>`).join('')}</div>`;
+  }
+  return html || '<p class="small muted" style="padding:12px">没有匹配的想法或变体</p>';
+}
+function researchLineage(idea,selected) {
+  const children = new Map(), visited = new Set();
+  for (const v of idea.variants) {
+    if (!children.has(v.parent_id)) children.set(v.parent_id,[]);
+    children.get(v.parent_id).push(v);
+  }
+  const stack = idea.variants.map(v => [v,0]).reverse();
+  for (const root of [...(children.get(null) || [])].reverse()) stack.push([root,0]);
+  let rows = '';
+  while (stack.length) {
+    const [v,depth] = stack.pop();
+    if (visited.has(v.id)) continue;
+    visited.add(v.id);
+    const metric = v.key_metric;
+    rows += `<button class="xlr${selected === v.id?' on':''}" data-research-variant="${v.id}" style="--d:${Math.min(depth,10)}"><span class="xlrn"><span class="sd ${researchState(v.status)}"></span><b>${esc(v.slug)}</b> ${esc(v.title)}</span><span class="xlrd">${esc(v.change_summary)}</span>${researchStatus(v.status)}<span class="num xlrm">${Number.isFinite(metric?.value)?esc(metric.key || '') + ' ' + metric.value:'—'}</span></button>`;
+    for (const child of [...(children.get(v.id) || [])].reverse()) stack.push([child,depth+1]);
+  }
+  return rows || '<p class="small muted">还没有变体</p>';
+}
+function researchArchive() {
+  const state = researchCurrent, idea = state?.ideas.get(state.selected), v = state?.variants.get(state.variant);
+  const refresh = `<button class="btn sm2" data-research-refresh>${ic('refresh',14)}刷新</button>`;
+  if (!idea || state.loading || state.error) {
+    const view = !LIVE.on || state?.loading ? uiState('loading','正在读取实验记录…',{lines:5}) :
+      !state ? (researchIndexError ? uiState('error','科研项目加载失败') : uiState('pick','暂无可用科研项目',{icon:'flask'})) :
+      state.error ? uiState('error','实验记录加载失败') :
+      uiState('empty','项目中还没有实验记录',{icon:'flask',hint:'先写下第一个想法；实验员用 SDK 登记的想法与变体也会出现在这里。',action:researchEditButton('idea-new','新建想法','plus')});
+    return `<div class="pad" data-live-archive><div class="row"><b>实验记录</b>${refresh}</div>${view}</div>`;
+  }
+  const parent = state.variants.get(v?.parent_id);
+  const doc = `<div class="xdoc" data-live-archive>
+    <div class="xcrumb small muted">实验记录 / ${esc(idea.slug)}</div>
+    <div class="xhead"><h2>${esc(idea.title)}</h2>${researchStatus(idea.status)}${idea.tags.map(t=>`<span class="tag2">${esc(t)}</span>`).join('')}<span class="xhact">${researchEditButton('idea','编辑')}${researchEditButton('idea-new','新建想法','plus')}${refresh}</span></div>
+    <section class="xorigin"><div class="small muted">最初想法 · ${esc(idea.created_at?.slice(0,10) || '—')}</div><p>${esc(idea.origin || '尚无说明')}</p><div class="wrap" data-idea-sources="${idea.id}">${ideaSourcesHtml(state,idea)}</div></section>
+    <section><h3>变体谱系 <span class="muted num small">${idea.variants.length}</span> ${researchEditButton('variant-new',v?'派生变体':'新建变体','plus')}</h3><div class="xline">${researchLineage(idea,v?.id)}</div></section>
+    ${v ? `<div class="xvd" id="xvd"><div class="xvdh"><span class="sd ${researchState(v.status)}"></span><b>${esc(idea.slug)} / ${esc(v.slug)}</b><span>${esc(v.title)}</span>${researchStatus(v.status)}${researchEditButton('variant','编辑')}</div>
+      <dl class="xdl"><dt>上一版</dt><dd>${parent && parent.idea_id === idea.id ? `<button class="lk" data-research-variant="${parent.id}">${esc(parent.slug)}</button>` : '—'}</dd>
+      <dt>改动</dt><dd>${esc(v.change_summary || '—')}</dd><dt>结果</dt><dd>${esc(v.result_summary || '还没有结果')}</dd>
+      ${v.code_refs?.length ? `<dt>代码</dt><dd><button class="lk" data-code-origin="${v.id}">${ic('code',13)}查看代码引用 · ${v.code_refs.length}</button></dd>` : ''}</dl></div>
+      ${recordFold(v)}
+      <section class="rruns" data-live-runs>${researchRuns(state,v.id)}</section>` : ''}
+    <section><h3>结论与下一步</h3><p>${esc(idea.conclusion || '还没有结论。')}</p></section></div>`;
+  return browseShell('exp',researchTree(),doc,'搜想法、变体、改动、结果');
+}
+WS.research.title = '科研'; WS.research.sub = '论文与实验';
+PANEL_EXTRA.exprec = researchArchive;
+PANEL_EXTRA.code = liveCodePanel;
+PANEL_EXTRA.kb = liveLibraryPanel;
+PANEL_EXTRA.draft = liveDraftPanel;
+PANEL_EXTRA.exp = liveBoardPanel;
+PANEL_EXTRA.base = liveBaselinePanel;
+PANEL_EXTRA.queue = liveQueuePanel;
+PANEL_EXTRA.bots = liveRulesPanel;
+PANEL_EXTRA.gpu = liveGpuPanel;
+PANEL_EXTRA.report = liveReportPanel;
+expTree = researchTree;
+function researchPicker() {
+  if (S.ws !== 'research' || researchProjects.size < 2) return null;
+  const select = document.createElement('select');
+  select.className = 'chip laysel';
+  select.dataset.researchProject = '';
+  select.setAttribute('aria-label','切换科研项目');
+  for (const [scope,label] of researchProjects) select.add(new Option(label,scope,false,scope === liveResearchScope()));
+  select.addEventListener('change',() => researchSelect(select.value));
+  return select;
+}
+const researchTopBase = renderTop;
+renderTop = function () {
+  researchTopBase();
+  resourceView?.usage();
+  liveGpuBind();
+  if (S.ws !== 'research') return;
+  const title = document.querySelector('#top .crumb h1');
+  if (!title || !researchProjects.size) return;
+  const select = researchPicker();
+  if (select) title.replaceChildren(select);
+  if (researchIndexError) title.title = '项目列表加载失败，当前仅显示工作面项目';
+};
+const researchMainBase = renderMain;
+renderMain = function () {
+  researchMainBase();
+  liveTabsReveal();
+  liveNoticesBind();
+  liveRulesBind();
+  liveGpuBind();
+  liveResearchSubscriptionBind();
+  liveReportBind();
+  liveLibraryBind();
+  liveDraftBind();
+  void liveCodeBind();
+  ideaSourcesBind();
+  liveBoardBind();
+  liveBaselineBind();
+};
+liveQueueBind();
+document.addEventListener('toggle',event => {
+  if (!event.target.matches?.('details[data-research-run]')) return;
+  // Remembered with the data: a redraw at any moment must not close what the reader opened.
+  researchCurrent?.opened[event.target.open ? 'add' : 'delete'](event.target.dataset.researchRun);
+  void researchLoadSummary(event.target);
+},true);
+document.addEventListener('click',event => {
+  const button = event.target.closest('[data-research-idea],[data-research-variant],[data-research-refresh]');
+  if (!button || S.ws !== 'research') return;
+  const state = researchCurrent;
+  if (button.hasAttribute('data-research-refresh')) {
+    if (!state || researchIndexError) void liveResearchStart();
+    else void researchLoadArchive(state);
+    return;
+  }
+  if (button.dataset.researchVariant) return liveResearchOpenVariant(button.dataset.researchVariant);
+  const idea = state?.ideas.get(button.dataset.researchIdea);
+  if (idea) {
+    state.selected = idea.id; S.xopen[idea.id] = true; S.browse.exp = false;
+    state.variant = idea.variants[0]?.id;
+    renderMain();
+    if (state.variant) void researchLoadRuns(state,state.variant);
+  }
+});

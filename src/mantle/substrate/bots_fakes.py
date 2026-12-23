@@ -19,9 +19,12 @@ from .bots_protocol import (
     apply_changes,
     bot_event,
     bot_scope,
+    trust_mode,
 )
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
 from .protocol import UnitOfWork
+from .skills_fakes import InMemorySkillStore
+from .skills_protocol import InvalidSkill
 
 
 def sample_template(template_id: str = "general", version: int = 1) -> RoleTemplate:
@@ -60,7 +63,10 @@ class InMemoryTemplateStore:
 
 
 class InMemoryBotStore:
-    def __init__(self, events: InMemoryEventLog) -> None:
+    def __init__(
+        self, events: InMemoryEventLog, *, skills: InMemorySkillStore | None = None
+    ) -> None:
+        self._skills = skills
         self._events = events
         self._bots: dict[UUID, tuple[UUID, Bot]] = {}
 
@@ -105,11 +111,15 @@ class InMemoryBotStore:
         async with self._work(ctx, work) as unit:
             await self._events.append(ctx, bot_event(ctx, draft.id, "bot.created"), uow=unit)
             self._bots[draft.id] = (ctx.user_id, bot)
+            if self._skills is not None:
+                self._skills.bots.add((ctx.user_id, draft.id))
             unit.undo.append(lambda: self._undo(draft.id))
         return bot
 
     def _undo(self, bot_id: UUID) -> None:
-        self._bots.pop(bot_id, None)
+        owner, _ = self._bots.pop(bot_id)
+        if self._skills is not None:
+            self._skills.bots.discard((owner, bot_id))
 
     async def list_bots(self, ctx: TenantContext) -> list[Bot]:
         return sorted(
@@ -125,6 +135,21 @@ class InMemoryBotStore:
         found = self._bots.get(bot_id)
         return None if found is None or found[0] != ctx.user_id else found[1]
 
+    async def set_full_trust(
+        self, ctx: TenantContext, bot_id: UUID, on: bool, now: datetime
+    ) -> Bot:
+        async with self._work(ctx, None) as unit:
+            current = await self.get(ctx, bot_id, work=unit)
+            if current is None:
+                raise BotNotFound
+            mode = trust_mode(current.permission_mode, on)
+            if mode == current.permission_mode:
+                return current
+            bot = replace(current, permission_mode=mode, updated_at=now)
+            await self._events.append(ctx, bot_event(ctx, bot_id, "bot.updated"), uow=unit)
+            self._bots[bot_id] = (ctx.user_id, bot)
+            return bot
+
     async def update(
         self,
         ctx: TenantContext,
@@ -132,20 +157,31 @@ class InMemoryBotStore:
         changes: BotChanges,
         expected_version: int | None,
         now: datetime,
+        *,
+        clear_home: bool = False,
     ) -> Bot:
-        current = await self.get(ctx, bot_id)
-        if current is None:
-            raise BotNotFound
-        if expected_version is not None and expected_version != current.version:
-            raise BotConflict(current.version)
-        bot = replace(apply_changes(current, changes), version=current.version + 1, updated_at=now)
-        self._bots[bot_id] = (ctx.user_id, bot)
-        event = (
-            "bot.paused"
-            if changes.status == "paused" and current.status != "paused"
-            else "bot.resumed"
-            if changes.status == "active" and current.status != "active"
-            else "bot.updated"
-        )
-        await self._events.append(ctx, bot_event(ctx, bot_id, event))
-        return bot
+        async with self._work(ctx, None) as unit:
+            current = await self.get(ctx, bot_id, work=unit)
+            if current is None:
+                raise BotNotFound
+            if expected_version is not None and expected_version != current.version:
+                raise BotConflict(current.version)
+            bot = replace(
+                apply_changes(current, changes), version=current.version + 1, updated_at=now
+            )
+            if clear_home:
+                bot = replace(bot, home_device=None)
+            if changes.skills is not None:
+                if self._skills is None or expected_version is None:
+                    raise InvalidSkill
+                await self._skills.set_bindings(ctx, bot_id, changes.skills, now, work=unit)
+            event = (
+                "bot.paused"
+                if changes.status == "paused" and current.status != "paused"
+                else "bot.resumed"
+                if changes.status == "active" and current.status != "active"
+                else "bot.updated"
+            )
+            await self._events.append(ctx, bot_event(ctx, bot_id, event), uow=unit)
+            self._bots[bot_id] = (ctx.user_id, bot)
+            return bot

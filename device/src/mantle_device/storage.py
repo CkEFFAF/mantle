@@ -14,7 +14,7 @@ from uuid import UUID
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .errors import DeviceError
+from .errors import AlreadyRunning, DeviceError
 
 _KEYRING = "mantle-device"
 type KeyBackend = Literal["keyring", "file", "dpapi"]
@@ -192,6 +192,7 @@ class Configuration:
         self.vault.delete(current.key)
         self.path.unlink()
         (self.directory / "connection.json").unlink(missing_ok=True)
+        (self.directory / "sdk.key").unlink(missing_ok=True)
 
     @contextmanager
     def running(self):
@@ -209,5 +210,5 @@ class Configuration:
 
                     fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
-                raise DeviceError("A connection is already running for this device") from None
+                raise AlreadyRunning("A connection is already running for this device") from None
             yield

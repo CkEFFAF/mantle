@@ -429,3 +429,37 @@ async def test_agent_tool_binds_worktree_and_uses_the_same_ledger() -> None:
     (session,) = await store.sessions(ALICE, LAPTOP)
     assert session.status == "done"
     assert world.bridge.calls[0][1]["session_key"] == session.id.hex
+
+
+async def test_limited_bot_reaches_only_its_devices_and_loses_switched_off_tools() -> None:
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from mantle.runtime.tools import ToolError
+
+    views = [DeviceView(UUID(int=n), f"host-{n}", True, frozenset()) for n in (1, 2)]
+    tools = build_device_tools(
+        bridge=SimpleNamespace(devices=AsyncMock(return_value=views)),  # type: ignore[arg-type]
+        access=AsyncMock(),
+        clock=FakeClock(START),
+        ids=AsyncMock(),
+        before_effect=AsyncMock(),
+    )
+    registry = ToolRegistry(tools)
+    bot = SimpleNamespace(allowed_devices=[UUID(int=2)], home_device=UUID(int=2))
+    call = SimpleNamespace(tenant=ALICE, bot=bot, check_run=None)
+    listing = registry.get("devices.list")
+    reading = registry.get("device.read")
+    assert listing and reading
+    text = (await listing.handler(call, {})).content  # type: ignore[arg-type]
+    assert "host-1" not in text and "preferred" in text
+    with pytest.raises(ToolError, match="No such device"):
+        await reading.handler(call, {"device": "host-1", "path": "/a"})  # type: ignore[arg-type]
+    store, template = InMemoryBotStore(InMemoryEventLog(FakeClock(START))), sample_template()
+    made = await store.create(
+        ALICE, BotDraft(BOT, "limited", "Limited", "#112233", template), START
+    )
+    assert "device.run" in {t.name for t in registry.for_bot(made)}
+    off = replace(made, tools=[*made.tools, "-device.run"])
+    assert "device.run" not in {t.name for t in registry.for_bot(off)}

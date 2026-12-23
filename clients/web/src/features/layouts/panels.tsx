@@ -1,6 +1,7 @@
 import { useQueries, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { CircleHelp } from 'lucide-react'
+import { variant } from '../surfaces/desk'
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useViewer } from '../auth/viewer'
@@ -9,14 +10,16 @@ import { conversationQuery } from '../workbench/queries'
 import type { Bot, Conversation } from '../workbench/queries'
 import { panelKey, readDevice, readRecord, scopeFor } from '../../panels/api'
 import type { OwnedDevice, RecordRow, WorkspaceData } from '../../panels/contract'
+import { studyPanel, StudyTab } from '../learning/panels'
 import { PanelHost } from '../../panels/host'
 import { fixedPanels, panelRegistry } from '../../panels/registry'
 import styles from './layouts.module.css'
+import { Loading } from '../../ui/workspace'
 
 export type Context = WorkspaceData
 
-export function PanelIcon({ id }: { id: string }) {
-  const Icon = panelRegistry.resolve(id)?.definition.icon ?? CircleHelp
+export function PanelIcon({ id, ctx }: { id: string; ctx?: Context }) {
+  const Icon = (ctx && variant(ctx, id, false)?.icon) ?? panelRegistry.resolve(id)?.definition.icon ?? CircleHelp
   return <Icon aria-hidden size={16} />
 }
 
@@ -40,7 +43,7 @@ export function options(ctx: Context) {
 }
 
 export function useLabel(ctx: Context) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   return (id: string) => {
     const match = panelRegistry.resolve(id)
     if (ctx.pending?.has(id)) return t('loading')
@@ -50,7 +53,8 @@ export function useLabel(ctx: Context) {
     }
     const target = ctx.targets?.get(id)
     if (target) return 'name' in target ? target.name : target.title || t(match.definition.title)
-    return t(match.definition.title)
+    if (ctx.studio && ctx.space === 'research' && id === 'experiments') return i18n.language.startsWith('zh') ? '实验记录' : 'Experiments'
+    return variant(ctx, id, i18n.language.startsWith('zh'))?.name ?? t(match.definition.title)
   }
 }
 
@@ -62,10 +66,11 @@ export function Unavailable() {
 }
 
 export function Panel({ id, ctx, open }: { id: string; ctx: Context; open?: (id: string) => void }) {
-  const { t } = useTranslation()
-  if (ctx.pending?.has(id)) return <p role="status">{t('loading')}</p>
+  if (ctx.pending?.has(id)) return <Loading />
   const match = panelRegistry.resolve(id)
   if (!match || !allowed(ctx, id)) return <Unavailable />
+  const study = ctx.space === 'learning' && studyPanel(id, true)
+  if (study) return <StudyTab key={id} view={study.view} />
   return <PanelHost key={id} id={id} workspace={ctx} {...match} open={open} />
 }
 
@@ -94,7 +99,6 @@ export function usePanelChanges(scope: string | undefined, focus?: (id: string) 
 // through the user's API before exposing a label or mounting a component.
 export function usePanelAccess(ctx: Context, ids: string[]) {
   const user = useViewer().profile.user_id
-  const { t } = useTranslation()
   const scope = scopeFor(user, ctx.scope, ctx.bot?.id)
   const matches = [...new Set(ids)].flatMap((key) => {
     const match = panelRegistry.resolve(key)
@@ -130,7 +134,12 @@ export function usePanelAccess(ctx: Context, ids: string[]) {
   })
   const resolved = { ...ctx, pending, targets, chats: [...ctx.chats] }
   for (const query of chats) {
-    if (query.data && !query.isError && inContext(query.data, ctx.scope, ctx.bot)) resolved.chats.push(query.data)
+    const chat = query.data
+    if (!chat || query.isError || !inContext(chat, ctx.scope, ctx.bot)) continue
+    if (ctx.space === 'research' && !ctx.scope) continue
+    if (ctx.space === 'daily' && (chat.scope_id !== 'user:' + user || chat.kind !== 'direct'
+      || !chat.bot_ids.every(id => ctx.bots.some(bot => bot.id === id)))) continue
+    resolved.chats.push(chat)
   }
-  return { resolved, waiting: pending.size > 0 && <p role="status">{t('loading')}</p> }
+  return { resolved, waiting: pending.size > 0 && <Loading /> }
 }

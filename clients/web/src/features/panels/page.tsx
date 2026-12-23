@@ -16,15 +16,16 @@ import { botsQuery, m2Key } from '../workbench/queries'
 import type { Bot } from '../workbench/queries'
 import { Editor } from './editor'
 import { BotPicker, BotSidebar, useWatchBot } from './sidebar'
-import { TriggerRow, useRefresh } from './triggers'
+import { CreateBotForm } from '../bots/pages'
+import { icons, TriggerRow, useRefresh } from './triggers'
 import type { Schema } from './triggers'
 import styles from './panels.module.css'
 
-function TriggerList({ bot }: { bot: Bot }) {
+export function TriggerList({ bot, preset, webhooks = false }: { bot: Bot; preset?: Schema['TriggerKind']; webhooks?: boolean }) {
   const { t } = useTranslation()
   const { profile } = useViewer()
   const { connection } = useWorkbench()
-  const [creating, create] = useState(false)
+  const [creating, create] = useState<Schema['TriggerKind'] | undefined>(preset)
   const triggers = useInfiniteQuery({
     queryKey: [...m2Key(profile.user_id), 'triggers', 'list', bot.id],
     queryFn: async ({ pageParam, signal }) => responseData(await api.GET('/v1/triggers', {
@@ -34,40 +35,55 @@ function TriggerList({ bot }: { bot: Bot }) {
     getNextPageParam: page => page.length === 30 ? page.at(-1)?.id : undefined,
     gcTime: 0, refetchInterval: connection === 'live' ? 60_000 : 5000,
   })
+  const rows = triggers.data?.pages.flat().filter(row => !webhooks || row.kind === 'webhook')
   return <section className={styles.list}>
     <header className={shared.row}>
-      <h2>{t('auto.panel.triggers')}</h2>
-      {!creating && <button className={shared.primary} onClick={() => create(true)}><Plus size={16} />{t('auto.create')}</button>}
+      <h2>{webhooks ? 'Webhook' : t('auto.panel.triggers')}</h2>
+      {!creating && <button className={shared.primary} onClick={() => create(webhooks ? 'webhook' : 'schedule')}><Plus size={16} />{t('auto.create')}</button>}
     </header>
-    {creating && <Editor bot={bot.id} close={() => create(false)} />}
+    {creating && <Editor bot={bot.id} preset={creating} close={() => create(undefined)} />}
     <QueryStatus {...triggers} />
-    {triggers.data?.pages[0]?.length === 0 && !creating &&
+    {rows?.length === 0 && !creating && !triggers.hasNextPage &&
       <div className={styles.empty}><Workflow size={36} /><p>{t('auto.empty')}</p></div>}
-    {triggers.data?.pages.flat().map(row => <TriggerRow key={row.id} row={row} />)}
+    {rows?.map(row => <TriggerRow key={row.id} row={row} />)}
     {triggers.hasNextPage && <button className={shared.button} disabled={triggers.isFetchingNextPage}
       onClick={() => void triggers.fetchNextPage()}>{t('panels.more')}</button>}
   </section>
 }
 
-export function AutomationsPage() {
-  const { t } = useTranslation()
+export function AutomationsPage({ embedded, initialBot }: { embedded?: boolean; initialBot?: string } = {}) {
+  const { t, i18n } = useTranslation()
+  const zh = i18n.language.startsWith('zh')
+  const [selected, select] = useState(initialBot)
+  const [preset, choose] = useState<Schema['TriggerKind']>()
+  const [first, created] = useState<string>()
   const { profile } = useViewer()
   const features = useQuery(workspaceFeatures)
   const bots = useQuery(botsQuery(profile.user_id))
-  const preferred = useMatch({ from: '/workspace/m2/automations' }).search.bot
+  const preferred = useMatch({ from: '/workspace/m2/automations', shouldThrow: false })?.search.bot
   const navigate = useNavigate()
-  const bot = bots.data?.find(row => row.id === preferred) ?? bots.data?.[0]
+  const bot = bots.data?.find(row => row.id === (selected ?? preferred)) ?? bots.data?.[0]
   if (!features.data?.approvals) return <Link to="/tasks">{t('m2.tasks')}</Link>
   return <div className={styles.page}>
     <div className={shared.actions}>
       <Link className={shared.button} to="/automations/workflows"><Workflow size={16} />{t('workflows.title')}</Link>
     </div>
     <QueryStatus {...bots} />
-    {!bots.data?.length && bots.isSuccess && <Link to="/bots/new" className={shared.primary}>{t('m2.newBot')}</Link>}
+    {!bots.data?.length && bots.isSuccess && <section className={styles.list}>
+      <h2>{zh ? '选择触发方式，创建第一个 Bot' : 'Choose a trigger and create your first bot'}</h2>
+      <div className={styles.presets}>{(['schedule', 'event', 'absence', 'webhook'] as const).map(kind => {
+        const Icon = icons[kind]
+        return <button key={kind} aria-pressed={preset === kind} onClick={() => choose(kind)}>
+          <Icon size={18} />{t('auto.kind.' + kind)}
+        </button>
+      })}</div>
+      {preset && <CreateBotForm onCreated={row => { select(row.id); created(row.id) }} />}
+      {!preset && <button className={shared.primary} onClick={() => choose('schedule')}>{t('m2.newBot')}</button>}
+    </section>}
     {bot && <div className={styles.columns}>
       <div className={styles.main}>
-        <BotPicker bots={bots.data ?? []} bot={bot} change={id => void navigate({ to: '/automations', search: { bot: id } })} />
-        <TriggerList bot={bot} key={bot.id} />
+        <BotPicker bots={bots.data ?? []} bot={bot} change={id => embedded ? select(id) : void navigate({ to: '/automations', search: { bot: id } })} />
+        <TriggerList bot={bot} key={bot.id} preset={first === bot.id ? preset : undefined} />
       </div>
       <BotSidebar key={bot.id} bot={bot} overview />
     </div>}

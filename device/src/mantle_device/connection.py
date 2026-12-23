@@ -2,11 +2,14 @@
 
 import asyncio
 import json
+import os
 import random
+import select
 import ssl
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
@@ -69,13 +72,18 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
 from . import VERSION
 from .enrollment import _url, make_csr, tls_context, verify_certificate
-from .errors import DeviceError
+from .errors import AlreadyRunning, DeviceError, OperationError
+from .features import advertised_features
 from .inventory import JsonObject, collect_inventory
-from .operations import OperationError, Operations
+from .local_model import LocalModel
 from .storage import Configuration, Enrollment, PreviousCredential, _read, atomic_write
+from .update import TRIAL_S, ClientUpdate, NotConnected, RestartNeeded
 
 if TYPE_CHECKING:
+    from .operations import Emit, Operations, ToolCall
     from .outbox import Outbox
+    from .proxy_socket import Sockets
+    from .relay import Relays
 
 _REFRESH_SECONDS = 86400
 CANCEL_OP = "invoke.cancel"
@@ -95,6 +103,61 @@ class _Revoked(DeviceError):
 class _OutgoingRenewal:
     request_id: int
     signer: Ed25519PrivateKey
+
+
+class _UnopenedService:
+    async def close(self) -> None:
+        """An operation service that has not been opened holds no resources."""
+
+
+_UNOPENED = _UnopenedService()
+
+
+class _ConnectionOperations:
+    """Keep negotiated features available before loading the first operation."""
+
+    def __init__(
+        self, directory: Path, via_port: int | None, updates: ClientUpdate | None = None
+    ) -> None:
+        self.updates = updates or ClientUpdate(directory)
+        self._directory = directory
+        self._via_port = via_port
+        self._local_model = LocalModel.from_environment()
+        self._operations: Operations | None = None
+
+    def features(self) -> tuple[str, ...]:
+        return advertised_features(self._local_model)
+
+    @property
+    def sockets(self) -> "Sockets | _UnopenedService":
+        return self._operations.sockets if self._operations else _UNOPENED
+
+    @property
+    def relays(self) -> "Relays | _UnopenedService":
+        return self._operations.relays if self._operations else _UNOPENED
+
+    def close_transfers(self, *, reconnect: bool = False) -> None:
+        if self._operations is not None:
+            self._operations.close_transfers(reconnect=reconnect)
+
+    async def run(
+        self, op: str, args: dict[str, Any], emit: "Emit", call: "ToolCall | None"
+    ) -> object:
+        if op == "client.sdk":
+            from . import sdk
+
+            return await sdk.run(self._directory, args)
+        if op.startswith("client."):
+            return await self.updates.run(op, args)
+        if self._operations is None:
+            from .operations import Operations
+
+            self._operations = Operations(self._directory, local_model=self._local_model)
+            self._operations.relays.upstream = self._via_port
+        return await self._operations.run(op, args, emit, call)
+
+
+type SessionOperations = Operations | _ConnectionOperations
 
 
 class _Wire:
@@ -271,7 +334,7 @@ async def _session(
     enrolled: Enrollment,
     heartbeat_s: int,
     collect: Callable[[tuple[str, ...]], JsonObject],
-    operations: Operations,
+    operations: SessionOperations,
 ) -> None:
     running: dict[int, asyncio.Task[None]] = {}
     await _inventory(wire, enrolled, collect)
@@ -279,19 +342,24 @@ async def _session(
     receiver = asyncio.create_task(
         _loop(wire, config, enrolled, heartbeat_s, collect, operations, running, None)
     )
+    updates = operations.updates if isinstance(operations, _ConnectionOperations) else None
+
+    def busy() -> bool:
+        return bool(running or (wire.journal and wire.journal.detached))
+
+    change = asyncio.create_task(updates.changeover(busy)) if updates else None
     try:
-        if flush:
-            ready, _ = await asyncio.wait((receiver, flush), return_when=asyncio.FIRST_COMPLETED)
-            if flush in ready:
-                await flush
+        watched = [task for task in (receiver, flush, change) if task]
+        ready, _ = await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
+        for task in ready:
+            await task
         await receiver
     finally:
         tasks = [
             job for job in running.values() if not wire.journal or job not in wire.journal.detached
         ]
         tasks.append(receiver)
-        if flush:
-            tasks.append(flush)
+        tasks += [task for task in (flush, change) if task]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -306,7 +374,7 @@ async def _loop(
     enrolled: Enrollment,
     heartbeat_s: int,
     collect: Callable[[tuple[str, ...]], JsonObject],
-    operations: Operations,
+    operations: SessionOperations,
     running: dict[int, asyncio.Task[None]],
     pending: _OutgoingRenewal | None,
 ) -> None:
@@ -388,7 +456,7 @@ def _durable(wire: _Wire, frame: InvokeFrame) -> bool:
     )
 
 
-async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> None:
+async def _invoke(wire: _Wire, operations: SessionOperations, frame: InvokeFrame) -> None:
     """Run one operation and answer with logs and a result; failures become safe errors."""
 
     journal = wire.journal if _durable(wire, frame) else None
@@ -409,6 +477,17 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
         return await wire.call(frame.id, tool, args)
 
     try:
+        if (
+            frame.p.op == "agent.run"
+            and frame.p.args.get("duty") is True
+            and (
+                "duty.v1" not in wire.negotiated
+                or not wire.calls_allowed
+                or not frame.p.run_id
+                or frame.p.lease_epoch < 1
+            )
+        ):
+            raise OperationError("forbidden", "Duty tools were not negotiated")
         if (
             frame.p.op == "agent.run"
             and ("brief" in frame.p.args or "fallback_brief" in frame.p.args)
@@ -442,12 +521,19 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
             and "transfer.v1" not in wire.negotiated
         ):
             raise OperationError("forbidden", "Chunk verification was not negotiated")
+        if frame.p.op.startswith("transfer.") and "transfer.direct.v1" not in wire.negotiated:
+            raise OperationError("forbidden", "Direct copies were not negotiated")
         if frame.p.op.startswith("guest.") and (
             "guest.v1" not in wire.negotiated
             or not frame.p.run_id
             or frame.p.args.get("job_id") != frame.p.run_id
         ):
             raise OperationError("forbidden", "Guest dispatch was not negotiated")
+        if frame.p.op.startswith("connector.") and (
+            not {"invoke.v1", "connector.stdio.v1"} <= wire.negotiated
+            or frame.p.args.get("session") != str(frame.p.run_id).replace("-", "")
+        ):
+            raise OperationError("forbidden", "Device connector unavailable")
         if frame.p.op == "relay.enroll" and "relay.enroll.v1" not in wire.negotiated:
             raise OperationError("forbidden", "Enrollment forwarding not negotiated")
         if frame.p.op.startswith("relay.") and "relay.v1" not in wire.negotiated:
@@ -457,6 +543,8 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
             or (frame.p.op.startswith("proxy.ws.") and "proxy.ws.v1" not in wire.negotiated)
         ):
             raise OperationError("forbidden", "Proxy not negotiated")
+        if frame.p.op.startswith("remote.") and "remote.v1" not in wire.negotiated:
+            raise OperationError("forbidden", "Remote sessions not negotiated")
         if frame.p.op == "compute.job" and (not wire.jobs_v1 or frame.p.lease_epoch < 1):
             raise OperationError("forbidden", "Device jobs require a negotiated lease")
         job = (
@@ -499,7 +587,12 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
     except asyncio.CancelledError:
         result = _failure("state_conflict", "The operation was cancelled")
     except OperationError as refused:
-        result = _failure(refused.code, str(refused))
+        result = _failure(
+            refused.code,
+            "Duty operation unavailable"
+            if frame.p.op == "agent.run" and frame.p.args.get("duty") is True
+            else str(refused),
+        )
     except Exception as error:  # noqa: BLE001 - the gateway sees only the type.
         result = _failure("internal_error", f"The operation failed ({type(error).__name__})")
     if journal and report:
@@ -535,6 +628,42 @@ def _failure(code: str, message: str) -> ResultPayload:
     )
 
 
+def _channel_open(parent: int) -> bool:
+    """Whether the SSH session that started this process still exists.
+
+    Without a terminal, sshd leaves the command running when the connection drops.
+    """
+    if os.name == "nt":
+        return True
+    if os.getppid() != parent:
+        return False
+    try:
+        poll = select.poll()
+        poll.register(sys.__stdout__ or 1, 0)
+        return not any(event & (select.POLLERR | select.POLLHUP) for _, event in poll.poll(0))
+    except (OSError, ValueError):
+        return True  # No usable output to ask about; the parent is still there.
+
+
+@asynccontextmanager
+async def _only_client(config: Configuration, wait: bool) -> AsyncIterator[None]:
+    """Hold the one-client lock. Behind a relay, wait for it instead of leaving.
+
+    Leaving would close the forward, and a client left over from an earlier channel needs that
+    forward to come back. While this process waits, either of the two can serve the device.
+    """
+    with ExitStack() as held:
+        while True:
+            try:
+                held.enter_context(config.running())
+                break
+            except AlreadyRunning:
+                if not wait:
+                    raise
+                await asyncio.sleep(2)
+        yield
+
+
 async def run_device(
     config: Configuration,
     *,
@@ -547,11 +676,38 @@ async def run_device(
         via_port is not None and not 1024 <= via_port <= 65535
     ):
         raise DeviceError("A relay requires a link ID and unprivileged port")
+    client = asyncio.create_task(_run(config, collect, via_port, via_link, expected_device))
+    try:
+        if via_port is not None:
+            parent = os.getppid()
+            while _channel_open(parent):
+                done, _ = await asyncio.wait((client,), timeout=2)
+                if done:
+                    break
+            else:
+                return
+        await client
+    finally:
+        client.cancel()
+        await asyncio.gather(client, return_exceptions=True)
+
+
+async def _run(
+    config: Configuration,
+    collect: Callable[[tuple[str, ...]], JsonObject],
+    via_port: int | None,
+    via_link: UUID | None,
+    expected_device: UUID | None,
+) -> None:
     delay = 1
     active: UUID | None = None
     journal: Outbox | None = None
-    operations: Operations | None = None
-    with config.running():
+    operations: _ConnectionOperations | None = None
+    updates = ClientUpdate(config.directory)
+    async with _only_client(config, via_port is not None):
+        if updates.replaced():
+            raise RestartNeeded("A newer client was installed")
+        trial = asyncio.get_running_loop().time() + TRIAL_S if updates.on_trial() else None
         try:
             while True:
                 enrolled = config.load()
@@ -582,9 +738,8 @@ async def run_device(
                         if operations is None or active != enrolled.device_id:
                             if operations:
                                 operations.close_transfers()
-                            operations = Operations(config.directory)
+                            operations = _ConnectionOperations(config.directory, via_port, updates)
                             active = enrolled.device_id
-                        operations.relays.upstream = via_port
                         heartbeat, granted = await _welcome(
                             wire,
                             enrolled,
@@ -607,6 +762,8 @@ async def run_device(
                         accepted = True
                         enrolled = _activate_saved(config, enrolled)
                         delay = 1
+                        trial = None
+                        await asyncio.to_thread(updates.connected)
                         _status(config, online=True, heartbeat_s=heartbeat)
                         await _session(wire, config, enrolled, heartbeat, collect, operations)
                 except _Reconnect:
@@ -639,6 +796,8 @@ async def run_device(
                 except ProtocolError:
                     raise DeviceError("The gateway violated the v4 device protocol") from None
                 _status(config, online=False)
+                if trial is not None and asyncio.get_running_loop().time() > trial:
+                    raise NotConnected("The new client could not connect")
                 await asyncio.sleep(min(60, delay * random.uniform(0.8, 1.2)))
                 delay = min(delay * 2, 60)
         finally:

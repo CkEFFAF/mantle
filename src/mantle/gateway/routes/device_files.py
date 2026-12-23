@@ -1,9 +1,13 @@
 """HTTP file operations over a live, authenticated device link."""
 
+import logging
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Literal
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
@@ -22,6 +26,7 @@ from mantle.files.device import (
     FileName,
     FilePath,
     Version,
+    byte_range,
     changed,
     shared_access,
     unavailable,
@@ -33,6 +38,7 @@ from mantle.substrate.events_protocol import EventActor, EventDraft
 from mantle.substrate.protocol import Owner
 
 from ..authentication import identity_database, require_grant
+from ..shown import shown_policy, shown_type
 from .devices import RegistryDependency
 from .sharing import ShareStoreDependency
 
@@ -68,11 +74,26 @@ class DeviceFileSearch(BaseModel):
     limit: int = Field(ge=1, le=200, strict=True, default=100)
 
 
-def _failure(code: ErrorCode | None) -> MantleError:
+# The device's own fixed sentences. Anything else it says is neither logged nor passed on.
+_REASONS = {
+    "No such file or folder": "missing",
+    "The path is outside the allowed folders": "outside",
+    "The device user cannot access that path": "denied",
+    "Another program is using this folder": "in_use",
+    "The path runs through a link": "link",
+    "The device could not access this path": "unreadable",
+}
+_LOG = logging.getLogger("mantle.gateway.device_files")
+
+
+def _failure(code: ErrorCode | None, reason: str | None = None) -> MantleError:
     if code is ErrorCode.VERSION_CONFLICT:
         return changed()
     if code in (ErrorCode.NOT_FOUND, ErrorCode.FORBIDDEN):
-        return unavailable()
+        hidden = unavailable()
+        if reason is not None:
+            hidden.details = {"reason": reason}
+        return hidden
     if code is ErrorCode.VALIDATION_FAILED:
         return MantleError(code, "Invalid file request or search pattern", status_code=422)
     if code is ErrorCode.RANGE_NOT_SATISFIABLE:
@@ -158,6 +179,8 @@ async def _service(
         if boundary is not None:
             args["allowed_root"] = boundary
         args["service"] = "files.v2"
+        if op == "files.list" and "files.links.v1" in features:
+            args["links"] = True
         if op == "files.write" and args.get("mode") == "commit":
             await device_action(
                 await identity_database(request), ctx, device_id, op, run_id, clock.now()
@@ -176,7 +199,17 @@ async def _service(
         if not write and owner != ctx.user_id and await access() != (owner, boundary):
             raise unavailable()
         if not result.ok:
-            raise _failure(ErrorCode(result.error.code.value) if result.error else None)
+            code = ErrorCode(result.error.code.value) if result.error else None
+            reason = _REASONS.get(result.error.message) if result.error else None
+            _LOG.info(
+                "Device %s refused %s: %s, %s",
+                device_id,
+                op,
+                code and code.value,
+                reason or "other",
+            )
+            # Only the owner learns why; a guest cannot tell a hidden path from a missing one.
+            raise _failure(code, reason if owner == ctx.user_id else None)
         return result.data
 
     return DeviceFileService(call)
@@ -256,6 +289,54 @@ async def device_file_read(
             "Content-Security-Policy": "sandbox",
             "X-File-Version": revision,
             "X-File-Size": str(total),
+        },
+    )
+
+
+@router.get(
+    "/download",
+    response_class=StreamingResponse,
+    responses={200: {"content": _BINARY}, 206: {"content": _BINARY}},
+    openapi_extra=_READ,
+)
+async def device_file_download(
+    device_id: UUID,
+    request: Request,
+    principal: Reader,
+    store: RegistryDependency,
+    shares: ShareStoreDependency,
+    path: FilePath,
+    inline: bool = False,
+    range_header: Annotated[str | None, Header(alias="Range", max_length=100)] = None,
+    if_range: Annotated[str | None, Header(alias="If-Range", max_length=200)] = None,
+) -> StreamingResponse:
+    """A whole file, streamed from the device. ``inline`` shows images, media and PDF in place."""
+    service = await _service(request, device_id, principal, path, store, shares)
+    info = await service.stat(path, False)
+    if info.kind != "file":
+        raise MantleError(ErrorCode.VALIDATION_FAILED, "Choose a file", status_code=422)
+    tag = f'"{info.version}"'
+    part = byte_range(range_header, info.size) if if_range in (None, tag) else None
+    start, end = part or (0, info.size)
+    # Read once before answering, so that an unreadable file is an error and not a broken download.
+    await service.read(path, start, 1, info.version)
+    kind = PureWindowsPath if path[1:2] == ":" else PurePosixPath
+    name = kind(path).name
+    shown = shown_type(name) if inline else None
+    return StreamingResponse(
+        service.stream(path, start, end, info.version),
+        status_code=206 if part else 200,
+        media_type=shown or "application/octet-stream",
+        headers={
+            **_PRIVATE,
+            "Accept-Ranges": "bytes",
+            "Content-Disposition": f"{'inline' if shown else 'attachment'}; "
+            f"filename*=UTF-8''{quote(name, safe='')}",
+            "Content-Length": str(end - start),
+            "Content-Security-Policy": shown_policy(shown),
+            "ETag": tag,
+            "X-Content-Type-Options": "nosniff",
+            **({"Content-Range": f"bytes {start}-{end - 1}/{info.size}"} if part else {}),
         },
     )
 

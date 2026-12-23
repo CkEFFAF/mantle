@@ -9,15 +9,25 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
+from mantle.context.memory_access import bounded_recall, decide_sensitive
+from mantle.context.protocol import KnowledgeBoundary
+from mantle.core import context
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal, PrincipalKind
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.trust import content_trust, recorded_origin
+from mantle.runtime.memory_defaults import read_roots
+from mantle.runtime.permissions import ActionRequest, evaluate
+from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.bots_protocol import bot_scope
 from mantle.substrate.context_protocol import MemoryUse
 from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.events_protocol import ActorVia, EventActor, EventDraft
 from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_grants import PostgresMemoryGrantStore
+from mantle.substrate.memory_grants_protocol import Decision, MemoryGrant
 from mantle.substrate.memory_protocol import (
     InvalidMemory,
     MemoryBrowse,
@@ -30,7 +40,9 @@ from mantle.substrate.memory_protocol import (
     MemoryNotFound,
     MemoryStatus,
     MemoryTier,
+    Readers,
     RecallQuery,
+    Sensitivity,
     Signal,
 )
 from mantle.substrate.memory_writer_protocol import (
@@ -39,9 +51,16 @@ from mantle.substrate.memory_writer_protocol import (
     MemoryQuestion,
     UndoTarget,
 )
-from mantle.substrate.protocol import UnitOfWork
+from mantle.substrate.protocol import Owner, UnitOfWork
+from mantle.substrate.workspaces import PostgresWorkspaceStore
 
-from ..authentication import BrowserPrincipal, CurrentPrincipal, authorize_scope, identity_database
+from ..authentication import (
+    BrowserPrincipal,
+    CurrentPrincipal,
+    authorize_scope,
+    identity_database,
+    require_step_up,
+)
 from ..idempotency import IdempotentRequest, WriteResponse
 from ..memory_writes import memory_writer_store
 from ..model_router import model_router, query_embedding
@@ -58,15 +77,35 @@ _ERRORS: dict[int | str, dict[str, object]] = {
 _READ = {"x-mantle-idempotent": False}
 _PAT_READ = {**_READ, "x-mantle-grant": GrantOperation.MEMORY_RECALL.value}
 _WRITE = {"x-mantle-idempotent": False}
+_AUDIT_CHANNEL: dict[PrincipalKind, ActorVia] = {
+    PrincipalKind.SESSION: "session",
+    PrincipalKind.PAT: "pat",
+    PrincipalKind.DEVICE: "device",
+    PrincipalKind.AGENT: "agent",
+}
 ScopeId = Annotated[str, StringConstraints(min_length=3, max_length=1024)]
 Content = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 Summary = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
+
+
+class ReaderChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["all_bots", "none", "bots"]
+    bot_ids: list[UUID] = Field(default_factory=list, max_length=128)
+
+    def selection(self) -> Readers:
+        try:
+            return Readers(self.mode, tuple(self.bot_ids))
+        except InvalidMemory as error:
+            _fail(error)
 
 
 class RememberBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     scope: ScopeId
+    sensitivity: Sensitivity | None = None
+    readers: ReaderChoice | None = None
     kind: MemoryKind = "fact"
     content: Content
     summary: Summary | None = None
@@ -78,6 +117,8 @@ class UpdateBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     version: int = Field(ge=1)
+    sensitivity: Sensitivity | None = None
+    readers: ReaderChoice | None = None
     content: Content | None = None
     summary: Summary | None = None
     kind: MemoryKind | None = None
@@ -94,9 +135,10 @@ class AnswerMemoryQuestion(BaseModel):
 class RecallBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    bot_id: UUID | None = None
     scopes: list[ScopeId] = Field(min_length=1, max_length=16)
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
-    kinds: list[MemoryKind] = Field(default_factory=list, max_length=7)
+    kinds: list[MemoryKind] = Field(default_factory=list, max_length=8)
     descendants: bool = True
     limit: int = Field(default=10, ge=1, le=50)
 
@@ -112,6 +154,8 @@ class MemoryReply(BaseModel):
     id: UUID
     owner_kind: Literal["user", "group", "global"]
     owner_id: UUID
+    sensitivity: Sensitivity
+    readers: Readers | None
     scope_id: str
     kind: MemoryKind
     content: str
@@ -167,6 +211,8 @@ def _reply(item: MemoryItem, reader: UUID) -> MemoryReply:
         id=item.id,
         owner_kind=item.owner.kind,
         owner_id=item.owner.id,
+        sensitivity=item.sensitivity,
+        readers=item.readers if item.owner.id == reader else None,
         scope_id=item.scope_id,
         kind=item.kind,
         content=item.content,
@@ -230,6 +276,7 @@ async def memory_store(request: Request, principal: CurrentPrincipal) -> Postgre
     return PostgresMemoryStore(
         database,
         PostgresEventLog(database, clock),
+        token_id=principal.token_id,
         embedding_model=request.app.state.embedding_model,
         collect_evaluations=request.app.state.local_background_models
         and principal.kind is PrincipalKind.SESSION,
@@ -244,10 +291,80 @@ def _now(request: Request) -> datetime:
     return clock.now()
 
 
+async def _audit_read(
+    request: Request,
+    principal: Principal,
+    *,
+    memory_id: UUID | None = None,
+    scope_id: str | None = None,
+    count: int | None = None,
+    denied: ErrorCode | None = None,
+) -> None:
+    """Capture only authorized scope IDs and fixed access metadata."""
+    if denied is not None:
+        memory_id = scope_id = count = None
+    owner = Owner.user(principal.user_id)
+    personal = f"user:{principal.user_id}"
+    clock: Clock = request.app.state.memory_clock
+    events = PostgresEventLog(await identity_database(request), clock)
+    request_id = context.request_id.get()
+    await events.append(
+        principal.tenant(),
+        EventDraft(
+            owner,
+            EventActor("user", principal.user_id, _AUDIT_CHANNEL[principal.kind]),
+            "memory.read",
+            {
+                "outcome": "allowed" if denied is None else "denied",
+                "memory_id": None if memory_id is None else str(memory_id),
+                "count": count,
+                "reason": None if denied is None else denied.value,
+                "shared_scope_id": scope_id if scope_id and scope_id.startswith("group:") else None,
+            },
+            scope_id if scope_id and scope_id.partition("/")[0] == personal else None,
+            UUID(request_id) if request_id else None,
+        ),
+    )
+
+
+async def _authorize_read(
+    request: Request, principal: Principal, scope: str, *, descendants: bool = False
+) -> None:
+    try:
+        await authorize_scope(
+            request,
+            principal,
+            GrantOperation.MEMORY_RECALL,
+            scope,
+            include_descendants=descendants,
+        )
+    except MantleError as error:
+        # The token service already records grant rejections with its own rate limit.
+        if principal.kind is PrincipalKind.SESSION and error.code in (
+            ErrorCode.NOT_FOUND,
+            ErrorCode.SCOPE_FORBIDDEN,
+            ErrorCode.FORBIDDEN,
+        ):
+            await _audit_read(request, principal, denied=error.code)
+        raise
+
+
+def _reader(principal: Principal) -> UUID | None:
+    return None if principal.kind is PrincipalKind.SESSION else UUID(int=0)
+
+
+def _manage_access(principal: Principal, body: RememberBody | UpdateBody, personal: bool) -> None:
+    if {"readers", "sensitivity"} & body.model_fields_set:
+        if _reader(principal) is not None or not personal:
+            _fail(MemoryForbidden())
+        if "sensitivity" in body.model_fields_set and body.sensitivity is None:
+            _fail(InvalidMemory())
+
+
 async def _changeable(
     request: Request, principal: Principal, store: PostgresMemoryStore, memory_id: UUID
 ) -> MemoryItem:
-    item = await store.get(principal.tenant(), memory_id)
+    item = await store.get(principal.tenant(), memory_id, bot_id=_reader(principal))
     if item is None:
         _fail(MemoryNotFound())
     await authorize_scope(request, principal, GrantOperation.MEMORY_WRITE, item.scope_id)
@@ -273,6 +390,10 @@ async def remember(
     idem: IdempotentRequest,
 ) -> Response:
     await authorize_scope(request, principal, GrantOperation.MEMORY_WRITE, body.scope)
+    root = body.scope.partition("/")[0]
+    if root.startswith("group:"):
+        _fail(MemoryForbidden())
+    _manage_access(principal, body, root == f"user:{principal.user_id}")
     tenant = principal.tenant()
     ids: IdSource = request.app.state.memory_ids
     now = _now(request)
@@ -289,6 +410,8 @@ async def remember(
             trust=trust,
             provenance=provenance,
             valid_until=body.valid_until,
+            sensitivity=body.sensitivity,
+            readers=body.readers.selection() if body.readers else None,
         )
         try:
             item = await store.remember(tenant, draft, now, work=work)
@@ -309,25 +432,66 @@ async def recall(
 ) -> list[RecallHit]:
     response.headers["Cache-Control"] = "no-store"
     for scope in body.scopes:
-        await authorize_scope(
-            request,
-            principal,
-            GrantOperation.MEMORY_RECALL,
-            scope,
-            include_descendants=body.descendants,
-        )
+        await _authorize_read(request, principal, scope, descendants=body.descendants)
     query = RecallQuery(
         tuple(body.scopes),
         body.query,
         kinds=tuple(body.kinds),
         descendants=body.descendants,
         limit=body.limit,
+        bot_id=body.bot_id or _reader(principal),
     )
     tenant = principal.tenant()
-    if request.app.state.embedder is not None:
+    if body.bot_id is not None:
+        if _reader(principal) is not None:
+            _fail(MemoryForbidden())
+        db = await identity_database(request)
+        bot = await PostgresBotStore(db, PostgresEventLog(db, request.app.state.memory_clock)).get(
+            tenant, body.bot_id
+        )
+        if bot is None or bot.status != "active":
+            _fail(MemoryNotFound())
+        spaces = PostgresWorkspaceStore(db)
+        for scope in query.scopes:
+            if (
+                evaluate(
+                    bot,
+                    ActionRequest(
+                        bot.id,
+                        None,
+                        "read",
+                        scope,
+                        read_roots=(
+                            (scope, query.descendants and scope != f"user:{tenant.user_id}"),
+                        ),
+                    ),
+                    _now(request),
+                ).result
+                != "allow"
+            ):
+                _fail(MemoryNotFound())
+            settings = await spaces.settings_for_bot(tenant, bot.id, scope)
+            boundary = KnowledgeBoundary(
+                tenant.user_id,
+                bot.scope_id,
+                tuple(bot.projects),
+                memory_roots=read_roots(tenant, bot, settings),
+            )
+            try:
+                query = bounded_recall(query, boundary)
+            except MemoryNotFound as error:
+                _fail(error)
+    if request.app.state.embedding_model is not None:
         vector = await query_embedding(await model_router(request), tenant, query.text)
         query = replace(query, embedding=vector)
     hits = await store.recall(tenant, query, _now(request))
+    hit_scopes = {hit.item.scope_id for hit in hits}
+    await _audit_read(
+        request,
+        principal,
+        scope_id=next(iter(hit_scopes)) if len(hit_scopes) == 1 else None,
+        count=len(hits),
+    )
     return [
         RecallHit(memory=_reply(h.item, principal.user_id), score=h.score, parts=h.parts)
         for h in hits
@@ -341,7 +505,7 @@ async def list_memory(
     principal: CurrentPrincipal,
     store: StoreDependency,
     scope: Annotated[str, Query(min_length=3, max_length=1024)],
-    kind: Annotated[list[MemoryKind] | None, Query(max_length=7)] = None,
+    kind: Annotated[list[MemoryKind] | None, Query(max_length=8)] = None,
     status: Literal["active", "superseded", "archived"] = "active",
     tier: MemoryTier | None = None,
     q: Annotated[str, Query(max_length=200)] = "",
@@ -355,6 +519,7 @@ async def list_memory(
             principal.tenant(),
             scope,
             kinds=tuple(kind or ()),
+            bot_id=_reader(principal),
             status=status,
             tier=tier,
             text=q.strip(),
@@ -460,6 +625,152 @@ async def undo_memory_change(
     return Response(status_code=204)
 
 
+class AccessPage(MemoryPage):
+    grants: list[MemoryGrant]
+
+
+@router.get("/access", openapi_extra=_READ, responses=_ERRORS)
+async def access_page(
+    request: Request,
+    response: Response,
+    principal: BrowserPrincipal,
+    store: StoreDependency,
+    workspace: Annotated[str | None, Query(min_length=1, max_length=48)] = None,
+    bot_id: UUID | None = None,
+    q: Annotated[str, Query(max_length=200)] = "",
+    kind: MemoryKind | None = None,
+    tier: MemoryTier | None = None,
+    status: Literal["active", "archived"] = "active",
+    cursor: Annotated[str | None, Query(max_length=256)] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 40,
+) -> AccessPage:
+    """Owner controls stay available even with background extraction disabled."""
+    response.headers["Cache-Control"] = "no-store"
+    tenant = principal.tenant()
+    now = _now(request)
+    roots = None
+    if workspace is not None:
+        db = await identity_database(request)
+        spaces = await PostgresWorkspaceStore(db).list_workspaces(tenant)
+        row = next((s for s in spaces if workspace in (s.key, str(s.id))), None)
+        if row is None:
+            _fail(MemoryNotFound())
+        members = {b.bot_id for b in row.bots}
+        bots = await PostgresBotStore(
+            db, PostgresEventLog(db, request.app.state.memory_clock)
+        ).list_bots(tenant)
+        roots = (row.scope_id, *(b.scope_id for b in bots if b.id in members))
+    private_scope = None
+    if bot_id is not None:
+        db = await identity_database(request)
+        bot = await PostgresBotStore(db, PostgresEventLog(db, request.app.state.memory_clock)).get(
+            tenant, bot_id
+        )
+        if (
+            bot is None
+            or bot.id != bot_id
+            or bot.scope_id != bot_scope(tenant.user_id, bot.slug)
+            or (roots is not None and bot.scope_id not in roots)
+        ):
+            _fail(MemoryNotFound())
+        private_scope = bot.scope_id
+        roots = (private_scope,)
+    try:
+        rows = await store.browse(
+            tenant,
+            MemoryBrowse(
+                at=now,
+                roots=roots,
+                scope=private_scope,
+                text=q.strip(),
+                kind=kind,
+                tier=tier,
+                status=status,
+                before=_before(cursor) if cursor else None,
+                limit=limit + 1,
+            ),
+        )
+    except (InvalidMemory, MemoryNotFound) as error:
+        _fail(error)
+    grants = await (await _grant_store(request)).grants(tenant, now, roots=roots)
+    if private_scope is not None:
+        # A profile's private page must not disclose grants on descendants or other pages.
+        visible = {row.id for row in rows[:limit]}
+        grants = tuple(g for g in grants if g.memory_id in visible)
+    return AccessPage(
+        items=[_reply(r, principal.user_id) for r in rows[:limit]],
+        next_cursor=_cursor(rows[limit - 1]) if len(rows) > limit else None,
+        grants=list(grants),
+    )
+
+
+class SensitiveDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    bot_id: UUID
+    mode: Decision
+    run_id: UUID | None = None
+    version: int | None = Field(default=None, ge=1)
+
+
+async def _grant_store(request: Request) -> PostgresMemoryGrantStore:
+    return PostgresMemoryGrantStore(
+        await identity_database(request),
+        request.app.state.memory_clock,
+        request.app.state.memory_ids,
+    )
+
+
+async def _require_owner(store: PostgresMemoryStore, principal: Principal, memory_id: UUID) -> None:
+    item = await store.get(principal.tenant(), memory_id)
+    if item is None or item.owner != Owner.user(principal.user_id):
+        _fail(MemoryNotFound())
+
+
+@router.get("/sensitive-grants", openapi_extra=_READ, responses=_ERRORS)
+async def sensitive_grants(
+    request: Request,
+    response: Response,
+    principal: BrowserPrincipal,
+    store: StoreDependency,
+    memory_id: UUID | None = None,
+) -> list[MemoryGrant]:
+    if memory_id is not None:
+        await _require_owner(store, principal, memory_id)
+    response.headers["Cache-Control"] = "no-store"
+    grants = await _grant_store(request)
+    return list(await grants.grants(principal.tenant(), _now(request), memory_id=memory_id))
+
+
+@router.post(
+    "/{memory_id}/sensitive-grants", openapi_extra=_WRITE, responses=_ERRORS, status_code=204
+)
+async def sensitive_decision(
+    request: Request,
+    principal: BrowserPrincipal,
+    store: StoreDependency,
+    memory_id: UUID,
+    body: SensitiveDecision,
+) -> Response:
+    if body.mode == "always":
+        await _require_owner(store, principal, memory_id)
+        await require_step_up(request, principal)
+    try:
+        await decide_sensitive(
+            await _grant_store(request),
+            principal.tenant(),
+            memory_id,
+            body.bot_id,
+            body.mode,
+            _now(request),
+            stepped=body.mode == "always",
+            run_id=body.run_id,
+            version=body.version,
+        )
+    except (InvalidMemory, MemoryNotFound, MemoryConflict, MemoryForbidden) as error:
+        _fail(error)
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/{memory_id}", openapi_extra=_READ, responses=_ERRORS)
 async def get_memory(
     memory_id: UUID,
@@ -474,11 +785,15 @@ async def get_memory(
         principal.kind is PrincipalKind.SESSION and request.app.state.local_background_models
     )
     item = await store.get(
-        principal.tenant(), memory_id, include_deleted=include_deleted and show_lineage
+        principal.tenant(),
+        memory_id,
+        include_deleted=include_deleted and show_lineage,
+        bot_id=_reader(principal),
     )
     if item is None:
+        await _audit_read(request, principal, denied=ErrorCode.NOT_FOUND)
         _fail(MemoryNotFound())
-    await authorize_scope(request, principal, GrantOperation.MEMORY_RECALL, item.scope_id)
+    await _authorize_read(request, principal, item.scope_id)
     trail: tuple[LineageEntry, ...] = ()
     latest_use = None
     if show_lineage:
@@ -495,6 +810,7 @@ async def get_memory(
         and item.valid_until <= _now(request)
     ):
         item = replace(item, status="expired")
+    await _audit_read(request, principal, memory_id=item.id, scope_id=item.scope_id, count=1)
     return MemoryDetail(
         **_reply(item, principal.user_id).model_dump(), lineage=trail, latest_use=latest_use
     )
@@ -508,14 +824,24 @@ async def update_memory(
     principal: CurrentPrincipal,
     store: StoreDependency,
 ) -> MemoryReply:
-    await _changeable(request, principal, store, memory_id)
+    prior = await _changeable(request, principal, store, memory_id)
+    if prior.owner.kind == "group":
+        _fail(MemoryForbidden())
+    if prior.version != body.version:
+        _fail(MemoryConflict(prior.version))
+    _manage_access(principal, body, prior.owner == Owner.user(principal.user_id))
     changes = MemoryChanges(
         body.content,
         body.summary,
         body.kind,
         body.importance,
         body.valid_until,
-        principal.content_source(),
+        principal.content_source()
+        if body.content is not None or body.summary is not None
+        else None,
+        sensitivity=body.sensitivity,
+        readers=body.readers.selection() if body.readers else None,
+        reset_readers="readers" in body.model_fields_set and body.readers is None,
     )
     try:
         item = await store.update(
@@ -535,10 +861,12 @@ async def retract_memory(
     store: StoreDependency,
     version: Annotated[int | None, Query(ge=1)] = None,
 ) -> MemoryReply:
-    await _changeable(request, principal, store, memory_id)
+    prior = await _changeable(request, principal, store, memory_id)
+    if version is not None and version != prior.version:
+        _fail(MemoryConflict(prior.version))
     try:
         item = await store.retract(
-            principal.tenant(), memory_id, _now(request), expected_version=version
+            principal.tenant(), memory_id, _now(request), expected_version=prior.version
         )
     except (MemoryNotFound, MemoryForbidden, MemoryConflict) as error:
         _fail(error)
@@ -553,10 +881,16 @@ async def memory_feedback(
     principal: CurrentPrincipal,
     store: StoreDependency,
 ) -> MemoryReply:
-    await _changeable(request, principal, store, memory_id)
+    prior = await _changeable(request, principal, store, memory_id)
+    if body.version is not None and body.version != prior.version:
+        _fail(MemoryConflict(prior.version))
     try:
         item = await store.feedback(
-            principal.tenant(), memory_id, body.signal, _now(request), expected_version=body.version
+            principal.tenant(),
+            memory_id,
+            body.signal,
+            _now(request),
+            expected_version=prior.version,
         )
     except (MemoryNotFound, MemoryForbidden, MemoryConflict) as error:
         _fail(error)

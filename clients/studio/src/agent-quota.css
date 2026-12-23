@@ -1,0 +1,11 @@
+/* Plan usage of coding agents (agent-quota.js) */
+.aqbox{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px}.aqbox[hidden]{display:none}
+.aqt{display:inline-flex;align-items:center;gap:8px;padding:2px 4px;border-radius:6px;font-size:12px;font-variant-numeric:tabular-nums;color:var(--fg);cursor:help}.aqt:hover{background:var(--panel)}
+.aqt>span{display:inline-flex!important;align-items:center;gap:4px;font-size:inherit!important;color:inherit!important}.aqt .none{color:var(--muted)!important}
+.aqt i{--c:var(--accent);width:13px;height:13px;border-radius:50%;background:conic-gradient(var(--c) var(--v),var(--line) 0);mask:radial-gradient(circle,transparent 3.6px,#000 4.1px);-webkit-mask:radial-gradient(circle,transparent 3.6px,#000 4.1px)}
+.aqt .warn i,.aqrow.warn{--c:var(--warn)}.aqt .hot i,.aqrow.hot{--c:var(--rose)}
+.asst-head .who>span:has(.aqt){display:flex;align-items:center;gap:4px;overflow:visible}.asst-head [data-quota-of]{display:flex;font-style:normal}
+.asst-head .aqt{padding:0 2px;font-size:11px;gap:6px}.asst-head .aqt span{overflow:visible}.asst-head .aqt i{width:11px;height:11px;mask-image:radial-gradient(circle,transparent 3px,#000 3.4px);-webkit-mask-image:radial-gradient(circle,transparent 3px,#000 3.4px)}
+.aqtip{position:fixed;z-index:140;width:260px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--fg);box-shadow:0 14px 40px var(--shadow);font-size:13px;pointer-events:none}
+.aqtip h6{margin:0 0 8px;font-size:13px;font-weight:600}.aqtip p,.rsc>p{margin:6px 0 0;font-size:12px;color:var(--muted)}
+.aqrow{--c:var(--accent);display:grid;grid-template-columns:1fr auto;gap:3px 8px;padding:4px 0}.aqrow small{margin-left:6px;color:var(--muted)}.aqrow b{font-variant-numeric:tabular-nums}.aqrow i{grid-column:1/-1;height:5px;border-radius:3px;background:linear-gradient(var(--c),var(--c)) 0/var(--v) 100% no-repeat var(--line2)}.aqrow em{grid-column:1/-1;font-style:normal;font-size:12px;color:var(--muted)}.aqrow em:empty{display:none}

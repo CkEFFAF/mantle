@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, Navigate, useNavigate } from '@tanstack/react-router'
+import { Link, Navigate, useNavigate, useSearch } from '@tanstack/react-router'
+import { CheckCircle2, Clock3, Mail } from 'lucide-react'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -21,7 +22,7 @@ function field(form: FormData, name: string): string {
 }
 
 function Registration({ setup }: { setup: boolean }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const config = useQuery(authConfig)
   const query = useQueryClient()
   const [email, setEmail] = useState('')
@@ -59,11 +60,15 @@ function Registration({ setup }: { setup: boolean }) {
   }
 
   return (
-    <AuthCard title={title}>
+    <AuthCard title={title} tabs={!setup && outcome === null}>
       {config.isPending && <p role="status">{t('loading')}</p>}
       {config.isError && <FormError message={describeError(config.error, t)} />}
       {outcome !== null ? (
-        <p role="status" className={styles.note}>{t(`auth.registration.${outcome}`)}</p>
+        <div role="status" className={styles.outcome}>
+          {outcome === 'active' ? <CheckCircle2 /> : outcome === 'pending_approval' ? <Clock3 /> : <Mail />}
+          <strong>{t(`auth.registration.${outcome}`)}</strong>
+          {i18n.language.startsWith('zh') ? '首次登录后，可以选择科研、个人日常或自由布局。' : 'On your first sign-in, choose a research, personal or custom workspace.'}
+        </div>
       ) : config.data?.registration_mode === 'closed' ? (
         <p className={styles.note}>{t('auth.registration.closed')}</p>
       ) : config.data !== undefined && (
@@ -81,7 +86,7 @@ function Registration({ setup }: { setup: boolean }) {
           <button className={styles.primary} disabled={busy || proof === null}>{title}</button>
         </form>
       )}
-      <Link to="/login">{t('auth.login')}</Link>
+      {(setup || outcome !== null) && <Link to="/login" className={outcome ? styles.continue : undefined}>{t('auth.login')}</Link>}
     </AuthCard>
   )
 }
@@ -92,6 +97,10 @@ export function SignupPage() { return <Registration setup={false} /> }
 export function LoginPage() {
   const { t } = useTranslation()
   const config = useQuery(authConfig)
+  const { next } = useSearch({ from: '/login' })
+  const target = next === 'welcome' ? { to: '/workspace', search: { view: 'welcome' } } as const
+    : next === 'channels' || next === 'connectors' ? { to: '/inbox', search: { tab: next } } as const
+      : next ? { to: '/workspace', search: { space: next } } as const : { to: '/' } as const
   const session = useQuery(browserSession)
   const query = useQueryClient()
   const navigate = useNavigate()
@@ -107,7 +116,7 @@ export function LoginPage() {
     return <Navigate to="/setup" replace />
   }
   if (session.data !== undefined && session.data !== null && !session.data.pending && !factor) {
-    return <Navigate to="/" replace />
+    return <Navigate {...target} replace />
   }
 
   async function complete(result: { csrf_token: string; mfa_required: boolean }) {
@@ -118,7 +127,7 @@ export function LoginPage() {
       setNeedSlider(false)
       return
     }
-    await navigate({ to: '/', replace: true })
+    await navigate({ ...target, replace: true })
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -162,7 +171,7 @@ export function LoginPage() {
 
   const passkey = config.data?.mfa_methods.includes('passkey') === true && passkeysSupported()
   return (
-    <AuthCard title={t(factor ? 'auth.verifyIdentity' : 'auth.login')}>
+    <AuthCard title={t(factor ? 'auth.verifyIdentity' : 'auth.login')} tabs={!factor && config.data?.registration_mode !== 'closed'}>
       <form className={styles.form} onSubmit={submit}>
         {factor ? (
           <>
@@ -212,7 +221,6 @@ export function LoginPage() {
       )}
       {!factor && (
         <div className={styles.actions}>
-          <Link to="/signup">{t('auth.signup')}</Link>
           <Link to="/password-reset">{t('auth.forgot')}</Link>
         </div>
       )}

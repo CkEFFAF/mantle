@@ -28,9 +28,10 @@ from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.core.tenancy import TenantContext
 from mantle.gateway.app import create_app
 from mantle.gateway.model_router import RouterCaller
-from mantle.runtime.model import ModelCall, ModelPiece, ModelReply
+from mantle.runtime.model import CallRef, ModelCall, ModelPiece, ModelReply
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.conversations_protocol import Summary
+from mantle.substrate.devices_protocol import device_event
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import EventPosition
 
@@ -66,6 +67,9 @@ def users(migrated_database: DatabaseUrls) -> Iterator[None]:
             )
             conn.execute("DELETE FROM public.summaries WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute("DELETE FROM public.messages WHERE owner_id = ANY(%s::uuid[])", (owners,))
+            conn.execute(
+                "DELETE FROM public.steering_messages WHERE owner_id = ANY(%s::uuid[])", (owners,)
+            )
             conn.execute("DELETE FROM public.runs WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute("DELETE FROM public.tasks WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute(
@@ -257,6 +261,28 @@ async def test_events_reach_subscribed_sockets(
 
 
 @pytest.mark.integration
+async def test_device_changes_reach_only_their_owner(
+    migrated_database: DatabaseUrls, server: tuple[str, Any]
+) -> None:
+    async with AsyncClient(trust_env=False) as http:
+        alice, bob = await _login_users(migrated_database, server, http)
+        alice_id, bob_id = USERS
+        database = await server[1].state.databases.get()
+        log = PostgresEventLog(database, SystemClock())
+        subscribe = json.dumps({"op": "subscribe", "channels": [{"name": "devices"}]})
+        async with alice.socket() as mine, bob.socket() as theirs:
+            for ws in (mine, theirs):
+                await ws.send(subscribe)
+                await _next(ws, "subscribed")
+            for owner, device in ((alice_id, UUID(int=2501)), (bob_id, UUID(int=2502))):
+                await log.append(TenantContext(owner), device_event(owner, "device.online", device))
+            for ws, device in ((mine, UUID(int=2501)), (theirs, UUID(int=2502))):
+                hint = json.loads(await asyncio.wait_for(ws.recv(), 10))
+                assert hint["type"] == "device.online"
+                assert hint["data"] == {"device_id": str(device)}
+
+
+@pytest.mark.integration
 async def test_conversation_subscription_is_private_and_replayable(
     migrated_database: DatabaseUrls, server: tuple[str, Any]
 ) -> None:
@@ -348,7 +374,14 @@ async def test_streams_before_completion_and_replays_after_reconnect(
             {"template": "general", "name": "Reviewer", "slug": "reviewer"},
             key=UUID(int=2550),
         )
-        chat = await alice.post("/v1/conversations", {"bot_ids": [bot["id"]]})
+        other = await alice.post(
+            "/v1/bots",
+            {"template": "general", "name": "Writer", "slug": "writer"},
+            key=UUID(int=2549),
+        )
+        # With several bots a model still decides what a message is about.
+        both = {"kind": "group", "title": "Team", "bot_ids": [bot["id"], other["id"]]}
+        chat = await alice.post("/v1/conversations", both)
         channel = f"conversation:{chat['id']}"
         bot_channel = f"tasks:{bot['id']}"
         path = f"/v1/conversations/{chat['id']}/messages"
@@ -496,6 +529,7 @@ async def test_document_http_and_collaboration(
             ("POST", path),
             ("GET", path + "/" + str(UUID(int=4))),
             ("POST", path + "/" + str(UUID(int=4)) + "/snapshot"),
+            ("PUT", path + "/" + str(UUID(int=4)) + "/text"),
         ):
             assert (await http.request(verb, base + url)).status_code == 401
         alice, bob = await _login_users(migrated_database, server, http)
@@ -575,6 +609,19 @@ async def test_document_http_and_collaboration(
         async with asyncio.timeout(5):
             while (await http.get(base + url, headers=headers)).json()["snapshot_seq"] != 3:
                 await asyncio.sleep(0.05)
+        note = await alice.post(path, {**body, "name": "Note", "text": "# 甲\r\n\r\n乙"})
+        words = path + "/" + note["id"] + "/text"
+        writer = {**headers, CSRF_HEADER: alice.csrf}
+
+        async def put(headers: dict[str, str], seq: int, text: str) -> int:
+            sent = {"seq": seq, "text": text}
+            return (await http.put(base + words, json=sent, headers=headers)).status_code
+
+        assert await put(headers, 0, "x") == 403 and await put(other, 0, "x") == 404
+        assert await put(writer, -1, "x") == 422 and await put(writer, 0, "x" * 200_001) == 422
+        assert await put(writer, 0, "# 甲\n\n丙") == 200 and await put(writer, 0, "x") == 409
+        shown = await http.get(base + "/v1/library/" + note["id"] + "/content", headers=headers)
+        assert shown.text == "# 甲\n\n丙"
     # Restart the actual gateway, retaining only persisted storage and the session cookie.
     async with (
         AsyncClient(trust_env=False) as http,
@@ -833,3 +880,148 @@ async def test_transfer_progress_is_session_only_and_stops_at_logout(
             with pytest.raises(ConnectionClosed):
                 await asyncio.wait_for(live.recv(), 5)
             assert live.close_code == 4401
+
+
+@pytest.mark.integration
+async def test_a_bots_question_is_answered_with_a_tap(
+    migrated_database: DatabaseUrls, server: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``ask_user`` offers its options as buttons; a tap is said as the owner's own words."""
+
+    async def model(self: RouterCaller, ctx: Any, call: ModelCall) -> AsyncIterator[ModelPiece]:
+        refs: tuple[CallRef, ...] = ()
+        text = ""
+        if "三个种子" in call.messages[-1].content:
+            text = "复现完成"
+        else:
+            args = {"question": "跑几个种子？", "options": ["一个种子", "三个种子"]}
+            refs = (CallRef("c2", "ask_user", json.dumps(args)),)
+        yield ModelPiece("done", reply=ModelReply(text, refs, "scripted"))
+
+    monkeypatch.setattr(RouterCaller, "stream", model)
+    async with AsyncClient(trust_env=False) as http, asyncio.timeout(35):
+        alice, bob = await _login_users(migrated_database, server, http)
+        headers = {"Cookie": alice.cookie, CSRF_HEADER: alice.csrf}
+        made = await alice.post(
+            "/v1/bots",
+            {"template": "general", "name": "实验员", "slug": "runner"},
+            key=UUID(int=2560),
+        )
+        chat = await alice.post("/v1/conversations", {"bot_ids": [made["id"]]})
+        path = alice.base + f"/v1/conversations/{chat['id']}"
+
+        async def until(found: Any) -> dict[str, Any]:
+            while True:
+                rows = (await http.get(path + "/messages", headers=headers)).json()
+                if row := next((m for m in rows if found(m)), None):
+                    return dict(row)
+                await asyncio.sleep(0.02)
+
+        await alice.post(
+            f"/v1/conversations/{chat['id']}/messages",
+            {"content": [{"type": "text", "text": "复现 v3"}]},
+            key=UUID(int=2562),
+        )
+        card = await until(lambda m: m["content"] and m["content"][0]["type"] == "choice")
+        assert card["author_id"] == made["id"] and card["content"][0]["question_id"] == "question"
+        labels = [(o["id"], o["label"]) for o in card["content"][0]["options"]]
+        assert labels == [("o1", "一个种子"), ("o2", "三个种子")]
+        choose = alice.base + f"/v1/messages/{card['id']}/choose"
+        stranger = {"Cookie": bob.cookie, CSRF_HEADER: bob.csrf}
+        assert (await http.post(choose, json={"option_id": "o2"})).status_code == 401
+        for who, option, status in ((stranger, "o2", 404), (headers, "o7", 409)):
+            reply = await http.post(choose, json={"option_id": option}, headers=who)
+            assert reply.status_code == status, reply.text
+        while (task := (await http.get(
+            alice.base + f"/v1/tasks/{card['task_id']}", headers=headers
+        )).json())["status"] != "waiting":  # fmt: skip
+            await asyncio.sleep(0.02)
+        assert task["waiting_on"] == "user"
+        # A double tap answers once.
+        taps = [http.post(choose, json={"option_id": "o2"}, headers=headers) for _ in range(2)]
+        assert [r.status_code for r in await asyncio.gather(*taps)] == [202, 202]
+        await until(lambda m: m["content"] and m["content"][0].get("text") == "复现完成")
+        rows = (await http.get(path + "/messages", headers=headers)).json()
+        said = [m for m in rows if m["reply_to"] == card["id"]]
+        assert [(m["author_kind"], m["content"][0]["text"]) for m in said] == [("user", "三个种子")]
+        late = await http.post(choose, json={"option_id": "o1"}, headers=headers)
+        assert late.status_code == 409
+
+
+@pytest.mark.integration
+async def test_speaking_up_and_stopping_reach_a_bot_that_is_thinking(
+    migrated_database: DatabaseUrls, server: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0017 §5: over HTTP and the job queue, as the browser does it."""
+    calls: list[str] = []
+
+    async def model(self: RouterCaller, ctx: Any, call: ModelCall) -> AsyncIterator[ModelPiece]:
+        calls.append(call.messages[-1].content)
+        if len(calls) != 2:
+            yield ModelPiece("token", f"第{len(calls)}次想")
+            await asyncio.Event().wait()
+        yield ModelPiece("done", reply=ModelReply("听到了", (), "scripted"))
+
+    monkeypatch.setattr(RouterCaller, "stream", model)
+    async with AsyncClient(trust_env=False) as http, asyncio.timeout(35):
+        alice, bob = await _login_users(migrated_database, server, http)
+        headers = {"Cookie": alice.cookie, CSRF_HEADER: alice.csrf}
+        made = await alice.post(
+            "/v1/bots",
+            {"template": "general", "name": "助手", "slug": "helper"},
+            key=UUID(int=2570),
+        )
+        chat = await alice.post("/v1/conversations", {"bot_ids": [made["id"]]})
+        path = alice.base + f"/v1/conversations/{chat['id']}"
+        keys = iter(range(2571, 2590))
+
+        async def say(text: str, **more: Any) -> dict[str, Any]:
+            body = {"content": [{"type": "text", "text": text}], **more}
+            url = f"/v1/conversations/{chat['id']}/messages"
+            return dict(await alice.post(url, body, key=UUID(int=next(keys))))
+
+        async def work() -> list[dict[str, Any]]:
+            return list((await http.get(path + "/work", headers=headers)).json())
+
+        async def until(done: Any) -> None:
+            while not await done():
+                await asyncio.sleep(0.05)
+
+        async def thinking() -> bool:
+            return len(calls) == 1
+
+        await say("写周报")
+        await until(thinking)
+        (row,) = await work()
+        assert (row["status"], row["bot_id"], row["unread"]) == ("running", made["id"], [])
+        added = await say("只写三点")
+
+        async def finished() -> bool:
+            return not await work()
+
+        await until(finished)
+        assert "只写三点" in calls[1]
+        rows = (await http.get(path + "/messages", headers=headers)).json()
+        texts = [(m["content"][0]["text"], m["status"]) for m in rows if m["author_kind"] == "bot"]
+        assert texts == [("第1次想", "complete"), ("听到了", "complete")]
+        assert next(m for m in rows if m["id"] == added["id"])["task_id"] == row["task_id"]
+
+        await say("再写一份", new_topic=True)
+
+        async def again() -> bool:
+            return len(calls) == 3
+
+        await until(again)
+        (row,) = await work()
+        stop = alice.base + f"/v1/runs/{row['run_id']}/interrupt"
+        stranger = {"Cookie": bob.cookie, CSRF_HEADER: bob.csrf}
+        assert (await http.post(stop, headers=stranger)).status_code == 404
+        assert (await http.post(stop, headers=headers)).status_code == 202
+
+        async def stopped() -> bool:
+            return [r["status"] for r in await work()] == ["waiting"]
+
+        await until(stopped)
+        rows = (await http.get(path + "/messages", headers=headers)).json()
+        assert rows[-1]["content"][0]["text"].startswith("已停止")
+        assert len(calls) == 3

@@ -6,7 +6,14 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from uuid import UUID
 
-from mantle.core.permissions import ActionClass, Policy, Unit, Verdict
+from mantle.core.permissions import (
+    LOCKED_ACTIONS,
+    RESEARCH_ACTIONS,
+    ActionClass,
+    Policy,
+    Unit,
+    Verdict,
+)
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId
@@ -51,6 +58,8 @@ class ActionRequest:
     irreversible: bool = False
     within_quota: bool = True
     read_roots: tuple[tuple[str, bool], ...] = ()
+    # Resolved by trusted tools, never taken from model arguments.
+    action: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +87,8 @@ def evaluate(bot: Bot, action: ActionRequest, now: datetime) -> Decision:
     if bot.id != action.bot_id or bot.status != "active":
         return Decision("deny", "inactive")
     category = action.action_class
+    if action.action is not None and RESEARCH_ACTIONS.get(action.action) != category:
+        return Decision("deny", "invalid_mode")
     if category == "device.share":
         return Decision("deny", "user_only")
     try:
@@ -116,10 +127,18 @@ def _evaluate(bot: Bot, action: ActionRequest, now: datetime, mode: Policy) -> D
     for index, rule in enumerate(mode.rules):
         if rule.action_class != category or rule.device not in (None, action.device_id):
             continue
+        if rule.action is not None and rule.action != action.action:
+            continue
         scope = rule.scope
         if scope and scope != action.scope_id and not action.scope_id.startswith(scope + "/"):
             continue
-        rank = (rule.device is not None, bool(scope), len(scope or ""), _PRIORITY[rule.decision])
+        rank = (
+            rule.device is not None,
+            bool(scope),
+            len(scope or ""),
+            rule.action is not None,
+            _PRIORITY[rule.decision],
+        )
         if best is None or rank > best:
             winner, best = index, rank
     selected = mode.rules[winner] if winner is not None else None
@@ -128,7 +147,7 @@ def _evaluate(bot: Bot, action: ActionRequest, now: datetime, mode: Policy) -> D
     if selected:
         verdict, reason = selected.decision, "rule"
     elif mode.preset == "ask_every_time" or (
-        mode.preset != "autopilot_within_limits" and category in ASK
+        mode.preset not in ("autopilot_within_limits", "full_trust") and category in ASK
     ):
         verdict = "ask"
     if verdict == "deny":
@@ -165,6 +184,13 @@ def _evaluate(bot: Bot, action: ActionRequest, now: datetime, mode: Policy) -> D
         and _quiet(now, ("22:00", "08:00"))
     ):
         return Decision("deny", "quiet", winner)
+    # Even a winning class-wide allow or an autopilot preset cannot release this lock.
+    if action.action in LOCKED_ACTIONS:
+        return Decision("ask", "locked_action", winner)
+    if mode.preset == "full_trust" and selected is None:
+        # The owner chose not to be asked about anything (0011 §1.3). Their own rules, the
+        # limits above and the locked research actions still hold.
+        return Decision("allow", "full_trust")
     if action.tainted_by and category in HIGH_RISK:
         return Decision("ask", "tainted", winner)
     if action.irreversible or category == "delete":

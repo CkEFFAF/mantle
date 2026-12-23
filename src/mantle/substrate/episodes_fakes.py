@@ -112,6 +112,14 @@ class InMemoryEpisodeStore:
     async def evidence(self, ctx: TenantContext, episode_id: UUID) -> tuple[EpisodeEvidence, ...]:
         return () if await self.get(ctx, episode_id) is None else self._evidence[episode_id]
 
+    async def waiting_embeddings(self, ctx: TenantContext, model: str) -> int:
+        return sum(
+            episode.owner == Owner.user(ctx.user_id)
+            and episode.status == "active"
+            and (episode.id, model) not in self._embeddings
+            for episode in self._episodes.values()
+        )
+
     async def store_embedding(
         self, ctx: TenantContext, episode_id: UUID, embedding: Embedding, now: datetime
     ) -> bool:

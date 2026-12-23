@@ -120,3 +120,25 @@ async def test_committed_transfer_changes_notify_only_the_owner_id(
             await asyncio.wait_for(notices.get(), 0.1)
         await store.change(ALICE, item, Change("paused"), NOW)
         assert await asyncio.wait_for(notices.get(), 3) == expected
+
+
+async def test_direct_copy_receipts_arrive_in_batches(store: TransferStore) -> None:
+    await store.create(ALICE, COPY)
+    with pytest.raises(TransferConflict):
+        await store.change(ALICE, COPY, Change("running", chunks=("a" * 64,)), NOW)
+    item = await store.change(ALICE, COPY, Change("running", 8, "f" * 64), NOW)
+    for route in ("direct_lan", "direct_overlay"):
+        item = await store.change(ALICE, item, Change("running", route=route), NOW)
+        assert item.route == route
+    parts = tuple(character * 64 for character in "abc")
+    for wrong in ((*parts, "d" * 64), ("nothex",)):
+        with pytest.raises(TransferConflict):
+            await store.change(ALICE, item, Change("running", chunks=wrong), NOW)
+    item = await store.change(ALICE, item, Change("running", chunks=parts[:1]), NOW)
+    assert item.bytes_done == 3
+    item = await store.change(ALICE, item, Change("running", chunks=parts[1:]), NOW)
+    assert item.bytes_done == 8 and await store.get(ALICE, item.id) == item
+    item = await store.change(ALICE, item, Change("verifying"), NOW)
+    assert item.manifest_sha256 == hashlib.sha256(bytes.fromhex("".join(parts))).hexdigest()
+    with pytest.raises(TransferConflict):
+        await store.change(ALICE, item, Change("running", route="via_server"), NOW)

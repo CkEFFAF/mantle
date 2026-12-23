@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
-import { BellRing, CheckCheck, ChevronDown, CircleAlert, CircleCheck, Clock3, Inbox, ListChecks, MessageCircleQuestion, Settings2, ShieldCheck } from 'lucide-react'
+import { lazyRouteComponent, Link, useSearch } from '@tanstack/react-router'
+import { BellRing, CheckCheck, ChevronDown, CircleAlert, CircleCheck, Clock3, FlaskConical, Inbox, ListChecks, MessageCircleQuestion, Settings2, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
@@ -11,6 +11,7 @@ import { ActionError, formatTime, QueryStatus } from '../../ui/workspace'
 import shared from '../../ui/workspace.module.css'
 import { workspaceFeatures } from '../auth/features'
 import { useViewer } from '../auth/viewer'
+import { useWorkbench } from '../workbench/layout'
 import { botsQuery, m2Key } from '../workbench/queries'
 import { Actions } from './actions'
 import { Settings } from './settings'
@@ -24,7 +25,7 @@ const priority = ['urgent', 'high', 'normal', 'low']
 const icons = {
   'task.done': CircleCheck, 'task.failed': CircleAlert, 'task.waiting': BellRing,
   'message.question': MessageCircleQuestion, 'approval.requested': ShieldCheck, 'memory.question': ListChecks,
-  'digest.ready': Inbox, 'trigger.disabled': ShieldCheck, 'workflow.notice': ListChecks,
+  'digest.ready': Inbox, 'trigger.disabled': ShieldCheck, 'workflow.notice': ListChecks, 'research.notice': FlaskConical, 'connector.tools_changed': ListChecks, 'learning.exam.due': ListChecks,
 }
 
 function Destination({ row }: { row: Notice }) {
@@ -44,7 +45,7 @@ function Digest({ body }: { body: string }) {
   const { t, i18n } = useTranslation()
   const zone = useViewer().profile.time_zone ?? undefined
   try {
-    const row: Schema['Summary'] = JSON.parse(body)
+    const row: Schema['mantle__substrate__channels_protocol__Summary'] = JSON.parse(body)
     if (![row.completed, row.failed, row.questions, row.requests, row.tokens].every(Number.isSafeInteger)) return null
     return <p className={styles.noticeBody}>
       {formatTime(row.since, i18n.language, zone)} – {formatTime(row.until, i18n.language, zone)}<br />
@@ -53,7 +54,7 @@ function Digest({ body }: { body: string }) {
   } catch { return null }
 }
 
-function Entry({ row, view, label, user }: { row: Notice; view: View; label: string; user: string }) {
+export function Entry({ row, view, label, user }: { row: Notice; view: View; label: string; user: string }) {
   const { t, i18n } = useTranslation()
   const { profile } = useViewer()
   const zone = profile.time_zone ?? undefined
@@ -82,12 +83,13 @@ function Entry({ row, view, label, user }: { row: Notice; view: View; label: str
       <div className={styles.summary}>
         <h3>{!row.read_at && <span className={styles.dot} role="img" aria-label={t('inbox.new')} />}
           {row.kind === 'approval.requested' && row.title === 'Bot approval needed'
-            ? t('inbox.botApproval') : t(`inbox.kind.${row.kind.replace('.', '_')}`)}
+            ? t('inbox.botApproval') : t(`inbox.kind.${row.kind.replace(/\./g, '_')}`)}
         </h3>
         <time dateTime={row.updated_at}>{formatTime(row.updated_at, i18n.language, zone)}</time>
       </div>
       {row.kind === 'digest.ready' && <Digest body={row.body} />}
-      {(row.kind === 'workflow.notice' || row.kind === 'trigger.disabled') && row.body &&
+      {row.kind === 'connector.tools_changed' && <p className={styles.noticeBody}>{t('inbox.connectorReview')}</p>}
+      {(row.kind === 'workflow.notice' || row.kind === 'research.notice' || row.kind === 'trigger.disabled') && row.body &&
         <p className={styles.noticeBody}>{row.body}</p>}
       <div className={styles.meta}>
         <span>{label}</span>
@@ -113,7 +115,26 @@ function Entry({ row, view, label, user }: { row: Notice; view: View; label: str
   </article>
 }
 
-export function InboxPage() {
+const Manage = lazyRouteComponent(() => import('../manage/hub'), 'InboxTools')
+
+export function InboxRoute() {
+  const { tab } = useSearch({ from: '/workspace/m2/inbox' })
+  return tab ? <Manage key={tab} /> : <InboxPage />
+}
+
+export function useNoticeFeed(user: string, view: View) {
+  return useInfiniteQuery({
+    queryKey: [...m2Key(user), 'inbox', 'list', view], retry: false, refetchInterval: 30_000,
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam: cursor, signal }) => responseData(await api.GET('/v1/notifications', {
+      params: { query: { view, cursor, limit: 30 } }, signal,
+    })),
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+  })
+}
+
+export function InboxPage({ embedded = false }: { embedded?: boolean } = {}) {
+  const { openTool } = useWorkbench()
   const { t } = useTranslation()
   const { profile } = useViewer()
   const user = profile.user_id
@@ -124,14 +145,7 @@ export function InboxPage() {
   const state = useAction()
   const bots = useQuery(botsQuery(user))
   const features = useQuery(workspaceFeatures)
-  const feed = useInfiniteQuery({
-    queryKey: [...m2Key(user), 'inbox', 'list', view], retry: false, refetchInterval: 30_000,
-    initialPageParam: undefined as string | undefined,
-    queryFn: async ({ pageParam: cursor, signal }) => responseData(await api.GET('/v1/notifications', {
-      params: { query: { view, cursor, limit: 30 } }, signal,
-    })),
-    getNextPageParam: (page) => page.next_cursor ?? undefined,
-  })
+  const feed = useNoticeFeed(user, view)
   const count = feed.data?.pages[0]?.unread_count
   const rows = [...new Map(feed.data?.pages.flatMap((page) => page.items.map((item) => [item.id, item] as const))).values()]
   const unread = rows.filter((item) => !item.read_at).map((item) => item.id)
@@ -169,18 +183,18 @@ export function InboxPage() {
         {count !== undefined && <span role="status">{count ? t('inbox.unread', { count }) : t('inbox.allRead')}</span>}
       </div>
       <div>
-      {features.data?.layouts && features.data.approvals && <Link className={shared.button} to="/inbox/channels"><BellRing size={16} />{t('channels.title')}</Link>}
-      {features.data?.approvals && <Link className={shared.button} to="/approvals"><ShieldCheck size={16} />{t('inbox.approvals')}</Link>}
-      <button className={shared.button} onClick={() => showSettings(true)} aria-haspopup="dialog">
-        <Settings2 size={16} />{t('inbox.settings')}
+      {features.data?.layouts && features.data.approvals && (embedded
+        ? <button className={shared.button} title={t('channels.title')} aria-label={t('channels.title')} onClick={() => openTool({ view: 'channels' })}><BellRing size={16} /></button>
+        : <Link className={shared.button} title={t('channels.title')} aria-label={t('channels.title')} to="/inbox" search={{ tab: 'channels' }}><BellRing size={16} /></Link>)}
+      {features.data?.approvals && <Link className={shared.button} title={t('inbox.approvals')} aria-label={t('inbox.approvals')} to="/approvals"><ShieldCheck size={16} /></Link>}
+      <button className={shared.button} onClick={() => showSettings(true)} aria-haspopup="dialog" title={t('inbox.settings')} aria-label={t('inbox.settings')}>
+        <Settings2 size={16} />
       </button>
       </div>
     </div>
     <div className={styles.tabs}>
       {views.map((tab) => <button key={tab} aria-pressed={tab === view}
         onClick={() => { switchTo(tab); state.setError(null) }}>{t(`inbox.view.${tab}`)}</button>)}
-    </div>
-    {(view === 'digest' || view === 'later') && <p className={shared.meta}>{t(view === 'later' ? 'inbox.laterHint' : 'inbox.digestHint')}</p>}
     <div className={styles.toolbar}>
       <select aria-label={t('inbox.group')} value={source ? 'source' : 'priority'}
         onChange={(e) => groupBySource(e.target.value === 'source')}>
@@ -190,6 +204,8 @@ export function InboxPage() {
       {unread.length > 0 && view !== 'later' && <button className={styles.textButton} disabled={state.busy}
         onClick={() => void state.action(readLoaded)}><CheckCheck size={16} />{t('inbox.readPage')}</button>}
     </div>
+    </div>
+    {(view === 'digest' || view === 'later') && <p className={shared.meta}>{t(view === 'later' ? 'inbox.laterHint' : 'inbox.digestHint')}</p>}
     <ActionError error={state.error} />
     <QueryStatus {...feed} />
     {feed.isError && <button className={shared.button} onClick={() => void feed.refetch()}>{t('inbox.retry')}</button>}

@@ -1,0 +1,47 @@
+// Node entry point. The Python host supplies the two trusted package sources and a
+// separate JSON string. Never interpolate a submitted value into executable text.
+import { SourceTextModule, createContext } from "node:vm";
+
+async function run() {
+  for (const scope of ["fs.read", "fs.write", "child", "worker"]) {
+    if (process.permission.has(scope)) throw Error();
+  }
+  let input = "";
+  process.stdin.setEncoding("utf8");
+  for await (const chunk of process.stdin) input += chunk;
+  const [renderer, checker, payload] = JSON.parse(input);
+  const context = createContext(Object.create(null), {codeGeneration: {strings: false, wasm: false}});
+  // Only a primitive crosses into the realm. No host functions, loader or objects.
+  context.payload = payload;
+  const visuals = new SourceTextModule(renderer, {context});
+  const checks = new SourceTextModule(checker, {context});
+  const main = new SourceTextModule(String.raw`
+    import {check} from "./check.js";
+    if (["process", "require", "fetch", "WebSocket", "XMLHttpRequest", "Deno", "Bun"]
+        .some(name => name in globalThis)) throw Error();
+    const [spec, explanation] = JSON.parse(payload);
+    let issues;
+    try {
+      issues = check(spec, explanation);
+    } catch {
+      issues = [{level:"error", code:"render", path:"spec"}];
+    }
+    // Never return interpolated messages, arbitrary object keys, raw SVG or exception data.
+    for (const issue of issues) if (issue.code === "sanitized") issue.level = "error";
+    const path = /^(?:(?:components|steps|params|cues|show|hi|o|x|dim|grow|path|answer)\[\d+\]|spec|components|params|steps|ask|explanation)(?:\.(?:id|type|at|role|src|name|markup|q|prompt|legend|steps|options|what|myths|remember|quiz|ask|answer|word|explain|narrate|(?:show|hi|o|x|dim|grow|path|cues|answer)\[\d+\]))*$/;
+    export const report = JSON.stringify(
+      issues.sort((a,b) => Number(b.level === "error") - Number(a.level === "error"))
+        .slice(0, 32).map(({level,code,path:p}) => [
+          level, code, p.length <= 80 && path.test(p) ? p : "spec"
+        ])
+    );
+  `, {context});
+  await main.link((name, from) => {
+    if (from === main && name === "./check.js") return checks;
+    if (from === checks && name === "./visuals.js") return visuals;
+    throw Error();
+  });
+  await main.evaluate({timeout: 1800});
+  process.stdout.write(main.namespace.report);
+}
+run().catch(() => { process.exitCode = 1; });

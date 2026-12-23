@@ -7,6 +7,7 @@ from math import ceil
 from uuid import UUID
 
 from mantle.core.trust import RefId, TrustLevel, external_text
+from mantle.substrate.context_protocol import SENSITIVE_NOTICE
 
 from .protocol import (
     CompiledContext,
@@ -22,6 +23,7 @@ from .scoring import mmr, rank_candidates
 
 _PROFILE_TOKENS = 800
 _PIN_TOKENS = 1500
+_ONBOARDING_TOKENS = 4000
 _RECALL_TOKENS = 1800
 _MEMORY_LIMIT = 15
 _EPISODE_LIMIT = 3
@@ -72,7 +74,11 @@ class ContextCompiler:
         )
         stable = self._stable(request)
         current = (
-            (self._render("user", request.query, request.query_trust, request.query_source),)
+            tuple(
+                self._render("user", text, request.query_trust, request.query_source)
+                for text in (request.brief, request.query)
+                if text or text is request.query
+            )
             if "conversation" in request.blocks
             else ()
         )
@@ -133,6 +139,7 @@ class ContextCompiler:
                 ),
             ),
             (_PIN_TOKENS, request.pins),
+            (_ONBOARDING_TOKENS, request.onboarding),
         )
         for section_budget, pieces in sections:
             for piece in pieces:
@@ -161,7 +168,8 @@ class ContextCompiler:
             latest.append(fragment)
             budget -= fragment.tokens
             used.add(piece.id)
-            first_retained_at = piece.at
+            # Turns of other tasks precede this task's own turns, whatever their time.
+            first_retained_at = min(first_retained_at or piece.at, piece.at)
         older = []
         for piece in reversed(request.earlier):
             if (
@@ -183,6 +191,12 @@ class ContextCompiler:
         memories = episodes = 0
         result = []
         remaining = min(budget, _RECALL_TOKENS)
+        if request.sensitive_pending:
+            cost = self._estimator.count(SENSITIVE_NOTICE)
+            if cost <= remaining:
+                # No item, source, trace id, count or scope accompanies this notice.
+                result.append(_Fragment(CompiledMessage("user", SENSITIVE_NOTICE), cost))
+                remaining -= cost
         ranked = rank_candidates(
             request.query,
             request.candidates,

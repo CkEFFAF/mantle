@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { useStepUp } from '../auth/step-up'
@@ -14,29 +14,46 @@ import { ActionError, QueryStatus, Section, formatTime } from '../../ui/workspac
 import styles from '../../ui/workspace.module.css'
 import { useViewer, viewerKey } from '../auth/viewer'
 
-export function AgentInventory({ deviceId }: { deviceId: string }) {
+export const agentInventoryQuery = (user: string, deviceId: string) => queryOptions({
+  queryKey: [...viewerKey(user), 'devices', deviceId, 'agents'],
+  queryFn: async ({ signal }) => responseData(await api.GET('/v1/devices/{device_id}/agents', {
+    params: { path: { device_id: deviceId } }, signal,
+  })),
+  refetchInterval: 30_000,
+})
+
+export function AgentInventory({ deviceId, detailed = false }: { deviceId: string; detailed?: boolean }) {
   const { t, i18n } = useTranslation()
   const { profile } = useViewer()
   const features = useQuery(workspaceFeatures)
   const mobile = useMobile()
-  const agents = useQuery({
-    queryKey: [...viewerKey(profile.user_id), 'devices', deviceId, 'agents'],
-    queryFn: async ({ signal }) => responseData(await api.GET('/v1/devices/{device_id}/agents', {
-      params: { path: { device_id: deviceId } }, signal,
-    })),
-    refetchInterval: 30_000,
-  })
+  const agents = useQuery(agentInventoryQuery(profile.user_id, deviceId))
+  const zh = i18n.language.startsWith('zh')
   const items = agents.data?.items ?? []
   const sessions = agents.data?.sessions ?? []
-  return <Section title={t('devices.agentInventory.title')}>
+  const available = items.filter(agent => agent.available && agent.auth_status !== 'needs_login').length
+  return <Section title={detailed ? (zh ? '设备检测' : 'Inventory') + (items.length ? ' · ' + available + ' / ' + items.length : '')
+    : t('devices.agentInventory.title')} actions={detailed &&
+      <button className={styles.button} disabled={agents.isFetching} onClick={() => void agents.refetch()}>
+        {zh ? '刷新' : 'Refresh'}</button>}>
     <QueryStatus {...agents} />
     {agents.isSuccess && items.length === 0 && <p className={styles.meta}>{t('devices.agentInventory.noData')}</p>}
-    <ul className={styles.list}>{items.map(agent => <li key={agent.id} className={styles.row}>
+    {detailed && !!items.length ? <div data-inventory><table>
+      <thead><tr>{(zh ? ['代理', '接入方式', '状态', '上次检测'] : ['Agent', 'Protocol', 'Status', 'Detected']).map(label =>
+        <th key={label}>{label}</th>)}</tr></thead>
+      <tbody>{items.map(agent => <tr key={agent.id}>
+        <td><strong>{agent.adapter}</strong> {agent.version}</td><td>{agent.tier.toUpperCase()}</td>
+        <td className={agent.available && agent.auth_status !== 'needs_login' ? styles.status : styles.meta}>
+          {agent.available && agent.auth_status === 'needs_login' ? zh ? '需登录' : 'Sign-in needed'
+            : t(agent.available ? 'devices.agentInventory.available' : 'devices.agentInventory.missing')}
+        </td><td>{formatTime(agent.detected_at, i18n.language)}</td>
+      </tr>)}</tbody>
+    </table></div> : <ul className={styles.list}>{items.map(agent => <li key={agent.id} className={styles.row}>
       <span><strong>{agent.adapter}</strong> · {agent.tier.toUpperCase()} {agent.version}</span>
       <span className={agent.available ? styles.status : styles.meta}>
         {t(agent.available ? 'devices.agentInventory.available' : 'devices.agentInventory.missing')}
       </span>
-    </li>)}</ul>
+    </li>)}</ul>}
     {!!sessions.length && <>
       <h3>{t('devices.agentInventory.sessions')}</h3>
       <p className={styles.meta}>{t('devices.agentInventory.usage')}</p>

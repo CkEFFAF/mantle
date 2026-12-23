@@ -1,6 +1,7 @@
 """Build the process-wide model router from the stores and the credential cipher."""
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from functools import partial
@@ -38,6 +39,7 @@ from mantle.models.local_completion import LocalCandidate, LocalCompletion
 from mantle.models.protocol import (
     ModelMessage,
     ModelRequest,
+    ProviderError,
     ProviderUnavailable,
     ToolCall,
     ToolSpec,
@@ -62,7 +64,10 @@ from mantle.substrate.usage import PostgresUsageStore
 
 from .authentication import identity_database
 from .device_work import LinkBridge
-from .routes.providers import account_adapter
+from .hosted_embeddings import OwnerEmbeddings
+from .routes.providers import ANSWER_TIMEOUT, account_adapter
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _can_host_background(account: ProviderAccount) -> bool:
@@ -82,6 +87,15 @@ def build_router(app: FastAPI, database: Database, clock: Clock) -> ModelRouter:
     encoder: Embedder | None = app.state.embedder
     providers = PostgresProviderStore(database, events)
     instance = PostgresInstanceProviderStore(database)
+    hosted = None
+    if app.state.embedding_model is not None:
+        hosted = OwnerEmbeddings(
+            providers,
+            app.state.credential_cipher,
+            clock,
+            app.state.embedding_model,
+            app.state.embedding_http,
+        )
 
     async def catalog(ctx: TenantContext) -> list[CatalogEntry]:
         accounts = await providers.list_accounts(ctx)
@@ -101,13 +115,13 @@ def build_router(app: FastAPI, database: Database, clock: Clock) -> ModelRouter:
             for account in accounts
             if account.status != "invalid"
             for model in models
-            if model.adapter == account.adapter
+            if model.adapter == account.adapter and not model.info.get("retired")
         ]
 
     @asynccontextmanager
     async def open_account(ctx: TenantContext, account_id: UUID) -> AsyncIterator[Adapter]:
         account, sealed = await providers.credential(ctx, account_id)
-        async with account_adapter(app, account, sealed) as adapter:
+        async with account_adapter(app, account, sealed, timeout=ANSWER_TIMEOUT) as adapter:
             yield adapter
 
     @asynccontextmanager
@@ -118,7 +132,9 @@ def build_router(app: FastAPI, database: Database, clock: Clock) -> ModelRouter:
             raise ProviderUnavailable("The hosted fallback account is unavailable") from None
         if not _can_host_background(account):
             raise ProviderUnavailable("The hosted fallback account is unavailable")
-        async with account_adapter(app, account, sealed, hosted=True) as adapter:
+        async with account_adapter(
+            app, account, sealed, hosted=True, timeout=ANSWER_TIMEOUT
+        ) as adapter:
             yield adapter
 
     local_enabled: bool = app.state.local_background_models
@@ -129,7 +145,9 @@ def build_router(app: FastAPI, database: Database, clock: Clock) -> ModelRouter:
         catalog=catalog,
         open_account=open_account,
         health=HealthBoard(clock),
-        embedding=None if encoder is None else EmbeddingGateway(encoder, usage, clock),
+        embedding=EmbeddingGateway(encoder, usage, clock, hosted)
+        if app.state.embedding_model is not None
+        else None,
         local_completion=_local_completion(app, database, clock) if local_enabled else None,
         open_hosted=open_hosted if local_enabled else None,
         hosted_ids=app.state.provider_ids if local_enabled else None,
@@ -204,7 +222,7 @@ def process_router(app: FastAPI, database: Database) -> ModelRouter:
 
 
 async def query_embedding(router: ModelRouter, ctx: TenantContext, text: str) -> Embedding | None:
-    """Use text recall when the local model is unavailable."""
+    """Use text recall when no embedding model answers."""
     with suppress(EmbeddingUnavailable):
         (vector,) = await router.embed(ctx, [text], purpose="query")
         return vector
@@ -266,7 +284,15 @@ class RouterCaller:
                 )
         except LocalBackgroundUnavailable:
             raise LocalModelUnavailable from None
-        except NoRouteAvailable:
+        except (NoRouteAvailable, ProviderError) as error:
+            # The kind of refusal is the only clue an operator gets; bodies are never logged.
+            tried = getattr(error, "attempts", ())
+            _LOGGER.warning(
+                "No model answered for %s: %s %s",
+                call.profile,
+                type(error).__name__,
+                ", ".join(f"{a.model} {a.outcome}" for a in tried),
+            )
             raise ModelUnavailable from None
         except LimitReached:
             raise UsageLimitHit from None

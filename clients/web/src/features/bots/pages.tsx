@@ -19,6 +19,11 @@ const settingsRoute = getRouteApi('/workspace/m2/bots/$botId/settings')
 
 export function CreateBotPage() {
   const { t } = useTranslation()
+  return <div className={work.page}><Section title={t('m2.newBot')}><CreateBotForm /></Section></div>
+}
+
+export function CreateBotForm({ onCreated, project }: { onCreated?: (bot: Bot) => void; project?: string }) {
+  const { t } = useTranslation()
   const { profile } = useViewer()
   const navigate = useNavigate()
   const query = useQueryClient()
@@ -26,6 +31,7 @@ export function CreateBotPage() {
   const attempt = useRef<{ payload: string; key: string } | null>(null)
   const [selected, setSelected] = useState('')
   const [name, setName] = useState('')
+  const [fallback] = useState(() => 'bot-' + uuidv7().slice(-8))
   const [slug, setSlug] = useState<string | null>(null)
   const templates = useQuery(queryOptions({
     queryKey: [...m2Key(profile.user_id), 'templates'],
@@ -33,14 +39,16 @@ export function CreateBotPage() {
   }))
   const template = templates.data?.find((role) => role.id === selected)
   const suggestedSlug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
-    .slice(0, 32).replace(/-$/, '')
+    .slice(0, 32).replace(/-$/, '') || (name.trim() ? fallback : '')
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
     const body = {
       name: name.trim(), slug: slug ?? suggestedSlug, template: selected,
+      ...(project ? { projects: [project] } : {}),
       instructions: String(form.get('instructions') ?? '').trim(),
+      style: '',
     }
     if (!body.name || !body.slug || !body.template) return
     void create.action(async () => {
@@ -50,12 +58,16 @@ export function CreateBotPage() {
         body, headers: { 'Idempotency-Key': attempt.current.key },
       }))
       void query.invalidateQueries({ queryKey: botsQuery(profile.user_id).queryKey })
+      if (onCreated) {
+        query.setQueryData(botsQuery(profile.user_id).queryKey, old => [bot, ...(old ?? []).filter(b => b.id !== bot.id)])
+        onCreated(bot)
+        return
+      }
       await navigate({ to: '/bots/$botId/settings', params: { botId: bot.id } })
     })
   }
 
-  return <div className={work.page}>
-    <Section title={t('m2.newBot')}>
+  return <>
       <QueryStatus {...templates} />
       <form onSubmit={submit} className={shared.form}>
         <label className={shared.field}>{t('m2.botSettings.role')}
@@ -74,14 +86,13 @@ export function CreateBotPage() {
         <ActionError error={create.error} />
         <div className={shared.actions}>
           <button className={shared.primary} disabled={create.busy || templates.isPending}>{t('m2.create')}</button>
-          <Link to="/">{t('m2.cancel')}</Link>
+          {!onCreated && <Link to="/">{t('m2.cancel')}</Link>}
         </div>
       </form>
-    </Section>
-  </div>
+  </>
 }
 
-function BotForm({ bot }: { bot: Bot }) {
+export function BotForm({ bot, onSaved }: { bot: Bot; onSaved?: (bot: Bot) => void }) {
   const { t } = useTranslation()
   const { profile } = useViewer()
   const { openNew } = useWorkbench()
@@ -95,6 +106,7 @@ function BotForm({ bot }: { bot: Bot }) {
 
   function commit(updated: Bot) {
     query.setQueryData([...m2Key(profile.user_id), 'bot', bot.id], updated)
+    query.setQueryData(botsQuery(profile.user_id).queryKey, old => old?.map(b => b.id === updated.id ? updated : b))
     void query.invalidateQueries({ queryKey: botsQuery(profile.user_id).queryKey })
   }
 
@@ -112,15 +124,16 @@ function BotForm({ bot }: { bot: Bot }) {
       setInstructions(updated.instructions)
       setColor(updated.avatar_color)
       setLimit(String(updated.max_concurrent_runs))
+      onSaved?.(updated)
     })
   }
 
-  return <Section title={t('m2.botSettings.edit')}>
-    <div className={work.buttonRow}>
+  const content = <>
+    {!onSaved && <div className={work.buttonRow}>
       <BotAvatar bot={bot} large />
       <strong>{bot.name}</strong>
       <span className={work.meta}>{bot.role} · {t(`m2.botSettings.${bot.status}`)}</span>
-    </div>
+    </div>}
     <form onSubmit={submit} className={shared.form}>
       <Input label={t('m2.name')} value={name} maxLength={80} required onChange={(event) => setName(event.target.value)} />
       <Input label={t('m2.botSettings.color')} type="color" value={color} onChange={(event) => setColor(event.target.value)} />
@@ -138,10 +151,11 @@ function BotForm({ bot }: { bot: Bot }) {
             commit(responseData(await api.POST(endpoint, { params: { path } })))
           })
         }}>{t(bot.status === 'paused' ? 'm2.botSettings.resume' : 'm2.botSettings.pause')}</button>}
-        <button type="button" className={shared.button} onClick={() => openNew(bot.id)}>{t('m2.newConversation')}</button>
+        {!onSaved && <button type="button" className={shared.button} onClick={() => openNew(bot.id)}>{t('m2.newConversation')}</button>}
       </div>
     </form>
-  </Section>
+  </>
+  return onSaved ? content : <Section title={t('m2.botSettings.edit')}>{content}</Section>
 }
 
 export function BotSettingsPage() {

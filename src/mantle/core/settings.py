@@ -65,6 +65,8 @@ class Settings(BaseSettings):
     device_port: int = Field(default=8443, ge=1, le=65535)
     device_tls_cert: Path | None = None
     device_tls_key: Path | None = None
+    device_client_dir: Path | None = None
+    """Holds ``client.json``, the signed client release offered to connected devices (m15 §4)."""
     device_heartbeat_s: int = Field(default=25, ge=1, le=3600)
     trusted_proxies: TrustedProxies = ()
     features: Annotated[frozenset[str], NoDecode] = frozenset()

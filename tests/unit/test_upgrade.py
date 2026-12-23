@@ -21,7 +21,7 @@ from mantle.substrate.backup_fakes import InMemoryBackupDatabase
 
 CREATED = datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
 PASSWORD = "test preflight archive phrase"
-PREVIOUS = "0050a"
+PREVIOUS = "0109"
 
 
 @pytest.fixture
@@ -113,6 +113,8 @@ def test_upgrade_preview_only_supports_a_tested_step(
     [
         ("revision", None, "single database"),
         ("revision", "0050", "intermediate"),
+        ("revision", "0055", "intermediate"),
+        ("revision", "0057", "intermediate"),
         ("revision", SCHEMA_HEAD, "does not match"),
         ("passphrase", "", "PASSPHRASE"),
         ("passphrase", "invalid key", "verify"),

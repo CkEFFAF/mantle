@@ -16,7 +16,7 @@ from pydantic import (
     ValidationError,
 )
 
-from mantle.core.grants import GrantOperation
+from mantle.core.grants import GrantOperation, grant_scope
 from mantle.core.permissions import ActionClass
 from mantle.core.redaction import is_sensitive_field
 
@@ -30,6 +30,12 @@ def _network_prefix(value: str) -> str:
     if (network.version, network.prefixlen) not in {(4, 24), (6, 48)}:
         raise ValueError("Expected an IPv4 /24 or IPv6 /48 network")
     return str(network)
+
+
+def _shared_scope(value: str) -> str:
+    if not value.startswith("group:") or grant_scope(value) != value:
+        raise ValueError("Expected a shared scope")
+    return value
 
 
 type _NetworkPrefix = Annotated[
@@ -106,6 +112,28 @@ class _RegistrationInvitePayload(_UserPayload):
     invitation_id: UUID
 
 
+class _LearningDuePayload(_UserPayload):
+    count: int = Field(ge=1)
+
+
+class _ExamDuePayload(_UserPayload):
+    plan_id: UUID
+    count: int = Field(ge=1, le=30)
+
+
+class _MemoryRequestPayload(_UserPayload):
+    bot_id: UUID
+    run_id: UUID
+    approval_id: UUID
+    count: int = Field(ge=1, le=32)
+
+
+class _MemoryDecisionPayload(_UserPayload):
+    bot_id: UUID
+    memory_id: UUID
+    decision: Literal["once", "always", "deny", "revoke"]
+
+
 class _GrantPayload(_DevicePayload):
     grant_id: UUID | None = None
     grantee_id: UUID | None = None
@@ -118,10 +146,27 @@ class _GuestJobPayload(_DevicePayload):
     stage: Literal["started", "finished", "failed", "cancelled"]
 
 
+class _RemotePayload(_DevicePayload):
+    remote_id: UUID
+    kind: Literal["terminal", "browser", "desktop"]
+    reason: (
+        Literal["closed", "idle", "expired", "left", "device_offline", "device_ended"] | None
+    ) = None
+
+
 class _GroupPayload(_UserPayload):
     group_id: UUID
     member_id: UUID | None = None
     role: Literal["owner", "editor", "viewer"] | None = None
+
+
+class _SpaceProposalPayload(_UserPayload):
+    group_id: UUID
+    proposal_id: UUID
+
+
+class _SharedMemoryPayload(_SpaceProposalPayload):
+    memory_id: UUID
 
 
 class _ScopePayload(_UserPayload):
@@ -139,8 +184,10 @@ class _PermissionPayload(_DevicePayload):
         "quiet",
         "tainted",
         "irreversible",
+        "full_trust",
         "inactive",
         "invalid_mode",
+        "locked_action",
         "user_only",
         "device_limit",
         "unknown_cost",
@@ -196,8 +243,42 @@ class _MaintainedPayload(_UserPayload):
 
 class _MemoryPayload(_UserPayload):
     memory_id: UUID
-    kind: Literal["fact", "preference", "decision", "procedure", "result", "todo", "profile"]
-    signal: Literal["useful", "wrong", "stale"] | None = None
+    kind: Literal[
+        "fact", "preference", "decision", "procedure", "result", "todo", "profile", "knowledge"
+    ]
+    signal: Literal["useful", "wrong", "stale", "archive", "restore"] | None = None
+
+
+class _MemoryReadPayload(_UserPayload):
+    memory_id: UUID | None = None
+    count: int | None = Field(default=None, ge=0, le=50)
+    outcome: Literal["allowed", "denied"]
+    reason: Literal["not_found", "forbidden", "scope_forbidden"] | None = None
+    shared_scope_id: (
+        Annotated[str, StringConstraints(max_length=1024), AfterValidator(_shared_scope)] | None
+    ) = None
+
+
+class _MemoryAccessCheckedPayload(_UserPayload):
+    memory_id: UUID | None = None
+    run_id: UUID | None = None
+    approval_id: UUID | None = None
+    category: Literal["health", "financial", "identity", "location", "third_party", "other"]
+    outcome: Literal["allowed", "denied", "approval_required", "approved", "rejected"]
+    protected: Literal[True] | None = None
+
+
+class _ProtectedMemoryPayload(_UserPayload):
+    memory_id: UUID
+    category: Literal["health", "financial", "identity", "location", "third_party", "other"]
+
+
+class _DailySecretPayload(_UserPayload):
+    row_id: UUID
+    collection_id: UUID
+    fields: list[Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]] = Field(
+        max_length=40
+    )
 
 
 class _ImportPayload(_UserPayload):
@@ -237,7 +318,9 @@ class _RefPayload(_UserPayload):
 
 class _ProviderPayload(_UserPayload):
     account_id: UUID
-    adapter: Literal["openai_compat", "openai", "deepseek", "opencode_go", "anthropic"]
+    adapter: Literal[
+        "openai_compat", "openai", "deepseek", "opencode_go", "anthropic", "cloudflare"
+    ]
 
 
 class _BotPayload(_UserPayload):
@@ -307,15 +390,80 @@ class _LimitPayload(_UserPayload):
     limit_id: UUID
 
 
-_EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
+class _ResearchPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    id: UUID
+
+
+class _PaperParsePayload(_ResearchPayload):
+    status: Literal["pending", "parsing", "ready", "failed"]
+    stage: Literal["queued", "fetch", "extract", "structure", "save"]
+    progress: float = Field(ge=0, le=1)
+
+
+class _PaperAssistPayload(_ResearchPayload):
+    task: Literal["keys", "translate"]
+    status: Literal["running", "done", "failed"]
+
+
+class _EndedResearchRun(_ResearchPayload):
+    end_reason: Literal[
+        "finished", "failed", "crashed", "stopped_by_user", "stopped_by_rule", "stopped_by_bot"
+    ]
+
+
+class _ConnectorEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    connector_id: UUID
+    version: int = Field(ge=1, strict=True)
+    operation: Literal["created", "updated", "refreshed", "deleted"]
+
+
+class _BotConnectorEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    bot_id: UUID
+    connector_id: UUID
+    grant_id: UUID
+    operation: Literal["created", "replaced", "revoked"]
+
+
+class _ConnectorToolChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    connector_id: UUID
+    version: int = Field(ge=1, strict=True)
+    operation: Literal["tools_changed"]
+    change_id: UUID
+    added: int = Field(ge=0, le=200, strict=True)
+    removed: int = Field(ge=0, le=200, strict=True)
+    changed: int = Field(ge=0, le=200, strict=True)
+
+
+class _QueueChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    revision: int = Field(ge=0, strict=True)
+
+
+_EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
     {
+        "connector.changed": _ConnectorEvent,
+        "connector.tools_changed": _ConnectorToolChange,
+        "bot.connector.changed": _BotConnectorEvent,
         "user.registered": _UserPayload,
         "user.verified": _UserPayload,
         "user.approved": _UserPayload,
         "user.suspended": _UserPayload,
         "user.reactivated": _UserPayload,
+        "user.promoted": _UserPayload,
+        "user.demoted": _UserPayload,
         "user.mfa_reset": _UserPayload,
         "user.deleted": _UserPayload,
+        "user.deletion_requested": _UserPayload,
+        "user.deletion_cancelled": _UserPayload,
         "login.succeeded": _LoginPayload,
         "login.failed": _AccessPayload,
         "account.locked": _AccessPayload,
@@ -337,6 +485,8 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "device.inventory_changed": _DevicePayload,
         "device.updated": _DevicePayload,
         "device.revoked": _DevicePayload,
+        "device.remote_started": _RemotePayload,
+        "device.remote_ended": _RemotePayload,
         "invitation.created": _InvitationPayload,
         "invitation.redeemed": _InvitationPayload,
         "invitation.confirmed": _InvitationPayload,
@@ -372,13 +522,25 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "record.deleted": _RecordPayload,
         "record.linked": _RecordPayload,
         "record.unlinked": _RecordPayload,
+        "memory.shared": _SharedMemoryPayload,
+        "memory.proposal.created": _SpaceProposalPayload,
+        "memory.proposal.decided": _SpaceProposalPayload,
         "memory.maintained": _MaintainedPayload,
+        "learning.review.due": _LearningDuePayload,
+        "learning.exam.due": _ExamDuePayload,
+        "memory.sensitive_requested": _MemoryRequestPayload,
+        "memory.sensitive_decided": _MemoryDecisionPayload,
         "memory.created": _MemoryPayload,
         "episode.closed": _EpisodePayload,
         "import.created": _ImportPayload,
         "import.status_changed": _ImportPayload,
         "memory.updated": _MemoryPayload,
         "memory.written": _MemoryWrittenPayload,
+        "memory.read": _MemoryReadPayload,
+        "memory.access_checked": _MemoryAccessCheckedPayload,
+        "memory.protected_created": _ProtectedMemoryPayload,
+        "memory.protected_forgotten": _ProtectedMemoryPayload,
+        "daily.secret.revealed": _DailySecretPayload,
         "memory.retracted": _MemoryPayload,
         "memory.feedback": _MemoryPayload,
         "ref.created": _RefPayload,
@@ -420,6 +582,41 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "message.delta": _MessageDeltaPayload,
         "message.updated": _MessagePayload,
         "message.completed": _MessagePayload,
+        "exp.run.started": _ResearchPayload,
+        "exp.run.stage": _ResearchPayload,
+        "exp.run.check": _ResearchPayload,
+        "exp.run.error": _ResearchPayload,
+        "exp.run.nonfinite": _ResearchPayload,
+        "exp.run.stalled": _ResearchPayload,
+        "exp.run.stopped": _ResearchPayload,
+        "exp.run.finished": _ResearchPayload,
+        "exp.run.custom": _ResearchPayload,
+        "exp.queue.dispatched": _ResearchPayload,
+        "exp.queue.failed_to_start": _ResearchPayload,
+        "exp.queue.held": _ResearchPayload,
+        "exp.gpu.freed": _ResearchPayload,
+        "exp.gpu.busy": _ResearchPayload,
+        "exp.device.offline": _ResearchPayload,
+        "research.auto.fired": _ResearchPayload,
+        "research.idea.changed": _ResearchPayload,
+        "research.variant.changed": _ResearchPayload,
+        "research.run.ended": _EndedResearchRun,
+        "research.queue.changed": _QueueChange,
+        "research.queue.dispatched": _ResearchPayload,
+        "research.test_eval.requested": _ResearchPayload,
+        "research.test_eval.completed": _ResearchPayload,
+        "research.finding.changed": _ResearchPayload,
+        "research.baseline.changed": _ResearchPayload,
+        "research.doc.revised": _ResearchPayload,
+        "research.report.ready": _ResearchPayload,
+        "research.run.changed": _ResearchPayload,
+        "research.claim.changed": _ResearchPayload,
+        "research.board.changed": _ResearchPayload,
+        "research.candidate.changed": _ResearchPayload,
+        "research.reminder.changed": _ResearchPayload,
+        "research.snapshot.stale": _ResearchPayload,
+        "paper.assist.updated": _PaperAssistPayload,
+        "paper.parse.updated": _PaperParsePayload,
         "summary.created": _SummaryPayload,
     }
 )

@@ -1,0 +1,71 @@
+.menu {
+  position: fixed;
+  z-index: 110;
+  width: min(220px, 96vw);
+  max-height: min(420px, 96dvh);
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 8px 32px rgb(12 27 62 / 18%);
+}
+.menu :is(button, a) {
+  width: 100%;
+  text-align: left;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  font-size: 13px;
+  border: 0;
+  border-radius: 6px;
+  text-decoration: none;
+  background: transparent;
+}
+.menu :is(button:enabled, a):is(:hover, :focus-visible) {
+  background: var(--sidebar);
+  outline: none;
+}
+.menu button:disabled { opacity: .45; }
+.menu svg { width: 14px; height: 14px; color: var(--muted); flex-shrink: 0; }
+.menu :is(kbd, svg:last-child) { margin-left: auto; color: var(--muted); font-size: 11px; }
+.menu span, .hint span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
+.hint {
+  position: absolute;
+  pointer-events: none;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%,-50%);
+  max-width: 46%;
+  font-size: 12px;
+}
+.hint[data-zone=left] { left: 25%; }
+.hint[data-zone=right] { left: 75%; }
+.hint[data-zone=top] { top: 25%; }
+.hint[data-zone=bottom] { top: 75%; }
+.hint span, .hint strong, .undo {
+  padding: 6px 10px;
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgb(22 36 89 / 15%);
+}
+.hint span { max-width: 100%; background: var(--surface); border: 1px solid var(--border); }
+.hint strong { background: var(--primary); color: white; font-weight: 500; }
+.undo {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  font-size: 13px;
+  background: var(--ink);
+  color: var(--surface);
+  z-index: 6;
+}
+.undo button { background: transparent; border: 0; margin-left: 8px; color: inherit; text-decoration: underline; }

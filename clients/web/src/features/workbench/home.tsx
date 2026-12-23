@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, Navigate } from '@tanstack/react-router'
 import { ArrowUpRight, Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { QueryStatus } from '../../ui/workspace'
@@ -8,8 +8,10 @@ import { useMobile } from '../../ui/mobile'
 import { workspaceFeatures } from '../auth/features'
 import { useViewer } from '../auth/viewer'
 import { WeeklyNotice } from '../memory/weekly'
+import { prefersLive } from '../surfaces/preference'
 import { TaskPanel } from '../tasks/page'
 import { ProviderCards } from '../usage/cards'
+import { Start } from './start'
 import { BotAvatar, useWorkbench } from './layout'
 import { botsQuery, conversationList } from './queries'
 import styles from './workbench.module.css'
@@ -21,7 +23,16 @@ export function HomeWorkspace() {
   const recent = useQuery(conversationList(profile.user_id))
   const bots = useQuery(botsQuery(profile.user_id))
   const features = useQuery(workspaceFeatures)
-  if (useMobile() && features.data?.layouts) return <WeeklyNotice user={profile.user_id} />
+  const mobile = useMobile() && features.data?.layouts
+  if (mobile && !prefersLive(profile.user_id) && !recent.data?.length && !bots.data?.length) {
+    if (recent.data && bots.data) return <Navigate to="/workspace" replace />
+    return <><QueryStatus {...recent} /><QueryStatus {...bots} /></>
+  }
+  if (mobile) return <>
+    <WeeklyNotice user={profile.user_id} />
+    {recent.data?.length === 0 && bots.data &&
+      <Start bots={bots.data} chats={recent.data} memory={!!features.data?.memory} create={() => openNew()} />}
+  </>
   return <div className={styles.content}>
     <section className={styles.panel}>
       <div className={styles.overviewHero}>

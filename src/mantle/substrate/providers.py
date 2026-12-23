@@ -31,19 +31,19 @@ from .registry import tenant_query
 _INSERT = """
     INSERT INTO public.provider_accounts (
       id, owner_kind, owner_id, adapter, label, base_url, credential_ciphertext, credential_kid,
-      masked_hint, allowed, created_at, updated_at
-    ) VALUES ($1, 'user', $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+      masked_hint, allowed, created_at, updated_at, note
+    ) VALUES ($1, 'user', $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11)
     RETURNING id, adapter, label, base_url, masked_hint, allowed, status, last_checked_at,
-      version, updated_at
+      version, updated_at, note
 """
 _OWN = """
     SELECT id, adapter, label, base_url, masked_hint, allowed, status, last_checked_at,
-      version, updated_at
+      version, updated_at, note
     FROM public.provider_accounts ORDER BY label, id
 """
 _GET = """
     SELECT id, adapter, label, base_url, masked_hint, allowed, status, last_checked_at,
-      version, updated_at
+      version, updated_at, note
     FROM public.provider_accounts WHERE id = $1
 """
 _UPDATE = """
@@ -51,17 +51,17 @@ _UPDATE = """
       label = $3, base_url = $4, credential_ciphertext = COALESCE($5, credential_ciphertext),
       credential_kid = COALESCE($6, credential_kid), masked_hint = COALESCE($7, masked_hint),
       allowed = $8, status = CASE WHEN $5::bytea IS NULL THEN status ELSE 'unchecked' END,
-      version = version + 1, updated_at = $9
+      version = version + 1, updated_at = $9, note = $10
     WHERE id = $1 AND version = $2
     RETURNING id, adapter, label, base_url, masked_hint, allowed, status, last_checked_at,
-      version, updated_at
+      version, updated_at, note
 """
 _VERSION = "SELECT version FROM public.provider_accounts WHERE id = $1"
 _DELETE = "DELETE FROM public.provider_accounts WHERE id = $1 RETURNING adapter"
 _DELETE_CHOICES = "DELETE FROM public.model_enablement WHERE account_id = $1"
 _OWN_SECRET = """
     SELECT id, adapter, label, base_url, masked_hint, allowed, status, last_checked_at,
-      version, updated_at, credential_ciphertext, credential_kid
+      version, updated_at, note, credential_ciphertext, credential_kid
     FROM public.provider_accounts WHERE id = $1
 """
 _OWN_STATUS = """
@@ -102,6 +102,7 @@ def _own(row: asyncpg.Record) -> ProviderAccount:
         updated_at=row["updated_at"],
         allowed=_json(row["allowed"]),
         version=row["version"],
+        note=row["note"],
     )
 
 
@@ -148,6 +149,7 @@ class PostgresProviderStore:
                 draft.masked_hint,
                 draft.allowed,
                 now,
+                draft.note,
             )
             assert row is not None
             await self._events.append(
@@ -198,6 +200,7 @@ class PostgresProviderStore:
                 changes.masked_hint,
                 current.allowed if changes.allowed is None else changes.allowed,
                 now,
+                current.note if changes.note is None else changes.note,
             )
             if row is None:
                 raise AccountConflict(int(await conn.fetchval(_VERSION, account_id)))
@@ -348,3 +351,9 @@ class PostgresInstanceProviderStore:
                 model.prices,
                 model.refreshed_at,
             )
+
+
+async def embedding_accounts_exist(database: Database) -> bool:
+    """Whether anyone connected an account for embeddings; says nothing about whom."""
+    async with database.unscoped_transaction() as conn:
+        return bool(await conn.fetchval("SELECT admin.embedding_accounts_exist()"))

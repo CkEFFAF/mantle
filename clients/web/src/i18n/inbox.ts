@@ -1,4 +1,5 @@
 export const inboxZh = {
+  connectorReview: '请在设置的「连接器」中核对变更，再决定是否启用。',
   replyChanged: '待审批列表已变化。本次回复未生效，请重新核对。',
   replyInWords: '用文字回复', replyLabel: '审批回复', sendReply: '提交回复',
   replyHint: '写下“允许一次”或“拒绝”。提交后，模型识别明确的回复并立即处理本次请求。',
@@ -18,7 +19,7 @@ export const inboxZh = {
   group: '分组方式', byPriority: '按优先级', bySource: '按来源',
   priority: { urgent: '紧急', high: '重要', normal: '普通', low: '低优先级' },
   kind: { task_done: '任务已完成', task_failed: '任务失败', task_waiting: '任务等待处理',
-    message_question: '需要你选择任务', approval_requested: '设备操作等待审批', memory_question: '记忆冲突待确认', digest_ready: '活动摘要', workflow_notice: '工作流进展', trigger_disabled: '触发器连续失败，已自动停用' },
+    message_question: '需要你选择任务', approval_requested: '设备操作等待审批', memory_question: '记忆冲突待确认', digest_ready: '活动摘要', workflow_notice: '工作流进展', research_notice: '科研动态', connector_tools_changed: '连接器工具已变化', learning_exam_due: '定期考核到时间了', trigger_disabled: '触发器连续失败，已自动停用' },
   task: '任务', trigger: '触发器', workflow: '工作流', device: '设备', memory: '记忆', conversation: '会话', more: '加载更多', retry: '重试',
   read: '标为已读', markUnread: '标为未读', readPage: '将当前列表标为已读', new: '未读',
   snooze: '1 小时后提醒', resume: '立即恢复', until: '{{time}} 提醒', merged: '合并了 {{count}} 条通知',
@@ -34,6 +35,7 @@ export const inboxZh = {
 }
 
 export const inboxEn = {
+  connectorReview: 'Review the updated tools in connector settings before enabling them.',
   replyChanged: 'The approval list changed. Your reply was not applied. Review the updated list.',
   replyInWords: 'Reply in words', replyLabel: 'Approval reply', sendReply: 'Submit reply',
   replyHint: 'Write “Allow once” or “Deny”. A model checks your reply. A clear decision takes effect immediately.',
@@ -53,7 +55,7 @@ export const inboxEn = {
   group: 'Group by', byPriority: 'By priority', bySource: 'By source',
   priority: { urgent: 'Urgent', high: 'High', normal: 'Normal', low: 'Low' },
   kind: { task_done: 'Task completed', task_failed: 'Task failed', task_waiting: 'Task needs attention',
-    message_question: 'Choose a task', approval_requested: 'Device approval needed', memory_question: 'Review a memory conflict', digest_ready: 'Activity digest', workflow_notice: 'Workflow update', trigger_disabled: 'Trigger disabled after repeated failures' },
+    message_question: 'Choose a task', approval_requested: 'Device approval needed', memory_question: 'Review a memory conflict', digest_ready: 'Activity digest', workflow_notice: 'Workflow update', research_notice: 'Research update', connector_tools_changed: 'Connector tools changed', learning_exam_due: 'A practice quiz is ready', trigger_disabled: 'Trigger disabled after repeated failures' },
   task: 'Tasks', trigger: 'Triggers', workflow: 'Workflows', device: 'Devices', memory: 'Memory', conversation: 'Conversation', more: 'Load more', retry: 'Retry',
   read: 'Mark as read', markUnread: 'Mark as unread', readPage: 'Mark loaded as read', new: 'Unread',
   snooze: 'Snooze for 1 hour', resume: 'Resume now', until: 'Reminder at {{time}}', merged: '{{count}} merged notifications',

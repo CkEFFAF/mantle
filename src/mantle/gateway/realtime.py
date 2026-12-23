@@ -23,6 +23,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
 
 from mantle.auth.memberships import MembershipResolver
+from mantle.auth.tokens import TokenService
 from mantle.core.errors import MantleError
 from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal, PrincipalKind
@@ -39,6 +40,7 @@ from mantle.substrate.library import PostgresLibraryStore
 from mantle.substrate.library_protocol import LibraryError, Missing, QuotaExceeded
 from mantle.substrate.notifications import Notice, listen
 from mantle.substrate.protocol import Owner
+from mantle.substrate.research_protocol import InvalidResearch, check_scope
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.tasks_protocol import TaskFilter
@@ -64,6 +66,21 @@ CLOSE_TOO_MANY = 4429
 CLOSE_POLICY = 1008
 CLOSE_TRY_LATER = 1013
 
+# What can change a device card (spec 0014 §2.4). Grants are written to both users' streams.
+DEVICE_EVENTS = frozenset(
+    {
+        "device.enrolled",
+        "device.online",
+        "device.offline",
+        "device.inventory_changed",
+        "device.updated",
+        "device.revoked",
+        "grant.created",
+        "grant.changed",
+        "grant.revoked",
+    }
+)
+
 type Frame = dict[str, object]
 type Authenticate = Callable[[], Awaitable[Principal | None]]
 type ChannelCheck = Callable[[Principal, str], Awaitable[bool]]
@@ -87,7 +104,30 @@ def can_read(principal: Principal, owner: Owner) -> bool:
     return owner.id in principal.group_ids
 
 
+async def _research_allowed(principal: Principal, scope: str, tokens: TokenService) -> bool:
+    if principal.kind not in (PrincipalKind.SESSION, PrincipalKind.PAT):
+        return False
+    try:
+        check_scope(principal.tenant(), scope)
+        await tokens.require_grant(principal, GrantOperation.EXPERIMENTS_READ, scope)
+    except (InvalidResearch, MantleError):
+        return False
+    return True
+
+
 def channel_matches(channel: str, event: StreamEvent) -> bool:
+    if event.event.type.startswith(("research.", "exp.")):
+        owner = event.event.owner
+        scope_id = event.event.scope_id
+        return (
+            owner.kind == "user"
+            and scope_id is not None
+            and scope_id.startswith(f"user:{owner.id}/")
+            and "/project:" in scope_id
+            and channel == f"research:{scope_id}"
+        )
+    if channel == "devices":
+        return event.event.owner.kind == "user" and event.event.type in DEVICE_EVENTS
     if event.event.type.startswith("notification."):
         return channel == "notifications" and event.event.owner.kind == "user"
     if event.event.type == "message.delta" and not channel.startswith("conversation:"):
@@ -121,6 +161,21 @@ def channel_matches(channel: str, event: StreamEvent) -> bool:
 
 def frame(channel: str, stream: StreamEvent) -> Frame:
     event = stream.event
+    if event.type.startswith(("research.", "exp.")):
+        return {
+            "ch": channel,
+            "seq": stream.position.encode(),
+            "type": event.type,
+            "data": {"id": event.payload.get("id", event.id)},
+        }
+    if channel == "devices":
+        # A hint to reread the overview: no names, permissions or inventory.
+        return {
+            "ch": channel,
+            "seq": stream.position.encode(),
+            "type": event.type,
+            "data": {"device_id": event.payload.get("device_id")},
+        }
     return {
         "ch": channel,
         "seq": stream.position.encode(),
@@ -441,7 +496,10 @@ async def run_realtime(
             await task
 
 
-Channel = Annotated[str, StringConstraints(min_length=4, max_length=1030)]
+Channel = (
+    Annotated[str, StringConstraints(min_length=4, max_length=1030)]
+    | Annotated[str, StringConstraints(pattern="^research:", max_length=1033)]
+)
 
 
 class ChannelRequest(BaseModel):
@@ -546,6 +604,20 @@ async def serve_socket(
         while True:
             message = await subscriber.next_frame()
             ch = message.get("ch")
+            if isinstance(ch, str) and ch.startswith("research:") and "type" in message:
+                # A replay or live frame may already be queued when a grant is revoked.
+                if ch not in subscriber.channels:
+                    continue
+                current = await authenticate()
+                if current is None or current.user_id != subscriber.principal.user_id:
+                    await websocket.close(CLOSE_UNAUTHENTICATED)
+                    return
+                permitted = await allowed(current, ch)
+                if ch not in subscriber.channels:
+                    continue
+                if not permitted:
+                    subscriber.channels.discard(ch)
+                    message = {"op": "revoked", "ch": ch}
             if (
                 isinstance(ch, str)
                 and ch.startswith("document:")
@@ -802,6 +874,9 @@ def install(app: FastAPI, config: Settings) -> None:
             if channel == "transfers":
                 enabled = {"m1", "m2", "m6"} <= config.features
                 return enabled and principal.kind is PrincipalKind.SESSION
+            if channel == "devices":
+                # The same callers as GET /v1/devices/overview.
+                return "m1" in config.features and principal.kind is PrincipalKind.SESSION
             if channel.startswith("document:"):
                 if documents is None:
                     return False
@@ -811,6 +886,10 @@ def install(app: FastAPI, config: Settings) -> None:
                     and current.kind is PrincipalKind.SESSION
                     and current.user_id == principal.user_id
                     and await documents.allowed(channel)
+                )
+            if channel.startswith("research:"):
+                return "m2" in config.features and await _research_allowed(
+                    principal, channel.removeprefix("research:"), await token_service(websocket)
                 )
             operation = GrantOperation.EVENTS_READ
             if channel == "notifications":

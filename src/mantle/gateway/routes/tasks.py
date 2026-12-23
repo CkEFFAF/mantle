@@ -7,16 +7,22 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
+from mantle.auth.principal import background_principal, with_memberships
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal, PrincipalKind
-from mantle.core.protocol import Clock, IdSource
+from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.runtime.placement import DeviceJob
 from mantle.runtime.tasks import TaskService
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
-from mantle.substrate.protocol import UnitOfWork
+from mantle.substrate.groups import PostgresGroupStore
+from mantle.substrate.groups_protocol import Membership
+from mantle.substrate.handoff_documents import PostgresHandoffDocumentStore
+from mantle.substrate.protocol import Owner, UnitOfWork
+from mantle.substrate.scopes import PostgresScopeStore
+from mantle.substrate.scopes_protocol import SLUG
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.tasks_protocol import (
     InvalidTask,
@@ -106,6 +112,7 @@ class CreateTask(BaseModel):
     priority: int = Field(default=0, ge=-100, le=100)
     parent_id: UUID | None = None
     device_job: DeviceJob | None = Field(default=None, repr=False)
+    shared_project_id: ScopeId | None = None
 
 
 class UpdateTask(BaseModel):
@@ -198,6 +205,42 @@ async def services(request: Request) -> Services:
 Found = Annotated[Services, Depends(services)]
 
 
+async def _validate_shared_project(
+    request: Request, principal: Principal, clock: Clock, project: str
+) -> None:
+    root, _, segment = project.partition("/")
+    try:
+        group = UUID(root.removeprefix("group:"))
+        if (
+            root != f"group:{group}"
+            or not segment.startswith("project:")
+            or not SLUG.fullmatch(segment.removeprefix("project:"))
+        ):
+            raise ValueError
+    except ValueError:
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED, "Invalid shared project scope", status_code=422
+        ) from None
+    db = await identity_database(request)
+    events = PostgresEventLog(db, clock)
+    memberships = await PostgresGroupStore(db, events).memberships(principal.user_id)
+    if not any(membership.group_id == group for membership in memberships):
+        _fail(TaskNotFound())
+    # Only the project lookup needs this current group, and it only needs read access.
+    reader = with_memberships(
+        background_principal(principal.user_id), (Membership(group, "viewer"),)
+    )
+    scope = await PostgresScopeStore(db, events).get(reader.tenant(), project)
+    if (
+        scope is None
+        or scope.owner != Owner.group(group)
+        or scope.kind != "project"
+        or scope.parent_id != root
+        or scope.status != "active"
+    ):
+        _fail(TaskNotFound())
+
+
 @router.get("/v1/tasks", openapi_extra=_PAT_READ, responses=_ERRORS)
 async def list_tasks(
     request: Request,
@@ -248,16 +291,25 @@ async def create_task(
 ) -> Response:
     tenant = principal.tenant()
     ids: IdSource = request.app.state.task_ids
+    shared_project = body.shared_project_id
+    if shared_project is not None:
+        if body.scope_id is not None or body.parent_id is not None or body.device_job is not None:
+            raise MantleError(
+                ErrorCode.VALIDATION_FAILED,
+                "A shared project can only be bound to a standalone task",
+                status_code=422,
+            )
+        await _validate_shared_project(request, principal, found.clock, shared_project)
     if body.device_job is not None:
         if not request.app.state.action_permissions:
             raise MantleError(ErrorCode.NOT_FOUND, "Device jobs are disabled", status_code=404)
         await require_step_up(request, principal)
 
     async def create(work: UnitOfWork | None) -> WriteResponse:
+        db = await identity_database(request)
+        events = PostgresEventLog(db, found.clock)
         spec = body.device_job
         if spec is not None:
-            db = await identity_database(request)
-            events = PostgresEventLog(db, found.clock)
             bot = await PostgresBotStore(db, events).get(tenant, body.bot_id, work=work)
             if bot is None or (spec.deadline and spec.deadline <= found.clock.now()):
                 raise MantleError(
@@ -281,11 +333,14 @@ async def create_task(
                 raise MantleError(
                     ErrorCode.VALIDATION_FAILED, "Device unavailable", status_code=422
                 )
+        author: JsonObject = {"kind": "user", "id": str(tenant.user_id)}
+        if shared_project is not None:
+            author["shared_project_id"] = shared_project
         draft = TaskDraft(
             ids(),
             body.bot_id,
             body.title,
-            {"kind": "user", "id": str(tenant.user_id)},
+            author,
             body.description,
             body.scope_id,
             None,
@@ -294,12 +349,24 @@ async def create_task(
             device_job=None if spec is None else spec.model_dump(mode="json"),
         )
         try:
-            task = await found.store.create(tenant, draft, found.clock.now(), work=work)
+            async with db.unit_of_work(tenant, work) as unit:
+                if shared_project is not None:
+                    bot = await PostgresBotStore(db, events).get(tenant, body.bot_id, work=unit)
+                    if (
+                        bot is None
+                        or bot.status != "active"
+                        or bot.runtime.get("kind") != "native"
+                        or shared_project not in bot.projects
+                    ):
+                        raise TaskNotFound
+                task = await found.store.create(tenant, draft, found.clock.now(), work=unit)
         except InvalidTask:
             raise MantleError(
                 ErrorCode.VALIDATION_FAILED, "Device plan unavailable", status_code=422
             ) from None
-        except TaskNotFound:
+        except TaskNotFound as error:
+            if shared_project is not None:
+                _fail(error)
             raise MantleError(
                 ErrorCode.VALIDATION_FAILED,
                 "The bot, scope or parent task is not available",
@@ -307,9 +374,12 @@ async def create_task(
             ) from None
         return WriteResponse(201, _task(task).model_dump(mode="json"))
 
+    omitted = {
+        field for field in ("device_job", "shared_project_id") if getattr(body, field) is None
+    }
     response = await idem.execute(
         tenant,
-        body.model_dump(mode="json", exclude={"device_job"} if body.device_job is None else set()),
+        body.model_dump(mode="json", exclude=omitted),
         create,
     )
     if response.status_code == 201:
@@ -325,6 +395,35 @@ async def get_task(
     request: Request, task_id: UUID, principal: TaskReader, found: Found
 ) -> TaskReply:
     return _task(await _read_task(request, task_id, principal, found))
+
+
+class HandoffDocumentReply(BaseModel):
+    id: UUID
+    name: str
+    text: str
+    trust: Literal["internal", "untrusted"]
+    created_at: datetime
+
+
+@router.get(
+    "/v1/tasks/{task_id}/documents", openapi_extra={"x-mantle-idempotent": False}, responses=_ERRORS
+)
+async def task_documents(
+    request: Request, task_id: UUID, principal: BrowserPrincipal, found: Found
+) -> list[HandoffDocumentReply]:
+    """The long texts one bot gave another with this task (0015 §4.1)."""
+    await _read_task(request, task_id, principal, found)
+    store = PostgresHandoffDocumentStore(await identity_database(request))
+    return [
+        HandoffDocumentReply(
+            id=d.id,
+            name=d.name,
+            text=d.body,
+            trust="untrusted" if d.trust == "untrusted" else "internal",
+            created_at=d.created_at,
+        )
+        for d in await store.of_task(principal.tenant(), task_id)
+    ]
 
 
 async def _read_task(request: Request, task_id: UUID, principal: Principal, found: Found) -> Task:

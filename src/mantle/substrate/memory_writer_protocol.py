@@ -23,7 +23,9 @@ _REMEMBER = re.compile(
 )
 type WriteAction = Literal["add", "reinforce", "update", "supersede", "expire"]
 type LineageOperation = (
-    WriteAction | Literal["promote", "demote", "archive", "edit", "forget", "undo"]
+    WriteAction
+    | Literal["promote", "demote", "archive", "edit", "forget", "undo"]
+    | Literal["share", "propose", "approve", "reject"]
 )
 type SuggestedScope = Literal["task", "project", "bot", "personal"]
 type MemoryAnswer = Literal["use_new", "keep_old", "keep_both"]
@@ -46,6 +48,8 @@ class ProposedWrite(BaseModel):
 
     @model_validator(mode="after")
     def check_action(self) -> Self:
+        if self.kind == "knowledge":
+            raise ValueError("Only learning can create knowledge memories")
         writes_text = self.action in ("add", "update", "supersede")
         if (self.target_id is None) != (self.action == "add"):
             raise ValueError("Only operations on an existing memory require a target")
@@ -104,6 +108,31 @@ class LineageEntry:
     evidence: list[JsonObject]
     undone_by: UUID | None
     created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class WrittenMemory:
+    """A memory change that came out of a chat, without its text (0016 §5)."""
+
+    id: UUID
+    """The lineage entry, which is what gets undone."""
+    memory_id: UUID
+    operation: LineageOperation
+    source: str
+    bot_id: UUID | None
+    """The bot whose private memory it is."""
+    by_bot_id: UUID | None
+    """The bot that wrote it itself. Unset for background extraction."""
+    personal: bool
+    undone: bool
+    created_at: datetime
+
+
+def writable_scopes(episode: Episode, evidence: Sequence[EpisodeEvidence]) -> frozenset[str]:
+    """The episode's own scope, and the private memory of each bot that took part in it."""
+    return frozenset(
+        (episode.scope_id, *(row.bot_scope for row in evidence if row.bot_scope is not None))
+    )
 
 
 def eligible_for_writing(evidence: Sequence[EpisodeEvidence]) -> bool:

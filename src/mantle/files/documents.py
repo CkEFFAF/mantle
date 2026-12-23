@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import cast
 from uuid import UUID
 
 from pycrdt import Doc, Text, XmlElement, XmlFragment, XmlText, get_update, merge_updates
@@ -45,6 +46,8 @@ class Snapshot:
     document: Document | None
     kind: DocumentFormat
     digest: str | None
+    state: bytes = EMPTY  # What a new document starts with.
+    vector: bytes = b"\x00"
 
 
 def _load(state: bytes) -> Doc[Text | XmlFragment]:
@@ -82,6 +85,40 @@ def _merge(row: Document, delta: bytes) -> tuple[bytes, bytes] | None:
         raise
     except Exception:
         raise Invalid from None
+
+
+def _started(text: str) -> tuple[bytes, bytes]:
+    doc = Doc({"body": Text(text)})
+    state = doc.get_update()
+    if len(state) > MAX_STATE:
+        raise QuotaExceeded
+    return state, doc.get_state()
+
+
+def _rewrite(row: Document, text: str) -> tuple[bytes, tuple[bytes, bytes]] | None:
+    """An update that turns the text into ``text`` and leaves what both have in common alone, so
+    comments and other people's edits elsewhere keep their place."""
+    if row.format != "markdown":
+        raise Invalid
+    doc = _load(merged(row))
+    body = cast(Text, doc.get("body", type=Text))
+    old, start, end = str(body), 0, 0
+    room = min(len(old), len(text))
+    while start < room and old[start] == text[start]:
+        start += 1
+    while end < room - start and old[-1 - end] == text[-1 - end]:
+        end += 1
+    before = doc.get_state()
+    # The shared text counts UTF-8 bytes.
+    at, cut = len(old[:start].encode()), len(old[start : len(old) - end].encode())
+    with doc.transaction():
+        if cut:
+            del body[at : at + cut]
+        if new := text[start : len(text) - end]:
+            body.insert(at, new)
+    delta = doc.get_update(before)
+    change = _merge(row, delta)
+    return (delta, change) if change else None
 
 
 def difference(row: Document, state: bytes) -> bytes:
@@ -274,7 +311,7 @@ class Documents:
             if blob and blob.refcount:
                 return digest
             now = lib.clock.now()
-            if (await tx.usage(now))[0] + len(data) > lib.quota:
+            if await lib.full(tx, (await tx.usage(now))[0] + len(data)):
                 raise QuotaExceeded
             await tx.reserve(
                 Blob(digest, len(data), media, object_key(lib.user, digest), 0, now), now
@@ -290,10 +327,11 @@ class Documents:
             raise StorageUnavailable from None
         return digest
 
-    async def create(self, scope: str, name: str, kind: DocumentFormat) -> Snapshot:
+    async def create(self, scope: str, name: str, kind: DocumentFormat, text: str = "") -> Snapshot:
         lib = self.lib
-        if kind not in ("markdown", "richtext"):
+        if kind not in ("markdown", "richtext") or (text and kind != "markdown"):
             raise Invalid
+        state, vector = await asyncio.to_thread(_started, text) if text else (EMPTY, b"\x00")
         async with lib.store.transaction(lib.ctx) as tx:
             await tx.scope(scope)
         now = lib.clock.now()
@@ -310,7 +348,23 @@ class Documents:
             updated_at=now,
             provenance=origin("file", f"document:{key}"),
         )
-        return Snapshot(row, None, kind, await self.stage(_export(EMPTY, kind)))
+        digest = await self.stage(_export(state, kind))
+        return Snapshot(row, None, kind, digest, state, vector)
+
+    async def write(
+        self, key: UUID, seq: int, text: str, digest: str, work: UnitOfWork | None = None
+    ) -> tuple[Item, Document]:
+        """Replace the text of revision ``seq``; ``digest`` is the staged new content."""
+        lib = self.lib
+        async with lib.store.transaction(lib.ctx, write=True, work=work) as tx:
+            item, old = await _live(tx, key), await tx.document(key)
+            if old.seq != seq:
+                raise Conflict
+            made = await asyncio.to_thread(_rewrite, old, text)
+            if made is None:
+                return item, old
+            row = await self.append_update(tx, old, *made)
+            return await self.publish_in(tx, Snapshot(item, row, "markdown", digest))
 
     async def prepare(self, key: UUID) -> Snapshot:
         item, doc = await self.get(key)
@@ -348,7 +402,7 @@ class Documents:
         blob = await tx.blob(plan.digest)
         if not blob:
             raise Conflict
-        if not blob.refcount and (await tx.usage(now))[0] + blob.size > lib.quota:
+        if not blob.refcount and await lib.full(tx, (await tx.usage(now))[0] + blob.size):
             raise QuotaExceeded
         item = await lib._revision(tx, item, blob, "document.snapshot")
         revision = item.current_version_id
@@ -357,7 +411,12 @@ class Documents:
             replace(doc, snapshot_version_id=revision, snapshot_seq=seq)
             if doc
             else Document(
-                id=item.id, format=plan.kind, snapshot_version_id=revision, updated_at=now
+                id=item.id,
+                format=plan.kind,
+                snapshot_version_id=revision,
+                updated_at=now,
+                ydoc_state=plan.state,
+                state_vector=plan.vector,
             )
         )
         await self._commit(tx, item, row)

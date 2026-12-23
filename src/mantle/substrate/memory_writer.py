@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import TypeAdapter
 
 from mantle.core.protocol import IdSource, JsonObject
+from mantle.core.sensitivity import classify
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import origin
 
@@ -17,7 +18,7 @@ from .conversations import PostgresConversationStore
 from .conversations_protocol import ConversationNotFound, MessageDraft, validate_content
 from .database import Connection, Database, DatabaseUnitOfWork
 from .episodes import _GET as _GET_EPISODE
-from .episodes import _episode, _evidence
+from .episodes import _SPEAKERS, _SPOKEN, _episode, _evidence
 from .episodes_protocol import Episode, EpisodeEvidence
 from .events import PostgresEventLog
 from .events_protocol import EventActor, EventDraft
@@ -25,7 +26,9 @@ from .inbox_delivery import schedule_notice
 from .jobs_protocol import Job
 from .memory import _DROP_EMBEDDINGS, PostgresMemoryStore, _item
 from .memory import _GET as _GET_MEMORY
+from .memory_access_record import record_access
 from .memory_lineage import append_lineage, load_snapshot, snapshot
+from .memory_policy import policy_for_work
 from .memory_protocol import (
     MemoryDraft,
     MemoryForbidden,
@@ -43,10 +46,11 @@ from .memory_writer_protocol import (
     UndoTarget,
     WriteDecision,
     WriterCommit,
+    WrittenMemory,
+    writable_scopes,
 )
 from .protocol import Owner, UnitOfWork
 from .registry import tenant_query
-from .scopes_protocol import can_write
 
 _SETTLE = "SELECT admin.settle_memory_write($1, $2, $3, $4, $5)"
 _CONVERSATION = """
@@ -55,11 +59,11 @@ _CONVERSATION = """
         WHERE m.owner_kind = 'user' AND m.owner_id = $1 AND m.id = $2)
       AND c.archived_at IS NULL FOR NO KEY UPDATE
 """
-_EVIDENCE = """
-    SELECT id, role, text, created_at, trust, provenance FROM public.messages
-    WHERE owner_kind = 'user' AND owner_id = $1 AND id = ANY($2::uuid[]) AND status = 'complete'
-      AND conversation_id = $3
-    ORDER BY id FOR SHARE
+_EVIDENCE = f"""
+    SELECT {_SPOKEN} FROM public.messages AS m {_SPEAKERS}
+    WHERE m.owner_kind = 'user' AND m.owner_id = $1 AND m.id = ANY($2::uuid[])
+      AND m.status = 'complete' AND m.conversation_id = $3
+    ORDER BY m.id FOR SHARE OF m
 """
 _EPISODE = """
     SELECT id FROM public.episodes
@@ -84,18 +88,58 @@ _LIST_LINEAGE = """
         END DESC NULLS LAST,
         l.id DESC LIMIT $2
 """
+# Changes made by the background writer from this chat, and by its bots while working in it.
+# Text stays out: opening an entry reads the memory itself, which is authorized and audited.
+_WRITTEN_IN = """
+    WITH chat AS (
+      SELECT id, owner_id, owner_kind, scope_id, bot_ids FROM public.conversations
+      WHERE owner_kind = 'user' AND owner_id = $1 AND id = $2
+    ), work AS (
+      SELECT r.id, r.started_at FROM public.runs AS r
+      JOIN public.tasks AS t ON (t.owner_id, t.owner_kind, t.id) = (r.owner_id, r.owner_kind, r.task_id)
+      JOIN chat AS c ON (c.owner_id, c.owner_kind, c.id) = (t.owner_id, t.owner_kind, t.conversation_id)
+      ORDER BY r.started_at DESC, r.id DESC LIMIT 200
+    ), changes AS (
+      (SELECT l.id FROM public.episodes AS e JOIN public.memory_lineage AS l
+         ON (l.owner_id, l.owner_kind, l.episode_id) = (e.owner_id, e.owner_kind, e.id)
+       WHERE e.owner_kind = 'user' AND e.owner_id = $1 AND l.actor->>'kind' = 'writer'
+         AND l.op <> 'reinforce'
+         AND ((e.source_kind = 'conversation' AND e.source_id = $2)
+           OR (e.source_kind IN ('run', 'agent_session') AND e.source_id IN (SELECT id FROM work)))
+       ORDER BY l.created_at DESC, l.id DESC LIMIT $3)
+      UNION
+      (SELECT l.id FROM public.memory_items AS i JOIN public.memory_lineage AS l
+         ON (l.owner_id, l.owner_kind, l.memory_id) = (i.owner_id, i.owner_kind, i.id)
+       WHERE i.owner_kind = 'user' AND i.owner_id = $1 AND l.op = 'add'
+         AND l.actor->>'kind' = 'bot'
+         AND i.created_at >= (SELECT pg_catalog.min(started_at) FROM work)
+         AND i.scope_id = ANY(ARRAY(SELECT scope_id FROM chat UNION SELECT b.scope_id
+           FROM public.bots AS b JOIN chat AS c ON b.owner_id = c.owner_id AND b.id = ANY(c.bot_ids)))
+         AND l.after->'provenance'->>'ref' IN (SELECT 'run:' || id::text FROM work)
+       ORDER BY l.created_at DESC, l.id DESC LIMIT $3)
+    )
+    SELECT l.id, l.op, l.episode_id, l.created_at, l.undone_by IS NOT NULL AS undone,
+      COALESCE((l.after->'replacement'->>'id')::uuid, l.memory_id) AS memory_id, m.scope_id,
+      own.id AS bot_id, (l.actor->>'bot_id')::uuid AS by_bot_id,
+      l.after->'provenance'->>'ref' AS ref
+    FROM changes JOIN public.memory_lineage AS l ON l.id = changes.id
+    JOIN public.memory_items AS m ON (m.owner_id, m.owner_kind, m.id) = (l.owner_id, l.owner_kind, l.memory_id)
+    LEFT JOIN public.bots AS own ON (own.owner_id, own.owner_kind, own.scope_id) = (m.owner_id, m.owner_kind, m.scope_id)
+    WHERE l.owner_kind = 'user' AND l.owner_id = $1
+    ORDER BY l.created_at DESC, l.id DESC LIMIT $3
+"""
 _LOCK_LINEAGES: dict[UndoTarget, str] = {
     "change": """
-        SELECT * FROM public.memory_lineage WHERE owner_id = ANY($1::uuid[]) AND id = $2
+        SELECT * FROM public.memory_lineage WHERE owner_kind = 'user' AND owner_id = $1 AND id = $2
         FOR NO KEY UPDATE
     """,
     "episode": """
-        SELECT * FROM public.memory_lineage WHERE owner_id = ANY($1::uuid[])
+        SELECT * FROM public.memory_lineage WHERE owner_kind = 'user' AND owner_id = $1
           AND (episode_id = $2 OR actor->>'episode_id' = $2::uuid::text) AND op <> 'undo'
         ORDER BY created_at DESC, id DESC FOR NO KEY UPDATE
     """,
     "import": """
-        SELECT * FROM public.memory_lineage WHERE owner_id = ANY($1::uuid[])
+        SELECT * FROM public.memory_lineage WHERE owner_kind = 'user' AND owner_id = $1
           AND actor->>'kind' = 'import' AND actor->>'import_job_id' = $2::uuid::text
           AND op <> 'undo' ORDER BY created_at DESC, id DESC FOR NO KEY UPDATE
     """,
@@ -103,7 +147,7 @@ _LOCK_LINEAGES: dict[UndoTarget, str] = {
 _UNDO_LINEAGE = """
     UPDATE public.memory_lineage SET undone_by = $4 WHERE owner_id = $1 AND owner_kind = $2 AND id = $3
 """
-_LOCK_MEMORY = _GET_MEMORY + " AND owner_id = $2 AND owner_kind = $3 FOR NO KEY UPDATE"
+_LOCK_MEMORY = _GET_MEMORY + " AND owner_kind = 'user' AND owner_id = $2 FOR NO KEY UPDATE"
 _LOCK_TARGETS = """
     SELECT id FROM public.memory_items WHERE owner_kind = 'user' AND owner_id = $1
       AND id = ANY($2::uuid[]) ORDER BY id FOR NO KEY UPDATE
@@ -224,9 +268,10 @@ class PostgresMemoryWriterStore:
             return False
         async with self._database.unit_of_work(ctx) as unit:
             conn = unit.connection_for(self._database, ctx)
+            policy = await policy_for_work(conn, ctx.user_id)
             if not await conn.fetchval(_SETTLE, job.id, job.attempts, episode.id, now, None):
                 return False
-            if not batch.decisions or not episode.message_ids:
+            if not policy.automatic_extraction or not batch.decisions or not episode.message_ids:
                 return True
             live = await self._live_evidence(conn, ctx, episode)
             if live is None or live[1] != batch.evidence:
@@ -309,6 +354,28 @@ class PostgresMemoryWriterStore:
         )
 
     @tenant_query
+    async def written_in(
+        self, ctx: TenantContext, conversation_id: UUID, limit: int = 100
+    ) -> tuple[WrittenMemory, ...]:
+        async with self._database.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_WRITTEN_IN, ctx.user_id, conversation_id, limit)
+        return tuple(
+            WrittenMemory(
+                row["id"],
+                row["memory_id"],
+                row["op"],
+                # One line in the chat for everything learned from the same source.
+                str(row["episode_id"] or row["ref"] or row["id"]),
+                row["bot_id"],
+                row["by_bot_id"],
+                row["scope_id"] == f"user:{ctx.user_id}",
+                row["undone"],
+                row["created_at"],
+            )
+            for row in rows
+        )
+
+    @tenant_query
     async def undo(
         self,
         ctx: TenantContext,
@@ -321,19 +388,16 @@ class PostgresMemoryWriterStore:
     ) -> AnswerResult:
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
-            rows = await conn.fetch(
-                _LOCK_LINEAGES[target], [ctx.user_id, *ctx.group_write_ids], lineage_id
-            )
-            visible = [
-                line for line in rows if can_write(ctx, Owner(line["owner_kind"], line["owner_id"]))
-            ]
-            if not visible:
+            # Restoring a historical snapshot must not republish group content
+            # outside the current sharing policy.
+            rows = await conn.fetch(_LOCK_LINEAGES[target], ctx.user_id, lineage_id)
+            if not rows:
                 return "not_found"
-            if any(line["op"] == "undo" for line in visible):
+            if any(line["op"] == "undo" for line in rows):
                 return "conflict"
             steps = []
             touched: dict[UUID, MemoryItem] = {}
-            for line in visible:
+            for line in rows:
                 if line["undone_by"] is not None:
                     if require_pending:
                         return "conflict"
@@ -356,9 +420,7 @@ class PostgresMemoryWriterStore:
                     touched[replacement.id] = replacement
             current: dict[UUID, MemoryItem] = {}
             for version in sorted(touched.values(), key=lambda item: item.id):
-                locked = await conn.fetchrow(
-                    _LOCK_MEMORY, version.id, version.owner.id, version.owner.kind
-                )
+                locked = await conn.fetchrow(_LOCK_MEMORY, version.id, ctx.user_id)
                 if locked is None:
                     return "conflict"
                 item = _item(locked)
@@ -377,6 +439,18 @@ class PostgresMemoryWriterStore:
             # stored version, while the snapshots retain the original version numbers.
             for step in steps:
                 if not self._matches_revision(expected_states[step.expected.id], step.expected):
+                    return "conflict"
+                active = expected_states[step.expected.id]
+                # Undo is a content operation, never a permission editor. In particular
+                # an old snapshot must not reopen a memory or revive a withdrawn node.
+                if active.kind == "knowledge" or (
+                    step.before is not None
+                    and (
+                        step.before.kind == "knowledge"
+                        or step.before.readers != active.readers
+                        or step.before.sensitivity != active.sensitivity
+                    )
+                ):
                     return "conflict"
                 expected_states[step.expected.id] = step.before or tombstone(step.expected)
                 if step.replacement is not None:
@@ -417,6 +491,25 @@ class PostgresMemoryWriterStore:
                     now,
                     episode_id=await self._available_episode(conn, restored.owner, step.episode_id),
                 )
+                await record_access(
+                    conn,
+                    ctx,
+                    now,
+                    "forget" if restored.status == "deleted" else "edit",
+                    (restored.id,),
+                    scope=restored.scope_id,
+                    owner=restored.owner,
+                )
+                if removed is not None:
+                    await record_access(
+                        conn,
+                        ctx,
+                        now,
+                        "forget",
+                        (removed.id,),
+                        scope=removed.scope_id,
+                        owner=removed.owner,
+                    )
                 await conn.execute(
                     _UNDO_LINEAGE, previous.owner.id, previous.owner.kind, step.id, undo_id
                 )
@@ -442,6 +535,10 @@ class PostgresMemoryWriterStore:
         now: datetime,
     ) -> MemoryItem:
         available = await self._available_episode(conn, target.owner, target.episode_id)
+        # Pre-0084 snapshots do not carry a classification. Recheck restored
+        # text with today's rules before exposing it to another reader.
+        if classify(target.content, target.summary) == "sensitive":
+            target = replace(target, sensitivity="sensitive")
         target = replace(target, episode_id=available)
         renewed = target.content != current.content or target.status == "deleted"
         if renewed:
@@ -581,10 +678,13 @@ class PostgresMemoryWriterStore:
         proposal = decision.proposal
         if (
             target.owner != episode.owner
-            or decision.scope_id != episode.scope_id
+            or decision.scope_id not in writable_scopes(episode, evidence)
             or target.scope_id != decision.scope_id
             or target.version != decision.target_version
             or target.status != "active"
+            or target.kind == "knowledge"
+            or target.readers is not None
+            or target.sensitivity == "sensitive"
             or proposal.target_id != target.id
             or not set(proposal.evidence_ids) <= {row.message_id for row in evidence}
         ):
@@ -618,7 +718,10 @@ class PostgresMemoryWriterStore:
     ) -> None:
         action = decision.proposal.action
         target_id = decision.proposal.target_id
-        if decision.scope_id != episode.scope_id:
+        if decision.scope_id != episode.scope_id and (
+            decision.scope_id not in writable_scopes(episode, evidence)
+            or not await conn.fetchval(_ACTIVE_SCOPE, decision.scope_id)
+        ):
             return
         if action == "add":
             item = await self._add(
@@ -637,6 +740,9 @@ class PostgresMemoryWriterStore:
             or current.scope_id != decision.scope_id
             or current.version != decision.target_version
             or current.status != "active"
+            or current.kind == "knowledge"
+            or current.readers is not None
+            or current.sensitivity == "sensitive"
         ):
             return
         if decision.disposition == "ask":
@@ -704,6 +810,9 @@ class PostgresMemoryWriterStore:
                     current,
                     content=proposal.text.strip(),
                     summary=None,
+                    sensitivity="sensitive"
+                    if classify(proposal.text) == "sensitive"
+                    else current.sensitivity,
                     tier=decision.tier,
                     trust=decision.trust,
                     provenance=_source(ctx, episode, user),
@@ -745,6 +854,16 @@ class PostgresMemoryWriterStore:
     ) -> None:
         action = decision.proposal.action
         lineage_id = self._ids()
+        await record_access(
+            conn,
+            ctx,
+            now,
+            "write" if before is None else "edit",
+            (item.id,) if replacement is None else (item.id, replacement.id),
+            scope=item.scope_id,
+            owner=item.owner,
+            system=not user and item.owner.kind == "user",
+        )
         refs = frozenset(decision.proposal.evidence_ids)
         citations: tuple[JsonObject, ...] = tuple(
             {"message_id": str(row.message_id), "at": row.at.isoformat(), "trust": row.trust}

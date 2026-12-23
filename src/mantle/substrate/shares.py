@@ -336,6 +336,21 @@ class PostgresSharingStore:
         return [_GRANT.validate_python(dict(row)) for row in rows]
 
     @tenant_query
+    async def grantee_names(self, ctx: TenantContext, device_id: UUID) -> dict[UUID, str]:
+        async with self._database.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(
+                """
+                SELECT person.user_id, person.username
+                FROM (SELECT DISTINCT grantee_id FROM public.device_grants
+                      WHERE device_id = $1 AND owner_id = $2) AS shared
+                CROSS JOIN LATERAL public.mantle_chat_user(NULL, shared.grantee_id) AS person
+                """,
+                device_id,
+                ctx.user_id,
+            )
+        return {row["user_id"]: row["username"] for row in rows}
+
+    @tenant_query
     async def shared_devices(
         self,
         ctx: TenantContext,

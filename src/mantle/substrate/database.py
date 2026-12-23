@@ -1,7 +1,7 @@
 """PostgreSQL connection pool and tenant-scoped transactions."""
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from uuid import UUID
 
@@ -123,6 +123,7 @@ class Database:
         self.inbox_enabled = False
         self.channels_enabled = False
         self.action_ids: IdSource | None = None
+        self.audit_failure: Callable[[], None] | None = None
         self.action_keys: KeyRing | None = None
 
     @classmethod

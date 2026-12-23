@@ -15,6 +15,7 @@ from collections import deque
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from functools import cache
+from http import HTTPStatus
 from types import TracebackType
 from typing import Any
 
@@ -28,6 +29,13 @@ HEARTBEAT_EVERY_S = 60.0
 BATCH = 1000
 BUFFER_LIMIT = 200_000
 _TERMINAL = ("finished", "failed", "crashed")
+_OPS: dict[str, Callable[[float, float], bool]] = {
+    ">=": lambda a, b: a >= b,
+    ">": lambda a, b: a > b,
+    "<=": lambda a, b: a <= b,
+    "<": lambda a, b: a < b,
+    "==": lambda a, b: abs(a - b) <= 1e-9,
+}
 
 
 class MantleError(RuntimeError):
@@ -35,6 +43,8 @@ class MantleError(RuntimeError):
 
 
 def http_transport(url: str, token: str, timeout_s: float = 15.0) -> Transport:
+    from . import __version__
+
     base = url.rstrip("/")
 
     def send(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, Any]:
@@ -47,7 +57,7 @@ def http_transport(url: str, token: str, timeout_s: float = 15.0) -> Transport:
                 "Authorization": f"Bearer {token}",
                 "Content-Type": "application/json",
                 "Accept": "application/json",
-                "User-Agent": "mantle-sdk/0.1",
+                "User-Agent": f"mantle-sdk/{__version__}",
             },
         )
         try:
@@ -102,23 +112,39 @@ class Run:
         flush_every_s: float = FLUSH_EVERY_S,
         heartbeat_every_s: float = HEARTBEAT_EVERY_S,
         background: bool = True,
+        existing: str | None = None,
     ) -> None:
+        from ._research import redact
+
         self._send = transport
-        status, reply = self._call(
-            "POST",
-            "/v1/experiments",
-            {
-                "project": project,
-                "name": name,
-                "config": json.loads(json.dumps(dict(config or {}), default=str)),
-                "tags": list(tags or []),
-                "notes": notes,
-                "host": socket.gethostname()[:255],
-            },
-        )
-        if status != 201:
-            raise MantleError(f"Could not create the experiment ({status}): {_message(reply)}")
-        self.id: str = reply["id"]
+        body = {
+            "name": name,
+            "config": redact(dict(config or {})),
+            "tags": list(tags or []),
+            "notes": notes,
+        }
+        if existing:
+            # The queue worker already created this run (MANTLE_RUN_ID): attach to it instead of
+            # creating a second experiment, so the supervisor's events and the script's metrics meet.
+            from uuid import UUID
+
+            try:
+                existing = str(UUID(existing))
+            except ValueError:
+                raise MantleError("Invalid run id") from None
+            status, reply = self._call("PATCH", f"/v1/experiments/{existing}", body, attempts=3)
+            if status != 200:
+                raise MantleError(f"Could not attach to the run ({status}): {_message(status)}")
+        else:
+            status, reply = self._call(
+                "POST",
+                "/v1/experiments",
+                {"project": project, **body, "host": socket.gethostname()[:255]},
+            )
+            if status != 201:
+                hint = "Check experiments.write permission" if status == 403 else _message(status)
+                raise MantleError(f"Could not create the experiment ({status}): {hint}")
+        self.id: str = existing or reply["id"]
         self.project = project
         self.name = name
         self._path = f"/v1/experiments/{self.id}"
@@ -133,6 +159,16 @@ class Run:
         self._flush_every_s = flush_every_s
         self._heartbeat_every_s = heartbeat_every_s
         self.status = "running"
+        self.events: Any = None
+        self.variant_id: str | None = None
+        self._expects: list[dict[str, Any]] = []
+        self._nonfinite: set[str] = set()
+        self._rules: Any = None
+        self._end_reason = "finished"
+        self._end_note = ""
+        self._stop_rule_id: str | None = None
+        """Research events (``mantle_sdk._research.Events``) when ``init`` got a scope."""
+        self.goal: dict[str, Any] | None = None
         self._thread: threading.Thread | None = None
         if background:
             self._thread = threading.Thread(target=self._loop, name="mantle-sdk", daemon=True)
@@ -145,9 +181,9 @@ class Run:
         for attempt in range(attempts):
             try:
                 status, reply = self._send(method, path, body)
-            except OSError as error:
+            except OSError:
                 if attempt == attempts - 1:
-                    raise MantleError(f"Mantle is unreachable: {error}") from None
+                    raise MantleError("Mantle is unreachable") from None
             else:
                 if status < 500 and status != 429:
                     return status, reply
@@ -157,22 +193,37 @@ class Run:
             delay = min(delay * 2, 10.0)
         raise AssertionError("unreachable")
 
-    def log(self, values: Mapping[str, Any], step: int | None = None) -> None:
-        """Record scalar values at a step (by default one more than the last step)."""
+    def log(
+        self,
+        values: Mapping[str, Any],
+        step: int | None = None,
+        *,
+        at: Mapping[str, float] | None = None,
+    ) -> None:
+        """Record scalar values at a step (by default one more than the last step).
+
+        ``at`` adds positions on other axes (``{"epoch": 3}``); they are recorded as values at the
+        same step, so boards can use them as an x-axis or pick a point by them.
+        """
         if self.status != "running":
             raise MantleError("The run has finished")
+        if at:
+            values = {**{k: v for k, v in at.items() if k != "step"}, **values}
+            if step is None and isinstance(at.get("step"), int):
+                step = int(at["step"])
         if step is None:
             step = self._step
         if step < 0:
             raise ValueError("step must be >= 0")
         self._step = max(self._step, step + 1)
-        at = _now()
+        stamp = _now()
         points = []
-        for key, value in _flatten(values).items():
+        flat = _flatten(values)
+        for key, value in flat.items():
             if not math.isfinite(value):
                 self._skipped += 1
                 continue
-            points.append({"key": key, "step": step, "value": value, "at": at})
+            points.append({"key": key, "step": step, "value": value, "at": stamp})
         with self._lock:
             self._pending.extend(points)
             while len(self._pending) > BUFFER_LIMIT:
@@ -181,13 +232,80 @@ class Run:
             full = len(self._pending) >= BATCH
         if full:
             self._wake.set()
+        self._after_log(step, flat)
+
+    def log_result(
+        self,
+        key: str,
+        kind: str,
+        payload: Mapping[str, Any],
+        at: Mapping[str, float] | None = None,
+    ) -> None:
+        """Send one labelled array or table (m32 §4.19). Needs a run linked to a project."""
+        item = {"key": key, "kind": kind, "at": dict(at or {}), "payload": dict(payload)}
+        status, _ = self._call(
+            "POST", f"/v1/research/runs/{self.id}/results", {"items": [item]}, attempts=3
+        )
+        if status != 201:
+            _LOG.warning("Mantle refused a result (%s): %s", status, _message(status))
+
+    def capture(
+        self, key: str, value: Any, *, at: Mapping[str, float] | None = None, labels: Any = None
+    ) -> None:
+        """Record ``value`` with its type inferred: number, labelled array, table, or a dict of them."""
+        from ._capture import RunSink, emit
+
+        axes = None
+        if labels is not None:
+            axes = [labels] * 4 if labels and isinstance(labels[0], str) else list(labels)
+        emit(RunSink(self), key, value, at, axes)
+
+    def log_array(
+        self,
+        key: str,
+        values: Any,
+        *,
+        axes: list[Mapping[str, Any]] | None = None,
+        at: Mapping[str, float] | None = None,
+    ) -> None:
+        """A labelled N-D array: ``axes=[{"name": "true", "labels": [...]}, {"name": "pred"}]``."""
+        from ._capture import infer
+
+        kind, payload = infer(values, [a.get("labels") for a in axes] if axes else None)
+        if kind != "array":
+            raise ValueError("values must be a numeric (nested) sequence")
+        if axes:
+            payload["axes"] = [
+                {**p, **{k: v for k, v in a.items() if k in ("name", "labels")}}
+                for p, a in zip(payload["axes"], axes, strict=False)
+            ]
+        self.log_result(key, "array", payload, at)
+
+    def log_table(
+        self,
+        key: str,
+        rows: Any,
+        *,
+        columns: list[str] | None = None,
+        at: Mapping[str, float] | None = None,
+    ) -> None:
+        """A table from a list of dicts, a DataFrame, or ``rows`` with ``columns``."""
+        from ._capture import _cell, infer
+
+        if columns is not None:
+            payload = {"columns": list(columns), "rows": [[_cell(c) for c in r] for r in rows]}
+        else:
+            kind, payload = infer(rows)
+            if kind != "table":
+                raise ValueError("rows must be a list of dicts or a mixed DataFrame")
+        self.log_result(key, "table", payload, at)
 
     def summary(self, values: Mapping[str, Any]) -> None:
         """Set summary values shown with the run (merged into the latest metric values)."""
         body = json.loads(json.dumps(dict(values), default=str))
-        status, reply = self._call("PATCH", self._path, {"summary": body}, attempts=3)
+        status, _ = self._call("PATCH", self._path, {"summary": body}, attempts=3)
         if status != 200:
-            raise MantleError(f"Could not set the summary ({status}): {_message(reply)}")
+            raise MantleError(f"Could not set the summary ({status}): {_message(status)}")
 
     def flush(self, *, strict: bool = False) -> bool:
         """Send every buffered point now; False if some could not be sent."""
@@ -197,11 +315,11 @@ class Run:
             if not batch:
                 return True
             try:
-                status, reply = self._call(
+                status, _ = self._call(
                     "POST", f"{self._path}/metrics", {"points": batch}, attempts=3
                 )
-            except MantleError as error:
-                status, reply = 0, str(error)
+            except MantleError:
+                status = 0
             if status == 200:
                 self._last_sent = time.monotonic()
                 continue
@@ -211,7 +329,203 @@ class Run:
                 return False
             if strict:
                 raise MantleError(f"Mantle refused {len(batch)} points ({status})")
-            _LOG.warning("Mantle refused %d points (%s): %s", len(batch), status, _message(reply))
+            _LOG.warning("Mantle refused %d points (%s): %s", len(batch), status, _message(status))
+
+    def attach(
+        self,
+        *,
+        scope: str,
+        variant: str | None = None,
+        config: Mapping[str, Any] | None = None,
+        seed: int | None = None,
+        data: Mapping[str, Any] | None = None,
+        goal: Mapping[str, Any] | None = None,
+        split: Mapping[str, Any] | None = None,
+        snapshot: bool = True,
+    ) -> None:
+        """Link this run to a research variant and send the snapshot (m32 §7.1)."""
+        from . import _research
+
+        queue_item = os.environ.get("MANTLE_QUEUE_ITEM") or None
+        variant_id = None
+        if variant:
+            variant_id = _research.resolve(self._send, variant, scope)["variant_id"]
+        self.variant_id = variant_id
+        body = {
+            "variant_id": variant_id,
+            "queue_item_id": queue_item,
+            "snapshot": _research.snapshot(
+                config, seed=seed, data=data, split=split, full=snapshot
+            ),
+            "launched_by": {"kind": "user", "via": "queue" if queue_item else "sdk"},
+        }
+        status, _ = self._call("PUT", f"/v1/research/runs/{self.id}", body, attempts=3)
+        if status != 200:
+            raise MantleError(f"Could not register the run ({status}): {_message(status)}")
+        self.goal = dict(goal) if goal else None
+        self.events = _research.Events(self._send, scope, self.id, queue_item=queue_item)
+        self.events.replay()
+        self.events.emit("exp.run.started", {"variant": variant})
+
+    def stage(
+        self, name: str, step: int | None = None, metrics: Mapping[str, Any] | None = None
+    ) -> None:
+        """Mark a stage (``warmup_done``, ``epoch_10``) with a metric snapshot."""
+        if self.events is not None:
+            self.events.emit(
+                "exp.run.stage",
+                {"stage": name[:60], "step": step, "metrics": _flatten(metrics or {})},
+            )
+
+    def expect(
+        self,
+        metric: str,
+        actual: float | None = None,
+        *,
+        at_step: int | None = None,
+        op: str = ">=",
+        value: float | None = None,
+        ref: str | None = None,
+        margin: float = 0.0,
+        name: str | None = None,
+        at_least: float | None = None,
+        at_most: float | None = None,
+    ) -> bool:
+        """Stage checks (m32 §7.5).
+
+        Declarative: ``expect("val/mR@50", at_step=15, op=">=", ref="parent", margin=-0.5)`` is
+        checked when ``log`` reaches the step; ``ref`` is ``parent`` or ``baseline:B-02``, otherwise
+        ``value`` is the fixed target. Immediate: ``expect("loss", 1.7, at_most=2.0)``.
+        Sends ``exp.run.check`` and returns whether it passed (True while pending).
+        """
+        if op not in _OPS:
+            raise ValueError(f"op must be one of {sorted(_OPS)}")
+        if at_step is not None and actual is None:
+            self._expects.append(
+                {
+                    "metric": metric,
+                    "step": at_step,
+                    "op": op,
+                    "value": value,
+                    "ref": ref,
+                    "margin": margin,
+                    "name": name or metric,
+                }
+            )
+            return True
+        if actual is None:
+            raise ValueError("Give actual= or at_step=")
+        if at_least is None and at_most is None and value is None and ref is None:
+            raise ValueError("Give a bound, value= or ref=")
+        if at_least is not None or at_most is not None:
+            ok = (at_least is None or actual >= at_least) and (at_most is None or actual <= at_most)
+            self._send_check(name or metric, ok, actual, {"at_least": at_least, "at_most": at_most})
+            return ok
+        return self._check(
+            {
+                "metric": metric,
+                "step": None,
+                "op": op,
+                "value": value,
+                "ref": ref,
+                "margin": margin,
+                "name": name or metric,
+            },
+            actual,
+        )
+
+    def _reference(self, ref: str | None, metric: str, step: int | None) -> float | None:
+        from ._client import Client
+
+        client = Client(self._send, self.events.scope if self.events is not None else None)
+        try:
+            if ref == "parent":
+                if not self.variant_id or step is None:
+                    return None
+                return client.reference(self.variant_id, metric, step)
+            if ref and ref.startswith("baseline:"):
+                code = ref.split(":", 1)[1]
+                for baseline in client.baselines():
+                    if baseline.get("code") == code:
+                        found = baseline.get("metrics", {}).get(metric)
+                        return float(found) if isinstance(found, (int, float)) else None
+        except MantleError:
+            return None
+        return None
+
+    def _check(self, spec: dict[str, Any], actual: float) -> bool:
+        target = (
+            spec["value"]
+            if spec["ref"] is None
+            else self._reference(spec["ref"], spec["metric"], spec["step"])
+        )
+        if target is None:
+            self._send_check(
+                spec["name"], None, actual, {"ref": spec["ref"], "reason": "no reference value"}
+            )
+            return True
+        goal = float(target) + float(spec["margin"] or 0)
+        ok = _OPS[spec["op"]](actual, goal)
+        self._send_check(
+            spec["name"],
+            ok,
+            actual,
+            {
+                "op": spec["op"],
+                "target": goal,
+                "ref": spec["ref"] or "value",
+                "delta": actual - float(target),
+                "step": spec["step"],
+            },
+        )
+        return ok
+
+    def _send_check(
+        self, name: str, ok: bool | None, actual: float, extra: Mapping[str, Any]
+    ) -> None:
+        if self.events is not None:
+            result = "skip" if ok is None else ("pass" if ok else "fail")
+            self.events.emit(
+                "exp.run.check",
+                {"rule": name[:60], "result": result, "actual": actual, **dict(extra)},
+            )
+
+    def _after_log(self, step: int, flat: Mapping[str, float]) -> None:
+        if self.events is None:
+            return
+        for key, value in flat.items():
+            if not math.isfinite(value) and key not in self._nonfinite:
+                self._nonfinite.add(key)
+                self.events.emit("exp.run.nonfinite", {"metric": key[:128], "step": step})
+        due = [e for e in self._expects if e["step"] == step and e["metric"] in flat]
+        for spec in due:
+            self._expects.remove(spec)
+            value = flat[spec["metric"]]
+            if math.isfinite(value):
+                self._check(spec, value)
+        if self._rules is not None:
+            self._rules.check(self, step, flat)
+
+    def event(self, name: str, payload: Mapping[str, Any] | None = None) -> None:
+        if self.events is not None:
+            self.events.emit("exp.run.custom", {"name": name[:60], **dict(payload or {})})
+
+    def checkpoint(
+        self, path: str, step: int, kind: str = "periodic", sha256: str | None = None
+    ) -> None:
+        body: dict[str, Any] = {"path": path[:500], "step": step, "kind": kind}
+        if sha256:
+            body["sha256"] = sha256
+        status, _ = self._call("POST", f"/v1/research/runs/{self.id}/checkpoints", body, attempts=3)
+        if status != 200:
+            _LOG.warning("Checkpoint not recorded (%s): %s", status, _message(status))
+
+    def report_error(self, payload: Mapping[str, Any]) -> None:
+        if self.events is not None:
+            try:
+                self.events.emit("exp.run.error", payload)
+            except Exception:  # noqa: BLE001
+                _LOG.warning("Error event not sent")
 
     def _heartbeat(self) -> None:
         try:
@@ -232,12 +546,30 @@ class Run:
             if time.monotonic() - self._last_sent >= self._heartbeat_every_s:
                 self._heartbeat()
 
-    def finish(self, status: str = "finished", timeout_s: float = 30.0) -> None:
-        """Send what is left and close the run with a final status."""
+    def finish(
+        self,
+        status: str = "finished",
+        timeout_s: float = 30.0,
+        *,
+        reason: str | None = None,
+        note: str = "",
+        stop_rule_id: str | None = None,
+    ) -> None:
+        """Send what is left and close the run.
+
+        ``status="stopped"`` with ``reason="stopped_by_user"`` (and a ``note``) records that the
+        script stopped on purpose; the experiment itself is stored as ``finished``.
+        """
         if self.status != "running":
             return
+        if status == "stopped":
+            reason = reason or "stopped_by_user"
+            status = "finished"
         if status not in _TERMINAL:
-            raise ValueError(f"status must be one of {_TERMINAL}")
+            raise ValueError(f"status must be one of {_TERMINAL} or 'stopped'")
+        self._end_reason = reason or status
+        self._end_note = note[:2000]
+        self._stop_rule_id = stop_rule_id
         self._stop.set()
         self._wake.set()
         deadline = time.monotonic() + timeout_s
@@ -254,10 +586,38 @@ class Run:
             body["summary"] = {
                 "_sdk": {"dropped_points": self._dropped, "skipped_non_finite": self._skipped}
             }
-        code, reply = self._call("PATCH", self._path, body, attempts=3)
+        if self.events is not None:
+            # PATCH also closes legacy research runs. Persist a precise stop
+            # reason first so that its generic status cannot win the race.
+            try:
+                end: dict[str, Any] = {"reason": self._end_reason, "note": self._end_note}
+                if self._stop_rule_id:
+                    end["stop_rule_id"] = self._stop_rule_id
+                self._call("POST", f"/v1/research/runs/{self.id}/end", end, attempts=3)
+            except (MantleError, OSError):
+                _LOG.warning("Run end not recorded")
+        code, _ = self._call("PATCH", self._path, body, attempts=3)
         if code != 200:
-            raise MantleError(f"Could not finish the run ({code}): {_message(reply)}")
+            raise MantleError(f"Could not finish the run ({code}): {_message(code)}")
         self.status = status
+        if self.events is not None:
+            try:
+                if self._end_reason.startswith("stopped"):
+                    self.events.emit(
+                        "exp.run.stopped",
+                        {
+                            "end_reason": self._end_reason,
+                            "rule_id": self._stop_rule_id,
+                            "note": self._end_note[:300],
+                        },
+                    )
+                self.events.emit(
+                    "exp.run.finished",
+                    {"status": status, "end_reason": self._end_reason},
+                    goal=self.goal,
+                )
+            except (MantleError, OSError):
+                _LOG.warning("Run end not recorded")
 
     def __enter__(self) -> "Run":
         return self
@@ -278,10 +638,22 @@ class _Disabled:
     id = None
     status = "running"
 
-    def log(self, values: Mapping[str, Any], step: int | None = None) -> None:
+    def log(self, values: Mapping[str, Any], step: int | None = None, **kwargs: object) -> None:
         return None
 
     def summary(self, values: Mapping[str, Any]) -> None:
+        return None
+
+    def log_result(self, *args: object, **kwargs: object) -> None:
+        return None
+
+    def capture(self, *args: object, **kwargs: object) -> None:
+        return None
+
+    def log_array(self, *args: object, **kwargs: object) -> None:
+        return None
+
+    def log_table(self, *args: object, **kwargs: object) -> None:
         return None
 
     def flush(self) -> bool:
@@ -290,6 +662,18 @@ class _Disabled:
     def finish(self, status: str = "finished", timeout_s: float = 30.0) -> None:
         self.status = status
 
+    def stage(self, *args: object, **kwargs: object) -> None:
+        return None
+
+    def expect(self, *args: object, **kwargs: object) -> bool:
+        return True
+
+    def event(self, *args: object, **kwargs: object) -> None:
+        return None
+
+    def checkpoint(self, *args: object, **kwargs: object) -> None:
+        return None
+
     def __enter__(self) -> "_Disabled":
         return self
 
@@ -297,12 +681,12 @@ class _Disabled:
         self.finish()
 
 
-def _message(reply: Any) -> str:
-    if isinstance(reply, dict):
-        error = reply.get("error")
-        if isinstance(error, dict):
-            return str(error.get("message", ""))[:300]
-    return str(reply)[:300]
+def _message(status: int) -> str:
+    # Never echo backend response text or transport exceptions into CLI output or logs.
+    try:
+        return HTTPStatus(status).phrase
+    except ValueError:
+        return "Request failed"
 
 
 run: "Run | _Disabled | None" = None
@@ -318,8 +702,21 @@ def init(
     url: str | None = None,
     token: str | None = None,
     transport: Transport | None = None,
+    scope: str | None = None,
+    variant: str | None = None,
+    seed: int | None = None,
+    data: Mapping[str, Any] | None = None,
+    goal: Mapping[str, Any] | None = None,
+    split: Mapping[str, Any] | None = None,
+    snapshot: bool = True,
+    stop_rules: Any = "auto",
 ) -> "Run | _Disabled":
-    """Start an experiment and make it the current run for ``log`` and ``finish``."""
+    """Start an experiment and make it the current run for ``log`` and ``finish``.
+
+    With a research scope (``scope=`` or ``MANTLE_SCOPE``) the run is linked to ``variant``
+    (or ``MANTLE_VARIANT``), the snapshot is sent, stop rules are fetched (``"auto"``), and stage
+    checks, checkpoints and events become available.
+    """
     global run
     if run is not None and run.status == "running":
         run.finish()
@@ -333,7 +730,34 @@ def init(
             raise MantleError("Set MANTLE_URL and MANTLE_TOKEN, or pass url= and token=")
         transport = http_transport(url, token)
     name = name or f"{project}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-    run = Run(transport, project=project, name=name, config=config, tags=tags, notes=notes)
+    run = Run(
+        transport,
+        project=project,
+        name=name,
+        config=config,
+        tags=tags,
+        notes=notes,
+        existing=os.environ.get("MANTLE_RUN_ID") or None,
+    )
+    scope = scope or os.environ.get("MANTLE_SCOPE")
+    variant = variant or os.environ.get("MANTLE_VARIANT") or None
+    if scope:
+        run.attach(
+            scope=scope,
+            variant=variant,
+            config=config,
+            seed=seed,
+            data=data,
+            goal=goal,
+            split=split,
+            snapshot=snapshot,
+        )
+        if stop_rules != "off":
+            from ._rules import StopRules
+
+            run._rules = StopRules.load(run, stop_rules)
+        elif run.events is not None:
+            run.events.emit("exp.run.custom", {"name": "stop_rules_off"})
     _install_hooks()
     return run
 
@@ -365,6 +789,10 @@ def _install_hooks() -> None:
     def on_error(
         kind: type[BaseException], error: BaseException, trace: TracebackType | None
     ) -> None:
+        if isinstance(run, Run) and run.status == "running":
+            from ._research import error_payload
+
+            run.report_error(error_payload(kind, error, trace))
         if run is not None and run.status == "running":
             _finish_on_exit(run, "failed")
         previous(kind, error, trace)

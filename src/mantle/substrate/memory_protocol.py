@@ -10,6 +10,7 @@ from uuid import UUID
 
 from mantle.core import context
 from mantle.core.protocol import JsonObject
+from mantle.core.sensitivity import classify
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import ContentSource, TrustLevel, content_trust, derive, recorded_origin
 
@@ -17,12 +18,12 @@ from .events_protocol import EventActor, EventDraft
 from .protocol import Owner, UnitOfWork
 
 type MemoryKind = Literal[
-    "fact", "preference", "decision", "procedure", "result", "todo", "profile"
+    "fact", "preference", "decision", "procedure", "result", "todo", "profile", "knowledge"
 ]
 type MemoryStatus = Literal["active", "superseded", "expired", "archived", "deleted"]
 type MemoryTier = Literal["confirmed", "observed", "tentative"]
 type Trust = TrustLevel
-type Signal = Literal["useful", "wrong", "stale"]
+type Signal = Literal["useful", "wrong", "stale", "archive", "restore"]
 
 MEMORY_KINDS: tuple[MemoryKind, ...] = (
     "fact",
@@ -32,6 +33,7 @@ MEMORY_KINDS: tuple[MemoryKind, ...] = (
     "result",
     "todo",
     "profile",
+    "knowledge",
 )
 MAX_CONTENT = 4000
 MAX_SUMMARY = 200
@@ -62,6 +64,36 @@ class InvalidMemory(ValueError):
     """Content, scope, embedding or query limits were not met."""
 
 
+type Sensitivity = Literal["normal", "personal", "sensitive"]
+
+
+@dataclass(frozen=True, slots=True)
+class Readers:
+    mode: Literal["all_bots", "bots", "none"]
+    bot_ids: tuple[UUID, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.mode not in ("all_bots", "bots", "none"):
+            raise InvalidMemory
+        if (self.mode == "bots") != bool(self.bot_ids) or len(set(self.bot_ids)) != len(
+            self.bot_ids
+        ):
+            raise InvalidMemory
+        if any(not isinstance(b, UUID) or not b.int for b in self.bot_ids):
+            raise InvalidMemory
+
+    def allows(self, bot_id: UUID) -> bool:
+        if not bot_id.int:
+            return False
+        return self.mode == "all_bots" or (self.mode == "bots" and bot_id in self.bot_ids)
+
+    def as_json(self) -> JsonObject:
+        result: JsonObject = {"mode": self.mode}
+        if self.bot_ids:
+            result["bot_ids"] = [str(bot_id) for bot_id in self.bot_ids]
+        return result
+
+
 @dataclass(frozen=True, slots=True)
 class MemoryItem:
     id: UUID
@@ -87,6 +119,8 @@ class MemoryItem:
     tier: MemoryTier = "observed"
     episode_id: UUID | None = None
     statement_at: datetime | None = None
+    sensitivity: Sensitivity = "normal"
+    readers: Readers | None = None
 
     def visible_tier(self, reader: UUID) -> MemoryTier:
         if content_trust(self.trust, self.provenance, reader=reader) == "untrusted":
@@ -110,6 +144,11 @@ class MemoryDraft:
     tier: MemoryTier | None = None
     episode_id: UUID | None = None
     statement_at: datetime | None = None
+    sensitivity: Sensitivity | None = None
+    readers: Readers | None = None
+
+    def classification(self) -> Sensitivity:
+        return self.sensitivity or classify(self.content, self.summary)
 
     def tier_for(self, reader: UUID) -> MemoryTier:
         return self.tier or _source_tier(self.trust, self.provenance, reader)
@@ -123,6 +162,53 @@ class MemoryChanges:
     importance: float | None = None
     valid_until: datetime | None = None
     source: ContentSource | None = None
+    sensitivity: Sensitivity | None = None
+    readers: Readers | None = None
+    reset_readers: bool = False
+
+    def apply(self, item: MemoryItem, reader: UUID, now: datetime) -> MemoryItem:
+        if item.kind == "knowledge":
+            if self != MemoryChanges(readers=Readers("none"), source=self.source):
+                raise MemoryForbidden
+            return replace(item, readers=self.readers)
+        if self.reset_readers and self.readers is not None:
+            raise InvalidMemory
+        trust, provenance = self.content_source(item, reader)
+        content = self.content if self.content is not None else item.content
+        summary = self.summary_for(item, reader)
+        sensitivity = item.sensitivity
+        if self.sensitivity is not None:
+            sensitivity = self.sensitivity
+        elif (content, summary) != (item.content, item.summary) and classify(
+            content, summary
+        ) == "sensitive":
+            sensitivity = "sensitive"
+        changed = replace(
+            item,
+            trust=trust,
+            provenance=provenance,
+            tier=self.tier_for(item, reader),
+            statement_at=item.statement_at if self.content is None else now,
+            content=content,
+            summary=summary,
+            sensitivity=sensitivity,
+            readers=None if self.reset_readers else self.readers or item.readers,
+            kind=item.kind if self.kind is None else self.kind,
+            importance=item.importance if self.importance is None else self.importance,
+            valid_until=item.valid_until if self.valid_until is None else self.valid_until,
+        )
+        validate_draft(
+            MemoryDraft(
+                changed.id,
+                changed.scope_id,
+                changed.kind,
+                changed.content,
+                changed.summary,
+                changed.importance,
+                sensitivity=sensitivity,
+            )
+        )
+        return changed
 
     def content_source(self, item: MemoryItem, reader: UUID) -> ContentSource:
         if self.source is None or (self.content is None and self.summary is None):
@@ -158,6 +244,26 @@ def _source_tier(trust: Trust, provenance: JsonObject, reader: UUID) -> MemoryTi
     if level == "trusted" and provenance.get("kind") == "user":
         return "confirmed"
     return "observed"
+
+
+def apply_signal(current: "MemoryItem", signal: Signal, now: datetime) -> "MemoryItem":
+    """What the owner's verdict does to a memory. Archived ones are kept but never recalled."""
+    if current.kind == "knowledge":
+        raise MemoryForbidden
+    match signal:
+        case "useful":
+            return replace(current, feedback=current.feedback + 1)
+        case "wrong":
+            return replace(current, feedback=current.feedback - 1, status="archived")
+        case "stale":
+            return replace(current, valid_until=now)
+        case "archive" if current.status == "active":
+            return replace(current, status="archived")
+        case "restore" if current.status == "archived":
+            # A fresh statement date keeps the nightly pass from archiving it again.
+            return replace(current, status="active", statement_at=now)
+        case _:
+            raise MemoryConflict(current.version)
 
 
 def tombstone(item: MemoryItem) -> MemoryItem:
@@ -199,6 +305,8 @@ class RecallQuery:
     limit: int = 10
     touch: bool = True
     vector_first: bool = False
+    bot_id: UUID | None = None
+    run_id: UUID | None = None
 
     def __post_init__(self) -> None:
         if not 1 <= len(self.scopes) <= 16 or not 1 <= self.limit <= 50:
@@ -221,7 +329,9 @@ def validate_draft(draft: MemoryDraft) -> None:
         raise InvalidMemory
     if not (0 <= draft.importance <= 1 and 0 <= draft.confidence <= 1):
         raise InvalidMemory
-    if draft.kind not in MEMORY_KINDS:
+    if draft.sensitivity not in (None, "normal", "personal", "sensitive"):
+        raise InvalidMemory
+    if draft.kind == "knowledge" or draft.kind not in MEMORY_KINDS:
         raise InvalidMemory
 
 
@@ -310,6 +420,7 @@ class MemoryBrowse:
     since: datetime | None = None
     before: tuple[datetime, UUID] | None = None
     limit: int = 50
+    roots: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not 1 <= self.limit <= 101 or len(self.text) > 200 or "\x00" in self.text:
@@ -317,7 +428,12 @@ class MemoryBrowse:
 
 
 class MemoryStore(Protocol):
-    async def browse(self, ctx: TenantContext, filters: MemoryBrowse) -> list[MemoryItem]:
+    async def active_count(self, ctx: TenantContext, scope_id: str, at: datetime) -> int:
+        """Count an owner's active memories at the exact scope, without reading content."""
+
+    async def browse(
+        self, ctx: TenantContext, filters: MemoryBrowse, *, bot_id: UUID | None = None
+    ) -> list[MemoryItem]:
         """Browser view across the user's own scopes, excluding group and global records."""
 
     async def remember(
@@ -330,7 +446,13 @@ class MemoryStore(Protocol):
     ) -> MemoryItem: ...
 
     async def get(
-        self, ctx: TenantContext, memory_id: UUID, *, include_deleted: bool = False
+        self,
+        ctx: TenantContext,
+        memory_id: UUID,
+        *,
+        include_deleted: bool = False,
+        bot_id: UUID | None = None,
+        run_id: UUID | None = None,
     ) -> MemoryItem | None:
         """Read a visible memory, with optional access to its tombstone."""
 
@@ -345,6 +467,8 @@ class MemoryStore(Protocol):
         text: str = "",
         before: tuple[datetime, UUID] | None = None,
         limit: int = 50,
+        bot_id: UUID | None = None,
+        run_id: UUID | None = None,
     ) -> list[MemoryItem]: ...
 
     async def update(
@@ -393,7 +517,13 @@ class MemoryStore(Protocol):
     ) -> list[ScoredMemory]: ...
 
     async def search(
-        self, ctx: TenantContext, text: str, *, limit: int = 20, at: datetime | None = None
+        self,
+        ctx: TenantContext,
+        text: str,
+        *,
+        limit: int = 20,
+        at: datetime | None = None,
+        bot_id: UUID | None = None,
     ) -> list[MemoryItem]:
         """Best matches first, excluding expired items before limiting when given ``at``."""
         ...

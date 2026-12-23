@@ -53,6 +53,7 @@ class DatabaseProvider:
         self._settings = settings
         self._database: Database | None = None
         self.action_ids: IdSource | None = None
+        self.audit_failure: Callable[[], None] | None = None
         self.action_keys: KeyRing | None = None
         self._attempt: asyncio.Task[None] | None = None
         self._retry = _Retry(now)
@@ -79,6 +80,7 @@ class DatabaseProvider:
                     max_size=self._settings.database_pool_max_size,
                     command_timeout=self._settings.database_command_timeout,
                 )
+                self._database.audit_failure = self.audit_failure
                 if {"m2", "m4"} <= self._settings.features:
                     self._database.inbox_enabled = True
                     self._database.channels_enabled = "m5" in self._settings.features

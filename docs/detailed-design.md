@@ -299,7 +299,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `device_links` | `id`、`from_device`、`to_device`、`kind` ∈ `lan|ssh|relay`、`target jsonb`（不含凭证）、`status`、`rtt_ms`、`bandwidth_mbps`、`last_probe_at` |
 | `agent_installs` | `id`、`device_id`、`adapter`、`version`、`tier` ∈ `acp|cli|terminal`、`auth_status`、`detected_at` |
 | `agent_sessions` | `id`、`run_id`、`install_id`、`workspace jsonb`、`external_session_id`、`status`、`usage jsonb` |
-| `transfers` | `id`、`source jsonb`、`dest jsonb`、`size`、`chunk_size`、`manifest_sha256`、`status`、`route` ∈ `direct_lan|via_server|via_relay`、`bytes_done`、`on_conflict`、`run_id`、`error_code`、时间戳 |
+| `transfers` | `id`、`source jsonb`、`dest jsonb`、`size`、`chunk_size`、`manifest_sha256`、`status`、`route` ∈ `direct_lan|direct_overlay|via_server|via_relay`、`bytes_done`、`on_conflict`、`run_id`、`error_code`、时间戳 |
 | `transfer_chunks` | `transfer_id`、`index`、`sha256`、`verified_at`；主键 `(owner_id, transfer_id, index)` |
 | `sync_epochs` | `resource`、`epoch`、`holder_device`、`updated_at`；主键 `(owner_id, resource)` |
 | `device_outbox_receipts` | `device_id`、`seq`、`received_at`、`result` ∈ `applied|duplicate|fenced|rejected`；主键 `(owner_id, device_id, seq)` |
@@ -389,7 +389,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | --- | --- | --- |
 | `GET /v1/role-templates` | S | |
 | `GET /v1/bots` / `POST /v1/bots` | S, T:bots.* / S, I | 创建：`{template, name, slug, projects, model_profiles?, instructions?}` |
-| `GET/PATCH /v1/bots/{id}` | S, T:bots.* | 放宽权限模式需 S↑ |
+| `GET/PATCH /v1/bots/{id}` | S, T:bots.* | 改设备范围、权限模式或打开工具需 S↑（[0011 §1.2](specs/0011-bot-model.md)） |
 | `POST /v1/bots/{id}/pause` / `resume` | S | |
 | `GET /v1/bots/{id}/sidebar` | S | 侧栏聚合（m21） |
 | `GET /v1/bots/{id}/permissions/preview?action=` | S | 判定解释（M5） |
@@ -405,9 +405,12 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `POST /v1/conversations/{id}/messages` | S, T:messages.write, I | `{content, reply_to?, thread_id?, task_id?}` → 201 返回消息，后台路由 |
 | `PATCH /v1/messages/{id}` | S | 编辑自己的用户消息 |
 | `POST /v1/messages/{id}/choose` | S | `{option_id}` → 202 保存选择和路由结果，相同选项可重试 |
+| `GET /v1/conversations/{id}/activity` | S | 非用户发起的任务，用于唤醒标识（[0015 §5](specs/0015-group-collaboration.md)） |
+| `GET /v1/conversations/{id}/memories` | S | 该会话产生的记忆改动，不含正文（[0016 §5](specs/0016-conversation-memory.md)） |
 | `GET /v1/conversations/{id}/summaries?limit=` | S | 读取最新摘要，按覆盖边界倒序 |
 | `POST /v1/conversations/{id}/summaries` | S | 202 确认手动摘要请求，返回 `queued` 和目标消息 ID |
 | `GET /v1/notifications` / `POST /v1/notifications/read` / `PATCH /v1/notifications/{id}` | S, T:notifications.read | 个人根范围。按 `inbox/unread/later/digest` 分页并返回未读数。批量已读和单条已读、未读、稍后提醒、恢复支持 I |
+| `GET /v1/notifications/tasks` | S | 未读任务通知对应的任务标题、对话、等待原因与最后回复摘录（≤100 条，≤600 字）。`private, no-store`；个人令牌不可用，见 0015 §5.3 |
 | `GET /v1/notifications/{id}/action` | S | 在展开时复查当前审批、会话选择题或记忆问题。提交仍使用原业务接口 |
 | `GET/PUT /v1/notification-settings` | S | 个人通知开关、最低优先级、摘要、时区与免打扰时段。PUT 支持 I，版本冲突返回 409 |
 
@@ -439,7 +442,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 区域 | 端点 |
 | --- | --- |
 | 资料库 | `GET/POST /v1/library`、`GET/PATCH/DELETE /v1/library/{id}`、`POST /v1/library/{id}/restore`、`POST /v1/uploads`（init）、`GET/DELETE /v1/uploads/{id}`（进度与取消）、`PUT /v1/uploads/{id}/parts/{n}`、`POST /v1/uploads/{id}/complete`、`GET /v1/library/{id}/content`（Range，可选版本 ID）、`GET /v1/library/{id}/versions`、`POST /v1/library/{id}/versions/{v}/restore` |
-| 设备文件 | `GET /v1/devices/{id}/files?path=&cursor=&limit=`、`GET …/files/stat?path=&hash=true`、`GET …/files/content?path=&offset=&length=&version=`、`POST …/files/search`、`PUT …/files/content?path=&base_hash=`。写回需 `files.write`、`X-Mantle-Confirm: files.write` 和原文件 SHA-256。见[设备文件](development/m4-device-files.md)。 |
+| 设备文件 | `GET /v1/devices/{id}/files?path=&cursor=&limit=`、`GET …/files/stat?path=&hash=true`、`GET …/files/download?path=&inline=`、`GET …/files/content?path=&offset=&length=&version=`、`POST …/files/search`、`PUT …/files/content?path=&base_hash=`。写回需 `files.write`、`X-Mantle-Confirm: files.write` 和原文件 SHA-256。见[设备文件](development/m4-device-files.md)。 |
 | 文档 | `POST /v1/documents`、`GET /v1/documents/{id}`、WS 频道 `document:<id>`、`POST /v1/documents/{id}/snapshot` |
 | 评论 | `GET /v1/comments?target=`、`POST /v1/comments`、`PATCH /v1/comments/{id}`、`POST /v1/comments/{id}/resolve|accept|reject`、`DELETE /v1/comments/{id}?version=` |
 | 办公文件 | `GET /v1/office` 查询能力、`POST /v1/library/{id}/office` 创建仅浏览器可发起的会话、`POST/GET …/office/preview` 请求并查询 PDF、`GET …/office/preview/content` 按版本读分段。见[选型与配置](development/m4-office-editor.md)。 |
@@ -532,6 +535,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `comment.suggest` | interactive | 用户在协同文档或当前资料库文本上明确指定机器人。只传引用、前后各 32 字符内的上下文及提问，按根评论去重 | M4 |
 | `office.convert_pdf` | background | 首次请求预览时按文件版本去重，可在未启用 Collabora 时独立运行 | M4 |
 | `attention.digest` | background | 早间与离开后返回 | M5 |
+| `handoff.finished` | interactive | 要求回报的 Bot 交接任务完成或失败时同事务入队，唤醒发起方（[0015](specs/0015-group-collaboration.md)） | M8 |
 | `trigger.tick` | interactive | 后台进程选主，空闲时每 0.5 s 查到期索引，允许误差 5 s | M5 |
 | `workflow.wake` | interactive | 对应运行修订的 `wake_at`，包含最早的节点等待或全局停止检查 | M5-04 |
 | `workflow.exhausted` | interactive | 领导锁 12 下回收已耗尽重试的唤醒，换新作业 ID 并清理对应修订 | M5-04 |

@@ -2,6 +2,7 @@
 
     python -m mantle_sdk import runs/exp1/metrics.jsonl --project 3dssg --name exp1
     python -m mantle_sdk import out/trainer_state.json --project nlp --follow --pid 4242
+    python -m mantle_sdk run -- python train.py   # supervise: start, exit, errors, stalls
 
 ``MANTLE_URL`` and ``MANTLE_TOKEN`` configure the server, as for ``mantle_sdk.init``.
 """
@@ -18,6 +19,24 @@ from ._run import MantleError
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    from ._cli import GROUPS
+    from ._cli import main as research
+
+    first = argv[0] if argv else ""
+    if (
+        first == "run"
+        and argv[1:2]
+        and argv[1] in ("show", "mark", "summary", "events", "diagnoses")
+    ):
+        return research(argv)
+    if first == "run":
+        from ._supervise import main as supervise
+
+        rest = argv[1:]
+        return supervise(rest[1:] if rest[:1] == ["--"] else rest)
+    if first in GROUPS or first == "--scope" or first.startswith("--scope="):
+        return research(argv)
     parser = argparse.ArgumentParser(prog="python -m mantle_sdk")
     commands = parser.add_subparsers(dest="command", required=True)
     imported = commands.add_parser("import", help="Import a JSON Lines, CSV or trainer log")

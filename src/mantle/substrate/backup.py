@@ -23,6 +23,10 @@ def _connection(env: Mapping[str, str]) -> psycopg.Connection[Any]:
     return psycopg.connect(connect_timeout=15, **options)
 
 
+_FILES = "SELECT storage_key,sha256,size FROM public.blobs WHERE refcount>0"
+_HERE = "SELECT storage_key,sha256,size FROM public.blobs WHERE refcount>0 AND cached"
+
+
 class PostgresBackupDatabase:
     @contextmanager
     def snapshot(self, env: Mapping[str, str], schema_head: str) -> Iterator[Snapshot]:
@@ -36,9 +40,9 @@ class PostgresBackupDatabase:
                 snapshot = conn.execute("SELECT pg_catalog.pg_export_snapshot()").fetchone()
                 if not snapshot:
                     raise BackupError("No database snapshot available")
-                rows = conn.execute(
-                    "SELECT storage_key,sha256,size FROM public.blobs WHERE refcount>0"
-                )
+                # The backup before an upgrade reads the older schema, where every file is here.
+                spread = conn.execute("SELECT to_regclass('public.blob_copies')").fetchone()
+                rows = conn.execute(_HERE if spread and spread[0] else _FILES)
                 required = {key: (digest, size) for key, digest, size in rows}
                 yield Snapshot(snapshot[0], required)
         except psycopg.Error:

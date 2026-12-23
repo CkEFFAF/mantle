@@ -29,6 +29,7 @@ from .auth_protocol import (
     AdminSession,
     ChallengeRecord,
     ClientAddress,
+    ClosureOutcome,
     CredentialKind,
     CredentialRecord,
     DuplicateUser,
@@ -92,6 +93,7 @@ class InMemoryAuthStore:
     def __init__(self) -> None:
         self.users: dict[UUID, UserRecord] = {}
         self.profile_settings: dict[UUID, ProfileChanges] = {}
+        self.closing: dict[UUID, datetime] = {}
         self.sessions: dict[UUID, SessionRecord] = {}
         self.credential_rows: dict[UUID, CredentialRecord] = {}
         self.one_time: dict[bytes, tuple[UUID, OneTimePurpose, datetime, datetime | None]] = {}
@@ -622,6 +624,7 @@ class InMemoryAccountStore:
             user.mfa_enabled,
             settings.get("locale"),
             settings.get("time_zone"),
+            self._auth.closing.get(user_id),
         )
 
     async def update_profile(
@@ -667,6 +670,53 @@ class InMemoryAccountStore:
         for session in revoked:
             await self._auth.revoke_session(user_id, session.id, now)
         return len(revoked)
+
+
+class InMemoryAccountClosure:
+    def __init__(self, auth: InMemoryAuthStore, events: InMemoryEventLog) -> None:
+        self._auth = auth
+        self._events = events
+        self.sole_group_owners: set[UUID] = set()
+        self.files: dict[UUID, list[str]] = {}
+
+    async def request(self, ctx: TenantContext, at: datetime, now: datetime) -> ClosureOutcome:
+        users = self._auth.users
+        user = users.get(ctx.user_id)
+        if user is None or user.status != "active":
+            return "unavailable"
+        if user.is_admin and not any(
+            other.is_admin and other.status == "active" and other.id not in self._auth.closing
+            for other in users.values()
+            if other.id != user.id
+        ):
+            return "last_admin"
+        if user.id in self.sole_group_owners:
+            return "group_owner"
+        self._auth.closing[user.id] = at
+        await self._events.append(ctx, account_event(user.id, "user.deletion_requested"))
+        return "scheduled"
+
+    async def cancel(self, ctx: TenantContext, now: datetime) -> bool:
+        user = self._auth.users.get(ctx.user_id)
+        if user is None or user.status != "active" or user.id not in self._auth.closing:
+            return False
+        del self._auth.closing[user.id]
+        await self._events.append(ctx, account_event(user.id, "user.deletion_cancelled"))
+        return True
+
+    async def due(self, now: datetime) -> list[UUID]:
+        closing = self._auth.closing
+        return sorted((key for key, at in closing.items() if at <= now), key=closing.__getitem__)
+
+    async def close(self, user_id: UUID, now: datetime) -> list[str]:
+        self._auth.users[user_id] = replace(self._auth.users[user_id], status="deleted")
+        for key in [k for k, s in self._auth.sessions.items() if s.user_id == user_id]:
+            del self._auth.sessions[key]
+        return self.files.get(user_id, [])
+
+    async def purge(self, user_id: UUID, now: datetime) -> None:
+        del self._auth.users[user_id]
+        del self._auth.closing[user_id]
 
 
 class InMemoryRecoveryStore:
@@ -1449,7 +1499,15 @@ class InMemoryManagementStore:
             if (before is None or user.id < before) and (status is None or user.status == status)
         ]
         rows = sorted(matching, key=lambda row: row.id, reverse=True)[:limit]
-        return [ManagedUser.from_account(user, self._deleted.get(user.id)) for user in rows]
+        seen: dict[UUID, datetime] = {}
+        for session in self._auth.sessions.values():
+            seen[session.user_id] = max(
+                session.last_seen_at, seen.get(session.user_id, session.last_seen_at)
+            )
+        return [
+            ManagedUser.from_account(user, self._deleted.get(user.id), seen.get(user.id))
+            for user in rows
+        ]
 
     async def create_user(
         self, actor: AdminSession, user: UserRecord, *, work: UnitOfWork | None = None
@@ -1505,7 +1563,7 @@ class InMemoryManagementStore:
         work: UnitOfWork | None = None,
     ) -> None:
         async with self._write(actor, work) as unit:
-            user = check_managed_user(self._auth.users.get(user_id))
+            user = check_managed_user(self._auth.users.get(user_id), actor.tenant.user_id, action)
             change = account_change(user, action)
             if change.retire_access:
                 self._retire_access(unit, user_id, actor.now, reset_mfa=action == "reset_mfa")
@@ -1514,6 +1572,7 @@ class InMemoryManagementStore:
                 status=change.status,
                 approved_at=actor.now if action == "approve" else user.approved_at,
                 mfa_enabled=False if action == "reset_mfa" else user.mfa_enabled,
+                is_admin=change.is_admin,
             )
             unit.undo.append(lambda: self._auth.users.__setitem__(user_id, user))
             if action == "delete":

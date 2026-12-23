@@ -45,14 +45,20 @@ class ImportRun(sdk.Run):
         if time.monotonic() - self._last_sent >= self._heartbeat_every_s:
             self._heartbeat()
 
-    def log(self, values: Mapping[str, Any], step: int | None = None) -> None:
+    def log(
+        self,
+        values: Mapping[str, Any],
+        step: int | None = None,
+        *,
+        at: Mapping[str, float] | None = None,
+    ) -> None:
         if step is None and self._step > 2**62:
             raise ValueError("Automatic step exceeds the server limit")
         if len(self._pending) + len(values) > min(sdk.BATCH, sdk.BUFFER_LIMIT):
             self.drain()
         if len(values) > sdk.BUFFER_LIMIT:
             raise ValueError("Record exceeds the SDK buffer")
-        super().log(values, step)
+        super().log(values, step, at=at)
 
 
 @dataclass

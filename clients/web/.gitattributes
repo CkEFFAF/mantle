@@ -1,0 +1,26 @@
+# Preserve the studio-0052 release hashes when checking out on Windows or Linux.
+# CSS Modules names depend on source line endings. HTML and public assets ship verbatim.
+*.html text eol=lf
+*.svg text eol=lf
+*.webmanifest text eol=lf
+public/sw.js text eol=crlf
+*.css text eol=lf
+
+src/design/base.css text eol=crlf
+src/features/conversations/conversation.module.css text eol=crlf
+src/features/devices/files.module.css text eol=crlf
+src/features/devices/transfers.module.css text eol=crlf
+src/features/documents/documents.module.css text eol=crlf
+src/features/panels/workflows.module.css text eol=crlf
+src/features/viewers/viewer.module.css text eol=crlf
+src/features/workbench/palette.module.css text eol=crlf
+
+# Preserve the original mixed line endings of these release inputs without conversion.
+src/app/shell.module.css -text
+src/features/auth/auth.module.css -text
+src/features/companion/animal.module.css -text
+src/features/companion/pet.module.css -text
+src/features/companion/quick.module.css -text
+src/features/conversations/archive.module.css -text
+src/features/devices/directory.module.css -text
+src/features/experiments/experiments.module.css -text

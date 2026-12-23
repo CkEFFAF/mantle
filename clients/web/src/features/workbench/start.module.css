@@ -1,0 +1,62 @@
+.start { padding: 16px; font-size: 13px; container-type: inline-size; }
+.start header { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.start h2 { margin: 0; font-size: 18px; font-weight: 650; overflow-wrap: anywhere; line-height: 1.4; }
+.start header span, .start p { color: var(--muted); font-size: 12px; }
+.start p { margin: 12px 0 0; }
+.start progress {
+  display: block;
+  margin: 9px 0 12px;
+  appearance: none;
+  width: 100%;
+  height: 7px;
+  border: none;
+  background: var(--sidebar);
+  accent-color: #728fe9;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.start progress::-webkit-progress-bar { background: var(--sidebar); }
+.start progress::-webkit-progress-value { background: #728fe9; border-radius: 6px; }
+.items { border: 1px solid var(--border); border-radius: 13px; padding: 8px 12px; background: var(--surface); }
+.items :is(a, button) {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink);
+  text-align: left;
+  text-decoration: none;
+  border: 0;
+  padding: 10px 0;
+  background: none;
+  line-height: 1.45;
+}
+.items > :nth-child(n + 2) { border-top: 1px solid var(--border); }
+.items :is(a, button):hover strong { color: light-dark(var(--primary), #b3c1ff); }
+.items :is(a, button):hover .begin { background: #324eb2; }
+.symbol {
+  display: grid;
+  place-items: center;
+  padding: 3px 5px;
+  min-width: 32px;
+  min-height: 22px;
+  background: var(--subtle);
+  color: var(--muted);
+  border-radius: 7px;
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+}
+.symbol[data-done=true] { color: var(--success); background: color-mix(in srgb, #30bd96 14%, var(--surface)); }
+.text { display: grid; gap: 2px; overflow-wrap: anywhere; flex: 1; }
+.text strong { font-size: 13px; font-weight: 600; }
+.text small { font-size: 12px; color: var(--muted); }
+.items :is(a, button) > svg { color: var(--muted); }
+.begin { padding: 6px 12px; background: var(--primary); color: white; border-radius: 8px; font-weight: 600; }
+@container (max-width: 350px) {
+  .items { padding: 4px 9px; }
+  .items :is(a, button) { gap: 8px; }
+  .begin { padding: 6px 9px; }
+  .symbol[data-done=false] { display: none; }
+}
+@media (max-width: 680px) { .start p { display: none; } .start { padding: 14px; } }

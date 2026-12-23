@@ -1,7 +1,7 @@
 """Sources, evidence and storage contracts for durable memory episodes."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Protocol
 from uuid import UUID
@@ -22,6 +22,7 @@ EPISODE_IDLE_SECONDS = 1800
 MAX_EPISODE_TITLE = 120
 MAX_EPISODE_SUMMARY = 4000
 MAX_EVIDENCE = 48
+MAX_REQUEST = 600
 MAX_TRANSCRIPT_BYTES = 48_000
 
 
@@ -45,6 +46,25 @@ class EpisodeEvidence:
     text: str
     at: datetime
     trust: TrustLevel
+    # Names only label the text for a model: a rename must not invalidate the evidence.
+    speaker: str | None = field(default=None, compare=False)
+    """The bot that wrote the message, or the one a user's message was handed to."""
+    bot_scope: str | None = None
+    """That bot's private scope. Unset when a user's message went to several bots."""
+    request: str | None = None
+    """What another bot asked for, when the message answers a handoff."""
+    requested_by: str | None = field(default=None, compare=False)
+
+    account: str | None = field(default=None, compare=False)
+    """Someone else in a group chat, or the owner of the bot that spoke. Never the user."""
+
+    def labels(self) -> dict[str, str]:
+        """Who said it and why, for a transcript. Content still needs trust labelling."""
+        if self.account:
+            return {"speaker": self.account if self.role == "user" else f"{self.account}'s bot"}
+        named = {"speaker" if self.role == "assistant" else "to": self.speaker}
+        named |= {"requested_by": self.requested_by}
+        return {key: name for key, name in named.items() if name}
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +199,10 @@ class EpisodeStore(Protocol):
     async def evidence(
         self, ctx: TenantContext, episode_id: UUID
     ) -> tuple[EpisodeEvidence, ...]: ...
+
+    async def waiting_embeddings(self, ctx: TenantContext, model: str) -> int:
+        """How many of the caller's current episodes the semantic index does not cover yet."""
+        ...
 
     async def store_embedding(
         self, ctx: TenantContext, episode_id: UUID, embedding: Embedding, now: datetime

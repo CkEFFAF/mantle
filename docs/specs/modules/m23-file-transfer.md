@@ -10,7 +10,7 @@
 
 | 表 | 关键列 |
 | --- | --- |
-| `transfers` | `id`、`owner_*`、`source jsonb`（设备与路径或资料库项）、`dest jsonb`、`size`、`chunk_size`（默认 8 MB）、`manifest_sha256`、`status`（`pending|negotiating|running|paused|verifying|done|failed|cancelled`）、`route`（`direct_lan|via_server|via_relay`）、`bytes_done`、`error_code`、`run_id`、时间戳 |
+| `transfers` | `id`、`owner_*`、`source jsonb`（设备与路径或资料库项）、`dest jsonb`、`size`、`chunk_size`（默认 8 MB）、`manifest_sha256`、`status`（`pending|negotiating|running|paused|verifying|done|failed|cancelled`）、`route`（`direct_lan|direct_overlay|via_server|via_relay`（`direct_overlay` 自 0101））、`bytes_done`、`error_code`、`run_id`、时间戳 |
 | `transfer_chunks` | `transfer_id`、`owner_id`、`index`、`sha256`、`verified_at`（只记录已验证块，用于续传） |
 
 ## 3. 接口
@@ -54,6 +54,19 @@ F-05 兼容入口支持跨设备目录复制。为了防止目录别名覆盖未
 后台单文件传输提供 `fail`、`rename`、`overwrite`。默认拒绝覆盖。`rename` 在容量校验通过并入队后、传输首块前向经过授权的目标设备查询原名和最多 32 个同目录候选名，整体限时 10 秒。只认明确的不存在响应，权限拒绝标为失败，离线和超时暂停等待恢复。最后一个扩展名前附加 ` (n)`，无扩展名的隐藏文件直接追加序号。实际路径随传输记录持久化，续传与校验固定使用该路径。最后仍按禁止覆盖模式原子提交。候选路径若被并发占用则保留现有文件并报告冲突，避免更改已确认的目标或重放不确定的写入。
 
 后台传输以当前设备帧上限为准，每块 512 KiB，持续核对整文件和每个已落盘块。目标必须声明 transfer.v1。优先提供可复查并可暂停的服务器流式中转，已有文件默认拒绝替换。迁移与详细设计编号一致，见[已实现范围和后续验收](../../development/m6-transfer-service.md)。
+
+### 7.2 设备直传（0101，客户端 0.2.0）
+
+两端都声明 `transfer.direct.v1` 时，`POST /v1/transfers` 和机器人的 `device.copy` 先尝试直传，不满 4 MiB 的文件直接走中转。文件内容不经过服务器。
+
+1. 协商：服务器先让目标设备执行 `transfer.open`。目标只在自己的私有 IPv4 地址上各开一个临时 TLS 1.3 端口（跳过容器、虚拟机等虚拟网卡），返回地址、证书指纹和一次性令牌。30 秒无人连接即关闭。
+2. 连接：服务器让源设备执行 `transfer.dial`。源同时试所有地址，核对证书指纹后才发令牌，按「同一子网 → 其他私网地址 → ZeroTier / Tailscale」选用，限时 4 秒。都连不上时换成源监听、目标来连，处理 Windows 防火墙拦截入站的情况。
+3. 传输：监听方执行 `transfer.serve`。接收方写入与中转相同的暂存文件，落盘后每约 28 MB 或 1 秒上报一批 512 KiB 分块的 SHA-256，服务器记入 `transfer_chunks`。最后仍由 `files.write` 的 `commit` 核对整文件摘要并原子安装。
+4. 中断：重新协商并从已确认的位置继续。接收方多写的未确认部分用 `files.write` 的 `rewind` 截掉。两次没有进展，或两端互相连不上，剩余部分经服务器中转。
+5. 上限：直传 64 GiB，中转仍为 1 GiB。超过 1 GiB 且无法直传时失败，错误码 `direct_required`，网络恢复后可继续。
+6. 权限：每次读写都重新检查设备上的开放目录与授权目录，和中转一致。拒绝公网、回环和链路本地地址。
+
+每次传输实际走的路线记在 `route`，Studio 设备抽屉的「文件」页和独立 Web 的传输列表都会显示。尚未覆盖：IPv6、资料库与设备之间直传、经 SSH 跳板的设备直传、真实千兆局域网的 1 GB 基准。
 
 ## 8. 工作项
 

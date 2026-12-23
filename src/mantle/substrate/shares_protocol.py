@@ -182,6 +182,10 @@ class SharingStore(Protocol):
 
     async def grants(self, ctx: TenantContext, device_id: UUID) -> list[SharedGrant]: ...
 
+    async def grantee_names(self, ctx: TenantContext, device_id: UUID) -> dict[UUID, str]:
+        """Usernames of the people the caller shared this device with."""
+        ...
+
     async def shared_devices(
         self,
         ctx: TenantContext,

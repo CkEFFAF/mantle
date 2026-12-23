@@ -1,0 +1,318 @@
+"""Dispatch private duty jobs separately from low-latency chat routing."""
+
+import asyncio
+from contextlib import suppress
+from datetime import timedelta
+from uuid import UUID
+
+from fastapi import FastAPI
+
+from mantle.auth.principal import background_principal
+from mantle.core.permissions import ResearchAction
+from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.tenancy import TenantContext
+from mantle.learning.duties import COACH_DUTIES, DUTIES, validate_output
+from mantle.ops.jobs import Worker
+from mantle.research import duties as diagnostic
+from mantle.research import reminders
+from mantle.runtime.duties import DutyRunner, Plan
+from mantle.runtime.followups import topic_at
+from mantle.runtime.permissions import ActionRequest, evaluate
+from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.bots_protocol import Bot
+from mantle.substrate.conversations import PostgresConversationStore
+from mantle.substrate.conversations_protocol import MessageDraft
+from mantle.substrate.database import Database
+from mantle.substrate.duties import PostgresDutyStore
+from mantle.substrate.duties_protocol import (
+    DIAGNOSE,
+    DUTY_RUN,
+    DutyConflict,
+    DutyNotFound,
+    DutyTask,
+    check_project,
+    diagnosis_request,
+)
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.jobs import PostgresJobQueue
+from mantle.substrate.jobs_protocol import Job, JobDraft
+from mantle.substrate.learning_exam_plans_protocol import EXAM_DUE
+from mantle.substrate.learning_protocol import LearningConflict, LearningNotFound
+from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.protocol import UnitOfWork
+from mantle.substrate.reminders import PostgresReminderStore
+from mantle.substrate.reminders_protocol import (
+    REMIND,
+    REMINDER_TOKENS,
+    REMINDER_WAKE,
+    Reminder,
+    wake_text,
+)
+from mantle.substrate.research_audit import research_actor
+from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.tasks_protocol import CONTINUES, TaskDraft, TaskNotFound
+from mantle.substrate.workspaces import PostgresWorkspaceStore
+
+from .learning_duties import LearningDuties
+from .model_router import RouterCaller, process_router
+from .routes.learning_exam_plans import build_plans
+from .skills import duty_guidance
+
+
+def duty_worker(app: FastAPI, database: Database) -> Worker:
+    clock: Clock = app.state.supervision_clock
+    ids: IdSource = app.state.supervision_ids
+    events = PostgresEventLog(database, clock)
+    jobs = PostgresJobQueue(database, kinds=(DUTY_RUN, REMINDER_WAKE, EXAM_DUE))
+    store = PostgresDutyStore(database, events)
+    worker = Worker(jobs, clock, execution_seconds=630)
+
+    async def device(ctx: TenantContext, bot: Bot, task: DutyTask, prompt: str) -> JsonObject:
+        from .duty_acp import run_acp
+
+        return await run_acp(app, database, clock, ctx, bot, task, prompt)
+
+    conversations = PostgresConversationStore(database, events)
+    tasks = PostgresTaskStore(database, events)
+    reminder_bots = PostgresBotStore(database, events)
+
+    @worker.job_handler(EXAM_DUE)
+    async def exam_due(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("An exam plan requires an owner")
+        ctx = background_principal(job.owner_id).tenant()
+        with suppress(LearningNotFound):  # The plan or its book was removed meanwhile.
+            await build_plans(database, clock, ids).fire(
+                ctx,
+                UUID(job.payload["plan"]),
+                int(job.payload["version"]),
+                int(job.payload["at"]),
+            )
+
+    @worker.job_handler(REMINDER_WAKE)
+    async def wake(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("Reminder requires an owner")
+        ctx = background_principal(job.owner_id).tenant()
+
+        async def deliver(row: Reminder, work: UnitOfWork | None) -> bool:
+            # m32 §0.4: wake the bot in the chat the reminder came from, as a normal task with
+            # its usual tools, so it can continue (and set the next reminder).
+            if row.conversation_id is None or row.task_id is None:
+                return False
+            now = clock.now()
+            bot = await reminder_bots.get(ctx, row.bot_id, work=work)
+            if (
+                bot is None
+                or evaluate(
+                    bot,
+                    ActionRequest(
+                        bot.id,
+                        None,
+                        "record.write",
+                        row.scope_id,
+                        action=ResearchAction.ARCHIVE_WRITE,
+                    ),
+                    now,
+                ).result
+                == "deny"
+            ):
+                return False
+            chat = await conversations.get(ctx, row.conversation_id, work=work)
+            if (
+                chat is None
+                or chat.archived_at is not None
+                or chat.scope_id != row.scope_id
+                or row.bot_id not in chat.bot_ids
+            ):
+                return False
+            message, brief = wake_text(row)
+            topic = await topic_at(tasks, ctx, row.bot_id, chat.id, row.created_at)
+            message_id = ids()
+            try:
+                # The task first: if the bot cannot take it, nothing has been written yet.
+                await tasks.create(
+                    ctx,
+                    TaskDraft(
+                        row.task_id,
+                        row.bot_id,
+                        "科研自提醒",
+                        {
+                            "kind": "user",
+                            "id": str(ctx.user_id),
+                            "message_id": str(message_id),
+                            "source": "research.reminder",
+                            "trust": "internal",
+                            **({} if topic is None else {CONTINUES: str(topic.id)}),
+                        },
+                        brief[:20000],
+                        scope_id=chat.scope_id,
+                        conversation_id=chat.id,
+                    ),
+                    now,
+                    work=work,
+                )
+            except TaskNotFound:
+                return False
+            await conversations.post(
+                ctx,
+                MessageDraft(
+                    message_id,
+                    chat.id,
+                    "user",
+                    ctx.user_id,
+                    "user",
+                    [{"type": "text", "text": message}],
+                    message,
+                    trust="internal",
+                ),
+                now,
+                work=work,
+            )
+            await conversations.assign_task(ctx, message_id, row.task_id, work=work)
+            return True
+
+        try:
+            with research_actor(clock, "system"):
+                await PostgresReminderStore(database, events).wake(
+                    ctx, UUID(job.payload["reminder_id"]), ids(), clock.now(), deliver
+                )
+        except DutyNotFound:
+            # The owner, Bot or project was removed while this job was scheduled.
+            return
+        signal = getattr(app.state, "supervision_run_wake", None)
+        if signal is not None:
+            signal.set()
+
+    @worker.job_handler(DUTY_RUN)
+    async def run(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("Duty requires an owner")
+        ctx = background_principal(job.owner_id).tenant()
+        task_id = UUID(job.payload["task_id"])
+
+        async def interview_fallback(task: DutyTask) -> None:
+            if task.duty != "learning.interview":
+                return
+            target, turn, text = (
+                task.subject.get("interview_id"),
+                task.input.get("turn"),
+                task.input.get("text"),
+            )
+            if (
+                not isinstance(target, str)
+                or not isinstance(turn, int)
+                or not isinstance(text, str)
+            ):
+                return
+            try:
+                await LearningDuties(database, clock, ids).exams.practice.keyword_turn(
+                    ctx, UUID(target), turn=turn, answer=text
+                )
+            except (LearningConflict, LearningNotFound):
+                return
+
+        try:
+            task = await store.get(ctx, task_id)
+            if task.status in ("cancelled", "done", "failed"):
+                if task.status != "done":
+                    await interview_fallback(task)
+                return
+            if task.status == "running":
+                # Recovery after an interrupted job. A domain write may already
+                # have committed. Never run it or charge the user twice.
+                if task.lease_until is None:
+                    raise DutyConflict
+                if task.lease_until <= clock.now():
+                    lease = ids()
+                    await store.claim(ctx, task_id, lease, clock.now())
+                    await store.finish(ctx, task_id, lease, "failed", None, clock.now())
+                    return
+                after = task.lease_until
+            else:
+                if task.duty == REMIND:
+                    project = task.subject.get("project")
+                    if not isinstance(project, str):
+                        raise DutyNotFound
+                    check_project(ctx, project)
+                    plan = Plan(
+                        1,
+                        reminders.INSTRUCTION,
+                        reminders.Advice.model_json_schema(),
+                        reminders.validate,
+                        reminders.draft,
+                        attempts=1,
+                        max_output=diagnostic.MAX_OUTPUT,
+                        project=project,
+                        budget=REMINDER_TOKENS,
+                    )
+                elif task.duty == DIAGNOSE:
+                    bound = diagnosis_request(ctx, task)
+                    plan = Plan(
+                        1,
+                        diagnostic.INSTRUCTION,
+                        diagnostic.Diagnosis.model_json_schema(),
+                        diagnostic.validate,
+                        diagnostic.draft,
+                        attempts=1,
+                        max_output=diagnostic.MAX_OUTPUT,
+                        project=bound.project,
+                        budget=bound.tokens,
+                        guidance=duty_guidance(task.duty),
+                    )
+                else:
+                    spec = DUTIES[task.duty]
+                    learning = LearningDuties(database, clock, ids)
+
+                    async def write(output: JsonObject, author: str) -> JsonObject:
+                        return await learning.write(
+                            ctx, task.duty, task.subject, task.input, output, author
+                        )
+
+                    plan = Plan(
+                        spec.version,
+                        spec.instruction,
+                        spec.schema,
+                        lambda raw: validate_output(task.duty, task.subject, task.input, raw),
+                        write,
+                        guidance=duty_guidance(task.duty),
+                        workspace="learning" if task.duty in COACH_DUTIES else None,
+                    )
+                runner = DutyRunner(
+                    store,
+                    PostgresBotStore(database, events),
+                    PostgresMemoryStore(database, events, ids=ids),
+                    clock,
+                    ids,
+                    RouterCaller(process_router(app, database)),
+                    device,
+                    workspaces=PostgresWorkspaceStore(database),
+                )
+                try:
+                    async with asyncio.timeout(120 if task.duty == "learning.interview" else 600):
+                        result = await runner.execute(ctx, task, plan)
+                except TimeoutError:
+                    await interview_fallback(task)
+                    raise
+                if result.status == "failed":
+                    await interview_fallback(result)
+                if result.status != "waiting":
+                    return
+                await interview_fallback(result)
+                after = clock.now() + timedelta(seconds=30)
+            await jobs.enqueue(
+                JobDraft(
+                    "background",
+                    DUTY_RUN,
+                    after,
+                    f"duty.check:{job.id}",
+                    ctx.user_id,
+                    {"task_id": str(task_id)},
+                ),
+                clock.now(),
+            )
+        except (DutyNotFound, DutyConflict):
+            # Removed, cancelled or claimed by another worker.
+            return
+
+    return worker

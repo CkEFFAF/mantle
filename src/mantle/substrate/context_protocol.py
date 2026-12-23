@@ -10,6 +10,8 @@ from mantle.core.trust import RefId, TrustLevel
 
 from .memory_protocol import Embedding, MemoryKind, MemoryTier
 
+SENSITIVE_NOTICE = "有一条敏感记忆可能相关（需要批准）"
+
 type ContextKind = MemoryKind | Literal["episode", "pin", "plugin", "message"]
 type Tier = MemoryTier
 type ContextBlock = Literal["stable", "recalled", "conversation"]
@@ -44,12 +46,20 @@ class ContextSearch:
     kinds: tuple[ContextKind, ...] = ()
     since: datetime | None = None
     until: datetime | None = None
+    automatic: bool = False
+    bot_id: UUID | None = None
+    run_id: UUID | None = None
+    exact_memory_scope: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class RecallSelection:
     pieces: tuple[ContextPiece, ...]
     include_archived: bool
+    explicit_scope: bool = False
+    bot_id: UUID | None = None
+    run_id: UUID | None = None
+    sensitive_pending: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +94,15 @@ class ContextSource(Protocol):
         self, ctx: TenantContext, search: ContextSearch
     ) -> tuple[ContextPiece, ...]: ...
 
+    async def sensitive(
+        self,
+        ctx: TenantContext,
+        search: ContextSearch,
+        pins: tuple[UUID, ...] = (),
+        *,
+        profiles: bool = False,
+    ) -> tuple[tuple[UUID, str], ...]: ...
+
     async def earlier(
         self,
         ctx: TenantContext,
@@ -91,6 +110,9 @@ class ContextSource(Protocol):
         before: datetime,
         *,
         task_id: UUID | None = None,
+        also_tasks: tuple[UUID, ...] = (),
+        bot_id: UUID | None = None,
+        run_id: UUID | None = None,
     ) -> tuple[ContextPiece, ...]: ...
 
     async def visible_pieces(
@@ -101,4 +123,7 @@ class ContextSource(Protocol):
         now: datetime,
         *,
         include_archived: bool,
+        bot_id: UUID | None = None,
+        run_id: UUID | None = None,
+        exact_memory_scope: str | None = None,
     ) -> tuple[ContextPiece, ...]: ...

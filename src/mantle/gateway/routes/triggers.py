@@ -16,7 +16,9 @@ from mantle.automation.models import TriggerChanges, TriggerDefinition, TriggerS
 from mantle.automation.service import TriggerEngine, authenticate_hook
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import JsonObject
+from mantle.core.tenancy import TenantContext
 from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.event_types import EVENT_SCHEMAS
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.protocol import UnitOfWork
@@ -30,6 +32,7 @@ from mantle.substrate.triggers_protocol import (
     TriggerKind,
     TriggerMissing,
 )
+from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database
 from ..idempotency import IdempotentRequest, WriteResponse
@@ -86,6 +89,7 @@ async def _engine(request: Request) -> TriggerEngine:
         state.task_clock,
         state.task_ids,
         keys=state.secrets.token_hmac_key,
+        workspaces=PostgresWorkspaceStore(db),
     )
 
 
@@ -115,6 +119,22 @@ def _validate(spec: TriggerSpec | None) -> None:
         raise ValueError("Unknown event type")
 
 
+async def _chat(
+    request: Request, ctx: TenantContext, bot_id: UUID, template: TriggerTemplate | None
+) -> None:
+    """A trigger may answer in a chat only if that chat is the owner's and the bot is in it."""
+    if template is None or template.conversation_id is None:
+        return
+    db = await identity_database(request)
+    found = await PostgresConversationStore(
+        db, PostgresEventLog(db, request.app.state.task_clock)
+    ).get(ctx, template.conversation_id)
+    if found is None or found.archived_at is not None or bot_id not in found.bot_ids:
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED, "The bot is not in that chat", status_code=422
+        )
+
+
 @router.get("/v1/triggers", openapi_extra=_READ)
 async def list_triggers(
     principal: BrowserPrincipal,
@@ -133,9 +153,14 @@ async def list_triggers(
     "/v1/triggers", status_code=201, response_model=CreatedReply, openapi_extra=_IDEMPOTENT
 )
 async def create_trigger(
-    body: TriggerDefinition, principal: RecentPrincipal, engine: Engine, idem: IdempotentRequest
+    body: TriggerDefinition,
+    request: Request,
+    principal: RecentPrincipal,
+    engine: Engine,
+    idem: IdempotentRequest,
 ) -> Response:
     ctx = principal.tenant()
+    await _chat(request, ctx, body.bot_id, body.task_template)
 
     async def write(work: UnitOfWork | None) -> WriteResponse:
         with _errors():
@@ -166,8 +191,16 @@ async def get_trigger(
 
 @router.patch("/v1/triggers/{trigger_id}", openapi_extra=_WRITE)
 async def update_trigger(
-    trigger_id: UUID, body: TriggerChanges, principal: RecentPrincipal, engine: Engine
+    trigger_id: UUID,
+    body: TriggerChanges,
+    request: Request,
+    principal: RecentPrincipal,
+    engine: Engine,
 ) -> TriggerReply:
+    if body.task_template is not None and body.task_template.conversation_id is not None:
+        with _errors():
+            current = await engine.fetch(principal.tenant(), trigger_id)
+        await _chat(request, principal.tenant(), current.bot_id, body.task_template)
     with _errors():
         _validate(body.spec)
         return TriggerReply.model_validate(

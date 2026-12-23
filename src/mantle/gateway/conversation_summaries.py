@@ -28,8 +28,10 @@ from mantle.ops.jobs import JobRescheduled, Worker
 from mantle.runtime.model import LocalModelUnavailable, Message, ModelCall, ModelUnavailable
 from mantle.substrate.conversations import PostgresConversationStore, PostgresSummaryDiscovery
 from mantle.substrate.conversations_protocol import (
+    QUICK_EXPIRE,
     ConversationNotFound,
     SummaryTarget,
+    quick_job,
 )
 from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.events import PostgresEventLog
@@ -92,6 +94,17 @@ def _worker(app: FastAPI, database: Database, queue: PostgresJobQueue) -> Worker
             if remaining != original and remaining.covers(remaining.through_id):
                 now = clock.now()
                 await queue.enqueue_summary(ctx, summary_job(ctx, remaining, "manual", now), now)
+
+    @worker.job_handler(QUICK_EXPIRE)
+    async def expire_quick(job: Job) -> None:
+        """0007 §4.2: archive an idle quick thread, later redact it; reschedule otherwise."""
+        if job.owner_id is None:
+            raise ValueError("Quick thread jobs require a tenant")
+        ctx = background_principal(job.owner_id).tenant()
+        conversation = UUID(job.payload["conversation_id"])
+        again = await store.expire_quick(ctx, conversation, clock.now())
+        if again is not None:
+            await queue.enqueue(quick_job(ctx, conversation, again), clock.now())
 
     @worker.job_handler(SUMMARY_JOB)
     async def summarize_conversation(job: Job) -> None:
@@ -167,7 +180,7 @@ async def run_summaries(app: FastAPI, config: Settings) -> AsyncIterator[None]:
             try:
                 database = await provider.get()
                 if worker is None and database is not None and await database.schema_ready():
-                    queue = PostgresJobQueue(database, kinds=(SUMMARY_JOB,))
+                    queue = PostgresJobQueue(database, kinds=(SUMMARY_JOB, QUICK_EXPIRE))
                     discovery = PostgresSummaryDiscovery(database)
                     worker = _worker(app, database, queue)
                 if queue is not None and worker is not None and discovery is not None:

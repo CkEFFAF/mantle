@@ -2,7 +2,7 @@
 
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal, Protocol
 from uuid import UUID
 
@@ -21,7 +21,26 @@ GC = "library.gc_blobs"
 COMPACT = "document.compact"
 SNAPSHOT = "document.snapshot"
 CONVERT = "office.convert_pdf"
-LIBRARY_JOBS = (EXTRACT, PREVIEW, PURGE, GC, COMPACT, SNAPSHOT, CONVERT)
+REVISE = "library.research_revision"
+REVISION_DELAY = timedelta(seconds=30)
+LIBRARY_JOBS = (EXTRACT, PREVIEW, PURGE, GC, COMPACT, SNAPSHOT, CONVERT, REVISE)
+
+
+def revision_job(owner: UUID, row: "Document", *, followup: bool = False) -> JobDraft:
+    # During an edit burst only the first enqueue in a time bucket wins. If
+    # the worker finds a newer edit, one follow-up waits for that sequence.
+    window = int(row.updated_at.timestamp()) // int(REVISION_DELAY.total_seconds())
+    key = f"seq:{row.seq}" if followup else f"window:{window}"
+    return JobDraft(
+        "background",
+        REVISE,
+        row.updated_at + REVISION_DELAY,
+        f"{REVISE}:{owner}:{row.id}:{key}",
+        owner,
+        {"item": str(row.id)},
+    )
+
+
 type DocumentFormat = Literal["markdown", "richtext"]
 type Kind = Literal["file", "folder", "link"]
 
@@ -83,6 +102,34 @@ class Blob:
     zero_since: datetime | None
     preview: str | None = None
     extracted: bool = False
+    cached: bool = True
+    """False once only devices hold the content."""
+
+
+type FileFilter = Literal["all", "up", "chat"]
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogFile:
+    id: UUID
+    scope_id: str
+    path: str
+    version_id: UUID
+    updated_at: datetime
+    size: int
+    uploaded: bool
+    conversation_count: int
+    cached: bool = True
+    devices: list[UUID] = field(default_factory=list)
+    """The owner's devices that hold a verified copy."""
+
+
+@dataclass(frozen=True, slots=True)
+class FileCatalog:
+    files: int
+    size: int
+    attachments: int
+    items: list[CatalogFile]
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,6 +285,10 @@ class LibraryUnit(Protocol):
         self, row: Document, delta: bytes | None, event: EventDraft | None
     ) -> None: ...
     async def scope(self, scope: str) -> None: ...
+
+    async def catalog(
+        self, root: str, source: FileFilter, after: UUID | None, limit: int, search: str = ""
+    ) -> FileCatalog: ...
     async def items(
         self,
         scope: str,
@@ -255,6 +306,10 @@ class LibraryUnit(Protocol):
     async def blob(self, sha: str) -> Blob | None: ...
     async def reserve(self, row: Blob, now: datetime) -> None: ...
     async def usage(self, now: datetime) -> tuple[int, int]: ...
+
+    async def capacity(self) -> int:
+        """How much fits on the devices that keep library files, with the wanted copies."""
+
     async def upload(self, key: UUID) -> Upload: ...
     async def manifest(self, row: Upload) -> None: ...
     async def enqueue(self, draft: JobDraft, now: datetime) -> None: ...

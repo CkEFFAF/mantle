@@ -12,7 +12,7 @@ from mantle.core.tenancy import TenantContext
 
 from .protocol import UnitOfWork
 
-type ActorKind = Literal["user", "bot", "writer"]
+type ActorKind = Literal["user", "bot", "writer", "sdk", "rule", "system"]
 type Cursor = tuple[datetime, UUID]
 
 
@@ -76,6 +76,7 @@ class ActionStore(Protocol):
         actor: ActorKind | None,
         before: Cursor | None,
         limit: int,
+        research_only: bool = False,
     ) -> list[Action]: ...
 
     async def undo(

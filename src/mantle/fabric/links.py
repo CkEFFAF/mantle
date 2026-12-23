@@ -77,6 +77,8 @@ INVOKE_FEATURE = "invoke.v1"
 CALL_FEATURE = "call.v1"
 BRIEF_FEATURE = "brief.v1"
 CANCEL_OP = "invoke.cancel"
+AGENT_CANCEL_WAIT_S = 8.0
+"""How long a cancelled agent turn may take to end. Its session is opened again right after."""
 MAX_CALLS = 8
 """Tool calls a device may have in flight at once."""
 
@@ -379,10 +381,12 @@ class DeviceLinks:
                     features = features.difference({"outbox"})
                 if not {INVOKE_FEATURE, "relay.v1"} <= features:
                     features = features.difference({"relay.enroll.v1"})
+                if INVOKE_FEATURE not in features:
+                    features = features.difference({"connector.stdio.v1"})
                 if self.on_call is None or INVOKE_FEATURE not in features:
                     features = features.difference({CALL_FEATURE})
                 if CALL_FEATURE not in features or "acp" not in features:
-                    features = features.difference({BRIEF_FEATURE})
+                    features = features.difference({BRIEF_FEATURE, "duty.v1"})
                 session = _Session(wire, store, link, identity, features=features)
                 previous = self._active.get(device_id)
                 self._active[device_id] = session
@@ -399,9 +403,17 @@ class DeviceLinks:
                             for feature in (
                                 INVOKE_FEATURE,
                                 CALL_FEATURE,
+                                "duty.v1",
                                 BRIEF_FEATURE,
                                 "files.v2",
+                                "files.links.v1",
                                 "transfer.v1",
+                                "transfer.direct.v1",
+                                "system.status.v1",
+                                "agent.quota.v1",
+                                "agent.models.v1",
+                                "client.update.v1",
+                                "client.sdk.v1",
                                 "jobs.v1",
                                 "outbox",
                                 "guest.v1",
@@ -410,7 +422,9 @@ class DeviceLinks:
                                 "relay.enroll.v1",
                                 "agents.v1",
                                 "agent.patch.v1",
+                                "connector.stdio.v1",
                                 "proxy.ws.v1",
+                                "remote.v1",
                             )
                             if feature in session.features
                         ],
@@ -541,6 +555,24 @@ class DeviceLinks:
             )
         return live
 
+    def relays(self) -> list[tuple[UUID, UUID, UUID]]:
+        """Owner, device and connection of every online device that can open a relay."""
+        now = self._clock.now()
+        return [
+            (session.identity.owner_id, device, session.link.connection_id)
+            for device, session in self._active.items()
+            if "relay.v1" in session.features and session.identity.expires_at > now
+        ]
+
+    def connected(self) -> list[tuple[UUID, UUID, frozenset[str]]]:
+        """Owner, device and features of every online device."""
+        now = self._clock.now()
+        return [
+            (session.identity.owner_id, device, session.features)
+            for device, session in self._active.items()
+            if session.identity.expires_at > now
+        ]
+
     def _routed_session(self, target: RoutedDevice) -> _Session:
         session = self._active.get(target.target)
         if (
@@ -617,8 +649,19 @@ class DeviceLinks:
         if guest and "guest.v1" not in session.features:
             raise DeviceUnavailable("Guest jobs were not negotiated")
 
+        stdio = op.startswith("connector.")
+        if stdio and (
+            op not in {"connector.open", "connector.call", "connector.close"}
+            or "connector.stdio.v1" not in session.features
+            or args.get("session") != run_id.hex
+            or before_send is None
+        ):
+            raise DeviceUnavailable("Device connector unavailable")
+
         async def check_link() -> None:
-            if (lease_epoch is not None or guest or op in {"agent.patch", "relay.enroll"}) and (
+            if (
+                lease_epoch is not None or guest or stdio or op in {"agent.patch", "relay.enroll"}
+            ) and (
                 self._clock.now() >= session.identity.expires_at
                 or not await session.store.current_link(session.link)
                 or self._active.get(device_id) is not session
@@ -656,6 +699,19 @@ class DeviceLinks:
             or self._active.get(device_id) is not session
         ):
             raise DeviceUnavailable("Relay connection unavailable")
+        if op.startswith("transfer.") and (
+            "transfer.direct.v1" not in session.features
+            or self._clock.now() >= session.identity.expires_at
+            or not await session.store.current_link(session.link)
+            or self._active.get(device_id) is not session
+        ):
+            raise DeviceUnavailable("The device cannot copy directly")
+        if op == "system.status" and "system.status.v1" not in session.features:
+            raise DeviceUnavailable("The device client cannot report its status")
+        if op == "agent.quota" and "agent.quota.v1" not in session.features:
+            raise DeviceUnavailable("The device client cannot report agent quotas")
+        if op == "agent.models" and "agent.models.v1" not in session.features:
+            raise DeviceUnavailable("The device client cannot list agent models")
         if op.startswith("proxy.") and (
             "proxy.v1" not in session.features
             or (op.startswith("proxy.ws.") and "proxy.ws.v1" not in session.features)
@@ -664,6 +720,13 @@ class DeviceLinks:
             or self._active.get(device_id) is not session
         ):
             raise DeviceUnavailable("The device cannot open local web services")
+        if op.startswith("remote.") and (
+            "remote.v1" not in session.features
+            or self._clock.now() >= session.identity.expires_at
+            or not await session.store.current_link(session.link)
+            or self._active.get(device_id) is not session
+        ):
+            raise DeviceUnavailable("The device cannot open remote sessions")
         if op == "agent.run" and ("brief" in args or "fallback_brief" in args):
             if BRIEF_FEATURE not in session.features or lease_epoch is None or lease_epoch < 0:
                 raise DeviceUnavailable("The device cannot receive a session brief")
@@ -681,7 +744,7 @@ class DeviceLinks:
             run_id,
             lease_epoch if op == "agent.run" else None,
         )
-        if op != "relay.probe":
+        if op not in ("relay.probe", "system.status", "client.status", "client.sdk"):
             session.last_work = self._clock.now()
         frame_id = -1
 
@@ -693,9 +756,16 @@ class DeviceLinks:
         async def revalidate() -> None:
             # A version or link may be withdrawn while queued behind another frame.
             # Release all database transactions before writing to the socket.
+            required = (
+                {INVOKE_FEATURE, "connector.stdio.v1"}
+                if stdio
+                else {INVOKE_FEATURE, CALL_FEATURE, "acp", "duty.v1"}
+                if op == "agent.run" and args.get("duty") is True
+                else {"files.v2", "transfer.v1"}
+            )
             async with asyncio.timeout(5):
                 if (
-                    not {"files.v2", "transfer.v1"}.issubset(session.features)
+                    not required.issubset(session.features)
                     or not await session.store.current_link(session.link)
                     or self._clock.now() >= session.identity.expires_at
                     or self._active.get(device_id) is not session
@@ -703,6 +773,8 @@ class DeviceLinks:
                     raise DeviceUnavailable("The transfer connection changed")
                 if before_send is not None:
                     await before_send()
+                if stdio:
+                    await check_link()
 
         try:
             await session.wire.send(
@@ -724,6 +796,8 @@ class DeviceLinks:
             pending.stop_calls()
             if frame_id >= 0:
                 await self._cancel(session, frame_id, run_id)
+                if op == "agent.run":
+                    await asyncio.wait({pending.result}, timeout=AGENT_CANCEL_WAIT_S)
             raise
         finally:
             session.pending.pop(frame_id, None)

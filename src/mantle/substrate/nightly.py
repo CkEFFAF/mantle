@@ -14,11 +14,22 @@ from .events import PostgresEventLog
 from .events_protocol import EventActor, EventDraft
 from .jobs import PostgresJobQueue
 from .memory import _item
+from .memory_access_record import record_access
 from .memory_lineage import snapshot
+from .memory_policy import policy_for_work
 from .memory_writer import _EXPIRE_QUESTIONS
-from .nightly_protocol import PAGE, Decide, Night, Signals, archive_episode, transition
+from .nightly_protocol import (
+    PAGE,
+    Decide,
+    Night,
+    Signals,
+    archive_episode,
+    observation_decay,
+    transition,
+)
 from .protocol import Owner
 from .registry import tenant_query
+from .tasks_protocol import MACHINE_PROMPTS
 
 _BEGIN = """
     INSERT INTO public.memory_nights (owner_kind,owner_id,local_day,started_at,phase)
@@ -48,9 +59,28 @@ _ITEMS = """
       WHERE reversal.owner_id=m.owner_id AND reversal.memory_id=m.id
         AND reversal.op='undo' AND reversal.after->>'version'=m.version::text
         AND original.actor->>'kind'='maintenance' LIMIT 1
-    ) AS reverted
+    ) AS reverted, m.status='active' AND m.tier='confirmed' AND m.provenance->>'kind'='provider'
+      AND COALESCE((
+        -- Every message the writer relied on, for the change that produced this text.
+        -- One the user wrote, or one that can no longer be read, keeps the confirmation.
+        SELECT bool_or(machine) AND bool_and(machine OR role IS NOT DISTINCT FROM 'assistant')
+        FROM (
+          SELECT msg.role::text AS role, COALESCE(t.created_by->>'message_id'=msg.id::text
+            AND t.created_by->>'source'=ANY($6::text[]),false) AS machine
+          FROM public.memory_lineage l
+          CROSS JOIN LATERAL jsonb_array_elements(l.evidence) cited
+          LEFT JOIN public.messages msg ON msg.owner_id=l.owner_id AND msg.owner_kind=l.owner_kind
+            AND msg.id=(cited->>'message_id')::uuid AND msg.status='complete'
+          LEFT JOIN public.tasks t ON t.owner_id=msg.owner_id AND t.owner_kind=msg.owner_kind
+            AND t.id=msg.task_id
+          WHERE l.owner_id=m.owner_id AND l.owner_kind=m.owner_kind AND l.undone_by IS NULL
+            AND l.actor->>'kind'='writer' AND (l.memory_id=m.id OR (l.episode_id=m.episode_id
+              AND l.after->'replacement'->>'id'=m.id::text))
+        ) support
+      ),false) AS machine_confirmed
     FROM public.memory_items m
     WHERE m.owner_kind='user' AND m.owner_id=$1 AND ($2::uuid IS NULL OR m.id>$2)
+      AND m.kind <> 'knowledge'
     ORDER BY m.id LIMIT $3 FOR UPDATE OF m
 """
 # Only independent episodes supporting the current assertion count. The same
@@ -77,6 +107,7 @@ _NEIGHBOURS = """
             AND k.owner_id=$1 AND k.owner_kind='user'
             AND k.id<m.id AND k.scope_id=m.scope_id AND k.status='active'
             AND k.kind=m.kind AND k.tier=m.tier AND k.trust=m.trust
+            AND k.sensitivity=m.sensitivity AND k.readers IS NOT DISTINCT FROM m.readers
             AND k.authority_bot_id IS NOT DISTINCT FROM m.authority_bot_id
             AND k.valid_until IS NOT DISTINCT FROM m.valid_until AND k.feedback>=0
             AND NOT k.provenance ? 'import_job_id'
@@ -93,6 +124,7 @@ _NEIGHBOURS = """
         AND k.owner_id=$1 AND k.owner_kind='user'
         AND k.id<m.id AND k.scope_id=m.scope_id AND k.status='active'
         AND k.kind=m.kind AND k.tier=m.tier AND k.trust=m.trust
+            AND k.sensitivity=m.sensitivity AND k.readers IS NOT DISTINCT FROM m.readers
         AND k.authority_bot_id IS NOT DISTINCT FROM m.authority_bot_id
         AND k.valid_until IS NOT DISTINCT FROM m.valid_until AND k.feedback>=0
         AND NOT k.provenance ? 'import_job_id'
@@ -111,7 +143,8 @@ _NEIGHBOURS = """
 _APPLY = """
     WITH edited AS (
         UPDATE public.memory_items SET status=$3,tier=$4,importance=$5,superseded_by=$6,
-          nightly_demoted=nightly_demoted OR $7::text='demote',version=version+1,updated_at=$8
+          nightly_demoted=nightly_demoted OR ($7::text='demote' AND tier=$4),
+          version=version+1,updated_at=$8
         WHERE owner_id=$1 AND owner_kind='user' AND id=$2
         RETURNING owner_kind,owner_id,id,episode_id
     )
@@ -133,6 +166,17 @@ _PURGE = """
     WHERE owner_id=$1 AND owner_kind='user' AND id=ANY($2::uuid[]) AND status='deleted'
       AND updated_at <= $3 AND updated_at <= statement_timestamp()-interval '30 days'
     RETURNING id
+"""
+_PURGE_ONLY = """
+    WITH due AS (
+      SELECT id FROM public.memory_items
+      WHERE owner_id=$1 AND owner_kind='user' AND status='deleted' AND content='[deleted]'
+        AND updated_at <= $2 AND updated_at <= statement_timestamp()-interval '30 days'
+      ORDER BY id LIMIT $3 FOR UPDATE
+    )
+    DELETE FROM public.memory_items m USING due
+    WHERE m.owner_id=$1 AND m.owner_kind='user' AND m.id=due.id
+    RETURNING m.id
 """
 _EPISODES = """
     SELECT e.id,e.status,e.created_at,e.last_used_at,EXISTS(
@@ -170,6 +214,17 @@ class PostgresNightStore:
         night.check(ctx)
         async with self.db.unit_of_work(ctx) as unit:
             conn = unit.connection_for(self.db, ctx)
+            policy = await policy_for_work(conn, ctx.user_id)
+            if night.hour != policy.maintenance_hour:
+                return True
+            if night.hour is None:
+                # Turning off automatic editing leaves the existing forget-retention rule active.
+                purged = await conn.fetch(_PURGE_ONLY, ctx.user_id, now - timedelta(days=30), PAGE)
+                if purged:
+                    await record_access(
+                        conn, ctx, now, "forget", tuple(r["id"] for r in purged), system=True
+                    )
+                return len(purged) < PAGE
             await conn.execute(_BEGIN, ctx.user_id, night.day, now)
             row = await conn.fetchrow(_LOCK, ctx.user_id)
             assert row
@@ -184,7 +239,16 @@ class PostgresNightStore:
             totals: Counter[str] = Counter(row["totals"] if same else {})
             if phase == "items":
                 after = await self._items(
-                    ctx, unit, night, after, cutoff, now, decide, model, totals
+                    ctx,
+                    unit,
+                    night,
+                    after,
+                    cutoff,
+                    now,
+                    decide,
+                    model,
+                    totals,
+                    policy.decay_observations,
                 )
                 if after is None:
                     phase = "episodes"
@@ -216,10 +280,17 @@ class PostgresNightStore:
         decide: Decide,
         model: str | None,
         totals: Counter[str],
+        decay_observations: bool,
     ) -> UUID | None:
         conn = unit.connection_for(self.db, ctx)
         rows = await conn.fetch(
-            _ITEMS, ctx.user_id, after, PAGE, cutoff - timedelta(days=14), model
+            _ITEMS,
+            ctx.user_id,
+            after,
+            PAGE,
+            cutoff - timedelta(days=14),
+            model,
+            list(MACHINE_PROMPTS),
         )
         candidates = [r["id"] for r in rows if r["status"] == "active" and r["tier"] != "confirmed"]
         evidence = (
@@ -241,7 +312,10 @@ class PostgresNightStore:
                 episodes=evidence.get(item.id, 0),
                 pending_question=row["pending"],
                 reverted=row["reverted"],
+                decay_observation=decay_observations,
+                machine_confirmed=row["machine_confirmed"],
             )
+            signals = replace(signals, decay_observation=observation_decay(item, signals, cutoff))
             action = decide(item, signals, cutoff)
             proposed.append((item, signals, action, row["embedded"]))
             if (
@@ -306,9 +380,14 @@ class PostgresNightStore:
                 totals["reembed"] += 1
         if edits:
             await conn.executemany(_APPLY, edits)
+            await record_access(conn, ctx, now, "edit", tuple(row[1] for row in edits), system=True)
             await record_maintenance(self.db, conn, ctx, actions, now)
         if purge:
             deleted = await conn.fetch(_PURGE, ctx.user_id, purge, cutoff - timedelta(days=30))
+            if deleted:
+                await record_access(
+                    conn, ctx, now, "forget", tuple(r["id"] for r in deleted), system=True
+                )
             totals["purge"] += len(deleted)
         return rows[-1]["id"] if len(rows) == PAGE else None
 

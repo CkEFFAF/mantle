@@ -8,9 +8,10 @@ export type Provider = components['schemas']['AccountReply']
 export type Model = components['schemas']['ModelReply']
 export type Adapter = components['schemas']['Adapter']
 export const adapters = ['openai_compat', 'openai', 'deepseek', 'opencode_go', 'anthropic'] as const satisfies Adapter[]
+export type ChatAdapter = (typeof adapters)[number]
 export const providerNames: Record<Adapter, string> = {
   openai_compat: 'OpenAI-compatible', openai: 'OpenAI', deepseek: 'DeepSeek',
-  opencode_go: 'OpenCode Go', anthropic: 'Anthropic',
+  opencode_go: 'OpenCode Go', anthropic: 'Anthropic', cloudflare: 'Cloudflare',
 }
 
 export const providerQuery = (user: string) => queryOptions({

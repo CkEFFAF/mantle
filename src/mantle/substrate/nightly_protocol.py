@@ -17,12 +17,14 @@ EXPIRE_QUESTIONS = "memory.expire_questions"
 PAGE = 200
 type Action = Literal["expire", "archive", "promote", "demote", "supersede", "purge"]
 type Phase = Literal["items", "episodes", "done"]
+type MaintenanceHour = Literal[3, 5] | None
 
 
 @dataclass(frozen=True, slots=True)
 class Night:
     owner: UUID
     day: date
+    hour: MaintenanceHour = 3
 
     def check(self, ctx: TenantContext) -> None:
         if self.owner != ctx.user_id:
@@ -30,11 +32,26 @@ class Night:
 
     def jobs(self, when: datetime) -> tuple[JobDraft, ...]:
         day = self.day.isoformat()
-        return tuple(
+        choice = "off" if self.hour is None else str(self.hour)
+        suffix = "" if self.hour == 3 else f":{choice}"
+        payload = {"day": day} if self.hour == 3 else {"day": day, "maintenance_hour": choice}
+        return (
             JobDraft(
-                "background", kind, when, f"{kind}:{self.owner}:{day}", self.owner, {"day": day}
-            )
-            for kind in (NIGHTLY, EXPIRE_QUESTIONS)
+                "background",
+                NIGHTLY,
+                when,
+                f"{NIGHTLY}:{self.owner}:{day}{suffix}",
+                self.owner,
+                payload,
+            ),
+            JobDraft(
+                "background",
+                EXPIRE_QUESTIONS,
+                when,
+                f"{EXPIRE_QUESTIONS}:{self.owner}:{day}",
+                self.owner,
+                {"day": day},
+            ),
         )
 
     def embed(self, object_id: UUID, episode: bool, now: datetime) -> JobDraft:
@@ -59,6 +76,21 @@ class Signals:
     successor: UUID | None = None
     pending_question: bool = False
     reverted: str | None = None
+    decay_observation: bool = False
+    machine_confirmed: bool = False
+    """Marked as confirmed by the user on the strength of a message the system wrote."""
+
+
+def observation_decay(item: MemoryItem, signals: Signals, now: datetime) -> bool:
+    last = max(item.created_at, item.statement_at or item.created_at)
+    return (
+        signals.decay_observation
+        and item.tier == "observed"
+        and item.last_used_at is None
+        and not signals.used
+        and signals.episodes < 2
+        and last <= now - timedelta(days=30)
+    )
 
 
 type Decide = Callable[[MemoryItem, Signals, datetime], Action | None]
@@ -74,6 +106,10 @@ def transition(item: MemoryItem, action: Action, signals: Signals, now: datetime
         case "promote":
             return replace(item, tier="observed")
         case "demote":
+            if signals.machine_confirmed:
+                return replace(item, tier="observed")
+            if observation_decay(item, signals, now):
+                return replace(item, tier="tentative")
             return replace(item, importance=item.importance / 2)
         case "supersede":
             return replace(item, status="superseded", superseded_by=signals.successor)

@@ -3,10 +3,11 @@ import type { components } from '../../api/schema'
 export type Hit = components['schemas']['SearchHit']
 export type Kind = Hit['kind']
 export const commands = ['newConversation', 'newBot', 'workspace', 'library', 'documents', 'records', 'tasks', 'inbox', 'actions', 'templates',
-  'memory', 'devices', 'usage', 'experiments', 'settings'] as const
+  'memory', 'devices', 'usage', 'experiments', 'settings', 'createProject', 'examples', 'automation',
+  'workflows', 'network', 'importHistory', 'providers', 'models', 'channels', 'git', 'research', 'learning', 'daily', 'experimentSetup', 'importMaterial', 'connectors', 'admin', 'inspect', 'agents', 'preferences'] as const
 export type Command = (typeof commands)[number]
 export type Names = Record<Command, string>
-const actions = new Set<Command>(['newConversation', 'newBot'])
+const actions = new Set<Command>(['newConversation', 'newBot', 'createProject', 'experimentSetup', 'importMaterial'])
 const modes: Record<string, Kind[]> = { '@': ['bot', 'user'], '#': ['task'], '/': ['file'] }
 export const prefixes = ['>', '@', '#', '/'] as const
 

@@ -3,7 +3,7 @@
 import base64
 import hashlib
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import suppress
 from datetime import datetime
 from pathlib import PurePosixPath, PureWindowsPath
@@ -126,6 +126,8 @@ class DeviceFileEntry(_Result):
     kind: Literal["dir", "file", "other"]
     size: int = Field(ge=0, le=2**63 - 1)
     mtime: FiniteFloat = Field(ge=-62135596800, le=253402300799)
+    target: FilePath | None = None
+    """Where a link leads. Open this path: one that runs through a link is refused."""
 
     @field_validator("name")
     @classmethod
@@ -192,6 +194,23 @@ def _same(actual: str, expected: str) -> None:
         raise malformed() from None
 
 
+def byte_range(header: str | None, size: int) -> tuple[int, int] | None:
+    """The one ``start, end`` (exclusive) a ``Range`` header asks for, or ``None`` for all of it."""
+    asked = re.fullmatch(r"bytes=(\d{0,18})-(\d{0,18})", (header or "").strip())
+    if asked is None or asked.groups() == ("", ""):
+        return None
+    first, last = asked.groups()
+    if not first:
+        start, end = max(0, size - int(last)), size
+    else:
+        start, end = int(first), min(size, int(last) + 1) if last else size
+    if start >= end:
+        raise MantleError(
+            ErrorCode.RANGE_NOT_SATISFIABLE, "Offset past end of file", status_code=416
+        )
+    return start, end
+
+
 class DeviceFileService:
     def __init__(self, call: Call) -> None:
         self.call = call
@@ -202,6 +221,12 @@ class DeviceFileService:
             await self.call("files.list", {"path": path, "cursor": cursor, "limit": limit}),
         )
         _same(page.path, path)
+        try:
+            for item in page.entries:
+                if item.target is not None and ".." in _absolute(item.target).parts:
+                    raise ValueError
+        except ValueError:
+            raise malformed() from None
         names = [item.name for item in page.entries]
         if (
             len(names) > limit
@@ -278,6 +303,15 @@ class DeviceFileService:
         if size is None or version is None:
             raise malformed()
         return bytes(data), size, version
+
+    async def stream(self, path: str, start: int, end: int, version: str) -> AsyncIterator[bytes]:
+        """One pinned version, piece by piece. A change on the device breaks the stream off."""
+        while start < end:
+            data, _, _ = await self.read(path, start, min(CHUNK, end - start), version)
+            if not data:
+                raise changed()
+            start += len(data)
+            yield data
 
     async def write(
         self, path: str, base_hash: str, content: bytes, transfer: UUID, *, restart: bool = False

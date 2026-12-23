@@ -41,6 +41,7 @@ def _item(row: asyncpg.Record) -> Transfer:
         row["dest"].get("resolved", False),
         row["source_item"],
         row["source_version"],
+        row["route"],
     )
 
 
@@ -99,7 +100,7 @@ class PostgresTransferStore:
                 """
                 INSERT INTO public.transfers(owner_kind,owner_id,id,source_device,dest_device,source,dest,on_conflict,
                     chunk_size,created_at,updated_at,status,revision,bytes_done,route,source_item,source_version)
-                VALUES('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$9,'running',0,0,'via_server',$10,$11)
+                VALUES('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$9,'running',0,0,$12,$10,$11)
                 ON CONFLICT(owner_id,id) DO NOTHING
                 RETURNING id, pg_catalog.pg_notify('mantle_transfers', owner_id::text)
             """,
@@ -118,6 +119,7 @@ class PostgresTransferStore:
                 item.created_at,
                 item.source_item,
                 item.source_version,
+                item.route,
             ):
                 raise TransferConflict
 
@@ -163,22 +165,23 @@ class PostgresTransferStore:
                 await conn.execute(
                     "DELETE FROM public.transfer_chunks WHERE transfer_id=$1", item.id
                 )
-            if request.chunk:
+            if received := request.chunks or ((request.chunk,) if request.chunk else ()):
                 await conn.execute(
                     """
                     INSERT INTO public.transfer_chunks(owner_kind,owner_id,transfer_id,chunk_index,sha256,verified_at)
-                    VALUES('user',$1,$2,$3,$4,$5)
+                    SELECT 'user',$1,$2,$3::int + part.n - 1,part.sha256,$5
+                    FROM unnest($4::text[]) WITH ORDINALITY AS part(sha256,n)
                 """,
                     ctx.user_id,
                     item.id,
                     item.bytes_done // item.chunk_size,
-                    request.chunk,
+                    list(received),
                     now,
                 )
             await conn.execute(
                 """
                UPDATE public.transfers SET status=$2,revision=$3,size=$4,bytes_done=$5,content_hash=$6,
-                 manifest_sha256=$7,error_code=$8,updated_at=$9,dest=$10 WHERE id=$1
+                 manifest_sha256=$7,error_code=$8,updated_at=$9,dest=$10,route=$11 WHERE id=$1
                RETURNING pg_catalog.pg_notify('mantle_transfers', owner_id::text)
             """,
                 item.id,
@@ -195,5 +198,6 @@ class PostgresTransferStore:
                     "path": updated.dest_path,
                     "resolved": updated.dest_resolved,
                 },
+                updated.route,
             )
             return updated

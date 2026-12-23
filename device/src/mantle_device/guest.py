@@ -7,7 +7,9 @@ from contextlib import suppress
 from uuid import UUID
 
 from .agents.sandbox import supported
+from .features import GUEST_IMAGE_ENV
 from .files import OperationError
+from .quiet import NO_WINDOW
 
 MAX_INPUT = 16384
 MAX_OUTPUT = 32768
@@ -15,7 +17,7 @@ MAX_TIME = 300
 
 
 def image() -> str | None:
-    selected = os.environ.get("MANTLE_GUEST_IMAGE", "")
+    selected = os.environ.get(GUEST_IMAGE_ENV, "")
     return selected if selected and supported([selected]) else None
 
 
@@ -50,6 +52,7 @@ async def _control(*args: str) -> bool:
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
+        creationflags=NO_WINDOW,
     )
     try:
         return await asyncio.wait_for(process.wait(), 5) == 0
@@ -86,6 +89,7 @@ async def _image_ok(selected: str) -> bool:
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
+        creationflags=NO_WINDOW,
     )
     try:
         output, _ = await asyncio.wait_for(check.communicate(), 5)
@@ -111,6 +115,7 @@ async def _absent(name: str) -> bool:
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
+        creationflags=NO_WINDOW,
     )
     try:
         output, _ = await asyncio.wait_for(check.communicate(), 5)
@@ -177,6 +182,7 @@ class GuestJobs:
                         stdin=asyncio.subprocess.PIPE,
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.DEVNULL,
+                        creationflags=NO_WINDOW,
                     )
                 )
                 process = await asyncio.shield(starting)

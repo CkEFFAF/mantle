@@ -116,8 +116,35 @@ class CellSelection(Strict):
         return self
 
 
+class ImageSelection(Strict):
+    """A rectangle of a picture, as parts of its width and height."""
+
+    kind: Literal["image"]
+    x: float = Field(ge=0, lt=1)
+    y: float = Field(ge=0, lt=1)
+    width: float = Field(gt=0, le=1)
+    height: float = Field(gt=0, le=1)
+
+    @model_validator(mode="after")
+    def inside(self) -> Self:
+        if self.x + self.width > 1.000001 or self.y + self.height > 1.000001:
+            raise ValueError("Outside the picture")
+        return self
+
+
+class ExcerptSelection(Strict):
+    """Words of a Word or PowerPoint file as the reader sees them. The server cannot check
+    them against the file, so an excerpt never carries a replacement it could apply."""
+
+    kind: Literal["excerpt"]
+    quote: str = Field(min_length=1, max_length=2048, pattern=r"^[^\x00]+$")
+    nth: int = Field(default=0, ge=0, le=100000)
+    slide: int | None = Field(default=None, ge=1, le=100000)
+
+
 type Selection = Annotated[
-    TextSelection | YSelection | PdfSelection | CellSelection, Field(discriminator="kind")
+    TextSelection | YSelection | PdfSelection | CellSelection | ImageSelection | ExcerptSelection,
+    Field(discriminator="kind"),
 ]
 
 
@@ -202,8 +229,8 @@ class Source:
     def capture(self, selection: Selection) -> JsonObject:
         if self.kind != selection.kind:
             raise Invalid
-        if isinstance(selection, (PdfSelection, CellSelection)):
-            return selection.model_dump(mode="json")
+        if isinstance(selection, (PdfSelection, CellSelection, ImageSelection, ExcerptSelection)):
+            return selection.model_dump(mode="json", exclude_none=True)
         start = selection.start
         text = self.text
         if text is None:
@@ -241,7 +268,7 @@ class Source:
             raise Missing
         if row.anchor.get("kind") != self.kind:
             return None
-        if row.anchor.get("kind") in ("pdf", "cells"):
+        if row.anchor.get("kind") in ("pdf", "cells", "image", "excerpt"):
             original = TARGET.validate_python(row.target)
             if isinstance(original, DeviceTarget) and isinstance(self.target, DeviceTarget):
                 return Match(0, 0, 0) if original.content_hash == self.target.content_hash else None
@@ -280,24 +307,17 @@ def _kind(name: str, head: bytes) -> str:
     zipfile = head.startswith(b"PK\x03\x04")
     if ext == "pdf" or pdf:
         return "pdf" if pdf and ext == "pdf" else "unsupported"
-    if ext == "xlsx" or zipfile:
-        return "cells" if zipfile and ext == "xlsx" else "unsupported"
+    if ext in {"docx", "docm", "pptx", "pptm"}:
+        return "excerpt" if zipfile else "unsupported"
+    if ext in {"png", "jpg", "jpeg", "bmp", "gif", "avif", "webp"}:
+        return "image" if head else "unsupported"
+    if ext in {"xlsx", "xlsm"} or zipfile:
+        return "cells" if zipfile and ext in {"xlsx", "xlsm"} else "unsupported"
     if ext in {"csv", "tsv"}:
         return "cells" if b"\x00" not in head else "unsupported"
-    if ext in {
-        "png",
-        "jpg",
-        "jpeg",
-        "bmp",
-        "gif",
-        "avif",
-        "webp",
-        "ipynb",
-        "docx",
-        "pptx",
-        "xls",
-        "doc",
-    }:
+    if ext == "ipynb":
+        return "excerpt"
+    if ext in {"xls", "doc", "ppt"}:
         return "unsupported"
     return "text"
 
@@ -396,7 +416,7 @@ class Sources:
         if not blob:
             raise Conflict
         now = self.lib.clock.now()
-        if not blob.refcount and (await tx.usage(now))[0] + blob.size > self.lib.quota:
+        if not blob.refcount and await self.lib.full(tx, (await tx.usage(now))[0] + blob.size):
             raise QuotaExceeded
         await self.lib._revision(
             tx, replace(item, version=item.version + 1, updated_at=now), blob, "comment.accepted"

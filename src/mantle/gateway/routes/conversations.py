@@ -1,6 +1,8 @@
 """Conversations and messages (M2-16, m20)."""
 
 import asyncio
+from contextlib import suppress
+from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Literal, NoReturn, cast
 from uuid import UUID
@@ -8,14 +10,18 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
+from mantle.convo.activity import ActivityKind, activity_of
 from mantle.convo.summaries import summary_job
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation, covers
 from mantle.core.principal import PrincipalKind
-from mantle.core.protocol import Clock, IdSource
+from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.tenancy import TenantContext
 from mantle.core.trust import content_trust, recorded_origin
+from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.conversations_protocol import (
+    NEW_TOPIC,
     USER_BLOCKS,
     Conversation,
     ConversationArchived,
@@ -33,14 +39,18 @@ from mantle.substrate.conversations_protocol import (
     validate_content,
 )
 from mantle.substrate.database import Database
+from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.evaluations import capture_repeat
 from mantle.substrate.evaluations_protocol import repeated_statement
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs import PostgresJobQueue
-from mantle.substrate.jobs_protocol import JobDraft
-from mantle.substrate.memory_writer_protocol import MemoryAnswer
+from mantle.substrate.memory_writer_protocol import LineageOperation, MemoryAnswer
 from mantle.substrate.protocol import UnitOfWork
-from mantle.substrate.tasks_protocol import TaskConflict
+from mantle.substrate.rooms import PostgresRoomStore
+from mantle.substrate.rooms_protocol import RoomNotFound, host_of, read_members
+from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.tasks_protocol import TaskConflict, TaskFilter, TaskStatus, WaitingOn
+from mantle.substrate.triggers import PostgresTriggerStore
 
 from ..authentication import (
     BrowserPrincipal,
@@ -51,7 +61,7 @@ from ..authentication import (
 )
 from ..idempotency import IdempotentRequest, WriteResponse
 from ..memory_writes import memory_writer_store
-from ..supervision import ROUTE_MESSAGE, supervisor
+from ..supervision import route_job, supervisor, tenant_of
 
 router = APIRouter(tags=["conversations"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -79,9 +89,14 @@ class ConversationReply(BaseModel):
     bot_ids: list[UUID]
     archived_at: datetime | None
     last_message_at: datetime | None
+    latest: str | None = None
+    """The start of the newest message, in lists."""
     version: int
     created_at: datetime
     updated_at: datetime
+    shared: bool = False
+    """Whether other accounts are in this chat (m20 §4.1)."""
+    people: int = 1
 
 
 class MessageReply(BaseModel):
@@ -99,6 +114,52 @@ class MessageReply(BaseModel):
     trust: Literal["trusted", "internal", "untrusted"]
     provenance: dict[str, JsonValue] = Field(default_factory=dict)
     edited_at: datetime | None
+    created_at: datetime
+    author_name: str | None = None
+    """Who wrote a message that came from another account."""
+    author_of: str | None = None
+    """The account that person or bot belongs to."""
+
+
+class ActivityReply(BaseModel):
+    """Work in the chat that the user did not ask for in a message (0015 §5)."""
+
+    task_id: UUID
+    kind: ActivityKind
+    bot_id: UUID
+    from_bot_id: UUID | None
+    message_id: UUID | None
+    title: str
+    detail: str
+    status: TaskStatus
+    waiting_on: WaitingOn | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ChatWorkReply(BaseModel):
+    """What a bot is doing in the chat, and the messages it has not read yet (0017 §5)."""
+
+    task_id: UUID
+    bot_id: UUID
+    title: str
+    status: TaskStatus
+    waiting_on: WaitingOn | None
+    run_id: UUID | None
+    unread: list[UUID]
+
+
+class WrittenMemoryReply(BaseModel):
+    """A memory learned in the chat, without its text (0016 §5)."""
+
+    id: UUID
+    memory_id: UUID
+    operation: LineageOperation
+    source: str
+    bot_id: UUID | None
+    by_bot_id: UUID | None
+    personal: bool
+    undone: bool
     created_at: datetime
 
 
@@ -122,9 +183,10 @@ class SummaryRequestReply(BaseModel):
 class CreateConversation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["direct", "project"] = "direct"
+    kind: Literal["direct", "project", "group", "quick"] = "direct"
     scope_id: ScopeId | None = None
-    """A project's scope for project channels; direct chats live in the user root."""
+    """A project's scope for project channels; direct chats live in the user root. A quick
+    thread (0007 §4.2) lives in either; it is hidden from lists and expires unless kept."""
     title: Title | None = None
     bot_ids: list[UUID] = Field(default_factory=list, max_length=20)
 
@@ -145,6 +207,8 @@ class PostMessage(BaseModel):
     reply_to: UUID | None = None
     thread_id: UUID | None = None
     task_id: UUID | None = None
+    new_topic: bool = False
+    """Start something separate instead of adding to the work under way."""
 
 
 class EditMessage(BaseModel):
@@ -168,10 +232,17 @@ def conversation_reply(conversation: Conversation) -> ConversationReply:
         bot_ids=conversation.bot_ids,
         archived_at=conversation.archived_at,
         last_message_at=conversation.last_message_at,
+        latest=conversation.latest,
         version=conversation.version,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
+        shared=conversation.shared,
+        people=max(1, sum(m.get("left_at") is None for m in conversation.members)),
     )
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
 
 
 def message_reply(message: Message) -> MessageReply:
@@ -191,6 +262,8 @@ def message_reply(message: Message) -> MessageReply:
         provenance=recorded_origin(message.provenance, f"message:{message.id}"),
         edited_at=message.edited_at,
         created_at=message.created_at,
+        author_name=_text(message.provenance.get("author_name")),
+        author_of=_text(message.provenance.get("author_of")),
     )
 
 
@@ -207,7 +280,10 @@ def _invalid(message: str) -> NoReturn:
 class Found:
     def __init__(self, database: Database, clock: Clock, ids: IdSource) -> None:
         self.database = database
-        self.store = PostgresConversationStore(database, PostgresEventLog(database, clock))
+        events = PostgresEventLog(database, clock)
+        self.store = PostgresConversationStore(database, events)
+        self.rooms = PostgresRoomStore(database, events, tenant_of)
+        self.bots = PostgresBotStore(database, events)
         self.jobs = PostgresJobQueue(database)
         self.clock = clock
         self.ids = ids
@@ -265,10 +341,16 @@ async def create_conversation(
     body: CreateConversation, principal: BrowserPrincipal, stores: Stores
 ) -> ConversationReply:
     tenant = principal.tenant()
-    if (body.kind == "project") != (body.scope_id is not None):
+    if body.kind in ("direct", "project") and (body.kind == "project") != (
+        body.scope_id is not None
+    ):
         _invalid("Project channels name their project scope; direct chats do not")
     scope = body.scope_id or f"user:{tenant.user_id}"
-    if body.kind == "project" and not scope.rsplit("/", 1)[-1].startswith("project:"):
+    if (
+        body.kind != "direct"
+        and body.scope_id
+        and not scope.rsplit("/", 1)[-1].startswith("project:")
+    ):
         _invalid("A project channel needs a project scope")
     draft = ConversationDraft(stores.ids(), body.kind, scope, body.title, tuple(body.bot_ids))
     try:
@@ -276,6 +358,18 @@ async def create_conversation(
     except ConversationNotFound:
         _not_found()
     return conversation_reply(conversation)
+
+
+@router.post("/v1/conversations/{conversation_id}/keep", openapi_extra=_READ, responses=_ERRORS)
+async def keep_conversation(
+    conversation_id: UUID, principal: BrowserPrincipal, stores: Stores
+) -> ConversationReply:
+    """Keep a quick thread as a normal chat, with its messages (0007 §4.2)."""
+    try:
+        kept = await stores.store.keep(principal.tenant(), conversation_id, stores.clock.now())
+    except ConversationNotFound:
+        _not_found()
+    return conversation_reply(kept)
 
 
 @router.get("/v1/conversations/{conversation_id}", openapi_extra=_READ, responses=_ERRORS)
@@ -293,8 +387,12 @@ async def update_conversation(
     conversation_id: UUID, body: UpdateConversation, principal: BrowserPrincipal, stores: Stores
 ) -> ConversationReply:
     tenant = principal.tenant()
-    if await stores.store.get(tenant, conversation_id) is None:
+    before = await stores.store.get(tenant, conversation_id)
+    if before is None:
         _not_found()
+    host = host_of(read_members(before.members))
+    if body.title is not None and host is not None and host.user_id != tenant.user_id:
+        _invalid("Only the host can rename a shared chat")
     changes = ConversationChanges(
         body.title, None if body.bot_ids is None else tuple(body.bot_ids), body.archived
     )
@@ -311,6 +409,12 @@ async def update_conversation(
         ) from None
     except ConversationNotFound:
         _not_found()
+    if conversation.members:
+        with suppress(RoomNotFound):  # The caller left; their copy is an ordinary chat.
+            await stores.rooms.publish(
+                tenant, conversation_id, stores.clock.now(), reopen=body.archived is False
+            )
+            conversation = await stores.store.get(tenant, conversation_id) or conversation
     return conversation_reply(conversation)
 
 
@@ -327,7 +431,9 @@ async def list_messages(
     response.headers["Cache-Control"] = "no-store"
     tenant = principal.tenant()
     conversation = await stores.store.get(tenant, conversation_id)
-    if conversation is None:
+    if conversation is None or (
+        conversation.kind == "quick" and principal.kind is not PrincipalKind.SESSION
+    ):
         _not_found()
     await authorize_scope(
         request, principal, GrantOperation.CONVERSATIONS_READ, conversation.scope_id
@@ -367,6 +473,121 @@ async def list_messages(
     return replies
 
 
+@router.get(
+    "/v1/conversations/{conversation_id}/activity",
+    response_model=list[ActivityReply],
+    openapi_extra=_READ,
+    responses=_ERRORS,
+)
+async def list_activity(
+    conversation_id: UUID,
+    response: Response,
+    principal: CurrentPrincipal,
+    stores: Stores,
+) -> list[ActivityReply]:
+    """Newest first. Browser sessions only: it shows task text and trigger names."""
+    response.headers["Cache-Control"] = "no-store"
+    tenant = principal.tenant()
+    if (
+        principal.kind is not PrincipalKind.SESSION
+        or await stores.store.get(tenant, conversation_id) is None
+    ):
+        _not_found()
+    events = PostgresEventLog(stores.database, stores.clock)
+    tasks = await PostgresTaskStore(stores.database, events).list_tasks(
+        tenant, TaskFilter(conversation_id=conversation_id), limit=100
+    )
+    triggers = {}
+    if any(task.trigger_id for task in tasks):
+        found = await PostgresTriggerStore(stores.database, events).list_triggers(tenant)
+        triggers = {item.id: (item.kind, item.name) for item in found}
+    rows = [activity_of(task, triggers) for task in tasks]
+    return [ActivityReply(**asdict(row)) for row in rows if row is not None]
+
+
+@router.get(
+    "/v1/conversations/{conversation_id}/work",
+    response_model=list[ChatWorkReply],
+    openapi_extra=_READ,
+    responses=_ERRORS,
+)
+async def list_work(
+    conversation_id: UUID, response: Response, principal: CurrentPrincipal, stores: Stores
+) -> list[ChatWorkReply]:
+    """Unfinished work, oldest first. Browser sessions only, like the activity."""
+    response.headers["Cache-Control"] = "no-store"
+    tenant = principal.tenant()
+    if (
+        principal.kind is not PrincipalKind.SESSION
+        or await stores.store.get(tenant, conversation_id) is None
+    ):
+        _not_found()
+    events = PostgresEventLog(stores.database, stores.clock)
+    rows = await PostgresTaskStore(stores.database, events).work_in(tenant, conversation_id)
+    return [
+        ChatWorkReply(
+            task_id=row.task.id,
+            bot_id=row.task.bot_id,
+            title=row.task.title,
+            status=row.task.status,
+            waiting_on=row.task.waiting_on,
+            run_id=row.run_id,
+            unread=list(row.unread),
+        )
+        for row in rows
+    ]
+
+
+@router.get(
+    "/v1/conversations/{conversation_id}/memories",
+    response_model=list[WrittenMemoryReply],
+    openapi_extra=_READ,
+    responses=_ERRORS,
+)
+async def list_written_memories(
+    conversation_id: UUID,
+    request: Request,
+    response: Response,
+    principal: CurrentPrincipal,
+    stores: Stores,
+) -> list[WrittenMemoryReply]:
+    """Newest first. Browser sessions only. The text is read, and audited, per memory."""
+    response.headers["Cache-Control"] = "no-store"
+    tenant = principal.tenant()
+    if (
+        principal.kind is not PrincipalKind.SESSION
+        or await stores.store.get(tenant, conversation_id) is None
+    ):
+        _not_found()
+    if not request.app.state.local_background_models:
+        return []
+    writer = memory_writer_store(request.app, stores.database)
+    rows = await writer.written_in(tenant, conversation_id)
+    return [WrittenMemoryReply(**asdict(row)) for row in rows]
+
+
+async def _user_content(
+    stores: Stores, tenant: TenantContext, raw: list[JsonValue]
+) -> tuple[list[JsonObject], str]:
+    """Checked blocks and their text. A device is named by its own record, not by the sender."""
+    try:
+        content, text = validate_content(raw, allowed=USER_BLOCKS)
+        placed = [b for b in content if b["type"] in ("device", "file")]
+        if not placed:
+            return content, text
+        registry = PostgresDeviceRegistry(
+            stores.database, PostgresEventLog(stores.database, stores.clock)
+        )
+        for block in placed:
+            device = await registry.get(tenant, UUID(str(block["device_id"])))
+            if device is None or device.revoked_at is not None:
+                _invalid("The device is no longer available")
+            block["name"] = device.name[:100]
+        return validate_content(content, allowed=USER_BLOCKS)
+    except InvalidMessage as error:
+        _invalid(str(error))
+
+
 @router.post(
     "/v1/conversations/{conversation_id}/messages",
     status_code=201,
@@ -385,17 +606,18 @@ async def post_message(
     tenant = principal.tenant()
     if "Idempotency-Key" not in request.headers:
         _invalid("Sending a message needs an Idempotency-Key")
-    try:
-        content, text = validate_content(list(body.content), allowed=USER_BLOCKS)
-    except InvalidMessage as error:
-        _invalid(str(error))
+    content, text = await _user_content(stores, tenant, list(body.content))
     conversation = await stores.store.get(tenant, conversation_id)
-    if conversation is None:
+    if conversation is None or (
+        conversation.kind == "quick" and principal.kind is not PrincipalKind.SESSION
+    ):
         _not_found()
     await authorize_scope(request, principal, GrantOperation.MESSAGES_WRITE, conversation.scope_id)
 
     async def post(work: UnitOfWork | None) -> WriteResponse:
         trust, provenance = principal.content_source()
+        if body.new_topic:
+            provenance = {**provenance, NEW_TOPIC: True}
         draft = MessageDraft(
             stores.ids(),
             conversation_id,
@@ -436,19 +658,7 @@ async def post_message(
                     now,
                 )
             await stores.jobs.enqueue(
-                JobDraft(
-                    "interactive",
-                    ROUTE_MESSAGE,
-                    now,
-                    f"{ROUTE_MESSAGE}:{message.id}",
-                    owner_id=tenant.user_id,
-                    payload={
-                        "conversation_id": str(conversation_id),
-                        "message_id": str(message.id),
-                    },
-                ),
-                now,
-                work=unit,
+                route_job(tenant, conversation_id, message.id, now), now, work=unit
             )
         return WriteResponse(201, message_reply(message).model_dump(mode="json"))
 
@@ -512,10 +722,7 @@ async def edit_message(
     message_id: UUID, body: EditMessage, principal: BrowserPrincipal, stores: Stores
 ) -> MessageReply:
     """Edit your own message. Runs it already started are not replayed."""
-    try:
-        content, text = validate_content(list(body.content), allowed=USER_BLOCKS)
-    except InvalidMessage as error:
-        _invalid(str(error))
+    content, text = await _user_content(stores, principal.tenant(), list(body.content))
     try:
         message = await stores.store.edit(
             principal.tenant(), message_id, content, text, stores.clock.now()

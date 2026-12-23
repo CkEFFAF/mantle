@@ -1,5 +1,8 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, getRouteApi } from '@tanstack/react-router'
+import { ChevronDown, ChevronRight, History, Laptop, MailPlus, Network, Share2 } from 'lucide-react'
+import { useState } from 'react'
+import directory from './directory.module.css'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { requireOk, responseData } from '../../api/result'
@@ -9,6 +12,7 @@ import { ActionError, Input, QueryStatus, Section, formatTime } from '../../ui/w
 import styles from '../../ui/workspace.module.css'
 import { useStepUp } from '../auth/step-up'
 import { useViewer, viewerKey } from '../auth/viewer'
+import { deviceList } from './list'
 import { EnrollDialog } from './enrollment'
 import { DeviceSharing } from './sharing'
 import { GuestActivity, GuestJob } from './guest-job'
@@ -23,56 +27,80 @@ const live = { refetchInterval: 5_000, refetchIntervalInBackground: false }
 
 function DeviceStatus({ device }: { device: Device }) {
   const { t } = useTranslation()
-  const status = 'revoked_at' in device && device.revoked_at !== null ? 'revoked' : device.status
+  const status = deviceStatus(device)
   return <span className={status === 'online' ? styles.status : styles.meta}>{t('devices.status.' + status)}</span>
+}
+
+function deviceStatus(device: Device) {
+  return 'revoked_at' in device && device.revoked_at != null ? 'revoked' : device.status
+}
+
+function DeviceRows({ rows }: { rows: Device[] }) {
+  const { t, i18n } = useTranslation()
+  const zh = i18n.language.startsWith('zh')
+  return <ul className={directory.rows}>
+    {rows.map(device => {
+      const status = deviceStatus(device)
+      const shared = 'shared_by' in device
+      const time = 'revoked_at' in device && device.revoked_at ? device.revoked_at
+        : 'last_seen_at' in device ? device.last_seen_at : null
+      const Icon = status === 'revoked' ? History : shared ? Share2 : Laptop
+      return <li key={device.id}>
+        <Link to="/devices/$deviceId" params={{ deviceId: device.id }} data-status={status} aria-label={device.name}
+          aria-describedby={'status-' + device.id}>
+          <span className={directory.icon}><Icon size={20} /></span>
+          <span className={directory.info}>
+            <strong>{device.name}</strong>
+            {time && <small>{status === 'revoked' ? (zh ? '撤销于 ' : 'Revoked ') + formatTime(time, i18n.language)
+              : t('security.lastSeen', { time: formatTime(time, i18n.language) })}</small>}
+          </span>
+          <span id={'status-' + device.id} className={directory.status}>{t('devices.status.' + status)}</span>
+          <ChevronRight className={directory.arrow} size={15} />
+        </Link>
+      </li>
+    })}
+  </ul>
 }
 
 export function DeviceListPage() {
   const { t, i18n } = useTranslation()
+  const zh = i18n.language.startsWith('zh')
   const { profile } = useViewer()
   const features = useQuery(workspaceFeatures)
-  const devices = useInfiniteQuery({
-    queryKey: [...viewerKey(profile.user_id), 'devices', 'list'],
-    initialPageParam: undefined as string | undefined,
-    queryFn: async ({ pageParam, signal }) => responseData(await api.GET('/v1/devices', {
-      params: { query: { cursor: pageParam } }, signal,
-    })),
-    getNextPageParam: (page) => page.next_cursor ?? undefined,
-    ...live,
-  })
-  const rows = devices.data?.pages.flatMap((page) => page.items) ?? []
-  return (
-    <>
-      <div className={styles.heading}>
-        <h1>{t('devices.title')}</h1>
-        <div className={styles.actions}>{features.data?.network && <Link to="/network">{t('devices.network.title')}</Link>}<Link to="/devices/share">{t('devices.acceptInvite')}</Link><EnrollDialog /></div>
-      </div>
-      <QueryStatus {...devices} />
-      {devices.isSuccess && rows.length === 0 && <p className={styles.meta}>{t('devices.empty')}</p>}
-      <div className={styles.columns}>
-        {[false, true].map((shared) => (
-          <Section key={String(shared)} title={t(shared ? 'devices.shared' : 'devices.owned')}>
-            <ul className={styles.list}>
-              {rows.filter((device) => ('shared_by' in device) === shared).map((device) => (
-                <li key={device.id} className={styles.row}>
-                  <div>
-                    <Link to="/devices/$deviceId" params={{ deviceId: device.id }}>{device.name}</Link>
-                    {'last_seen_at' in device && device.last_seen_at !== null && (
-                      <p className={styles.meta}>{t('security.lastSeen', { time: formatTime(device.last_seen_at, i18n.language) })}</p>
-                    )}
-                  </div>
-                  <DeviceStatus device={device} />
-                </li>
-              ))}
-            </ul>
-          </Section>
-        ))}
-      </div>
-      {devices.hasNextPage && <div className={styles.actions}>
-        <button className={styles.button} disabled={devices.isFetchingNextPage} onClick={() => { void devices.fetchNextPage() }}>{t('workspace.more')}</button>
-      </div>}
-    </>
-  )
+  const [history, toggle] = useState(false)
+  const devices = useInfiniteQuery({ ...deviceList(profile.user_id), ...live })
+  const all = devices.data?.pages.flatMap(page => page.items) ?? []
+  const rows = [...new Map(all.map(row => [row.id, row])).values()]
+  const revoked = rows.filter(row => deviceStatus(row) === 'revoked')
+  const active = rows.filter(row => deviceStatus(row) !== 'revoked')
+    .sort((a, b) => Number(b.status === 'online') - Number(a.status === 'online'))
+  const owned = active.filter(row => !('shared_by' in row))
+  const shared = active.filter(row => 'shared_by' in row)
+  return <section className={directory.directory} aria-label={t('devices.title')}>
+    <div className={directory.bar}>
+      <h1>{t('devices.title')}</h1>
+      {features.data?.network && <Link to="/network" title={t('devices.network.title')} aria-label={t('devices.network.title')}>
+        <Network size={15} /><span>{t('devices.network.title')}</span>
+      </Link>}
+      <Link to="/devices/share" title={t('devices.acceptInvite')} aria-label={t('devices.acceptInvite')}>
+        <MailPlus size={15} /><span>{t('devices.acceptInvite')}</span>
+      </Link>
+      <EnrollDialog />
+    </div>
+    <QueryStatus {...devices} />
+    {devices.isSuccess && active.length === 0 && !devices.hasNextPage &&
+      <div className={directory.empty}><Laptop size={26} />{t('devices.empty')}</div>}
+    {owned.length > 0 && <><h2>{t('devices.owned')}<small>{owned.length}</small></h2><DeviceRows rows={owned} /></>}
+    {shared.length > 0 && <><h2>{t('devices.shared')}<small>{shared.length}</small></h2><DeviceRows rows={shared} /></>}
+    {devices.hasNextPage && <button className={styles.button} disabled={devices.isFetchingNextPage}
+      onClick={() => { void devices.fetchNextPage() }}>{t('workspace.more')}</button>}
+    {revoked.length > 0 && <div className={directory.history}>
+      <button type="button" aria-expanded={history} onClick={() => toggle(!history)}>
+        <History size={14} />{zh ? '已撤销的登记' : 'Revoked registrations'} ({revoked.length})<ChevronDown size={14} />
+      </button>
+      {history && <DeviceRows rows={revoked} />}
+    </div>}
+  </section>
 }
 
 export function DeviceDetailPage() {

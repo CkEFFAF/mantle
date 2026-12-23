@@ -2,24 +2,20 @@
 
 import argparse
 import asyncio
-import getpass
 import json
 import os
 import sys
-import warnings
 from pathlib import Path
 from uuid import UUID
 
-from . import relay
-from .acp import available_agents, configured_agents, set_agent
-from .agents import catalog, sandbox
+from . import VERSION
 from .connection import connected_recently, run_device
 from .enrollment import enroll
-from .errors import DeviceError
-from .files import OperationError, allowed_roots, excluded_roots, set_allowed, set_excluded
+from .errors import AlreadyRunning, DeviceError, OperationError
 from .inventory import collect_inventory, exclusions
-from .proxy import allowed_ports, set_ports
+from .launcher import BUSY, NOT_CONNECTED, RESTART, State
 from .storage import Configuration
+from .update import NotConnected, RestartNeeded
 
 
 def _arguments() -> argparse.ArgumentParser:
@@ -60,9 +56,16 @@ def _arguments() -> argparse.ArgumentParser:
     grant.add_argument("--port", type=int, required=True, help="Unused loopback port on the target")
     sub.add_parser("disallow").add_argument("alias")
     sub.add_parser("list")
+    update = commands.add_parser("update", help="Show the client version and automatic updates")
+    update.add_argument("--auto", choices=("on", "off"), help="Install new versions by themselves")
+    kit = commands.add_parser("sdk", help="Run the experiment SDK, such as: sdk queue worker")
+    kit.add_argument("argv", nargs=argparse.REMAINDER)
     commands.add_parser("forget", help="Remove this device's local credentials")
     allow = commands.add_parser("allow", help="Let Mantle work inside a folder on this device")
-    allow.add_argument("path", type=Path)
+    allow.add_argument("path", type=Path, nargs="?")
+    allow.add_argument(
+        "--all", action="store_true", dest="everything", help="Open the whole filesystem again"
+    )
     disallow = commands.add_parser("disallow", help="Stop Mantle working inside a folder")
     disallow.add_argument("path", type=Path)
     commands.add_parser("exclude", help="Hide a path from file operations").add_argument(
@@ -99,6 +102,16 @@ def _arguments() -> argparse.ArgumentParser:
             )
         action.add_argument("port", type=int, choices=range(1, 65536), metavar="PORT")
     proxy_commands.add_parser("list", help="List the allowed ports")
+    distant = commands.add_parser(
+        "remote", help="Terminal, browser and desktop sessions opened from Mantle"
+    )
+    remote_commands = distant.add_subparsers(dest="remote_command", required=True)
+    for name, text in (("allow", "Allow one kind"), ("disallow", "Close one kind")):
+        remote_commands.add_parser(name, help=text).add_argument(
+            "kind", choices=("terminal", "browser", "desktop")
+        )
+    remote_commands.add_parser("list", help="What can be opened from Mantle")
+    remote_commands.add_parser("stop", help="End every running session now")
     return parser
 
 
@@ -139,6 +152,9 @@ def _enroll(config: Configuration, args: argparse.Namespace) -> int:
         trusted = args.tls_ca.expanduser().resolve() if args.tls_ca is not None else None
         token = args.token
         if args.via is not None:
+            import getpass
+            import warnings
+
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("error", getpass.GetPassWarning)
@@ -168,6 +184,16 @@ def main(argv: list[str] | None = None) -> int:
     args = _arguments().parse_args(argv)
     config = Configuration(args.config_dir.expanduser())
     try:
+        if args.command in ("allow", "disallow", "exclude", "unexclude", "allowed"):
+            from .files import (
+                allow_everything,
+                allowed_roots,
+                chose_folders,
+                excluded_roots,
+                set_allowed,
+                set_excluded,
+            )
+
         match args.command:
             case "enroll":
                 return _enroll(config, args)
@@ -186,6 +212,8 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 )
             case "relay":
+                from . import relay
+
                 if args.relay_action == "list":
                     for alias, port in sorted(relay.allowed(config.directory).items()):
                         print(f"{alias} {port}")
@@ -210,12 +238,22 @@ def main(argv: list[str] | None = None) -> int:
                     except ValueError:
                         raise DeviceError("Invalid relay alias or port") from None
             case "allow":
+                if args.everything == (args.path is not None):
+                    raise DeviceError("Name one folder, or use --all")
+                if args.everything:
+                    allow_everything(config.directory)
+                    print("Allowed the whole filesystem")
+                    return 0
                 folder = args.path.expanduser().resolve()
                 if not folder.is_dir():
                     raise DeviceError("Allow an existing folder")
-                config.directory.mkdir(parents=True, exist_ok=True)
-                set_allowed(config.directory, [*allowed_roots(config.directory), folder])
+                config.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+                limited = chose_folders(config.directory)
+                previous = allowed_roots(config.directory) if limited else []
+                set_allowed(config.directory, [*previous, folder])
                 print(f"Allowed {folder}")
+                if not limited:
+                    print("Other folders are now closed. Undo with: mantle device allow --all")
             case "disallow":
                 folder = args.path.expanduser().resolve()
                 roots = [r for r in allowed_roots(config.directory) if r != folder]
@@ -238,7 +276,10 @@ def main(argv: list[str] | None = None) -> int:
                 for root in excluded_roots(config.directory):
                     print(f"Excluded {root}")
             case "agent":
-                config.directory.mkdir(parents=True, exist_ok=True)
+                from .acp import available_agents, configured_agents, set_agent
+                from .agents import catalog, sandbox
+
+                config.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
                 if args.agent_command == "add":
                     argv = [a for a in args.argv if a != "--"]
                     if not argv:
@@ -258,6 +299,8 @@ def main(argv: list[str] | None = None) -> int:
                         state = "installed" if name in installed else "missing"
                         print(f"{name}\t{state}\t{catalog.profile(config.directory, name).tier}")
             case "proxy":
+                from .proxy import allowed_ports, set_ports
+
                 ports = allowed_ports(config.directory)
                 if args.proxy_command == "allow":
                     set_ports(
@@ -270,13 +313,42 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     for port in ports:
                         print(port)
+            case "remote":
+                from . import remote
+
+                if args.remote_command == "stop":
+                    remote.stop_all(config.directory)
+                    print("Running sessions end within a few seconds")
+                elif args.remote_command == "list":
+                    for kind, state_now in remote.available(config.directory).items():
+                        print(f"{kind}\t{state_now}")
+                else:
+                    remote.choose(config.directory, args.kind, args.remote_command == "allow")
+                    print(f"{args.kind}: {remote.available(config.directory)[args.kind]}")
+            case "update":
+                state = State(config.directory)
+                if args.auto:
+                    state.write(auto=args.auto == "on")
+                kept = state.read()
+                print(f"Client {VERSION}")
+                print(f"Automatic updates {'off' if kept.get('auto') is False else 'on'}")
+                if isinstance(failed := kept.get("failed"), dict):
+                    print(f"{failed.get('version')} did not work ({failed.get('reason')})")
+            case "sdk":
+                from . import sdk
+
+                return sdk.command(config.directory, args.argv)
             case "forget":
                 with config.running():
                     config.forget()
                 print("Local device credentials removed")
+    except RestartNeeded:
+        return RESTART
     except (OperationError, DeviceError) as error:
         print(f"mantle device: {error}", file=sys.stderr)
-        return 1
+        if args.command != "run":
+            return 1
+        return BUSY if isinstance(error, AlreadyRunning) else NOT_CONNECTED if isinstance(error, NotConnected) else 1  # fmt: skip
     except (OSError, EOFError):
         print("mantle device: the local device operation could not be completed", file=sys.stderr)
         return 1
@@ -286,4 +358,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from .launcher import main as launch
+
+    sys.exit(launch())

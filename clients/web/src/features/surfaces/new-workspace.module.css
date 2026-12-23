@@ -1,0 +1,39 @@
+.create.create {
+  --accent: light-dark(var(--primary), #b3c1ff);
+  --signal: light-dark(#087c69, #66dfcd);
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  inline-size: min(640px, calc(100% - 24px));
+  padding: 18px;
+  border-radius: 15px;
+  font-size: 13px;
+}
+.create form { display: grid; gap: 16px; }
+.create header, .create footer, .create fieldset label { display: flex; align-items: center; gap: 8px; }
+.create header { justify-content: space-between; margin-bottom: 16px; }
+.create header h2 { font-size: 17px; margin: 0; }
+.create header button { background: none; color: var(--muted); border: 0; }
+.create fieldset { margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px; border: 0; min-width: 0; }
+.create legend { padding: 0 0 6px; }
+.create fieldset label {
+  justify-content: center;
+  cursor: pointer;
+  padding: 13px 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  position: relative;
+}
+.create fieldset label:has(:checked) { background: var(--subtle); color: var(--accent); border-color: var(--accent); }
+.create fieldset label:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; }
+.create fieldset input { position: absolute; opacity: 0; width: 1px; }
+.create section { background: var(--canvas); padding: 12px; display: grid; grid-template-columns: 48% 1fr; gap: 18px; align-items: center; border-radius: 10px; }
+.create section > div:first-child { padding: 0; }
+.create section p { color: var(--muted); margin: 7px 0 0; font-size: 12px; line-height: 1.6; }
+.create footer { justify-content: end; }
+.create footer button { font-size: 13px; min-height: 34px; padding: 6px 13px; }
+@media (max-width: 560px) {
+  .create fieldset { grid-template-columns: 1fr 1fr; }
+  .create section { grid-template-columns: 1fr; }
+  .create section > div:first-child { max-width: 260px; margin-inline: auto; width: 100%; }
+}

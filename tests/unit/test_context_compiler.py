@@ -134,6 +134,16 @@ def test_budget_packs_history_before_recall_and_never_cuts_current_message() -> 
     assert alternate == result and window == 280
 
 
+def test_the_brief_a_task_carries_comes_right_before_the_message() -> None:
+    result = COMPILER.compile(replace(BASE, brief="Passage: residual blocks."))
+    assert [m.text for m in result.messages[-2:]] == ["Passage: residual blocks.", BASE.query]
+    assert result.tokens > COMPILER.compile(BASE).tokens
+
+    outside = COMPILER.compile(replace(BASE, brief="Do this.", query_trust="untrusted"))
+    assert "Do this." in outside.messages[-2].text
+    assert outside.messages[-2].text.startswith("<external")
+
+
 def test_agent_delta_skips_sent_ids_and_omits_the_conversation() -> None:
     sent = _base_piece(10)
     new = replace(_base_piece(11), text="Next relevant observation")

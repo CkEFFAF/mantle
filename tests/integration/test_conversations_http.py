@@ -23,6 +23,7 @@ from mantle.gateway.app import create_app
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
 
+DEVICE, FOREIGN = UUID(int=3730), UUID(int=3731)
 PASSWORD = "synthetic cherry sky and sandy fields"
 
 
@@ -152,6 +153,19 @@ async def test_conversation_http_journey(
             assert [row["id"] for row in project_list.json()] == [project_id]
             assert (await owner.get(project_path, headers=root_token)).status_code == 403
             assert (await owner.get(project_path, headers=project_token)).status_code == 200
+            activity = f"/v1/conversations/{project_id}/activity"
+            assert (await owner.get(activity)).json() == []
+            assert (await stranger.get(activity)).status_code == 404
+            # Task text and trigger names are for the owner's browser, not a chat token.
+            assert (await owner.get(activity, headers=project_token)).status_code == 404
+            work = f"/v1/conversations/{project_id}/work"
+            assert (await owner.get(work)).json() == []
+            assert (await stranger.get(work)).status_code == 404
+            assert (await owner.get(work, headers=project_token)).status_code == 404
+            learned = f"/v1/conversations/{project_id}/memories"
+            assert (await owner.get(learned)).json() == []
+            assert (await stranger.get(learned)).status_code == 404
+            assert (await owner.get(learned, headers=project_token)).status_code == 404
             details = await owner.get(f"/v1/conversations/{project_id}", headers=project_token)
             assert details.status_code == 401
 
@@ -215,6 +229,41 @@ async def test_conversation_http_journey(
                 headers={**headers, "Idempotency-Key": str(UUID(int=3702))},
             )
             assert notice.status_code == 422
+            with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO public.devices (
+                        id,owner_kind,owner_id,name,labels,projects,inventory,inventory_hash,
+                        excluded,public_key,cert_serial,cert_expires_at,enrolled_at,
+                        last_inventory_at,protocol_version,client_version
+                    ) SELECT id,'user',owner,name,'{}','{}','{}',%s,'{}',%s||decode(serial,'hex'),
+                        serial,now()+interval '1 day',now(),now(),4,'0.3.2'
+                    FROM (VALUES (%s::uuid,%s::uuid,'工作站','d1a0'),(%s,%s,'Other','d1a1'))
+                        AS row(id,owner,name,serial)
+                    """,
+                    (b"h" * 32, b"k" * 30, DEVICE, OWNER, FOREIGN, STRANGER),
+                )
+            place = {"type": "device", "device_id": str(DEVICE), "name": "假名", "path": "/srv/x"}
+            placed = await owner.post(
+                project_path,
+                json={"content": [{"type": "text", "text": "@工作站 部署"}, place]},
+                headers={**headers, "Idempotency-Key": str(UUID(int=3720))},
+            )
+            assert placed.status_code == 201, placed.text
+            assert placed.json()["content"][1]["name"] == "工作站"
+            for n, block in enumerate(
+                (
+                    {**place, "device_id": str(FOREIGN)},
+                    {"type": "file", "device_id": str(FOREIGN), "path": "/etc/hosts"},
+                    {"type": "files", "items": [{**place, "op": "edit"}]},
+                )
+            ):
+                refused = await owner.post(
+                    project_path,
+                    json={"content": [block]},
+                    headers={**headers, "Idempotency-Key": str(UUID(int=3721 + n))},
+                )
+                assert refused.status_code == 422
             stolen = await stranger.post(
                 path,
                 json=body,
@@ -272,5 +321,6 @@ async def test_conversation_http_journey(
                 "DELETE FROM public.messages WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.conversations WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.events WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.devices WHERE owner_id = ANY(%s::uuid[])",
             ):
                 conn.execute(statement, owners)

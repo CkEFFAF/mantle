@@ -11,6 +11,8 @@ from mantle.core.tenancy import TenantContext
 from .events_fakes import InMemoryEventLog
 from .usage_protocol import (
     HOSTED_DAILY_MICROUSD,
+    Currency,
+    DailyUsage,
     GroupBy,
     HostedPreference,
     HostedPreferenceConflict,
@@ -164,6 +166,30 @@ class InMemoryUsageStore:
             for adapter, samples in ratios.items()
             if len(samples) >= 12
         }
+
+    async def daily_usage(
+        self, ctx: TenantContext, start: datetime, end: datetime
+    ) -> list[DailyUsage]:
+        rows: dict[tuple[date, str | None, UUID | None, str, Currency | None], DailyUsage] = {}
+        for entry in self._own(ctx, start, end):
+            key = (
+                _hour(entry.ts).date(),
+                entry.scope_id,
+                entry.bot_id,
+                entry.model,
+                entry.currency,
+            )
+            prev = rows.get(key)
+            cost = entry.cost
+            if cost is not None and prev is not None and prev.cost is not None:
+                cost += prev.cost
+            rows[key] = DailyUsage(
+                *key,
+                (prev.requests if prev else 0) + 1,
+                (prev.tokens if prev else 0) + entry.input_tokens + entry.output_tokens,
+                cost,
+            )
+        return list(rows.values())
 
     async def totals(
         self,

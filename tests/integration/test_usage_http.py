@@ -1,6 +1,8 @@
 """Usage totals, quota window refresh and usage limits over HTTP."""
 
 import asyncio
+from dataclasses import replace
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 from uuid import UUID
@@ -85,6 +87,7 @@ async def test_usage_http_journey(
                 return {CSRF_HEADER: stepped.headers[CSRF_HEADER]}
 
             assert (await owner.get("/v1/usage")).status_code == 401
+            assert (await owner.get("/v1/usage/overview")).status_code == 401
             headers = await login(owner, OWNER)
             stranger_headers = await login(stranger, STRANGER)
 
@@ -117,6 +120,24 @@ async def test_usage_http_journey(
                 }
             ]
             assert (await stranger.get("/v1/usage")).json()["items"] == []
+            overview = "/v1/usage/overview"
+            summary = await owner.get(overview)
+            assert summary.status_code == 200
+            assert "no-store" in summary.headers["cache-control"]
+            assert len(summary.json()["days"]) == 14
+            assert summary.json()["days"][-1]["cost"] == {"usd": "0.500000"}
+            assert summary.json()["total"]["tokens"] == 15
+            assert summary.json()["models"][0]["key"] == "sim-chat"
+            assert (await stranger.get(overview)).json()["total"]["requests"] == 0
+            assert (await owner.get(overview, params={"period": "year"})).status_code == 422
+            spaces = (await owner.get("/v1/workspaces")).json()
+            filters = {"period": "month", "workspace_id": spaces[0]["id"]}
+            scoped = await owner.get(overview, params=filters)
+            assert scoped.status_code == 200
+            assert scoped.json()["total"]["requests"] == 0
+            assert scoped.json()["month"]["requests"] == 0
+            assert scoped.json()["models"] == []
+            assert (await stranger.get(overview, params=filters)).status_code == 404
             naive = await owner.get("/v1/usage", params={"from": "2026-01-01T00:00:00"})
             assert naive.status_code == 422
             assert (await owner.get("/v1/usage", params={"group_by": "user"})).status_code == 422
@@ -157,6 +178,13 @@ async def test_usage_http_journey(
                 headers={**headers, "Idempotency-Key": str(UUID(int=2791))},
             )
             assert opencode.status_code == 201, opencode.text
+            # Nothing is known about this account yet, so the cards ask its provider first.
+            first = {c["kind"]: c for c in (await owner.get("/v1/usage/cards")).json()}
+            assert {w["kind"] for w in first["opencode_go"]["windows"]} == {
+                "rolling_5h",
+                "weekly",
+                "monthly",
+            }
             assert (await owner.post("/v1/usage/windows/refresh", headers=headers)).is_success
             cards = await owner.get("/v1/usage/cards", params={"tz": "Asia/Shanghai"})
             assert cards.status_code == 200
@@ -224,6 +252,26 @@ async def test_usage_http_journey(
             assert deleted.status_code == 204
             deleted_again = await owner.delete(path, headers=headers)
             assert deleted_again.status_code == 404
+
+            await calls.record(TenantContext(OWNER), replace(entry, scope_id=spaces[0]["scope_id"]))
+            workspace = (await owner.get(overview, params=filters)).json()
+            assert workspace["total"]["requests"] == 1
+            assert workspace["workspaces"][0]["key"] == spaces[0]["id"]
+            assert (await owner.get(overview)).json()["total"]["requests"] == 2
+
+            issued = await owner.post(
+                "/v1/tokens",
+                headers=headers,
+                json={
+                    "name": "Usage overview fixture",
+                    "expires_at": (now + timedelta(minutes=10)).isoformat(),
+                    "grants": [{"scope_pattern": f"user:{OWNER}", "ops": ["usage.read"]}],
+                },
+            )
+            assert issued.status_code == 201
+            bearer = {"Authorization": "Bearer " + issued.json()["token"]}
+            assert (await owner.get("/v1/usage", headers=bearer)).status_code == 200
+            assert (await owner.get(overview, headers=bearer)).status_code == 401
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             for table in (

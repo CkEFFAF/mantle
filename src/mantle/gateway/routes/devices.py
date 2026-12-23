@@ -1,5 +1,6 @@
 """HTTP entry points for creating and redeeming device enrollment tokens."""
 
+import re
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from typing import Annotated, Literal, cast
@@ -22,8 +23,15 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.shares_protocol import SharedDevice
 
-from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database, require_grant
+from ..authentication import (
+    BrowserPrincipal,
+    RecentPrincipal,
+    TokenDependency,
+    identity_database,
+    require_grant,
+)
 from ..device_links import refresh_after_revocation
+from ..device_tokens import device_tokens
 from ..idempotency import IdempotentRequest, WriteResponse
 from .sharing import ShareStoreDependency
 
@@ -179,6 +187,15 @@ def _online_status(
     return "offline"
 
 
+def _client_version(device: Device) -> str:
+    """The running client's version; the registration keeps the one that enrolled the device."""
+    system = device.inventory.get("system")
+    running = system.get("client_version") if isinstance(system, dict) else None
+    if isinstance(running, str) and re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z_.+\-]{0,63}", running):
+        return running
+    return device.client_version
+
+
 def _summary(device: Device | SharedDevice, request: Request) -> DeviceReply | SharedDeviceReply:
     status = _online_status(request, device.status, device.last_seen_at)
     if isinstance(device, SharedDevice):
@@ -199,7 +216,7 @@ def _summary(device: Device | SharedDevice, request: Request) -> DeviceReply | S
         revoked_at=device.revoked_at,
         enrolled_at=device.enrolled_at,
         certificate_expires_at=device.cert_expires_at,
-        client_version=device.client_version,
+        client_version=_client_version(device),
         protocol_version=device.protocol_version,
     )
 
@@ -496,15 +513,20 @@ async def revoke(
     idem: IdempotentRequest,
     request: Request,
     background: BackgroundTasks,
+    service: TokenDependency,
 ) -> Response:
     db = await identity_database(request)
     clock: Clock = request.app.state.device_clock
     store = PostgresDeviceRegistry(db, PostgresEventLog(db, clock))
     tenant = principal.tenant()
+    # What the experiment SDK on this device was given ends with the device.
+    given = await device_tokens(service, principal, device_id, clock.now())
 
     async def apply(work: UnitOfWork | None) -> WriteResponse:
         if not await store.revoke(tenant, device_id, clock.now(), work=work):
             raise MantleError(ErrorCode.NOT_FOUND, "Device unavailable", status_code=404)
+        for item in given:
+            await service.revoke(principal, item.info.id, work=work)
         return WriteResponse(204, None)
 
     response = await idem.execute(tenant, None, apply)

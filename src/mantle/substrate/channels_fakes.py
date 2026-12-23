@@ -17,6 +17,7 @@ from .channels_protocol import (
     ChannelLimit,
     ChannelMissing,
     ChannelTarget,
+    ExternalRoute,
     NewChannel,
     Outgoing,
     Result,
@@ -25,8 +26,9 @@ from .channels_protocol import (
     digest_job,
     proof,
     send_job,
+    trial_job,
 )
-from .inbox_protocol import Notice
+from .inbox_protocol import Notice, quiet_until
 from .jobs_protocol import Job, JobDraft
 
 
@@ -43,6 +45,8 @@ class InMemoryChannelStore:
         self._secret = secrets.token_bytes(32)
         self.rows: dict[tuple[UUID, UUID], _Row] = {}
         self.jobs: list[JobDraft] = []
+        self.review_dates: dict[tuple[UUID, UUID], datetime] = {}
+        self.routes: dict[tuple[UUID, UUID], ExternalRoute] = {}
         self.notices: dict[tuple[UUID, UUID], Notice] = {}
         self.throttle: dict[UUID, tuple[datetime, int]] = {}
         self.activity_at: dict[UUID, tuple[datetime, Schedule, datetime, datetime]] = {}
@@ -131,6 +135,15 @@ class InMemoryChannelStore:
         self.jobs.append(send_job(ctx.user_id, row.card, now))
         return row.card
 
+    async def test(self, ctx: TenantContext, key: UUID, attempt: UUID, now: datetime) -> Channel:
+        row = self._get(ctx.user_id, key)
+        if not row.card.verified_at:
+            raise ChannelChanged
+        self._limit(ctx.user_id, now)
+        row.card = row.card.model_copy(update={"last_result": None, "last_attempt": None})
+        self.jobs.append(trial_job(ctx.user_id, row.card, now, attempt))
+        return row.card
+
     async def update(self, ctx: TenantContext, key: UUID, body: ChannelChange) -> Channel:
         row = self._get(ctx.user_id, key)
         if not row.card.verified_at or row.card.version != body.version:
@@ -164,9 +177,20 @@ class InMemoryChannelStore:
                 or n.delivered.external.get(str(key)) not in ("queued", "retrying")
             ):
                 return None
-            if n.snoozed_until and n.snoozed_until > now:
+            route = self.routes.get((ctx.user_id, n.id), ExternalRoute())
+            if not route.allows(entry.card, n):
+                return None
+            hold = n.snoozed_until
+            if route.workspace.quiet_hours and n.priority != "urgent":
+                quiet = quiet_until(now, route.workspace.quiet_hours)
+                if quiet and (not hold or quiet > hold):
+                    hold = quiet
+            if hold and hold > now:
+                self.jobs.append(send_job(ctx.user_id, entry.card, hold, n.id))
                 return None
             return Outgoing(entry.card, entry.destination, notice=n)
+        if job.payload.get("test"):
+            return Outgoing(entry.card, entry.destination, test=True)
         if (
             entry.card.verified_at
             or entry.failures >= 5
@@ -190,7 +214,7 @@ class InMemoryChannelStore:
             if not n or n.delivered.external.get(str(key)) not in ("queued", "retrying"):
                 return
             n.delivered.external[str(key)] = result
-        elif entry.card.last_result == "sent":
+        elif not job.payload.get("test") and entry.card.last_result == "sent":
             return
         entry.card = entry.card.model_copy(update={"last_result": result, "last_attempt": now})
 
@@ -239,8 +263,20 @@ class InMemoryChannelStore:
             in ("approval.requested", "task.waiting", "message.question", "memory.question")
             and not n.read_at
         )
-        if not ready or not questions or since >= now:
+        learning_due = (
+            sum(owner == ctx.user_id and at <= now for (owner, _), at in self.review_dates.items())
+            if overdue
+            else 0
+        )
+        if not ready or not (questions or learning_due) or since >= now:
             return None
         return Summary(
-            since=since, until=now, completed=0, failed=0, questions=questions, requests=0, tokens=0
+            since=since,
+            until=now,
+            completed=0,
+            failed=0,
+            questions=questions,
+            learning_due=learning_due,
+            requests=0,
+            tokens=0,
         )

@@ -1,0 +1,431 @@
+/* Project-local baseline registry. Values and export bytes always come from the server. */
+let baselineState = null;
+const baselineRules = {final:'最终结果',last:'最后一次',best_val:'最佳验证',step:'指定轮次'};
+const baselineWarnings = {
+  missing_value:'部分指标没有数值，导出时将留空或显示为 —。',
+  mixed_eval_sets:'包含不同评测集，请确认是否可以直接比较。',
+  different_steps:'各项指标取自不同轮次。',
+  different_checkpoint_rules:'使用了不同的检查点选取规则。',
+  unfinished_run:'包含未完成的运行，最终数值待更新。',
+  reported_with_unfinished:'论文报告值与未完成的运行同时参与了比较。'
+};
+const baselineCurrent = s => !!s && s === baselineState && s.scope === liveResearchScope();
+function liveBaselineReset() {
+  if (baselineState?.phase === 'ready') keepResearch(baselineState.scope,'baseline',baselineState.rows);
+  baselineState = null;
+  liveBaselinePaint();
+}
+function liveBaselines() {
+  return baselineCurrent(baselineState) ? baselineState.rows.slice() : [];
+}
+function baselineDraft() {
+  return {source:'reproduced', method:'', citation:'', split:'', run:'', rule:'last',
+    step:'', set:'val', pairs:[['','']], open:false, error:''};
+}
+function baselineSession(scope) {
+  if (!scope || scope !== liveResearchScope()) return null;
+  if (!baselineCurrent(baselineState)) {
+    baselineState = {scope, rows:keptResearch(scope,'baseline') || [], phase:'idle', chosen:null, keys:null, format:'latex',
+      options:{bold_best:true,underline_second:true}, form:baselineDraft(), evaluations:new Map()};
+  }
+  return baselineState;
+}
+function baselineValid(row,scope) {
+  return row && row.scope_id === scope && researchId(row.id) &&
+    ['reported','reproduced'].includes(row.source) && ['val','test'].includes(row.eval_set) &&
+    typeof row.method === 'string' && typeof row.code === 'string' &&
+    (!row.run_id || researchId(row.run_id)) && Object.hasOwn(baselineRules,row.checkpoint_rule) &&
+    row.metrics && typeof row.metrics === 'object' && !Array.isArray(row.metrics) &&
+    Object.values(row.metrics).every(Number.isFinite);
+}
+async function liveBaselineLoad(scope,refresh=false) {
+  const s = baselineSession(scope);
+  if (!s) return [];
+  if (s.phase === 'loading') return s.pending;
+  if (s.saving || (!refresh && s.phase === 'ready')) return liveBaselines();
+  s.samples = new Map();
+  s.phase = 'loading';
+  s.preview = null;
+  s.pending = (async () => {
+    try {
+      const rows = await API.get('/v1/research/baselines?scope=' + encodeURIComponent(scope));
+      if (!baselineCurrent(s)) return [];
+      if (!Array.isArray(rows) || !rows.every(r=>baselineValid(r,scope)) ||
+          new Set(rows.map(r=>r.id)).size !== rows.length) throw new Error();
+      s.rows = rows;
+      s.phase = 'ready';
+    } catch {
+      if (!baselineCurrent(s)) return [];
+      s.rows = [];
+      s.phase = 'error';
+    }
+    liveBaselinePaint();
+    liveBoardPaint();
+    return liveBaselines();
+  })();
+  liveBaselinePaint();
+  return s.pending;
+}
+
+function baselineRuns() {
+  return liveResearchRuns().filter(r=>researchId(r.run_id) && researchId(r.variant_id) &&
+    liveResearchVariant(r.variant_id)).map(r=>{
+    const v = liveResearchVariant(r.variant_id);
+    const sample = baselineState?.samples?.get(r.run_id);
+    const extra = !Number.isSafeInteger(r.step) && sample ? sample : {};
+    return {...r,...extra,name:v.idea+'/'+v.slug};
+  });
+}
+// The archive can contain runs without a board widget. Only fetch keys for
+// runs already resolved by the current project, never from an input or a citation.
+async function baselineSample(s) {
+  const samples=s.samples;
+  if (s.sampling===samples) return;
+  const missing=baselineRuns().filter(r=>!Number.isSafeInteger(r.step) && !samples.has(r.run_id)).slice(0,Math.max(0,40-samples.size));
+  if (!missing.length) return;
+  s.sampling=samples;
+  const current=()=>baselineCurrent(s) && s.samples===samples;
+  async function sample() {
+    while (current() && missing.length) {
+      const id=missing.shift().run_id;
+      try {
+        const rows=await API.get('/v1/experiments/'+id+'/metrics');
+        if (!current()) return;
+        if (!Array.isArray(rows) || !rows.every(m=>typeof m.key==='string' &&
+            Number.isSafeInteger(m.last_step) && m.last_step>=0 && Number.isFinite(m.last_value))) throw new Error();
+        const step=rows.reduce((n,m)=>Math.max(n,m.last_step),-1);
+        const metrics=Object.fromEntries(rows.filter(m=>m.last_step===step).map(m=>[m.key,m.last_value]));
+        samples.set(id,{step:step<0?null:step,metrics});
+      } catch { if (current()) samples.set(id,false) }
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(4,missing.length)},sample));
+  if (current()) { s.sampling=null; liveBaselinePaint() }
+}
+function baselineTable(s) {
+  const runs = baselineRuns();
+  const rows = s.rows.map(b=>({
+    kind:'baseline',id:b.id,metrics:b.metrics,label:b.method+' ('+b.source+')',base:b,
+    run:runs.find(r=>r.run_id===b.run_id)
+  }));
+  for (const r of runs) rows.push({kind:'run',id:r.run_id,metrics:r.metrics || {},
+    label:r.name+' · '+r.run_id.slice(0,8),run:r});
+  const keys = [...new Set(rows.flatMap(row=>Object.keys(row.metrics)))];
+  const selected = rows.filter((row,i)=>s.chosen ? s.chosen.has(row.id) : i<40);
+  const metrics = keys.filter((k,i)=>s.keys ? s.keys.has(k) : i<20);
+  return {runs,rows,keys,selected,metrics};
+}
+function baselineSpec(table) {
+  const {selected,metrics} = table;
+  if (!selected.length || !metrics.length || selected.length>40 || metrics.length>20) return null;
+  return {rows:selected.map(({kind,id,label,run})=>{
+    const row = {kind,id,label:label.replace(/[\x00-\x1f]+/g,' ').slice(0,160)};
+    if (kind==='run' && Number.isSafeInteger(run.step)) row.pick = 'step:'+run.step;
+    return row;
+  }),metrics:metrics.map(key=>({key,label:key}))};
+}
+function baselineExport(s) {
+  const spec = baselineSpec(baselineTable(s));
+  if (!spec) return null;
+  return {scope:s.scope,spec,format:s.format,options:{...s.options}};
+}
+function baselinePreview(s) {
+  const p = s.preview, valid = p?.text && !p.error;
+  const note = !p ? '请勾选 1–40 行、1–20 个指标。' : p.error ? '导出失败，请检查所选指标后重试。' : p.text || '正在生成对比表…';
+  return (p?.warnings || []).map(w=>`<p class="bwarn">${Object.hasOwn(baselineWarnings,w) ? baselineWarnings[w] : '请检查对比表来源。'}</p>`).join('') +
+    `<div class="bcode"><button class="btn sm2 bcopy" data-base-action="copy" ${valid?'':'disabled'}>${ic('copy',14)}复制</button><pre data-base-output>${esc(note)}</pre></div>
+    <div class="bopts">${p?.error?'<button class="btn sm2" data-base-action="retry">重试</button>':''}
+    <button class="btn sm2" data-base-action="snapshot" ${!valid || s.freezing?'disabled':''}>${s.freezing?'正在保存…':'存为快照'}</button></div>`;
+}
+async function baselineRequest(s) {
+  const body = baselineExport(s);
+  if (!body) { s.preview = null; return }
+  const key = JSON.stringify(body);
+  if (s.preview?.key === key) return;
+  const p = s.preview = {key};
+  try {
+    const result = await API.post('/v1/research/exports/table',body);
+    if (typeof result.text !== 'string' || !result.text || !Array.isArray(result.warnings)) throw new Error();
+    p.text = result.text;
+    p.warnings = result.warnings;
+  } catch { p.error = true }
+  if (!baselineCurrent(s) || s.preview !== p) return;
+  for (const target of document.querySelectorAll('[data-base-preview]')) target.innerHTML = baselinePreview(s);
+}
+async function baselineUsePreview(s,action,host) {
+  const p = s.preview, body = baselineExport(s);
+  if (!p?.text || p.key !== JSON.stringify(body)) { liveBaselinePaint(); return }
+  if (action === 'copy') {
+    try {
+      await navigator.clipboard.writeText(p.text);
+      if (baselineCurrent(s)) toast('已复制对比表');
+    } catch {
+      if (!baselineCurrent(s) || s.preview !== p) return;
+      const pre = host.querySelector('[data-base-output]');
+      if (pre) window.getSelection()?.selectAllChildren(pre);
+      toast('复制不可用，请按 Ctrl/⌘+C');
+    }
+    return;
+  }
+  if (s.freezing) return;
+  s.freezing = true;
+  liveBaselinePaint();
+  try {
+    const snap = await API.post('/v1/research/snapshots',{scope:s.scope,kind:'table',spec:body.spec});
+    if (snap.scope_id !== s.scope || !researchId(snap.id)) throw new Error();
+    if (baselineCurrent(s)) toast('已保存对比表快照');
+  } catch { if (baselineCurrent(s)) toast('快照保存失败，请刷新后重试') }
+  finally { s.freezing=false; if (baselineCurrent(s)) liveBaselinePaint() }
+}
+
+function liveRegisterRun(id,step=null) {
+  const s = baselineSession(liveResearchScope());
+  if (!s) return;
+  const run = baselineRuns().find(r=>r.run_id===id);
+  if (!run) { toast('当前项目找不到这次运行'); return }
+  s.form = {...baselineDraft(), open:true, run:id, method:run.name,
+    rule:Number.isSafeInteger(step)?'step':'last', step:step??''};
+  openPanel('base');
+  renderMain();
+  document.querySelector('[data-live-baseline] .breg')?.scrollIntoView({block:'nearest'});
+}
+async function baselineEvaluations(s,run) {
+  const id = run.variant_id;
+  if (s.evaluations.has(id)) return;
+  s.evaluations.set(id,null);
+  liveBaselinePaint();
+  try {
+    const rows = await API.get('/v1/research/test-evals?variant_id='+id);
+    if (!Array.isArray(rows) || !rows.every(e=>e.variant_id===id)) throw new Error();
+    s.evaluations.set(id,rows.filter(e=>researchId(e.id) && e.state==='done' &&
+      e.superseded_by===null && e.decided_at && e.executed_at));
+  } catch { s.evaluations.set(id,false) }
+  if (baselineCurrent(s)) liveBaselinePaint();
+}
+function baselineEval(s,run) {
+  const rows = run && s.evaluations.get(run.variant_id);
+  return rows && rows.find(e=>e.run_id===run.run_id);
+}
+function baselinePayload(s) {
+  const f=s.form, method=f.method.trim();
+  if (!method || !['val','test'].includes(f.set)) return null;
+  const body={scope:s.scope,source:f.source,method,split:f.split.trim(),eval_set:f.set};
+  if (f.source==='reported') {
+    if (!f.citation.trim()) return null;
+    const pairs=new Map();
+    for (const [key,value] of f.pairs) {
+      const k=key.trim(), v=value.trim();
+      if (!k && !v) continue;
+      if (!k || !v || pairs.has(k) || !Number.isFinite(Number(v)) || k.length>160) return null;
+      pairs.set(k,Number(v));
+    }
+    return {...body,citation:f.citation.trim(),metrics:Object.fromEntries(pairs)};
+  }
+  const run=baselineRuns().find(r=>r.run_id===f.run);
+  if (!run || f.source!=='reproduced') return null;
+  body.run_id=run.run_id;
+  if (f.set==='test') {
+    const evaluation=baselineEval(s,run);
+    if (!evaluation) return null;
+    body.test_eval_id=evaluation.id;
+    const checkpoint=evaluation.checkpoint;
+    body.checkpoint_rule=checkpoint?.rule==='step_n' ? 'step' : checkpoint?.rule;
+    if (!['step','last','best_val'].includes(body.checkpoint_rule)) return null;
+    if (Number.isSafeInteger(checkpoint.step) && checkpoint.step>=0) body.step=checkpoint.step;
+    else if (body.checkpoint_rule==='step') return null;
+  } else {
+    if (!['last','best_val','step'].includes(f.rule)) return null;
+    body.checkpoint_rule=f.rule;
+    if (f.rule==='step') {
+      if (!/^\d{1,12}$/.test(f.step)) return null;
+      body.step=Number(f.step);
+    }
+  }
+  return body;
+}
+async function baselineSubmit(s) {
+  if (s.phase!=='ready' || s.saving) return;
+  const body=baselinePayload(s);
+  if (!body) {
+    s.form.error='请检查方法名、出处、轮次与指标，指标名不能重复。';
+    liveBaselinePaint();
+    return;
+  }
+  s.saving=true;
+  s.form.error='';
+  liveBaselinePaint();
+  try {
+    const saved=await API.post('/v1/research/baselines',body);
+    if (!baselineCurrent(s)) return;
+    if (!baselineValid(saved,s.scope) || saved.source!==body.source ||
+        (body.run_id && saved.run_id!==body.run_id)) throw new Error();
+    s.rows=[...s.rows.filter(b=>b.id!==saved.id),saved];
+    s.chosen?.add(saved.id);
+    s.form=baselineDraft();
+    s.preview=null;
+    toast('已登记基线 '+saved.code);
+  } catch (error) {
+    s.form.error=error?.status===409?'登记冲突，请刷新后重试。':'登记失败，请核对出处和指标后重试。';
+  } finally {
+    s.saving=false;
+    if (baselineCurrent(s)) { liveBaselinePaint(); liveBoardPaint() }
+  }
+}
+function baselineForm(s,runs) {
+  const f=s.form, paper=f.source==='reported', run=runs.find(r=>r.run_id===f.run);
+  const radio=(source,label)=>`<label><input type="radio" name="source" value="${source}" ${source===f.source?'checked':''}>${label}</label>`;
+  const option=(value,label,current)=>`<option value="${esc(value)}" ${value===current?'selected':''}>${esc(label)}</option>`;
+  const field=(key,title,max,required=false)=>`<label>${title}<input class="field" name="${key}" maxlength="${max}" value="${esc(f[key])}" ${required?'required':''}></label>`;
+  let controls='', ready=true;
+  if (paper) {
+    controls=field('citation','原文出处',500,true)+f.pairs.map(([key,value],i)=>`<div class="bmets">
+      <label>指标名<input class="field" data-key="${i}" maxlength="160" value="${esc(key)}"></label>
+      <label>数值<input class="field" data-value="${i}" inputmode="decimal" value="${esc(value)}"></label></div>`).join('')+
+      (f.pairs.length<50?'<button type="button" class="link" data-base-action="add">＋ 添加指标</button>':'');
+  } else {
+    controls=`<label>运行<select class="field" name="run" required><option value="">${runs.length?'选择运行':'请先在实验记录中打开一项运行'}</option>
+      ${runs.map(r=>option(r.run_id,r.name+' · '+r.run_id.slice(0,8),f.run)).join('')}</select></label>`;
+    ready=!!run;
+    if (f.set==='val') {
+      controls+=`<label>轮次<select class="field" name="rule">${['last','best_val','step'].map(k=>option(k,baselineRules[k],f.rule)).join('')}</select></label>`+
+        (f.rule==='step'?field('step','指定轮次',12,true):'')+
+        '<span class="small muted">指标将从运行记录中自动读取。</span>';
+    } else if (run) {
+      const e=baselineEval(s,run), rows=s.evaluations.get(run.variant_id);
+      ready=!!e;
+      controls+=`<span class="small muted">${e?'已完成测试集评测 · '+e.id.slice(0,8):
+        rows===false?'评测读取失败':!rows?'正在读取评测…':'尚无经批准且已完成的测试集评测'}</span>
+        <button type="button" class="link" data-base-action="eval">刷新评测</button>`;
+    }
+  }
+  return `<details class="breg" ${f.open?'open':''}><summary>${ic('plus',14)} 登记新基线</summary>
+    <form class="bform" data-base-form ${s.saving?'inert':''}>
+      <fieldset><legend class="small muted">来源</legend>${radio('reproduced','从我们的运行登记')}${radio('reported','从论文表格登记')}</fieldset>
+      ${field('method','方法名',120,true)}${field('split','划分',120)}
+      <label>评测集<select name="set" class="field">${option('val','验证集',f.set)}${option('test','测试集',f.set)}</select></label>
+      ${controls}${f.error?`<p role="alert" class="bwarn">${esc(f.error)}</p>`:''}
+      <button class="btn primary sm2" type="submit" ${!ready || s.saving?'disabled':''}>${s.saving?'登记中…':'登记'}</button></form></details>`;
+}
+
+function baselineContent() {
+  if (!liveResearchScope()) return uiState('pick','请先选择科研项目。',{icon:'flask'});
+  const s=baselineState;
+  const reload='<button class="btn sm2" data-base-action="refresh">刷新</button>';
+  if (!baselineCurrent(s) || !s.rows.length && ['loading','idle'].includes(s.phase)) return uiState('loading','正在读取基线…',{lines:4});
+  if (s.phase==='error') return '<div class="qhead">基线读取失败。'+reload+'</div>';
+  const {rows,keys,selected,metrics,runs}=baselineTable(s);
+  const current=liveBoardBaselineId();
+  const rowHtml=({id,base:b,metrics:values,run,label})=>{
+    const kind=!b?'我们的方法':b.source==='reported'?'论文报告':'我们复现';
+    const rule=b?baselineRules[b.checkpoint_rule]:'最新';
+    const step=b?b.step:run.step;
+    const origin=b?.citation || (b?.run_id || run?.run_id || '').slice(0,8);
+    return `<tr class="${id===current?'sel':''}"><td><input type="checkbox" data-base-row="${id}" ${selected.some(r=>r.id===id)?'checked':''} aria-label="导出 ${esc(label)}"></td>
+      <th scope="row">${b?`<span class="kbid">${esc(b.code)}</span> ${esc(b.method)}`:esc(label)+(run.end_reason==='finished'?'':' <span class="small muted">未跑完</span>')}</th>
+      <td><span class="pill2 ${!b?'bot':b.source==='reported'?'':'run'}">${kind}</span></td>
+      <td class="small">${esc(b?.split || '—')}</td><td class="small">${Number.isSafeInteger(step)?'第 '+step+' 轮':rule} · ${b?.eval_set==='test'?'测试集':'验证集'}</td>
+      ${keys.map(k=>`<td class="r num">${Number.isFinite(values[k])?fmtN(values[k],2):'—'}</td>`).join('')}
+      <td class="small">${run?`<button class="lk lk-var" data-base-action="variant" data-id="${run.variant_id}">${esc(origin)}</button>`:esc(origin)}</td>
+      <td class="r">${!b?'':current===id?'<span class="pill2 queue">看板基线</span>':`<button class="link" data-base-action="board" data-id="${id}">设为看板基线</button>`}</td></tr>`;
+  };
+  const option=(key,name)=>`<label class="chk"><input type="checkbox" data-base-option="${key}" ${s.options[key]?'checked':''}> ${name}</label>`;
+  return `<div class="qhead" style="padding:0"><b>基线登记</b><span class="small muted">项目共享 · 看板、档案和论文对比表使用同一份基线</span>${reload}</div>
+    ${[...s.samples.values()].includes(false)?'<p class="bwarn">部分运行的指标读取失败，请刷新重试。</p>':''}
+    <div class="tbl"><table class="ptab btab"><thead><tr><th scope="col">导出</th><th scope="col">方法</th><th scope="col">来源</th><th scope="col">划分</th><th scope="col">轮次 · 评测集</th>
+    ${keys.map(k=>`<th scope="col" class="r">${esc(k)}</th>`).join('')}<th scope="col">出处</th><th scope="col"></th></tr></thead>
+    <tbody>${rows.map(rowHtml).join('')||`<tr><td colspan="${7+keys.length}">${uiState('empty','本项目还没有基线。',{icon:'flag',hint:'从下方表单登记论文报告值或我们复现的运行。'})}</td></tr>`}</tbody></table></div>
+    ${baselineForm(s,runs)}
+    <section class="bexp"><div class="bexph"><b>导出论文对比表</b><span class="small muted">勾选上表的行，选指标和格式</span></div>
+    <div class="bopts"><div class="seg2" style="flex-wrap:wrap;max-width:100%">${[['latex','LaTeX'],['markdown','Markdown'],['csv','CSV']].map(([k,l])=>`<button aria-pressed="${s.format===k}" data-base-action="format" data-id="${k}">${l}</button>`).join('')}</div>
+      ${keys.map((k,i)=>`<label class="chk"><input type="checkbox" data-base-key="${i}" ${metrics.includes(k)?'checked':''}> ${esc(k)}</label>`).join('')}
+      ${option('bold_best','最优加粗')}${option('underline_second','次优下划线')}</div>
+      <div data-base-preview>${baselinePreview(s)}</div></section>`;
+}
+function liveBaselinePanel() {
+  return `<div class="bwrap" data-live-baseline>${baselineContent()}</div>`;
+}
+function liveBaselinePaint() {
+  const hosts=document.querySelectorAll('[data-live-baseline]');
+  if (!hosts.length) return;
+  const s=baselineState;
+  if (baselineCurrent(s) && s.phase==='ready') {
+    void baselineSample(s);
+    if (s.sampling===s.samples) s.preview={};
+    else void baselineRequest(s);
+  }
+  for (const host of hosts) {
+    host.innerHTML=baselineContent();
+    baselineBindHost(host,s);
+  }
+}
+function baselineBindHost(host,s) {
+  const valid=()=>baselineCurrent(s) && host.isConnected;
+  const details=host.querySelector('details');
+  if (details) details.ontoggle=()=>{ if (valid() && details.isConnected) s.form.open=details.open };
+  const form=host.querySelector('[data-base-form]');
+  if (form) {
+    form.oninput=({target:t})=>{
+      if (!valid() || s.saving) return;
+      if (['method','split','citation','step'].includes(t.name)) s.form[t.name]=t.value;
+      if (t.dataset.key!==undefined) s.form.pairs[t.dataset.key][0]=t.value;
+      if (t.dataset.value!==undefined) s.form.pairs[t.dataset.value][1]=t.value;
+    };
+    form.onsubmit=event=>{
+      event.preventDefault();
+      if (valid() && form.isConnected) return baselineSubmit(s);
+    };
+  }
+  host.onchange=({target:t})=>{
+    if (!valid() || s.phase!=='ready') return;
+    const table=baselineTable(s), d=t.dataset;
+    if (['run','rule','set','source'].includes(t.name)) {
+      const f=s.form;
+      f.open=true;
+      f[t.name]=t.value;
+      f.error='';
+      const run=table.runs.find(r=>r.run_id===f.run);
+      if (run && !f.method && t.name==='run') f.method=run.name;
+      if (run && f.set==='test' && f.source==='reproduced') void baselineEvaluations(s,run);
+    } else if (d.baseRow) {
+      s.chosen??=new Set(table.selected.map(r=>r.id));
+      s.chosen[t.checked?'add':'delete'](d.baseRow);
+    } else if (d.baseKey!==undefined) {
+      s.keys??=new Set(table.metrics);
+      s.keys[t.checked?'add':'delete'](table.keys[d.baseKey]);
+    } else if (Object.hasOwn(s.options,d.baseOption)) s.options[d.baseOption]=t.checked;
+    else return;
+    liveBaselinePaint();
+  };
+  host.onclick=async event=>{
+    const button=event.target.closest('[data-base-action]');
+    if (!valid() || !button || button.disabled) return;
+    const {baseAction:action,id}=button.dataset;
+    if (action==='refresh') return liveBaselineLoad(s.scope,true);
+    if (s.phase!=='ready') return;
+    if (action==='variant' && baselineRuns().some(r=>r.variant_id===id)) return liveResearchOpenVariant(id);
+    if (action==='board' && s.rows.some(b=>b.id===id)) {
+      button.disabled=true;
+      try { await liveBoardSetBaseline(id) }
+      catch { if (valid()) toast('无法设置看板基线') }
+      finally { if (valid()) liveBaselinePaint() }
+      return;
+    }
+    if (action==='format' && ['latex','markdown','csv'].includes(id)) s.format=id;
+    if (action==='add' && s.form.pairs.length<50) s.form.pairs.push(['','']);
+    if (action==='eval') {
+      const run=baselineRuns().find(r=>r.run_id===s.form.run);
+      if (!run) return;
+      s.evaluations.delete(run.variant_id);
+      return baselineEvaluations(s,run);
+    }
+    if (action==='retry') s.preview=null;
+    if (action==='copy' || action==='snapshot') return baselineUsePreview(s,action,host);
+    liveBaselinePaint();
+  };
+}
+function liveBaselineBind() {
+  if (!document.querySelector('[data-live-baseline]')) return;
+  const s=baselineSession(liveResearchScope());
+  if (s?.phase==='idle') void liveBaselineLoad(s.scope);
+  else liveBaselinePaint();
+}

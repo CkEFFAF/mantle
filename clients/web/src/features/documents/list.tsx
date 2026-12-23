@@ -37,7 +37,7 @@ export function DocumentList({ panel }: { panel: PanelContext }) {
   async function create(form: FormData) {
     authorize(panel, 'library.write')
     const body = { scope_id: scope, name: String(form.get('name')).trim(),
-      format: form.get('format') === 'richtext' ? 'richtext' as const : 'markdown' as const }
+      format: form.get('format') === 'richtext' ? 'richtext' as const : 'markdown' as const, text: '' }
     const row = responseData(await api.POST('/v1/documents', { body }))
     await client.invalidateQueries({ queryKey: panelKey(user, scope) })
     await navigate({ to: '/d/$documentId', params: { documentId: row.id } })

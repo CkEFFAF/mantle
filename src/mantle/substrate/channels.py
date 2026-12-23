@@ -13,7 +13,7 @@ from pydantic import SecretStr
 from mantle.core.tenancy import TenantContext
 
 from .actions import record_action
-from .channel_queue import queue_channels
+from .channel_queue import external_route, queue_channels
 from .channels_protocol import (
     MORNING,
     SEND,
@@ -31,9 +31,10 @@ from .channels_protocol import (
     digest_job,
     proof,
     send_job,
+    trial_job,
 )
 from .database import Connection, Database
-from .events_protocol import EventLog
+from .events_protocol import EventActor, EventDraft, EventLog
 from .inbox import _GET as GET_NOTICE
 from .inbox import _INSERT as INSERT_NOTICE
 from .inbox import _lock
@@ -49,9 +50,10 @@ from .inbox_protocol import (
 )
 from .jobs import PostgresJobQueue
 from .jobs_protocol import Job
+from .protocol import Owner
 from .registry import tenant_query
 
-_READ = """SELECT id,kind,name,minimum,enabled,verified_at,version,requested_at,last_result,last_attempt,destination,failures,generation FROM public.notification_channels
+_READ = """SELECT id,kind,name,minimum,enabled,verified_at,version,requested_at,last_result,last_attempt,kinds,destination,failures,generation FROM public.notification_channels
             WHERE owner_id=$1 AND id=$2 FOR UPDATE"""
 _SUMMARY = """
     SELECT count(*) FROM public.notifications WHERE owner_id=$1 AND resolved_at IS NULL
@@ -137,7 +139,7 @@ class PostgresChannelStore:
     async def list_channels(self, ctx: TenantContext) -> list[Channel]:
         async with self.db.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(
-                """SELECT id,kind,name,minimum,enabled,verified_at,version,requested_at,last_result,last_attempt FROM public.notification_channels
+                """SELECT id,kind,name,minimum,enabled,verified_at,version,requested_at,last_result,last_attempt,kinds FROM public.notification_channels
                 WHERE owner_id=$1 ORDER BY id""",
                 ctx.user_id,
             )
@@ -240,6 +242,27 @@ class PostgresChannelStore:
             return result
 
     @tenant_query
+    async def test(self, ctx: TenantContext, key: UUID, attempt: UUID, now: datetime) -> Channel:
+        user = ctx.user_id
+        async with self.db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self.db, ctx)
+            await _lock(conn, user)
+            row = await _row(conn, user, key)
+            if not row["verified_at"]:
+                raise ChannelChanged
+            await _limit(conn, user, now)
+            # Clear the last result, so the next one read belongs to this message.
+            await conn.execute(
+                """UPDATE public.notification_channels SET last_result=NULL,last_attempt=NULL
+                WHERE owner_id=$1 AND id=$2""",
+                user,
+                key,
+            )
+            result = _channel(await _row(conn, user, key))
+            await self.queue.enqueue(trial_job(user, result, now, attempt), now, work=unit)
+            return result
+
+    @tenant_query
     async def update(self, ctx: TenantContext, key: UUID, body: ChannelChange) -> Channel:
         user = ctx.user_id
         async with self.db.unit_of_work(ctx) as unit:
@@ -249,11 +272,12 @@ class PostgresChannelStore:
                 raise ChannelChanged
             await conn.execute(
                 """UPDATE public.notification_channels SET enabled=$3,
-                minimum=$4,version=version+1 WHERE owner_id=$1 AND id=$2""",
+                minimum=$4,kinds=$5,version=version+1 WHERE owner_id=$1 AND id=$2""",
                 user,
                 key,
                 body.enabled,
                 body.minimum,
+                list(body.kinds) if body.kinds else None,
             )
             await self.events.append(ctx, changed(ctx, "settings"), uow=unit)
             return _channel(await _row(conn, user, key))
@@ -307,9 +331,15 @@ class PostgresChannelStore:
                     return None
                 if notice.kind == "digest.ready" and not policy["digest"].get("enabled", True):
                     return None
+                route = await external_route(self.db, unit, notice)
+                if not route.allows(item, notice):
+                    return None
                 hold = notice.snoozed_until
                 if notice.priority != "urgent":
-                    quiet = quiet_until(now, QuietHours.model_validate(policy["quiet_hours"]))
+                    hours = route.workspace.quiet_hours or QuietHours.model_validate(
+                        policy["quiet_hours"]
+                    )
+                    quiet = quiet_until(now, hours)
                     if quiet and (not hold or quiet > hold):
                         hold = quiet
                 if hold and hold > now:
@@ -338,7 +368,7 @@ class PostgresChannelStore:
                     now,
                 ):
                     return None
-            elif (
+            elif not job.payload.get("test") and (
                 item.verified_at
                 or row["failures"] >= 5
                 or item.last_result == "sent"
@@ -349,7 +379,8 @@ class PostgresChannelStore:
             dest = ChannelTarget.model_validate_json(
                 _open(dek, row["destination"], user.bytes + key.bytes + item.kind.encode())
             )
-            code = None if notice else proof(dek, user, key, row["generation"])
+            test = bool(job.payload.get("test"))
+            code = None if notice or test else proof(dek, user, key, row["generation"])
             await record_action(
                 self.db,
                 conn,
@@ -364,7 +395,7 @@ class PostgresChannelStore:
                 actor="writer",
                 sensitive=True,
             )
-            return Outgoing(item, dest, code, notice)
+            return Outgoing(item, dest, code, notice, test)
 
     @tenant_query
     async def finish(self, ctx: TenantContext, job: Job, result: Result, now: datetime) -> None:
@@ -390,7 +421,7 @@ class PostgresChannelStore:
                     result,
                 ):
                     return
-            elif row["last_result"] == "sent":
+            elif not job.payload.get("test") and row["last_result"] == "sent":
                 return
             await conn.execute(
                 """UPDATE public.notification_channels SET last_result=$3,last_attempt=$4
@@ -476,14 +507,36 @@ class PostgresChannelStore:
                 return None
             totals = row["digest_counts"] if overdue else row["away_counts"]
             questions = await conn.fetchval(_SUMMARY, user, now)
-            if not any(totals) and not questions:
+            # Rely on the existing locked digest checkpoint for at most one
+            # learning reminder per morning. Away summaries do not repeat it.
+            learning_due = 0
+            if overdue:
+                learning_due = await conn.fetchval(
+                    "SELECT count(*) FROM public.learn_reviews WHERE owner_id=$1 AND due_at<=$2",
+                    user,
+                    now,
+                )
+            ordinary = bool(any(totals) or questions)
+            if not ordinary and not learning_due:
                 return None
+            if learning_due:
+                await self.events.append(
+                    ctx,
+                    EventDraft(
+                        Owner.user(user),
+                        EventActor("system", None, "internal"),
+                        "learning.review.due",
+                        {"user_id": str(user), "count": learning_due},
+                    ),
+                    uow=unit,
+                )
             summary = Summary(
                 since=since,
                 until=now,
                 completed=totals[0],
                 failed=totals[1],
                 questions=questions,
+                learning_due=learning_due,
                 requests=totals[2],
                 tokens=totals[3],
             )
@@ -492,7 +545,9 @@ class PostgresChannelStore:
             item = Notice(
                 kind="digest.ready",
                 priority="normal",
-                title="Activity summary",
+                title=f"每日摘要 · {learning_due} 项复习到期"
+                if learning_due
+                else "Activity summary",
                 body=summary.model_dump_json(),
                 source=NoticeSource(digest_id=key),
                 id=key,
@@ -503,7 +558,10 @@ class PostgresChannelStore:
                 created_at=now,
                 updated_at=now,
             )
-            item = await queue_channels(self.db, unit, user, item)
+            # Learning data is for the owner's inbox. External renderers
+            # retain the original activity totals only.
+            if ordinary:
+                item = await queue_channels(self.db, unit, user, item)
             await conn.execute(
                 INSERT_NOTICE,
                 user,

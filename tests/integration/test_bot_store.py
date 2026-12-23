@@ -21,6 +21,7 @@ from mantle.substrate.bots_protocol import (
     BotStore,
     TemplateNotFound,
     TemplateStore,
+    with_style,
 )
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
@@ -119,10 +120,16 @@ async def test_updates_are_versioned_and_pausing_is_an_event(stores: Stores) -> 
     )
     await stores.bots.create(ALICE, draft, now)
     renamed = await stores.bots.update(
-        ALICE, draft.id, BotChanges(name="Editor", max_concurrent_runs=5), 1, now
+        ALICE,
+        draft.id,
+        BotChanges(name="Editor", max_concurrent_runs=5, style="Short answers"),
+        1,
+        now,
     )
     assert (renamed.name, renamed.max_concurrent_runs, renamed.version) == ("Editor", 5, 2)
     assert renamed.model_profiles == draft.model_profiles
+    assert renamed.style == "Short answers"
+    assert with_style(renamed, "Be useful.").endswith("How to talk to the user: Short answers")
     with pytest.raises(BotConflict) as stale:
         await stores.bots.update(ALICE, draft.id, BotChanges(name="Old"), 1, now)
     assert stale.value.current == 2
@@ -137,3 +144,24 @@ async def test_updates_are_versioned_and_pausing_is_an_event(stores: Stores) -> 
         )
     ]
     assert types == ["bot.created", "bot.updated", "bot.paused", "bot.resumed"]
+
+
+async def test_full_trust_keeps_rules_and_the_version(stores: Stores) -> None:
+    now = stores.clock.now()
+    template = await stores.templates.template("general")
+    made = await stores.bots.create(
+        ALICE, BotDraft(UUID(int=3030), "agent", "Agent", "#059669", template), now
+    )
+    rules = [{"class": "spend", "decision": "ask"}]
+    mode = {"preset": "custom", "rules": rules}
+    made = await stores.bots.update(ALICE, made.id, BotChanges(permission_mode=mode), None, now)
+    with pytest.raises(BotNotFound):
+        await stores.bots.set_full_trust(BOB, made.id, True, now)
+    for _ in range(2):
+        trusted = await stores.bots.set_full_trust(ALICE, made.id, True, now)
+        assert trusted.permission_mode == {"preset": "full_trust", "rules": rules}
+        assert trusted.version == made.version  # A running task goes on.
+    back = await stores.bots.set_full_trust(ALICE, made.id, False, now)
+    assert back.permission_mode == {"preset": "ask_for_risky", "rules": rules}
+    changes = await stores.events.list(ALICE, types={"bot.updated"})
+    assert len(changes) == 3

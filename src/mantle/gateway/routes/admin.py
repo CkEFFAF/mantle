@@ -324,6 +324,30 @@ async def reset_mfa(
     return await _change(user_id, "reset_mfa", principal, service, idem)
 
 
+@router.post(
+    "/users/{user_id}/promote", status_code=204, responses=_WRITE_ERRORS, openapi_extra=_WRITE
+)
+async def promote_user(
+    user_id: UUID,
+    principal: RecentAdmin,
+    service: ManagementDependency,
+    idem: IdempotentRequest,
+) -> Response:
+    return await _change(user_id, "promote", principal, service, idem)
+
+
+@router.post(
+    "/users/{user_id}/demote", status_code=204, responses=_WRITE_ERRORS, openapi_extra=_WRITE
+)
+async def demote_user(
+    user_id: UUID,
+    principal: RecentAdmin,
+    service: ManagementDependency,
+    idem: IdempotentRequest,
+) -> Response:
+    return await _change(user_id, "demote", principal, service, idem)
+
+
 @router.delete("/users/{user_id}", status_code=204, responses=_WRITE_ERRORS, openapi_extra=_WRITE)
 async def delete_user(
     user_id: UUID,

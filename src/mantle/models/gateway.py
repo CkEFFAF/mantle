@@ -43,10 +43,13 @@ from .limits import blocks, period_bounds
 from .local_completion import LOCAL_BACKGROUND_PROFILES, LocalCompletion
 from .pricing import Price, cost, parse_prices, price_at, rate_period
 from .protocol import (
+    CHAT_APIS,
+    ChatApi,
     ModelRequest,
     ModelResponse,
     ProviderError,
     ProviderRateLimited,
+    ProviderRequestError,
     ProviderUnavailable,
     RateLimits,
     StreamDelta,
@@ -63,7 +66,11 @@ from .routing import (
 )
 
 _DEFAULT_OUTPUT = 1024
-_DEFAULT_CONTEXT_WINDOW = 4096
+_CHOSEN_OUTPUT = 8192
+_CUT_SHORT = frozenset({"length", "max_tokens"})
+_DEFAULT_CONTEXT_WINDOW = (
+    16_384  # What a model without a stated window is taken to hold; the tools alone need 3,000.
+)
 _DEFAULT_BYTES_PER_TOKEN = 3.0
 _STICKY_LIMIT = 10_000
 _LOCAL_PRICES: tuple[JsonValue, ...] = (
@@ -148,8 +155,14 @@ class NoRouteAvailable(RuntimeError):
         self.attempts = tuple(attempts)
 
 
+@dataclass(frozen=True, slots=True)
+class BackgroundState:
+    source: Literal["chosen", "device", "hosted", "none"]
+    problem: str | None
+
+
 class LocalBackgroundUnavailable(NoRouteAvailable):
-    """The background profile is waiting for a configured local model."""
+    """Background work is waiting for a model that can do it."""
 
 
 class LimitReached(RuntimeError):
@@ -182,6 +195,23 @@ def _prompt_bytes(request: ModelRequest) -> int:
         for items in (tools, calls)
         if items
     )
+
+
+def _bare_json(text: str) -> str:
+    """The object inside an answer from a model that wraps it in a code fence or a remark."""
+    start, end = text.find("{"), text.rfind("}")
+    if text.lstrip().startswith("{") or not 0 <= start < end:
+        return text
+    inner = text[start : end + 1]
+    try:
+        json.loads(inner)
+    except ValueError:
+        return text
+    return inner
+
+
+def _api(entry: CatalogEntry) -> ChatApi | None:
+    return next((api for api in CHAT_APIS if api == entry.info.get("api")), None)
 
 
 def _context_window(entry: CatalogEntry) -> int:
@@ -255,16 +285,22 @@ class ModelRouter:
         if (open_hosted is None) != (hosted_ids is None):
             raise ValueError("Hosted completions require an account opener and reservation IDs")
         self._sticky: dict[tuple[UUID, str], tuple[UUID, str]] = {}
+        self._stalled: dict[tuple[UUID, str], str] = {}
         self._calibration: dict[UUID, tuple[datetime, dict[str, float]]] = {}
         self._reserved: dict[_HoldKey, Decimal] = {}
         self._locks: dict[UUID, asyncio.Lock] = {}
 
     async def context_budget(
-        self, ctx: TenantContext, bot_profiles: Mapping[str, JsonValue], *, tools: bool
+        self,
+        ctx: TenantContext,
+        bot_profiles: Mapping[str, JsonValue],
+        *,
+        tools: bool,
+        profile: str = "chat",
     ) -> tuple[tuple[int, ...], float]:
-        """Return eligible chat windows and a conservative estimate across fallback providers."""
-        bindings, entries = await self._resolved_catalog(
-            ctx, "chat", (profile_layer(bot_profiles),)
+        """Return eligible profile windows and a conservative estimate across fallback providers."""
+        bindings, entries, _ = await self._resolved_catalog(
+            ctx, profile, (profile_layer(bot_profiles),)
         )
         eligible = [
             entry
@@ -311,25 +347,32 @@ class ModelRouter:
 
     async def _resolved_catalog(
         self, ctx: TenantContext, profile: str, layers: Sequence[Mapping[str, Sequence[Binding]]]
-    ) -> tuple[list[Binding], dict[tuple[UUID, str], CatalogEntry]]:
+    ) -> tuple[list[Binding], dict[tuple[UUID, str], CatalogEntry], bool]:
+        """The models to try, everything on offer, and whether somebody chose the former."""
         entries = {(e.account_id, e.model): e for e in await self._catalog(ctx)}
         user_layer = {
             p.profile: [_binding(raw) for raw in p.bindings]
             for p in await self._routing.profiles(ctx)
         }
         bindings = resolve(profile, [user_layer, *layers])
-        if not bindings:
+        chosen = bool(bindings)
+        # Background work reads private conversations: it never picks a provider by itself.
+        if not bindings and not self._on_device(profile):
             bindings = [
                 Binding(e.account_id, e.model)
-                for e in sorted(entries.values(), key=lambda e: (e.adapter, e.model))
-                if e.enabled
+                for e in sorted(
+                    entries.values(),
+                    key=lambda e: (e.info.get("discovered") is True, e.adapter, e.model),
+                )
+                # A provider that trains on what it is sent has to be chosen by the owner.
+                if e.enabled and e.info.get("training") is not True
             ]
-        return bindings, entries
+        return bindings, entries, chosen
 
     async def _candidates(
         self, ctx: TenantContext, route: RouteRequest, profile: str
     ) -> tuple[list[Binding], dict[tuple[UUID, str], CatalogEntry], Situation]:
-        bindings, entries = await self._resolved_catalog(ctx, profile, route.layers)
+        bindings, entries, chosen = await self._resolved_catalog(ctx, profile, route.layers)
         now = self._clock.now()
         request = route.request
         tokens_in, tokens_out = _estimate_tokens(request)
@@ -355,7 +398,9 @@ class ModelRouter:
         needs = set()
         if request.tools:
             needs.add("tools")
-        if request.response_format == "json_object":
+        # Work the owner gave to a model runs there even without a JSON mode: the prompt asks
+        # for JSON and the reader checks it. Automatic choice keeps to models that have one.
+        if request.response_format == "json_object" and not chosen:
             needs.add("json")
         situation = Situation(
             needs=frozenset(needs),
@@ -544,7 +589,10 @@ class ModelRouter:
         switched = False
         while True:
             try:
-                if self._local_completion is not None and profile in LOCAL_BACKGROUND_PROFILES:
+                if self._on_device(profile):
+                    if profile == route.profile and await self._chosen(ctx, profile):
+                        yield RouteDelta("done", routed=await self._complete_chosen(ctx, route))
+                        return
                     try:
                         response = await self._complete_locally(ctx, route)
                     except LocalBackgroundUnavailable as local:
@@ -564,6 +612,70 @@ class ModelRouter:
                 if switched or switch.profile is None:
                     raise LimitReached(switch.limit) from None
                 switched, profile = True, switch.profile
+
+    def _on_device(self, profile: str) -> bool:
+        return self._local_completion is not None and profile in LOCAL_BACKGROUND_PROFILES
+
+    async def _chosen(self, ctx: TenantContext, profile: str) -> list[Binding]:
+        """The models the owner picked for this background work; none means devices only."""
+        return next(
+            (
+                [_binding(raw) for raw in row.bindings]
+                for row in await self._routing.profiles(ctx)
+                if row.profile == profile
+            ),
+            [],
+        )
+
+    async def background_state(self, ctx: TenantContext, profile: str) -> BackgroundState:
+        """What would do this background work now, and why the last attempt had to wait."""
+        problem = self._stalled.get((ctx.user_id, profile))
+        chosen = await self._chosen(ctx, profile)
+        if chosen:
+            usable = {(e.account_id, e.model) for e in await self._catalog(ctx) if e.enabled}
+            if not any((b.account_id, b.model) in usable for b in chosen):
+                return BackgroundState("none", "unavailable")
+            return BackgroundState("chosen", problem)
+        if self._local_completion is not None and await self._local_completion.candidates(
+            ctx, None
+        ):
+            return BackgroundState("device", None)
+        target = (await self._usage.hosted_preference(ctx)).target
+        if target is not None and target in await self.hosted_targets(ctx):
+            return BackgroundState("hosted", None)
+        return BackgroundState("none", None)
+
+    async def _complete_chosen(self, ctx: TenantContext, route: RouteRequest) -> RoutedResponse:
+        """Run background work on the owner's own choice; wait while that choice cannot answer.
+
+        Its words count like the chat model's: trust still follows the messages it read.
+        """
+        key = ctx.user_id, route.profile
+        request = route.request
+        # Models that reason first spend the same allowance on it.
+        room = max(request.max_output_tokens or 0, _CHOSEN_OUTPUT)
+        route = replace(route, request=replace(request, max_output_tokens=room))
+        attempts: list[Attempt] = []
+        final: RoutedResponse | None = None
+        try:
+            async for delta in self._try_profile(
+                ctx, route, route.profile, attempts, streaming=False
+            ):
+                final = delta.routed
+        except (LimitReached, _Switch):
+            self._stalled[key] = "limit"
+            raise LocalBackgroundUnavailable(attempts) from None
+        except NoRouteAvailable as error:
+            self._stalled[key] = error.attempts[-1].outcome if error.attempts else "unavailable"
+            raise LocalBackgroundUnavailable(error.attempts) from None
+        assert final is not None
+        answer = final.response
+        if not answer.content.strip() or answer.finish_reason in _CUT_SHORT:
+            # Paid for but unusable: an ordinary failure, so that retries stay bounded.
+            self._stalled[key] = "incomplete"
+            raise ProviderRequestError("The background model's answer is incomplete")
+        self._stalled.pop(key, None)
+        return final
 
     async def _complete_locally(self, ctx: TenantContext, route: RouteRequest) -> RoutedResponse:
         assert self._local_completion is not None
@@ -748,7 +860,10 @@ class ModelRouter:
             held, warnings = await self._reserve(
                 ctx, route, binding, entry, situation.estimates.get(key)
             )
-            request = replace(route.request, model=binding.model)
+            request = replace(route.request, model=binding.model, api=_api(entry))
+            wants_json = request.response_format == "json_object"
+            if wants_json and entry.info.get("json") is not True:
+                request = replace(request, response_format="text")
             if request.max_output_tokens is None and any(isinstance(k, tuple) for k, _ in held):
                 request = replace(request, max_output_tokens=_DEFAULT_OUTPUT)
             started = self._clock.now()
@@ -791,6 +906,8 @@ class ModelRouter:
                 raise NoRouteAvailable([*attempts, Attempt(*key, "empty_stream")])
             breaker.record(True)
             await self._record(ctx, route, entry, started, "ok", response, first, held=held)
+            if wants_json:
+                response = replace(response, content=_bare_json(response.content))
             attempts.append(Attempt(binding.account_id, binding.model, "ok"))
             if sticky_key is not None:
                 if len(self._sticky) >= _STICKY_LIMIT:

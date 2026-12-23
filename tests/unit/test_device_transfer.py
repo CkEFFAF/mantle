@@ -322,7 +322,7 @@ async def test_the_copy_tool_asks_for_each_side_without_spending_the_other() -> 
         ToolContext,
         SimpleNamespace(
             tenant=ALICE,
-            bot=SimpleNamespace(id=BOT, name="Helper"),
+            bot=SimpleNamespace(id=BOT, name="Helper", allowed_devices=()),
             task=SimpleNamespace(id=UUID(int=1)),
             run=SimpleNamespace(id=RUN, lease_epoch=0),
             check_run=None,

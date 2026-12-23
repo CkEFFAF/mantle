@@ -73,3 +73,35 @@ The exit status is 0 when the budgets pass, 1 when any budget fails, and 2 when 
 ## Device job receipts
 
 Run `uv run --locked pytest tests/integration/device_sync_benchmark.py -s --tb=short` with the disposable integration database. The nightly suite sets `MANTLE_TEST_SYNC_REPORT` to retain the aggregate JSON timings. The [local replay](../docs/development/m6-device-sync.md#一万条回执的本机基准) checks 10,000 receipts against `device_outbox_10000_seconds`. The device lab separately measures reconnection and LAN traffic.
+
+## Research workloads (m32)
+
+Include a `research_p95_ms` object alongside `p95_ms` in recorded results for
+`mantle-bench check --results <report>`. Provide all three measurements in
+milliseconds. If comparing against a baseline, both reports must cover the same
+workloads. Each p95 must be strictly below the corresponding limit in
+`bench/budgets.json`.
+
+- `backlinks_10000` measures a reverse lookup among 10,000 links.
+- `board_refresh_8x50000` measures refreshing eight curves of 50,000 points each.
+- `idea_tree_50x500` measures loading 50 ideas with 500 variants in total.
+
+The HTTP smoke run does not measure these workloads. A report without this
+section leaves research performance unverified.
+
+## Workspace automation (m35 W-03)
+
+Run `uv run --locked pytest tests/integration/automation_overview_load.py -s --tb=short`
+with the disposable integration database. Set `MANTLE_TEST_AUTOMATION_OVERVIEW_REPORT`
+to a local file path to keep the aggregate timings. The test logs in to the
+in-process ASGI gateway, provisions workspaces and creates one schedule per
+research and daily Bot in PostgreSQL. Each research overview response must
+include only the research members and their schedules.
+
+After one warm-up per endpoint, the test times 50 requests each to the public
+smoke endpoints and `GET /v1/automation/overview?workspace=research`. The
+nearest-rank p95 of that read must be below 120 ms. This includes browser
+session validation and response serialization. It excludes network latency.
+Use `mantle-bench check --results <report> --baseline <baseline>` to compare
+two recorded runs. Both reports must include `automation_p95_ms` for this
+comparison. The public smoke run alone leaves this budget unverified.

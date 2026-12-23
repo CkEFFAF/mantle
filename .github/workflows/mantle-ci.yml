@@ -22,6 +22,9 @@ jobs:
           version: "0.10.9"
           python-version: "3.12"
           enable-cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
       - run: uv sync --locked
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
@@ -143,4 +146,7 @@ jobs:
         run: |
           requirements="$RUNNER_TEMP/mantle-audit-requirements.txt"
           uv export --frozen --no-emit-project --no-emit-package mantle-protocol --no-emit-package mantle-plugin-sdk --output-file "$requirements" --quiet
-          uvx --python 3.12 --from pip-audit==2.10.1 pip-audit --disable-pip --require-hashes -r "$requirements"
+          # CVE-2026-137940 (pillow): crash in ImageMath integer divide/modulo, which Mantle never calls.
+          # No fixed release exists as of 2026-12-22; remove this exemption once one does.
+          uvx --python 3.12 --from pip-audit==2.10.1 pip-audit --disable-pip --require-hashes \
+            --ignore-vuln CVE-2026-137940 -r "$requirements"

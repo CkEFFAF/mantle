@@ -12,12 +12,14 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .conversations_protocol import (
+    QUICK_IDLE,
     SUMMARY_BATCH_SIZE,
     Conversation,
     ConversationArchived,
     ConversationChanges,
     ConversationConflict,
     ConversationDraft,
+    ConversationKind,
     ConversationNotFound,
     Message,
     MessageDraft,
@@ -27,9 +29,13 @@ from .conversations_protocol import (
     SummaryTarget,
     conversation_event,
     message_event,
+    quick_job,
+    quick_step,
+    relay_job,
     summary_event,
 )
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
+from .jobs_protocol import JobDraft
 from .protocol import UnitOfWork
 
 type Ownership = Callable[[TenantContext, UUID], bool]
@@ -49,6 +55,7 @@ class InMemoryConversationStore:
         self._routed: set[UUID] = set()
         self._summaries: dict[UUID, tuple[UUID, Summary]] = {}
         self._summary_revisions: dict[UUID, int] = {}
+        self.jobs: list[JobDraft] = []
 
     @asynccontextmanager
     async def _work(
@@ -69,8 +76,11 @@ class InMemoryConversationStore:
     ) -> Conversation:
         bots = list(dict.fromkeys(draft.bot_ids))
         root = f"user:{ctx.user_id}"
-        kind_matches = (draft.kind == "direct" and draft.scope_id == root) or (
-            draft.kind == "project" and draft.scope_id.rsplit("/", 1)[-1].startswith("project:")
+        is_project = draft.scope_id.rsplit("/", 1)[-1].startswith("project:")
+        kind_matches = (
+            (draft.kind == "direct" and draft.scope_id == root)
+            or (draft.kind == "project" and is_project)
+            or (draft.kind in ("quick", "group") and (draft.scope_id == root or is_project))
         )
         if (
             not kind_matches
@@ -85,7 +95,42 @@ class InMemoryConversationStore:
         await self._events.append(
             ctx, conversation_event(ctx, conversation, "conversation.created")
         )
+        if conversation.kind == "quick":
+            self.jobs.append(quick_job(ctx, conversation.id, now + QUICK_IDLE))
         return conversation
+
+    async def keep(self, ctx: TenantContext, conversation_id: UUID, now: datetime) -> Conversation:
+        current = self._mine(ctx, conversation_id)
+        if current is None or current.kind != "quick" or current.archived_at is not None:
+            raise ConversationNotFound
+        kind: ConversationKind = "project" if "/project:" in current.scope_id else "direct"
+        kept = replace(current, kind=kind, version=current.version + 1, updated_at=now)
+        self._conversations[conversation_id] = (ctx.user_id, kept)
+        await self._events.append(ctx, conversation_event(ctx, kept, "conversation.updated"))
+        return kept
+
+    async def expire_quick(
+        self, ctx: TenantContext, conversation_id: UUID, now: datetime
+    ) -> datetime | None:
+        current = self._mine(ctx, conversation_id)
+        if current is None or current.kind != "quick":
+            return None
+        action, again = quick_step(
+            current.archived_at, current.last_message_at, current.created_at, now
+        )
+        if action == "archive":
+            archived = replace(
+                current, archived_at=now, version=current.version + 1, updated_at=now
+            )
+            self._conversations[conversation_id] = (ctx.user_id, archived)
+        elif action == "purge":
+            for key, (owner, message) in list(self._messages.items()):
+                if owner == ctx.user_id and message.conversation_id == conversation_id:
+                    self._messages[key] = (
+                        owner,
+                        replace(message, content=[], text="", status="redacted", edited_at=now),
+                    )
+        return again
 
     async def list_conversations(
         self,
@@ -100,6 +145,7 @@ class InMemoryConversationStore:
             c
             for owner, c in self._conversations.values()
             if owner == ctx.user_id
+            and c.kind != "quick"
             and (c.archived_at is not None) == archived
             and (
                 scope_patterns is None
@@ -112,7 +158,17 @@ class InMemoryConversationStore:
         found.sort(key=lambda c: str(c.id))
         found.sort(key=lambda c: c.created_at, reverse=True)
         found.sort(key=lambda c: (c.last_message_at is not None, c.last_message_at), reverse=True)
-        return found[: max(1, min(limit, 200))]
+        return [
+            replace(c, latest=self._latest(ctx, c.id)) for c in found[: max(1, min(limit, 200))]
+        ]
+
+    def _latest(self, ctx: TenantContext, conversation_id: UUID) -> str | None:
+        said = [
+            m
+            for m in self._conversation_messages(ctx, conversation_id)
+            if m.status == "complete" and m.role in ("user", "assistant")
+        ]
+        return max(said, key=lambda m: m.id).text[:120] if said else None
 
     async def get(
         self, ctx: TenantContext, conversation_id: UUID, *, work: UnitOfWork | None = None
@@ -214,7 +270,53 @@ class InMemoryConversationStore:
                 self._conversations[conversation.id] = (ctx.user_id, conversation)
 
             unit.undo.append(undo)
+            self._relay(ctx, message, now)
         return message
+
+    def _relay(self, ctx: TenantContext, message: Message, now: datetime) -> None:
+        conversation = self._mine(ctx, message.conversation_id)
+        if conversation is not None and conversation.members:
+            job = relay_job(ctx, message, now, len(self.jobs))
+            if job is not None:
+                self.jobs.append(job)
+
+    async def mirror(
+        self,
+        ctx: TenantContext,
+        draft: MessageDraft,
+        now: datetime,
+        *,
+        reply_to_room: UUID | None = None,
+        work: UnitOfWork | None = None,
+    ) -> tuple[Message, bool] | None:
+        def copy_of(original: str) -> Message | None:
+            for message in self._conversation_messages(ctx, draft.conversation_id):
+                if str(message.provenance.get("room_message", message.id)) == original:
+                    return message
+            return None
+
+        if self._mine(ctx, draft.conversation_id) is None:
+            raise ConversationNotFound
+        found = copy_of(str(draft.provenance["room_message"]))
+        if found is not None:
+            if found.status != "redacted" and (found.text, found.status) != (
+                draft.text,
+                draft.status,
+            ):
+                found = replace(
+                    found,
+                    content=list(draft.content),
+                    text=draft.text,
+                    status=draft.status,
+                    edited_at=now,
+                )
+                found = await self._store(ctx, found, "message.updated", work=work)
+            return found, False
+        if draft.status == "redacted":
+            return None
+        parent = None if reply_to_room is None else copy_of(str(reply_to_room))
+        posted = replace(draft, reply_to=None if parent is None else parent.id)
+        return await self.post(ctx, posted, now, work=work), True
 
     async def messages(
         self,
@@ -225,6 +327,7 @@ class InMemoryConversationStore:
         after: UUID | None = None,
         limit: int = 50,
         task_id: UUID | None = None,
+        also_tasks: tuple[UUID, ...] = (),
     ) -> list[Message]:
         found = sorted(
             (
@@ -234,7 +337,7 @@ class InMemoryConversationStore:
                 and m.conversation_id == conversation_id
                 and (before is None or m.id < before)
                 and (after is None or m.id > after)
-                and (task_id is None or m.task_id == task_id)
+                and (task_id is None or m.task_id == task_id or m.task_id in also_tasks)
             ),
             key=lambda m: m.id,
         )
@@ -435,7 +538,12 @@ class InMemoryConversationStore:
                 old.text != message.text or old.status != message.status
             ):
                 self._invalidate_summaries(ctx, unit, message)
+            self._relay(ctx, message, self._relay_time(message))
         return message
+
+    @staticmethod
+    def _relay_time(message: Message) -> datetime:
+        return message.edited_at or message.created_at
 
     def _invalidate_summaries(
         self, ctx: TenantContext, unit: _MemoryUnitOfWork, message: Message
@@ -584,6 +692,7 @@ class InMemoryConversationStore:
             for owner, m in self._messages.values()
             if owner == ctx.user_id
             and m.status != "redacted"
+            and self._conversations[m.conversation_id][1].kind != "quick"
             and words
             and all(word in m.text.lower() for word in words)
         ]

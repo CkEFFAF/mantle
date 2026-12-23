@@ -24,6 +24,7 @@ from mantle.substrate.nightly_protocol import (
     Night,
     Signals,
     archive_episode,
+    transition,
 )
 from mantle.substrate.protocol import Owner
 from mantle.substrate.scopes_fakes import InMemoryScopeStore
@@ -96,6 +97,41 @@ def test_age_boundaries_and_manual_confirmation() -> None:
     assert decide(replace(item, status="archived"), Signals(used=4), NOW) is None
 
 
+def test_observation_decay_is_opt_in_and_respects_evidence_and_undo() -> None:
+    observation = replace(ITEM, tier="observed", created_at=NOW - 30 * DAY)
+    enabled = Signals(decay_observation=True)
+    assert decide(observation, Signals(), NOW) is None
+    assert decide(observation, enabled, NOW) == "demote"
+    changed = transition(observation, "demote", enabled, NOW)
+    assert changed.tier == "tentative"
+    assert changed.importance == observation.importance
+    assert decide(observation, enabled, NOW - timedelta(seconds=1)) is None
+    for protected in (
+        replace(enabled, used=1),
+        replace(enabled, episodes=2),
+        replace(enabled, pending_question=True),
+        replace(enabled, reverted="demote"),
+    ):
+        assert decide(observation, protected, NOW) is None
+    assert decide(replace(observation, last_used_at=NOW - DAY), enabled, NOW) is None
+    assert decide(replace(observation, tier="confirmed"), enabled, NOW) is None
+
+
+def test_maintenance_jobs_distinguish_schedule_changes_from_default_and_housekeeping() -> None:
+    default, questions = Night(USER, NOW.date()).jobs(NOW)
+    later, later_questions = Night(USER, NOW.date(), 5).jobs(NOW + timedelta(hours=2))
+    cleanup, cleanup_questions = Night(USER, NOW.date(), None).jobs(NOW)
+    assert default.payload == {"day": NOW.date().isoformat()}
+    assert later.payload["maintenance_hour"] == "5"
+    assert cleanup.payload["maintenance_hour"] == "off"
+    assert len({job.idempotency_key for job in (default, later, cleanup)}) == 3
+    assert (
+        questions.idempotency_key
+        == later_questions.idempotency_key
+        == cleanup_questions.idempotency_key
+    )
+
+
 class Directory:
     def __init__(self) -> None:
         self.calls: list[tuple[UUID | None, bool]] = []
@@ -160,3 +196,15 @@ async def test_catch_up_only_on_start_and_after_missed_intervals() -> None:
         jobs = await queue.claim("background", 10, 60, clock.now())
         (current,) = [j for j in jobs if j.kind == SCHEDULE and j.run_after == clock.now()]
         assert (current.payload.get("catch_up") == "yes") is recover
+
+
+def test_a_confirmation_that_rests_on_a_machine_message_is_lowered_once() -> None:
+    confirmed = replace(ITEM, tier="confirmed")
+    signals = Signals(machine_confirmed=True)
+    assert decide(confirmed, Signals(), NOW) is None
+    assert decide(confirmed, signals, NOW) == "demote"
+    lowered = transition(confirmed, "demote", signals, NOW)
+    assert (lowered.tier, lowered.importance) == ("observed", confirmed.importance)
+    assert decide(lowered, signals, NOW) is None
+    assert decide(confirmed, replace(signals, reverted="demote"), NOW) is None
+    assert decide(replace(confirmed, status="archived"), signals, NOW) is None

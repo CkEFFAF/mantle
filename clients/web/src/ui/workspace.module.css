@@ -1,18 +1,20 @@
 .page, .section, .form {
   display: grid;
-  gap: var(--space-4);
+  gap: 12px;
   min-inline-size: 0;
+  align-content: start;
 }
-.page { gap: var(--space-5); overflow-wrap: anywhere; }
+.page { gap: 12px; overflow-wrap: anywhere; }
 .page h1, .section h2, .page p, .section p { margin: 0; }
-.page h1 { font-size: clamp(25px, 3.4vw, 35px); line-height: 1.2; }
+.page h1 { font-size: clamp(20px, 2vw, 25px); line-height: 1.2; }
 .section {
-  padding: var(--space-5);
+  padding: 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
   background: var(--surface);
 }
-.section h2 { font-size: 18px; }
+.section h2 { font-size: 16px; }
+.form > :is(.primary,.button,.danger), .section > :is(.primary,.button,.danger) { justify-self: start; }
 .columns {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
@@ -36,16 +38,41 @@
 .form fieldset { min-inline-size: 0; border: 1px solid var(--border); border-radius: var(--radius-control); }
 .field input, .field select, .field textarea, .form select, .form textarea {
   padding: var(--space-2) var(--space-3);
-  min-block-size: 40px;
+  min-block-size: 35px;
+  min-width: 0; max-width: 100%;
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   color: var(--ink);
   background: var(--canvas);
 }
 .form textarea { inline-size: 100%; font: inherit; }
+/* Keep labels above their own control. Actions share the control track, never the label. */
+.fieldRow, .fieldAction {
+  display: grid;
+  min-inline-size: 0;
+  align-items: end;
+  gap: var(--space-2);
+}
+.fieldRow { grid-template-columns: repeat(auto-fit, minmax(min(100%, 152px), 1fr)); }
+.fieldAction { grid-template-columns: minmax(0, 1fr) auto; }
+.fieldRow > .field { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+:is(.fieldRow, .fieldAction) > .field :is(input, select), .fieldAction > :is(input, select, button) {
+  min-inline-size: 0;
+  min-block-size: 34px;
+  block-size: 34px;
+  padding-block: 0;
+  font-size: 13px;
+}
+:is(.fieldRow, .fieldAction) > .field :is(input, select), .fieldAction > :is(input, select) {
+  inline-size: 100%;
+  padding-inline: 9px;
+  text-overflow: ellipsis;
+}
+.fieldAction > button { white-space: nowrap; }
 .primary, .button, .danger {
-  min-block-size: 40px;
-  padding: var(--space-2) var(--space-3);
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; text-decoration: none; font-size: 13px;
+  min-block-size: 34px;
+  padding: 6px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   color: var(--ink);
@@ -78,3 +105,25 @@
   overflow: auto;
   box-shadow: 0 16px 48px rgb(7 15 36 / 24%);
 }
+
+.accountNav { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.accountNav a { padding: 9px 13px; text-decoration: none; border-radius: 9px; color: var(--muted); }
+.accountNav a:hover, .accountNav a[aria-current=page] { background: var(--surface); color: var(--ink); }
+.accountNav a[aria-current=page] { color: light-dark(var(--primary), #b3c1ff); box-shadow: inset 0 -2px var(--primary); }
+.heading a { font-weight: 500; text-decoration: none; padding-block: 8px; }
+.heading a:hover { text-decoration: underline; }
+.primary:enabled:hover { background: #314fb5; }
+.button:enabled:hover { border-color: var(--focus); }
+
+/* Loading skeleton */
+.skeleton { display: grid; gap: 9px; padding: 14px; opacity: 0; animation: skeleton-in .2s ease .15s forwards; }
+.skeleton i { display: block; height: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--subtle) 25%, color-mix(in srgb, var(--subtle) 40%, var(--surface)) 50%, var(--subtle) 75%);
+  background-size: 200% 100%; animation: shimmer 1.3s ease-in-out infinite; }
+.skeleton i:nth-of-type(1) { width: 62%; height: 16px; }
+.skeleton i:nth-of-type(2) { width: 92%; }
+.skeleton i:nth-of-type(3) { width: 78%; }
+.skeleton[data-compact] { padding: 6px 0; gap: 6px; }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@keyframes skeleton-in { to { opacity: 1; } }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) { .skeleton, .skeleton i { animation: none; opacity: 1; } }

@@ -182,8 +182,9 @@ async def test_preflight_needs_one_schema_revision(database_urls: DatabaseUrls) 
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("source_head", [PREVIOUS, "0056"])
 async def test_backup_reconnect(
-    database_urls: DatabaseUrls, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    database_urls: DatabaseUrls, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_head: str
 ) -> None:
     """The old database and original server files are gone before starting the target."""
     config = Config(str(ROOT / "alembic.ini"))
@@ -199,7 +200,7 @@ async def test_backup_reconnect(
     started = perf_counter()
     with isolated_database(database_urls) as source, TemporaryDirectory(dir=tmp_path) as original:
         monkeypatch.setenv("MANTLE_MIGRATION_DATABASE_URL", source.owner)
-        command.upgrade(config, PREVIOUS)
+        command.upgrade(config, source_head)
         home = Path(original)
         old_store, old_keys = home / "storage", home / "keys"
         db = await Database.open(source.app, min_size=1, max_size=2)
@@ -228,7 +229,7 @@ async def test_backup_reconnect(
             secrets_dir=old_keys,
             destination=archive,
             passphrase=passphrase,
-            schema_head=PREVIOUS,
+            schema_head=source_head,
             version=version("mantle"),
             kdf=KdfParameters(time_cost=1, memory_cost=1024, parallelism=1),
         )
@@ -246,10 +247,10 @@ async def test_backup_reconnect(
             secrets_dir=keys,
             passphrase=passphrase,
         )
-        assert manifest["schema_head"] == PREVIOUS and manifest["run_id"] == result.run_id
+        assert manifest["schema_head"] == source_head and manifest["run_id"] == result.run_id
         with psycopg.connect(target.admin) as conn:
             assert conn.execute("SELECT version_num FROM public.alembic_version").fetchall() == [
-                (PREVIOUS,)
+                (source_head,)
             ]
         # A separate process gets only the app DSN and cannot run migrations.
         assert await database_revision(target.owner) is None
@@ -284,8 +285,8 @@ async def test_backup_reconnect(
         assert check.returncode == 0
         plan = json.loads(check.stdout)
         assert plan["dry_run"] and plan["backup_run"] == result.run_id
-        assert plan["source_revision"] == PREVIOUS and plan["target_revision"] == SCHEMA_HEAD
-        assert await database_revision(target.app) == PREVIOUS
+        assert plan["source_revision"] == source_head and plan["target_revision"] == SCHEMA_HEAD
+        assert await database_revision(target.app) == source_head
         monkeypatch.setenv("MANTLE_MIGRATION_DATABASE_URL", target.owner)
         command.upgrade(config, "head")
         with psycopg.connect(target.admin) as conn:
@@ -378,7 +379,7 @@ async def test_backup_reconnect(
     if report := os.getenv("MANTLE_TEST_RECOVERY_REPORT"):
         evidence = {
             "fixture": "synthetic-local-mtls",
-            "source_revision": PREVIOUS,
+            "source_revision": source_head,
             "restored_revision": SCHEMA_HEAD,
             "source_removed": True,
             "readiness": True,
@@ -395,5 +396,7 @@ async def test_backup_reconnect(
             "restore_and_reconnect_seconds": round(perf_counter() - restored_at, 3),
             "total_seconds": round(perf_counter() - started, 3),
         }
+        if source_head != PREVIOUS:
+            report = str(Path(report).with_suffix(f".{source_head}.json"))
         with Path(report).open("x", encoding="utf-8") as handle:
             json.dump(evidence, handle, indent=2)

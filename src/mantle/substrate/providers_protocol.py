@@ -14,7 +14,11 @@ from mantle.core.tenancy import TenantContext
 from .events_protocol import EventActor, EventDraft
 from .protocol import Owner, UnitOfWork
 
-type Adapter = Literal["openai_compat", "openai", "deepseek", "opencode_go", "anthropic"]
+type ChatAdapter = Literal["openai_compat", "openai", "deepseek", "opencode_go", "anthropic"]
+# Cloudflare accounts only serve semantic search; they offer no chat models.
+type Adapter = Literal[
+    "openai_compat", "openai", "deepseek", "opencode_go", "anthropic", "cloudflare"
+]
 type AccountStatus = Literal["unchecked", "ok", "invalid", "unreachable"]
 type AccountKind = Literal["user", "instance"]
 ADAPTERS: tuple[Adapter, ...] = ("openai_compat", "openai", "deepseek", "opencode_go", "anthropic")
@@ -51,6 +55,7 @@ class ProviderAccount:
     updated_at: datetime
     allowed: JsonObject = field(default_factory=dict)
     version: int = 1
+    note: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +67,7 @@ class AccountDraft:
     secret: SealedSecret
     masked_hint: str
     allowed: JsonObject = field(default_factory=dict)
+    note: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +77,7 @@ class AccountChanges:
     secret: SealedSecret | None = None
     masked_hint: str | None = None
     allowed: JsonObject | None = None
+    note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

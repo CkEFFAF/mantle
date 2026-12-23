@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .files import OperationError
+from .quiet import NO_WINDOW
 
 _IMAGE = re.compile(r"[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}")
 
@@ -31,6 +32,7 @@ class Command:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
+                creationflags=NO_WINDOW,
             )
         except OSError:
             return

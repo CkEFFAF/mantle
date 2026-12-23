@@ -75,7 +75,7 @@ function LimitForm({ limit, accounts, bots, onClose }: LimitOptions & { limit?: 
 
   return <form className={shared.form} onSubmit={submit}>
     <Input label={t('m2.name')} name="label" defaultValue={limit?.label} required maxLength={80} />
-    <div className={work.buttonRow}>
+    <div className={shared.fieldRow}>
       <Input label={t('m2.meter.amount')} name="amount" defaultValue={limit?.amount}
         type="number" min="0.000001" step="0.000001" required />
       <label className={shared.field}>{t('m2.meter.unit')}<select value={unit} onChange={(event) => setUnit(event.target.value as Body['unit'])}>
@@ -85,7 +85,7 @@ function LimitForm({ limit, accounts, bots, onClose }: LimitOptions & { limit?: 
         {periods.map((entry) => <option key={entry} value={entry}>{t(`m2.meter.periods.${entry}`)}</option>)}
       </select></label>
     </div>
-    <div className={work.buttonRow}>
+    <div className={shared.fieldRow}>
       <label className={shared.field}>{t('m2.meter.scope')}<select value={target}
         onChange={(event) => { setTarget(event.target.value as Target | ''); setValue('') }}>
         <option value="">{t('m2.meter.allUsage')}</option>
@@ -100,7 +100,7 @@ function LimitForm({ limit, accounts, bots, onClose }: LimitOptions & { limit?: 
       {(target === 'project' || target === 'model') && <Input label={t(`m2.meter.${target}`)} maxLength={256}
         value={value} required onChange={(event) => setValue(event.target.value)} />}
     </div>
-    <div className={work.buttonRow}>
+    <div className={shared.fieldRow}>
       <label className={shared.field}>{t('m2.meter.onLimit')}<select value={action}
         onChange={(event) => setAction(event.target.value as Body['action'])}>
         {actions.map((entry) => <option key={entry} value={entry}>{t(`m2.meter.actions.${entry}`)}</option>)}
@@ -138,12 +138,12 @@ export function UsageLimits({ accounts, bots }: LimitOptions) {
     })
   }
 
-  return <Section title={t('m2.meter.limits')}>
+  return <Section title={t('m2.meter.limits')} actions={!edit &&
+    <button type="button" className={shared.button} onClick={() => setEdit('new')}>{t('m2.meter.addLimit')}</button>}>
     <QueryStatus {...limits} />
-    {limits.data?.length === 0 && <p className={work.meta}>{t('m2.meter.noLimits')}</p>}
-    {edit ? <LimitForm key={edit === 'new' ? edit : edit.id} limit={edit === 'new' ? undefined : edit}
-      accounts={accounts} bots={bots} onClose={() => setEdit(null)} />
-      : <div><button type="button" className={shared.primary} onClick={() => setEdit('new')}>{t('m2.meter.addLimit')}</button></div>}
+    {!edit && limits.data?.length === 0 && <p className={work.meta}>{t('m2.meter.noLimits')}</p>}
+    {edit && <LimitForm key={edit === 'new' ? edit : edit.id} limit={edit === 'new' ? undefined : edit}
+      accounts={accounts} bots={bots} onClose={() => setEdit(null)} />}
     <ul className={styles.limits}>{limits.data?.map((limit) => {
       const scope = targets.find((key) => limit.target[key] !== undefined)
       const scopeId = (scope && limit.target[scope]) || ''

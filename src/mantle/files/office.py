@@ -132,7 +132,7 @@ class Office:
             blob = await tx.blob(digest)
             if not blob or blob.size > MAX_FILE or blob.media_type != "application/zip":
                 raise Conflict
-            if not blob.refcount and (await tx.usage(now))[0] + blob.size > self.lib.quota:
+            if not blob.refcount and await self.lib.full(tx, (await tx.usage(now))[0] + blob.size):
                 raise QuotaExceeded
             updated = await self.lib._revision(
                 tx,

@@ -249,7 +249,7 @@ export function DeviceFiles({ deviceId, shared }: {
     {!shared && info.data && allowed.length === 0 && <p className={styles.meta}>{t('devices.work.noFolders')}</p>}
     {allowed.length > 0 && <p className={styles.meta}>{t('devices.work.allowed')}: {allowed.map((root) => <button
       key={root} type="button" className={styles.button} onClick={() => browse(root)}>{root}</button>)}</p>}
-    <form className={styles.row + ' ' + ui.path} onSubmit={open}>
+    <form className={styles.fieldAction} onSubmit={open}>
       <Input label={t('devices.work.folder')} value={typed} placeholder={current ?? '/'}
         onChange={(event) => setTyped(event.target.value)} maxLength={1024} />
       <button type="submit" className={styles.button}>{t('devices.work.open')}</button>

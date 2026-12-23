@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import pytest
 from pydantic import JsonValue
 
 from mantle.context.protocol import CompileRequest, ContextPiece, KnowledgeBoundary
@@ -16,15 +17,18 @@ from mantle.core.tenancy import TenantContext
 from mantle.gateway.agent_briefs import AgentBriefs
 from mantle.runtime.agent import AgentRuntime
 from mantle.runtime.devices import DeviceOffline, DeviceView, InvokeOutcome, LogSink
-from mantle.runtime.external import ExternalRuntime, PrepareBriefs, RuntimeSelector
+from mantle.runtime.external import AgentBrief, ExternalRuntime, PrepareBriefs, RuntimeSelector
 from mantle.runtime.fakes import ScriptedModel
+from mantle.runtime.model import ModelReply
 from mantle.runtime.permissions import PermissionEngine
 from mantle.runtime.supervisor import (
     APPROVE_ALWAYS,
     APPROVE_ONCE,
     DENY,
+    RouteDecision,
     Supervisor,
     conversation_history,
+    followed_history,
 )
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tool_permissions import ToolPermissions
@@ -42,7 +46,7 @@ from mantle.substrate.conversations_protocol import (
 from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.tasks_fakes import InMemoryTaskStore
-from mantle.substrate.tasks_protocol import TaskFilter
+from mantle.substrate.tasks_protocol import TaskDraft, TaskFilter
 from mantle.trust.reader import QuarantinedReader
 
 ALICE = TenantContext(UUID(int=4601))
@@ -69,6 +73,17 @@ class AgentDevice:
     requests: tuple[str, ...] = ()
     """Permission requests the agent makes; the device waits only for the first."""
     answers: list[str] = field(default_factory=list)
+    reports: list[dict[str, JsonValue]] = field(default_factory=list)
+    files: list[JsonValue] = field(default_factory=list)
+    fail: bool = False
+    also: tuple[UUID, ...] = ()
+    used: list[UUID] = field(default_factory=list)
+
+    opened: int = 0
+
+    def _new_session(self) -> str:
+        self.opened += 1
+        return f"sess-{self.opened}"
 
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
         features = {"invoke.v1", "acp"}
@@ -76,7 +91,8 @@ class AgentDevice:
             features.add("agents.v1")
         if self.briefs:
             features.update(("brief.v1", "call.v1"))
-        return [DeviceView(LAPTOP, "Laptop", self.online, frozenset(features))]
+        more = [DeviceView(d, "VPS", True, frozenset(features)) for d in self.also]
+        return [DeviceView(LAPTOP, "Laptop", self.online, frozenset(features)), *more]
 
     async def invoke(
         self,
@@ -95,6 +111,7 @@ class AgentDevice:
         assert op == "agent.run" and on_log is not None
         assert lease_epoch is not None
         self.prompts.append(args)
+        self.used.append(device_id)
         if callable(self.on_prompt):
             await self.on_prompt(run_id)
         number = len(self.prompts)
@@ -121,12 +138,17 @@ class AgentDevice:
                     await asyncio.sleep(0)
         for piece in (f"Answer {number}: ", "done."):
             await on_log("info", json.dumps({"acp": "text", "text": piece}))
+        for report in self.reports:
+            await on_log("info", json.dumps(report))
+        if self.fail:
+            return InvokeOutcome(False, None, "timeout", "The agent did not finish in time")
         return InvokeOutcome(
             True,
             {
+                **({"files": self.files} if self.files else {}),
                 "stop_reason": "end_turn",
                 "text": f"Answer {number}: done.",
-                "session_id": "sess-1",
+                "session_id": args.get("session_id") or self._new_session(),
                 "usage": {"input_tokens": 17, "output_tokens": 11},
                 "resumed": bool(args.get("session_id")) and self.load_success,
             },
@@ -171,14 +193,24 @@ class World:
         return [m for m in page if m.author_kind == "bot"]
 
 
+RESEARCH = f"user:{ALICE.user_id}/domain:research/project:vision"
+
+
 async def _world(
     prepare: PrepareBriefs | None = None,
     *,
     m5: bool = False,
     deny_edits: bool = False,
+    full_trust: bool = False,
     ledger=None,
     questions=None,
     records=None,
+    tool=None,
+    approval_wait_s=0.0,
+    research: bool = False,
+    research_member: bool = True,
+    runtime: dict[str, JsonValue] = RUNTIME,
+    classifier: list[ModelReply | None] | None = None,
 ) -> World:
     clock = FakeClock(START)
     events = InMemoryEventLog(clock)
@@ -187,8 +219,11 @@ async def _world(
     template = sample_template()
     if records:
         template.tools.append("records.write")
-    await bots.create(ALICE, BotDraft(BOT, "coder", "Coder", "#4f46e5", template), START)
-    await bots.update(ALICE, BOT, BotChanges(runtime=RUNTIME), None, START)
+    projects = (RESEARCH,) if research and research_member else ()
+    await bots.create(
+        ALICE, BotDraft(BOT, "coder", "Coder", "#4f46e5", template, projects=projects), START
+    )
+    await bots.update(ALICE, BOT, BotChanges(runtime=runtime), None, START)
     if deny_edits:
         await bots.update(
             ALICE,
@@ -202,6 +237,8 @@ async def _world(
             None,
             START,
         )
+    if full_trust:
+        await bots.set_full_trust(ALICE, BOT, True, START)
     tasks = InMemoryTaskStore(events, lambda ctx, bot: (3, "active") if bot == BOT else None)
     conversations = InMemoryConversationStore(
         events, lambda ctx, bot: bot == BOT, lambda ctx, scope: scope.startswith(root)
@@ -211,8 +248,10 @@ async def _world(
     def ids() -> UUID:
         return UUID(int=0x01900000_0000_7000_8000_000000000000 + next(counter))
 
-    access = InMemoryDeviceAccessStore(lambda ctx, thing: thing in (LAPTOP, BOT))
     device = AgentDevice()
+    access = InMemoryDeviceAccessStore(
+        lambda ctx, thing: thing in (LAPTOP, BOT, *device.also), bots
+    )
     service = TaskService(tasks, clock, ids)
     history = conversation_history(conversations)
     native = AgentRuntime(
@@ -240,6 +279,13 @@ async def _world(
                 ids=ids,
             )
         )
+        if tool:
+            registry.register(tool)
+        asks = (
+            (tool.name, {})
+            if tool
+            else ("records.put", {"type": "note", "body": {"text": "private first draft"}})
+        )
         gate = ToolPermissions(
             PermissionEngine(bots, events, clock), access, clock, ids, 600, records=records
         )
@@ -252,6 +298,7 @@ async def _world(
             permissions=gate,
             access=access,
             questions=questions,
+            approval_wait_s=approval_wait_s,
         )
         resume = calls.resume
 
@@ -263,10 +310,12 @@ async def _world(
                 LAPTOP,
                 run_id,
                 run.lease_epoch,
-                "mantle.records.put",
-                {"type": "note", "body": {"text": "private first draft"}},
+                "mantle." + asks[0],
+                asks[1],
             )
             assert result.ok
+            if "paused" not in result.content:
+                return  # Answered in time, so the agent finishes its turn.
             async with asyncio.timeout(3):
                 await asyncio.Event().wait()
 
@@ -282,6 +331,7 @@ async def _world(
         clock=clock,
         ids=ids,
         history=history,
+        followed=followed_history(conversations, tasks),
         prepare_briefs=prepare,
         permissions=ToolPermissions(PermissionEngine(bots, events, clock), access, clock, ids, 10)
         if m5
@@ -295,12 +345,15 @@ async def _world(
         bots=bots,
         conversations=conversations,
         runtime=RuntimeSelector(native, external),
-        model=ScriptedModel([]),
+        model=ScriptedModel(classifier or []),
         access=access,
     )
-    conversation = await conversations.create(
-        ALICE, ConversationDraft(ids(), "direct", root, None, (BOT,)), START
+    draft = (
+        ConversationDraft(ids(), "project", RESEARCH, None, (BOT,))
+        if research
+        else ConversationDraft(ids(), "direct", root, None, (BOT,))
     )
+    conversation = await conversations.create(ALICE, draft, START)
     return World(supervisor, device, access, tasks, conversations, conversation, clock)
 
 
@@ -341,6 +394,93 @@ async def test_a_local_agent_bot_asks_once_then_streams_and_keeps_its_session() 
     assert second["prompt"] == "Now add a test for the edge case"
     assert (await world.bot_messages())[-1].text == "Answer 2: done."
     assert len(await world.access.approvals(ALICE, status=None)) == 1  # Asked only once.
+
+
+async def test_the_chosen_model_goes_with_every_turn() -> None:
+    world = await _world(runtime={**RUNTIME, "model": "haiku", "effort": "low"})
+    await world.say("Sort the notes")
+    (pending,) = await world.access.approvals(ALICE)
+    await world.supervisor.decide_approval(ALICE, pending.id, APPROVE_ALWAYS)
+    await world.supervisor.wait_idle()
+    (sent,) = world.device.prompts
+    assert (sent["model"], sent["effort"]) == ("haiku", "low")
+
+
+def _verdict(decision: str, task_id: UUID | None = None) -> ModelReply:
+    answer = {"decision": decision, "task_id": str(task_id) if task_id else None}
+    return ModelReply(json.dumps({**answer, "confidence": 0.95}), (), "sim-classify")
+
+
+@pytest.mark.parametrize("briefs", (False, True))
+async def test_each_topic_keeps_its_own_agent_session(briefs: bool) -> None:
+    async def prepare(handle, query, sent):  # noqa: ANN001, ANN202
+        return AgentBrief("", frozenset()), None if sent is None else AgentBrief("", frozenset())
+
+    verdicts: list[ModelReply | None] = [_verdict("new_task")]
+    world = await _world(prepare if briefs else None, classifier=verdicts)
+    world.device.briefs = briefs
+    await world.say("Fix the failing test")
+    (approval,) = await world.access.approvals(ALICE)
+    await world.supervisor.decide_approval(ALICE, approval.id, APPROVE_ALWAYS)
+    await world.supervisor.wait_idle()
+    (first,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+
+    await world.say("Write the release notes")
+    other = world.device.prompts[-1]
+    assert "session_id" not in other and "failing test" not in str(other)
+
+    # Back to the first topic: its session, not the latest one.
+    said = next(m for m in await world.bot_messages() if m.task_id == first.id)
+    await world.say("Also cover the edge case", reply_to=said.id)
+    back = world.device.prompts[-1]
+    assert back["session_id"] == "sess-1" and back["prompt"] == "Also cover the edge case"
+    assert "Fix the failing test" in str(back["fallback_prompt"])
+    assert "release notes" not in str(back)
+
+    # A changed bot cannot reuse the session, so the new one is told what was said.
+    bots = world.supervisor._bots
+    await bots.update(ALICE, BOT, BotChanges(instructions="Be brief"), None, world.clock.now())
+    last = (await world.bot_messages())[-1]
+    await world.say("And document it", reply_to=last.id)
+    fresh = world.device.prompts[-1]
+    assert "session_id" not in fresh and "release notes" not in str(fresh)
+    for text in ("Fix the failing test", "Also cover the edge case", "And document it"):
+        assert text in str(fresh["prompt"])
+
+
+async def test_a_resumed_session_hears_what_the_built_in_model_said_meanwhile() -> None:
+    world = await _world()
+    await world.say("Fix the failing test")
+    (approval,) = await world.access.approvals(ALICE)
+    await world.supervisor.decide_approval(ALICE, approval.id, APPROVE_ALWAYS)
+    await world.supervisor.wait_idle()
+    await world.say("Is it flaky?")
+    stood_in = (await world.tasks.list_tasks(ALICE, TaskFilter()))[0]
+    (run,) = await world.tasks.runs(ALICE, stood_in.id)
+    # As if the built-in model had answered this one: no agent session, and the marker.
+    owner, saved = world.tasks._runs[run.id]
+    world.tasks._runs[run.id] = (owner, replace(saved, checkpoint={}))
+    owner, task = world.tasks._tasks[stood_in.id]
+    marked = replace(task, progress={"executor_fallback": {"to": "native"}})
+    world.tasks._tasks[stood_in.id] = (owner, marked)
+    await world.say("Then make it stable")
+    sent = world.device.prompts[-1]
+    assert sent["session_id"] == "sess-1"
+    assert "Is it flaky?" in str(sent["prompt"]) and "Answer 2: done." in str(sent["prompt"])
+
+
+async def test_tasks_nobody_placed_keep_the_latest_agent_session() -> None:
+    world = await _world()
+    await world.say("Fix the failing test")
+    (approval,) = await world.access.approvals(ALICE)
+    await world.supervisor.decide_approval(ALICE, approval.id, APPROVE_ALWAYS)
+    await world.supervisor.wait_idle()
+    chat = world.conversation.id
+    draft = TaskDraft(world.id(), BOT, "Nightly check", {}, conversation_id=chat)
+    await world.tasks.create(ALICE, draft, world.clock.now())
+    await world.supervisor.start_after_route(ALICE, RouteDecision("new_task", BOT))
+    await world.supervisor.wait_idle()
+    assert world.device.prompts[-1]["session_id"] == "sess-1"
 
 
 async def test_denial_ends_an_external_agent_task() -> None:
@@ -663,6 +803,31 @@ async def test_agent_permission_requests_reach_the_owner_during_the_run() -> Non
     assert texts[-1] == "Approval expired or cancelled. The action was not authorized."
 
 
+async def test_full_trust_answers_the_agent_without_asking_but_keeps_the_record() -> None:
+    from mantle.substrate.agents_fakes import InMemoryAgentStore
+    from mantle.substrate.agents_protocol import Adapter
+
+    ledger = InMemoryAgentStore(lambda ctx, d: d == LAPTOP, lambda ctx, run: ctx == ALICE)
+    await ledger.refresh(
+        ALICE, LAPTOP, [Adapter(UUID(int=711), "claude", "acp", None, "ok", True, START)], START
+    )
+    world = await _world(m5=True, full_trust=True, ledger=ledger)
+    world.device.inventory = True
+    world.device.access = world.access
+    world.device.requests = tuple(f"r{n}" for n in range(60))  # More than anyone would be asked.
+    await world.say("Edit many files")
+    await world.supervisor.wait_idle()
+    assert world.device.answers == ["approved"]  # The device waits for the first only.
+    assert not await world.access.approvals(ALICE)
+    everything = await world.access.approvals(ALICE, status=None, limit=100)
+    kept = [a for a in everything if a.op != "agent.run"]
+    assert [(a.status, a.detail["full_trust"]) for a in kept] == [("approved", True)] * 60
+    messages = await world.bot_messages()
+    assert not any(b.get("type") == "choice" for m in messages for b in m.content)
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert task.status == "done"
+
+
 async def test_explicit_edit_denial_blocks_live_elevation() -> None:
     from mantle.substrate.agents_fakes import InMemoryAgentStore
     from mantle.substrate.agents_protocol import Adapter
@@ -801,3 +966,146 @@ async def test_mcp_owner_approval_resumes_the_exact_request_before_the_next_agen
     assert "completed the approved records.put" in world.device.prompts[-1]["prompt"]
     (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
     assert task.status == "done"
+
+
+async def test_the_outcome_of_an_approved_command_reaches_the_next_launch_unsaved() -> None:
+    from unittest.mock import AsyncMock
+
+    from mantle.runtime.agent_questions import AgentQuestions
+    from mantle.runtime.tools import Tool, ToolResult
+
+    ran = AsyncMock(
+        return_value=ToolResult(
+            "3 passed in 0.1s",
+            trust="untrusted",
+            files=({"device_id": str(LAPTOP), "path": "/work/out.txt", "op": "create"},),
+        )
+    )
+    tool = Tool("device.run", "run", {"type": "object"}, "record.write", ran)
+    world = await _world(m5=True, questions=AgentQuestions(), records=AsyncMock(), tool=tool)
+    await world.say("Run the tests")
+
+    async def approve(op):
+        (review,) = await world.access.approvals(ALICE)
+        assert review.op == op and "3 passed" not in str(review)
+        await world.supervisor.decide_approval(ALICE, review.id, APPROVE_ONCE)
+        await world.supervisor.wait_idle()
+
+    await approve("agent.run")
+    ran.assert_not_awaited()
+    await approve("tool.execute")
+    ran.assert_awaited_once()
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    (run,) = await world.tasks.runs(ALICE, task.id)
+    assert "3 passed" not in str(run.checkpoint)
+    await approve("agent.run")  # The launch asks again; the outcome waits sealed with it.
+    ran.assert_awaited_once()
+    prompt = world.device.prompts[-1]["prompt"]
+    assert "completed the approved device.run" in prompt and "3 passed in 0.1s" in prompt
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    (run,) = await world.tasks.runs(ALICE, task.id)
+    assert task.status == "done" and "3 passed" not in str(run.checkpoint)
+    assert "3 passed" not in "".join(m.text for m in await world.bot_messages())
+    files = [b for m in await world.bot_messages() for b in m.content if b["type"] == "files"]
+    assert "/work/out.txt" in str(files)
+
+
+@pytest.mark.parametrize("answer", ["in time", "late"])
+async def test_one_card_whether_the_turn_goes_on_or_pauses(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from mantle.runtime import agent_tools
+    from mantle.runtime.agent_questions import AgentQuestions
+    from mantle.runtime.tools import Tool, ToolResult
+
+    monkeypatch.setattr(agent_tools, "APPROVAL_POLL_S", 0.001)
+    ran = AsyncMock(return_value=ToolResult("3 passed", trust="untrusted"))
+    tool = Tool("device.run", "run", {"type": "object"}, "record.write", ran)
+    world = await _world(
+        m5=True,
+        questions=AgentQuestions(),
+        records=AsyncMock(),
+        tool=tool,
+        approval_wait_s=5.0 if answer == "in time" else 0.05,
+    )
+    await world.say("Run the tests")
+
+    async def pending(op):
+        async with asyncio.timeout(3):
+            while True:
+                reviews = await world.access.approvals(ALICE)
+                if reviews and reviews[0].op == op and reviews[0].message_id:
+                    return reviews[0]
+                await asyncio.sleep(0.001)
+
+    launch = await pending("agent.run")
+    await world.supervisor.decide_approval(ALICE, launch.id, APPROVE_ONCE)
+    review = await pending("tool.execute")
+    if answer == "late":
+        await world.supervisor.wait_idle()
+        (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+        assert (task.status, task.waiting_on) == ("waiting", "approval")
+    await world.supervisor.decide_approval(ALICE, review.id, APPROVE_ONCE)
+    await world.supervisor.wait_idle()
+    ran.assert_awaited_once()
+    cards = [
+        b["question_id"]
+        for m in await world.bot_messages()
+        for b in m.content
+        if b["type"] == "choice"
+    ]
+    assert cards.count(str(review.id)) == 1
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    if answer == "in time":
+        assert task.status == "done" and len(world.device.prompts) == 1
+        assert len(cards) == 2  # The launch and the command; no second launch.
+    else:
+        assert (task.status, task.waiting_on) == ("waiting", "approval") and len(cards) == 3
+
+
+async def test_research_chat_tells_the_agent_its_project_and_how_to_use_the_sdk() -> None:
+    world = await _world(research=True)
+    await world.say("Implement edge pooling as a new variant")
+    (pending,) = await world.access.approvals(ALICE)
+    await world.supervisor.decide_approval(ALICE, pending.id, APPROVE_ALWAYS)
+    await world.supervisor.wait_idle()
+    (first,) = world.device.prompts
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert first["research"] == {
+        "scope": RESEARCH,
+        "conversation_id": str(world.conversation.id),
+        "bot_id": str(BOT),
+        "task_id": str(task.id),
+    }
+    prompt = str(first["prompt"])
+    assert prompt.startswith("[Mantle 科研项目上下文]")
+    assert "queue submit" in prompt and "Implement edge pooling" in prompt
+    # m32 §0.4: the bot drives the loop by the project manual, not by drafts.
+    assert "git commit" in prompt and "docs onboarding" in prompt
+    assert "reminder set" in prompt and "项目手册" in prompt
+    await world.say("Also try a second seed")
+    second = world.device.prompts[-1]
+    assert second["session_id"] == "sess-1"
+    assert second["prompt"] == "Also try a second seed"  # the live session already has it
+    assert second["research"] == {**first["research"], "task_id": second["research"]["task_id"]}
+
+
+async def test_ordinary_chat_sends_no_research_context() -> None:
+    world = await _world()
+    await world.say("Fix the failing test")
+    (pending,) = await world.access.approvals(ALICE)
+    await world.supervisor.decide_approval(ALICE, pending.id, APPROVE_ALWAYS)
+    await world.supervisor.wait_idle()
+    (first,) = world.device.prompts
+    assert "research" not in first
+    assert "Mantle 科研项目上下文" not in str(first["prompt"])
+
+
+async def test_only_project_members_can_launch_the_local_research_agent() -> None:
+    world = await _world(research=True, research_member=False)
+    await world.say("Review the project's experiment")
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert task.status == "failed"
+    assert world.device.prompts == [] and not await world.access.approvals(ALICE)

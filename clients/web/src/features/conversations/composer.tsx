@@ -106,7 +106,7 @@ export function Composer({ id, bots, tasks, reply, onPost, onSummary }: {
     }
   }
 
-  return <form className={styles.composer} onSubmit={submit}>
+  return <form className={styles.composer} data-chat-composer onSubmit={submit}>
     {draft.replyTo && <div className={styles.replyDraft}>
       <span>{t('m2.chat.referenced')} {reply && messageExcerpt(reply)}</span>
       <button type="button" aria-label={t('m2.chat.removeQuote')} onClick={() => {

@@ -23,18 +23,29 @@ from conftest import (
 import mantle.substrate.repository as repositories
 from mantle.core.clock import SystemClock
 from mantle.core.tenancy import TenantContext
+from mantle.substrate.account_export import PostgresAccountExport
 from mantle.substrate.actions import PostgresActionStore
 from mantle.substrate.agents import PostgresAgentStore
 from mantle.substrate.auth import PostgresTokenStore
+from mantle.substrate.automation_overview import PostgresAutomationOverviewStore
+from mantle.substrate.bot_connectors import PostgresBotConnectorStore
 from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.calendar_feeds import PostgresFeedStore
+from mantle.substrate.captures import PostgresCaptureStore
 from mantle.substrate.channels import PostgresChannelStore
+from mantle.substrate.collections import PostgresCollectionStore
+from mantle.substrate.connectors import PostgresConnectorStore
 from mantle.substrate.context_source import PostgresContextSource
 from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.continuity import PostgresContinuityStore
 from mantle.substrate.conversations import PostgresConversationStore
+from mantle.substrate.daily import PostgresPlannerStore
 from mantle.substrate.database import Database, WrongDatabaseRole, check_database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
+from mantle.substrate.device_activity import PostgresDeviceActivity
+from mantle.substrate.device_notes import PostgresDeviceNoteStore
 from mantle.substrate.devices import PostgresDeviceRegistry
+from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.episodes import PostgresEpisodeStore
 from mantle.substrate.evaluations import PostgresEvaluationStore
 from mantle.substrate.events import PostgresEventLog
@@ -42,33 +53,69 @@ from mantle.substrate.events_protocol import EventActor, EventDraft, ForbiddenEv
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.fakes import InMemoryScopeRepository
 from mantle.substrate.groups import PostgresGroupStore
+from mantle.substrate.handoff_documents import PostgresHandoffDocumentStore
 from mantle.substrate.idempotency import PostgresIdempotencyStore
 from mantle.substrate.idempotency_protocol import IdempotencyScope, StoredResponse
 from mantle.substrate.imports import PostgresImportStore
 from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.layouts import PostgresLayoutStore
+from mantle.substrate.learning import PostgresLearningStore
+from mantle.substrate.learning_content import PostgresContentStore
+from mantle.substrate.learning_exam import PostgresExamStore
+from mantle.substrate.learning_exam_plans import PostgresExamPlanStore
+from mantle.substrate.learning_marks import PostgresMarkStore
+from mantle.substrate.learning_practice import PostgresPracticeStore
+from mantle.substrate.learning_research import PostgresLearningResearchStore
+from mantle.substrate.learning_sites import PostgresSiteStore
+from mantle.substrate.learning_visuals import PostgresVisualStore
 from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
+from mantle.substrate.library_copies import PostgresLibraryCopies
 from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_access_log import PostgresMemoryAccessLog
+from mantle.substrate.memory_audit import PostgresMemoryAudit
+from mantle.substrate.memory_grants import PostgresMemoryGrantStore
+from mantle.substrate.memory_policy import PostgresMemoryPolicyStore
+from mantle.substrate.memory_spaces import PostgresMemorySpaceStore
 from mantle.substrate.memory_writer import PostgresMemoryWriterStore
 from mantle.substrate.nightly import PostgresNightStore
 from mantle.substrate.panels import PostgresPanelStore
+from mantle.substrate.papers import PostgresPaperStore
 from mantle.substrate.paths import PostgresPathStore
+from mantle.substrate.protected_memory import PostgresProtectedMemory
 from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
 from mantle.substrate.providers import PostgresProviderStore
 from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.refs import PostgresRefStore
 from mantle.substrate.registry import TENANT_QUERIES, TENANT_QUERY_MARKER
+from mantle.substrate.reminders import PostgresReminderStore
 from mantle.substrate.repository import PostgresScopeRepository
+from mantle.substrate.research import PostgresResearchStore
+from mantle.substrate.research_auto import PostgresAutoStore
+from mantle.substrate.research_boards import PostgresBoardStore
+from mantle.substrate.research_candidates import PostgresCandidateStore
+from mantle.substrate.research_code import PostgresCodeCardStore
+from mantle.substrate.research_events import PostgresEventStore
+from mantle.substrate.research_findings import PostgresFindingStore
+from mantle.substrate.research_lookup import PostgresResearchLookup
+from mantle.substrate.research_queue import PostgresQueueStore
+from mantle.substrate.research_records import PostgresExpRecordStore
+from mantle.substrate.research_reports import PostgresReportStore
+from mantle.substrate.research_results import PostgresResultStore
+from mantle.substrate.research_rules import PostgresRuleStore
+from mantle.substrate.research_runs import PostgresRunInfoStore
+from mantle.substrate.rooms import PostgresRoomStore
 from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.search import PostgresDirectory
 from mantle.substrate.shares import PostgresSharingStore
+from mantle.substrate.skills import PostgresSkillStore
 from mantle.substrate.sync import PostgresDeviceSync
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.transfers import PostgresTransferStore
 from mantle.substrate.triggers import PostgresTriggerStore
 from mantle.substrate.usage import PostgresUsageStore
 from mantle.substrate.workflows import PostgresWorkflowStore
+from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 ALICE_CONTEXT = TenantContext(user_id=ALICE, group_ids=(TEAM,))
 BOB_CONTEXT = TenantContext(user_id=BOB, group_ids=())
@@ -101,11 +148,26 @@ TENANT_DEVICE_QUERIES = {
     "PostgresDeviceSync.outcome",
     "PostgresDeviceSync.late",
     "PostgresDeviceSync.adopt",
+    "PostgresHandoffDocumentStore.add",  # test_handoff_documents.py
+    "PostgresHandoffDocumentStore.get",
+    "PostgresHandoffDocumentStore.of_task",
+    *(
+        f"PostgresDeviceNoteStore.{name}"  # test_device_note_store.py
+        for name in ("of_device", "counts", "confirmed", "observe", "add", "edit", "remove")
+    ),
     "PostgresAgentStore.refresh",
     "PostgresAgentStore.installs",
     "PostgresAgentStore.start",
     "PostgresAgentStore.finish",
     "PostgresAgentStore.sessions",
+    # test_account_data.py
+    "PostgresAccountExport.size",
+    "PostgresAccountExport.files",
+    "PostgresAccountExport.rows",
+    # test_device_activity.py
+    "PostgresDeviceActivity.recent",
+    "PostgresDeviceActivity.link_changes",
+    "PostgresDeviceActivity.running",
     "PostgresPathStore.links",
     "PostgresPathStore.add",
     "PostgresPathStore.probe",
@@ -130,6 +192,7 @@ TENANT_SHARING_QUERIES = {
         "change",
         "revoke",
         "grants",
+        "grantee_names",
         "shared_devices",
         "shared_capabilities",
         "guest_history",
@@ -172,12 +235,13 @@ TENANT_RECORD_QUERIES = {
     )
 }
 # The fake/PostgreSQL cases for these methods live in test_memory_store.py.
-TENANT_MEMORY_QUERIES = {
+TENANT_MEMORY_QUERIES = {"PostgresMemoryPolicyStore.get", "PostgresMemoryPolicyStore.save"} | {
     f"PostgresMemoryStore.{name}"
     for name in (
         "remember",
         "get",
         "list_items",
+        "active_count",
         "browse",
         "update",
         "retract",
@@ -189,11 +253,19 @@ TENANT_MEMORY_QUERIES = {
 }
 TENANT_EPISODE_QUERIES = {
     f"PostgresEpisodeStore.{name}"
-    for name in ("batch", "save_batch", "get", "page", "evidence", "store_embedding")
+    for name in (
+        "batch",
+        "save_batch",
+        "get",
+        "page",
+        "evidence",
+        "store_embedding",
+        "waiting_embeddings",
+    )
 }
 TENANT_MEMORY_WRITER_QUERIES = {
     f"PostgresMemoryWriterStore.{name}"
-    for name in ("finish", "postpone", "questions", "answer", "lineage", "undo")
+    for name in ("finish", "postpone", "questions", "answer", "lineage", "undo", "written_in")
 }
 # See test_personal_evaluations.py for the owner and stranger contract.
 TENANT_IMPORT_QUERIES = {
@@ -215,6 +287,7 @@ TENANT_LIBRARY_QUERIES = {"PostgresLibraryStore.transaction"} | {
     f"PostgresLibraryUnit.{name}"
     for name in (
         "scope",
+        "catalog",
         "items",
         "item",
         "save",
@@ -224,6 +297,7 @@ TENANT_LIBRARY_QUERIES = {"PostgresLibraryStore.transaction"} | {
         "blob",
         "reserve",
         "usage",
+        "capacity",
         "upload",
         "manifest",
         "document",
@@ -250,6 +324,29 @@ TENANT_LIBRARY_QUERIES = {"PostgresLibraryStore.transaction"} | {
         "unreferenced",
     )
 }
+# The fake/PostgreSQL cases for these methods live in test_library_copies.py.
+TENANT_LIBRARY_COPY_QUERIES = {
+    f"PostgresLibraryCopies.{name}"
+    for name in (
+        "plan",
+        "save_plan",
+        "host_error",
+        "use",
+        "file",
+        "copies",
+        "short",
+        "wanted",
+        "spare",
+        "stale",
+        "surplus",
+        "evict",
+        "restored",
+        "want",
+        "touch",
+        "keep",
+        "forget",
+    )
+}
 TENANT_LAYOUT_QUERIES = {
     f"PostgresLayoutStore.{name}" for name in ("list_layouts", "get", "save", "delete")
 }
@@ -259,6 +356,7 @@ TENANT_EVALUATION_QUERIES = {
 }
 TENANT_CONTEXT_QUERIES = {
     "PostgresContextSource.candidates",
+    "PostgresContextSource.sensitive",
     "PostgresContextSource.earlier",
     "PostgresContextSource.visible_pieces",
     "PostgresContextTraceStore.get",
@@ -285,6 +383,7 @@ TENANT_CONVERSATION_QUERIES = {
         "update",
         "post",
         "messages",
+        "mirror",
         "get_message",
         "claim_routing",
         "assign_task",
@@ -294,6 +393,8 @@ TENANT_CONVERSATION_QUERIES = {
         "redact",
         "mark_answered",
         "search",
+        "keep",
+        "expire_quick",
     )
 }
 # The fake/PostgreSQL cases for these methods live in test_trigger_store.py.
@@ -352,11 +453,14 @@ TENANT_TASK_QUERIES = {
         "check_lease",
         "steer",
         "take_steering",
+        "owner_waits",
+        "work_in",
     )
 }
 # The fake/PostgreSQL cases for these methods live in test_bot_store.py.
 TENANT_BOT_QUERIES = {
-    f"PostgresBotStore.{name}" for name in ("create", "list_bots", "get", "update")
+    f"PostgresBotStore.{name}"
+    for name in ("create", "list_bots", "get", "update", "set_full_trust")
 }
 # The fake/PostgreSQL cases for these methods live in test_routing_store.py.
 # The fake/PostgreSQL cases for these methods live in test_device_access_store.py.
@@ -374,6 +478,7 @@ TENANT_DEVICE_ACCESS_QUERIES = {
         "agent_request",
         "close_agent_requests",
         "expire",
+        "withdraw",
         "approvals",
         "get",
         "decide",
@@ -405,6 +510,7 @@ TENANT_USAGE_QUERIES = {
         "workflow_budget",
         "block_workflow_budget",
         "prompt_calibration",
+        "daily_usage",
         "totals",
         "spent",
         "windows",
@@ -437,8 +543,18 @@ TENANT_PROVIDER_QUERIES = {
 }
 # SECURITY DEFINER functions owned by the BYPASSRLS maintenance role (detailed design §3.1).
 MAINTENANCE_DEFINER_FUNCTIONS = {
+    # Both refuse unless the account asked for deletion and its waiting period is over.
+    "mantle_close_account",
+    "mantle_purge_account",
+    "mantle_memory_space_role",
+    "mantle_lock_memory_space",
+    "mantle_memory_proposal_source",
+    "mantle_publish_memory_proposal",
+    "mantle_expire_memory_proposals",
     "mantle_due_triggers",
     "mantle_hook_identity",
+    "mantle_calendar_feed",
+    "mantle_learning_site",
     "mantle_memberships",
     "mantle_create_group",
     "mantle_rename_group",
@@ -475,10 +591,17 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         for cls in scope_classes
         | {
             PostgresEventLog,
+            PostgresBotConnectorStore,
+            PostgresConnectorStore,
             PostgresTokenStore,
             PostgresDeviceRegistry,
             PostgresPathStore,
+            PostgresDeviceActivity,
+            PostgresAccountExport,
+            PostgresExamPlanStore,
             PostgresAgentStore,
+            PostgresHandoffDocumentStore,
+            PostgresDeviceNoteStore,
             PostgresDeviceSync,
             PostgresTransferStore,
             PostgresSharingStore,
@@ -486,12 +609,49 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresScopeStore,
             PostgresRecordStore,
             PostgresMemoryStore,
+            PostgresMemoryGrantStore,
+            PostgresMemorySpaceStore,
+            PostgresMemoryAudit,
+            PostgresMemoryAccessLog,
+            PostgresProtectedMemory,
             PostgresEpisodeStore,
             PostgresMemoryWriterStore,
             PostgresContextSource,
             PostgresContextTraceStore,
             PostgresEvaluationStore,
             PostgresLayoutStore,
+            PostgresPlannerStore,
+            PostgresCaptureStore,
+            PostgresFeedStore,
+            PostgresLearningStore,
+            PostgresLearningResearchStore,
+            PostgresAutomationOverviewStore,
+            PostgresWorkspaceStore,
+            PostgresContentStore,
+            PostgresPracticeStore,
+            PostgresExamStore,
+            PostgresMarkStore,
+            PostgresPaperStore,
+            PostgresVisualStore,
+            PostgresSiteStore,
+            PostgresResearchStore,
+            PostgresResearchLookup,
+            PostgresRunInfoStore,
+            PostgresExpRecordStore,
+            PostgresCodeCardStore,
+            PostgresResultStore,
+            PostgresEventStore,
+            PostgresFindingStore,
+            PostgresQueueStore,
+            PostgresRuleStore,
+            PostgresDutyStore,
+            PostgresAutoStore,
+            PostgresBoardStore,
+            PostgresReportStore,
+            PostgresCandidateStore,
+            PostgresReminderStore,
+            PostgresSkillStore,
+            PostgresCollectionStore,
             PostgresContinuityStore,
             PostgresLibraryStore,
             PostgresDirectory,
@@ -499,7 +659,9 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresInboxStore,
             PostgresChannelStore,
             PostgresLibraryUnit,
+            PostgresLibraryCopies,
             PostgresImportStore,
+            PostgresMemoryPolicyStore,
             PostgresNightStore,
             PostgresRefStore,
             PostgresProviderStore,
@@ -511,6 +673,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresTriggerStore,
             PostgresWorkflowStore,
             PostgresConversationStore,
+            PostgresRoomStore,
             PostgresDeviceAccessStore,
             PostgresExperimentStore,
         }
@@ -549,11 +712,448 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_DEVICE_QUERIES
         | TENANT_SHARING_QUERIES
         | TENANT_GROUP_QUERIES
+        | {  # test_room_store.py
+            f"PostgresRoomStore.{name}"
+            for name in (
+                "room",
+                "targets",
+                "set_open",
+                "publish",
+                "remove",
+                "invite",
+                "invitations",
+                "revoke",
+                "received",
+                "decline",
+                "join",
+            )
+        }
         | TENANT_SCOPE_QUERIES
         | TENANT_RECORD_QUERIES
+        | {  # test_bot_connector_store.py
+            f"PostgresBotConnectorStore.{name}" for name in ("list", "get", "put", "delete")
+        }
+        | {  # test_connector_store.py
+            f"PostgresConnectorStore.{name}"
+            for name in (
+                "list",
+                "assigned",
+                "get",
+                "create",
+                "update",
+                "refresh",
+                "changes",
+                "delete",
+                "credential",
+            )
+        }
         | TENANT_MEMORY_QUERIES
+        | {  # test_memory_grants_store.py
+            "PostgresMemorySpaceStore.spaces",
+            "PostgresMemorySpaceStore.rules",
+            "PostgresMemorySpaceStore.put_rules",
+            "PostgresMemorySpaceStore.submit",
+            "PostgresMemorySpaceStore.proposals",
+            "PostgresMemorySpaceStore.decide",
+            "PostgresMemoryGrantStore.request",
+            "PostgresMemoryGrantStore.grants",
+            "PostgresMemoryGrantStore.decide",
+        }
+        | {"PostgresMemoryAudit.page"}  # test_memory_audit_store.py
+        | {  # test_memory_access_log_store.py
+            "PostgresMemoryAccessLog.append",
+            "PostgresMemoryAccessLog.page",
+        }
+        | {  # test_protected_memory_store.py
+            "PostgresProtectedMemory.list",
+            "PostgresProtectedMemory.create",
+            "PostgresProtectedMemory.access",
+            "PostgresProtectedMemory.forget",
+        }
         | TENANT_EVALUATION_QUERIES
         | TENANT_LAYOUT_QUERIES
+        | {  # test_daily_store.py
+            f"PostgresPlannerStore.{op}"
+            for op in (
+                "events_between",
+                "get_event",
+                "save_event",
+                "delete_event",
+                "todos",
+                "get_todo",
+                "save_todo",
+                "delete_todo",
+                "goals",
+                "save_goal",
+                "delete_goal",
+                "save_milestone",
+                "delete_milestone",
+                "save_key_result",
+                "delete_key_result",
+                "marks_between",
+                "set_marks",
+                "checkins",
+                "save_checkin",
+            )
+        }
+        | {  # test_capture_store.py
+            f"PostgresCaptureStore.{op}"
+            for op in (
+                "captures",
+                "get_capture",
+                "add_capture",
+                "decide",
+                "pending_count",
+                "rules",
+                "save_rule",
+                "delete_rule",
+                "hit_rule",
+            )
+        }
+        | {  # test_learning_store.py
+            f"PostgresLearningStore.{op}"
+            for op in (
+                "spaces",
+                "save_space",
+                "delete_space",
+                "nodes",
+                "save_node",
+                "delete_node",
+                "memberships",
+                "set_membership",
+                "remove_membership",
+                "links",
+                "known_relations",
+                "get_link",
+                "save_link",
+                "delete_link",
+                "settings",
+                "save_settings",
+                "sources",
+                "get_source",
+                "add_source",
+                "record_additions",
+                "mark_source",
+            )
+        }
+        | {  # test_learning_content_store.py
+            f"PostgresContentStore.{op}"
+            for op in (
+                "books",
+                "get_book",
+                "save_book",
+                "chapters",
+                "get_chapter",
+                "save_chapter",
+                "sections",
+                "get_section",
+                "save_section",
+                "revisions",
+                "notes",
+                "get_note",
+                "save_note",
+                "delete_note",
+            )
+        }
+        | {  # test_learning_practice_store.py
+            f"PostgresPracticeStore.{op}"
+            for op in (
+                "reviews",
+                "save_review",
+                "enqueue",
+                "feynman",
+                "get_feynman",
+                "save_feynman",
+                "get_interview",
+                "save_interview",
+                "add_evidence",
+                "evidence",
+            )
+        }
+        | {  # test_learning_exam_store.py
+            f"PostgresExamStore.{op}"
+            for op in (
+                "questions",
+                "all_questions",
+                "get_question",
+                "save_question",
+                "get_session",
+                "sessions",
+                "save_session",
+                "attempts",
+                "save_attempt",
+                "get_attempt",
+                "review_attempt",
+            )
+        }
+        | {  # test_learning_exam_plans.py
+            f"PostgresExamPlanStore.{op}"
+            for op in ("list_plans", "get_plan", "save_plan", "fire", "clear_due")
+        }
+        | {"PostgresAutomationOverviewStore.overview"}  # test_automation_overview_store.py
+        | {  # test_workspace_store.py
+            f"PostgresWorkspaceStore.{op}"
+            for op in (
+                "keys_for_bot",
+                "settings_for_bot",
+                "automation_allowed",
+                "list_workspaces",
+                "ensure",
+                "add_new_bots",
+                "create",
+                "update",
+                "replace_bots",
+                "delete",
+            )
+        }
+        | {  # test_learning_research_store.py
+            f"PostgresLearningResearchStore.{op}"
+            for op in ("materials", "import_source", "origins", "chapters")
+        }
+        | {  # test_learning_marks_store.py
+            f"PostgresMarkStore.{op}"
+            for op in (
+                "annotations",
+                "save_annotation",
+                "delete_annotation",
+                "edits",
+                "get_edit",
+                "save_edit",
+                "additions",
+                "save_addition",
+                "file_addition",
+                "changes",
+                "delete_addition",
+            )
+        }
+        | {  # test_papers_store.py
+            f"PostgresPaperStore.{op}"
+            for op in (
+                "papers",
+                "get",
+                "add",
+                "update",
+                "delete",
+                "requeue",
+                "progress",
+                "assist",
+                "finish",
+                "outline",
+                "blocks",
+                "find_blocks",
+                "media",
+                "search",
+                "translations",
+                "translated",
+                "save_translations",
+                "marks",
+                "save_mark",
+                "get_mark",
+                "delete_mark",
+                "add_reply",
+                "notes",
+                "reading_state",
+                "save_reading_state",
+                "formula_key",
+                "save_formula_key",
+            )
+        }
+        | {  # test_learning_visuals_store.py
+            f"PostgresVisualStore.{op}"
+            for op in (
+                "visuals",
+                "get_visual",
+                "save_visual",
+                "replace_visual",
+                "lessons",
+                "save_lesson",
+                "delete_lesson",
+            )
+        }
+        | {  # test_learning_sites.py
+            f"PostgresSiteStore.{op}" for op in ("sites", "publication", "publish", "revoke")
+        }
+        | {"PostgresResearchLookup.lookup"}  # test_research_lookup.py
+        | {  # test_research_store.py
+            f"PostgresResearchStore.{op}"
+            for op in (
+                "ideas",
+                "get_idea",
+                "save_idea",
+                "variants",
+                "get_variant",
+                "save_variant",
+                "repos",
+                "save_repo",
+                "links",
+                "add_link",
+                "delete_link",
+                "next_code",
+            )
+        }
+        | {  # test_research_runs_store.py
+            f"PostgresRunInfoStore.{op}" for op in ("get", "for_variant", "open_runs", "save")
+        }
+        | {  # test_research_records_store.py
+            f"PostgresExpRecordStore.{op}" for op in ("get", "save", "many")
+        }
+        | {  # test_research_code_store.py
+            f"PostgresCodeCardStore.{op}" for op in ("get", "project", "save")
+        }
+        | {  # test_research_results_store.py
+            f"PostgresResultStore.{op}" for op in ("add", "for_runs", "catalog")
+        }
+        | {  # test_research_events_store.py
+            f"PostgresEventStore.{op}"
+            for op in (
+                "add",
+                "events",
+                "by_fingerprint",
+                "purge",
+                "rules",
+                "save_rule",
+                "delete_rule",
+            )
+        }
+        | {  # test_research_findings_store.py
+            f"PostgresFindingStore.{op}"
+            for op in (
+                "findings",
+                "get_finding",
+                "save_finding",
+                "claims",
+                "get_claim",
+                "save_claim",
+                "baselines",
+                "get_baseline",
+                "save_baseline",
+                "test_evals",
+                "get_test_eval",
+                "request_test_eval",
+                "save_test_eval",
+            )
+        }
+        | {  # test_research_queue_store.py
+            f"PostgresQueueStore.{op}"
+            for op in (
+                "queue",
+                "set_queue",
+                "hold",
+                "items",
+                "epoch_samples",
+                "get_item",
+                "submit",
+                "reorder",
+                "transition",
+                "gpus",
+                "report_gpus",
+            )
+        }
+        | {  # test_research_rules_store.py
+            f"PostgresRuleStore.{op}"
+            for op in (
+                "get_rule",
+                "rules",
+                "save_rule",
+                "delete_rule",
+                "docs",
+                "get_doc",
+                "save_doc",
+                "bump_revision",
+                "mark_read",
+                "reads",
+                "onboarding",
+            )
+        }
+        | {  # test_duty_store.py, test_diagnosis_store.py, test_duty_execution.py
+            f"PostgresDutyStore.{op}"
+            for op in (
+                "assign",
+                "assignments",
+                "create",
+                "diagnoses",
+                "get",
+                "claim",
+                "check_lease",
+                "record_execution",
+                "finish",
+                "feedback",
+            )
+        }
+        | {  # test_research_boards_store.py
+            f"PostgresBoardStore.{op}"
+            for op in (
+                "boards",
+                "get_board",
+                "save_board",
+                "delete_board",
+                "snapshots",
+                "get_snapshot",
+                "save_snapshot",
+                "latest_run",
+                "metric_values",
+            )
+        }
+        | {  # test_skills_store.py
+            f"PostgresSkillStore.{op}"
+            for op in ("skills", "get", "save", "delete", "bindings", "set_bindings", "resolved")
+        }
+        | {  # test_reminder_store.py
+            f"PostgresReminderStore.{op}"
+            for op in ("propose", "schedule", "reminders", "decide", "wake")
+        }
+        | {  # test_research_candidates_store.py
+            f"PostgresCandidateStore.{op}" for op in ("propose", "candidates", "get", "decide")
+        }
+        | {  # test_research_reports_store.py
+            f"PostgresReportStore.{op}"
+            for op in (
+                "timezone",
+                "reports",
+                "save_report",
+                "material",
+                "resolve_ref",
+                "draft_refs",
+                "set_refs",
+                "embedded_snapshots",
+                "mark_stale",
+            )
+        }
+        | {  # test_research_auto_store.py
+            f"PostgresAutoStore.{op}"
+            for op in (
+                "rules",
+                "save_rule",
+                "delete_rule",
+                "record",
+                "finish_firing",
+                "firings",
+                "notices",
+                "request_stop",
+                "stops",
+                "set_stop",
+            )
+        }
+        | {  # test_calendar_feed_store.py
+            f"PostgresFeedStore.{op}" for op in ("active", "rotate", "revoke", "touch")
+        }
+        | {  # test_collection_store.py
+            f"PostgresCollectionStore.{op}"
+            for op in (
+                "collections",
+                "get_collection",
+                "create_collection",
+                "update_collection",
+                "set_fields",
+                "rows",
+                "get_row",
+                "save_row",
+                "delete_row",
+                "reveal",
+                "history",
+                "rows_for_bots",
+            )
+        }
         | {
             f"PostgresContinuityStore.{op}"
             for op in (
@@ -570,6 +1170,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             )
         }
         | TENANT_LIBRARY_QUERIES
+        | TENANT_LIBRARY_COPY_QUERIES
         | {"PostgresDirectory.lookup"}  # test_search_directory.py
         | {  # test_actions.py
             "PostgresActionStore.add",
@@ -581,6 +1182,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             "PostgresChannelStore.list_channels",
             "PostgresChannelStore.verify",
             "PostgresChannelStore.resend",
+            "PostgresChannelStore.test",
             "PostgresChannelStore.update",
             "PostgresChannelStore.remove",
             "PostgresChannelStore.activity",
@@ -591,10 +1193,12 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | {  # test_inbox.py
             "PostgresInboxStore.deliver",
             "PostgresInboxStore.page",
+            "PostgresInboxStore.tasks",
             "PostgresInboxStore.get",
             "PostgresInboxStore.change",
             "PostgresInboxStore.save",
             "PostgresInboxStore.preferences",
+            "PostgresInboxStore.workspace_settings",
             "PostgresInboxStore.resolve",
         }
         | TENANT_IMPORT_QUERIES
@@ -775,6 +1379,19 @@ def test_catalog_pins_non_tenant_policies(migrated_database: DatabaseUrls) -> No
             f"({app_session} AND (owner_kind = 'global'::owner_kind) AND "
             "(owner_id = '00000000-0000-0000-0000-000000000000'::uuid) AND (suite = 'longmemeval'::text))",
         ),
+        # The invited person sees who invited them; only the claim function changes the row.
+        ("chat_invitations", "chat_invitation_recipient"): (
+            "SELECT",
+            "mantle_app",
+            "(invitee_id = (NULLIF(current_setting('mantle.user_id'::text, true), ''::text))::uuid)",
+            None,
+        ),
+        ("chat_invitations", "chat_invitation_claim"): (
+            "ALL",
+            "mantle_owner",
+            app_session,
+            app_session,
+        ),
         ("access_tokens", "token_prefix_resolution"): (
             "SELECT",
             "mantle_owner",
@@ -858,6 +1475,18 @@ def test_catalog_pins_non_tenant_policies(migrated_database: DatabaseUrls) -> No
         )
     )
     policies = [row for row in policies if row[1] != "import_delete"]
+    # Membership defaults may be hidden, but only custom rows may be removed.
+    policies.remove(
+        (
+            "workspaces",
+            "keep_builtins",
+            "DELETE",
+            "mantle_app",
+            "(key ~~ 'c-%'::text)",
+            None,
+            "RESTRICTIVE",
+        )
+    )
     assert all(mode == "PERMISSIVE" for *_, mode in policies)
     assert {
         (table, name): (command, roles, using, check)
@@ -879,6 +1508,10 @@ def test_maintenance_definer_functions_are_pinned(migrated_database: DatabaseUrl
             WHERE n.nspname = 'public' AND r.rolname = 'mantle_maintenance'
             """
         ).fetchall()
+    # The departure trigger is not an application RPC. No role may invoke it directly.
+    rows.remove(
+        ("mantle_detach_shared_memory", True, ["search_path=pg_catalog, pg_temp"], False, False)
+    )
     assert {name for name, *_ in rows} == MAINTENANCE_DEFINER_FUNCTIONS
     for name, definer, config, app, public in rows:
         assert definer and app and not public, name

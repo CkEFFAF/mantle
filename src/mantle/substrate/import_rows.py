@@ -15,6 +15,7 @@ from .imports_protocol import Entity, Fact, ImportErrorCode, ImportJob, Prepared
 from .jobs import PostgresJobQueue
 from .jobs_protocol import JobDraft
 from .memory import PostgresMemoryStore, _item
+from .memory_access_record import record_access
 from .memory_lineage import append_lineage, snapshot
 from .memory_protocol import EMBED_MEMORY, MemoryDraft
 from .protocol import Owner
@@ -62,7 +63,8 @@ _SOURCE = """
     VALUES ('user',$1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING
 """
 _SELECT_MEMORIES = """
-    SELECT id,provenance,status FROM public.memory_items m WHERE owner_id=$1 AND owner_kind='user' AND EXISTS (
+    SELECT id,scope_id,provenance,status FROM public.memory_items m
+    WHERE owner_id=$1 AND owner_kind='user' AND EXISTS (
         SELECT 1 FROM public.import_memory_sources s WHERE s.owner_id=$1 AND s.job_id=$2 AND s.memory_id=m.id
     ) ORDER BY id LIMIT 100 FOR UPDATE
 """
@@ -324,6 +326,7 @@ class ImportRows:
                 work=unit,
             )
             if link:
+                # Episode-backed writes supply their own lineage and audit.
                 await append_lineage(
                     conn,
                     self.ids(),
@@ -341,6 +344,16 @@ class ImportRows:
                             "trust": "untrusted",
                         },
                     ),
+                )
+                await record_access(
+                    conn,
+                    ctx,
+                    now,
+                    "write",
+                    (item.id,),
+                    owner=item.owner,
+                    scope=item.scope_id,
+                    ids=self.ids,
                 )
         await conn.execute(
             _SOURCE,
@@ -365,6 +378,9 @@ class ImportRows:
             if other is None and (primary == str(job_id) or row["status"] == "deleted"):
                 if await conn.execute(_REMOVE_MEMORY, ctx.user_id, row["id"]) != "DELETE 1":
                     raise RuntimeError("Import memory cleanup conflict")
+                await record_access(
+                    conn, ctx, now, "forget", (row["id"],), scope=row["scope_id"], ids=self.ids
+                )
                 continue
             # Remove snapshots of the withdrawn source, including a manual edit's
             # before-image. The user's newer content and unrelated history survive.
@@ -402,6 +418,9 @@ class ImportRows:
                     else (),
                 )
             await conn.execute(_REMOVE_SOURCE, ctx.user_id, row["id"], job_id)
+            await record_access(
+                conn, ctx, now, "edit", (row["id"],), scope=row["scope_id"], ids=self.ids
+            )
         if rows:
             return False
         for statement in _ERASE:

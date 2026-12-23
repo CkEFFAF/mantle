@@ -17,19 +17,30 @@ import hashlib
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID, uuid5
 
 from pydantic import JsonValue
 
 from mantle.core.tenancy import TenantContext
 
+from .direct import (
+    DIRECT,
+    DIRECT_MAX_BYTES,
+    DIRECT_MIN_BYTES,
+    Copy,
+    DirectBroken,
+    Route,
+    send_direct,
+)
 from .protocol import DeviceBridge, DeviceOffline, DeviceView, InvokeOutcome, LogSink, ProgressSink
 
 CHUNK = 512 * 1024
 MAX_BYTES = 1024 * 1024 * 1024
 CHUNK_TIMEOUT_S = 120.0
-HASH_TIMEOUT_S = 600.0
+HASH_TIMEOUT_S = 1100.0
+"""Enough for the largest direct copy; below the 20 minutes after which a copy counts as stale."""
+HASH_RATE = 60_000_000
 RESUME_WINDOW_S = 300.0
 MAX_FOLDER_FILES = 2_000
 MAX_FOLDER_BYTES = 4 * 1024 * 1024 * 1024
@@ -87,6 +98,13 @@ class Receipts(Protocol):
         raise NotImplementedError
 
     async def received(self, sha256: str, length: int) -> None:
+        raise NotImplementedError
+
+    async def staged(self, sha256: list[str]) -> None:
+        """Consecutive chunks a direct copy put on the target's disk."""
+        raise NotImplementedError
+
+    async def routed(self, route: Route | Literal["via_server"]) -> None:
         raise NotImplementedError
 
     async def verify(self) -> None:
@@ -148,12 +166,16 @@ async def copy_file(
     hashed_source: bool = True,
     stat_target: bool = True,
     receipts: Receipts | None = None,
+    direct: bool = False,
 ) -> Copied:
     """Raises ``TransferFailed`` (or ``DeviceOffline``) when the copy cannot finish.
 
     ``hashed_source`` and ``stat_target`` say whether the devices offer ``files.stat``
     (``files.v2``). Without it on the source the copy cannot be checked against a hash; it is
     still resumable, and its size and version come from the first chunk instead.
+
+    ``direct`` says both devices can copy between themselves (m23 §4). The gateway relays only
+    what they could not move that way.
     """
     key = str(transfer_id or run_id)
     staged = False
@@ -162,6 +184,7 @@ async def copy_file(
     pause = 1.0
     loop = asyncio.get_running_loop()
     measured: dict[str, Callable[[int], None]] = {}
+    direct_strikes = 0
 
     async def invoke(
         device: UUID, op: str, args: dict[str, JsonValue], timeout_s: float
@@ -200,7 +223,11 @@ async def copy_file(
             "overwrite": overwrite,
             **extra,
         }
-        return await invoke(target, "files.write", args, 10 if mode == "abort" else CHUNK_TIMEOUT_S)
+        timeout_s = 10 if mode == "abort" else CHUNK_TIMEOUT_S
+        if mode == "commit":
+            # The target rereads the whole copy before it installs it.
+            timeout_s = max(timeout_s, min(offset / HASH_RATE, HASH_TIMEOUT_S))
+        return await invoke(target, "files.write", args, timeout_s)
 
     async def summary() -> tuple[int, JsonValue, str | None]:
         if isinstance(source, LibrarySource):
@@ -266,7 +293,7 @@ async def copy_file(
         return chunk, raw, read.get("eof") is True
 
     async def attempt() -> Copied:
-        nonlocal staged, committing, deadline, pause
+        nonlocal staged, committing, deadline, pause, direct_strikes
         if committing is not None:
             # A lost commit reply is ambiguous. Check the intended bytes before
             # touching a path that may already have been atomically installed.
@@ -294,8 +321,21 @@ async def copy_file(
                 raise TransferFailed("state_conflict", "The destination changed during delivery")
             committing = None
         size, version, digest = await summary()
-        if size > max_bytes:
-            raise TransferFailed("too_large", f"The file is larger than {max_bytes} bytes")
+        by_direct = (
+            direct
+            and (direct_strikes < 2 or size > max_bytes)
+            and isinstance(source, UUID)
+            and digest is not None
+            and isinstance(version, str)
+            and size >= DIRECT_MIN_BYTES
+        )
+        if size > (max(max_bytes, DIRECT_MAX_BYTES) if by_direct and receipts else max_bytes):
+            code = (
+                "direct_required"
+                if direct and receipts and size <= DIRECT_MAX_BYTES
+                else "too_large"
+            )
+            raise TransferFailed(code, f"The file is larger than {max_bytes} bytes")
         offset = 0
         try:
             status = await write("status")
@@ -326,6 +366,66 @@ async def copy_file(
         held_bytes = offset
         if receipts:
             offset = receipts.confirmed()
+        if direct and held_bytes and (held_bytes > offset or offset % CHUNK) and offset < size:
+            # A direct copy may have staged more than it could still report.
+            keep = offset - offset % CHUNK
+            if receipts is None or keep == offset:
+                back = await write("rewind", keep)
+                offset = held_bytes = keep
+                status = {**status, "chunk_sha256": back.get("chunk_sha256")}
+        if by_direct and size - offset >= DIRECT_MIN_BYTES:
+            assert isinstance(source, UUID)
+            begun = offset
+
+            async def landed(hashes: list[str]) -> None:
+                nonlocal offset, deadline, pause, direct_strikes
+                if receipts:
+                    await receipts.staged(hashes)
+                offset = min(size, offset + len(hashes) * CHUNK)
+                deadline, pause, direct_strikes = None, 1.0, 0
+                if progress is not None:
+                    await progress(offset, size)
+
+            async def routed(route: Route) -> None:
+                if receipts:
+                    await receipts.routed(route)
+
+            common: dict[str, JsonValue] = {"transfer_id": key, "version": version}
+            staged = True
+            try:
+                moved = await send_direct(
+                    bridge,
+                    ctx,
+                    Copy(
+                        source,
+                        {**common, "path": source_path, "allowed_root": source_root},
+                        target,
+                        {
+                            **common,
+                            "path": target_path,
+                            "allowed_root": target_root,
+                            "overwrite": overwrite,
+                        },
+                        CHUNK,
+                        size,
+                        run_id,
+                    ),
+                    offset=begun,
+                    received=landed,
+                    on_route=routed,
+                )
+            except DirectBroken:
+                direct_strikes += 1
+                raise _Interrupted from None
+            if not moved:
+                direct_strikes = 2
+                if size > max_bytes:
+                    raise TransferFailed(
+                        "direct_required", "The devices cannot reach each other directly"
+                    )
+            held_bytes = offset
+        if receipts and offset < size:
+            await receipts.routed("via_server")
         while offset < size or size == 0:
             chunk, raw, eof = await read_chunk(offset, size, version)
             length = len(raw)
@@ -390,13 +490,13 @@ async def copy_file(
             if not stat_target:
                 return Copied(path, offset)
             # A device from before M6-05 ignores the hash: check the file it wrote instead.
-            landed = await invoke(
+            installed = await invoke(
                 target,
                 "files.stat",
                 {"path": path, "hash": True, "allowed_root": target_root},
                 HASH_TIMEOUT_S,
             )
-            if landed.get("content_hash") != digest:
+            if installed.get("content_hash") != digest:
                 raise TransferFailed("corrupt", "The copy does not match the source")
         elif committed.get("content_hash") != digest:
             raise TransferFailed("corrupt", "The copy does not match the source")
@@ -438,6 +538,9 @@ async def copy_path(
 ) -> Copied:
     """Copy a file, or every file under a folder, keeping relative paths."""
     features = {view.id: view.features for view in await bridge.devices(ctx)}
+    direct = source != target and all(
+        DIRECT in features.get(device, frozenset()) for device in (source, target)
+    )
     hashed_source = FILES_V2 in features.get(source, frozenset())
     stat_target = FILES_V2 in features.get(target, frozenset())
     if not hashed_source:
@@ -483,6 +586,7 @@ async def copy_path(
             resume_window_s=resume_window_s,
             sleep=sleep,
             stat_target=stat_target,
+            direct=direct,
         )
     # Only the device could prove two roots disjoint across aliases and links.
     if source == target:
@@ -509,6 +613,7 @@ async def copy_path(
             resume_window_s=resume_window_s,
             sleep=sleep,
             stat_target=stat_target,
+            direct=direct,
         )
         copied += done.bytes
         verified = verified and done.verified

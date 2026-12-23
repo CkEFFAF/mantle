@@ -200,12 +200,13 @@ async def test_adapters_need_a_known_name_and_a_base_url(client: AsyncClient) ->
 
 async def test_opencode_go_uses_official_paths_and_session_header() -> None:
     received: list[str] = []
+    sessions: list[str] = []
 
     def respond(request: Request) -> HTTPResponse:
         received.append(request.url.path)
         assert request.headers["User-Agent"] == "Mantle"
         if request.method == "POST":
-            assert request.headers["x-opencode-session"] == "fixture-conversation"
+            sessions.append(request.headers["x-opencode-session"])
             return HTTPResponse(
                 200, json={"choices": [{"message": {"content": "Ready"}}], "usage": {}}
             )
@@ -230,11 +231,15 @@ async def test_opencode_go_uses_official_paths_and_session_header() -> None:
             ModelRequest("fixture-chat", _ask().messages, session_id="fixture-conversation")
         )
         assert result.content == "Ready"
+        # The service refuses requests without a session, so work outside a chat gets one too.
+        await adapter.complete(ModelRequest("fixture-chat", _ask().messages))
     assert received == [
         "/inference/go/v1/models",
         "/inference/go/v1/usage",
         "/inference/go/openai/v1/chat/completions",
+        "/inference/go/openai/v1/chat/completions",
     ]
+    assert sessions[0] == "fixture-conversation" and len(sessions[1]) == 64
 
 
 @pytest.mark.parametrize("body", [[], {"usage": {}}, {"usage": {"rolling": {"percent": "NaN"}}}])

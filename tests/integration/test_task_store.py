@@ -470,6 +470,73 @@ async def test_agent_observation_requires_the_same_users_current_explicit_reques
     assert not stale.ok and not stale.content
 
 
+async def test_the_owner_is_heard_at_once_and_the_chat_shows_what_is_unread(world, request):
+    from mantle.substrate.conversations import PostgresConversationStore
+    from mantle.substrate.conversations_fakes import InMemoryConversationStore
+    from mantle.substrate.conversations_protocol import ConversationDraft, MessageDraft
+    from mantle.substrate.scopes import PostgresScopeStore
+
+    now = world.clock.now
+    if isinstance(world.events, InMemoryEventLog):
+        chats = InMemoryConversationStore(
+            world.events, lambda ctx, bot: True, lambda ctx, scope: True
+        )
+        world.tasks.conversations = chats
+    else:
+        db = request.getfixturevalue("task_db")
+        await PostgresScopeStore(db, world.events).roots(ALICE, now())
+        chats = PostgresConversationStore(db, world.events)
+    bot = await world.bot(ALICE, "chat")
+    chat = await chats.create(
+        ALICE, ConversationDraft(world.id(), "direct", f"user:{ALICE.user_id}", None, (bot,)), now()
+    )
+    draft = TaskDraft(world.id(), bot, "Chat", CREATOR, conversation_id=chat.id)
+    task = await world.tasks.create(ALICE, draft, now())
+    (queued,) = await world.tasks.work_in(ALICE, chat.id)
+    assert (queued.task.id, queued.run_id, queued.unread) == (task.id, None, ())
+    (run,) = await TaskService(world.tasks, world.clock, world.id).fill(ALICE, bot)
+
+    async def said(kind, author):
+        text = [{"type": "text", "text": "hi"}]
+        item = MessageDraft(world.id(), chat.id, kind, author, "user", text, "hi")
+        return (await chats.post(ALICE, item, now())).id
+
+    from_bot = await said("bot", bot)
+    await world.tasks.steer(ALICE, world.id(), run.id, "steer", from_bot, now())
+    assert not await world.tasks.owner_waits(ALICE, run.id)  # A bot's words wait their turn.
+    mine = await said("user", ALICE.user_id)
+    world.clock.advance(timedelta(seconds=1))
+    await world.tasks.steer(ALICE, world.id(), run.id, "steer", mine, now())
+    assert await world.tasks.owner_waits(ALICE, run.id)
+    assert not await world.tasks.owner_waits(BOB, run.id)
+    (work,) = await world.tasks.work_in(ALICE, chat.id)
+    assert (work.run_id, work.unread) == (run.id, (from_bot, mine))
+    assert await world.tasks.work_in(BOB, chat.id) == []
+    await world.tasks.take_steering(ALICE, run.id, now())
+    assert not await world.tasks.owner_waits(ALICE, run.id)
+    (work,) = await world.tasks.work_in(ALICE, chat.id)
+    assert work.unread == ()
+    await world.tasks.steer(ALICE, world.id(), run.id, "interrupt", None, now())
+    assert await world.tasks.owner_waits(ALICE, run.id)
+    await world.tasks.transition(ALICE, task.id, Transition("done"), None, now())
+    assert await world.tasks.work_in(ALICE, chat.id) == []
+
+
+async def test_setting_a_request_aside_keeps_the_work_but_not_the_pending_action(world):
+    bot = await world.bot(ALICE, "aside")
+    task_id = await world.task(ALICE, bot, "Draft")
+    (run,) = await TaskService(world.tasks, world.clock, world.id).fill(ALICE, bot)
+    now = world.clock.now()
+    saved = {"completed_tools": ["a"], "approval_id": str(UUID(int=5)), "native_pending": True}
+    await world.tasks.checkpoint(ALICE, run.id, saved, None)
+    waiting = Transition("waiting", "approval", "May I?")
+    await world.tasks.transition(ALICE, task_id, waiting, None, now)
+    await world.tasks.transition(ALICE, task_id, Transition("running", set_aside=True), None, now)
+    after = await world.tasks.get_run(ALICE, run.id)
+    assert after.status == "running" and after.checkpoint["completed_tools"] == ["a"]
+    assert not {"approval_id", "native_pending"} & after.checkpoint.keys()
+
+
 async def test_scopeless_wake_only_counts_its_own_conversation(world, request):
     from mantle.substrate.conversations import PostgresConversationStore
     from mantle.substrate.conversations_fakes import InMemoryConversationStore
@@ -553,3 +620,31 @@ async def test_scopeless_wake_only_counts_its_own_conversation(world, request):
     assert "private question" not in str(facts)
     assert facts.changes == (("user.message", False, 1),)
     assert "private reply" not in repr(facts)
+
+
+@pytest.mark.integration
+async def test_finished_handoff_queues_one_durable_reply(
+    task_db: Database, migrated_database: DatabaseUrls
+) -> None:
+    clock = FakeClock(SystemClock().now())
+    events = PostgresEventLog(task_db, clock)
+    world = World(
+        PostgresTaskStore(task_db, events), PostgresBotStore(task_db, events), events, clock
+    )
+    bot = await world.bot(ALICE, "helper")
+    reply = {"source": "bot_handoff", "reply_task_id": str(UUID(int=3990))}
+    outcomes = {"done": reply, "failed": reply, "cancelled": reply, "plain": {}}
+    ids = {}
+    for name, created_by in outcomes.items():
+        ids[name] = world.id()
+        await world.tasks.create(ALICE, TaskDraft(ids[name], bot, name, created_by), clock.now())
+        assert await world.tasks.start_next(ALICE, bot, world.id(), clock.now(), user_limit=10)
+        await world.tasks.transition(
+            ALICE, ids[name], Transition("done" if name == "plain" else name), None, clock.now()
+        )
+    with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+        query = "FROM admin.jobs WHERE kind = 'handoff.finished' AND owner_id = %s"
+        rows = conn.execute(f"SELECT payload->>'task_id' {query}", (ALICE.user_id,)).fetchall()
+        conn.execute(f"DELETE {query}", (ALICE.user_id,))
+    # Cancelling is the user's decision, so nobody is woken to carry on.
+    assert {row[0] for row in rows} == {str(ids["done"]), str(ids["failed"])}

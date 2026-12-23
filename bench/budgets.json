@@ -3,6 +3,14 @@
     "/v1/health": 50,
     "/v1/openapi.json": 50
   },
+  "automation_p95_ms": {
+    "/v1/automation/overview?workspace=research": 120
+  },
+  "research_p95_ms": {
+    "backlinks_10000": 30,
+    "board_refresh_8x50000": 300,
+    "idea_tree_50x500": 80
+  },
   "transaction_overhead_p95_ms": {
     "events.append": 5
   },
@@ -22,8 +30,13 @@
   },
   "memory_nightly_10000_seconds": 120,
   "memory_recall_p95_ms": 80,
+  "memory_access_audit": {
+    "recall_p95_increase_ms": 10,
+    "query_30d_p95_ms": 200
+  },
   "context_compile_p95_ms": 150,
   "wake_packet_p95_ms": 150,
+  "device_overview_100_p95_ms": 80,
   "bot_sidebar_p95_ms": 300,
   "bot_sidebar_refresh_p95_ms": 200,
   "permission_evaluate_p95_ms": 2,

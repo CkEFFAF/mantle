@@ -1,6 +1,7 @@
 """Automation logic with deterministic clocks and real event/transaction fakes."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import count
 from uuid import UUID
@@ -24,6 +25,8 @@ from mantle.substrate.protocol import Owner
 from mantle.substrate.tasks_fakes import InMemoryTaskStore
 from mantle.substrate.triggers_fakes import InMemoryTriggerStore
 from mantle.substrate.triggers_protocol import HookLimited, TriggerConflict, TriggerMissing
+from mantle.substrate.workspaces_fakes import FakeWorkspaceStore
+from mantle.substrate.workspaces_protocol import Workspace, WorkspaceBot
 
 CTX = TenantContext(UUID(int=1))
 OTHER = TenantContext(UUID(int=2))
@@ -251,3 +254,58 @@ async def test_webhook_limit_is_per_trigger_and_rolls_off(automation):
     assert len(await e.store.history(CTX, item.id)) == 1
     e.clock.advance(timedelta(minutes=1))
     assert (await e.webhook(CTX, item.id, secret, {}, "2")).task_id
+
+
+@pytest.mark.parametrize("overrides", [{"automation.paused": True}, {"budget.daily_cents": 0}])
+async def test_workspace_limits_skip_background_receipts_but_manual_fire_still_works(
+    automation, overrides
+):
+    e = automation
+    workspaces = FakeWorkspaceStore({(CTX.user_id, BOT)}, events=e.store.events)
+    e.workspaces = workspaces
+    research, learning, daily = (
+        Workspace(
+            e.ids(),
+            key,
+            f"user:{CTX.user_id}/domain:{key}",
+            key,
+            key,
+            i,
+            False,
+            {},
+            1,
+            (WorkspaceBot(BOT, i == 0),) if i < 2 else (),
+        )
+        for i, key in enumerate(("research", "learning", "daily"))
+    )
+    learning = replace(learning, settings=overrides)
+    await workspaces.ensure(CTX, (research, learning, daily), NOW)
+    schedule, _ = await e.create(CTX, definition("schedule", cron="* * * * *"))
+    absence, _ = await e.create(
+        CTX, definition("absence", cron="* * * * *", event_type="task.updated", window_seconds=60)
+    )
+    watch, _ = await e.create(CTX, definition("event", event_type="task.updated"))
+    hook, secret = await e.create(CTX, definition("webhook"))
+    await e.on_event(CTX, event())
+    receipt = await e.webhook(CTX, hook.id, secret, {"private": "not stored"}, "delivery")
+    e.clock.advance(timedelta(minutes=1))
+    await e.tick(CTX, schedule.id)
+    await e.tick(CTX, absence.id)
+    for item in (schedule, absence, watch, hook):
+        [fire] = await e.store.history(CTX, item.id)
+        assert fire.outcome == "skipped" and fire.task_id is None
+        state = await e.fetch(CTX, item.id)
+        assert state.failure_streak == 0 and state.fire_count == 0 and state.enabled
+    assert (await e.fetch(CTX, schedule.id)).next_fire_at == NOW + timedelta(minutes=2)
+    assert (await e.fire(CTX, schedule.id, e.ids())).outcome == "queued"
+
+    await workspaces.update(CTX, replace(learning, settings={}), e.clock.now())
+    # Resuming doesn't requeue already skipped webhook deliveries or event matches.
+    assert await e.webhook(CTX, hook.id, secret, {}, "delivery") == receipt
+    await e.on_event(CTX, event())
+    assert len(await e.store.history(CTX, watch.id)) == 1
+    assert (await e.webhook(CTX, hook.id, secret, {}, "after-resume")).task_id
+    await e.on_event(CTX, event(index=2))
+    assert any(f.task_id for f in await e.store.history(CTX, watch.id))
+    e.clock.advance(timedelta(minutes=1))
+    assert (await e.tick(CTX, schedule.id)).task_id

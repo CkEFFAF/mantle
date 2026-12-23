@@ -16,8 +16,8 @@ from mantle.core.clock import SystemClock
 from mantle.core.secrets import KeyRing
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.bots import PostgresBotStore
-from mantle.substrate.bots_fakes import sample_template
-from mantle.substrate.bots_protocol import BotDraft
+from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
+from mantle.substrate.bots_protocol import BotChanges, BotDraft, BotStore
 from mantle.substrate.database import Database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
@@ -31,6 +31,7 @@ from mantle.substrate.device_access_protocol import (
     Review,
 )
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.tasks_protocol import Run, TaskDraft, Transition
 
@@ -139,6 +140,56 @@ async def test_grants_cover_folders_and_counted_grants_run_out(store: DeviceAcce
         await store.revoke(BOB, UUID(int=1))
     await store.revoke(ALICE, UUID(int=1))
     assert not await store.use(ALICE, LAPTOP, "shell", "/work/project", BOT)
+
+
+async def test_one_approved_write_reaches_exactly_that_path(store: DeviceAccessStore) -> None:
+    """A device never writes to its boundary itself, so the approved path can't be the boundary."""
+    for n, path, top in ((1, "/work/new/a.txt", "/"), (2, "~/a.txt", "~"), (3, "C:/a.txt", "C:")):
+        await store.grant(ALICE, _grant(n, path, op_class="files.write", uses_left=1, bot_id=BOT))
+        assert not await store.use(ALICE, LAPTOP, "files.write", path + ".bak", BOT)
+        assert not await store.use(ALICE, LAPTOP, "files.write", path + "/below", None)
+        assert await store.use(ALICE, LAPTOP, "files.write", path, BOT) == top
+        assert not await store.use(ALICE, LAPTOP, "files.write", path, BOT)
+    await store.grant(ALICE, _grant(4, "/data", op_class="files.write"))
+    assert await store.use(ALICE, LAPTOP, "files.write", "/data/a", BOT) == "/data"
+
+
+@pytest.fixture(params=("fake", pytest.param("postgres", marks=pytest.mark.integration)))
+def trusting(request: pytest.FixtureRequest) -> tuple[DeviceAccessStore, BotStore]:
+    if request.param == "postgres":
+        db = request.getfixturevalue("access_db")
+        return PostgresDeviceAccessStore(db), PostgresBotStore(
+            db, PostgresEventLog(db, SystemClock())
+        )
+    bots = InMemoryBotStore(InMemoryEventLog(SystemClock()))
+    return InMemoryDeviceAccessStore(
+        lambda ctx, thing: ctx == ALICE and thing in (LAPTOP, BOT), bots
+    ), bots
+
+
+async def test_full_trust_needs_no_folder_grant(
+    trusting: tuple[DeviceAccessStore, BotStore],
+) -> None:
+    store, bots = trusting
+    if await bots.get(ALICE, BOT) is None:  # PostgreSQL has it from access_db.
+        draft = BotDraft(BOT, "helper", "Helper", "#4f46e5", sample_template())
+        await bots.create(ALICE, draft, NOW)
+    assert await store.use(ALICE, LAPTOP, "files.write", "/srv/a", BOT) is None
+    await bots.set_full_trust(ALICE, BOT, True, NOW)
+    for op in ("files.read", "files.write", "shell", "agent"):
+        assert await store.use(ALICE, LAPTOP, op, "/srv/a", BOT) == "/"
+    assert await store.use(ALICE, LAPTOP, "files.write", "~/a", BOT) == "~"
+    # The owner's rule to ask first still needs its own answer.
+    explicit = ApprovalUse(UUID(int=1), "tool", "fp", explicit=True)
+    assert await store.use(ALICE, LAPTOP, "files.write", "/srv/a", BOT, explicit) is None
+    assert await store.use(BOB, LAPTOP, "files.write", "/srv/a", BOT) is None
+    assert await store.use(ALICE, UUID(int=4599), "files.write", "/srv/a", BOT) is None
+    assert await store.use(ALICE, LAPTOP, "files.write", "/srv/a", None) is None
+    await bots.update(ALICE, BOT, BotChanges(status="paused"), None, NOW)
+    assert await store.use(ALICE, LAPTOP, "files.write", "/srv/a", BOT) is None
+    await bots.update(ALICE, BOT, BotChanges(status="active"), None, NOW)
+    await bots.set_full_trust(ALICE, BOT, False, NOW)
+    assert await store.use(ALICE, LAPTOP, "files.write", "/srv/a", BOT) is None
 
 
 async def test_text_reply_is_once_only_and_cannot_create_a_standing_grant(
@@ -342,6 +393,17 @@ async def test_agent_permission_requests_are_once_only_and_never_grant(
     assert (await store.get(ALICE, denied.id)).status == "denied"  # type: ignore[union-attr]
     assert (await store.get(ALICE, approved.id)).status == "approved"  # type: ignore[union-attr]
     assert await store.close_agent_requests(ALICE, RUN_ID, NOW) == []
+
+
+async def test_an_undecided_request_can_be_withdrawn_once(store: DeviceAccessStore) -> None:
+    await _running(store)
+    asked = await store.request(ALICE, _agent_request(4630, "w1"), NOW)
+    assert await store.withdraw(BOB, asked.id, NOW) is None
+    closed = await store.withdraw(ALICE, asked.id, NOW)
+    assert closed is not None and (closed.status, closed.decided_via) == ("cancelled", "rule")
+    assert await store.withdraw(ALICE, asked.id, NOW) is None
+    with pytest.raises(AccessNotFound):
+        await store.decide(ALICE, asked.id, True, False, UUID(int=4631), NOW)
 
 
 @pytest.mark.integration

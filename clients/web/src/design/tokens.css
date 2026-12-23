@@ -1,3 +1,5 @@
+:root[data-appearance='light'] { color-scheme: light; }
+:root[data-appearance='dark'] { color-scheme: dark; }
 :root {
   color-scheme: light dark;
   --canvas: light-dark(#f6f8fd, #0c1329);

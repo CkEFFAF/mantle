@@ -27,6 +27,7 @@ dependencies = [
     "psycopg[binary]>=3.2,<4",
     "pycrdt>=0.14.13,<0.15",
     "pydantic-settings>=2.7,<3",
+    "pypdfium2>=5,<6",
     "python-multipart>=0.0.22,<1",
     "pyyaml>=6.0.4,<7",
     "referencing>=0.35,<1",
@@ -73,6 +74,11 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/mantle"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"packages/mantle-visuals/skill/SKILL.md" = "mantle/learning/visual_skill.md"
+"packages/mantle-visuals/src/check.js" = "mantle/learning/check.js"
+"packages/mantle-visuals/src/visuals.js" = "mantle/learning/visuals.js"
+
 [tool.uv.sources]
 mantle-protocol = {path = "packages/mantle-protocol"}
 mantle-plugin-sdk = {path = "packages/mantle-plugin-sdk", editable = true}
@@ -98,7 +104,7 @@ files = ["src", "sim", "migrations", "packages/mantle-protocol/src", "packages/m
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = [".", "packages/mantle-protocol/src", "packages/mantle-sdk/src", "packages/mantle-plugin-sdk/src"]
+pythonpath = [".", "device/src", "packages/mantle-protocol/src", "packages/mantle-sdk/src", "packages/mantle-plugin-sdk/src"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 filterwarnings = ["error::DeprecationWarning"]
@@ -116,6 +122,7 @@ forbidden_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.gateway", "mantle.bench", "mantle.evals",
+    "mantle.workspaces", "mantle.daily", "mantle.learning", "mantle.research",
 ]
 
 [[tool.importlinter.contracts]]
@@ -131,6 +138,7 @@ modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.evals",
+    "mantle.workspaces", "mantle.daily", "mantle.learning", "mantle.research",
 ]
 
 [[tool.importlinter.contracts]]
@@ -140,6 +148,7 @@ source_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.bench", "mantle.evals",
+    "mantle.workspaces", "mantle.daily", "mantle.learning", "mantle.research",
 ]
 forbidden_modules = ["mantle.substrate"]
 ignore_imports = [
@@ -154,6 +163,8 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.idempotency_protocol",
     "mantle.** -> mantle.substrate.devices_protocol",
     "mantle.** -> mantle.substrate.paths_protocol",
+    "mantle.** -> mantle.substrate.device_activity_protocol",
+    "mantle.** -> mantle.substrate.account_export_protocol",
     "mantle.** -> mantle.substrate.agents_protocol",
     "mantle.** -> mantle.substrate.transfers_protocol",
     "mantle.** -> mantle.substrate.sync_protocol",
@@ -163,6 +174,9 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.scopes_protocol",
     "mantle.** -> mantle.substrate.records_protocol",
     "mantle.** -> mantle.substrate.memory_protocol",
+    "mantle.** -> mantle.substrate.memory_grants_protocol",
+    "mantle.** -> mantle.substrate.memory_spaces_protocol",
+    "mantle.** -> mantle.substrate.memory_access_log_protocol",
     "mantle.** -> mantle.substrate.memory_writer_protocol",
     "mantle.** -> mantle.substrate.episodes_protocol",
     "mantle.** -> mantle.substrate.evaluations_protocol",
@@ -173,16 +187,55 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.inbox_protocol",
     "mantle.** -> mantle.substrate.channels_protocol",
     "mantle.** -> mantle.substrate.library_protocol",
+    "mantle.** -> mantle.substrate.library_copies_protocol",
     "mantle.** -> mantle.substrate.search_protocol",
     "mantle.** -> mantle.substrate.nightly_protocol",
     "mantle.** -> mantle.substrate.context_protocol",
     "mantle.** -> mantle.substrate.refs_protocol",
     "mantle.** -> mantle.substrate.providers_protocol",
+    "mantle.** -> mantle.substrate.connectors_protocol",
+    "mantle.** -> mantle.substrate.bot_connectors_protocol",
     "mantle.** -> mantle.substrate.usage_protocol",
     "mantle.** -> mantle.substrate.routing_protocol",
     "mantle.** -> mantle.substrate.bots_protocol",
     "mantle.** -> mantle.substrate.tasks_protocol",
+    "mantle.** -> mantle.substrate.duties_protocol",
+    "mantle.** -> mantle.substrate.reminders_protocol",
     "mantle.** -> mantle.substrate.conversations_protocol",
+    "mantle.** -> mantle.substrate.rooms_protocol",
+    "mantle.** -> mantle.substrate.daily_protocol",
+    "mantle.** -> mantle.substrate.captures_protocol",
+    "mantle.** -> mantle.substrate.collections_protocol",
+    "mantle.** -> mantle.substrate.calendar_feeds_protocol",
+    "mantle.** -> mantle.substrate.learning_protocol",
+    "mantle.** -> mantle.substrate.learning_content_protocol",
+    "mantle.** -> mantle.substrate.learning_practice_protocol",
+    "mantle.** -> mantle.substrate.learning_exam_protocol",
+    "mantle.** -> mantle.substrate.learning_exam_plans_protocol",
+    "mantle.** -> mantle.substrate.learning_marks_protocol",
+    "mantle.** -> mantle.substrate.learning_research_protocol",
+    "mantle.** -> mantle.substrate.automation_overview_protocol",
+    "mantle.** -> mantle.substrate.workspaces_protocol",
+    "mantle.** -> mantle.substrate.learning_visuals_protocol",
+    "mantle.** -> mantle.substrate.learning_sites_protocol",
+    "mantle.** -> mantle.substrate.papers_protocol",
+    "mantle.** -> mantle.substrate.research_protocol",
+    "mantle.** -> mantle.substrate.research_records_protocol",
+    "mantle.** -> mantle.substrate.research_code_protocol",
+    "mantle.** -> mantle.substrate.handoff_documents_protocol",
+    "mantle.** -> mantle.substrate.device_notes_protocol",
+    "mantle.** -> mantle.substrate.research_results_protocol",
+    "mantle.** -> mantle.substrate.research_lookup_protocol",
+    "mantle.** -> mantle.substrate.research_boards_protocol",
+    "mantle.** -> mantle.substrate.research_reports_protocol",
+    "mantle.** -> mantle.substrate.research_candidates_protocol",
+    "mantle.** -> mantle.substrate.skills_protocol",
+    "mantle.** -> mantle.substrate.research_runs_protocol",
+    "mantle.** -> mantle.substrate.research_events_protocol",
+    "mantle.** -> mantle.substrate.research_findings_protocol",
+    "mantle.** -> mantle.substrate.research_queue_protocol",
+    "mantle.** -> mantle.substrate.research_rules_protocol",
+    "mantle.** -> mantle.substrate.research_auto_protocol",
     "mantle.** -> mantle.substrate.device_access_protocol",
     "mantle.** -> mantle.substrate.experiments_protocol",
     "mantle.** -> mantle.substrate.backup_protocol",
@@ -196,6 +249,7 @@ source_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.bench", "mantle.evals",
+    "mantle.workspaces", "mantle.daily", "mantle.learning", "mantle.research",
 ]
 forbidden_modules = ["mantle.gateway"]
 

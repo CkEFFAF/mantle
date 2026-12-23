@@ -59,12 +59,16 @@ from mantle.core.device_pki import init_device_ca, load_device_ca
 from mantle.core.fakes import FakeClock
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import Settings
+from mantle.fabric.connector_catalog import discover_tools
+from mantle.fabric.connector_stdio import DeviceConnectors
 from mantle.fabric.links import DeviceUnavailable
 from mantle.gateway.app import create_app
+from mantle.substrate.connectors_protocol import DeviceStdio
 from mantle.substrate.database import Database
 from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.devices_protocol import EnrollmentCandidate, EnrollmentHints, EnrollmentToken
 from mantle.substrate.events import PostgresEventLog
+from sim.connector import TOOL
 
 
 def _loopback_socket() -> socket.socket:
@@ -523,6 +527,84 @@ async def test_route_timing_uses_the_authenticated_target_and_tracks_file_throug
         assert sampled.busy and sampled.mbps and sampled.mbps > 0
         with pytest.raises(DeviceUnavailable):
             await links.route_rtt(replace(target, owner=UUID(int=77)))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("case", ["ready", "missing", "revoked"])
+async def test_stdio_split_dispatch_on_isolated_mtls(
+    migrated_database: DatabaseUrls, registry_db: Database, tmp_path: Path, case: str
+) -> None:
+    features = ["invoke.v1"]
+    if case != "missing":
+        features.append("connector.stdio.v1")
+    async with _mtls_session(migrated_database, registry_db, tmp_path, features) as (
+        peer,
+        links,
+        welcome,
+    ):
+        session = UUID(int=7002)
+        target = DeviceStdio(DEVICE, "papers")
+        clock = FakeClock(SystemClock().now())
+        devices = DeviceConnectors(
+            links,
+            PostgresDeviceRegistry(registry_db, PostgresEventLog(registry_db, clock)),
+            lambda: session,
+        )
+        if case == "missing":
+            assert "connector.stdio.v1" not in welcome.p.features
+            with pytest.raises(DeviceUnavailable):
+                await devices.require(OWNER, target)
+            return
+        assert "connector.stdio.v1" in welcome.p.features
+        with pytest.raises(DeviceUnavailable):
+            await links.invoke(
+                OWNER.user_id, DEVICE, "connector.call", {"session": session.hex}, run_id=session
+            )
+        checks = []
+
+        async def guard() -> None:
+            checks.append(True)
+            if case == "revoked":
+                raise PermissionError
+
+        pending = asyncio.create_task(
+            devices.call(OWNER, target, discover_tools([TOOL])[0], {"item": "bound"}, guard)
+        )
+        async with asyncio.timeout(10):
+            start = await _frame(peer)
+            assert isinstance(start, InvokeFrame) and start.p.op == "connector.open"
+            assert start.p.args == {"session": session.hex, "command_ref": "papers", "hold": True}
+            assert not checks
+            await peer.send(
+                encode_frame(ResultFrame(id=2, re=start.id, p=ResultPayload(ok=True, data=[TOOL])))
+            )
+            sent = await _frame(peer)
+            assert isinstance(sent, InvokeFrame) and checks == [True]
+            assert sent.p.run_id == start.p.run_id == str(session)
+            if case == "revoked":
+                assert sent.p.op == "connector.close" and "arguments" not in sent.p.args
+                await peer.send(
+                    encode_frame(ResultFrame(id=3, re=sent.id, p=ResultPayload(ok=True)))
+                )
+                with pytest.raises(PermissionError):
+                    await pending
+            else:
+                assert sent.p.op == "connector.call" and sent.p.args["arguments"] == {
+                    "item": "bound"
+                }
+                await peer.send(
+                    encode_frame(
+                        ResultFrame(
+                            id=3,
+                            re=sent.id,
+                            p=ResultPayload(
+                                ok=True, data={"content": [{"type": "text", "text": "ok"}]}
+                            ),
+                        )
+                    )
+                )
+                result = await pending
+                assert result.text == "ok" and result.trust == "untrusted"
 
 
 @pytest.mark.integration

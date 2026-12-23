@@ -10,6 +10,7 @@ from mantle.context.protocol import CompiledContext, ContextBudgetExceeded, Know
 from mantle.context.service import ContextCompiler, TokenEstimator
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock
+from mantle.runtime.agent import workspace_profile
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.bots_protocol import TemplateNotFound
 from mantle.substrate.context_protocol import ContextTrace
@@ -18,10 +19,12 @@ from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.conversations_protocol import MAX_TEXT
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.refs import PostgresRefStore
 from mantle.substrate.scopes import PostgresScopeStore
+from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from ..authentication import BrowserPrincipal, identity_database
 from ..context_compilation import (
@@ -87,17 +90,22 @@ async def preview_context(
         refs=PostgresRefStore(database, events),
         records=PostgresRecordStore(database, events),
         scopes=PostgresScopeStore(database, events),
+        workspaces=PostgresWorkspaceStore(database),
+        learning=PostgresLearningStore(database),
         clock=clock,
     )
     model_router = process_router(request.app, database)
-    tools = context_tool_definitions(request.app, database, bot)
+    tools = await context_tool_definitions(request.app, database, ctx, bot)
+    routing_profile = await workspace_profile(
+        ctx, bot, conversation.scope_id if conversation else None, PostgresWorkspaceStore(database)
+    )
     windows, bytes_per_token = await model_router.context_budget(
-        ctx, bot.model_profiles, tools=bool(tools)
+        ctx, bot.model_profiles, tools=bool(tools), profile=routing_profile
     )
     estimator = TokenEstimator(bytes_per_token)
     embedding = (
         None
-        if request.app.state.embedder is None
+        if request.app.state.embedding_model is None
         else await query_embedding(model_router, ctx, body.query[:2000])
     )
     prepared = await compilation.prepare(
@@ -110,6 +118,7 @@ async def preview_context(
         output_tokens=CONTEXT_OUTPUT_TOKENS,
         tool_tokens=tool_token_cost(estimator, tools),
         embedding=embedding,
+        include_learning=any(t.name == "learning.explain_from_known" for t in tools),
     )
     try:
         result, _ = ContextCompiler(estimator).fit(prepared, windows)

@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import timedelta
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID
 
 from mantle.core.protocol import Clock
@@ -20,6 +20,7 @@ from mantle.substrate.transfers_protocol import (
     TransferStore,
 )
 
+from .direct import DIRECT, Route
 from .protocol import DeviceBridge, DeviceOffline, DeviceView
 from .transfer import (
     FILES_V2,
@@ -148,6 +149,13 @@ class CopyJob:
     async def received(self, sha256: str, length: int) -> None:
         await self.change(Change("running", chunk=sha256, length=length))
 
+    async def staged(self, sha256: list[str]) -> None:
+        await self.change(Change("running", chunks=tuple(sha256)))
+
+    async def routed(self, route: Route | Literal["via_server"]) -> None:
+        if self.item.route != route:
+            await self.change(Change("running", route=route))
+
     async def verify(self) -> None:
         if self.item.status == "running":
             # Reject a withdrawal during the last stage before entering the
@@ -155,6 +163,16 @@ class CopyJob:
             if self.library is not None:
                 await self.library.check()
             await self.change(Change("verifying"))
+
+    async def _direct(self) -> bool:
+        """Both devices can copy between themselves, without the gateway in the path."""
+        if self.item.source_device in (None, self.item.dest_device):
+            return False
+        for key in self.item.devices():
+            view = await self.bridge.owned(self.ctx, key)
+            if view is None or DIRECT not in view.features:
+                return False
+        return True
 
     async def discard(self) -> None:
         if self.item.on_conflict == "rename" and not self.item.dest_resolved:
@@ -234,6 +252,7 @@ class CopyJob:
                     run_id=item.id,
                     overwrite=item.on_conflict == "overwrite",
                     receipts=self,
+                    direct=await self._direct(),
                 )
                 if not result.verified or result.sha256 != self.item.content_hash:
                     raise TransferFailed("corrupt", "The final checksum does not match")
@@ -249,6 +268,7 @@ class CopyJob:
                     "storage_unavailable",
                     "corrupt",
                     "too_large",
+                    "direct_required",
                     "already_exists",
                     "forbidden",
                     "unsupported",

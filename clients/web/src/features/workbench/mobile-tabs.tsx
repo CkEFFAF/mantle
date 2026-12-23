@@ -7,9 +7,8 @@ import { responseData } from '../../api/result'
 import { m2Key } from './queries'
 import styles from './mobile.module.css'
 
-export function InboxLink({ user }: { user: string }) {
-  const { t } = useTranslation()
-  const unread = useQuery({
+export function useUnread(user: string) {
+  return useQuery({
     queryKey: [...m2Key(user), 'inbox', 'badge'],
     queryFn: async ({ signal }) => responseData(await api.GET('/v1/notifications', {
       params: { query: { view: 'unread', limit: 1 } }, signal,
@@ -17,10 +16,15 @@ export function InboxLink({ user }: { user: string }) {
     retry: false,
     refetchInterval: 30_000,
   })
+}
+
+export function InboxLink({ user, compact = false }: { user: string; compact?: boolean }) {
+  const { t } = useTranslation()
+  const unread = useUnread(user)
   const count = unread.data ?? 0
-  return <Link to="/inbox" className={styles.inboxLink}>
-    <Inbox />{t('inbox.title')}
-    {count > 0 && <span aria-label={t('inbox.unread', { count })} role="img">{count > 99 ? '99+' : count}</span>}
+  return <Link to="/inbox" title={t('inbox.title')} aria-label={compact ? t('inbox.title') + ' ' + (unread.isError ? '—' : unread.data == null ? '…' : t('inbox.unread', { count })) : undefined} className={styles.inboxLink}>
+    <Inbox />{compact ? unread.isError ? '—' : unread.data ?? '…' : t('inbox.title')}
+    {!compact && count > 0 && <span aria-label={t('inbox.unread', { count })} role="img">{count > 99 ? '99+' : count}</span>}
   </Link>
 }
 

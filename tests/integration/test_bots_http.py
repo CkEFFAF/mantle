@@ -1,7 +1,11 @@
 """Role templates and bots over HTTP."""
 
 import asyncio
+import json
+from collections.abc import AsyncIterator
+from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 import psycopg
@@ -23,6 +27,18 @@ from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
 
 PASSWORD = "synthetic cherry sky and sandy fields"
+
+
+class _OneAnswer:
+    """A router whose model always says the same."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    async def stream(self, ctx: object, route: object) -> AsyncIterator[SimpleNamespace]:
+        response = SimpleNamespace(content=self._text, tool_calls=(), reasoning="")
+        routed = SimpleNamespace(response=response, model="sim", trust="internal")
+        yield SimpleNamespace(kind="done", text="", routed=routed)
 
 
 @pytest.mark.integration
@@ -80,6 +96,7 @@ async def test_bot_http_journey(
                 return {CSRF_HEADER: stepped.headers[CSRF_HEADER]}
 
             assert (await owner.get("/v1/bots")).status_code == 401
+            assert (await owner.get(f"/v1/bots/{OWNER}/capabilities")).status_code == 401
             headers = await login(owner, OWNER)
             stranger_headers = await login(stranger, STRANGER, step_up=False)
             templates = (await owner.get("/v1/role-templates")).json()
@@ -105,6 +122,29 @@ async def test_bot_http_journey(
                     "headers": {**headers, "Idempotency-Key": str(UUID(int=key))},
                 }
 
+            draft = "/v1/bots/draft"
+            async with AsyncClient(base_url=origin, transport=transport) as nobody:
+                assert (await nobody.post(draft, json={"prompt": "帮我审稿"})).status_code == 401
+            assert (await owner.post(draft, json={"prompt": "帮我审稿"})).status_code == 403
+            assert (
+                await owner.post(draft, json={"prompt": " "}, headers=headers)
+            ).status_code == 422
+            offline = await owner.post(draft, json={"prompt": "帮我审稿"}, headers=headers)
+            assert offline.status_code == 503  # No model account yet.
+            assert offline.json()["error"]["details"] == {"reason": "unavailable"}
+            plan = {
+                "name": "审稿人",
+                "template": "research",
+                "instructions": "投稿前审阅",
+                "workspace": "nowhere",
+            }
+            app.state.model_router = _OneAnswer(json.dumps(plan))
+            drafted = await owner.post(draft, json={"prompt": "帮我审稿"}, headers=headers)
+            assert drafted.status_code == 200, drafted.text
+            assert drafted.json()["template"] == "research" and not drafted.json()["workspace"]
+            assert (await owner.get("/v1/bots")).json() == []
+            del app.state.model_router
+
             for key, changes in (
                 (3091, {"template": "missing"}),
                 (3092, {"projects": [f"user:{OWNER}"]}),
@@ -126,14 +166,30 @@ async def test_bot_http_journey(
             assert taken.json()["error"]["details"]["reason"] == "slug_taken"
 
             path = f"/v1/bots/{bot['id']}"
+            report = path + "/capabilities"
+            assert (await stranger.get(report)).status_code == 404
+            assert (await owner.get("/v1/bots/not-a-uuid/capabilities")).status_code == 422
+            data = await owner.get(report)
+            assert data.status_code == 200 and data.headers["Cache-Control"] == "no-store"
+            preview = data.json()
+            assert preview["bot_id"] == bot["id"] and preview["version"] == bot["version"]
+            assert preview["status"] == "active" and preview["executor"]["profile"] == "chat"
+            # No M5 policy engine in this fixture. Don't imply an authorization.
+            assert preview["permissions"] == {} and preview["memory"]["scopes"] == []
+            assert preview["memory"]["private_count"] == 0
+            assert preview["devices"] == [] and preview["duties"] == []
+            assert preview["connectors"] is None and preview["skills"] == []
+            assert any(t["name"] == "ask_user" for t in preview["tools"])
+            assert not {"instructions", "model_profiles", "runtime"} & preview.keys()
             assert (await owner.get(path)).json()["id"] == bot["id"]
             assert (await stranger.get(path)).status_code == 404
             assert (await stranger.get("/v1/bots")).json() == []
             changed = await owner.patch(
-                path, json={"version": 1, "name": "Scout II", "max_concurrent_runs": 2},
+                path, json={"version": 1, "name": "Scout II", "max_concurrent_runs": 2, "style": " 简短 "},
                 headers=headers,
             )  # fmt: skip
             assert changed.status_code == 200 and changed.json()["version"] == 2
+            assert changed.json()["style"] == "简短"
             stale = await owner.patch(path, json={"version": 1, "name": "x"}, headers=headers)
             assert stale.status_code == 409
             foreign = await stranger.patch(
@@ -153,13 +209,207 @@ async def test_bot_http_journey(
             )
             assert not_recent.status_code == 401
 
+            trust = f"{path}/full-trust"
+            assert (await owner.put(trust, json={"on": True})).status_code == 403
+            assert (
+                await stranger.put(trust, json={"on": True}, headers=stranger_headers)
+            ).status_code == 401
+            assert (await owner.put(trust, json={"on": 2}, headers=headers)).status_code == 422
+            unknown_bot = f"/v1/bots/{UUID(int=3299)}/full-trust"
+            missing = await owner.put(unknown_bot, json={"on": True}, headers=headers)
+            assert missing.status_code == 404
+            for on, preset in ((True, "full_trust"), (False, "ask_for_risky")):
+                turned = await owner.put(trust, json={"on": on}, headers=headers)
+                assert turned.status_code == 200, turned.text
+                assert turned.json()["permission_mode"]["preset"] == preset
+                assert turned.json()["permission_mode"]["rules"][0]["class"] == "files.write"
+                assert turned.json()["version"] == relaxed.json()["version"]
+
             paused = await owner.post(f"{path}/pause", headers=headers)
             assert paused.json()["status"] == "paused"
+            inactive = (await owner.get(report)).json()
+            assert inactive["status"] == "paused"
+            assert inactive["permissions"] == {}
             resumed = await owner.post(f"{path}/resume", headers=headers)
             assert resumed.json()["status"] == "active"
             assert (
                 await stranger.post(f"{path}/pause", headers=stranger_headers)
             ).status_code == 404
+            legacy = {"kind": "native"}
+            assert resumed.json()["executor"] == dict(legacy, profile="chat")
+            version = resumed.json()["version"]
+            selection = {"kind": "native", "profile": "quality"}
+            settings = {"version": version, "executor": selection}
+            ambiguous = await owner.patch(
+                path, json=dict(settings, runtime=legacy), headers=headers
+            )
+            assert ambiguous.status_code == 422
+            unknown = {
+                "kind": "local_agent",
+                "agent": "codex",
+                "device_id": str(UUID(int=3203)),
+                "cwd": "/lab",
+            }
+            hidden = await owner.patch(path, json=dict(settings, executor=unknown), headers=headers)
+            assert hidden.status_code == 404
+            switched = await owner.patch(path, json=settings, headers=headers)
+            assert switched.status_code == 200, switched.text
+            assert switched.json()["executor"] == selection
+            assert (await owner.get(report)).json()["executor"]["profile"] == "quality"
+            assert (await owner.get(path)).json()["executor"] == selection
+            assert (await owner.patch(path, json=settings, headers=headers)).status_code == 409
+            old_client = await owner.patch(
+                path, json={"version": version + 1, "runtime": legacy}, headers=headers
+            )
+            assert old_client.json()["executor"] == dict(legacy, profile="chat")
+            fresh = create(3204, slug="writer", executor=selection)
+            first = await owner.post("/v1/bots", **fresh)  # type: ignore[arg-type]
+            duplicate = await owner.post("/v1/bots", **fresh)  # type: ignore[arg-type]
+            assert first.status_code == 201 and first.json()["executor"] == selection
+            assert duplicate.json() == first.json()
+
+            mount = {"builtin": "mantle-research", "pinned": True}
+            skill_edit = {"version": old_client.json()["version"], "skills": [mount]}
+            assert (
+                await stranger.patch(path, json=skill_edit, headers=stranger_headers)
+            ).status_code == 404
+            for invalid, code in (
+                ([mount, mount], 422),
+                ([{"skill_id": str(UUID(int=9898))}], 404),
+                ([{"builtin": "unknown"}], 404),
+                ([{}], 422),
+                ([dict(mount, pinned="false")], 422),
+            ):
+                failed = await owner.patch(
+                    path, json=dict(skill_edit, skills=invalid), headers=headers
+                )
+                assert failed.status_code == code
+            attached = await owner.patch(path, json=skill_edit, headers=headers)
+            assert attached.status_code == 200
+            assert attached.json()["skills"] == [dict(mount, skill_id=None)]
+            assert (await owner.get(report)).json()["skills"] == [
+                {"name": "mantle-research", "source": "builtin", "pinned": True}
+            ]
+            assert (await owner.get(path)).json()["skills"] == attached.json()["skills"]
+            assert (await owner.patch(path, json=skill_edit, headers=headers)).status_code == 409
+            cleared = await owner.patch(
+                path, json={"version": attached.json()["version"], "skills": []}, headers=headers
+            )
+            assert cleared.status_code == 200 and not cleared.json()["skills"]
+            assert (await owner.get(report)).json()["skills"] == []
+
+            # Built-in tools, one by one: a default can be taken away and given back.
+            async def switch(**tools: bool) -> list[str]:
+                now = (await owner.get(path)).json()["version"]
+                done = await owner.patch(
+                    path,
+                    json={"version": now, "tool_switches": {k.replace("_", "."): v for k, v in tools.items()}},
+                    headers=headers,
+                )  # fmt: skip
+                assert done.status_code == 200, done.text
+                listed = (await owner.get(report)).json()
+                on = {t["name"] for t in listed["switches"] if t["enabled"]}
+                assert on == {t["name"] for t in listed["tools"]}
+                return sorted(on)
+
+            before = (await owner.get(path)).json()["tools"]
+            offered = await switch(device_run=False, records_put=True)
+            assert "device.run" not in offered and "records.put" in offered
+            assert "-device.run" in (await owner.get(path)).json()["tools"]
+            assert "device.run" in await switch(device_run=True, records_put=False)
+            assert (await owner.get(path)).json()["tools"] == before
+            revision = (await owner.get(path)).json()["version"]
+            for name in ("research.idea.create", "nothing", "-device.run"):
+                refused = await owner.patch(
+                    path, json={"version": revision, "tool_switches": {name: True}}, headers=headers
+                )
+                assert refused.status_code == 422
+
+            # Research proposals require a fresh confirmation. No generic tool grants.
+            grants = {"version": revision, "research_tools": ["research.idea.create"]}
+            assert (
+                await stranger.patch(path, json=grants, headers=stranger_headers)
+            ).status_code == 404
+            for tools in (["device.run"], ["research.idea.create"] * 2):
+                response = await owner.patch(
+                    path, json=dict(grants, research_tools=tools), headers=headers
+                )
+                assert response.status_code == 422
+            issued = await owner.patch(path, json=grants, headers=headers)
+            assert issued.status_code == 200
+            assert issued.json()["tools"] == [*cleared.json()["tools"], "research.idea.create"]
+            assert (await owner.patch(path, json=grants, headers=headers)).status_code == 409
+            renewed = await login(owner, OWNER, step_up=False)
+            revoke = {"version": revision + 1, "research_tools": []}
+            assert (await owner.patch(path, json=revoke, headers=renewed)).status_code == 401
+            renewed = await login(owner, OWNER)
+            removed = await owner.patch(path, json=revoke, headers=renewed)
+            assert removed.status_code == 200 and removed.json()["tools"] == cleared.json()["tools"]
+            opt_in = {"version": removed.json()["version"], "propose_shared": True}
+            fresh = await login(owner, OWNER, step_up=False)
+            assert (await owner.patch(path, json=opt_in, headers=fresh)).status_code == 401
+            assert (
+                await stranger.patch(path, json=opt_in, headers=stranger_headers)
+            ).status_code == 404
+            fresh = await login(owner, OWNER)
+            granted = await owner.patch(path, json=opt_in, headers=fresh)
+            assert granted.status_code == 200
+            assert granted.json()["tools"] == [*removed.json()["tools"], "memory.propose_shared"]
+            # Studio edits the profile only. A fresh browser session can edit text without
+            # stepping up, but must supply its own CSRF token and the observed revision.
+            basic = await login(owner, OWNER, step_up=False)
+            profile = {
+                "version": granted.json()["version"],
+                "name": "研究伙伴",
+                "instructions": "先给出处。\n再给结论。",
+            }
+            assert (await owner.patch(path, json=profile)).status_code == 403
+            assert (
+                await stranger.patch(path, json=profile, headers=stranger_headers)
+            ).status_code == 404
+            saved = await owner.patch(path, json=profile, headers=basic)
+            assert saved.status_code == 200
+            assert (await owner.patch(path, json=profile, headers=basic)).status_code == 409
+            reloaded = (await owner.get(path)).json()
+            assert reloaded == saved.json()
+            assert reloaded["version"] == granted.json()["version"] + 1
+            assert reloaded["name"] == profile["name"]
+            assert reloaded["instructions"] == profile["instructions"]
+            for field in (
+                "role",
+                "slug",
+                "projects",
+                "scope_id",
+                "tools",
+                "skills",
+                "permission_mode",
+                "runtime",
+                "allowed_devices",
+                "model_profiles",
+                "notify",
+            ):
+                assert reloaded[field] == granted.json()[field]
+            assert (await stranger.get(path)).status_code == 404
+            fresh = await login(owner, OWNER)
+            revoked = await owner.patch(
+                path,
+                json={"version": reloaded["version"], "propose_shared": False},
+                headers=fresh,
+            )
+            assert revoked.status_code == 200 and revoked.json()["tools"] == cleared.json()["tools"]
+            issued_token = await owner.post(
+                "/v1/tokens",
+                headers=fresh,
+                json={
+                    "name": "Read bots",
+                    "expires_at": (SystemClock().now() + timedelta(minutes=10)).isoformat(),
+                    "grants": [{"scope_pattern": f"user:{OWNER}", "ops": ["bots.read"]}],
+                },
+            )
+            assert issued_token.status_code == 201
+            bearer = {"Authorization": "Bearer " + issued_token.json()["token"]}
+            assert (await owner.get(path, headers=bearer)).status_code == 200
+            assert (await owner.get(report, headers=bearer)).status_code == 401
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)

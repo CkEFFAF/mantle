@@ -1,0 +1,43 @@
+/* 小墨小窗 (prototype): compact window beside the bubble arc */
+.window {
+  position: fixed;
+  z-index: 70;
+  max-height: min(540px, calc(100dvh - 24px));
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 16px 44px rgb(11 22 68 / 22%);
+  font-size: 13px;
+  animation: mini-in .18s ease-out both;
+}
+@keyframes mini-in { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+.window > header { display: flex; align-items: center; justify-content: space-between; padding: 10px 10px 6px 14px; }
+.window h3 { margin: 0; font-size: 14px; }
+.window > header button { display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer; }
+.window > header button:hover { background: var(--subtle); color: var(--ink); }
+.body { overflow: auto; padding: 0 14px 14px; display: flex; flex-direction: column; gap: 10px; overscroll-behavior: contain; min-height: 0; }
+.body:empty { display: none; }
+.muted { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.muted:empty { display: none; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips button { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 15px;
+  background: var(--surface); color: var(--ink); font: inherit; font-size: 12.5px; cursor: pointer; }
+.chips button > span { width: 20px; height: 20px; }
+.chips button[aria-pressed=true], .chips button:hover { border-color: var(--primary); color: var(--primary); }
+.chat { display: flex; flex-direction: column; height: min(300px, 42dvh); border: 1px solid var(--border); border-radius: 11px; overflow: hidden; padding: 8px; }
+/* QuickChat inside the small window: the message log scrolls, the composer stays visible. */
+.chat > div { display: flex; flex-direction: column; min-height: 0; flex: 1; gap: 6px; }
+.chat [role=log] { flex: 1; min-height: 0; overflow: auto; }
+.chat form { flex: none; }
+.more { align-self: flex-start; font-size: 12.5px; }
+.quick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.quick :is(a, button) { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 10px 2px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface); color: var(--ink); font: inherit; font-size: 12px; text-decoration: none; cursor: pointer; }
+.quick :is(a, button):hover { border-color: var(--primary); color: var(--primary); }
+.full { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; border: 1px solid var(--border); border-radius: 9px;
+  background: var(--subtle); color: var(--ink); font: inherit; cursor: pointer; }
+.full:hover { border-color: var(--primary); color: var(--primary); }
+@media (prefers-reduced-motion: reduce) { .window { animation: none; } }

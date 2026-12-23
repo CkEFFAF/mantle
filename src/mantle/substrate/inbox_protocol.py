@@ -1,5 +1,6 @@
 """Private inbox records. Notification sources only contain identifiers."""
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, Protocol, Self
 from uuid import UUID
@@ -7,6 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .events_protocol import EventActor, EventDraft
@@ -24,6 +26,9 @@ type NoticeKind = Literal[
     "memory.question",
     "trigger.disabled",
     "workflow.notice",
+    "research.notice",
+    "connector.tools_changed",
+    "learning.exam.due",
     "digest.ready",
 ]
 type Change = Literal["read", "unread", "snooze", "resume"]
@@ -90,7 +95,41 @@ class NoticeSource(Model):
     question_id: UUID | None = None
     trigger_id: UUID | None = None
     workflow_step_id: UUID | None = None
+    research_firing_id: UUID | None = None
+    connector_change_id: UUID | None = None
+    exam_plan_id: UUID | None = None
     event_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceNotifications:
+    """Only the notification keys. An explicit empty channel set forbids all external sends."""
+
+    channels: frozenset[str] | None = None
+    quiet_hours: QuietHours | None = None
+
+    @classmethod
+    def parse(cls, values: JsonObject) -> Self:
+        channels = None
+        if "notify.channels" in values:
+            raw = values["notify.channels"]
+            channels = (
+                frozenset(item for item in raw if isinstance(item, str))
+                if isinstance(raw, list)
+                else frozenset()
+            )
+        quiet = values.get("notify.quiet_hours")
+        hours = None
+        if isinstance(quiet, dict):
+            hours = QuietHours.model_validate(
+                {
+                    "enabled": True,
+                    "start": quiet.get("start"),
+                    "end": quiet.get("end"),
+                    "time_zone": quiet.get("tz"),
+                }
+            )
+        return cls(channels, hours)
 
 
 class Intent(Model):
@@ -109,6 +148,9 @@ class Intent(Model):
             or self.source.task_id
             or self.source.trigger_id
             or self.source.workflow_step_id
+            or self.source.research_firing_id
+            or self.source.connector_change_id
+            or self.source.exam_plan_id
             or self.source.digest_id
         )
         if target is None:
@@ -142,6 +184,23 @@ class Notice(Intent):
     snoozed_until: datetime | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class NoticeTask(Model):
+    """What a task notice is about. Private text: never stored in the notice or sent outside."""
+
+    notice_id: UUID
+    title: str
+    scope_id: str | None
+    conversation_id: UUID | None
+    conversation_title: str | None
+    waiting_reason: str | None
+    message_id: UUID | None = None
+    text: str = ""
+    """The start of the last finished message the bot wrote for the task."""
+
+
+NOTICE_TEXT = 600
 
 
 def merge(previous: Notice | None, item: Notice) -> Notice:
@@ -184,6 +243,9 @@ def changed(ctx: TenantContext, reason: Literal["received", "updated", "settings
 
 
 class InboxStore(Protocol):
+    async def workspace_settings(
+        self, ctx: TenantContext, source: NoticeSource
+    ) -> WorkspaceNotifications: ...
     async def preferences(self, ctx: TenantContext) -> Preferences: ...
     async def save(
         self, ctx: TenantContext, data: Preferences, *, work: UnitOfWork | None = None
@@ -200,6 +262,10 @@ class InboxStore(Protocol):
         before: Cursor | None = None,
         limit: int = 50,
     ) -> tuple[list[Notice], int]: ...
+    async def tasks(self, ctx: TenantContext, now: datetime) -> list[NoticeTask]:
+        """The tasks behind the unread notices, newest first."""
+        ...
+
     async def get(self, ctx: TenantContext, key: UUID) -> Notice: ...
     async def change(
         self,

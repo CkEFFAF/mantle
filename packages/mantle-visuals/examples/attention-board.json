@@ -1,0 +1,340 @@
+{
+  "renderer": "1",
+  "title": "缩放点积注意力",
+  "skin": "chalk",
+  "formula": "Attention(Q, K, V) = softmax( QKᵀ / √dₖ ) · V",
+  "note": "点积 → softmax → 加权平均：都在你的旧知识网里",
+  "captions": false,
+  "components": [
+    {
+      "id": "Q",
+      "type": "matrix",
+      "title": "Q",
+      "note": "n 个词 × dₖ 维",
+      "values": [
+        [
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      "show_values": false,
+      "aspect": 1.35,
+      "at": [
+        30,
+        58,
+        118,
+        124
+      ]
+    },
+    {
+      "id": "dot",
+      "type": "label",
+      "text": "·",
+      "align": "center",
+      "size": 22,
+      "at": [
+        150,
+        104,
+        20,
+        20
+      ]
+    },
+    {
+      "id": "K",
+      "type": "matrix",
+      "title": "Kᵀ",
+      "values": [
+        [
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      "show_values": false,
+      "aspect": 1.35,
+      "at": [
+        172,
+        58,
+        118,
+        104
+      ]
+    },
+    {
+      "id": "S",
+      "type": "matrix",
+      "title": "分数 QKᵀ",
+      "values": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "show_values": false,
+      "at": [
+        312,
+        58,
+        84,
+        104
+      ]
+    },
+    {
+      "id": "a1",
+      "type": "arrow",
+      "from": "K.grid",
+      "to": "S.grid"
+    },
+    {
+      "id": "scale",
+      "type": "label",
+      "text": "÷ √dₖ",
+      "role": "note",
+      "ring": true,
+      "size": 18,
+      "at": [
+        418,
+        104,
+        60,
+        24
+      ]
+    },
+    {
+      "id": "A",
+      "type": "heatmap",
+      "values": [
+        [
+          0.8,
+          0.2,
+          0.1
+        ],
+        [
+          0.1,
+          0.85,
+          0.2
+        ],
+        [
+          0.15,
+          0.3,
+          0.75
+        ]
+      ],
+      "max": 1,
+      "at": [
+        312,
+        186,
+        84,
+        84
+      ]
+    },
+    {
+      "id": "a2",
+      "type": "arrow",
+      "from": "S.grid",
+      "to": "A.grid",
+      "text": "softmax"
+    },
+    {
+      "id": "times",
+      "type": "label",
+      "text": "×",
+      "align": "center",
+      "size": 20,
+      "at": [
+        404,
+        218,
+        20,
+        20
+      ]
+    },
+    {
+      "id": "V",
+      "type": "matrix",
+      "title": "V",
+      "values": [
+        [
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      "show_values": false,
+      "aspect": 1.35,
+      "at": [
+        428,
+        166,
+        96,
+        104
+      ]
+    },
+    {
+      "id": "O",
+      "type": "matrix",
+      "title": "输出",
+      "values": [
+        [
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      "show_values": false,
+      "aspect": 1.35,
+      "at": [
+        536,
+        166,
+        90,
+        104
+      ]
+    },
+    {
+      "id": "a3",
+      "type": "arrow",
+      "from": "V.grid",
+      "to": "O.grid"
+    }
+  ],
+  "steps": [
+    {
+      "say": "每个词一行：Q（我在找什么）和 Kᵀ（我能提供什么）。",
+      "show": [
+        "Q",
+        "dot",
+        "K"
+      ],
+      "narrate": "先看左边：每个词占一行。Q 是我在找什么，Kᵀ 是我能提供什么。"
+    },
+    {
+      "say": "点积得到一张分数表：谁和谁更相关。",
+      "show": [
+        "a1",
+        "S"
+      ],
+      "hi": [
+        "S"
+      ],
+      "narrate": "两者做点积，得到一张分数表：谁和谁更相关，一目了然。"
+    },
+    {
+      "say": "除以 √dₖ，分数没那么极端，梯度更稳。",
+      "show": [
+        "scale"
+      ],
+      "narrate": "但维度一大，分数会被拉得很开，所以要除以 √dₖ。",
+      "cues": [
+        {
+          "word": "除以",
+          "hi": [
+            "scale"
+          ]
+        }
+      ]
+    },
+    {
+      "say": "softmax 把每一行变成加起来为 1 的权重。",
+      "show": [
+        "a2",
+        "A"
+      ],
+      "grow": [
+        "A"
+      ],
+      "hi": [
+        "A"
+      ],
+      "narrate": "softmax 把每一行变成加起来为一的权重，你看对角线最亮。",
+      "cues": [
+        {
+          "word": "对角线",
+          "hi": [
+            "A.r1c1"
+          ]
+        }
+      ]
+    },
+    {
+      "say": "按权重对 V 加权平均，得到输出。",
+      "show": [
+        "times",
+        "V",
+        "a3",
+        "O"
+      ],
+      "o": [],
+      "narrate": "最后按这些权重，对 V 做加权平均，就得到了输出。",
+      "cues": [
+        {
+          "word": "输出",
+          "o": [
+            "O"
+          ]
+        }
+      ]
+    }
+  ],
+  "voice": {
+    "lang": "zh-CN"
+  }
+}

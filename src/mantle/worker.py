@@ -4,40 +4,56 @@ import asyncio
 import logging
 import signal
 import sys
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import timedelta
 from uuid import UUID
 
+import httpx2
 from mantle_protocol.model_completion import LocalCompletionRequest, LocalMessage
 
 from mantle.attention.delivery import DeliveryService, Dispatcher
 from mantle.attention.service import Attention
+from mantle.auth.credential_cipher import CredentialCipher
 from mantle.auth.mail import MailMessage, SmtpMailer
-from mantle.auth.principal import background_principal, with_memberships
+from mantle.auth.principal import background_principal, background_tenant, with_memberships
 from mantle.automation.service import TriggerEngine
 from mantle.automation.workflows import WorkflowEngine
 from mantle.core.clock import SystemClock
 from mantle.core.ids import UUID7Source
 from mantle.core.protocol import Clock
-from mantle.core.secrets import load_data_key
+from mantle.core.secrets import SecretError, load_data_key
 from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
 from mantle.evals.longmem import run_weekly
 from mantle.evals.personal import run_personal
 from mantle.evaluate import rank_sessions
+from mantle.files.account_purge import purge_accounts
 from mantle.files.documents import Documents
 from mantle.files.objects import Staging, backend
 from mantle.files.office_preview import convert
 from mantle.files.service import Library
+from mantle.files.spread import library_backend
+from mantle.gateway.hosted_embeddings import OwnerEmbeddings
+from mantle.gateway.routes.papers import worker_papers
 from mantle.importer.service import ImportService
 from mantle.memory.nightly import maintain, schedule_nights
-from mantle.models.embedding import EmbeddingGateway, EmbeddingUnavailable, LocalEmbedder
+from mantle.models.embedding import (
+    EmbeddingGateway,
+    EmbeddingNotConfigured,
+    EmbeddingUnavailable,
+    LocalEmbedder,
+)
 from mantle.models.local_completion import LocalCandidate, LocalCompletion
 from mantle.models.protocol import ProviderUnavailable
 from mantle.ops.jobs import JobHandled, JobRescheduled, Worker
 from mantle.ops.timers import MAINTAIN_EVENTS, PURGE_AUTH, PURGE_CONTEXT, Timers
 from mantle.ops.worker import run_worker, wait_for_work
-from mantle.substrate.auth import PostgresAuthStore, PostgresNightSchedule
+from mantle.substrate.auth import (
+    PostgresAccountClosure,
+    PostgresAuthStore,
+    PostgresNightSchedule,
+)
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.channels import PostgresChannelStore
 from mantle.substrate.channels_protocol import MORNING, SEND
@@ -57,6 +73,7 @@ from mantle.substrate.inbox_protocol import DELIVER
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job
 from mantle.substrate.library import PostgresLibraryStore
+from mantle.substrate.library_copies import PostgresLibraryCopies
 from mantle.substrate.library_protocol import (
     COMPACT,
     CONVERT,
@@ -65,14 +82,26 @@ from mantle.substrate.library_protocol import (
     LIBRARY_JOBS,
     PREVIEW,
     PURGE,
+    REVISE,
+    REVISION_DELAY,
     SNAPSHOT,
     Missing,
+    revision_job,
 )
 from mantle.substrate.memory import PostgresMemoryStore
-from mantle.substrate.memory_protocol import EMBED_MEMORY, MemoryForbidden, MemoryNotFound
+from mantle.substrate.memory_protocol import (
+    EMBED_MEMORY,
+    Embedding,
+    MemoryForbidden,
+    MemoryNotFound,
+)
 from mantle.substrate.nightly import PostgresNightStore
 from mantle.substrate.nightly_protocol import EXPIRE_QUESTIONS, NIGHTLY, SCHEDULE
+from mantle.substrate.papers_protocol import PARSE_PAPER, PaperNotFound
 from mantle.substrate.protocol import Owner
+from mantle.substrate.providers import PostgresProviderStore, embedding_accounts_exist
+from mantle.substrate.research_audit import research_actor
+from mantle.substrate.research_rules import PostgresRuleStore
 from mantle.substrate.scopes_protocol import can_write
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.trigger_work import TriggerLeader, leader
@@ -81,18 +110,39 @@ from mantle.substrate.triggers_protocol import Trigger
 from mantle.substrate.usage import PostgresUsageStore
 from mantle.substrate.workflows import PostgresWorkflowStore
 from mantle.substrate.workflows_protocol import EXHAUSTED, WAKE
+from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 _LOGGER = logging.getLogger(__name__)
 
 
 def register_memory_embeddings(
-    worker: Worker, database: Database, embedding: EmbeddingGateway, clock: Clock
+    worker: Worker,
+    database: Database,
+    embedding: EmbeddingGateway,
+    clock: Clock,
+    on_unavailable: Callable[[], None] = lambda: None,
 ) -> None:
     events = PostgresEventLog(database, clock)
     groups = PostgresGroupStore(database, events)
     memory = PostgresMemoryStore(database, events)
     episodes = PostgresEpisodeStore(database, events)
     queue = PostgresJobQueue(database)
+
+    async def embed(ctx: TenantContext, job: Job, text: str, scope_id: str) -> Embedding | None:
+        """Without a model the job waits; it never spends its attempts on an outage."""
+        try:
+            (vector,) = await embedding.embed(ctx, [text], scope_id=scope_id)
+        except EmbeddingUnavailable as error:
+            wait = timedelta(minutes=1)
+            if isinstance(error, EmbeddingNotConfigured):
+                wait = timedelta(minutes=10)
+            else:
+                on_unavailable()
+            now = clock.now()
+            if await queue.defer_episode_job(ctx, job, now, now + wait):
+                raise JobRescheduled from None
+            return None
+        return vector
 
     @worker.job_handler(EMBED_MEMORY)
     async def embed_memory(job: Job) -> None:
@@ -105,14 +155,9 @@ def register_memory_embeddings(
             episode = await episodes.get(ctx, episode_id, include_archived=True)
             if episode is None or episode.owner != Owner.user(job.owner_id):
                 return
-            try:
-                (vector,) = await embedding.embed(
-                    ctx, [f"{episode.title}\n{episode.summary}"], scope_id=episode.scope_id
-                )
-            except EmbeddingUnavailable:
-                now = clock.now()
-                if await queue.defer_episode_job(ctx, job, now, now + timedelta(minutes=1)):
-                    raise JobRescheduled from None
+            text = f"{episode.title}\n{episode.summary}"
+            vector = await embed(ctx, job, text, episode.scope_id)
+            if vector is None:
                 return
             await episodes.store_embedding(ctx, episode_id, vector, clock.now())
             return
@@ -124,7 +169,9 @@ def register_memory_embeddings(
             or not can_write(ctx, item.owner)
         ):
             return
-        (vector,) = await embedding.embed(ctx, [item.content], scope_id=item.scope_id)
+        vector = await embed(ctx, job, item.content, item.scope_id)
+        if vector is None:
+            return
         ctx = with_memberships(owner, await groups.memberships(job.owner_id)).tenant()
         with suppress(MemoryNotFound, MemoryForbidden):
             await memory.store_embedding(
@@ -132,14 +179,82 @@ def register_memory_embeddings(
             )
 
 
+async def run_embeddings(
+    database: Database,
+    config: Settings,
+    clock: Clock,
+    stop: asyncio.Event,
+    encoder: LocalEmbedder | None,
+) -> None:
+    """Index memories and episodes once some model can: a local one or an owner's account."""
+    events = PostgresEventLog(database, clock)
+    providers = PostgresProviderStore(database, events)
+    pause = False
+
+    def rest() -> None:
+        nonlocal pause
+        pause = True
+
+    try:
+        cipher = CredentialCipher(load_data_key(config.secrets_dir))
+    except SecretError:
+        # This worker was not given the key, so it can only use the local process.
+        cipher = None
+    async with httpx2.AsyncClient(trust_env=False) as client:
+        hosted = (
+            None
+            if cipher is None
+            else OwnerEmbeddings(providers, cipher, clock, config.embedding_model, client)
+        )
+        gateway = EmbeddingGateway(encoder, PostgresUsageStore(database, events), clock, hosted)
+        worker = Worker(PostgresJobQueue(database, kinds=(EMBED_MEMORY,)), clock)
+        register_memory_embeddings(worker, database, gateway, clock, rest)
+        while not stop.is_set():
+            if encoder is None and (hosted is None or not await embedding_accounts_exist(database)):
+                await wait_for_work(stop, 30)
+                continue
+            worked = await worker.run_once()
+            if pause:
+                # An outage or a spent daily allowance: ask again in a minute, not per job.
+                pause = False
+                await wait_for_work(stop, 60)
+            elif not worked:
+                await wait_for_work(stop, 1)
+
+
 def library_worker(database: Database, config: Settings, clock: Clock) -> Worker:
     kinds = tuple(k for k in LIBRARY_JOBS if k != CONVERT or config.office_preview_enabled)
     queue = PostgresJobQueue(database, kinds=kinds)
     worker = Worker(queue, clock, execution_seconds=900)
-    objects = backend(config)
+
+    async def copies() -> PostgresLibraryCopies:
+        return PostgresLibraryCopies(database)
+
+    # Only the server process reaches devices. Ask it for the file and wait a little.
+    objects = library_backend(config, copies, clock, background_tenant, wait_s=60)
     staging = Staging(config.storage_path)
     store = PostgresLibraryStore(database, clock)
     ids = UUID7Source(clock)
+
+    @worker.job_handler(REVISE)
+    async def revise(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("Revision jobs need a tenant")
+        ctx = background_principal(job.owner_id).tenant()
+        key = UUID(job.payload["item"])
+        async with database.unit_of_work(ctx) as unit:
+            async with store.transaction(ctx, write=True, work=unit) as tx:
+                try:
+                    row = await tx.document(key)
+                except Missing:
+                    return
+                now = clock.now()
+                if now < row.updated_at + REVISION_DELAY:
+                    await tx.enqueue(revision_job(ctx.user_id, row, followup=True), now)
+                    return
+                rules = PostgresRuleStore(database, store.events)
+                with research_actor(clock, "system"):
+                    await rules.bump_revision(ctx, key, now, changed_at=row.updated_at, work=unit)
 
     @worker.job_handler(CONVERT)
     @worker.job_handler(SNAPSHOT)
@@ -183,6 +298,23 @@ def library_worker(database: Database, config: Settings, clock: Clock) -> Worker
             )
         else:
             await library.maintain(purge=job.kind == PURGE)
+
+    return worker
+
+
+def paper_worker(database: Database, config: Settings, clock: Clock) -> Worker:
+    """Parse papers in a bounded child process (m33 §4.1)."""
+    worker = Worker(PostgresJobQueue(database, kinds=(PARSE_PAPER,)), clock, execution_seconds=420)
+    service = worker_papers(database, config, clock, UUID7Source(clock))
+
+    @worker.job_handler(PARSE_PAPER)
+    async def parse(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("Paper jobs need a tenant")
+        with suppress(PaperNotFound):  # Deleted while it waited.
+            ctx, paper = background_principal(job.owner_id).tenant(), UUID(job.payload["paper"])
+            await service.parse(ctx, paper)
+            await service.prepare(ctx, paper)
 
     return worker
 
@@ -444,6 +576,7 @@ async def run_triggers(db: Database, dsn: str, clock: Clock, stop: asyncio.Event
         PostgresBotStore(db, events),
         clock,
         UUID7Source(clock),
+        workspaces=PostgresWorkspaceStore(db),
     )
     # Never consume a connection from the owner's pool to hold a leader lock,
     # even when the application is configured with only one connection.
@@ -518,27 +651,23 @@ async def _run(config: Settings) -> None:
         try:
             context_enabled = "m3" in config.features
             kinds = [PURGE_AUTH, MAINTAIN_EVENTS]
-            if encoder is not None:
-                kinds.append(EMBED_MEMORY)
             if context_enabled:
                 kinds.append(PURGE_CONTEXT)
             queue = PostgresJobQueue(database, kinds=tuple(kinds))
             auth = PostgresAuthStore(database)
+            closure = PostgresAccountClosure(database, PostgresEventLog(database, clock))
             worker = Worker(queue, clock)
-            if encoder is not None:
-                usage = PostgresUsageStore(database, PostgresEventLog(database, clock))
-                register_memory_embeddings(
-                    worker, database, EmbeddingGateway(encoder, usage, clock), clock
-                )
 
             @worker.job_handler(PURGE_AUTH)
             async def purge_auth(_job: Job) -> None:
                 await auth.purge_expired(clock.now())
+                await purge_accounts(closure, backend(config), clock)
 
             @worker.job_handler(MAINTAIN_EVENTS)
             async def maintain_events(_job: Job) -> None:
                 now = clock.now()
                 await queue.maintain_event_partitions(now)
+                await queue.maintain_memory_access_partitions()
                 await queue.purge_completed(now)
 
             if context_enabled:
@@ -555,6 +684,8 @@ async def _run(config: Settings) -> None:
                         group.create_task(
                             run_triggers(database, dsn.get_secret_value(), clock, stop)
                         )
+                    if "m2" in config.features:
+                        group.create_task(_background(paper_worker(database, config, clock), stop))
                     if {"m2", "m4"} <= config.features:
                         database.inbox_enabled = True
                         if "m5" in config.features:
@@ -568,6 +699,7 @@ async def _run(config: Settings) -> None:
                             _background(library_worker(database, config, clock), stop)
                         )
                     if context_enabled:
+                        group.create_task(run_embeddings(database, config, clock, stop, encoder))
                         group.create_task(_background(import_worker(database, config, clock), stop))
                         group.create_task(_background(night_worker(database, config, clock), stop))
                         group.create_task(

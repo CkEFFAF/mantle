@@ -4,6 +4,7 @@ import { createContext, use, useEffect, useState } from 'react'
 import { createStore } from 'zustand/vanilla'
 import type { StoreApi } from 'zustand/vanilla'
 import { preparePwa } from '../../app/pwa'
+import { Appearance } from '../../ui/theme'
 import { useMobile } from '../../ui/mobile'
 import { MobileTabs } from '../workbench/mobile-tabs'
 import { useTranslation } from 'react-i18next'
@@ -14,7 +15,7 @@ import type { components } from '../../api/schema'
 import { useAction } from '../../ui/use-action'
 import { ActionError, QueryStatus } from '../../ui/workspace'
 import styles from '../../ui/workspace.module.css'
-import { isWorkbenchPath, workspaceFeatures } from './features'
+import { isWorkbenchPath, loginDestination, workspaceFeatures } from './features'
 import { browserSession } from './session'
 import { StepUpProvider } from './step-up'
 
@@ -77,6 +78,11 @@ export function useClearSession() {
 export function ViewerOutlet() {
   const session = useQuery(browserSession)
   const path = useRouterState({ select: ({ location }) => location.pathname })
+  const next = useRouterState({ select: ({ location: { pathname, search } }) => {
+    if (pathname === '/workspace') return search.view === 'welcome' ? 'welcome' : loginDestination(search.space)
+    if (pathname === '/inbox') return loginDestination(search.tab)
+    if (pathname === '/login') return loginDestination(search.next)
+  } })
   const immersive = isWorkbenchPath(path)
   const mobile = useMobile()
   const features = useQuery({ ...workspaceFeatures, enabled: (immersive || mobile) && session.data != null && !session.data.pending })
@@ -85,7 +91,9 @@ export function ViewerOutlet() {
   if (path === '/' && (session.data == null || session.data.pending || features.data?.workspace !== true)) {
     return <Outlet />
   }
-  if (session.data === null || session.data?.pending) return <Navigate to="/login" replace />
+  if (session.data === null || session.data?.pending) {
+    return <Navigate to="/login" search={next ? { next } : {}} replace />
+  }
   if (session.data === undefined) return <QueryStatus {...session} />
   if (immersive && features.data === undefined) return <QueryStatus {...features} />
   if (immersive && !features.data?.workspace) return <Navigate to="/" replace />
@@ -147,12 +155,14 @@ function Workspace({ userId, immersive, mobile, path }: { userId: string; immers
       <StepUpProvider>
         {immersive ? <Outlet /> : <div className={styles.page}>
           <div className={styles.row}>
-            <nav className={styles.actions} aria-label={t(mobile ? 'm2.account' : 'workspace.navigation')}>
+            <nav className={styles.accountNav} aria-label={t(mobile ? 'm2.account' : 'workspace.navigation')}>
+              {!mobile && !mfa.data.setup_required && <Link to="/">{t('start.back')}</Link>}
               {!mobile && !mfa.data.setup_required && <Link to="/devices">{t('devices.title')}</Link>}
               <Link to="/settings/security">{t('security.title')}</Link>
               {profile.data.is_admin && !mfa.data.setup_required && <Link to="/admin">{t('admin.title')}</Link>}
             </nav>
             <div className={styles.actions}>
+              <Appearance />
               <span className={styles.meta}>{profile.data.username}</span>
               <button className={styles.button} type="button" disabled={logout.busy} onClick={() => {
                 void logout.action(signOut)

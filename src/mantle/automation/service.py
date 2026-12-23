@@ -24,6 +24,7 @@ from mantle.substrate.triggers_protocol import (
     TriggerMissing,
     TriggerStore,
 )
+from mantle.substrate.workspaces_protocol import WorkspaceStore
 
 from .conditions import event_context, matches
 from .models import TriggerChanges, TriggerDefinition, TriggerSpec, TriggerTemplate
@@ -71,6 +72,7 @@ class TriggerEngine:
         ids: IdSource,
         *,
         keys: KeyRing | None = None,
+        workspaces: WorkspaceStore | None = None,
     ) -> None:
         self.store = store
         self.tasks = tasks
@@ -78,6 +80,7 @@ class TriggerEngine:
         self.clock = clock
         self.ids = ids
         self.keys = keys
+        self.workspaces = workspaces
 
     async def create(
         self, ctx: TenantContext, definition: TriggerDefinition, *, work: UnitOfWork | None = None
@@ -216,6 +219,16 @@ class TriggerEngine:
             return previous
         now = self.clock.now()
         task_id = None
+        # Trigger targets have no explicit domain. An event's source or a hook payload
+        # cannot select a less restrictive workspace. Persist a skipped receipt so a
+        # resume does not replay old scheduled slots, events or webhook deliveries.
+        if (
+            outcome != "skipped"
+            and not token.startswith("manual:")
+            and self.workspaces is not None
+            and not await self.workspaces.automation_allowed(ctx, item.bot_id, now, work=unit)
+        ):
+            outcome = "skipped"
         if outcome == "queued":
             bot = await self.bots.get(ctx, item.bot_id, work=unit)
             if bot is None or bot.status != "active":
@@ -237,6 +250,7 @@ class TriggerEngine:
                     description=template.description,
                     priority=template.priority,
                     scope_id=bot.scope_id,
+                    conversation_id=template.conversation_id,
                     trigger_id=item.id,
                 )
                 try:

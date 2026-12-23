@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 
 class IssuedDevice(BaseModel):
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, defer_build=True)
     device_id: UUID
     certificate_pem: str = Field(max_length=8192)
     ca_pem: str = Field(max_length=8192)

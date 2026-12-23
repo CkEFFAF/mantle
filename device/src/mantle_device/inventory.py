@@ -1,7 +1,6 @@
 """Collect bounded, user-previewable device inventory from local operating system sources."""
 
-import csv
-import locale
+import json
 import os
 import platform
 import shutil
@@ -17,6 +16,7 @@ from pydantic import JsonValue
 
 from . import VERSION
 from .errors import DeviceError
+from .quiet import NO_WINDOW
 
 type JsonObject = dict[str, JsonValue]
 
@@ -40,6 +40,7 @@ def _run(command: str, *args: str) -> str:
             timeout=3,
             check=False,
             errors="replace",
+            creationflags=NO_WINDOW,
         )
     except (OSError, subprocess.TimeoutExpired):
         return ""
@@ -47,6 +48,8 @@ def _run(command: str, *args: str) -> str:
 
 
 def _system() -> JsonObject:
+    import locale
+
     return {
         "family": platform.system().casefold(),
         "version": platform.release(),
@@ -59,14 +62,70 @@ def _system() -> JsonObject:
     }
 
 
+def _windows_processor_snapshot(libraries: Path) -> tuple[str, int] | None:
+    # On Windows, the one-shot model and memory probes load WMI and system
+    # memory tooling. Let a short-lived interpreter own that state.
+    if sys.platform != "win32" or getattr(sys, "frozen", False):
+        return None
+    script = (
+        "import json,platform,sys; sys.path.append(sys.argv[1]); import psutil; "
+        "print(json.dumps([platform.processor() or platform.machine(), psutil.virtual_memory().total]))"
+    )
+    try:
+        probe = subprocess.run(
+            [
+                getattr(sys, "_base_executable", sys.executable),
+                "-I",
+                "-S",
+                "-B",
+                "-X",
+                "utf8",
+                "-c",
+                script,
+                str(libraries),
+            ],
+            capture_output=True,
+            encoding="utf-8",
+            creationflags=NO_WINDOW,
+            timeout=3,
+            check=True,
+        )
+        model, ram = json.loads(probe.stdout)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        # Use the existing probes when the interpreter cannot return a snapshot.
+        return None
+    if not isinstance(model, str) or type(ram) is not int or ram < 0:
+        return None
+    return model, ram
+
+
+def _linux_cpu(info: Path = Path("/proc/cpuinfo")) -> str:
+    """The marketing name; ``platform.processor`` only says ``x86_64`` on Linux."""
+    try:
+        text = info.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    for row in text.splitlines():
+        name, _, value = row.partition(":")
+        if name.strip() == "model name":
+            return " ".join(value.split())[:200]
+    return ""
+
+
 def _processor() -> JsonObject:
     import psutil
 
+    libraries = psutil.__file__
+    snapshot = _windows_processor_snapshot(Path(libraries).parent.parent) if libraries else None
+    model, ram = snapshot or (
+        _linux_cpu() or platform.processor() or platform.machine(),
+        psutil.virtual_memory().total,
+    )
     return {
-        "model": platform.processor() or platform.machine(),
+        "model": model,
         "cores": psutil.cpu_count(logical=False),
         "threads": psutil.cpu_count(),
-        "ram_bytes": psutil.virtual_memory().total,
+        "ram_bytes": ram,
     }
 
 
@@ -99,6 +158,8 @@ def _accelerators() -> JsonObject:
         "--format=csv,noheader,nounits",
     )
     if nvidia:
+        import csv
+
         for row in csv.reader(nvidia.splitlines(), skipinitialspace=True):
             if len(row) != 3:
                 continue

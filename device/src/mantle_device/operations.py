@@ -3,65 +3,87 @@
 The owner allows folders with ``mantle device allow PATH``. Every path an operation touches,
 including a command's working directory, must resolve (after following links) inside one of
 them. With no allowed folder, file and command operations are refused.
+MCP servers use a separate local registration with fixed argv. The gateway
+cannot supply an executable, arguments to the process or its environment.
 """
 
 import asyncio
 import json
 import os
 import platform
+import re
 import socket
 import sys
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
-from mantle_protocol.model_completion import (
-    MODEL_COMPLETE,
-    LocalCompletionRequest,
-    model_id_feature,
-)
-from pydantic import ValidationError
-
-from . import files, guest, jobs, proxy, proxy_socket, relay
+from . import direct, files, guest, jobs, proxy, proxy_socket, relay, remote, sdk, status
 from .acp import AgentError, agent_settings, available_agents, run_agent
-from .agents import catalog, patch, runner, sandbox
-from .agents.workspace import Workspace
+from .agent_models import read_models
+from .agents import catalog, patch, sandbox
 from .brief import BriefUnavailable
-from .files import OperationError, allowed_roots
+from .connector_stdio import StdioServers
+from .errors import OperationError as OperationError
+from .features import FEATURES as FEATURES
+from .features import advertised_features
+from .files import allowed_roots
 from .local_model import LocalModel
-from .mcp import PERMISSION_TOOL, ToolRelay
+from .quiet import NO_WINDOW
+from .quota import read_quota, where_it_starts
 
 # Keep the pre-files.v2 configuration helper available to existing integrations.
 set_allowed = files.set_allowed
 
 MAX_LINE = 4000
-TAIL = 16 * 1024
-MAX_TIMEOUT = 24 * 3600
-FEATURES = (
-    "invoke.v1",
-    "call.v1",
-    "brief.v1",
-    "files",
-    "files.v2",
-    "transfer.v1",
-    "shell",
-    "acp",
-    "jobs.v1",
-    "outbox",
-    proxy.FEATURE,
-    proxy_socket.FEATURE,
-    relay.FEATURE,
-    relay.ENROLL_FEATURE,
-    catalog.FEATURE,
-    patch.FEATURE,
+_SCOPE = re.compile(
+    r"user:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/domain:research/"
+    r"project:[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?"
 )
 
+
+def research_env(raw: object) -> dict[str, str] | None:
+    """Identifiers of the research project chat a local agent works in (m32 §4.18), as env vars.
+
+    Anything malformed is ignored: the agent then simply runs without the research context.
+    """
+    if not isinstance(raw, dict):
+        return None
+    scope = raw.get("scope")
+    if not isinstance(scope, str) or not _SCOPE.fullmatch(scope):
+        return None
+    env = {"MANTLE_SCOPE": scope}
+    for key, name in (
+        ("conversation_id", "MANTLE_CONVERSATION_ID"),
+        ("bot_id", "MANTLE_BOT_ID"),
+        ("task_id", "MANTLE_TASK_ID"),
+    ):
+        value = raw.get(key)
+        try:
+            env[name] = str(UUID(str(value)))
+        except ValueError:
+            return None
+    return env
+
+
+TAIL = 16 * 1024
+MAX_TIMEOUT = 24 * 3600
 type Emit = Callable[[str, str], Awaitable[None]]
 type ToolCall = Callable[[str, dict[str, Any]], Awaitable[tuple[bool, str]]]
 """Send a log line: ``(level, message)``."""
+
+
+def _choice(value: object) -> str | None:
+    """A model or thinking level the bot's owner chose; nothing means the agent's own default."""
+    if value is None:
+        return None
+    if isinstance(value, str) and re.fullmatch(r"[^\s\x00-\x1f]{1,120}", value):
+        return value
+    raise OperationError("validation_failed", "Invalid model choice")
 
 
 @dataclass(slots=True)
@@ -71,25 +93,32 @@ class Operations:
 
     local_model: LocalModel | None = field(default_factory=LocalModel.from_environment)
     _files: files.DeviceFiles = field(init=False)
+    _stdio: StdioServers = field(default_factory=StdioServers, init=False)
     _guests: guest.GuestJobs = field(default_factory=guest.GuestJobs, init=False)
+    _direct: direct.DirectCopies = field(init=False)
+    _quota: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
     relays: relay.Relays = field(init=False)
     sockets: proxy_socket.Sockets = field(init=False)
     _proxy: proxy.LocalProxy = field(init=False)
+    remotes: remote.Remotes = field(init=False)
 
     def __post_init__(self) -> None:
         self._files = files.DeviceFiles(self.directory)
+        self._direct = direct.DirectCopies(self._files)
         self.relays = relay.Relays(self.directory)
         self.sockets = proxy_socket.Sockets(self.directory)
         self._proxy = proxy.LocalProxy(self.directory)
+        self.remotes = remote.Remotes(self.directory)
 
     def features(self) -> tuple[str, ...]:
-        features = (*FEATURES, "guest.v1") if guest.image() else FEATURES
-        if self.local_model is not None:
-            return (*features, MODEL_COMPLETE, model_id_feature(self.local_model.model))
-        return features
+        return advertised_features(self.local_model)
 
     def close_transfers(self, *, reconnect: bool = False) -> None:
+        self._stdio.close()
+        self._direct.close()
         self._files.close(reconnect=reconnect)
+        if not reconnect:  # A session outlives a short break of the connection.
+            self.remotes.close()
 
     def _inside(self, raw: object, *, must_exist: bool = True, granted_root: object = None) -> Path:
         if not isinstance(raw, str) or not raw or "\x00" in raw:
@@ -111,9 +140,20 @@ class Operations:
                 raise OperationError("forbidden", "The path is outside the granted folder")
         return target
 
+    def _starts(self, usual: object) -> list[Path]:
+        """Allowed folders an agent may be asked from, the one it usually works in first."""
+        found = [root for root in allowed_roots(self.directory) if root.is_dir()][:2]
+        with suppress(OperationError, OSError):
+            folder = self._inside(usual)
+            if folder.is_dir():
+                found = [folder, *(root for root in found if root != folder)]
+        return found
+
     async def run(
         self, op: str, args: dict[str, Any], emit: Emit, call: ToolCall | None = None
     ) -> object:
+        if op.startswith("connector."):
+            return await self._stdio.run(op, args)
         if op == "agent.patch":
             return await asyncio.to_thread(patch.read, self.directory, args)
         if op == "agent.catalog":
@@ -127,22 +167,52 @@ class Operations:
                 raise OperationError(
                     "forbidden", "The device user cannot access that path"
                 ) from None
-        if op in ("files.list", "files.stat", "files.read", "files.search", "files.write"):
+        if op in (
+            "files.list",
+            "files.stat",
+            "files.read",
+            "files.search",
+            "files.write",
+            "files.delete",
+        ):
             return await asyncio.to_thread(self._files.run, op, args)
+        if op == "system.status":
+            return await asyncio.to_thread(status.read_status)
+        if op in ("agent.quota", "agent.models"):
+            settings = agent_settings(self.directory).get(str(args.get("agent", "")))
+            if settings is None:
+                raise OperationError("not_found", "No such agent on this device")
+            async with self._quota:  # One agent process at a time is enough for a meter.
+                read = read_models if op == "agent.models" else read_quota
+                folders = self._starts(args.get("cwd"))
+                try:
+                    return await where_it_starts(
+                        folders, lambda folder: read(settings[0], folder=folder)
+                    )
+                except AgentError as error:
+                    raise OperationError(error.code, str(error)) from None
+        if op.startswith("transfer."):
+            return await self._direct.run(op, args, emit)
         if op.startswith("guest."):
             return await self._guests.run(op, args)
         if op.startswith("relay."):
             return await self.relays.run(op, args)
+        if op.startswith("remote."):
+            return await self.remotes.run(op, args)
         if op.startswith("proxy.ws."):
             return await self.sockets.run(op, args)
         if op in ("proxy.http", "proxy.read"):
             return await asyncio.to_thread(self._proxy.run, op, args)
-        handler = {
-            "system.info": self.info,
-            "shell.exec": self.execute,
-            "compute.job": self.compute,
-            MODEL_COMPLETE: self.complete_model,
-        }.get(op)
+        if op.startswith("model."):
+            from mantle_protocol.model_completion import MODEL_COMPLETE
+
+            handler = self.complete_model if op == MODEL_COMPLETE else None
+        else:
+            handler = {
+                "system.info": self.info,
+                "shell.exec": self.execute,
+                "compute.job": self.compute,
+            }.get(op)
         if handler is None:
             raise OperationError("not_found", f"This device does not offer {op}")
         try:
@@ -155,6 +225,9 @@ class Operations:
     async def complete_model(self, args: dict[str, Any], emit: Emit) -> object:
         if self.local_model is None:
             raise OperationError("not_found", "This device has no local model configured")
+        from mantle_protocol.model_completion import LocalCompletionRequest, model_id_feature
+        from pydantic import ValidationError
+
         try:
             request = LocalCompletionRequest.model_validate(args)
         except ValidationError:
@@ -179,11 +252,16 @@ class Operations:
             "python": sys.version.split()[0],
             "cpus": os.cpu_count(),
             "allowed": [str(root) for root in allowed_roots(self.directory)],
+            "home": os.path.realpath(Path.home()),
             "file_service": "files.v2",
             "agents": available_agents(self.directory),
         }
 
     async def agent(self, args: dict[str, Any], emit: Emit, call: ToolCall | None = None) -> object:
+        from .agents import runner
+        from .agents.workspace import Workspace
+        from .mcp import PERMISSION_TOOL, ToolRelay
+
         granted_root = args.get("allowed_root")
         cwd = self._inside(args.get("cwd"), granted_root=granted_root)
         if not cwd.is_dir():
@@ -196,6 +274,32 @@ class Operations:
         profile = catalog.profile(self.directory, name)
         if args.get("expected_tier", profile.tier) != profile.tier:
             raise OperationError("state_conflict", "Refresh the local agent inventory")
+        duty = args.get("duty") is True
+        if duty:
+            if (
+                not granted_root
+                or not mcp
+                or call is None
+                or profile.tier != "acp"
+                or profile.delivery != "none"
+            ):
+                raise OperationError("state_conflict", "Agent is unavailable for duty tasks")
+            if set(args) - {
+                "agent",
+                "cwd",
+                "prompt",
+                "allowed_root",
+                "duty",
+                "expected_tier",
+                "timeout_s",
+            }:
+                raise OperationError("forbidden", "A duty must use a fresh session")
+
+            async def discard(_level: str, _message: str) -> None:
+                # Only structured draft output is returned to Mantle for validation.
+                return None
+
+            emit = discard
         brief = args.get("brief", "")
         fallback_brief = args.get("fallback_brief")
         if "brief" in args or "fallback_brief" in args:
@@ -213,10 +317,11 @@ class Operations:
         prompt = args.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():
             raise OperationError("validation_failed", "A prompt is required")
+        extra_env = None if duty else research_env(args.get("research"))
         session = args.get("session_id")
         fallback = args.get("fallback_prompt")
         ask = None
-        if call is not None and granted_root:
+        if call is not None and granted_root and not duty:
 
             async def ask(request: str) -> str:
                 ok, content = await call(PERMISSION_TOOL, {"request": request})
@@ -271,14 +376,23 @@ class Operations:
                     else lambda raw: self._inside(raw, must_exist=False, granted_root=granted_root),
                     emit,
                     session_id=session if isinstance(session, str) else None,
+                    extra_env=extra_env,
+                    sdk_env=None if duty else sdk.environment(self.directory),
                     fallback_prompt=fallback if isinstance(fallback, str) else None,
                     timeout=min(float(args.get("timeout_s", 3600)), MAX_TIMEOUT),
                     mcp_servers=servers,
                     brief=brief,
                     fallback_brief=fallback_brief,
                     via_file=not mcp,
-                    ask=ask,
+                    ask=None if duty else ask,
+                    duty=duty,
+                    model=_choice(args.get("model")),
+                    effort=_choice(args.get("effort")),
+                    # A patch run works in a throwaway copy and delivers its own diff.
+                    track=workspace is None,
                 )
+                if duty:
+                    return {"text": reply.get("text"), "stop_reason": reply.get("stop_reason")}
                 if workspace:
                     reply["delivery"] = await workspace.finish()
                     reply.pop("session_id", None)
@@ -329,13 +443,13 @@ class Operations:
             process = await asyncio.create_subprocess_exec(
                 *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                start_new_session=sys.platform != "win32",
+                start_new_session=sys.platform != "win32", creationflags=NO_WINDOW,
             )  # fmt: skip
         elif isinstance(command, str) and command.strip():
             process = await asyncio.create_subprocess_shell(
                 command, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                start_new_session=sys.platform != "win32",
+                start_new_session=sys.platform != "win32", creationflags=NO_WINDOW,
             )  # fmt: skip
         else:
             raise OperationError("validation_failed", "Give argv (a list) or a command")
@@ -413,6 +527,7 @@ async def _stop(process: asyncio.subprocess.Process) -> None:
                 str(process.pid),
                 "/T",
                 "/F",
+                creationflags=NO_WINDOW,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
             )

@@ -148,7 +148,7 @@ async def convert(
             blob = await tx.blob(digest)
             if not blob or current_ext != ext or blob.media_type != "application/pdf":
                 raise Invalid
-            if not blob.refcount and (await tx.usage(now))[0] + blob.size > lib.quota:
+            if not blob.refcount and await lib.full(tx, (await tx.usage(now))[0] + blob.size):
                 raise QuotaExceeded
             await tx.save_office_preview(
                 replace(row, state="ready", pdf_sha=digest, updated_at=now)

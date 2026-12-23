@@ -16,6 +16,7 @@ from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.experiments_protocol import (
     MAX_POINTS_PER_BATCH,
@@ -27,6 +28,8 @@ from mantle.substrate.experiments_protocol import (
     InvalidMetrics,
     MetricPoint,
 )
+from mantle.substrate.research_runs import PostgresRunInfoStore
+from mantle.substrate.research_runs_protocol import RunNotFound
 
 from ..authentication import identity_database, require_grant
 
@@ -172,8 +175,15 @@ def _cursor(raw: str | None) -> tuple[datetime, UUID] | None:
 
 
 class Stores:
-    def __init__(self, store: PostgresExperimentStore, clock: Clock, ids: IdSource) -> None:
+    def __init__(
+        self,
+        store: PostgresExperimentStore,
+        clock: Clock,
+        ids: IdSource,
+        runs: PostgresRunInfoStore | None = None,
+    ) -> None:
         self.store = store
+        self.runs = runs
         self.clock = clock
         self.ids = ids
 
@@ -184,6 +194,9 @@ async def stores(request: Request) -> Stores:
         PostgresExperimentStore(database),
         request.app.state.experiment_clock,
         request.app.state.experiment_ids,
+        PostgresRunInfoStore(
+            database, PostgresEventLog(database, request.app.state.experiment_clock)
+        ),
     )
 
 
@@ -192,6 +205,7 @@ Found = Annotated[Stores, Depends(stores)]
 
 @router.get("/v1/experiments", openapi_extra=_READ, responses=_ERRORS)
 async def list_experiments(
+    request: Request,
     response: Response,
     principal: Reader,
     found: Found,
@@ -203,6 +217,9 @@ async def list_experiments(
     response.headers["Cache-Control"] = "no-store"
     tenant, now = principal.tenant(), found.clock.now()
     await found.store.mark_stale(tenant, now - STALE_AFTER, now)
+    from .research_sync import reconcile_runs
+
+    await reconcile_runs(request, tenant)
     page = await found.store.page(
         tenant, project=project, status=status, limit=limit, cursor=_cursor(cursor)
     )
@@ -256,7 +273,7 @@ async def get_experiment(experiment_id: UUID, principal: Reader, found: Found) -
 
 @router.patch("/v1/experiments/{experiment_id}", openapi_extra=_READ, responses=_ERRORS)
 async def update_experiment(
-    experiment_id: UUID, body: UpdateExperiment, principal: Writer, found: Found
+    request: Request, experiment_id: UUID, body: UpdateExperiment, principal: Writer, found: Found
 ) -> ExperimentReply:
     changes = ExperimentChanges(
         name=body.name,
@@ -272,6 +289,10 @@ async def update_experiment(
         )
     except ExperimentNotFound:
         _missing()
+    if body.status is not None and body.status != "running":
+        from .research_sync import close_run
+
+        await close_run(request, principal.tenant(), experiment_id, body.status)
     return _experiment(changed)
 
 
@@ -279,6 +300,18 @@ async def update_experiment(
     "/v1/experiments/{experiment_id}", status_code=204, openapi_extra=_READ, responses=_ERRORS
 )
 async def delete_experiment(experiment_id: UUID, principal: Writer, found: Found) -> Response:
+    if found.runs is not None:
+        try:
+            info = await found.runs.get(principal.tenant(), experiment_id)
+        except RunNotFound:
+            info = None
+        if info is not None and info.variant_id is not None:
+            raise MantleError(
+                ErrorCode.STATE_CONFLICT,
+                "A run linked to a variant can only be marked invalid",
+                status_code=409,
+                details={"reason": "linked_run"},
+            )
     try:
         await found.store.delete(principal.tenant(), experiment_id)
     except ExperimentNotFound:

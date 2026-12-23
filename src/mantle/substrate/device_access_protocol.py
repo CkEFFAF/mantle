@@ -22,6 +22,8 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.tasks_protocol import Run
 
+from .protocol import UnitOfWork
+
 type OpClass = Literal["files.read", "files.write", "shell", "agent"]
 type ApprovalStatus = Literal["pending", "approved", "denied", "expired", "cancelled"]
 type ApprovalClass = OpClass | Literal["permission"]
@@ -64,6 +66,21 @@ def normal_path(raw: str) -> str:
 
 def covers(root: str, path: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/") or root == "/"
+
+
+def filesystem(path: str) -> str:
+    """The top of the filesystem a normal path is on: ``/``, ``~`` or a drive."""
+    return "/" if path.startswith("/") else path.split("/", 1)[0]
+
+
+def device_root(root: str, path: str, op_class: str) -> str:
+    """The boundary to send the device with an authorized path.
+
+    Approving one write grants exactly that path. A device only writes below its boundary, never
+    to the boundary itself, so it gets the filesystem instead: the path was matched here, and the
+    device still applies its own allowed folders and follows no links.
+    """
+    return filesystem(path) if op_class == "files.write" and root == path else root
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,7 +218,10 @@ class DeviceAccessStore(Protocol):
         *,
         consume: bool = True,
     ) -> str | None:
-        """Return the authorized root. With consume=False, leave the grant intact."""
+        """Return the boundary for the device. With consume=False, leave the grant intact.
+
+        A bot with full trust needs no folder grant, unless the action itself must be approved.
+        """
         raise NotImplementedError
 
     async def request(
@@ -232,6 +252,18 @@ class DeviceAccessStore(Protocol):
 
     async def expire(self, ctx: TenantContext, approval_id: UUID, now: datetime) -> Approval | None:
         """Close a due review or return its current state for reconciliation."""
+        ...
+
+    async def withdraw(
+        self,
+        ctx: TenantContext,
+        approval_id: UUID,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> Approval | None:
+        """Close a request nobody decided: its bot does something else first. ``None`` if it was
+        decided or closed before."""
         ...
 
     async def agent_request(

@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { responseData } from '../../api/result'
-import { QueryStatus } from '../../ui/workspace'
+import { QueryStatus, Loading } from '../../ui/workspace'
 import { Choice } from '../conversations/message'
 import { Review } from '../memory/review'
 import { m2Key } from '../workbench/queries'
@@ -24,7 +24,7 @@ export function Actions({ user, id, done }: { user: string; id: string; done: ()
     <QueryStatus {...live} />
     <button className={styles.textButton} onClick={() => void live.refetch()}>{t('inbox.retry')}</button>
   </>
-  if (!live.isFetchedAfterMount || live.isPending) return <p role="status">{t('loading')}</p>
+  if (!live.isFetchedAfterMount || live.isPending) return <Loading lines={2} />
   const { approval, question, memory } = live.data ?? {}
   if (approval) return <Approval key={approval.id} user={user} approval={approval}
     done={done} disabled={live.isFetching} refresh={() => void live.refetch()} />

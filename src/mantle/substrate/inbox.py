@@ -7,18 +7,22 @@ import asyncpg
 
 from mantle.core.tenancy import TenantContext
 
-from .channel_queue import queue_channels
+from .channel_queue import notification_scope, queue_channels
 from .database import Connection, Database
 from .events_protocol import EventLog
 from .inbox_protocol import (
     DELIVER,
+    NOTICE_TEXT,
     Change,
     Cursor,
     MissingNotice,
     Notice,
+    NoticeSource,
+    NoticeTask,
     Preferences,
     StaleSettings,
     View,
+    WorkspaceNotifications,
     changed,
     merge,
 )
@@ -59,6 +63,27 @@ _COUNT = """
     SELECT count(*) FROM public.notifications WHERE owner_id=$1 AND read_at IS NULL
       AND delivered->>'in_app'='true' AND (snoozed_until IS NULL OR snoozed_until<=$2)
 """
+_TASKS = """
+    SELECT n.id AS notice_id,t.title,t.scope_id,t.conversation_id,c.title AS conversation_title,
+      t.waiting_reason,m.id AS message_id,COALESCE(left(m.text,$3),'') AS text
+    FROM (
+      SELECT id,updated_at,(source->>'task_id')::uuid AS task_id FROM public.notifications
+      WHERE owner_id=$1 AND read_at IS NULL AND source ? 'task_id'
+        AND kind IN ('task.done','task.failed','task.waiting')
+        AND delivered->>'in_app'='true' AND (snoozed_until IS NULL OR snoozed_until<=$2)
+      ORDER BY updated_at DESC,id DESC LIMIT 100
+    ) n
+    JOIN public.tasks t ON t.owner_id=$1 AND t.id=n.task_id
+    LEFT JOIN public.conversations c ON c.owner_id=$1 AND c.id=t.conversation_id
+    LEFT JOIN LATERAL (
+      SELECT id,text FROM public.messages
+      -- Ids grow with time: nothing older than the task is looked at.
+      WHERE owner_id=$1 AND conversation_id=t.conversation_id AND id>t.id AND task_id=t.id
+        AND author_kind='bot' AND status='complete' AND text<>''
+      ORDER BY id DESC LIMIT 1
+    ) m ON true
+    ORDER BY n.updated_at DESC,n.id DESC
+"""
 _CHANGE = """
     UPDATE public.notifications SET
       read_at=CASE WHEN $3='read' THEN COALESCE(read_at,$4) WHEN $3 IN ('unread','snooze') THEN NULL ELSE read_at END,
@@ -70,6 +95,26 @@ _CHANGE = """
 # A job can run after its subject has changed. Check it again inside the
 # transaction that holds the per-owner lock and completes the job.
 _LIVE = {
+    # Not when the user already started it, or turned the plan off.
+    "learning": """
+        SELECT 1 FROM public.learn_exam_plans
+        WHERE owner_id=$1 AND id=$2 AND enabled AND due_at IS NOT NULL
+        FOR SHARE
+    """,
+    "connector": """
+        SELECT 1 FROM public.connector_tool_changes
+        WHERE owner_id=$1 AND owner_kind='user' AND id=$2 AND NOT acknowledged
+        FOR SHARE
+    """,
+    "research": """
+        SELECT 1 FROM public.research_auto_firings
+        WHERE owner_id=$1 AND id=$2 AND outcome IN ('done','needs_approval')
+          AND EXISTS (
+            SELECT 1 FROM jsonb_array_elements(actions) AS effect
+            WHERE effect->>'do' IN ('notify','propose_baseline')
+              AND effect->'ok'='true'::jsonb AND NOT (effect ? 'skipped')
+          )
+    """,
     "task": """SELECT 1 FROM public.tasks WHERE owner_id=$1 AND id=$2 AND status=$3
         AND waiting_on IS NOT DISTINCT FROM $4::text AND waiting_on IS DISTINCT FROM 'approval'
         AND transition_version=$5""",
@@ -127,6 +172,14 @@ class PostgresInboxStore:
     def __init__(self, db: Database, events: EventLog):
         self._db = db
         self._events = events
+
+    @tenant_query
+    async def workspace_settings(
+        self, ctx: TenantContext, source: NoticeSource
+    ) -> WorkspaceNotifications:
+        async with self._db.unit_of_work(ctx) as unit:
+            _, settings = await notification_scope(self._db, unit, source)
+            return settings
 
     @tenant_query
     async def preferences(self, ctx: TenantContext) -> Preferences:
@@ -250,6 +303,12 @@ class PostgresInboxStore:
             )
             count = await conn.fetchval(_COUNT, ctx.user_id, now)
         return [_notice(row) for row in rows], int(count)
+
+    @tenant_query
+    async def tasks(self, ctx: TenantContext, now: datetime) -> list[NoticeTask]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_TASKS, ctx.user_id, now, NOTICE_TEXT)
+        return [NoticeTask.model_validate(dict(row)) for row in rows]
 
     @tenant_query
     async def get(self, ctx: TenantContext, key: UUID) -> Notice:

@@ -1,9 +1,10 @@
 """Conversations, messages with content blocks, and threads (m20 §2, detailed design §5.6)."""
 
 import json
-from collections.abc import Sequence
+import re
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Literal, Protocol
 from uuid import UUID
 
@@ -15,9 +16,43 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import TrustLevel, content_trust, known_origin, recorded_origin
 
 from .events_protocol import ActorVia, EventActor, EventDraft
+from .jobs_protocol import JobDraft
 from .protocol import Owner, UnitOfWork
 
-type ConversationKind = Literal["direct", "project", "group"]
+type ConversationKind = Literal["direct", "project", "group", "quick"]
+
+# 0007 §4.2: a quick thread ("问一句") is hidden from conversation lists, archived after 7 days
+# without activity and redacted 30 days later, unless kept (turned into a normal chat).
+QUICK_EXPIRE = "conversation.quick.expire"
+QUICK_IDLE = timedelta(days=7)
+QUICK_TOMBSTONE = timedelta(days=30)
+
+
+def quick_job(ctx: TenantContext, conversation_id: UUID, at: datetime) -> JobDraft:
+    return JobDraft(
+        "background",
+        QUICK_EXPIRE,
+        at,
+        f"{QUICK_EXPIRE}:{conversation_id}:{at.isoformat()}",
+        ctx.user_id,
+        {"conversation_id": str(conversation_id)},
+    )
+
+
+def quick_step(
+    archived_at: datetime | None,
+    last_message_at: datetime | None,
+    created_at: datetime,
+    now: datetime,
+) -> tuple[Literal["archive", "purge"] | None, datetime | None]:
+    """What the expiry job does now, and when to look again (None: nothing left to do)."""
+    if archived_at is None:
+        due = (last_message_at or created_at) + QUICK_IDLE
+        return ("archive", now + QUICK_TOMBSTONE) if now >= due else (None, due)
+    due = archived_at + QUICK_TOMBSTONE
+    return ("purge", None) if now >= due else (None, due)
+
+
 type AuthorKind = Literal["user", "bot", "system"]
 type MessageRole = Literal["user", "assistant", "tool", "system"]
 type MessageStatus = Literal["streaming", "complete", "failed", "redacted"]
@@ -25,6 +60,8 @@ type Trust = TrustLevel
 MAX_BLOCKS = 50
 MAX_TEXT = 100_000
 MAX_CONTENT_BYTES = 262_144
+MAX_DIFF = 16_000
+MAX_CHANGED = 50
 
 
 class ConversationNotFound(LookupError):
@@ -110,6 +147,47 @@ class CodeBlock(_Block):
     text: Annotated[str, Field(max_length=MAX_TEXT)]
 
 
+_PATH = r"^[^\x00-\x1f]+$"
+
+
+class DeviceBlock(_Block):
+    """Where the user wants the work done: one of their devices, and the folder for its files."""
+
+    type: Literal["device"]
+    device_id: UUID
+    name: Annotated[str, Field(max_length=100)] = ""
+    path: Annotated[str, Field(min_length=1, max_length=1024, pattern=_PATH)] | None = None
+
+
+class FileBlock(_Block):
+    """A file on a device, optionally one part of it and what should happen to that part."""
+
+    type: Literal["file"]
+    device_id: UUID
+    name: Annotated[str, Field(max_length=100)] = ""
+    path: Annotated[str, Field(min_length=1, max_length=1024, pattern=_PATH)]
+    at: Annotated[str, Field(max_length=300)] = ""
+    quote: Annotated[str, Field(max_length=2048)] = ""
+    note: Annotated[str, Field(max_length=8000)] = ""
+
+
+class ChangedFile(_Block):
+    device_id: UUID
+    path: Annotated[str, Field(min_length=1, max_length=1024, pattern=_PATH)]
+    op: Literal["create", "edit", "delete"]
+    added: Annotated[int, Field(ge=0)] | None = None
+    removed: Annotated[int, Field(ge=0)] | None = None
+    diff: Annotated[str, Field(max_length=MAX_DIFF)] | None = None
+    cut: bool | None = None
+
+
+class FilesBlock(_Block):
+    """What a bot changed on the user's devices while it worked on this reply."""
+
+    type: Literal["files"]
+    items: Annotated[list[ChangedFile], Field(min_length=1, max_length=MAX_CHANGED)]
+
+
 type Block = Annotated[
     TextBlock
     | RefBlock
@@ -118,11 +196,30 @@ type Block = Annotated[
     | ToolResultBlock
     | ChoiceBlock
     | NoticeBlock
-    | CodeBlock,
+    | CodeBlock
+    | DeviceBlock
+    | FileBlock
+    | FilesBlock,
     Field(discriminator="type"),
 ]
 _BLOCKS: TypeAdapter[list[Block]] = TypeAdapter(list[Block])
-USER_BLOCKS = frozenset({"text", "ref", "attachment", "code"})
+USER_BLOCKS = frozenset({"text", "ref", "attachment", "code", "device", "file"})
+
+
+def _device_text(block: DeviceBlock) -> str:
+    where = f"在设备「{block.name or block.device_id}」上工作"
+    return f"（{where}，文件放在 {block.path}）" if block.path else f"（{where}）"
+
+
+def _file_text(block: FileBlock) -> str:
+    lines = [f"文件 {block.path}（设备「{block.name or block.device_id}」）"]
+    if block.at:
+        lines.append(f"位置：{block.at}")
+    if block.quote:
+        lines += ["选中的内容：", *("> " + line for line in block.quote.splitlines())]
+    if block.note:
+        lines.append(f"要求：{block.note}")
+    return "\n".join(lines)
 
 
 def validate_content(
@@ -145,6 +242,17 @@ def validate_content(
             texts.append(block.prompt)
         elif isinstance(block, RefBlock) and block.display:
             texts.append(block.display)
+        elif isinstance(block, DeviceBlock):
+            texts.append(_device_text(block))
+        elif isinstance(block, FileBlock):
+            texts.append(_file_text(block))
+    if not texts:
+        # Only when nothing else was said: otherwise the reply itself is the text to find.
+        texts += [
+            "改动的文件：" + "、".join(re.split(r"[\\/]", item.path)[-1] for item in block.items)
+            for block in blocks
+            if isinstance(block, FilesBlock)
+        ]
     content: list[JsonObject] = [
         block.model_dump(mode="json", exclude_none=True) for block in blocks
     ]
@@ -165,6 +273,10 @@ def text_blocks(text: str) -> list[JsonObject]:
     return [{"type": "text", "text": text}] if text else []
 
 
+NEW_TOPIC = "new_topic"
+"""Set in a message's provenance when the user asked for something separate (0017 §5)."""
+
+
 @dataclass(frozen=True, slots=True)
 class Conversation:
     id: UUID
@@ -178,6 +290,14 @@ class Conversation:
     version: int
     created_at: datetime
     updated_at: datetime
+    members: list[JsonObject] = field(default_factory=list)
+    """People in a chat shared between accounts (``rooms_protocol``); empty otherwise."""
+    latest: str | None = field(default=None, compare=False)
+    """The start of the newest message; only the list reads it."""
+
+    @property
+    def shared(self) -> bool:
+        return sum(m.get("left_at") is None for m in self.members) > 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -356,6 +476,51 @@ def conversation_event(
     )
 
 
+RELAY_MESSAGE = "conversation.relay"
+
+
+def relay_job(ctx: TenantContext, message: Message, now: datetime, change: int) -> JobDraft | None:
+    """Copy a finished message of a shared chat to the other people's copies.
+
+    A copy is never copied again, and the owner's approval and routing questions stay private.
+    """
+    if (
+        message.author_kind == "system"
+        or message.status == "streaming"
+        or message.provenance.keys() & {"room_message", "approval", "routing", "import_job_id"}
+        or (message.content and message.content[0].get("type") == "choice")
+    ):
+        return None
+    return JobDraft(
+        "interactive",
+        RELAY_MESSAGE,
+        now,
+        f"{RELAY_MESSAGE}:{message.id}:{change}",
+        owner_id=ctx.user_id,
+        payload={"message_id": str(message.id)},
+    )
+
+
+def mentioned[T](text: str, named: Iterable[tuple[str, T]]) -> list[T]:
+    """Whom a message addresses with ``@name``, in the order they appear.
+
+    The longest name wins where one starts another. A name ending in a Latin letter or digit
+    must stop at a word boundary; Chinese has none, so ``@研究伙伴帮我看看`` means 研究伙伴.
+    """
+    spots: dict[int, T] = {}
+    for name, item in sorted(named, key=lambda pair: len(pair[0]), reverse=True):
+        if not name.strip():
+            continue
+        end = r"(?![A-Za-z0-9_-])" if name[-1].isascii() and name[-1].isalnum() else ""
+        for match in re.finditer("[@＠]" + re.escape(name) + end, text, re.IGNORECASE):
+            spots.setdefault(match.start(), item)
+    found: list[T] = []
+    for _, item in sorted(spots.items(), key=lambda spot: spot[0]):
+        if item not in found:
+            found.append(item)
+    return found
+
+
 class ConversationStore(Protocol):
     async def create(
         self, ctx: TenantContext, draft: ConversationDraft, now: datetime
@@ -379,6 +544,16 @@ class ConversationStore(Protocol):
         self, ctx: TenantContext, conversation_id: UUID, *, work: UnitOfWork | None = None
     ) -> Conversation | None: ...
 
+    async def keep(self, ctx: TenantContext, conversation_id: UUID, now: datetime) -> Conversation:
+        """Turn a live quick thread into a normal chat (project chat in a project scope)."""
+        ...
+
+    async def expire_quick(
+        self, ctx: TenantContext, conversation_id: UUID, now: datetime
+    ) -> datetime | None:
+        """Archive or redact an idle quick thread; returns when to check again."""
+        ...
+
     async def update(
         self,
         ctx: TenantContext,
@@ -399,6 +574,22 @@ class ConversationStore(Protocol):
         """Add a message; an unknown or archived conversation raises ``ConversationNotFound``."""
         ...
 
+    async def mirror(
+        self,
+        ctx: TenantContext,
+        draft: MessageDraft,
+        now: datetime,
+        *,
+        reply_to_room: UUID | None = None,
+        work: UnitOfWork | None = None,
+    ) -> tuple[Message, bool] | None:
+        """Add or refresh the caller's copy of someone else's message (m20 §4.1).
+
+        ``draft.provenance["room_message"]`` names the original. Returns the copy and whether
+        it is new, or nothing when an unseen message was already withdrawn.
+        """
+        ...
+
     async def messages(
         self,
         ctx: TenantContext,
@@ -408,8 +599,12 @@ class ConversationStore(Protocol):
         after: UUID | None = None,
         limit: int = 50,
         task_id: UUID | None = None,
+        also_tasks: tuple[UUID, ...] = (),
     ) -> list[Message]:
-        """Up to ``limit`` messages older than ``before``, oldest first."""
+        """Up to ``limit`` messages older than ``before``, oldest first.
+
+        ``also_tasks`` widens ``task_id`` to the messages of those tasks as well.
+        """
         ...
 
     async def summaries(

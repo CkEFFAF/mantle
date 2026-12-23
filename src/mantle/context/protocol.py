@@ -27,6 +27,24 @@ class KnowledgeBoundary:
     bot_scope: str
     projects: tuple[str, ...]
     task_scope: str | None = None
+    # Applies only to automatic memory retrieval. Explicit requests and
+    # conversation access keep using the full knowledge boundary.
+    memory_roots: tuple[str, ...] | None = None
+    shared_memory_root: str | None = None
+
+    def memory_proximity(self, scope: str) -> float:
+        if scope == self.shared_memory_root:
+            return 0.7
+        return self.proximity(scope)
+
+    def allows_default_memory(self, scope: str) -> bool:
+        if scope == self.shared_memory_root:
+            return True
+        return bool(self.proximity(scope)) and (
+            self.memory_roots is None
+            or scope == f"user:{self.user_id}"
+            or any(scope == root or scope.startswith(root + "/") for root in self.memory_roots)
+        )
 
     def proximity(self, scope: str) -> float:
         if scope == f"user:{self.user_id}":
@@ -57,15 +75,20 @@ class CompileRequest:
     output_tokens: int
     query_trust: TrustLevel = "trusted"
     query_source: RefId = "message:current"
+    # What the task carries beyond the message: a passage, a record digest, the steps to follow.
+    brief: str = ""
     tool_tokens: int = 0
     blocks: frozenset[ContextBlock] = frozenset(("stable", "recalled", "conversation"))
     exclude_ids: frozenset[UUID] = frozenset()
     profile: tuple[ContextPiece, ...] = ()
     pins: tuple[ContextPiece, ...] = ()
+    # Research project manual and state for project bots (m32 §4.14), kept in the stable block.
+    onboarding: tuple[ContextPiece, ...] = ()
     candidates: tuple[ContextPiece, ...] = ()
     earlier: tuple[ContextPiece, ...] = ()
     recent: tuple[ContextPiece, ...] = ()
     wake: WakePacket | None = None
+    sensitive_pending: bool = False
 
 
 @dataclass(frozen=True, slots=True)

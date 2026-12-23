@@ -1,6 +1,7 @@
 """PostgreSQL conversations and messages."""
 
 import json
+from dataclasses import replace
 from datetime import datetime
 from typing import Literal, cast
 from uuid import UUID
@@ -12,6 +13,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .conversations_protocol import (
+    QUICK_IDLE,
     SUMMARY_BATCH_SIZE,
     Conversation,
     ConversationArchived,
@@ -27,16 +29,20 @@ from .conversations_protocol import (
     SummaryTarget,
     conversation_event,
     message_event,
+    quick_job,
+    quick_step,
+    relay_job,
     summary_event,
 )
 from .database import Connection, Database, DatabaseUnitOfWork
 from .events import PostgresEventLog
 from .inbox_delivery import schedule_notice
+from .jobs import PostgresJobQueue
 from .protocol import UnitOfWork
 from .registry import tenant_query
 
 _CONVERSATION = """id, kind, scope_id, title, bot_ids, pinned, archived_at, last_message_at,
-      version, created_at, updated_at"""
+      version, created_at, updated_at, members"""
 _MESSAGE = """id, conversation_id, thread_id, author_kind, author_id, role, content, text,
       task_id, run_id, reply_to, status, trust, edited_at, created_at, provenance"""
 _SUMMARY = """id, conversation_id, upto_message_id, content, model, kind, created_at,
@@ -94,7 +100,8 @@ _CREATE = f"""
       id, owner_kind, owner_id, kind, scope_id, title, bot_ids, created_at, updated_at
     ) SELECT $1, 'user'::public.owner_kind, $2, $3, id, $5, $6, $7, $7 FROM public.scopes
       WHERE id = $4 AND owner_kind = 'user' AND owner_id = $2 AND status = 'active'
-        AND (($3 = 'direct' AND kind = 'user') OR ($3 = 'project' AND kind = 'project'))
+        AND (($3 = 'direct' AND kind = 'user') OR ($3 = 'project' AND kind = 'project')
+             OR ($3 IN ('quick', 'group') AND kind IN ('user', 'project')))
     RETURNING {_CONVERSATION}
 """
 _LIST = f"""
@@ -103,8 +110,13 @@ _LIST = f"""
       UNION ALL
       SELECT pg_catalog.unnest($4::text[]), false
     )
-    SELECT {_CONVERSATION} FROM public.conversations
-    WHERE (archived_at IS NOT NULL) = $1
+    SELECT {_CONVERSATION}, (
+      SELECT pg_catalog.left(m.text, 120) FROM public.messages m
+      WHERE m.owner_id = conversations.owner_id AND m.conversation_id = conversations.id
+        AND m.status = 'complete' AND m.role IN ('user', 'assistant')
+      ORDER BY m.id DESC LIMIT 1) AS latest
+    FROM public.conversations
+    WHERE (archived_at IS NOT NULL) = $1 AND kind <> 'quick'
       AND ($3::text[] IS NULL OR (
         SELECT COALESCE(pg_catalog.bool_and(allowed), false) FROM grants
         WHERE (pg_catalog.right(pattern, 3) = '/**' AND (
@@ -125,8 +137,29 @@ _UPDATE = f"""
     WHERE id = $1 AND version = $2 AND NOT (provenance ? 'import_job_id')
     RETURNING {_CONVERSATION}
 """
+_KEEP = f"""
+    UPDATE public.conversations SET
+      kind = CASE WHEN pg_catalog.strpos(scope_id, '/project:') > 0 THEN 'project' ELSE 'direct' END,
+      version = version + 1, updated_at = $2
+    WHERE id = $1 AND kind = 'quick' AND archived_at IS NULL
+    RETURNING {_CONVERSATION}
+"""
+_QUICK_STATE = """
+    SELECT archived_at, last_message_at, created_at FROM public.conversations
+    WHERE id = $1 AND kind = 'quick' FOR NO KEY UPDATE
+"""
+_QUICK_ARCHIVE = f"""
+    UPDATE public.conversations SET archived_at = $2, summary_revision = summary_revision + 1,
+      version = version + 1, updated_at = $2
+    WHERE id = $1 AND kind = 'quick' AND archived_at IS NULL
+    RETURNING {_CONVERSATION}
+"""
+_QUICK_PURGE = """
+    UPDATE public.messages SET content = '[]', text = '', status = 'redacted', edited_at = $2
+    WHERE conversation_id = $1 AND status <> 'redacted'
+"""
 _ACTIVE = """
-    SELECT scope_id, archived_at FROM public.conversations WHERE id = $1 FOR UPDATE
+    SELECT scope_id, archived_at, members FROM public.conversations WHERE id = $1 FOR UPDATE
 """
 _POST = f"""
     INSERT INTO public.messages (
@@ -141,7 +174,7 @@ _TOUCH = """
 """
 _PAGE = f"""
     SELECT {_MESSAGE} FROM public.messages
-    WHERE conversation_id = $1 AND ($2::uuid IS NULL OR id < $2) AND ($4::uuid IS NULL OR task_id = $4)
+    WHERE conversation_id = $1 AND ($2::uuid IS NULL OR id < $2) AND ($4::uuid IS NULL OR task_id = $4 OR task_id = ANY($6::uuid[]))
       AND ($5::uuid IS NULL OR id > $5)
       AND ($4::uuid IS NULL OR NOT EXISTS (
           SELECT FROM public.steering_messages AS s JOIN public.runs AS r ON r.id = s.run_id
@@ -166,6 +199,7 @@ _ASSIGN_TASK = f"""
     RETURNING {_MESSAGE}
 """
 _SCOPE = "SELECT scope_id FROM public.conversations WHERE id = $1"
+_IS_SHARED = "SELECT members <> '[]'::jsonb FROM public.conversations WHERE id = $1"
 _EDIT = f"""
     UPDATE public.messages SET content = $2, text = $3, edited_at = $4
     WHERE id = $1 AND author_kind = 'user' AND author_id = $5 AND status = 'complete'
@@ -193,6 +227,17 @@ _REDACT = f"""
     WHERE id = $1 AND status <> 'redacted' AND NOT (provenance ? 'import_job_id')
     RETURNING {_MESSAGE}
 """
+_COPY = """
+    SELECT id FROM public.messages
+    WHERE conversation_id = $1 AND (provenance ->> 'room_message' = $2::uuid::text
+      OR (id = $2 AND NOT provenance ? 'room_message'))
+"""
+_REFRESH_COPY = f"""
+    UPDATE public.messages SET content = $2, text = $3, status = $4, edited_at = $5
+    WHERE id = $1 AND provenance ? 'room_message' AND status <> 'redacted'
+      AND (text, status) IS DISTINCT FROM ($3, $4)
+    RETURNING {_MESSAGE}
+"""
 _ANSWER = f"""
     UPDATE public.messages
     SET content = pg_catalog.jsonb_set(content, ARRAY['0', 'answered'], pg_catalog.to_jsonb($2::text))
@@ -210,6 +255,8 @@ _SEARCH = f"""
         SELECT c.scope_id FROM public.conversations c WHERE c.id = m.conversation_id
     ) AS search_scope FROM public.messages m
     WHERE search @@ public.mantle_search_query($1) AND status <> 'redacted'
+      AND EXISTS (SELECT 1 FROM public.conversations c
+                  WHERE c.id = m.conversation_id AND c.owner_id = m.owner_id AND c.kind <> 'quick')
     ORDER BY pg_catalog.ts_rank_cd(search, public.mantle_search_query($1)) DESC, id DESC
     LIMIT $2
 """
@@ -232,6 +279,7 @@ def _conversation(row: asyncpg.Record) -> Conversation:
         version=row["version"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        members=cast(list[JsonObject], _json(row["members"])),
     )
 
 
@@ -286,9 +334,14 @@ class PostgresConversationStore:
 
     @tenant_query
     async def create(
-        self, ctx: TenantContext, draft: ConversationDraft, now: datetime
+        self,
+        ctx: TenantContext,
+        draft: ConversationDraft,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Conversation:
-        async with self._database.unit_of_work(ctx, None) as unit:
+        async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
             bots = list(dict.fromkeys(draft.bot_ids))
             if await conn.fetchval(_OWN_BOTS, bots) != len(bots):
@@ -316,7 +369,48 @@ class PostgresConversationStore:
             await self._events.append(
                 ctx, conversation_event(ctx, conversation, "conversation.created"), uow=unit
             )
+            if conversation.kind == "quick":
+                await PostgresJobQueue(self._database).enqueue(
+                    quick_job(ctx, conversation.id, now + QUICK_IDLE), now, work=unit
+                )
             return conversation
+
+    @tenant_query
+    async def keep(self, ctx: TenantContext, conversation_id: UUID, now: datetime) -> Conversation:
+        async with self._database.unit_of_work(ctx, None) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            row = await conn.fetchrow(_KEEP, conversation_id, now)
+            if row is None:
+                raise ConversationNotFound
+            conversation = _conversation(row)
+            await self._events.append(
+                ctx, conversation_event(ctx, conversation, "conversation.updated"), uow=unit
+            )
+            return conversation
+
+    @tenant_query
+    async def expire_quick(
+        self, ctx: TenantContext, conversation_id: UUID, now: datetime
+    ) -> datetime | None:
+        async with self._database.unit_of_work(ctx, None) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            state = await conn.fetchrow(_QUICK_STATE, conversation_id)
+            if state is None:  # kept, or gone
+                return None
+            action, again = quick_step(
+                state["archived_at"], state["last_message_at"], state["created_at"], now
+            )
+            if action == "archive":
+                row = await conn.fetchrow(_QUICK_ARCHIVE, conversation_id, now)
+                if row is not None:
+                    await self._events.append(
+                        ctx,
+                        conversation_event(ctx, _conversation(row), "conversation.updated"),
+                        uow=unit,
+                    )
+            elif action == "purge":
+                await conn.execute(_QUICK_PURGE, conversation_id, now)
+            return again
 
     @tenant_query
     async def list_conversations(
@@ -332,7 +426,7 @@ class PostgresConversationStore:
             rows = await conn.fetch(
                 _LIST, archived, max(1, min(limit, 200)), scope_patterns, blocked_patterns
             )
-        return [_conversation(row) for row in rows]
+        return [replace(_conversation(row), latest=row["latest"]) for row in rows]
 
     @tenant_query
     async def get(
@@ -439,7 +533,55 @@ class PostgresConversationStore:
                 and "import_job_id" not in message.provenance
             ):
                 await schedule_notice(self._database, unit, now, "message", message.id, event.id)
+            if conversation["members"]:
+                await self._relay(ctx, unit, message, now, event.id)
             return message
+
+    async def _relay(
+        self,
+        ctx: TenantContext,
+        unit: DatabaseUnitOfWork,
+        message: Message,
+        now: datetime,
+        change: int,
+    ) -> None:
+        if (job := relay_job(ctx, message, now, change)) is not None:
+            await PostgresJobQueue(self._database).enqueue(job, now, work=unit)
+
+    @tenant_query
+    async def mirror(
+        self,
+        ctx: TenantContext,
+        draft: MessageDraft,
+        now: datetime,
+        *,
+        reply_to_room: UUID | None = None,
+        work: UnitOfWork | None = None,
+    ) -> tuple[Message, bool] | None:
+        original = UUID(str(draft.provenance["room_message"]))
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            if await conn.fetchrow(_ACTIVE, draft.conversation_id) is None:  # Also the lock.
+                raise ConversationNotFound
+            existing = await conn.fetchval(_COPY, draft.conversation_id, original)
+            if existing is not None:
+                row = await conn.fetchrow(
+                    _REFRESH_COPY, existing, draft.content, draft.text, draft.status, now
+                )
+                if row is not None:
+                    await self._updated(ctx, unit, _message(row))
+                    return _message(row), False
+                current = await conn.fetchrow(_GET_MESSAGE, existing)
+                assert current is not None
+                return _message(current), False
+            if draft.status == "redacted":
+                return None
+            reply = (
+                None
+                if reply_to_room is None
+                else await conn.fetchval(_COPY, draft.conversation_id, reply_to_room)
+            )
+            return await self.post(ctx, replace(draft, reply_to=reply), now, work=unit), True
 
     @tenant_query
     async def messages(
@@ -451,10 +593,17 @@ class PostgresConversationStore:
         after: UUID | None = None,
         limit: int = 50,
         task_id: UUID | None = None,
+        also_tasks: tuple[UUID, ...] = (),
     ) -> list[Message]:
         async with self._database.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(
-                _PAGE, conversation_id, before, max(1, min(limit, 200)), task_id, after
+                _PAGE,
+                conversation_id,
+                before,
+                max(1, min(limit, 200)),
+                task_id,
+                after,
+                list(also_tasks),
             )
         return [_message(row) for row in reversed(rows)]
 
@@ -673,6 +822,8 @@ class PostgresConversationStore:
                         await schedule_notice(
                             self._database, unit, event.ts, "memory", question, closed=True
                         )
+            if await conn.fetchval(_IS_SHARED, message.conversation_id):
+                await self._relay(ctx, unit, message, event.ts, event.id)
             return message
 
     @tenant_query

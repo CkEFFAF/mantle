@@ -1,0 +1,71 @@
+{
+  "classification": "development-candidate",
+  "commit": "5bce57298dff3c13d64eb80383ffa371ecb7a298",
+  "device_protocol": 4,
+  "format_version": 1,
+  "lock_sha256": "2f070a84298c87d4fe0b251d2813e7d30af6509a533b89303e2dd447dded2180",
+  "migration_head": "0094",
+  "signature": "unsigned",
+  "studio": {
+    "exclusive_limit_bytes": 300000,
+    "files": {
+      "app.css": {
+        "bytes": 164706,
+        "sha256": "2191736e1fbfce5c28d9c36c890d030ecf93cbc3ce1b68fe96f014b81667c44f"
+      },
+      "app.js": {
+        "bytes": 762072,
+        "sha256": "358a262ee042fa36bf5930fac7466c1fcc041ca6d7bebe0ab9dde4ed74ee9e71"
+      },
+      "boot.js": {
+        "bytes": 511,
+        "sha256": "5960f32b7e7ce735257d7112b92007ccc59e506d4cc37f19d6fc2aec4efcce2d"
+      },
+      "connectors.js": {
+        "bytes": 17020,
+        "sha256": "6b4a8737a04ffe1cae7a967dc70afa3b24f046e6fc3c8cd6c37ec77fe8a3aa32"
+      },
+      "index.html": {
+        "bytes": 1679,
+        "sha256": "ff392a0029cc4623422cfd053122d741b39691af3e27114df9fb7f2936aa7875"
+      },
+      "learning-surface-f0b0f62e14.js": {
+        "bytes": 617632,
+        "sha256": "f0b0f62e1455f725c07ed6b602b15c4c8e370b9b12fe5b3b8fcd184b46e17a9a"
+      },
+      "memory-access.js": {
+        "bytes": 22521,
+        "sha256": "5ad899160a4c7f52bbfc7f72fdf591701f21140ceeb6436a0914eb5e432decdb"
+      },
+      "visual-player.html": {
+        "bytes": 7016,
+        "sha256": "bc5afea12c0edf49ac4c6b1043f02d875dfaf695a7c2cbc24ad1cf5b5340256c"
+      },
+      "visual-player.js": {
+        "bytes": 126290,
+        "sha256": "1375c3550cd9560aa08ac00a07f866946d8522590709e62b1f4a5f365bb7f9e4"
+      }
+    },
+    "initial_gzip_bytes": 292611
+  },
+  "wheels": {
+    "mantle": {
+      "bytes": 1762841,
+      "requires_python": ">=3.12",
+      "sha256": "3f4c1edb3f91ae2a48cb41018098242718bbf40cc1433656fd62833792352b34",
+      "version": "0.1.0.dev0"
+    },
+    "mantle-protocol": {
+      "bytes": 10451,
+      "requires_python": ">=3.12",
+      "sha256": "e7727742ea515521cdf56cedb9ece1b8a75a1380def26129c25f3d5594cdafa9",
+      "version": "0.1.3"
+    },
+    "mantle-sdk": {
+      "bytes": 77836,
+      "requires_python": ">=3.10",
+      "sha256": "5ec00cebe5a9f24bda660dc186c62d8dff052b630e555fbe14cf8280cb5a6b90",
+      "version": "0.3.0"
+    }
+  }
+}

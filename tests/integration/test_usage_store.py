@@ -306,6 +306,30 @@ async def test_prompt_calibration_is_private_and_uses_closed_period(stores: Stor
         _call(outcome="error", prompt_adapter="openai", prompt_bytes=120)
 
 
+async def test_daily_projection_groups_hours_and_preserves_unpriced_calls(stores: Stores) -> None:
+    usage = stores.usage
+    start = HOUR.replace(hour=0)
+    end = start + timedelta(days=2)
+    await usage.record(ALICE_CTX, _call(ts=start - timedelta(seconds=1)))
+    await usage.record(ALICE_CTX, _call(ts=end))
+    await usage.record(ALICE_CTX, _call(ts=start))
+    await usage.record(ALICE_CTX, _call())
+    await usage.record(ALICE_CTX, _call(cost=Decimal("3"), currency="cny"))
+    await usage.record(ALICE_CTX, _call(cost=None, currency=None))
+    await usage.record(ALICE_CTX, _call(ts=start + timedelta(days=1), bot_id=None))
+    await usage.record(BOB_CTX, _call())
+    rows = await usage.daily_usage(ALICE_CTX, start, end)
+    assert len(rows) == 4
+    assert {(r.day, r.currency, r.requests, r.tokens, r.cost, r.bot_id) for r in rows} == {
+        (start.date(), "usd", 2, 240, Decimal("0.02"), BOT),
+        (start.date(), "cny", 1, 120, Decimal("3"), BOT),
+        (start.date(), None, 1, 120, None, BOT),
+        ((start + timedelta(days=1)).date(), "usd", 1, 120, Decimal("0.01"), None),
+    }
+    assert all(r.scope_id == f"user:{ALICE}/notes" and r.model == "sim-chat" for r in rows)
+    assert sum(r.requests for r in await usage.daily_usage(BOB_CTX, start, end)) == 1
+
+
 async def test_records_roll_up_into_hourly_totals(stores: Stores) -> None:
     usage = stores.usage
     await usage.record(ALICE_CTX, _call())

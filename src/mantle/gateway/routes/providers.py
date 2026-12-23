@@ -3,18 +3,34 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Annotated, Literal, NoReturn
+from typing import Annotated, Literal, NoReturn, Self
 from uuid import UUID
 
 import httpx2
 from fastapi import APIRouter, Depends, FastAPI, Path, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, JsonValue, SecretStr, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    JsonValue,
+    SecretStr,
+    StringConstraints,
+    model_validator,
+)
 
 from mantle.auth.credential_cipher import CredentialCipher
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.models.adapters import Adapter as ProviderAdapter
 from mantle.models.adapters import adapter_for
+from mantle.models.embedding import (
+    CLOUDFLARE_URL,
+    QWEN,
+    CloudflareEmbedder,
+    EmbeddingRefused,
+    EmbeddingUnavailable,
+)
 from mantle.models.hosted_completion import HostedPricing, is_hosted_snapshot
 from mantle.models.protocol import ProviderAuthError, ProviderError
 from mantle.substrate.events import PostgresEventLog
@@ -28,6 +44,7 @@ from mantle.substrate.providers_protocol import (
     AccountStatus,
     Adapter,
     CatalogModel,
+    ChatAdapter,
     ProviderAccount,
     SealedSecret,
     mask,
@@ -40,6 +57,7 @@ from ..authentication import (
     RecentPrincipal,
     identity_database,
 )
+from ..go_catalog import keep_go_catalog, refresh_go_catalog
 from ..idempotency import IdempotentRequest, WriteResponse
 
 router = APIRouter(tags=["model providers"])
@@ -54,8 +72,17 @@ _ERRORS: dict[int | str, dict[str, object]] = {
 _READ = {"x-mantle-idempotent": False}
 _RECENT = {"x-mantle-idempotent": False, "x-mantle-step-up": True}
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
 Credential = Annotated[SecretStr, Field(min_length=8, max_length=512)]
 ModelName = Annotated[str, Path(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:/@-]+$")]
+
+
+def _url(value: HttpUrl | None) -> str | None:
+    return None if value is None else str(value).rstrip("/")
+
+
+def _embeds(base_url: str | None) -> bool:
+    return base_url is not None and CLOUDFLARE_URL.fullmatch(base_url) is not None
 
 
 class Allowed(BaseModel):
@@ -85,6 +112,13 @@ class CreateAccount(BaseModel):
     base_url: HttpUrl | None = None
     credential: Credential
     allowed: Restrictions = Field(default_factory=Restrictions)
+    note: Note = ""
+
+    @model_validator(mode="after")
+    def _cloudflare_address(self) -> Self:
+        if self.adapter == "cloudflare" and not _embeds(_url(self.base_url)):
+            raise ValueError("A Cloudflare account needs its Workers AI address")
+        return self
 
 
 class UpdateAccount(BaseModel):
@@ -95,12 +129,13 @@ class UpdateAccount(BaseModel):
     base_url: HttpUrl | None = None
     credential: Credential | None = None
     allowed: Restrictions | None = None
+    note: Note | None = None
 
 
 class CreateInstanceAccount(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    adapter: Adapter
+    adapter: ChatAdapter
     label: Label
     base_url: HttpUrl | None = None
     credential: Credential
@@ -128,6 +163,7 @@ class AccountReply(BaseModel):
     updated_at: datetime
     allowed: dict[str, JsonValue]
     version: int
+    note: str = ""
 
 
 class ModelReply(BaseModel):
@@ -173,6 +209,7 @@ def _reply(account: ProviderAccount) -> AccountReply:
         updated_at=account.updated_at,
         allowed=account.allowed,
         version=account.version,
+        note=account.note,
     )
 
 
@@ -200,10 +237,6 @@ def _seal(request: Request, account_id: UUID, credential: SecretStr) -> tuple[Se
     value = credential.get_secret_value()
     sealed = cipher.encrypt(account_id, value.encode())
     return SealedSecret(sealed.ciphertext, sealed.key_id), mask(value)
-
-
-def _url(value: HttpUrl | None) -> str | None:
-    return None if value is None else str(value).rstrip("/")
 
 
 async def stores(request: Request) -> tuple[PostgresProviderStore, PostgresInstanceProviderStore]:
@@ -260,6 +293,7 @@ async def create_provider(
             secret,
             hint,
             body.allowed.model_dump(mode="json"),
+            body.note,
         )
         account = await found[0].create(tenant, draft, now, work=work)
         return WriteResponse(201, _reply(account).model_dump(mode="json"))
@@ -278,6 +312,14 @@ async def update_provider(
     principal: RecentPrincipal,
     found: Stores,
 ) -> AccountReply:
+    if body.base_url is not None and not _embeds(_url(body.base_url)):
+        current = await found[0].get(principal.tenant(), account_id)
+        if current is not None and current.adapter == "cloudflare":
+            raise MantleError(
+                ErrorCode.VALIDATION_FAILED,
+                "A Cloudflare account needs its Workers AI address",
+                status_code=422,
+            )
     secret, hint = (
         (None, None) if body.credential is None else _seal(request, account_id, body.credential)
     )
@@ -287,6 +329,7 @@ async def update_provider(
         secret,
         hint,
         None if body.allowed is None else body.allowed.model_dump(mode="json"),
+        body.note,
     )
     try:
         account = await found[0].update(
@@ -309,11 +352,19 @@ async def delete_provider(account_id: UUID, principal: RecentPrincipal, found: S
 
 
 _CHECK_TIMEOUT = httpx2.Timeout(15.0, connect=5.0)
+# A model that reasons first may be silent for a minute or more, and an answer that is not
+# streamed only arrives once it is complete. Stay below the 135 s a background job may run.
+ANSWER_TIMEOUT = httpx2.Timeout(120.0, connect=5.0)
 
 
 @asynccontextmanager
 async def account_adapter(
-    app: FastAPI, account: ProviderAccount, sealed: SealedSecret, *, hosted: bool = False
+    app: FastAPI,
+    account: ProviderAccount,
+    sealed: SealedSecret,
+    *,
+    hosted: bool = False,
+    timeout: httpx2.Timeout = _CHECK_TIMEOUT,
 ) -> AsyncIterator[ProviderAdapter]:
     """An adapter holding the decrypted credential only while the block runs."""
     cipher: CredentialCipher = app.state.credential_cipher
@@ -322,12 +373,32 @@ async def account_adapter(
     if shared is not None:
         yield adapter_for(account.adapter, account.base_url, key, shared)
         return
-    async with httpx2.AsyncClient(timeout=_CHECK_TIMEOUT, trust_env=not hosted) as client:
+    async with httpx2.AsyncClient(timeout=timeout, trust_env=not hosted) as client:
         yield adapter_for(account.adapter, account.base_url, key, client)
+
+
+async def _probe_embeddings(
+    request: Request, account: ProviderAccount, sealed: SealedSecret
+) -> CheckReply:
+    """Embed one fixed word: it proves the address, the token and the model together."""
+    key = _cipher(request).decrypt(account.id, sealed.ciphertext, sealed.kid).decode()
+    state = request.app.state
+    try:
+        model = CloudflareEmbedder(
+            account.base_url or "", key, state.embedding_http, state.embedding_model or QWEN
+        )
+        await model.embed(["Mantle"])
+    except EmbeddingRefused:
+        return CheckReply(status="invalid", models=[])
+    except EmbeddingUnavailable:
+        return CheckReply(status="unreachable", models=[])
+    return CheckReply(status="ok", models=[model.model])
 
 
 async def _probe(request: Request, account: ProviderAccount, sealed: SealedSecret) -> CheckReply:
     """List the account's models; the answer decides the account status."""
+    if account.adapter == "cloudflare":
+        return await _probe_embeddings(request, account, sealed)
     try:
         async with account_adapter(request.app, account, sealed) as adapter:
             names = await adapter.list_models()
@@ -351,18 +422,21 @@ async def check_provider(
         _fail(AccountNotFound(account_id))
     reply = await _probe(request, account, sealed)
     await found[0].set_status(ctx, account.id, reply.status, _now(request))
+    if account.adapter == "opencode_go" and reply.status == "ok":
+        await refresh_go_catalog(request.app, found[1], _now(request))
     return reply
 
 
 @router.get("/v1/models", openapi_extra=_READ, responses=_ERRORS)
 async def list_models(
-    response: Response, principal: BrowserPrincipal, found: Stores
+    request: Request, response: Response, principal: BrowserPrincipal, found: Stores
 ) -> list[ModelReply]:
     response.headers["Cache-Control"] = "no-store"
     tenant = principal.tenant()
     accounts = await found[0].list_accounts(tenant)
     choices = await found[0].enabled(tenant)
     catalog = await found[1].list_models()
+    keep_go_catalog(request.app, found[1], accounts, catalog, _now(request))
     return [
         ModelReply(
             account_id=account.id,
@@ -373,7 +447,7 @@ async def list_models(
         )
         for account in accounts
         for entry in catalog
-        if entry.adapter == account.adapter
+        if entry.adapter == account.adapter and not entry.info.get("retired")
     ]
 
 
@@ -404,7 +478,7 @@ async def toggle_model(
     responses=_ERRORS,
 )
 async def save_catalog_model(
-    adapter: Adapter,
+    adapter: ChatAdapter,
     model: ModelName,
     body: CatalogCapabilities,
     request: Request,

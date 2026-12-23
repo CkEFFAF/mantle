@@ -7,6 +7,9 @@ import { setNonce } from 'get-nonce'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { router } from './app/router'
+import { initializeTheme } from './ui/theme'
+
+initializeTheme()
 
 const styleNonce = document.querySelector<HTMLMetaElement>('meta[name="mantle-style-nonce"]')?.nonce
 if (styleNonce) setNonce(styleNonce)

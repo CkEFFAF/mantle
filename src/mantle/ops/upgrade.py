@@ -16,7 +16,74 @@ from .backup import verify_instance_backup
 
 # Only advertise paths exercised on populated databases. Never infer a
 # migration sequence by ordering revision strings or loading code from cwd.
-TESTED_TRANSITIONS = frozenset({("0050a", "0050b")})
+TESTED_TRANSITIONS = frozenset(
+    {
+        ("0050a", "0050b"),
+        ("0052", "0053"),
+        ("0053", "0054"),
+        ("0054", "0055"),
+        ("0055", "0056"),
+        ("0056", "0057"),
+        ("0057", "0058"),
+        ("0058", "0059"),
+        ("0059", "0060"),
+        ("0060", "0061"),
+        ("0061", "0062"),
+        ("0062", "0063"),
+        ("0063", "0064"),
+        ("0064", "0065"),
+        ("0065", "0066"),
+        ("0066", "0067"),
+        ("0067", "0068"),
+        ("0068", "0069"),
+        ("0069", "0070"),
+        ("0070", "0071"),
+        ("0071", "0072"),
+        ("0072", "0073"),
+        ("0073", "0074"),
+        ("0074", "0075"),
+        ("0075", "0076"),
+        ("0076", "0077"),
+        ("0077", "0078"),
+        ("0078", "0079"),
+        ("0079", "0080"),
+        ("0080", "0081"),
+        ("0081", "0082"),
+        ("0082", "0083"),
+        ("0083", "0084"),
+        ("0084", "0085"),
+        ("0085", "0086"),
+        ("0086", "0087"),
+        ("0087", "0088"),
+        ("0088", "0089"),
+        ("0089", "0090"),
+        ("0090", "0091"),
+        ("0091", "0092"),
+        ("0092", "0093"),
+        ("0093", "0094"),
+        ("0094", "0095"),
+        ("0095", "0096"),
+        ("0096", "0097"),
+        ("0097", "0098"),
+        ("0098", "0099"),
+        ("0099", "0100"),
+        ("0100", "0101"),
+        ("0101", "0102"),
+        ("0102", "0103"),
+        ("0103", "0104"),
+        ("0104", "0105"),
+        ("0105", "0106"),
+        ("0106", "0107"),
+        ("0107", "0108"),
+        ("0108", "0109"),
+        ("0109", "0110"),
+    }
+)
+
+
+# End-to-end restore, migration and mTLS reconnect drills (test_backup_reconnect).
+# Deliberately pin both endpoints. Never infer support by traversing adjacent steps.
+REHEARSED_UPGRADES = frozenset({("0050a", "0110"), ("0056", "0110")})
 
 
 class PreflightError(Exception):
@@ -53,7 +120,9 @@ def check_upgrade(
     """Validate an offline local backup and the planned database transition."""
     if not revision:
         raise PreflightError("Cannot read a single database revision as mantle_app.")
-    if revision != SCHEMA_HEAD and (revision, SCHEMA_HEAD) not in TESTED_TRANSITIONS:
+    if revision != SCHEMA_HEAD and (revision, SCHEMA_HEAD) not in (
+        TESTED_TRANSITIONS | REHEARSED_UPGRADES
+    ):
         raise PreflightError(
             "No tested direct upgrade from this schema. Check intermediate releases."
         )

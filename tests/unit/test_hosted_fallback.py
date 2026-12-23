@@ -124,8 +124,9 @@ class Harness:
 async def test_hosted_fallback_only_after_opt_in_and_unavailable_local_models() -> None:
     source = Harness()
     router = source.router()
+    # A model chosen for chat says nothing about background work (0017 §2).
     await source.routing.put(
-        OWNER, "summarize", [{"model": MODEL, "account_id": str(ACCOUNT)}], None, source.clock.now()
+        OWNER, "chat", [{"model": MODEL, "account_id": str(ACCOUNT)}], None, source.clock.now()
     )
     with pytest.raises(LocalBackgroundUnavailable):
         await router.complete(OWNER, ROUTE)

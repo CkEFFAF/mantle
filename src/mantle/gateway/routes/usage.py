@@ -1,8 +1,9 @@
 """Usage totals, quota windows and user usage limits (M2-10, m27 §4.4)."""
 
+import asyncio
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Annotated, Literal, NoReturn
+from typing import Annotated, Literal, NoReturn, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -13,12 +14,14 @@ from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
+from mantle.core.tenancy import TenantContext
 from mantle.models.limits import period_bounds, state
 from mantle.models.pricing import hour_bar, next_switch, rate_period
 from mantle.models.protocol import ProviderError
+from mantle.models.usage_overview import UsageOverview, UsagePeriod, overview
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.providers import PostgresProviderStore
-from mantle.substrate.providers_protocol import AccountNotFound
+from mantle.substrate.providers_protocol import AccountNotFound, ProviderAccount
 from mantle.substrate.usage import PostgresUsageStore
 from mantle.substrate.usage_protocol import (
     GroupBy,
@@ -37,6 +40,8 @@ from mantle.substrate.usage_protocol import (
     WindowStatus,
     WindowUnit,
 )
+from mantle.substrate.workspaces import PostgresWorkspaceStore
+from mantle.substrate.workspaces_protocol import NotFound
 
 from ..authentication import BrowserPrincipal, identity_database, require_grant
 from .providers import account_adapter
@@ -51,6 +56,7 @@ _ERRORS: dict[int | str, dict[str, object]] = {
     503: {"model": ErrorEnvelope, "description": "Usage storage unavailable"},
 }
 _READ = {"x-mantle-idempotent": False}
+_PROVIDER_SECONDS = 8
 _MAX_RANGE = timedelta(days=400)
 _PERIODS: tuple[Literal["day", "week", "month"], ...] = ("day", "week", "month")
 UsageReader = Annotated[Principal, Depends(require_grant(GrantOperation.USAGE_READ))]
@@ -234,6 +240,25 @@ async def usage_totals(
     return UsageReply(group_by=group_by, start=start, end=end, items=[_row(t) for t in totals])
 
 
+@router.get("/overview", openapi_extra=_READ, responses=_ERRORS)
+async def usage_overview(
+    request: Request,
+    response: Response,
+    principal: BrowserPrincipal,
+    store: Store,
+    period: UsagePeriod = "14d",
+    workspace_id: UUID | None = None,
+) -> UsageOverview:
+    response.headers["Cache-Control"] = "private, no-store"
+    spaces = PostgresWorkspaceStore(await identity_database(request))
+    try:
+        return await overview(
+            principal.tenant(), store, spaces, _clock(request), period, workspace_id
+        )
+    except NotFound:
+        raise MantleError(ErrorCode.NOT_FOUND, "Workspace unavailable", status_code=404) from None
+
+
 @router.get("/windows", openapi_extra=_READ, responses=_ERRORS)
 async def quota_windows(
     response: Response, principal: BrowserPrincipal, store: Store
@@ -242,24 +267,25 @@ async def quota_windows(
     return [_window(window) for window in await store.windows(principal.tenant())]
 
 
-@router.post("/windows/refresh", openapi_extra=_READ, responses=_ERRORS)
-async def refresh_windows(
-    request: Request, principal: BrowserPrincipal, store: Store, providers: Providers
-) -> list[WindowReply]:
-    """Ask every usable account's provider for its quota windows now."""
-    ctx = principal.tenant()
+async def _ask_providers(
+    request: Request,
+    ctx: TenantContext,
+    store: PostgresUsageStore,
+    providers: PostgresProviderStore,
+) -> None:
     now = _clock(request).now()
-    observed: list[QuotaWindow] = []
-    for account in await providers.list_accounts(ctx):
-        if account.status == "invalid":
-            continue
+
+    async def one(account: ProviderAccount) -> list[QuotaWindow]:
         try:
             found, sealed = await providers.credential(ctx, account.id)
-            async with account_adapter(request.app, found, sealed) as adapter:
+            async with (
+                asyncio.timeout(_PROVIDER_SECONDS),
+                account_adapter(request.app, found, sealed) as adapter,
+            ):
                 quotas = await adapter.quotas()
-        except (AccountNotFound, ProviderError):
-            continue
-        observed.extend(
+        except (AccountNotFound, ProviderError, TimeoutError):
+            return []
+        return [
             QuotaWindow(
                 account.id,
                 quota.kind,
@@ -273,9 +299,63 @@ async def refresh_windows(
                 quota.details,
             )
             for quota in quotas
-        )
+        ]
+
+    accounts = [a for a in await providers.list_accounts(ctx) if a.status != "invalid"]
+    observed = [w for rows in await asyncio.gather(*map(one, accounts)) for w in rows]
     if observed:
         await store.observe(ctx, observed)
+
+
+def _asked(request: Request) -> dict[UUID, datetime]:
+    state = request.app.state
+    if not hasattr(state, "quotas_asked"):
+        state.quotas_asked = {}
+    return cast(dict[UUID, datetime], state.quotas_asked)
+
+
+async def _keep_current(
+    request: Request,
+    ctx: TenantContext,
+    store: PostgresUsageStore,
+    providers: PostgresProviderStore,
+    age: timedelta,
+) -> None:
+    """Quotas move while nobody looks at them. Ask again once they are old or their window ended,
+    and not more often than ``age`` even when the provider does not answer."""
+    asked: dict[UUID, datetime] = _asked(request)
+    now = _clock(request).now()
+    if ctx.user_id in asked and timedelta() <= now - asked[ctx.user_id] < age:
+        return
+    known: dict[UUID, list[QuotaWindow]] = {}
+    for w in await store.windows(ctx):
+        if w.source == "provider":
+            known.setdefault(w.account_id, []).append(w)
+    accounts = [
+        a
+        for a in await providers.list_accounts(ctx)
+        if a.status != "invalid" and a.adapter in ("opencode_go", "deepseek")
+    ]
+    if all(
+        a.id in known
+        and all(
+            now - w.observed_at < age and not (w.resets_at and w.resets_at <= now)
+            for w in known[a.id]
+        )
+        for a in accounts
+    ):
+        return
+    asked[ctx.user_id] = now
+    await _ask_providers(request, ctx, store, providers)
+
+
+@router.post("/windows/refresh", openapi_extra=_READ, responses=_ERRORS)
+async def refresh_windows(
+    request: Request, principal: BrowserPrincipal, store: Store, providers: Providers
+) -> list[WindowReply]:
+    """Ask every usable account's provider for its quota windows now."""
+    ctx = principal.tenant()
+    await _ask_providers(request, ctx, store, providers)
     return [_window(window) for window in await store.windows(ctx)]
 
 
@@ -362,12 +442,17 @@ async def usage_cards(
     store: Store,
     providers: Providers,
     tz: Zone = "UTC",
+    fresh: bool = False,
 ) -> list[OpenCodeGoCard | DeepSeekCard]:
-    """Cards for OpenCode Go and DeepSeek accounts (m27 §4.5)."""
+    """Cards for OpenCode Go and DeepSeek accounts (m27 §4.5). Quotas older than five minutes, or
+    half a minute with ``fresh``, are asked for first."""
     response.headers["Cache-Control"] = "no-store"
     ctx = principal.tenant()
     zone = _zone(tz)
     now = _clock(request).now()
+    await _keep_current(
+        request, ctx, store, providers, timedelta(seconds=30) if fresh else timedelta(minutes=5)
+    )
     windows = await store.windows(ctx)
     limits = await store.limits(ctx)
     day = period_bounds("day", now, zone)

@@ -1,15 +1,17 @@
 """Tasks, runs and steering messages with the task state machine (m22 §2, §4.1)."""
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Protocol
 from uuid import UUID
 
+from pydantic import JsonValue
+
 from mantle.core import context
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.core.trust import RefId, origin
+from mantle.core.trust import RefId, TrustLevel, origin
 
 from .events_protocol import EventActor, EventDraft
 from .protocol import Owner, UnitOfWork
@@ -74,6 +76,23 @@ class InvalidTask(ValueError):
     pass
 
 
+HANDOFF_SOURCE = "bot_handoff"
+HANDOFF_REPLY_SOURCE = "bot_handoff_reply"
+CONTINUES = "continues"
+"""``created_by`` key: the finished task a new one follows up, or null for a new topic."""
+MACHINE_PROMPTS = ("research.reminder", "research.run.report")
+"""Task sources whose chat message the system wrote in the user's name (0016 §2)."""
+HANDOFF_FINISHED = "handoff.finished"
+"""Job: wake the bot that handed work over (0015 §4)."""
+
+
+def machine_prompt(created_by: Mapping[str, JsonValue], message_id: UUID) -> bool:
+    """Whether the system wrote this message in the user's name to start the task."""
+    return created_by.get("source") in MACHINE_PROMPTS and created_by.get("message_id") == str(
+        message_id
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Task:
     id: UUID
@@ -100,9 +119,24 @@ class Task:
     def untrusted_handoff(self) -> bool:
         """Copied and automated requests can carry untrusted external text."""
         return (
-            self.created_by.get("source") in ("handoff", "trigger", "workflow")
+            self.created_by.get("source")
+            in ("handoff", "trigger", "workflow", HANDOFF_SOURCE, HANDOFF_REPLY_SOURCE)
             and self.created_by.get("trust") == "untrusted"
         )
+
+    def request_trust(self, user_id: UUID) -> TrustLevel:
+        """How far the request text itself is trusted, before any message is read."""
+        if self.untrusted_handoff:
+            return "untrusted"
+        if self.created_by.get("id") == str(user_id):
+            return "trusted"
+        if (
+            self.created_by.get("source") in (HANDOFF_SOURCE, HANDOFF_REPLY_SOURCE)
+            and self.created_by.get("trust") == "internal"
+        ):
+            # Written by the user's own bot from material that carried no outside text.
+            return "internal"
+        return "untrusted"
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,21 +196,22 @@ def keep_wake(run: Run, checkpoint: JsonObject) -> JsonObject:
     return saved
 
 
+PENDING_ACTION = (
+    "approval_id",
+    "native_pending",
+    "connector_pending",
+    "acp_connector",
+    "acp_standing",
+    "acp_delivery",
+    "mcp_pending",
+)
+"""What a run keeps while an action waits for approval."""
+
+
 def next_attempt_checkpoint(previous: JsonObject) -> JsonObject:
     """Keep completed work but never transfer approval authority across attempts."""
-    return {
-        key: value
-        for key, value in previous.items()
-        if key
-        not in (
-            "approval_id",
-            "native_pending",
-            "mcp_pending",
-            "mcp_completed",
-            "wake",
-            "_wake_pending",
-        )
-    }
+    dropped = (*PENDING_ACTION, "mcp_completed", "wake", "_wake_pending")
+    return {key: value for key, value in previous.items() if key not in dropped}
 
 
 def owns_run_lease(
@@ -233,6 +268,8 @@ class Transition:
     summary: str | None = None
     error_code: str | None = None
     lost: bool = False
+    set_aside: bool = False
+    """Go on without the action that waited for approval: the user said something first."""
 
     def __post_init__(self) -> None:
         if (self.to == "waiting") != (self.waiting_on is not None) or (
@@ -257,6 +294,15 @@ class Steering:
     message_id: UUID | None
     kind: SteeringKind
     created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ChatWork:
+    """One unfinished task of a chat, and the user's messages its bot has not read yet."""
+
+    task: Task
+    run_id: UUID | None
+    unread: tuple[UUID, ...] = ()
 
 
 def task_event(ctx: TenantContext, task: Task, event_type: str) -> EventDraft:
@@ -409,4 +455,13 @@ class TaskStore(Protocol):
         self, ctx: TenantContext, run_id: UUID, now: datetime, *, lease: Run | None = None
     ) -> list[Steering]:
         """Undelivered steering for the run, oldest first, marked delivered."""
+        ...
+
+    async def owner_waits(self, ctx: TenantContext, run_id: UUID) -> bool:
+        """Whether the owner said something, or asked to stop, that the run has not taken yet.
+        Another person's message in a shared chat waits for a safe point."""
+        ...
+
+    async def work_in(self, ctx: TenantContext, conversation_id: UUID) -> list[ChatWork]:
+        """The queued, running and waiting tasks of one chat, oldest first."""
         ...

@@ -1,0 +1,651 @@
+"""Experiment queue and GPU status over HTTP (m32 §3.2; R-05, R-06).
+
+People reorder in the browser (``PUT /queue/order``, 409 ``queue_changed`` with the latest queue).
+The queue worker on the user's own device uses a token with ``experiments.write`` to report GPU
+samples, claim work and confirm start and end.
+"""
+
+from datetime import datetime
+from typing import Annotated, Any, NoReturn
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.core.grants import GrantOperation
+from mantle.core.principal import Principal
+from mantle.core.protocol import Clock, IdSource
+from mantle.core.tenancy import TenantContext
+from mantle.research.queue import Queues
+from mantle.research.runs import Runs
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.research import PostgresResearchStore
+from mantle.substrate.research_lookup_protocol import safe_text
+from mantle.substrate.research_protocol import (
+    InvalidResearch,
+    ResearchConflict,
+    ResearchNotFound,
+    check_scope,
+)
+from mantle.substrate.research_queue import PostgresQueueStore
+from mantle.substrate.research_queue_protocol import (
+    GpuStatus,
+    InvalidQueue,
+    ItemState,
+    Queue,
+    QueueChanged,
+    QueueItem,
+    QueueNotFound,
+)
+from mantle.substrate.research_runs import PostgresRunInfoStore
+
+from ..authentication import CurrentPrincipal, identity_database, require_grant
+from .research import authorize_research_project, check_scope_owner
+
+router = APIRouter(prefix="/v1/research", tags=["research"])
+_ERRORS: dict[int | str, dict[str, object]] = {
+    401: {"model": ErrorEnvelope, "description": "Authentication required"},
+    403: {"model": ErrorEnvelope, "description": "Forbidden"},
+    404: {"model": ErrorEnvelope, "description": "Item unavailable"},
+    409: {"model": ErrorEnvelope, "description": "The queue changed"},
+    422: {"model": ErrorEnvelope, "description": "Invalid value"},
+}
+_WRITE = {"x-mantle-idempotent": False}
+SdkReader = Annotated[Principal, Depends(require_grant(GrantOperation.EXPERIMENTS_READ))]
+SdkWriter = Annotated[Principal, Depends(require_grant(GrantOperation.EXPERIMENTS_WRITE))]
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ItemReply(_Body):
+    remaining_seconds: int | None = None
+    wait_seconds: int | None = None
+    id: UUID
+    scope_id: str
+    variant_id: UUID
+    command: str
+    workdir: str
+    rank: int
+    state: ItemState
+    resources: dict[str, Any]
+    env: dict[str, Any]
+    submitted_by: dict[str, Any]
+    submitted_at: datetime | None
+    device_id: UUID | None
+    started_at: datetime | None
+    ended_at: datetime | None
+    run_id: UUID | None
+    note: str
+    version: int
+
+
+class QueueReply(_Body):
+    scope_id: str
+    revision: int
+    backfill: bool
+    allowed_devices: list[UUID]
+    running: list[ItemReply]
+    queued: list[ItemReply]
+    recent: list[ItemReply]
+
+
+class ReplyTo(_Body):
+    conversation_id: UUID
+    bot_id: UUID
+
+
+class CodeSpec(_Body):
+    repo: str = Field(min_length=1, max_length=120)
+    commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+
+
+class SubmitBody(_Body):
+    scope: str = Field(min_length=1, max_length=1024)
+    variant_id: UUID
+    command: str = Field(min_length=1, max_length=4000)
+    workdir: str = Field(min_length=1, max_length=1024)
+    gpus: int = Field(default=1, ge=0, le=16)
+    min_mem_gb: float = Field(default=0, ge=0, le=1024)
+    estimated_seconds: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
+    device_id: UUID | None = None
+    env: dict[str, str] = Field(default_factory=dict, max_length=32)
+    reply_to: ReplyTo | None = None
+    code: CodeSpec | None = None
+    """Run this commit of a registered repository; ``workdir`` is then relative to its root."""
+    """The chat and bot to report back to when the run ends (m32 §4.18)."""
+
+
+class OrderBody(_Body):
+    scope: str = Field(min_length=1, max_length=1024)
+    revision: int = Field(ge=0)
+    item_ids: list[UUID] = Field(max_length=500)
+
+
+class SettingsBody(_Body):
+    scope: str = Field(min_length=1, max_length=1024)
+    backfill: bool = False
+    allowed_devices: list[UUID] = Field(default_factory=list, max_length=32)
+
+
+class GpuSample(_Body):
+    index: int = Field(ge=0, le=63)
+    name: str = Field(default="", max_length=120)
+    uuid: str = Field(default="", max_length=120)
+    util_pct: int = Field(ge=0, le=100)
+    mem_used_mb: int = Field(ge=0)
+    mem_total_mb: int = Field(ge=0)
+    temp_c: int | None = None
+    processes: list[dict[str, Any]] = Field(default_factory=list, max_length=64)
+
+
+class GpuBody(_Body):
+    gpus: list[GpuSample] = Field(max_length=64)
+
+
+class GpuReply(_Body):
+    device_id: UUID
+    index: int
+    name: str
+    uuid: str
+    util_pct: int
+    mem_used_mb: int
+    mem_total_mb: int
+    temp_c: int | None
+    processes: list[dict[str, Any]]
+    idle: bool
+    sampled_at: datetime | None
+
+
+class ClaimBody(_Body):
+    scope: str = Field(min_length=1, max_length=1024)
+    device_id: UUID
+
+
+class ClaimReply(_Body):
+    item: ItemReply | None
+    gpus: list[int] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+
+
+class StartedBody(_Body):
+    run_id: UUID | None = None
+
+
+class FailedBody(_Body):
+    note: str = Field(default="", max_length=2000)
+
+
+class FinishedBody(_Body):
+    exit_code: int
+    run_id: UUID | None = None
+
+
+async def queues(request: Request) -> Queues:
+    database = await identity_database(request)
+    clock: Clock = request.app.state.research_clock
+    log = PostgresEventLog(database, clock)
+    ids: IdSource = request.app.state.research_ids
+    archive = PostgresResearchStore(database, log)
+    runs = Runs(PostgresRunInfoStore(database, log), archive, clock.now)
+    queue_store = PostgresQueueStore(database, log)
+
+    async def changed(ctx: TenantContext, variant_id: UUID) -> None:
+        queued = any(
+            i.variant_id == variant_id
+            for i in await queue_store.items(ctx, None, states=("queued",))
+        )
+        try:
+            await runs.refresh_variant(ctx, variant_id, queued=queued)
+        except (ResearchNotFound, ResearchConflict):
+            return
+
+    return Queues(queue_store, archive, ids, clock.now, runs=runs.store, variant_changed=changed)
+
+
+Service = Annotated[Queues, Depends(queues)]
+
+
+def _item(i: QueueItem, estimate: int | None = None) -> ItemReply:
+    return ItemReply(
+        remaining_seconds=estimate if i.state == "running" else None,
+        wait_seconds=estimate if i.state == "queued" else None,
+        id=i.id,
+        scope_id=i.scope_id,
+        variant_id=i.variant_id,
+        command=i.command,
+        workdir=i.workdir,
+        rank=i.rank,
+        state=i.state,
+        resources=dict(i.resources),
+        env=dict(i.env),
+        submitted_by=dict(i.submitted_by),
+        submitted_at=i.submitted_at,
+        device_id=i.device_id,
+        started_at=i.started_at,
+        ended_at=i.ended_at,
+        run_id=i.run_id,
+        note=i.note,
+        version=i.version,
+    )
+
+
+def _gpu(g: GpuStatus) -> GpuReply:
+    return GpuReply(
+        device_id=g.device_id,
+        index=g.gpu_index,
+        name=g.name,
+        uuid=g.uuid,
+        util_pct=g.util_pct,
+        mem_used_mb=g.mem_used_mb,
+        mem_total_mb=g.mem_total_mb,
+        temp_c=g.temp_c,
+        processes=[dict(p) for p in g.processes],
+        idle=g.idle_samples >= 2,
+        sampled_at=g.sampled_at,
+    )
+
+
+async def _view(service: Queues, ctx: TenantContext, scope: str) -> QueueReply:
+    queue = await service.store.queue(ctx, scope)
+    live = await service.store.items(ctx, scope)
+    try:
+        estimates = await service.estimates(ctx, queue, live)
+    except (InvalidResearch, QueueNotFound) as error:
+        _fail(error)
+    recent = await service.store.items(ctx, scope, states=("done", "cancelled", "failed_to_start"))
+    recent.sort(key=lambda i: i.ended_at or i.submitted_at or datetime.min, reverse=True)
+    return QueueReply(
+        scope_id=scope,
+        revision=queue.revision,
+        backfill=queue.backfill,
+        allowed_devices=list(queue.allowed_devices),
+        running=[
+            _item(i, estimates.get(i.id)) for i in live if i.state in ("running", "dispatching")
+        ],
+        queued=[_item(i, estimates.get(i.id)) for i in live if i.state == "queued"],
+        recent=[_item(i) for i in recent[:20]],
+    )
+
+
+def _fail(error: Exception) -> NoReturn:
+    if isinstance(error, QueueChanged):
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT,
+            "The queue changed",
+            status_code=409,
+            details={"reason": "queue_changed", "revision": error.revision},
+        ) from None
+    if isinstance(error, InvalidQueue | InvalidResearch):
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED, f"Invalid {error}", status_code=422
+        ) from None
+    raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404) from None
+
+
+_HANDLED = (QueueNotFound, QueueChanged, InvalidQueue, InvalidResearch, ResearchNotFound)
+
+
+@router.get("/queue", responses=_ERRORS)
+async def get_queue(
+    request: Request,
+    principal: SdkReader,
+    service: Service,
+    response: Response,
+    scope: Annotated[str, Query(min_length=1, max_length=1024)],
+) -> QueueReply:
+    from .research_sync import reconcile_runs
+
+    check_scope_owner(principal, scope)
+    await reconcile_runs(request, principal.tenant())
+    response.headers["Cache-Control"] = "no-store"
+    return await _view(service, principal.tenant(), scope)
+
+
+@router.patch("/queue", openapi_extra=_WRITE, responses=_ERRORS)
+async def queue_settings(body: SettingsBody, principal: SdkWriter, service: Service) -> QueueReply:
+    check_scope_owner(principal, body.scope)
+    ctx = principal.tenant()
+    try:
+        check_scope(ctx, body.scope)
+        await service.store.set_queue(
+            ctx, Queue(body.scope, 0, body.backfill, tuple(body.allowed_devices))
+        )
+    except _HANDLED as error:
+        _fail(error)
+    return await _view(service, ctx, body.scope)
+
+
+@router.post("/queue/items", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
+async def submit(
+    request: Request,
+    body: SubmitBody,
+    principal: CurrentPrincipal,
+    service: Service,
+) -> ItemReply:
+    await authorize_research_project(
+        request, principal, GrantOperation.EXPERIMENTS_WRITE, body.scope
+    )
+    resources: dict[str, Any] = {"gpus": body.gpus, "min_mem_gb": body.min_mem_gb}
+    if body.estimated_seconds is not None:
+        resources["estimated_seconds"] = body.estimated_seconds
+    if body.device_id is not None:
+        resources["device_id"] = str(body.device_id)
+    if body.code is not None:
+        resources["code"] = {"repo": body.code.repo, "commit": body.code.commit}
+    try:
+        item, _ = await service.submit(
+            principal.tenant(),
+            body.scope,
+            body.variant_id,
+            body.command,
+            body.workdir,
+            resources=resources,
+            env=dict(body.env),
+            submitted_by=(
+                {
+                    "kind": "sdk",
+                    "conversation_id": str(body.reply_to.conversation_id),
+                    "bot_id": str(body.reply_to.bot_id),
+                }
+                if body.reply_to
+                else {"kind": "sdk"}
+            ),
+        )
+    except _HANDLED as error:
+        _fail(error)
+    return _item(item)
+
+
+@router.put("/queue/order", openapi_extra=_WRITE, responses=_ERRORS)
+async def reorder(body: OrderBody, principal: SdkWriter, service: Service) -> QueueReply:
+    check_scope_owner(principal, body.scope)
+    ctx = principal.tenant()
+    try:
+        check_scope(ctx, body.scope)
+        await service.store.reorder(ctx, body.scope, body.revision, body.item_ids)
+    except QueueChanged as error:
+        # A conflict response must not echo command lines, environment values or notes.
+        queued = await service.store.items(ctx, body.scope, states=("queued",))
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT,
+            "The queue changed",
+            status_code=409,
+            details={
+                "reason": "queue_changed",
+                "revision": error.revision,
+                "queue": {
+                    "queued": [{"id": str(item.id), "rank": item.rank} for item in queued],
+                },
+            },
+        ) from None
+    except _HANDLED as error:
+        _fail(error)
+    return await _view(service, ctx, body.scope)
+
+
+@router.delete("/queue/items/{item_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
+async def cancel(item_id: UUID, principal: SdkWriter, service: Service) -> Response:
+    try:
+        await service.cancel(principal.tenant(), item_id)
+    except _HANDLED as error:
+        _fail(error)
+    return Response(status_code=204)
+
+
+@router.get("/gpus", responses=_ERRORS)
+async def gpus(
+    principal: SdkReader,
+    service: Service,
+    scope: Annotated[str | None, Query(max_length=1024)] = None,
+) -> list[GpuReply]:
+    check_scope_owner(principal, scope)
+    ctx = principal.tenant()
+    allowed = (await service.store.queue(ctx, scope)).allowed_devices if scope else ()
+    return [_gpu(g) for g in await service.store.gpus(ctx, allowed or None)]
+
+
+@router.post("/queue/devices/{device_id}/gpus", openapi_extra=_WRITE, responses=_ERRORS)
+async def report_gpus(
+    device_id: UUID, body: GpuBody, principal: SdkWriter, service: Service
+) -> list[GpuReply]:
+    samples = [
+        GpuStatus(
+            device_id,
+            g.index,
+            g.name,
+            g.uuid,
+            g.util_pct,
+            g.mem_used_mb,
+            g.mem_total_mb,
+            g.temp_c,
+            tuple(
+                {
+                    k: p[k]
+                    for k in ("os_user", "mem_mb", "run_id")
+                    if k in p and isinstance(p[k], str | int)
+                }
+                for p in g.processes
+            ),
+        )
+        for g in body.gpus
+    ]
+    try:
+        return [_gpu(g) for g in await service.report(principal.tenant(), device_id, samples)]
+    except _HANDLED as error:
+        _fail(error)
+
+
+@router.post("/queue/claim", openapi_extra=_WRITE, responses=_ERRORS)
+async def claim(body: ClaimBody, principal: SdkWriter, service: Service) -> ClaimReply:
+    check_scope_owner(principal, body.scope)
+    try:
+        got = await service.claim(principal.tenant(), body.scope, body.device_id)
+    except _HANDLED as error:
+        _fail(error)
+    if got is None:
+        return ClaimReply(item=None)
+    return ClaimReply(item=_item(got.item), gpus=list(got.gpus), env=got.env)
+
+
+@router.post("/queue/items/{item_id}/started", openapi_extra=_WRITE, responses=_ERRORS)
+async def started(
+    item_id: UUID, body: StartedBody, principal: SdkWriter, service: Service
+) -> ItemReply:
+    try:
+        return _item(await service.started(principal.tenant(), item_id, body.run_id))
+    except _HANDLED as error:
+        _fail(error)
+
+
+@router.post("/queue/items/{item_id}/failed", openapi_extra=_WRITE, responses=_ERRORS)
+async def failed(
+    request: Request, item_id: UUID, body: FailedBody, principal: SdkWriter, service: Service
+) -> ItemReply:
+    try:
+        item = await service.failed_to_start(principal.tenant(), item_id, body.note)
+    except _HANDLED as error:
+        _fail(error)
+    await report_back(request, principal.tenant(), item, f"没能启动：{body.note or '原因未知'}")
+    return _item(item)
+
+
+@router.post("/queue/items/{item_id}/finished", openapi_extra=_WRITE, responses=_ERRORS)
+async def finished(
+    request: Request, item_id: UUID, body: FinishedBody, principal: SdkWriter, service: Service
+) -> ItemReply:
+    ctx = principal.tenant()
+    try:
+        item = await service.finished(ctx, item_id, body.exit_code, body.run_id)
+    except _HANDLED as error:
+        _fail(error)
+    if item.run_id is not None:
+        await _close_after_exit(request, ctx, item, body.exit_code)
+    await report_back(request, ctx, item, None, exit_code=body.exit_code)
+    return _item(item)
+
+
+async def _close_after_exit(
+    request: Request, ctx: TenantContext, item: QueueItem, exit_code: int
+) -> None:
+    """The process is gone: if the script never ended its run (no SDK, crash, kill), end it here so
+    the run, the experiment and the variant all agree. Reason: a delivered stop request decides
+    stopped_by_user / rule / bot; exit 0 = finished; killed by a signal = crashed; otherwise failed."""
+    import logging
+
+    from mantle.research.runs import Runs
+    from mantle.substrate.experiments import PostgresExperimentStore
+    from mantle.substrate.experiments_protocol import ExperimentChanges, ExperimentStatus
+    from mantle.substrate.research_auto import PostgresAutoStore
+    from mantle.substrate.research_runs_protocol import EndReason
+
+    run_id = item.run_id
+    if run_id is None:
+        return
+    try:
+        database = await identity_database(request)
+        clock: Clock = request.app.state.research_clock
+        log = PostgresEventLog(database, clock)
+        runs = Runs(
+            PostgresRunInfoStore(database, log), PostgresResearchStore(database, log), clock.now
+        )
+        info = await runs.store.get(ctx, run_id)
+        if info.queue_item_id != item.id or info.variant_id != item.variant_id:
+            return
+        variant = await runs.archive.get_variant(ctx, item.variant_id)
+        if (await runs.archive.get_idea(ctx, variant.idea_id)).scope_id != item.scope_id:
+            return
+        stops = [
+            s
+            for s in await PostgresAutoStore(database).stops(
+                ctx, scope_id=item.scope_id, states=("delivered",)
+            )
+            if s.queue_item_id == item.id
+            and s.scope_id == item.scope_id
+            and s.run_id in (None, run_id)
+            and s.device_id in (None, item.device_id)
+            and item.started_at is not None
+            and s.created_at is not None
+            and item.started_at <= s.created_at
+        ]
+        reason: EndReason
+        status: ExperimentStatus
+        rule_id: UUID | None = None
+        if stops:
+            who = str(stops[0].requested_by.get("kind"))
+            reason = (
+                "stopped_by_rule"
+                if who == "rule"
+                else "stopped_by_bot"
+                if who == "bot"
+                else "stopped_by_user"
+            )
+            note = stops[0].reason
+            raw = stops[0].requested_by.get("id")
+            if reason == "stopped_by_rule" and isinstance(raw, str):
+                rule_id = UUID(raw)
+        elif exit_code == 0:
+            reason, note = "finished", "进程正常退出"
+        elif exit_code < 0 or exit_code in (137, 143):
+            reason, note = "crashed", f"进程被信号结束（退出码 {exit_code}）"
+        else:
+            reason, note = "failed", f"进程异常退出（退出码 {exit_code}）"
+        experiments = PostgresExperimentStore(database)
+        run = await experiments.get(ctx, run_id)
+        if run is None:
+            return
+        if run.status != "running":
+            await runs.close_from_experiment(ctx, run_id, run.status)
+            return
+        ended = await runs.end(ctx, run_id, reason, note, stop_rule_id=rule_id)
+        # A script may have recorded its explicit reason but failed its final PATCH.
+        status = (
+            "crashed"
+            if ended.end_reason == "crashed"
+            else "failed"
+            if ended.end_reason == "failed"
+            else "finished"
+        )
+        await experiments.update(ctx, run_id, ExperimentChanges(status=status), clock.now())
+    except Exception:  # noqa: BLE001 - the queue state is already recorded; never fail the worker's report
+        logging.getLogger("mantle.research.sync").warning(
+            "Closing the run after process exit failed"
+        )
+
+
+_REASONS = {
+    "finished": "完成",
+    "failed": "失败",
+    "crashed": "崩溃",
+    "stopped_by_user": "手动停止",
+    "stopped_by_rule": "止损停止",
+    "stopped_by_bot": "Bot 停止",
+}
+
+
+async def report_back(
+    request: Request,
+    ctx: TenantContext,
+    item: QueueItem,
+    problem: str | None,
+    *,
+    exit_code: int | None = None,
+) -> None:
+    """Continue in the chat that submitted the run (m32 §4.18): post the outcome and hand the bot
+    the record digest so it can analyse the result and continue by the project manual.
+    Best effort: the queue state is already recorded, so a missing chat or bot only skips it."""
+    import logging
+
+    from .daily_tasks import hand_to_bot
+    from .research_records import records
+
+    origin = item.submitted_by
+    try:
+        conversation_id = UUID(str(origin.get("conversation_id")))
+        bot_id = UUID(str(origin.get("bot_id")))
+    except ValueError:
+        return
+    try:
+        database = await identity_database(request)
+        clock: Clock = request.app.state.research_clock
+        log = PostgresEventLog(database, clock)
+        archive = PostgresResearchStore(database, log)
+        variant = await archive.get_variant(ctx, item.variant_id)
+        idea = await archive.get_idea(ctx, variant.idea_id)
+        if idea.scope_id != item.scope_id:
+            return
+        outcome = problem
+        if outcome is None and item.run_id is not None:
+            info = await PostgresRunInfoStore(database, log).get(ctx, item.run_id)
+            label = _REASONS.get(str(info.end_reason), str(info.end_reason or "结束"))
+            outcome = label + (f"：{info.end_note}" if info.end_note else "")
+        if outcome is None:
+            outcome = f"进程退出（退出码 {exit_code}）"
+        service = await records(request)
+        # The SDK supplies the reply identifiers. Recheck the current project and
+        # every participant before copying any experiment data into the chat.
+        await service.check_discussion(ctx, idea, bot_id, conversation_id)
+        outcome = safe_text(outcome)[:400] or "请在实验记录中查看结果"
+        brief = await service.digest(ctx, idea.id, variant.id)
+        run = f"运行 {item.run_id}" if item.run_id else "未创建运行"
+        text = (
+            f"【实验结果自动回报】{idea.slug} / {variant.slug}：{outcome}（{run}）。\n"
+            f"请读取实验记录（python -m mantle_sdk record show {idea.id} --variant {variant.id}），"
+            "分析这次变化的原因，把分析写入 record notes，再按项目手册决定下一步。"
+        )
+        await hand_to_bot(
+            request,
+            ctx,
+            bot_id=bot_id,
+            conversation_id=conversation_id,
+            text=text,
+            title=f"分析实验结果 {idea.slug}/{variant.slug}"[:200],
+            brief=brief,
+            source="research.run.report",
+            machine=True,
+            since=item.submitted_at,
+        )
+    except Exception:  # noqa: BLE001 - reporting back must never fail the worker's report
+        logging.getLogger("mantle.research.sync").warning("Reporting a run back to its chat failed")

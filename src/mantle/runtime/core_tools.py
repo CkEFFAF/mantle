@@ -11,6 +11,7 @@ from pydantic import JsonValue
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import content_trust, external_sources, origin
+from mantle.substrate.context_protocol import SENSITIVE_NOTICE, ContextPiece, RecallSelection
 from mantle.substrate.memory_protocol import (
     MEMORY_KINDS,
     Embedding,
@@ -32,7 +33,9 @@ from mantle.substrate.records_protocol import (
 )
 from mantle.substrate.refs_protocol import RefStore
 from mantle.substrate.tasks_protocol import TaskChanges, TaskConflict, TaskStore
+from mantle.substrate.workspaces_protocol import WorkspaceStore
 
+from .memory_defaults import bind_memory, verify_memory
 from .tools import Tool, ToolContext, ToolError, ToolResult
 
 _UUID: dict[str, JsonValue] = {"type": "string", "minLength": 36, "maxLength": 36}
@@ -59,24 +62,74 @@ def build_core_tools(
     tasks: TaskStore,
     clock: Clock,
     ids: IdSource,
+    workspaces: WorkspaceStore | None = None,
     embed_query: Callable[[TenantContext, str], Awaitable[Embedding | None]] | None = None,
+    sensitive_recall: Callable[[ToolContext, str, Embedding | None], Awaitable[bool]] | None = None,
     context_recall: Callable[[ToolContext, Mapping[str, JsonValue]], Awaitable[ToolResult]]
     | None = None,
 ) -> list[Tool]:
+    async def prepare_recall(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolContext:
+        return await bind_memory(workspaces, call, args, write=False)
+
+    async def prepare_remember(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolContext:
+        if str(args.get("project", "")).startswith("group:"):
+            raise ToolError("The bot cannot write to that scope")
+        return await bind_memory(workspaces, call, args, write=True)
+
     async def recall(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         if context_recall is not None:
-            return await context_recall(call, args)
-        scopes = (call.bot.scope_id, *call.bot.projects, f"user:{call.tenant.user_id}")
+            result = await context_recall(call, args)
+            await verify_memory(workspaces, call, args, write=False)
+            return result
+        personal = f"user:{call.tenant.user_id}"
+        scopes = (call.bot.scope_id, *call.bot.projects, personal)
         limit = int(cast(int, args.get("limit", 5)))
         try:
-            lookup = RecallQuery(scopes[:16], str(args["query"]), limit=limit)
+            lookup = RecallQuery(
+                scopes[:16], str(args["query"]), limit=limit, bot_id=call.bot.id, run_id=call.run.id
+            )
             if embed_query is not None:
                 lookup = replace(lookup, embedding=await embed_query(call.tenant, lookup.text))
-            found = await memory.recall(call.tenant, lookup, clock.now())
+            now = clock.now()
+            if call.memory_roots is None:
+                found = await memory.recall(call.tenant, lookup, now)
+            else:
+                # RecallQuery's descendant flag applies to every path. Keep the
+                # personal root exact or sibling projects could enter ranking.
+                found = await memory.recall(
+                    call.tenant, replace(lookup, scopes=(personal,), descendants=False), now
+                )
+                roots = call.memory_roots
+                for i in range(0, len(roots), 16):
+                    found.extend(
+                        await memory.recall(
+                            call.tenant, replace(lookup, scopes=roots[i : i + 16]), now
+                        )
+                    )
+                found.sort(key=lambda row: (-row.score, row.item.id))
+                found = found[:limit]
         except InvalidMemory:
             raise ToolError("The query is empty or too long") from None
-        visible = [entry.item for entry in found if call.readable(entry.item.scope_id)]
+        pending = sensitive_recall is not None and await sensitive_recall(
+            call, lookup.text, lookup.embedding
+        )
+        await verify_memory(workspaces, call, args, write=False)
+        visible = [
+            entry.item
+            for entry in found
+            if call.readable(entry.item.scope_id)
+            and (
+                call.memory_roots is None
+                or entry.item.scope_id == personal
+                or any(
+                    entry.item.scope_id == root or entry.item.scope_id.startswith(root + "/")
+                    for root in call.memory_roots
+                )
+            )
+        ]
         lines = [f"- [{item.kind}] {item.content} (id {item.id})" for item in visible]
+        if pending:
+            lines.append(SENSITIVE_NOTICE)
         sources = tuple(
             f"memory:{item.id}"
             for item in visible
@@ -89,11 +142,37 @@ def build_core_tools(
             ),
             trust="untrusted" if sources else "internal",
             references=sources,
+            recall=RecallSelection(
+                tuple(
+                    ContextPiece(
+                        item.id,
+                        item.scope_id,
+                        item.kind,
+                        item.content,
+                        f"memory:{item.id}",
+                        content_trust(item.trust, item.provenance, reader=call.tenant.user_id),
+                        item.updated_at,
+                        tier=item.visible_tier(call.tenant.user_id),
+                        valid_until=item.valid_until,
+                        external_sources=external_sources(item.provenance),
+                    )
+                    for item in visible
+                ),
+                False,
+                bot_id=call.bot.id,
+                run_id=call.run.id,
+                sensitive_pending=pending,
+            ),
         )
 
     async def remember(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
-        scope = str(args.get("project") or call.bot.scope_id)
-        if not call.writable(scope):
+        await verify_memory(workspaces, call, args, write=True)
+        scope = str(args.get("project") or call.memory_target or call.bot.scope_id)
+        if call.memory_target and scope != call.bot.scope_id and not call.permission_checked:
+            raise ToolError("Project memory defaults require a permission check")
+        if args["kind"] == "knowledge":
+            raise ToolError("Knowledge is maintained by the learning workspace")
+        if scope.startswith("group:") or not call.writable(scope):
             raise ToolError("The bot cannot write to that scope")
         draft = MemoryDraft(
             ids(),
@@ -227,8 +306,23 @@ def build_core_tools(
         ref = await refs.get(call.tenant, _uuid(args["id"]))
         if ref is None or not call.readable(ref.scope_id):
             raise ToolError("No such reference")
+        snapshot = ref.snapshot
+        if ref.kind == "memory":
+            item = await memory.get(
+                call.tenant, _uuid(ref.target_id), bot_id=call.bot.id, run_id=call.run.id
+            )
+            if (
+                item is None
+                or item.status != "active"
+                or not call.readable(item.scope_id)
+                or (item.valid_until is not None and item.valid_until <= clock.now())
+            ):
+                raise ToolError("No such reference")
+            # A reference snapshot can retain private text from an earlier version.
+            # Return only the current link. Content goes through scoped recall.
+            snapshot = {}
         return ToolResult(
-            _text({"id": str(ref.id), "kind": ref.kind, "target": ref.target_id, **ref.snapshot}),
+            _text({"id": str(ref.id), "kind": ref.kind, "target": ref.target_id, **snapshot}),
             trust="untrusted",
             references=(f"ref:{ref.id}",),
             external_sources=("web:source",) if ref.kind == "url" else (),
@@ -254,10 +348,18 @@ def build_core_tools(
 
     async def ask_user(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         question = str(args["question"]).strip()
-        options = args.get("options")
-        if isinstance(options, list) and options:
-            question += "\n" + "\n".join(f"- {option}" for option in options)
-        return ToolResult("Waiting for the user's answer.", question=question)
+        given = args.get("options")
+        lines = (
+            [" ".join(str(option).split()) for option in given] if isinstance(given, list) else []
+        )
+        options = tuple(dict.fromkeys(line for line in lines if line))
+        if not question:
+            raise ToolError("The question is empty")
+        return ToolResult(
+            "Waiting for the user's answer.",
+            question="\n".join((question, *(f"- {option}" for option in options))),
+            options=options,
+        )
 
     recall_fields: dict[str, JsonValue] = {
         "query": {"type": "string", "minLength": 1, "maxLength": 2000},
@@ -289,6 +391,7 @@ def build_core_tools(
             },
             "read",
             recall,
+            prepare_context=prepare_recall,
         ),
         Tool(
             "memory.remember",
@@ -296,7 +399,10 @@ def build_core_tools(
             {
                 "type": "object",
                 "properties": {
-                    "kind": {"type": "string", "enum": _MEMORY_KINDS},
+                    "kind": {
+                        "type": "string",
+                        "enum": [k for k in _MEMORY_KINDS if k != "knowledge"],
+                    },
                     "content": {"type": "string", "minLength": 1, "maxLength": 4000},
                     "project": {"type": "string", "maxLength": 1024},
                 },
@@ -305,6 +411,7 @@ def build_core_tools(
             },
             "memory.write",
             remember,
+            prepare_context=prepare_remember,
         ),
         Tool(
             "records.query",
@@ -389,7 +496,10 @@ def build_core_tools(
         ),
         Tool(
             "ask_user",
-            "Ask the user a question and wait for the answer before going on.",
+            "Ask the user a question and wait for the answer before going on. Use this whenever you"
+            " need a decision or permission, instead of ending your reply with a question. Give the"
+            " likely answers as options, best first: the user picks one with a tap, or writes their"
+            " own. Keep the question short; explain the details in your reply before calling.",
             {
                 "type": "object",
                 "properties": {

@@ -1,0 +1,17 @@
+/* ---------- 标签栏 v2：紧凑，关闭按钮只在悬停和当前标签上出现 ---------- */
+.gtabs{min-height:34px;padding:3px 3px 0 4px;gap:1px;align-items:flex-end;background:var(--panel)}
+.gtab{height:30px;border-radius:7px 7px 0 0;font-size:12.5px;max-width:168px;position:relative}
+.gtab>button:first-child{height:30px;padding:0 8px;gap:5px;min-width:0;max-width:150px}
+.gtab>button:first-child svg{width:13px;height:13px;flex:none}
+.gtab>button:first-child span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.gtab .x{width:0;height:18px;margin:0;opacity:0;overflow:hidden;transition:width .12s,opacity .12s}
+.gtab:hover .x,.gtab:focus-within .x,.gtab[aria-selected="true"] .x{width:18px;margin-right:4px;opacity:.6}
+.gtab .x svg{width:11px;height:11px}
+.gtab .pinmark{width:16px;height:16px;margin-right:4px}
+.gtab:hover{background:var(--gray-soft)}
+.gtab[aria-selected="true"]{background:var(--surface);box-shadow:none;color:var(--fg)}
+.gtab[aria-selected="true"]::after{content:"";position:absolute;left:8px;right:8px;bottom:0;height:2px;border-radius:2px;background:var(--accent)}
+.grp:not(.on) .gtab[aria-selected="true"]::after{background:var(--line)}
+.gtools{align-self:center;gap:0}.gtools .iconbtn.sm{width:26px;height:26px}.gtools .iconbtn.sm svg{width:14px;height:14px}
+.gtabs{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 96px),transparent calc(100% - 80px),#000 calc(100% - 78px))}
+@media (max-width:760px){.gtab{max-width:128px}.gtab>button:first-child{max-width:110px}}

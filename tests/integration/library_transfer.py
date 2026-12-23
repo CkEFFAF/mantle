@@ -87,7 +87,9 @@ async def _measure(port: int, login: str, password: str) -> dict[str, object]:
         str(Path(__file__).resolve()),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
-        env={k: v for k, v in os.environ.items() if not k.startswith("MANTLE_")},
+        # The script imports the test helpers, which need the repository root (`sim`).
+        env={k: v for k, v in os.environ.items() if not k.startswith("MANTLE_")}
+        | {"PYTHONPATH": str(Path(__file__).resolve().parents[2])},
     )
     report: dict[str, object] = {
         "event_loop": type(asyncio.get_running_loop()).__module__,

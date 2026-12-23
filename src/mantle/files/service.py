@@ -6,7 +6,7 @@ import re
 import unicodedata
 from collections.abc import AsyncIterator
 from contextlib import suppress
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from urllib.parse import urlsplit
@@ -23,7 +23,9 @@ from mantle.substrate.library_protocol import (
     PREVIEW,
     PURGE,
     Blob,
+    CatalogFile,
     Conflict,
+    FileFilter,
     FileVersion,
     Invalid,
     Item,
@@ -35,6 +37,7 @@ from mantle.substrate.library_protocol import (
     Upload,
 )
 from mantle.substrate.protocol import Owner, UnitOfWork
+from mantle.substrate.workspaces_protocol import WorkspaceStore
 
 from .objects import BlobStore, Staging, object_key
 
@@ -131,6 +134,19 @@ async def _live(tx: LibraryUnit, key: UUID) -> Item:
     return row
 
 
+@dataclass(frozen=True, slots=True)
+class LibraryOverview:
+    workspace_id: UUID | None
+    source: FileFilter
+    files: int
+    attachments: int
+    size: int
+    stored: int | None
+    quota: int | None
+    items: list[CatalogFile]
+    next_cursor: UUID | None
+
+
 class Library:
     def __init__(
         self,
@@ -152,6 +168,14 @@ class Library:
         self.ids = ids
         self.quota = quota
         self.via = via
+
+    async def limit(self, tx: LibraryUnit) -> int:
+        """The server's allowance, or what the owner's devices can hold when that is more."""
+        return max(self.quota, await tx.capacity())
+
+    async def full(self, tx: LibraryUnit, size: int) -> bool:
+        """Whether this much is too much. The devices matter only past the server's allowance."""
+        return size > self.quota and size > await tx.capacity()
 
     async def _schedule(self, tx: LibraryUnit, kind: str, after: datetime) -> None:
         # One job per owner and due day. No unscoped tenant directory or global sweep.
@@ -181,6 +205,41 @@ class Library:
         if row.deleted_at:
             await self._schedule(tx, PURGE, row.deleted_at + TRASH)
         return row
+
+    async def overview(
+        self,
+        workspaces: WorkspaceStore,
+        workspace_id: UUID | None,
+        source: FileFilter,
+        after: UUID | None,
+        limit: int,
+        search: str = "",
+    ) -> LibraryOverview:
+        """Personal active files. Workspace views never include global storage totals."""
+        if self.via != "session" or not 1 <= limit <= 100 or len(search) > 200 or "\0" in search:
+            raise Invalid
+        root = f"user:{self.user}"
+        if workspace_id is not None:
+            rows = await workspaces.list_workspaces(self.ctx)
+            space = next((w for w in rows if w.id == workspace_id), None)
+            if not space or space.scope_id != f"{root}/domain:{space.key}":
+                raise Missing
+            root = space.scope_id
+        async with self.store.transaction(self.ctx) as tx:
+            page = await tx.catalog(root, source, after, limit + 1, search.strip())
+            quota = await self.limit(tx) if workspace_id is None else None
+            stored = (await tx.usage(self.clock.now()))[0] if workspace_id is None else None
+        return LibraryOverview(
+            workspace_id,
+            source,
+            page.files,
+            page.attachments,
+            page.size,
+            stored,
+            quota,
+            page.items[:limit],
+            page.items[limit - 1].id if len(page.items) > limit else None,
+        )
 
     async def list_items(
         self,
@@ -347,7 +406,10 @@ class Library:
             stored, pending = await tx.usage(now)
             known = await tx.blob(sha) if sha else None
             reused = known and known.refcount and known.size == size
-            if pending + size > self.quota or (not reused and stored + pending + size > self.quota):
+            # What is still arriving waits on the server, whatever the devices can hold.
+            if pending + size > self.quota or (
+                not reused and await self.full(tx, stored + pending + size)
+            ):
                 raise QuotaExceeded
             row = Upload(
                 id=self.ids(),
@@ -434,7 +496,7 @@ class Library:
                             now,
                         )
                         await self._schedule(tx, GC, now + DAY)
-                if not known or not known.refcount:
+                if not known or not known.refcount or not known.cached:
                     await self.objects.put(self.user, file)
                 # Never expose a publishable manifest before the object write succeeds.
                 async with self.store.transaction(self.ctx, write=True) as tx:
@@ -520,7 +582,8 @@ class Library:
             blob = await tx.blob(sha)
             if not blob or blob.size != upload.size:
                 raise Missing
-            if not blob.refcount and (await tx.usage(self.clock.now()))[0] + blob.size > self.quota:
+            stored = (await tx.usage(self.clock.now()))[0]
+            if not blob.refcount and await self.full(tx, stored + blob.size):
                 raise QuotaExceeded
             await _parent(tx, upload.scope_id, upload.parent_id)
             now = self.clock.now()

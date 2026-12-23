@@ -4,7 +4,7 @@
   gap: 20px;
   inline-size: min(100%, 920px);
   margin-inline: auto;
-  padding: clamp(18px, 3vw, 40px);
+  padding: 14px;
   overflow-wrap: anywhere;
 }
 .page h1, .page p, .page h3 { margin: 0; }
@@ -24,7 +24,7 @@
 .back:hover, .link:hover b { text-decoration: underline; }
 .picker {
   position: relative;
-  padding: clamp(24px, 4vw, 46px) 12px;
+  padding: 14px;
   border: 1px dashed var(--muted);
   border-radius: var(--radius-card);
   display: grid;

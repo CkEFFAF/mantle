@@ -1,1 +1,2 @@
 *.sh text eol=lf
+examples/plugins/manifest/mantle-plugin.toml text eol=lf
