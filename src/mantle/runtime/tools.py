@@ -60,6 +60,8 @@ ALLOWED_CLASSES: frozenset[str] = frozenset(
 )
 HANDOFF = "bots.handoff"
 HANDOFF_READ = "handoff.read"
+DEVICE_NOTES = "device.notes"
+DEVICE_NOTE = "device.note"
 NOTE_DELIVERY = "agent.note"
 """What an approved call returned, sealed with the approval of the launch that delivers it."""
 SWITCHED_OFF = "-"
@@ -83,6 +85,8 @@ ALWAYS_AVAILABLE = frozenset(
         "device.run",
         "device.agent",
         "device.copy",
+        DEVICE_NOTES,
+        DEVICE_NOTE,
         "experiments.list",
         "experiments.get",
         "bots.list",

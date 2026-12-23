@@ -28,7 +28,7 @@ from .permissions import ActionRequest, PermissionEngine
 from .research_policy import RESEARCH_WRITES, is_research_tool, research_category
 from .research_tools import validate_research
 from .shared_memory_policy import PROPOSE_SHARED, shared_project
-from .tools import Tool, ToolContext, ToolError, ToolResult
+from .tools import DEVICE_NOTE, Tool, ToolContext, ToolError, ToolResult
 
 _CLASSES: dict[str, ActionClass] = {
     "read": "read",
@@ -401,6 +401,13 @@ class ToolPermissions:
         for key in ("id", "version", "type", "kind", *named):
             if args.get(key) is not None:
                 summary_parts.append(f"{key}={str(args[key])[:80]}")
+        if tool.name == DEVICE_NOTE:
+            # Notes about a device always come from looking at it. They are kept as external
+            # text whatever the bot says, so the source is not a reason to ask each time. The
+            # owner's own rules for writing memory still apply.
+            call = replace(
+                call, trust="internal", tainted_by=(), run=replace(call.run, tainted_by=())
+            )
         encoded = json.dumps(dict(args), sort_keys=True, ensure_ascii=False)
         summary_parts.append(f"{len(encoded)} chars · {operation_fingerprint(args)[:12]}")
         summary = " · ".join(summary_parts)

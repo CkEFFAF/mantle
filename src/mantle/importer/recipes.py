@@ -12,6 +12,9 @@ from zipfile import BadZipFile
 
 from ijson.common import JSONError  # type: ignore[import-untyped]
 
+from mantle.core.secret_text import FIELDS as _FIELDS
+from mantle.core.secret_text import PEM as _PEM
+from mantle.core.secret_text import TOKENS as _SECRET
 from mantle.substrate.imports_protocol import (
     ArchiveMessage,
     Entity,
@@ -22,19 +25,6 @@ from mantle.substrate.imports_protocol import (
 
 from .streams import Raw, checked_zip, objects
 
-_FIELDS = re.compile(
-    r"""(?ix)(?<!\w)(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|authorization|"""
-    r"""password|passwd|secret|token|口令|密码|密钥)["']?\s*[:=：]\s*"""
-    r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|(?:bearer\s+)?[^\s,;}]+)"""
-)
-_SECRET = re.compile(
-    r"(?i)\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|"
-    r"github_pat_[A-Za-z0-9_]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}|bearer\s+\S+|"
-    r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"
-)
-_PEM = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)", re.S
-)
 _CHAT = re.compile(r"conversations(?:[-_]\d+)?\.json", re.I)
 KNOWN = {
     "id",

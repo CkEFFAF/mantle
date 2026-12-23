@@ -42,6 +42,44 @@ async def _answer(call: InvokePayload) -> tuple[list[str], ResultPayload]:
     return [], ResultPayload(ok=True, data={"hostname": "sim", "agents": ["claude"]})
 
 
+async def _exercise_notes(
+    owner: AsyncClient, headers: dict[str, str], other: AsyncClient, other_headers: dict[str, str]
+) -> None:
+    """The owner writes, corrects and removes a note; nobody else learns that it exists."""
+    path = f"/v1/devices/{DEVICE}/notes"
+    body = {"kind": "software", "title": " conda ", "text": "/opt/conda"}
+    assert (await owner.post(path, json=body)).status_code == 403  # No CSRF token.
+    made = await owner.post(path, json=body, headers=headers)
+    assert made.status_code == 201, made.text
+    note = made.json()
+    assert (note["title"], note["confirmed"], note["author"]) == ("conda", True, None)
+    assert (await owner.post(path, json=body, headers=headers)).status_code == 409
+    leak = await owner.post(
+        path, json={**body, "title": "x", "text": "password: hunter2"}, headers=headers
+    )
+    assert leak.status_code == 422 and "hunter2" not in leak.text
+    for wrong in ({"kind": "?"}, {"title": " "}, {"text": ""}, {"text": "a\x00b"}):
+        reply = await owner.post(path, json={**body, **wrong}, headers=headers)
+        assert reply.status_code == 422
+    one = f"{path}/{note['id']}"
+    change = {**body, "text": "/data/conda", "version": 1}
+    for reply in (
+        await other.get(path),
+        await other.post(path, json=body, headers=other_headers),
+        await other.put(one, json=change, headers=other_headers),
+        await other.delete(one, headers=other_headers),
+    ):
+        assert reply.status_code == 404
+    assert (await owner.put(one, json=change, headers=headers)).json()["version"] == 2
+    assert (await owner.put(one, json=change, headers=headers)).status_code == 409
+    assert [row["text"] for row in (await owner.get(path)).json()] == ["/data/conda"]
+    assert (await owner.delete(one, headers=headers)).status_code == 204
+    assert (await owner.delete(one, headers=headers)).status_code == 404
+    transport = owner._transport  # noqa: SLF001 - the same app, signed out
+    signed_out = AsyncClient(base_url=owner.base_url, transport=transport)
+    assert (await signed_out.get(path)).status_code == 401
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("enable_m3", (False, True))
 async def test_owner_invokes_a_connected_device_and_manages_grants(
@@ -97,6 +135,7 @@ async def test_owner_invokes_a_connected_device_and_manages_grants(
                 ):
                     headers = await login(owner, OWNER.user_id)
                     other_headers = await login(other, OTHER.user_id)
+                    await _exercise_notes(owner, headers, other, other_headers)
                     invoke = f"/v1/devices/{DEVICE}/invoke"
                     offline = await owner.post(invoke, json={"op": "system.info"}, headers=headers)
                     assert offline.status_code == 503

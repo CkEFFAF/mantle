@@ -255,6 +255,7 @@ class Supervisor:
         model: ModelCaller,
         instructions: Instructions = _no_instructions,
         execute: bool = True,
+        opening: Callable[[TenantContext, Bot], Awaitable[str]] | None = None,
         transaction: RunTransaction | None = None,
         access: DeviceAccessStore | None = None,
         device_jobs: DeviceJobs | None = None,
@@ -272,6 +273,7 @@ class Supervisor:
         self._model = model
         self._instructions = instructions
         self._execute = execute
+        self._opening = opening
         self._transaction = transaction
         self._access = access
         self._device_jobs = device_jobs
@@ -440,6 +442,8 @@ class Supervisor:
                     members = [await self._bots.get(ctx, key) for key in chat.bot_ids]
                     note = roster_note(bot, [member for member in members if member])
                     instructions = "\n\n".join(part for part in (instructions, note) if part)
+            if self._opening is not None and (note := await self._opening(ctx, bot)):
+                instructions = "\n\n".join(part for part in (instructions, note) if part)
             handle = RunHandle(ctx, bot, task, run, instructions, wake)
             await self._stream(handle)
         except RunNotFound:

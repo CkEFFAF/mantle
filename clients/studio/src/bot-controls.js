@@ -217,7 +217,7 @@ function policyPicker(target, bot, {labels, esc, changed, allowed}) {
 const toolGroups = [
   ['提问与任务',{ask_user:'向你提问','tasks.update':'更新任务进度'}],
   ['记忆与记录',{'memory.recall':'查记忆','memory.remember':'记住新内容','records.query':'查记录','records.get':'读记录','records.put':'写记录','refs.open':'打开引用'}],
-  ['设备',{'devices.list':'查看设备','device.ls':'看目录','device.read':'读文件','device.write':'写文件','device.run':'运行命令','device.agent':'调用设备上的 Agent','device.copy':'设备之间复制文件'}],
+  ['设备',{'devices.list':'查看设备','device.ls':'看目录','device.read':'读文件','device.write':'写文件','device.run':'运行命令','device.agent':'调用设备上的 Agent','device.copy':'设备之间复制文件','device.notes':'读设备档案','device.note':'写设备档案'}],
   ['实验',{'experiments.list':'列出实验','experiments.get':'看实验详情','experiments.compare':'对比实验','experiments.best':'找最好结果','experiments.curve':'看曲线'}],
   ['Bot 与群聊',{'bots.list':'查看 Bot','bots.create':'新建 Bot','bots.update':'修改 Bot','bots.handoff':'交接给其他 Bot','handoff.read':'读取交接附件','chats.list':'查看群聊','chats.create':'新建群聊','chats.update':'修改群聊'}],
   ['论文',{'paper.search':'找论文','paper.read':'读论文','paper.key_points':'读重点和批注','paper.mark':'标重点','paper.translate':'存译文'}],

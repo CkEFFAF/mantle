@@ -52,7 +52,7 @@ EXPORTED: Mapping[str, str] = MappingProxyType(
             "record_links"
         ),
         "devices": (
-            "devices capability_ads device_folder_grants device_grants device_links "
+            "devices device_notes capability_ads device_folder_grants device_grants device_links "
             "device_gpu_status device_handoffs transfers"
         ),
         "settings": (

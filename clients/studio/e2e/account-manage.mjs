@@ -24,6 +24,7 @@ const space = (key, title, n, ids) => ({ id: id(n), key, title, icon: key, scope
   version: 1, settings: {}, group_id: ids.length ? id(n + 100) : null, bot_ids: ids, bots: ids.map((bot_id, idx) => ({ bot_id, idx, primary: true, pending: 0, running: idx ? 0 : 1, automations: 0 })) })
 const spaces = [space('research', '科研', 90, [bot]), space('learning', '学习', 91, []), space('daily', '个人日常', 92, [])]
 let transfers = []
+let notes = [{ id: id(90), kind: 'software', title: 'conda <i>', text: '/data/miniconda3\n用 conda activate torch', confirmed: false, author_bot_id: bot, author: 'Codex', version: 1, checked_at: '2026-09-01T00:00:00Z' }]
 const entry = (name, kind, size = 0) => ({ name, kind, size, mtime: 1766000000 })
 const disk = { '/home/me/lab': [entry('notes.txt', 'file', 5), entry('runs', 'dir')], '/home/me/lab/runs': [entry('model.pt', 'file', 3 * 2 ** 30)] }
 const client = { version: '0.3.3', latest: '0.3.4', state: 'available', auto: true, failed: { version: '0.3.4', reason: 'not_connected', needs: null } }
@@ -38,7 +39,7 @@ const fixtures = () => ({ '/v1/auth/session': { user_id: me, csrf_token: 'fixtur
     network: { interfaces: [{ name: 'lo', addresses: ['127.0.0.1'] }, { name: 'eth0', addresses: ['192.0.2.9', 'fe80::1'] }, { name: 'docker0', addresses: ['172.17.0.1'] }] } }, excluded: [], hash: 'x', updated_at: at },
   ['/v1/devices/' + gpu + '/capabilities']: [{ capability: 'files.read', version: 1, health: 'ok', updated_at: at, attributes: {}, policy: {} }],
   ['/v1/devices/' + gpu + '/agents']: { items: [{ id: id(60), adapter: 'claude', available: true, auth_status: 'needs_login', tier: 'acp', detected_at: at }], sessions: [] },
-  ['/v1/devices/' + gpu + '/folder-grants']: folders, ['/v1/devices/' + gpu + '/grants']: grants,
+  ['/v1/devices/' + gpu + '/notes']: notes, ['/v1/devices/' + gpu + '/folder-grants']: folders, ['/v1/devices/' + gpu + '/grants']: grants,
   ['/v1/devices/' + gpu + '/activity']: { items: [{ id: id(70), kind: 'task', title: '每周台账', state: 'failed', started_at: at, ended_at: '2026-12-22T01:05:00Z', error_code: 'timed_out' }], connections: [{ at, online: true }] } })
 const origin = 'https://mantle.invalid', dist = name => new URL('../dist/' + name, import.meta.url)
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
@@ -77,6 +78,14 @@ try {
     if (path === '/v1/devices/' + gpu + '/client') { Object.assign(client, body); return reply(client) }
     if (path === '/v1/devices/' + gpu + '/client/update') { changing = 2; Object.assign(client, { state: 'waiting', failed: null }); return reply(client) }
     if (path === '/v1/devices/' + gpu && verb === 'PATCH') { Object.assign(own, body); return reply(own) }
+    if (path === '/v1/devices/' + gpu + '/notes') {
+      if (/password/.test(body.text)) return reply({ error: { code: 'validation_failed' } }, 422)
+      notes = [...notes, { ...body, id: id(91), confirmed: true, author: null, author_bot_id: null, version: 1, checked_at: new Date().toISOString() }]; return reply(notes.at(-1), 201)
+    }
+    if (path.startsWith('/v1/devices/' + gpu + '/notes/')) {
+      if (verb === 'DELETE') { notes = notes.filter(n => !path.endsWith(n.id)); return route.fulfill({ status: 204 }) }
+      notes = notes.map(n => path.endsWith(n.id) ? { ...n, ...body, confirmed: true, version: n.version + 1, checked_at: new Date().toISOString() } : n); return reply(notes[0])
+    }
     if (path.endsWith('/invoke')) return reply({ ok: true, data: { allowed: path.includes(gpu) ? ['/home/me/lab'] : ['D:\\data'] }, logs: [] })
     if (path === '/v1/transfers') { transfers = [{ id: id(80), source_device: body.from_device, source_path: body.from_path, dest_device: body.to_device, dest_path: body.to_path, status: 'running', route: 'direct_lan',
       size: 3 * 2 ** 30, bytes_done: 2 ** 30, error_code: null, stale: false, created_at: at, updated_at: at }]; return reply(transfers[0], 202) }
@@ -170,6 +179,32 @@ try {
   await tab('能力')
   await drawer.getByText('浏览和读取文件').waitFor()
   await drawer.getByText('需要在设备上登录').waitFor()
+
+  await tab('档案')
+  const conda = drawer.locator('.amnote', { hasText: 'conda <i>' })
+  await conda.getByText('/data/miniconda3').waitFor()
+  await conda.getByText('Codex', { exact: false }).waitFor()
+  await shot('notes')
+  await conda.getByRole('button', { name: '确认' }).click()
+  await conda.getByRole('button', { name: '确认' }).waitFor({ state: 'detached' })
+  assert.equal(notes[0].confirmed, true)
+  assert.equal(notes[0].text, '/data/miniconda3\n用 conda activate torch', 'confirming keeps the text')
+  await conda.getByRole('button', { name: '修改' }).click()
+  assert.equal(await drawer.getByLabel('标题').inputValue(), 'conda <i>')
+  await drawer.getByLabel('内容').fill('/opt/conda')
+  await drawer.getByRole('button', { name: '保存并确认' }).click()
+  await conda.getByText('/opt/conda').waitFor()
+  await drawer.getByLabel('标题').fill('登录')
+  await drawer.getByLabel('内容').fill('password: x')
+  await drawer.getByRole('button', { name: '添加' }).click()
+  await page.getByText('没有保存：不能包含密码').first().waitFor()
+  assert.equal(await drawer.getByLabel('内容').inputValue(), 'password: x', 'a refused note keeps its text')
+  await drawer.getByLabel('内容').fill('见 1Password')
+  await drawer.getByRole('button', { name: '添加' }).click()
+  await drawer.locator('.amnote', { hasText: '见 1Password' }).waitFor()
+  await conda.getByRole('button', { name: '删除' }).click()
+  await conda.waitFor({ state: 'detached' })
+  assert.equal(notes.length, 1)
 
   await tab('目录')
   await drawer.getByText('读写文件 · 实验执行').waitFor()

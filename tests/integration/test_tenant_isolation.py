@@ -43,6 +43,7 @@ from mantle.substrate.daily import PostgresPlannerStore
 from mantle.substrate.database import Database, WrongDatabaseRole, check_database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.device_activity import PostgresDeviceActivity
+from mantle.substrate.device_notes import PostgresDeviceNoteStore
 from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.episodes import PostgresEpisodeStore
@@ -150,6 +151,10 @@ TENANT_DEVICE_QUERIES = {
     "PostgresHandoffDocumentStore.add",  # test_handoff_documents.py
     "PostgresHandoffDocumentStore.get",
     "PostgresHandoffDocumentStore.of_task",
+    *(
+        f"PostgresDeviceNoteStore.{name}"  # test_device_note_store.py
+        for name in ("of_device", "counts", "confirmed", "observe", "add", "edit", "remove")
+    ),
     "PostgresAgentStore.refresh",
     "PostgresAgentStore.installs",
     "PostgresAgentStore.start",
@@ -584,6 +589,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresExamPlanStore,
             PostgresAgentStore,
             PostgresHandoffDocumentStore,
+            PostgresDeviceNoteStore,
             PostgresDeviceSync,
             PostgresTransferStore,
             PostgresSharingStore,

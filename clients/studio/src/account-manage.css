@@ -48,3 +48,6 @@
 .amxfer progress{display:block;width:100%;height:5px;margin:5px 0;accent-color:var(--accent)}
 .amdr li small.bad{color:var(--rose)}
 @media (max-width:760px){.amdr{border-radius:0}}
+.amnote{display:grid;gap:6px;padding:10px 12px;border:1px solid var(--line);border-radius:10px}.amdr .amnote header{padding:0;justify-content:space-between}.amdr .amnote header b{font-size:13.5px}
+.amnote p{margin:0;font-size:13px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto}.amnote footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.amnote footer small{flex:1 1 150px}.amnote .old{color:var(--amber)}
+form[data-write-note] textarea.field{height:auto;min-height:110px;padding-block:9px;resize:vertical}

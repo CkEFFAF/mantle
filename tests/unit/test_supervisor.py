@@ -22,7 +22,7 @@ from mantle.runtime.supervisor import NEW, Supervisor, conversation_history, mod
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tools import ToolRegistry
 from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
-from mantle.substrate.bots_protocol import BotDraft
+from mantle.substrate.bots_protocol import Bot, BotDraft
 from mantle.substrate.conversations_fakes import InMemoryConversationStore
 from mantle.substrate.conversations_protocol import (
     Conversation,
@@ -98,7 +98,11 @@ def _classified(decision: str, confidence: float, task_id: UUID | None = None) -
 
 
 async def _world(
-    agent: list[ModelReply | None], classifier: list[ModelReply | None], *, execute: bool = True
+    agent: list[ModelReply | None],
+    classifier: list[ModelReply | None],
+    *,
+    execute: bool = True,
+    opening: str = "",
 ) -> World:
     clock = FakeClock(START)
     events = InMemoryEventLog(clock)
@@ -150,7 +154,12 @@ async def _world(
         clock=clock,
         history=conversation_history(conversations),
     )
+
+    async def told(ctx: TenantContext, bot: Bot) -> str:
+        return opening if (ctx, bot.id) == (ALICE, bot_id) else ""
+
     supervisor = Supervisor(
+        opening=told,
         clock=clock,
         ids=ids,
         tasks=tasks,
@@ -185,6 +194,17 @@ async def test_a_first_message_starts_a_task_and_the_bot_replies() -> None:
     (reply,) = await world.bot_messages()
     assert reply.text == "Here is your plan." and reply.task_id == task.id
     assert world.classifier.calls == []
+
+
+async def test_a_run_is_told_about_device_notes_without_becoming_tainted() -> None:
+    world = await _world([_reply("Done.")], [], opening="There are notes about these devices: d1")
+    message = await world.say("Run the tests on the lab machine")
+    await world.supervisor.handle(ALICE, world.conversation, message)
+    await world.supervisor.wait_idle()
+    assert "There are notes about these devices: d1" in str(world.agent.calls[0])
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    (run,) = await world.tasks.runs(ALICE, task.id)
+    assert run.tainted_by == ()
 
 
 async def test_token_message_labels_the_streamed_reply_and_run() -> None:

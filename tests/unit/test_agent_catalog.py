@@ -37,7 +37,8 @@ def _everything() -> list[Tool]:
             transaction=some,
         ),
         build_handoff_reader(tasks=some, documents=some),
-        *build_device_tools(bridge=some, access=some, clock=some, ids=some, permissions=some),
+        *build_device_tools(bridge=some, access=some, clock=some, ids=some, permissions=some,
+                             notes=some, facts=some),
         *build_daily_tools(
             submit=some, ids=some, collections=some, planner=some, captures=some, zone_of=some,
             now=some,

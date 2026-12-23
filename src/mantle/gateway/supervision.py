@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
+from functools import partial
 from typing import cast
 from uuid import UUID
 
@@ -39,6 +40,7 @@ from mantle.runtime.connector_permissions import NativeConnector
 from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.daily_tools import build_daily_tools
 from mantle.runtime.device_jobs import DeviceJobs
+from mantle.runtime.device_notes import opening as device_opening
 from mantle.runtime.devices import build_device_tools
 from mantle.runtime.experiment_tools import build_experiment_tools
 from mantle.runtime.external import ExternalRuntime, RuntimeSelector
@@ -71,6 +73,7 @@ from mantle.substrate.conversations_protocol import RELAY_MESSAGE
 from mantle.substrate.database import CONNECTION_ERRORS, Database, DatabaseUnitOfWork
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.device_access_protocol import APPLY_APPROVAL, EXPIRE_APPROVAL
+from mantle.substrate.device_notes import PostgresDeviceNoteStore
 from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import StreamEvent
@@ -123,6 +126,7 @@ from .context_compilation import (
     tool_token_cost,
 )
 from .context_recall import ContextRecall, recall_excerpt, render_recall
+from .device_facts import device_facts
 from .device_work import LinkBridge
 from .duty_acp import missing_agent
 from .duty_jobs import duty_worker
@@ -191,6 +195,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
     devices = LinkBridge(
         lambda: getattr(app.state, "device_links", None), database, clock, dispatch_ids=ids
     )
+    device_notes = PostgresDeviceNoteStore(database)
     router = process_router(app, database)
     records = PostgresRecordStore(database, events)
     refs = PostgresRefStore(database, events)
@@ -324,6 +329,8 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 if getattr(app.state, "agent_inventory", False)
                 else None,
                 permissions=permissions,
+                notes=device_notes,
+                facts=partial(device_facts, PostgresDeviceRegistry(database, events)),
             ),
             *build_daily_tools(
                 submit=submit_capture,
@@ -960,6 +967,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         model=caller,
         instructions=instructions,
         execute=execute,
+        opening=partial(device_opening, bridge=devices, notes=device_notes),
         transaction=lambda ctx: database.unit_of_work(ctx, None),
         access=access,
         wake=PrepareWake(

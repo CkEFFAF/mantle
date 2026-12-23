@@ -10,7 +10,8 @@ const HEALTH = { ok: '可用', degraded: '部分可用', unavailable: '不可用
 const PRESETS = { view: '只看状态', use: '可以运行任务', full: '完全使用' };
 const GRANTS = { pending_confirmation: '等你确认', active: '有效', rejected: '已拒绝', revoking: '正在收回', revoked: '已收回', expired: '已到期' };
 const PERMISSIONS = { 'device.view': '查看', 'files.read': '读文件', 'files.write': '写文件', exec: '运行命令', relay: '中继', 'device.manage': '管理' };
-const TABS = [['info', '概览'], ['files', '文件'], ['able', '能力'], ['folders', '目录'], ['share', '共享'], ['work', '活动']];
+const NOTES = { software: '软件位置', environment: '环境用法', storage: '数据与磁盘', network: '网络', issue: '已知问题', other: '其他' };
+const TABS = [['info', '概览'], ['files', '文件'], ['able', '能力'], ['notes', '档案'], ['folders', '目录'], ['share', '共享'], ['work', '活动']];
 
 export const volume = bytes => bytes >= 2 ** 30 ? (bytes / 2 ** 30).toFixed(1) + ' GB' : bytes >= 2 ** 20 ? Math.round(bytes / 2 ** 20) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
 export const duration = (from, to) => {
@@ -148,7 +149,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
   function device(card, anchor) {
     const row = card.row, path = '/v1/devices/' + row.id, mine = !row.shared_by;
     const manages = mine || row.permissions?.['device.manage'] === true;
-    let once = '', files = null;
+    let once = '', files = null, notes = [], writing = null;
     const entry = (link, title, up) => `<li><div>${esc(title)}<small>SSH 别名 ${esc(link.alias)} · ${link.status === 'online' ? '已连接' + (link.rtt_ms ? ' · ' + Math.round(link.rtt_ms) + ' ms' : '') : !link.to_device ? '还没有登记设备' : up ? '通道断开，会自动重连' : '中转设备离线'}</small></div>
       ${up && link.to_device && link.status !== 'online' ? `<button type="button" class="btn sm2" data-relink="${link.id}">立即重连</button>` : ''}<button type="button" class="btn sm2" data-unlink="${link.id}">移除</button></li>`;
     const ways = mine ? [...(card.via ? [card.via] : []), ...(card.routes || []).map(link => ({ link, from: card }))] : [];
@@ -226,6 +227,21 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
             <span class="amst ${a.available && a.auth_status !== 'needs_login' ? 'running' : 'failed'}">${!a.available ? '不可用' : a.auth_status === 'needs_login' ? '需要在设备上登录' : '可用'}</span></li>`), '这台设备上没有检测到 Claude Code、Codex 等 Agent。') : '') +
           none('能力由设备上的客户端决定，在设备端修改。');
       },
+      async notes() {
+        notes = await API.get(path + '/notes');
+        const now = Date.now(), one = n => {
+          const old = now - Date.parse(n.checked_at) > 30 * 864e5;
+          return `<article class="amnote" data-note="${n.id}"><header><b>${esc(n.title)}</b><span class="amst">${NOTES[n.kind] || '其他'}</span></header>
+            <p>${esc(n.text)}</p><footer><small class="muted">${n.confirmed ? n.author ? esc(n.author) + ' 记录，你已确认' : '你写的' : esc(n.author || 'Bot') + ' 记录'} · ${time(n.checked_at)}${old ? ' · <span class="old">可能过期</span>' : ''}</small>
+            ${n.confirmed && !old ? '' : `<button type="button" class="btn sm2" data-note-ok title="所有 Bot 开始工作时都会直接看到">${n.confirmed ? '仍然有效' : '确认'}</button>`}<button type="button" class="btn sm2" data-note-edit>修改</button><button type="button" class="btn sm2" data-note-drop aria-label="删除 ${esc(n.title)}">删除</button></footer></article>`;
+        };
+        const w = writing || {};
+        return none('Bot 查到的安装路径、环境用法和已知问题记在这里，其他 Bot 使用这台设备前会先读。你确认过的内容，Bot 开始工作时直接看到，也不能改。') +
+          (notes.length ? notes.map(one).join('') : none('还没有记录。可以让一个 Bot 检查这台设备并写进档案，也可以自己写。')) +
+          `<form data-write-note><h4>${w.id ? '修改' : '添加'}</h4><div class="amrow">${input('标题', 'title', `required maxlength="120" value="${esc(w.title || '')}" placeholder="例如：conda 环境"`)}${select('类型', 'kind', Object.entries(NOTES))}</div>
+            <label class="amf">内容<textarea class="field" name="text" rows="5" required maxlength="4000" placeholder="不要写密码、令牌或密钥">${esc(w.text || '')}</textarea></label>
+            <div class="amrow"><button class="btn primary sm2">${w.id ? '保存并确认' : '添加'}</button>${w.id ? '<button type="button" class="btn sm2" data-note-cancel>取消</button>' : ''}</div></form>`;
+      },
       async folders() {
         const grants = await API.get(path + '/folder-grants');
         const who = bots();
@@ -276,6 +292,11 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
         ui.el.querySelector('header b').textContent = row.name;
         toast('已保存');
         refresh();
+      } else if (form.matches('[data-write-note]')) {
+        const note = { title: text('title'), kind: text('kind'), text: text('text') };
+        const done = await ui.act(() => writing ? API.req('PUT', path + '/notes/' + writing.id, { ...note, version: writing.version }) : API.post(path + '/notes', note),
+          { 409: writing ? '这条记录刚被改过，或标题重复。请重新打开后再改。' : '已有同名记录，或记录已满 100 条。', 422: '没有保存：不能包含密码、令牌或密钥，标题和内容也不能为空。' });
+        if (done && ui.alive()) { writing = null; toast('已保存'); void ui.load() }
       } else if (form.matches('[data-add-folder]')) {
         const done = await ui.act(() => API.post(path + '/folder-grants', { root: text('root'), op_class: text('op'), bot_id: text('bot') || null }),
           { 422: '请填写目录的完整路径。' });
@@ -303,6 +324,23 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
         if (await ui.act(async () => { await API.req('DELETE', '/v1/devices/' + way.from.row.id + '/links/' + way.link.id); return true },
           { 503: '中转设备没有确认断开，请稍后再试。' }) && ui.alive()) { ways.splice(ways.indexOf(way), 1); toast('已移除'); refresh(); void ui.load() }
         return;
+      }
+      const note = notes.find(n => n.id === b.closest('[data-note]')?.dataset.note);
+      if ('noteCancel' in d || note && 'noteEdit' in d) {
+        writing = note || null;
+        await ui.load();
+        const form = ui.el.querySelector('[data-write-note]');
+        if (writing && form) { form.elements.kind.value = writing.kind; form.scrollIntoView({ block: 'nearest' }); form.elements.title.focus() }
+        return;
+      }
+      if (note && 'noteOk' in d) {
+        const { title, kind, text, version } = note;
+        return reload(await ui.act(() => API.req('PUT', path + '/notes/' + note.id, { title, kind, text, version }), { 409: '这条记录刚被改过，请重新打开后再看。', 422: '这条内容像是带有密码或令牌，请先修改。' }));
+      }
+      if (note && 'noteDrop' in d) {
+        if (!confirm('删除「' + note.title + '」？')) return;
+        if (writing?.id === note.id) writing = null;
+        return reload(await ui.act(async () => { await API.req('DELETE', path + '/notes/' + note.id); return true }));
       }
       if ('clientRead' in d) return void readClient();
       if ('clientNow' in d) {

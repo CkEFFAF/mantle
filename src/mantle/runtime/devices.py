@@ -19,8 +19,10 @@ from mantle.substrate.device_access_protocol import (
     normal_path,
     operation_fingerprint,
 )
+from mantle.substrate.device_notes_protocol import DeviceNoteStore
 
 from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
+from .device_notes import Facts, allowed, build_note_tools, find_device
 from .file_changes import changed_file, changed_files
 from .protocol import DeviceBridge as DeviceBridge
 from .protocol import DeviceOffline as DeviceOffline
@@ -53,23 +55,11 @@ def build_device_tools(
     permissions: ToolPermissions | None = None,
     ledger: AgentStore | None = None,
     before_effect: Callable[[ToolContext, UUID, str], Awaitable[None]] | None = None,
+    notes: DeviceNoteStore | None = None,
+    facts: Facts | None = None,
 ) -> list[Tool]:
-    async def reachable(call: ToolContext) -> list[DeviceView]:
-        """The owner's devices, or only the ones the bot was limited to."""
-        found = await bridge.devices(call.tenant)
-        allowed = call.bot.allowed_devices
-        return [d for d in found if d.id in allowed] if allowed else list(found)
-
     async def find(call: ToolContext, raw: JsonValue) -> DeviceView:
-        wanted = str(raw).strip().lower()
-        available = await reachable(call)
-        for device in available:
-            if str(device.id) == wanted:
-                return device
-        for device in available:
-            if call.check_run is None and device.name.lower() == wanted:
-                return device
-        raise ToolError("No such device; call devices.list")
+        return await find_device(bridge, call, raw)
 
     async def ask(
         call: ToolContext,
@@ -212,11 +202,15 @@ def build_device_tools(
         )
 
     async def list_devices(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
-        found = await reachable(call)
+        found = allowed(call.bot, list(await bridge.devices(call.tenant)))
+        noted = await notes.counts(call.tenant) if notes else {}
+        about = await facts(call.tenant) if facts else {}
         lines = [
             f"- {d.name} ({d.id}) {'online' if d.online else 'offline'}"
             + ("; preferred, use it unless told otherwise" if d.id == call.bot.home_device else "")
             + (f"; can: {', '.join(sorted(d.features))}" if d.features else "")
+            + (f"\n  {about[d.id]}" if about.get(d.id) else "")
+            + (f"\n  {noted[d.id]} notes: read them with device.notes" if d.id in noted else "")
             for d in found
         ]
         return ToolResult(
@@ -546,5 +540,10 @@ def build_device_tools(
             run_agent,
             resolves_device=permissions is not None,
             timeout_s=3_700,
+        ),
+        *(
+            build_note_tools(bridge=bridge, notes=notes, facts=facts, clock=clock, ids=ids)
+            if notes and facts
+            else ()
         ),
     ]
