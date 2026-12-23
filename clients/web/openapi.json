@@ -1007,7 +1007,8 @@
           "openai",
           "deepseek",
           "opencode_go",
-          "anthropic"
+          "anthropic",
+          "cloudflare"
         ],
         "type": "string"
       },
@@ -2253,6 +2254,17 @@
             ],
             "title": "Source",
             "type": "string"
+          },
+          "waiting": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waiting"
           }
         },
         "required": [
@@ -5252,6 +5264,16 @@
         ],
         "type": "string"
       },
+      "ChatAdapter": {
+        "enum": [
+          "openai_compat",
+          "openai",
+          "deepseek",
+          "opencode_go",
+          "anthropic"
+        ],
+        "type": "string"
+      },
       "ChatWorkReply": {
         "description": "What a bot is doing in the chat, and the messages it has not read yet (0017 §5).",
         "properties": {
@@ -7262,7 +7284,7 @@
         "additionalProperties": false,
         "properties": {
           "adapter": {
-            "$ref": "#/components/schemas/Adapter"
+            "$ref": "#/components/schemas/ChatAdapter"
           },
           "allowed": {
             "$ref": "#/components/schemas/Allowed"

@@ -200,6 +200,10 @@ class EpisodeStore(Protocol):
         self, ctx: TenantContext, episode_id: UUID
     ) -> tuple[EpisodeEvidence, ...]: ...
 
+    async def waiting_embeddings(self, ctx: TenantContext, model: str) -> int:
+        """How many of the caller's current episodes the semantic index does not cover yet."""
+        ...
+
     async def store_embedding(
         self, ctx: TenantContext, episode_id: UUID, embedding: Embedding, now: datetime
     ) -> bool: ...

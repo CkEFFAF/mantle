@@ -15,11 +15,16 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from .embedding import BGE, DIMENSIONS, QWEN, EmbedRequest, EmbedResult, ModelName
-
-_QUERY_INSTRUCTION = (
-    "Instruct: Given a search query, retrieve relevant passages that answer the query\nQuery: "
+from .embedding import (
+    BGE,
+    DIMENSIONS,
+    QUERY_INSTRUCTION,
+    QWEN,
+    EmbedRequest,
+    EmbedResult,
+    ModelName,
 )
+
 _OUTPUTS = ("sentence_embedding", "dense_vecs", "embeddings", "last_hidden_state")
 
 
@@ -55,7 +60,7 @@ class OnnxEmbedder:
     def embed(self, request: EmbedRequest) -> EmbedResult:
         texts = request.texts
         if self.model == QWEN and request.purpose == "query":
-            texts = [_QUERY_INSTRUCTION + text for text in texts]
+            texts = [QUERY_INSTRUCTION + text for text in texts]
         # Hold the lock in the worker thread so cancelling a request cannot overlap inference.
         with self._lock:
             encoded = self._tokenizer.encode_batch(texts)

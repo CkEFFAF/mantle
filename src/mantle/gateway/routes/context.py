@@ -105,7 +105,7 @@ async def preview_context(
     estimator = TokenEstimator(bytes_per_token)
     embedding = (
         None
-        if request.app.state.embedder is None
+        if request.app.state.embedding_model is None
         else await query_embedding(model_router, ctx, body.query[:2000])
     )
     prepared = await compilation.prepare(

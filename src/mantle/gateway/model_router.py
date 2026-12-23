@@ -64,6 +64,7 @@ from mantle.substrate.usage import PostgresUsageStore
 
 from .authentication import identity_database
 from .device_work import LinkBridge
+from .hosted_embeddings import OwnerEmbeddings
 from .routes.providers import account_adapter
 
 _LOGGER = logging.getLogger(__name__)
@@ -86,6 +87,15 @@ def build_router(app: FastAPI, database: Database, clock: Clock) -> ModelRouter:
     encoder: Embedder | None = app.state.embedder
     providers = PostgresProviderStore(database, events)
     instance = PostgresInstanceProviderStore(database)
+    hosted = None
+    if app.state.embedding_model is not None:
+        hosted = OwnerEmbeddings(
+            providers,
+            app.state.credential_cipher,
+            clock,
+            app.state.embedding_model,
+            app.state.embedding_http,
+        )
 
     async def catalog(ctx: TenantContext) -> list[CatalogEntry]:
         accounts = await providers.list_accounts(ctx)
@@ -133,7 +143,9 @@ def build_router(app: FastAPI, database: Database, clock: Clock) -> ModelRouter:
         catalog=catalog,
         open_account=open_account,
         health=HealthBoard(clock),
-        embedding=None if encoder is None else EmbeddingGateway(encoder, usage, clock),
+        embedding=EmbeddingGateway(encoder, usage, clock, hosted)
+        if app.state.embedding_model is not None
+        else None,
         local_completion=_local_completion(app, database, clock) if local_enabled else None,
         open_hosted=open_hosted if local_enabled else None,
         hosted_ids=app.state.provider_ids if local_enabled else None,
@@ -208,7 +220,7 @@ def process_router(app: FastAPI, database: Database) -> ModelRouter:
 
 
 async def query_embedding(router: ModelRouter, ctx: TenantContext, text: str) -> Embedding | None:
-    """Use text recall when the local model is unavailable."""
+    """Use text recall when no embedding model answers."""
     with suppress(EmbeddingUnavailable):
         (vector,) = await router.embed(ctx, [text], purpose="query")
         return vector

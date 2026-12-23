@@ -1,13 +1,14 @@
 """Check personal provider accounts over HTTP against the provider simulator."""
 
 import asyncio
+import json
 from pathlib import Path
 from uuid import UUID
 
 import psycopg
 import pytest
 from conftest import DatabaseUrls, psycopg_url
-from httpx2 import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient, MockTransport, Request, Response
 from pydantic import SecretStr
 from test_group_store import OWNER, STRANGER
 from test_group_store import group_db as group_db
@@ -19,8 +20,10 @@ from mantle.core.fakes import FakeClock
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.gateway.app import create_app
+from mantle.models.embedding import QWEN
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
+from mantle.substrate.providers import embedding_accounts_exist
 from sim.provider import REJECTED_KEY
 from sim.provider import app as provider_app
 
@@ -175,6 +178,60 @@ async def test_provider_check_sets_the_account_status(
             assert (await stranger.delete(path, headers=stranger_headers)).status_code == 404
             assert (await owner.delete(path, headers=headers)).status_code == 204
             assert (await owner.get("/v1/providers")).json() == []
+
+            # A Cloudflare account serves semantic search only, at its own address only.
+            address = f"https://api.cloudflare.com/client/v4/accounts/{'0a' * 16}/ai/v1"
+            asked: list[Request] = []
+
+            async def workers_ai(request: Request) -> Response:
+                asked.append(request)
+                if request.headers["Authorization"] != f"Bearer {KEY}":
+                    return Response(403, json={"success": False})
+                vector = [1.0] + [0.0] * 1023
+                return Response(200, json={"data": [{"index": 0, "embedding": vector}]})
+
+            cloudflare = {"adapter": "cloudflare", "label": "Search", "credential": KEY}
+            write = {**headers, "Idempotency-Key": str(UUID(int=1991))}
+            for wrong in ({}, {"base_url": "https://sim/v1"}, {"base_url": address + "/x"}):
+                refused = await owner.post(
+                    "/v1/providers", json={**cloudflare, **wrong}, headers=write
+                )
+                assert refused.status_code == 422 and KEY not in refused.text
+            assert not await embedding_accounts_exist(db)
+            made = await owner.post(
+                "/v1/providers", json={**cloudflare, "base_url": address}, headers=write
+            )
+            assert made.status_code == 201, made.text
+            assert await embedding_accounts_exist(db)
+            search = f"/v1/providers/{made.json()['id']}"
+            moved = await owner.patch(
+                search, json={"version": 1, "base_url": "https://sim/v1"}, headers=headers
+            )
+            assert moved.status_code == 422
+            async with AsyncClient(transport=MockTransport(workers_ai)) as cloud:
+                original, app.state.embedding_http = app.state.embedding_http, cloud
+                try:
+                    tested = await owner.post(f"{search}/test", headers=headers)
+                    assert tested.json() == {"status": "ok", "models": [QWEN]}
+                    assert json.loads(asked[0].content)["input"] == ["Mantle"]
+                    assert not [
+                        m
+                        for m in (await owner.get("/v1/models")).json()
+                        if m["account_id"] == made.json()["id"]
+                    ]
+                    bad = await owner.patch(
+                        search, json={"version": 1, "credential": REJECTED_KEY}, headers=headers
+                    )
+                    assert bad.status_code == 200
+                    tested = await owner.post(f"{search}/test", headers=headers)
+                    assert tested.json() == {"status": "invalid", "models": []}
+                finally:
+                    app.state.embedding_http = original
+            assert not await embedding_accounts_exist(db)
+            shared = await owner.post(
+                "/admin/v1/providers", json={**cloudflare, "base_url": address}, headers=headers
+            )
+            assert shared.status_code == 422
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             conn.execute(

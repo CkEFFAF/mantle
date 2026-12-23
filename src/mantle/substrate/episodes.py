@@ -182,6 +182,12 @@ _INSERT = """
       created_at, updated_at, input_through_message_id)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $15, $16)
 """
+_WAITING = """
+    SELECT count(*) FROM public.episodes AS e
+    WHERE e.owner_id = $1 AND e.owner_kind = 'user' AND e.status = 'active' AND NOT EXISTS (
+      SELECT FROM public.episode_embeddings AS v
+      WHERE v.owner_id = e.owner_id AND v.episode_id = e.id AND v.model = $2)
+"""
 _EMBED = """
     INSERT INTO public.episode_embeddings (owner_kind, owner_id, episode_id, model, dim, embedding, created_at)
     SELECT owner_kind, owner_id, id, $2, $3, $4::text::public.vector, $5
@@ -540,6 +546,11 @@ class PostgresEpisodeStore:
         async with self._database.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(_EVIDENCE, episode_id)
             return tuple(_evidence(row, ctx.user_id) for row in rows)
+
+    @tenant_query
+    async def waiting_embeddings(self, ctx: TenantContext, model: str) -> int:
+        async with self._database.tenant_transaction(ctx) as conn:
+            return int(await conn.fetchval(_WAITING, ctx.user_id, model))
 
     @tenant_query
     async def store_embedding(

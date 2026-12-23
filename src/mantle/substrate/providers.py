@@ -351,3 +351,9 @@ class PostgresInstanceProviderStore:
                 model.prices,
                 model.refreshed_at,
             )
+
+
+async def embedding_accounts_exist(database: Database) -> bool:
+    """Whether anyone connected an account for embeddings; says nothing about whom."""
+    async with database.unscoped_transaction() as conn:
+        return bool(await conn.fetchval("SELECT admin.embedding_accounts_exist()"))

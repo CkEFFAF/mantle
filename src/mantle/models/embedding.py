@@ -1,5 +1,6 @@
-"""The local embedding protocol and the model gateway's Unix socket client."""
+"""Embeddings from the local process or from the owner's Cloudflare account."""
 
+import re
 from collections.abc import Sequence
 from decimal import Decimal
 from pathlib import Path
@@ -21,6 +22,14 @@ BGE: Final = "BAAI/bge-m3"
 DIMENSIONS = 1024
 MAX_BATCH = 16
 MAX_TEXT = 16_000
+QUERY_INSTRUCTION = (
+    "Instruct: Given a search query, retrieve relevant passages that answer the query\nQuery: "
+)
+CLOUDFLARE_URL = re.compile(r"https://api\.cloudflare\.com/client/v4/accounts/[0-9a-f]{32}/ai/v1")
+CLOUDFLARE_MODELS: Final[dict[ModelName, str]] = {
+    "Qwen/Qwen3-Embedding-0.6B": "@cf/qwen/qwen3-embedding-0.6b",
+    "BAAI/bge-m3": "@cf/baai/bge-m3",
+}
 LOCAL_EMBEDDINGS_ACCOUNT = UUID("bb6f3c6e-eaf2-53f4-b465-d125ec1bc958")
 
 
@@ -48,7 +57,15 @@ class EmbedResult(BaseModel):
 
 
 class EmbeddingUnavailable(RuntimeError):
-    """The configured local embedding process could not serve a batch."""
+    """No configured embedding model could serve a batch."""
+
+
+class EmbeddingNotConfigured(EmbeddingUnavailable):
+    """This tenant has no embedding model at all."""
+
+
+class EmbeddingRefused(EmbeddingUnavailable):
+    """The provider does not accept the owner's token."""
 
 
 class Embedder(Protocol):
@@ -95,11 +112,87 @@ class LocalEmbedder:
         return result
 
 
-class EmbeddingGateway:
-    """Attribute CPU inference to a tenant at zero cost without creating a provider account."""
+class _CloudflareRow(BaseModel):
+    index: int = Field(ge=0, lt=MAX_BATCH)
+    embedding: Annotated[
+        tuple[FiniteFloat, ...], Field(min_length=DIMENSIONS, max_length=DIMENSIONS)
+    ]
 
-    def __init__(self, encoder: Embedder, usage: UsageStore, clock: Clock) -> None:
+
+class _CloudflareReply(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    data: Annotated[list[_CloudflareRow], Field(min_length=1, max_length=MAX_BATCH)]
+
+
+class CloudflareEmbedder:
+    """The same open models, run by Workers AI; vectors are interchangeable with local ones."""
+
+    def __init__(
+        self, base_url: str, api_key: str, client: httpx2.AsyncClient, model: ModelName = QWEN
+    ) -> None:
+        # The token may only ever travel to Cloudflare, whatever the stored address says.
+        if CLOUDFLARE_URL.fullmatch(base_url) is None:
+            raise EmbeddingUnavailable("The embedding account has an unexpected address")
+        self._url = f"{base_url}/embeddings"
+        self._headers = {"Authorization": f"Bearer {api_key}"}
+        self._client = client
+        self.model = model
+
+    async def embed(
+        self, texts: Sequence[str], *, purpose: EmbedPurpose = "document"
+    ) -> EmbedResult:
+        request = EmbedRequest(texts=list(texts), purpose=purpose)
+        sent = request.texts
+        if self.model == QWEN and purpose == "query":
+            sent = [QUERY_INSTRUCTION + text for text in sent]
+        try:
+            response = await self._client.post(
+                self._url,
+                headers=self._headers,
+                json={"model": CLOUDFLARE_MODELS[self.model], "input": sent},
+                # Someone waits for a search; without an answer it falls back to words.
+                timeout=3.0 if purpose == "query" else 30.0,
+                follow_redirects=False,
+            )
+            if response.status_code in (401, 403):
+                raise EmbeddingRefused("The embedding provider refused the token")
+            response.raise_for_status()
+            rows = _CloudflareReply.model_validate_json(response.content).data
+        except (httpx2.HTTPError, ValidationError):
+            raise EmbeddingUnavailable("The embedding provider is unavailable") from None
+        vectors = {row.index: row.embedding for row in rows}
+        if len(rows) != len(sent) or vectors.keys() != set(range(len(sent))):
+            raise EmbeddingUnavailable("The embedding provider returned an unexpected batch")
+        return EmbedResult(
+            model=self.model,
+            vectors=[vectors[index] for index in range(len(sent))],
+            # The reply carries no token count, so usage shows an estimate.
+            input_tokens=sum(max(1, len(text.encode()) // 3) for text in sent),
+        )
+
+
+class HostedSource(Protocol):
+    async def find(self, ctx: TenantContext) -> tuple[UUID, Embedder] | None: ...
+
+    async def reject(self, ctx: TenantContext, account_id: UUID) -> None: ...
+
+
+class EmbeddingGateway:
+    """Embed for a tenant with the account they connected, else with the local process.
+
+    Local inference is recorded at zero cost without creating a provider account.
+    """
+
+    def __init__(
+        self,
+        encoder: Embedder | None,
+        usage: UsageStore,
+        clock: Clock,
+        hosted: HostedSource | None = None,
+    ) -> None:
         self._encoder = encoder
+        self._hosted = hosted
         self._usage = usage
         self._clock = clock
 
@@ -113,19 +206,28 @@ class EmbeddingGateway:
     ) -> list[Embedding]:
         if not texts:
             return []
+        chosen = None if self._hosted is None else await self._hosted.find(ctx)
+        account, encoder = chosen or (LOCAL_EMBEDDINGS_ACCOUNT, self._encoder)
+        if encoder is None:
+            raise EmbeddingNotConfigured("No embedding model is configured")
         started = self._clock.now()
-        result = await self._encoder.embed(texts, purpose=purpose)
+        try:
+            result = await encoder.embed(texts, purpose=purpose)
+        except EmbeddingRefused:
+            assert self._hosted is not None
+            await self._hosted.reject(ctx, account)
+            raise
         await self._usage.record(
             ctx,
             UsageEntry(
                 ts=started,
-                account_id=LOCAL_EMBEDDINGS_ACCOUNT,
-                account_kind="instance",
+                account_id=account,
+                account_kind="instance" if chosen is None else "user",
                 model=result.model,
                 outcome="ok",
                 input_tokens=result.input_tokens,
-                cost=Decimal(0),
-                currency="usd",
+                cost=Decimal(0) if chosen is None else None,
+                currency="usd" if chosen is None else None,
                 scope_id=scope_id,
                 latency_ms=max(0, int((self._clock.now() - started).total_seconds() * 1000)),
             ),

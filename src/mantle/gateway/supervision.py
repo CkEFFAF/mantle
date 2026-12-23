@@ -239,7 +239,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         context_source,
         bot_store,
         clock,
-        None if app.state.embedder is None else embed_query,
+        None if app.state.embedding_model is None else embed_query,
         grants=grants,
         shared_memory=shared_memory,
     )
@@ -277,7 +277,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         tasks=tasks,
         clock=clock,
         ids=ids,
-        embed_query=None if app.state.embedder is None else embed_query,
+        embed_query=None if app.state.embedding_model is None else embed_query,
         context_recall=context_recall,
         sensitive_recall=recall_service.legacy_pending,
         workspaces=memory_settings,
@@ -647,7 +647,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         if handle.skill_note:
             tool_tokens += estimator.count(handle.skill_note.content)
         embedding = None
-        if app.state.embedder is not None and query.strip():
+        if app.state.embedding_model is not None and query.strip():
             embedding = await embed_query(ctx, query[:2000])
         selected_scope = task.scope_id or ""
         # A routed message is its own task. A request the app composed also has a brief, which the
@@ -979,7 +979,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             conversations,
             traces,
             clock,
-            None if app.state.embedder is None else embed_query,
+            None if app.state.embedding_model is None else embed_query,
             reader,
         ).prepare
         if app.state.local_background_models

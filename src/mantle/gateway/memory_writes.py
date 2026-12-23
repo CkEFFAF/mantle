@@ -61,7 +61,7 @@ def register_memory_writer(app: FastAPI, database: Database, worker: Worker, clo
         raise ModelUnavailable
 
     async def embed(ctx: TenantContext, summary: str) -> Embedding | None:
-        if app.state.embedder is None:
+        if app.state.embedding_model is None:
             return None
         return await query_embedding(router, ctx, summary)
 

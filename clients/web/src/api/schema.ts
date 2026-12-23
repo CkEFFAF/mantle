@@ -10062,7 +10062,7 @@ export interface components {
         /** @enum {string} */
         ActorVia: "session" | "pat" | "device" | "agent" | "internal";
         /** @enum {string} */
-        Adapter: "openai_compat" | "openai" | "deepseek" | "opencode_go" | "anthropic";
+        Adapter: "openai_compat" | "openai" | "deepseek" | "opencode_go" | "anthropic" | "cloudflare";
         /** AddCase */
         AddCase: {
             /**
@@ -10492,6 +10492,8 @@ export interface components {
              * @enum {string}
              */
             source: "chosen" | "device" | "hosted" | "none";
+            /** Waiting */
+            waiting?: number | null;
         };
         /** BacklinksReply */
         BacklinksReply: {
@@ -11483,6 +11485,8 @@ export interface components {
         };
         /** @enum {string} */
         ChapterStatus: "outline" | "queued" | "writing" | "draft" | "final";
+        /** @enum {string} */
+        ChatAdapter: "openai_compat" | "openai" | "deepseek" | "opencode_go" | "anthropic";
         /**
          * ChatWorkReply
          * @description What a bot is doing in the chat, and the messages it has not read yet (0017 §5).
@@ -12158,7 +12162,7 @@ export interface components {
         };
         /** CreateInstanceAccount */
         CreateInstanceAccount: {
-            adapter: components["schemas"]["Adapter"];
+            adapter: components["schemas"]["ChatAdapter"];
             allowed?: components["schemas"]["Allowed"];
             /** Base Url */
             base_url?: string | null;

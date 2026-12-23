@@ -318,7 +318,9 @@ class _RefPayload(_UserPayload):
 
 class _ProviderPayload(_UserPayload):
     account_id: UUID
-    adapter: Literal["openai_compat", "openai", "deepseek", "opencode_go", "anthropic"]
+    adapter: Literal[
+        "openai_compat", "openai", "deepseek", "opencode_go", "anthropic", "cloudflare"
+    ]
 
 
 class _BotPayload(_UserPayload):

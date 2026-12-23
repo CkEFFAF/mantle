@@ -197,8 +197,12 @@ async def test_topic_closure_is_atomic_idempotent_and_private(episode_world: Wor
     assert (await world.store.evidence(ALICE, first.id))[0].text == "比较嵌入模型。"
     assert not await world.store.evidence(BOB, first.id)
     vector = Embedding(QWEN, (1.0,) + (0.0,) * 1023)
+    assert await world.store.waiting_embeddings(ALICE, QWEN) == 2
     assert not await world.store.store_embedding(BOB, first.id, vector, world.clock.now())
     assert await world.store.store_embedding(ALICE, first.id, vector, world.clock.now())
+    assert await world.store.waiting_embeddings(ALICE, QWEN) == 1
+    assert await world.store.waiting_embeddings(ALICE, "BAAI/bge-m3") == 2
+    assert await world.store.waiting_embeddings(BOB, QWEN) == 0
 
 
 @pytest.mark.parametrize(

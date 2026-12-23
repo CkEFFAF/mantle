@@ -17,7 +17,13 @@ from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import GLOBAL_OWNER_ID, TenantContext
 from mantle.core.trust import origin
-from mantle.models.embedding import DIMENSIONS, QWEN, EmbeddingGateway, EmbedResult
+from mantle.models.embedding import (
+    DIMENSIONS,
+    QWEN,
+    EmbeddingGateway,
+    EmbeddingUnavailable,
+    EmbedResult,
+)
 from mantle.ops.jobs import Worker
 from mantle.substrate.context_protocol import ContextSearch
 from mantle.substrate.context_source import PostgresContextSource
@@ -580,6 +586,31 @@ async def test_memory_writes_queue_local_embeddings_in_the_same_transaction(
         assert await worker.run_once() == 1
         assert sent[-1] == "Revised fixture"
         assert await worker.run_once() == 0
+
+        # An outage makes the job wait; it keeps its attempts and asks the loop to rest.
+        await memory.update(WRITER, draft.id, MemoryChanges(content="Third"), 2, clock.now())
+        rests = []
+        waiting = Worker(queue, clock)
+
+        class Down:
+            model = QWEN
+
+            async def embed(self, texts, *, purpose="document"):
+                raise EmbeddingUnavailable("fixture")
+
+        register_memory_embeddings(
+            waiting,
+            memory_db,
+            EmbeddingGateway(Down(), usage, clock),
+            clock,
+            lambda: rests.append(1),
+        )
+        for _ in range(12):
+            assert await waiting.run_once() == 1
+            assert await waiting.run_once() == 0
+            clock.advance(timedelta(minutes=1, seconds=1))
+        assert len(rests) == 12
+        assert await worker.run_once() == 1 and sent[-1] == "Third"
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             conn.execute(

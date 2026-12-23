@@ -234,15 +234,17 @@ async def _exercise_hosted_setting(
             waiting = await owner.get(BACKGROUND_STATUS)
             assert waiting.headers["Cache-Control"] == "no-store"
             assert waiting.json() == [
-                {"profile": name, "source": "none", "problem": None}
-                for name in ("distill", "summarize")
+                {"profile": name, "source": "none", "problem": None, "waiting": left}
+                for name, left in (("embed", 0), ("distill", None), ("summarize", None))
             ]
             active = await owner.put(HOSTED_SETTING, json=enabled, headers=headers)
             assert active.status_code == 200, active.text
             assert active.json()["selection"] == binding
-            assert {row["source"] for row in (await owner.get(BACKGROUND_STATUS)).json()} == {
-                "hosted"
-            }
+            assert [row["source"] for row in (await owner.get(BACKGROUND_STATUS)).json()] == [
+                "none",
+                "hosted",
+                "hosted",
+            ]
             conversation = await owner.post(
                 "/v1/conversations", json={"title": "Hosted summary"}, headers=headers
             )

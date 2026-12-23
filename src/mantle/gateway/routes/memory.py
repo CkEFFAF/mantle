@@ -481,7 +481,7 @@ async def recall(
                 query = bounded_recall(query, boundary)
             except MemoryNotFound as error:
                 _fail(error)
-    if request.app.state.embedder is not None:
+    if request.app.state.embedding_model is not None:
         vector = await query_embedding(await model_router(request), tenant, query.text)
         query = replace(query, embedding=vector)
     hits = await store.recall(tenant, query, _now(request))

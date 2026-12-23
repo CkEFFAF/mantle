@@ -3,18 +3,34 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Annotated, Literal, NoReturn
+from typing import Annotated, Literal, NoReturn, Self
 from uuid import UUID
 
 import httpx2
 from fastapi import APIRouter, Depends, FastAPI, Path, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, JsonValue, SecretStr, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    JsonValue,
+    SecretStr,
+    StringConstraints,
+    model_validator,
+)
 
 from mantle.auth.credential_cipher import CredentialCipher
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.models.adapters import Adapter as ProviderAdapter
 from mantle.models.adapters import adapter_for
+from mantle.models.embedding import (
+    CLOUDFLARE_URL,
+    QWEN,
+    CloudflareEmbedder,
+    EmbeddingRefused,
+    EmbeddingUnavailable,
+)
 from mantle.models.hosted_completion import HostedPricing, is_hosted_snapshot
 from mantle.models.protocol import ProviderAuthError, ProviderError
 from mantle.substrate.events import PostgresEventLog
@@ -28,6 +44,7 @@ from mantle.substrate.providers_protocol import (
     AccountStatus,
     Adapter,
     CatalogModel,
+    ChatAdapter,
     ProviderAccount,
     SealedSecret,
     mask,
@@ -59,6 +76,14 @@ Credential = Annotated[SecretStr, Field(min_length=8, max_length=512)]
 ModelName = Annotated[str, Path(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:/@-]+$")]
 
 
+def _url(value: HttpUrl | None) -> str | None:
+    return None if value is None else str(value).rstrip("/")
+
+
+def _embeds(base_url: str | None) -> bool:
+    return base_url is not None and CLOUDFLARE_URL.fullmatch(base_url) is not None
+
+
 class Allowed(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -88,6 +113,12 @@ class CreateAccount(BaseModel):
     allowed: Restrictions = Field(default_factory=Restrictions)
     note: Note = ""
 
+    @model_validator(mode="after")
+    def _cloudflare_address(self) -> Self:
+        if self.adapter == "cloudflare" and not _embeds(_url(self.base_url)):
+            raise ValueError("A Cloudflare account needs its Workers AI address")
+        return self
+
 
 class UpdateAccount(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -103,7 +134,7 @@ class UpdateAccount(BaseModel):
 class CreateInstanceAccount(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    adapter: Adapter
+    adapter: ChatAdapter
     label: Label
     base_url: HttpUrl | None = None
     credential: Credential
@@ -207,10 +238,6 @@ def _seal(request: Request, account_id: UUID, credential: SecretStr) -> tuple[Se
     return SealedSecret(sealed.ciphertext, sealed.key_id), mask(value)
 
 
-def _url(value: HttpUrl | None) -> str | None:
-    return None if value is None else str(value).rstrip("/")
-
-
 async def stores(request: Request) -> tuple[PostgresProviderStore, PostgresInstanceProviderStore]:
     database = await identity_database(request)
     clock: Clock = request.app.state.provider_clock
@@ -284,6 +311,14 @@ async def update_provider(
     principal: RecentPrincipal,
     found: Stores,
 ) -> AccountReply:
+    if body.base_url is not None and not _embeds(_url(body.base_url)):
+        current = await found[0].get(principal.tenant(), account_id)
+        if current is not None and current.adapter == "cloudflare":
+            raise MantleError(
+                ErrorCode.VALIDATION_FAILED,
+                "A Cloudflare account needs its Workers AI address",
+                status_code=422,
+            )
     secret, hint = (
         (None, None) if body.credential is None else _seal(request, account_id, body.credential)
     )
@@ -333,8 +368,28 @@ async def account_adapter(
         yield adapter_for(account.adapter, account.base_url, key, client)
 
 
+async def _probe_embeddings(
+    request: Request, account: ProviderAccount, sealed: SealedSecret
+) -> CheckReply:
+    """Embed one fixed word: it proves the address, the token and the model together."""
+    key = _cipher(request).decrypt(account.id, sealed.ciphertext, sealed.kid).decode()
+    state = request.app.state
+    try:
+        model = CloudflareEmbedder(
+            account.base_url or "", key, state.embedding_http, state.embedding_model or QWEN
+        )
+        await model.embed(["Mantle"])
+    except EmbeddingRefused:
+        return CheckReply(status="invalid", models=[])
+    except EmbeddingUnavailable:
+        return CheckReply(status="unreachable", models=[])
+    return CheckReply(status="ok", models=[model.model])
+
+
 async def _probe(request: Request, account: ProviderAccount, sealed: SealedSecret) -> CheckReply:
     """List the account's models; the answer decides the account status."""
+    if account.adapter == "cloudflare":
+        return await _probe_embeddings(request, account, sealed)
     try:
         async with account_adapter(request.app, account, sealed) as adapter:
             names = await adapter.list_models()
@@ -411,7 +466,7 @@ async def toggle_model(
     responses=_ERRORS,
 )
 async def save_catalog_model(
-    adapter: Adapter,
+    adapter: ChatAdapter,
     model: ModelName,
     body: CatalogCapabilities,
     request: Request,

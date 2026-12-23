@@ -1,5 +1,5 @@
 import {
-  accountEdit, accountValid, cloudUrl, limitEdit, modelClient, modelValid,
+  accountEdit, accountId, accountValid, cloudUrl, limitEdit, modelClient, modelValid,
   monthlyLimits, problem, providers, simpleRoute, statusText, uuid,
 } from './model-accounts.js';
 
@@ -204,7 +204,20 @@ export function mountModels(ctx) {
       };
       return `<div class="v6u"><i class="chico">${ic(icon,16)}</i><div><b>${name}</b><small class="${lost||state?.[1]?'bad':'muted'}">${lost?'所选模型已停用或移除，请重新选择。':state?.[0]||hint}</small></div><div class="v6pick">${pick(0,!profiles?'读取失败':!plain?'高级路由（多个模型或带条件）':!options.length?'没有可用模型':behind?'只用设备上的本地模型':'自动选择')}
         ${slots.length?pick(1,'不设备用'):''}</div></div>`;
-    }).join('')+'</div>';
+    }).join('')+search()+'</div>';
+  }
+  // Finding past conversations by meaning. Without a model, search still matches words.
+  function search() {
+    const state = states.find(s => s.profile === 'embed');
+    if (!state) return '';
+    const cards = cloudCards(), at = cards.findIndex(a => a.adapter === 'cloudflare' && a.kind !== 'instance');
+    const broken = cards[at]?.id && cards[at].status === 'invalid';
+    const text = broken ? '已暂停：令牌无效，请换一个新的' :
+      state.source === 'none' ? '未开启，现在只按关键词查找过去的对话' :
+      state.waiting ? '正在建立索引，还有 '+state.waiting+' 段对话' : '按意思查找过去的对话和记忆，索引已完成';
+    return `<div class="v6u"><i class="chico">${ic('searchS',16)}</i><div><b>语义搜索</b><small class="${broken?'bad':'muted'}">${text}</small></div>
+      <div class="v6pick">${at<0 || state.source==='device' ? '<span class="small muted">由服务器本地完成</span>' :
+        `<button type="button" class="btn sm2" data-model="search">${cards[at].id?'Cloudflare 设置':'接入 Cloudflare（免费额度）'}</button>`}</div></div>`;
   }
   async function setUse(select) {
     const key = select.dataset.use, slot = Number(select.dataset.slot);
@@ -236,18 +249,18 @@ export function mountModels(ctx) {
     const state = a.status === 'ok' ? 'on' : ['invalid','unreachable'].includes(a.status) ? 'bad' : '';
     const url = cloudUrl(a.base_url || providers[a.adapter][3]);
     if (!a.id) return `<div class="v6card new" data-card="${index}" role="button" tabindex="0" aria-label="配置 ${esc(a.label)}">
-      <span class="v6logo ${tone}">${logo}</span><div><b>${esc(a.label)}</b><small class="muted">${esc(url.replace('https://','') || '自填 HTTPS 地址')}</small></div>${ic('plus',15)}</div>`;
-    const note = quota(a);
+      <span class="v6logo ${tone}">${logo}</span><div><b>${esc(a.label)}</b><small class="muted">${a.adapter==='cloudflare'?'按意思查找过去的对话':esc(url.replace('https://','') || '自填 HTTPS 地址')}</small></div>${ic('plus',15)}</div>`;
+    const note = quota(a), cf = a.adapter === 'cloudflare';
     const monthly = monthlyLimits(limits,a.id);
     const spend = monthly.length===1 && monthly[0].spent != null ?
       '本月 '+monthly[0].spent+' '+monthly[0].unit.toUpperCase() : '';
     return `<div class="v6card on ${state==='bad'?'err':''}" data-card="${index}" role="button" tabindex="0">
       <div class="v6h"><span class="v6logo ${tone}">${logo}</span><b>${esc(a.label)}</b>
       <span class="v6st ${state}"><i></i>${statusText[a.status]}</span></div>
-      <dl class="v6kv"><dt>Base URL</dt><dd>${esc(url || '地址已隐藏')}</dd>
-      <dt>API Key</dt><dd class="mono">${esc(shownHint(a.masked_hint))}</dd>
-        <dt>模型</dt><dd>${models.filter(m=>m.enabled).length} / ${models.length} 个启用</dd>
-        <dt>用途</dt><dd>${esc(inUse(a).map(key => purposes.find(p => p[0] === key)?.[2] || key).join('、') || (profiles?'未指定路由':'暂无数据'))}</dd></dl>
+      <dl class="v6kv"><dt>${cf?'Account ID':'Base URL'}</dt><dd>${esc((cf?accountId(url):url) || '地址已隐藏')}</dd>
+      <dt>${cf?'API 令牌':'API Key'}</dt><dd class="mono">${esc(shownHint(a.masked_hint))}</dd>
+        <dt>模型</dt><dd>${cf?'Qwen3 向量模型':models.filter(m=>m.enabled).length+' / '+models.length+' 个启用'}</dd>
+        <dt>用途</dt><dd>${cf?'语义搜索':esc(inUse(a).map(key => purposes.find(p => p[0] === key)?.[2] || key).join('、') || (profiles?'未指定路由':'暂无数据'))}</dd></dl>
       ${note}
       <div class="v6f"><span class="small muted">${esc(a.kind==='instance'?'实例共享 · 只读':spend)}</span>
         <span class="v6who">${ownBots(a).slice(0,4).map(b=>av(live.keyOf[b.id],true)).join('')}</span>
@@ -330,6 +343,7 @@ export function mountModels(ctx) {
     const names = result.models.filter(m => typeof m==='string' && /^[a-zA-Z0-9@_.:/-]{1,128}$/.test(m));
     probes.set(a.id,[...new Set(names)]);
     a.status = result.status;
+    if (a.status==='ok' && a.adapter==='cloudflare') return '连接正常，过去的对话会在后台建立索引。';
     return a.status==='ok' ? '连接正常，供应商返回 '+names.length+' 个模型。' : statusText[a.status]+'，请核对配置。';
   }
   async function exclusive(fn) {
@@ -345,7 +359,7 @@ export function mountModels(ctx) {
     }
   }
   function configure(a, anchor) {
-    const own = a.kind !== 'instance', existing = !!a.id;
+    const own = a.kind !== 'instance', existing = !!a.id, cf = a.adapter === 'cloudflare';
     const disabled = own ? '' : 'disabled';
     const url = cloudUrl(a.base_url);
     const monthly = monthlyLimits(limits,a.id);
@@ -356,20 +370,23 @@ export function mountModels(ctx) {
     const el = showDrawer(anchor,title,
       pending('类型',providers[a.adapter][0]) +
       `<label class="v5f"><span>名称</span><input name="label" class="field" value="${esc(a.label)}" autocomplete="off" ${disabled}></label>
-       <label class="v5f"><span>Base URL</span><input name="endpoint" type="url" class="field" value="${esc(url)}" placeholder="${esc(providers[a.adapter][3] || 'https://…/v1')}" autocomplete="off" ${disabled}>
-       <small class="muted">${a.base_url&&!url?'原地址已隐藏。更改地址须重新输入密钥。':a.adapter==='openai_compat'?'填写服务商提供的 HTTPS 地址。':'留空使用官方默认地址。'}</small></label>
-       ${own?`<label class="v5f"><span>API Key</span><input name="apiKey" class="field" type="password" autocomplete="new-password" placeholder="${existing?'已配置，留空保持原值':'粘贴 API Key'}"><small class="muted">密钥由网关加密保存。更换地址时须重新输入。</small></label>`:
+       ${cf?`<label class="v5f"><span>Account ID</span><input name="endpoint" class="field mono" value="${esc(accountId(url))}" maxlength="64" autocomplete="off" spellcheck="false" placeholder="32 位字母和数字">
+       <small class="muted">在 Cloudflare 的 Workers AI 页面点「Use REST API」，可以创建令牌并复制 Account ID。</small></label>
+       <p class="small muted">记忆、对话摘要和搜索内容会发给 Cloudflare 计算向量。它承诺不保留、不用于训练。连接不上时自动改用关键词查找。</p>`:
+       `<label class="v5f"><span>Base URL</span><input name="endpoint" type="url" class="field" value="${esc(url)}" placeholder="${esc(providers[a.adapter][3] || 'https://…/v1')}" autocomplete="off" ${disabled}>
+       <small class="muted">${a.base_url&&!url?'原地址已隐藏。更改地址须重新输入密钥。':a.adapter==='openai_compat'?'填写服务商提供的 HTTPS 地址。':'留空使用官方默认地址。'}</small></label>`}
+       ${own?`<label class="v5f"><span>${cf?'API 令牌':'API Key'}</span><input name="apiKey" class="field" type="password" autocomplete="new-password" placeholder="${existing?'已配置，留空保持原值':cf?'粘贴 API 令牌':'粘贴 API Key'}"><small class="muted">密钥由网关加密保存。更换地址时须重新输入。</small></label>`:
           '<span class="small muted">实例共享账号。连接由管理员管理，模型开关只影响自己。</span>'}
-       ${limit?`<label class="v5f"><span>月度上限 · ${limit.unit.toUpperCase()}</span><input class="field" name="amount" inputmode="decimal" value="${esc(limit.amount)}"><small class="muted">达到上限时${actions[limit.action] || '沿用现有规则'}</small></label>`:
+       ${cf?'':limit?`<label class="v5f"><span>月度上限 · ${limit.unit.toUpperCase()}</span><input class="field" name="amount" inputmode="decimal" value="${esc(limit.amount)}"><small class="muted">达到上限时${actions[limit.action] || '沿用现有规则'}</small></label>`:
           pending('月度上限',!limits?'读取失败':monthly.length?'在用量中管理':'未设单独上限')}
        ${a.adapter==='deepseek'?`<div class="v5f"><span>计价时段</span>${meter||'<p class="small muted v6phase">网关计价</p>'}</div>`:''}
        ${a.adapter==='opencode_go'?`<div class="v5f"><span>额度</span>${meter||'<p class="small muted v6phase">暂无额度数据</p>'}</div>`:''}
        <label class="v5f"><span>备注（可选）</span><textarea name="note" class="kta" rows="2" maxlength="500" ${disabled} placeholder="例如：实验室共用，月底结算">${esc(a.note||'')}</textarea></label>
-       ${existing?`${own?`<div class="v6btns">${button('test',ic('play',13)+' 测试连接')}${button('list',ic('upload',13)+' 获取模型列表')}</div>`:''}
-       <div class="v6mh"><b class="small">管理模型</b><label class="ksearch">${ic('searchS',12)}<input name="filter" type="search" placeholder="搜索模型 ID 或名称"></label></div>
+       ${existing?`${own?`<div class="v6btns">${button('test',ic('play',13)+' 测试连接')}${cf?'':button('list',ic('upload',13)+' 获取模型列表')}</div>`:''}
+       <div ${cf?'hidden':''}><div class="v6mh"><b class="small">管理模型</b><label class="ksearch">${ic('searchS',12)}<input name="filter" type="search" placeholder="搜索模型 ID 或名称"></label></div>
        <div class="v6ms"></div><div data-register-form></div>
-       <div class="v5f"><span>谁在用</span><div class="v5tags">${ownBots(a).map(b=>`<span class="pill2">${esc(b.name)}</span>`).join('') || '<span class="small muted">暂无直接绑定的 Bot</span>'}</div></div>`:
-         '<small class="muted">保存后将由网关测试连接并读取模型列表。</small>'}
+       <div class="v5f"><span>谁在用</span><div class="v5tags">${ownBots(a).map(b=>`<span class="pill2">${esc(b.name)}</span>`).join('') || '<span class="small muted">暂无直接绑定的 Bot</span>'}</div></div></div>`:
+         `<small class="muted">保存后将由网关测试连接${cf?'':'并读取模型列表'}。</small>`}
        <div class="v5f" data-confirm hidden>
          <label class="v5f"><span>请验证身份 · 账号密码</span><input class="field" type="password" name="proof" autocomplete="current-password" disabled></label>
          <button type="button" data-model="factor" class="link small">使用验证码或恢复码</button>
@@ -520,7 +537,7 @@ export function mountModels(ctx) {
       if (action==='save' || action==='revoke') void exclusive(()=>apply(action));
       if (existing && own && ['test','list'].includes(action)) void exclusive(async () => {
         if (edits().body || edits().error) return say('请先保存连接配置，再测试或获取列表。');
-        say('正在读取供应商模型…');
+        say(cf ? '正在测试连接…' : '正在读取供应商模型…');
         say(await probe(a));
         list();
         render();
@@ -558,6 +575,7 @@ export function mountModels(ctx) {
       return render();
     }
     if (action==='add') return configure(presets.find(p=>p.adapter==='openai_compat'),e.target.closest('button'));
+    if (action==='search') return configure(cloudCards().find(a=>a.adapter==='cloudflare' && a.kind!=='instance'),e.target.closest('button'));
     if (!anchor) return;
     const row = (tab==='local' ? local : cloudCards())[Number(anchor.dataset.card)];
     if (!row) return;

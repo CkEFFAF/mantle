@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from http import HTTPStatus
 
+import httpx2
 import uvicorn
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -213,6 +214,7 @@ def create_app(
             running = getattr(app.state, "supervisor", None)
             if running is not None:
                 await running.shutdown()
+            await app.state.embedding_http.aclose()
             await databases.close()
 
     app = FastAPI(
@@ -231,6 +233,10 @@ def create_app(
     app.state.approval_seconds = config.approval_seconds
     app.state.local_model_url = config.local_model_url
     app.state.local_model = config.local_model
+    # Reused between searches, because a new TLS connection costs as much as the answer.
+    app.state.embedding_http = httpx2.AsyncClient(
+        trust_env=False, limits=httpx2.Limits(max_connections=8, keepalive_expiry=120)
+    )
     app.state.embedder = (
         LocalEmbedder(config.embedding_socket, config.embedding_model)
         if "m3" in config.features and config.embedding_socket is not None

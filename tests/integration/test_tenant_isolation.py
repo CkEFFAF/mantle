@@ -253,7 +253,15 @@ TENANT_MEMORY_QUERIES = {"PostgresMemoryPolicyStore.get", "PostgresMemoryPolicyS
 }
 TENANT_EPISODE_QUERIES = {
     f"PostgresEpisodeStore.{name}"
-    for name in ("batch", "save_batch", "get", "page", "evidence", "store_embedding")
+    for name in (
+        "batch",
+        "save_batch",
+        "get",
+        "page",
+        "evidence",
+        "store_embedding",
+        "waiting_embeddings",
+    )
 }
 TENANT_MEMORY_WRITER_QUERIES = {
     f"PostgresMemoryWriterStore.{name}"

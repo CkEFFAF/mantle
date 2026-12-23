@@ -5,6 +5,7 @@ export const providers = {
   openai: ['OpenAI','AI','teal','https://api.openai.com/v1'],
   anthropic: ['Anthropic','A','amber','https://api.anthropic.com'],
   openai_compat: ['OpenAI 兼容','+','gray',''],
+  cloudflare: ['Cloudflare · 语义搜索','CF','amber',''],
 };
 export const statusText = {unchecked:'未测试', ok:'已接入', invalid:'密钥无效', unreachable:'连接失败'};
 export const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value);
@@ -82,17 +83,24 @@ export function cloudUrl(raw) {
     return url.href.replace(/\/+$/, '');
   } catch { return '' }
 }
+// Cloudflare is asked for by account ID. The gateway accepts no other address for it.
+const workersAi = /^https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/([0-9a-f]{32})\/ai\/v1$/;
+export const accountId = url => workersAi.exec(url || '')?.[1] || '';
 export function accountEdit(a, label, url, secret, note=a.note || '') {
   const existing = !!a.id;
   if (existing && (a.kind !== 'user' || !accountValid(a))) return {error:'仅可配置自己的供应商。'};
   label = label.trim();
   if (!label || [...label].length > 80) return {error:'请填写 1 至 80 个字符的名称。'};
   const credential = secret.trim();
-  const next = url.trim();
+  let next = url.trim();
+  if (a.adapter === 'cloudflare') {
+    if (!/^[0-9a-f]{32}$/i.test(next)) return {error:'Account ID 是 32 位的字母和数字，请从 Workers AI 页面复制。'};
+    next = 'https://api.cloudflare.com/client/v4/accounts/' + next.toLowerCase() + '/ai/v1';
+  }
   const endpoint = cloudUrl(next || providers[a.adapter][3]);
   if (!endpoint) return {error:'请填写不含凭据、查询参数或片段的 HTTPS 地址。'};
   const changing = existing && endpoint !== cloudUrl(a.base_url || providers[a.adapter][3]);
-  if (changing && !credential) return {error:'更换服务地址时请重新输入 API Key，原密钥不会发往新地址。'};
+  if (changing && !credential) return {error:a.adapter === 'cloudflare' ? '更换 Account ID 时请重新输入 API 令牌。' : '更换服务地址时请重新输入 API Key，原密钥不会发往新地址。'};
   if ((!existing || credential) && ([...credential].length < 8 || [...credential].length > 512))
     return {error:'API Key 需要 8 至 512 个字符。'};
   const body = existing ? {version:a.version} : {adapter:a.adapter};

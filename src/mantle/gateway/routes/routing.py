@@ -12,7 +12,10 @@ from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
 from mantle.models.local_completion import LOCAL_BACKGROUND_PROFILES
+from mantle.substrate.database import Database
+from mantle.substrate.episodes import PostgresEpisodeStore
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.providers import PostgresProviderStore
 from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.routing_protocol import ProfileConflict, ProfileNotFound, RoutingProfile
 from mantle.substrate.usage import PostgresUsageStore
@@ -25,6 +28,7 @@ from mantle.substrate.usage_protocol import (
 )
 
 from ..authentication import BrowserPrincipal, identity_database
+from ..hosted_embeddings import can_embed
 from ..model_router import model_router
 
 router = APIRouter(prefix="/v1/routing", tags=["routing"])
@@ -105,9 +109,11 @@ class HostedSettingsReply(BaseModel):
 class BackgroundReply(BaseModel):
     profile: str
     source: Literal["chosen", "device", "hosted", "none"]
-    """Who does this work now; ``none`` means it waits."""
+    """Who does this work now; ``none`` means it waits, or for ``embed`` that search uses words."""
     problem: str | None
     """Why the chosen model could not answer last time."""
+    waiting: int | None = None
+    """For ``embed``: past conversations the semantic index does not cover yet."""
 
 
 def _reply(profile: RoutingProfile) -> ProfileReply:
@@ -160,6 +166,10 @@ def _hosted_reply(
     )
 
 
+def _events(request: Request, database: Database) -> PostgresEventLog:
+    return PostgresEventLog(database, request.app.state.routing_clock)
+
+
 @router.get("/background/status", openapi_extra=_WRITE, responses=_ERRORS)
 async def background_status(
     request: Request, response: Response, principal: BrowserPrincipal
@@ -169,8 +179,18 @@ async def background_status(
     if not request.app.state.local_background_models:
         return []
     ctx = principal.tenant()
+    database = await identity_database(request)
     models = await model_router(request)
-    return [
+    accounts = await PostgresProviderStore(database, _events(request, database)).list_accounts(ctx)
+    source: Literal["chosen", "device", "none"] = "none"
+    if any(map(can_embed, accounts)):
+        source = "chosen"
+    elif request.app.state.embedder is not None:
+        source = "device"
+    episodes = PostgresEpisodeStore(database, _events(request, database))
+    waiting = await episodes.waiting_embeddings(ctx, request.app.state.embedding_model)
+    index = BackgroundReply(profile="embed", source=source, problem=None, waiting=waiting)
+    return [index] + [
         BackgroundReply(profile=name, source=state.source, problem=state.problem)
         for name in sorted(LOCAL_BACKGROUND_PROFILES)
         for state in [await models.background_state(ctx, name)]
