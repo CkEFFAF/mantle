@@ -9,7 +9,7 @@ Routing order (m22 §4.2, 0015 §3):
    finished, a new task continues it.
 2. When the bot has neither an active nor a finished task here, the message starts a new task.
 3. Otherwise a classifier (profile ``classify``) decides between a new topic, steering an
-   active task and following up a finished one. A failure, a timeout (2 s) or confidence
+   active task and following up a finished one. A failure, a timeout (10 s) or confidence
    under 0.75 asks the user if a task is active: the bot posts a choice with the tasks and
    "new task". With nothing active it follows up work that finished recently, else starts anew.
 """
@@ -69,11 +69,12 @@ from .followups import continued_id, latest_of_topic, lineage, lineage_messages
 from .group_chat import find_mentions
 from .handoffs import roster_note
 from .model import Message as ModelMessage
-from .model import ModelCall, ModelCaller, ModelNotConfigured
+from .model import ModelCall, ModelCaller
 from .tasks import TaskService
 
 CONFIDENT = 0.75
-CLASSIFY_TIMEOUT_S = 2.0
+CLASSIFY_TIMEOUT_S = 10.0
+"""Models that think first take 3 to 7 seconds. Giving up sooner would misplace every message."""
 FINISHED_CHOICES = 3
 """Finished tasks a message may follow up without naming one."""
 RECENTLY_FINISHED = timedelta(hours=2)
@@ -1049,30 +1050,15 @@ class Supervisor:
             bot_profiles=bot.model_profiles,
             bot_id=bot.id,
             max_output_tokens=200,
-            response_format="json_object",
             conversation_id=message.conversation_id,
         )
-        calls = [call]
-        if (
-            bot.runtime.get("kind") not in ("acp", "local_agent")
-            or bot.runtime.get("fallback") == "native"
-        ):
-            # Few owners choose a classifier. The model that answers for this bot reads the
-            # message anyway; one that works only on the owner's device keeps it there.
-            calls.append(replace(call, profile="chat"))
 
         async def ask_model() -> str:
-            for last, attempt in ((c is calls[-1], c) for c in calls):
-                try:
-                    reply = ""
-                    async for piece in self._model.stream(ctx, attempt):
-                        if piece.kind == "done" and piece.reply is not None:
-                            reply = piece.reply.content
-                    return reply
-                except ModelNotConfigured:
-                    if last:
-                        raise
-            return ""
+            reply = ""
+            async for piece in self._model.stream(ctx, call):
+                if piece.kind == "done" and piece.reply is not None:
+                    reply = piece.reply.content
+            return reply
 
         try:
             raw = await asyncio.wait_for(ask_model(), CLASSIFY_TIMEOUT_S)

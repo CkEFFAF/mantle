@@ -49,7 +49,6 @@ from mantle.runtime.model import (
     CallRef,
     LocalModelUnavailable,
     ModelCall,
-    ModelNotConfigured,
     ModelPiece,
     ModelReply,
     ModelUnavailable,
@@ -280,8 +279,6 @@ class RouterCaller:
                 type(error).__name__,
                 ", ".join(f"{a.model} {a.outcome}" for a in tried),
             )
-            if isinstance(error, NoRouteAvailable) and not error.attempts:
-                raise ModelNotConfigured from None
             raise ModelUnavailable from None
         except LimitReached:
             raise UsageLimitHit from None

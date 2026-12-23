@@ -11,12 +11,9 @@ class FakeRuntime(RuntimePort):
 
 
 class ScriptedModel:
-    """Answers each call with the next scripted reply; ``None`` means no model answered.
+    """Answers each call with the next scripted reply; ``None`` means no model answered."""
 
-    An exception is raised as it is.
-    """
-
-    def __init__(self, replies: Sequence[ModelReply | None | Exception]) -> None:
+    def __init__(self, replies: Sequence[ModelReply | None]) -> None:
         self._replies = list(replies)
         self.calls: list[ModelCall] = []
 
@@ -27,8 +24,6 @@ class ScriptedModel:
         reply = self._replies.pop(0)
         if reply is None:
             raise ModelUnavailable
-        if isinstance(reply, Exception):
-            raise reply
         for word in reply.content.split(" ") if reply.content else []:
             yield ModelPiece("token", word + " ")
         yield ModelPiece("done", reply=reply)

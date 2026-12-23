@@ -8,7 +8,6 @@ import pytest
 from test_supervisor import ALICE, World, _classified, _reply, _world
 
 from mantle.runtime.followups import MAX_LINEAGE, lineage, lineage_messages, topic_at
-from mantle.runtime.model import ModelNotConfigured
 from mantle.runtime.supervisor import followed_history
 from mantle.substrate.conversations_protocol import Message, MessageDraft, validate_content
 from mantle.substrate.tasks_protocol import CONTINUES, Task, TaskDraft, TaskFilter, Transition
@@ -167,28 +166,3 @@ async def test_topic_at_finds_the_work_running_at_that_time() -> None:
     assert found is not None and found.id == follow.id
     assert await topic_at(world.tasks, ALICE, world.bot_id, chat, before) is None
     assert await topic_at(world.tasks, ALICE, world.bot_id, chat, world.clock.now()) is None
-
-
-@pytest.mark.parametrize(
-    ("runtime", "asked"),
-    [
-        ({"kind": "native"}, ["classify", "chat"]),
-        ({"kind": "local_agent"}, ["classify"]),
-        ({"kind": "local_agent", "fallback": "native"}, ["classify", "chat"]),
-    ],
-)
-async def test_without_a_classifier_the_bots_own_model_decides(
-    runtime: dict[str, str], asked: list[str]
-) -> None:
-    world = await _world([], [ModelNotConfigured(), _classified("new_task", 0.9)], execute=False)
-    await _finish(world, await _task(world, "Draft"))
-    bots = world.supervisor._bots
-    bot = await bots.get(ALICE, world.bot_id)
-    assert bot is not None
-    message = await world.say("Something else")
-    (done,) = await world.supervisor._finished(ALICE, world.conversation, bot, [])
-    decided = await world.supervisor._classify(
-        ALICE, replace(bot, runtime=runtime), message, [], [done]
-    )
-    assert [call.profile for call in world.classifier.calls] == asked
-    assert (decided is not None) == (len(asked) == 2)

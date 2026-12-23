@@ -80,10 +80,6 @@ class ModelUnavailable(RuntimeError):
     """No binding could answer."""
 
 
-class ModelNotConfigured(ModelUnavailable):
-    """The profile has no binding, so nothing was tried."""
-
-
 class LocalModelUnavailable(ModelUnavailable):
     """A background call is waiting for a local model to come online."""
 
