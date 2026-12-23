@@ -121,8 +121,9 @@ async function liveShell() {
 // What runs now, and with it how each bot looks: at work, waiting for you, or resting.
 function taskRows(tasks) {
   S.tasks = tasks.filter(t => ['running', 'queued', 'waiting', 'paused'].includes(t.status)).map(t => ({
+    id: t.id, conv: t.conversation_id, you: t.status === 'waiting' && ['user', 'approval'].includes(t.waiting_on), ask: t.status === 'waiting' && t.waiting_on === 'user',
     by: LIVE.keyOf[t.bot_id] || 'g', ws: spaceOfScope(t.scope_id), title: t.title,
-    st: ({ running: '运行中', queued: '排队', waiting: '等待 · ' + (t.waiting_reason || '等你'), paused: '已暂停' })[t.status], p: Math.round(t.progress?.percent || 0), wait: t.status === 'waiting',
+    st: ({ running: '运行中', queued: '排队', waiting: ({ user: '等你回答', approval: '等你批准' }[t.waiting_on] || '等待') + (t.waiting_reason ? ' · ' + t.waiting_reason.trim().split('\n')[0] : ''), paused: '已暂停' })[t.status], p: Math.round(t.progress?.percent || 0), wait: t.status === 'waiting',
   }));
   const at = {};
   for (const t of tasks) {
@@ -137,7 +138,7 @@ async function liveTasks() {
   if (!Array.isArray(rows)) return;
   taskRows(rows);
   if (was === look()) return;
-  renderTop(); renderSide();
+  renderTop(); renderSide(); desk?.windows.redraw('tasks');
   if (S.asst && S.atab !== 'tasks') for (const el of document.querySelectorAll('#asst .av[data-studio-bot]')) { const st = BOT[el.dataset.studioBot]?.st; el.classList.toggle('run', st === 'run'); el.classList.toggle('wait', st === 'wait') }
   else renderAsst();
 }

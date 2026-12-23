@@ -59,6 +59,8 @@ let noticeWait=null, noticeKit=null;
 const noticeView=()=>noticeWait ??= import('/studio/notices.js?v=__NOTICES_TAG__')
   .then(m=>noticeKit=m.mountNotices({LIVE,S,WS,BOT,API,esc,av,toast,hhmm,convId,sideGo,spaceOfScope,researchId,liveInbox,noticesPaint,closeXm:()=>{ if (S.xmWin) { S.xmWin=null; renderXm() } }}))
   .catch(()=>{noticeWait=null});
+LIVE.taskItems = taskItems;
+document.addEventListener('click',e=>{ const b=e.target.closest?.('[data-task-go]'); if (b) void noticeView().then(()=>noticeKit?noticeKit.task(b.dataset.taskGo):toast('没有打开，请重试')) });
 LIVE.pendHtml = items => !items.length ? '' : noticeKit ? noticeKit.html(items) : uiState('error','没有加载出来，稍后会自动重试');
 async function noticeDetails(context) {
   const revision = ++context.revision;

@@ -1,0 +1,88 @@
+// A task that waits for an answer is not counted as running, and one click leads to its question. Offline (0015 §5.3).
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { fulfillLearningAsset } from './learning-asset.mjs'
+
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
+const id=n=>n.toString(16).padStart(8,'0')+'-0000-4000-8000-000000000123'
+const owner=id(1), prefix='user:'+owner+'/domain:', at='2026-12-22T09:00:00Z'
+const bots=[['研究伙伴','research-partner'],['实验员','lab-runner'],['自建助手','mine']].map(([name,slug],i)=>({name,slug,id:id(i+2),status:'active',
+  projects:[prefix+'research/project:hub'],runtime:{kind:'native'}}))
+const space=(key,num,name)=>({id:id(num),key,title:name,icon:key,scope_id:prefix+key,hub_id:prefix+key+'/project:hub',idx:num,
+  hidden:false,version:1,settings:{},group_id:id(num+20),bot_ids:bots.map(b=>b.id),
+  bots:bots.map((b,i)=>({bot_id:b.id,primary:true,idx:i,pending:0,running:0,automations:0}))})
+const spaces=[space('research',10,'科研'),space('learning',11,'学习'),space('daily',12,'日常')]
+const reason='这里没有实验员，怎么办？\n- 去群聊里试\n- 先不测了', ask={type:'choice',question_id:'question',prompt:reason,answered:null,options:[{id:'o1',label:'去群聊里试'},{id:'o2',label:'先不测了'}]}
+const say=(n,author,content,task)=>({id:id(n),author_kind:author?'bot':'user',author_id:author?.id??owner,content,status:'complete',task_id:task,created_at:at})
+const long=n=>say(n,null,[{type:'text',text:'旧消息 '+n+'\n\n'+'字'.repeat(300)}],null)
+const chat=[...Array.from({length:8},(_,i)=>long(400+i)),say(420,bots[1],[ask],id(204))]
+const task=(n,bot,title,extra)=>({id:id(n),bot_id:bot.id,scope_id:prefix+'research',conversation_id:null,title,progress:{},...extra})
+const fixtures={'/v1/auth/session':{user_id:owner,csrf_token:'fixture'},'/v1/me':{username:'fixture'},'/v1/bots':bots,
+  '/v1/daily/calendar':{events:[],marks:[]},'/v1/duties':{},'/v1/scopes':{items:[],next_cursor:null},
+  '/v1/workspaces':spaces,'/v1/workspaces/bootstrap':spaces,'/v1/notifications':{items:[],next_cursor:null,unread_count:0},'/v1/notifications/tasks':[],
+  '/v1/conversations':[{id:id(50),kind:'direct',bot_ids:[bots[1].id],scope_id:null,title:null,archived_at:null,updated_at:at,created_at:at}],
+  '/v1/tasks':[task(210,bots[0],'读论文',{status:'running',conversation_id:id(30)}),
+    task(204,bots[1],'测试 <img src=x>',{status:'waiting',waiting_on:'user',waiting_reason:reason,conversation_id:id(50)}),
+    task(205,bots[2],'已归档的事',{status:'waiting',waiting_on:'user',waiting_reason:'选哪个？',conversation_id:id(99)}),
+    task(206,bots[2],'等设备',{status:'waiting',waiting_on:'device',waiting_reason:null})]}
+const origin='https://mantle.invalid'
+const files=new Map([['/','index.html'],...['boot.js','app.js','app.css','notices.js','desk.js','desk.css','chat-activity.js','desk-windows.js','chat-asks.js','chat-markdown.js','group-chat.js','group-chat.css'].map(f=>['/studio/'+f,f])])
+const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true}), errors=[], posts=[]
+async function open(viewport) {
+  const page=await (await browser.newContext({offline:true,serviceWorkers:'block',viewport})).newPage()
+  page.setDefaultTimeout(6000)
+  await page.addInitScript(()=>{window.WebSocket=class {send(){} close(){}}})
+  page.on('pageerror',err=>errors.push(err.message))
+  await page.route('**/*',route=>{
+    const req=route.request(),{origin:from,pathname:path}=new URL(req.url())
+    if (from!==origin) return route.abort()
+    const asset=fulfillLearningAsset(route)
+    if (asset) return asset
+    if (files.has(path)) return route.fulfill({body:readFileSync(new URL('../dist/'+files.get(path),import.meta.url)),
+      contentType:path==='/'?'text/html; charset=utf-8':path.endsWith('.css')?'text/css':'application/javascript'})
+    if (req.method()==='POST') posts.push([path,req.postDataJSON()])
+    if (path==='/v1/conversations/'+id(50)+'/messages') return route.fulfill({json:chat})
+    return route.fulfill({json:fixtures[path]??[]})
+  })
+  await page.goto(origin+'/',{waitUntil:'networkidle'})
+  return page
+}
+async function answer(page) {
+  // The question is on the screen and its answers are ready to tap.
+  await page.waitForFunction(m=>{const r=document.querySelector(`#abody [data-m="${m}"]`)?.getBoundingClientRect();const box=document.querySelector('#abody').getBoundingClientRect();return r&&r.top>=box.top&&r.bottom<=box.bottom+1},id(420))
+  const option=page.locator('#askTray').getByRole('button',{name:'先不测了'})
+  await option.waitFor(); await option.click()
+  if (process.env.SHOT) await page.screenshot({path:process.env.SHOT+'-answer.png'})
+  await page.waitForTimeout(200)
+  assert.deepEqual(posts.pop(),['/v1/messages/'+id(420)+'/choose',{option_id:'o2'}])
+}
+try {
+  const page=await open({width:1500,height:920})
+  // Two wait for the owner; the one at work and the one waiting for a device count as running.
+  const chip=page.locator('#top [data-win="tasks"]')
+  assert.deepEqual((await chip.allInnerTexts()).map(t=>t.replace(/\s+/g,' ').trim()),['等你回答 2','进行中 2'])
+  await chip.first().click()
+  const win=page.locator('.dwin,[role=dialog]').filter({hasText:'等你处理'}).first()
+  await win.waitFor()
+  // It opens under the button that was clicked, also as the very first window.
+  const [from,to]=await Promise.all([chip.first().boundingBox(),win.boundingBox()])
+  assert.ok(Math.abs(to.x-from.x)<60&&to.y>from.y,JSON.stringify([from,to]))
+  if (process.env.SHOT) await page.screenshot({path:process.env.SHOT+'-window.png'})
+  assert.match(await win.innerText(),/等你处理[\s\S]*测试 <img src=x>[\s\S]*等你回答 · 这里没有实验员，怎么办？\s*去回答[\s\S]*进行中[\s\S]*读论文/)
+  assert.equal(await win.locator('[data-task-go]').count(),2)
+  // An archived chat says so instead of doing nothing.
+  await win.locator(`[data-task-go="${id(205)}"]`).click()
+  await page.getByText('这个对话不在列表里，可能已归档').waitFor()
+  await win.locator(`[data-task-go="${id(204)}"]`).click()
+  if (process.env.SHOT) { await page.waitForTimeout(600); await page.screenshot({path:process.env.SHOT+'-jump.png'}) }
+  await answer(page)
+
+  const phone=await open({width:390,height:844})
+  await phone.locator('[data-ph-tab="watch"]').click()
+  if (process.env.SHOT) await phone.screenshot({path:process.env.SHOT+'-phone.png'})
+  await phone.locator(`#phpage [data-task-go="${id(204)}"]`).click()
+  await answer(phone)
+  assert.deepEqual(errors,[])
+  console.log('waiting task ok')
+} finally { await browser.close() }

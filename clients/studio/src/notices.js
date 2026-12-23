@@ -18,8 +18,8 @@ export function mountNotices({ LIVE, S, WS, BOT, API, esc, av, toast, hhmm, conv
     const said = (parts.find(s=>[...s].length>7) || parts[0] || '').replace(/[。：:]$/,'');
     return [...said].length>90 ? [...said].slice(0,90).join('')+'…' : said;
   }
-  function noticePlace(id) {
-    for (const ws of Object.keys(WS)) for (const c of WS[ws].convs || []) if (convId(ws,c.id)===id) return [ws,c.id];
+  function noticePlace(id,first=S.ws) {
+    for (const ws of [first,...Object.keys(WS)]) for (const c of WS[ws]?.convs || []) if (convId(ws,c.id)===id) return [ws,c.id];
     return null;
   }
   function taskNotice(item,n,t) {
@@ -33,15 +33,25 @@ export function mountNotices({ LIVE, S, WS, BOT, API, esc, av, toast, hhmm, conv
     return {...base,kind:'ask',k:failed?'没有完成':'等你处理',title:t ? t.title : title,body:(failed && why) || plainWords(t?.text).slice(0,160) || why || '',meta:[chat || t?.conversation_title,at].filter(Boolean).join(' · '),
       acts:[...(go?[[failed?'看对话':'去处理','primary','']]:[]),['知道了','','已标为已读']]};
   }
-  function noticeGo({place:[ws,cid],message,task}) {
+  // From a waiting task to its question, with the answers ready to tap.
+  function taskGo(id) {
+    const t = S.tasks.find(k=>k.id===id), place = t && noticePlace(t.conv,t.ws);
+    if (!place) return toast('这个对话不在列表里，可能已归档');
+    noticeGo({place,task:id,ask:true});
+  }
+  function noticeGo({place:[ws,cid],message,task,ask}) {
     sideGo(ws,cid);
     closeXm();
     // The chat may still be loading; a message folded into a line opens in its window.
     let left = 12;
     const find = () => {
       if (S.ws!==ws || S.conv[ws]!==cid) return;
-      const el = message && document.querySelector('#abody [data-m="'+CSS.escape(message)+'"]');
-      if (el) { el.scrollIntoView({block:'center'}); el.classList.add('flash'); return }
+      if (ask) message = (S.msgs[ws]?.[cid] || []).findLast(m=>m.raw?.task_id===task && m.raw.author_kind==='bot')?.id;
+      const seek = () => message && document.querySelector('#abody [data-m="'+CSS.escape(message)+'"]'), el = seek();
+      const show = () => { const at = seek(); at?.scrollIntoView({block:'center'}); at?.classList.add('flash') };
+      // The answers open under the chat and draw it again, so the question is looked up once more.
+      if (el && ask) { document.querySelector('#abody [data-chat="toask"][data-id="'+CSS.escape(message)+'"]')?.click(); return void setTimeout(show,150) }
+      if (el) return show();
       if (LIVE.acts?.open(task) || !--left) return;
       setTimeout(find,250);
     };
@@ -97,5 +107,5 @@ export function mountNotices({ LIVE, S, WS, BOT, API, esc, av, toast, hhmm, conv
     if (read.length) setTimeout(()=>void noticesRead(read),0);
     return items.filter(n=>!read.includes(n.real));
   }
-  return { html: pendHtml, items: noticeItems, go: noticeGo };
+  return { html: pendHtml, items: noticeItems, go: noticeGo, task: taskGo };
 }

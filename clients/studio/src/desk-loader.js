@@ -1,13 +1,15 @@
 /* 小墨's windows, the resource panel, new workspaces and the user's own panels arrive after the first screen. */
 let deskLoading=null;
 const deskView=()=>deskLoading ??= import('/studio/desk.js?v=__DESK_TAG__').then(m=>{
-  document.head.append(Object.assign(document.createElement('link'),{rel:'stylesheet',href:'/studio/desk.css?v=__DESK_CSS__'}));
+  // A window is placed by its size, so the first one waits for the styles.
+  const css=Object.assign(document.createElement('link'),{rel:'stylesheet',href:'/studio/desk.css?v=__DESK_CSS__'}), styled=new Promise(done=>{css.onload=css.onerror=done});
+  document.head.append(css);
   desk=m.mountDesk({LIVE,S,WS,BOT,PN,PGROUP,PRESETS,MASCOT,API,G,SP,grps,ic,esc,av,uiState,uiAuto,vModal,toast,load,save,render,renderTop:()=>renderTop(),
     renderMain:()=>renderMain(),renderMgmt,openPanel,saveLay,apprCount,infoCount,pendCount,researchId,loadMessages,reloadWorkspaces,workspaceSave,workspaceIcons,syncPanels,send,asks,chatView,
     gpu:{mini:()=>liveGpuMini(),summary:()=>liveGpuSummary(),ready:()=>[...gpuDisplay().groups.values()].some(c=>!c[0].live),bind:()=>liveGpuBind(),repaint:()=>gpuPanels()}});
   resourceView=desk.resources;
   renderXm(); if (LIVE.on) { renderTop(); desk.panels(); resourceView.usage() }
-  return desk;
+  return styled.then(()=>desk);
 }).catch(err=>{deskLoading=null;throw err});
 const deskAct=(name,...args)=>deskView().then(d=>d[name](...args)).catch(()=>toast('没有加载出来，请重试'));
 document.addEventListener('click',e=>{

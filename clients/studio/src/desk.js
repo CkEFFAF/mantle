@@ -230,8 +230,6 @@ export function mountDesk(host) {
     return (seen.map(kind === 'oc' ? goCard : priceCard).join('') || (s?.read ? uiState('empty', '还没有接入账户', { icon: 'chart' }) : uiAuto('正在读取…', { compact: true }))) +
       '<button type="button" class="link small" data-act="mOpen" data-s="models" style="align-self:flex-start">管理账户</button>';
   };
-  const taskItem = k => `<div class="item" style="gap:6px"><div class="top2">${av(k.by, 1)}<b style="flex:1" data-work="${esc(k.title)}" data-by="${k.by}">${esc(k.title)}</b><span class="tag ${k.ws === 'research' ? 'r' : k.ws === 'learning' ? 'l' : 'd'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
-    <span class="small" style="color:var(${k.wait ? '--warn' : '--muted'})">${esc(k.st)}</span>${k.p ? `<div class="bar"><i style="width:${k.p}%"></i></div>` : ''}</div>`;
   const quick = askWindow({ S, WS, BOT, LIVE, API, ic, esc, av, load, save, uiState, loadMessages, chatView, say: send, asks });
   const windows = deskWindows({ ic, esc, load, save }, {
     ag: { title: () => 'Agent 额度', tools: tools('ag'), body: () => quotas?.detail() || uiAuto('正在读取…', { compact: true }) },
@@ -240,7 +238,7 @@ export function mountDesk(host) {
     gpu: { title: () => 'GPU', tools: tools('gpu'),
       body: () => `<div data-resource-gpu>${cards('gpu')}</div>${gpu.ready() ? '' : '<button type="button" class="link small" data-gpu-open style="align-self:flex-start">在面板里看详情</button>'}`, ready() { gpu.bind(); void readPulse() } },
     pending: { title: () => '待处理', body: () => LIVE.pendHtml(S.pending) || uiState('empty', '没有要处理的事', { icon: 'check2', art: 'list', hint: 'Bot 要花钱、改数据或停实验之前，会先在这里问你。' }) },
-    tasks: { title: () => '进行中', body: () => S.tasks.map(taskItem).join('') || uiState('empty', '没有进行中的任务', { icon: 'clock', art: 'time' }) },
+    tasks: { title: () => '任务', body: () => LIVE.taskItems() || uiState('empty', '没有进行中的任务', { icon: 'clock', art: 'time' }) },
     ask: quick.view,
   });
   quick.bind(windows);
@@ -323,8 +321,8 @@ export function mountDesk(host) {
     note() {
       const infos = S.pending.filter(p => p.kind === 'info');
       return head('通知') + `<div class="xm-win-b scroll">${LIVE.pendHtml(infos)}
-        ${S.tasks.length ? '<div class="small muted" style="font-weight:500">进行中</div>' : infos.length ? '' : uiState('empty', '没有新通知', { icon: 'bell', art: 'time' })}
-        ${S.tasks.map(taskItem).join('')}</div>`;
+        ${S.tasks.length || infos.length ? '' : uiState('empty', '没有新通知', { icon: 'bell', art: 'time' })}
+        ${LIVE.taskItems()}</div>`;
     },
     more: () => head('快捷入口') + `<div class="xm-win-b"><div class="quick">${[['chat', '新对话', 'openChat'], ['pen', '记一笔', ''], ['book', '读论文', 'goPaper'], ['chart', '实验看板', 'goExp'], ['cap', '今日复习', 'goLearn'], ['cal', '今天日程', 'goDaily'], ['clock', '进行中', 'openTasks'], ['grid', '全部工具', 'cmdk']]
       .map(([i, l, a]) => `<button ${a ? `data-act="${a}"` : 'data-desk="note"'}>${ic(i, 18)}<span>${l}</span></button>`).join('')}</div>${spot ? '<button class="btn sm2" data-desk="home">让小墨回到右下角</button>' : '<p class="small muted" style="margin:0">按住小墨可以拖到别的地方。</p>'}</div>`,

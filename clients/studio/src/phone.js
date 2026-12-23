@@ -11,10 +11,8 @@ const phHead=(title,tools='')=>`<header class="phhead"><h1>${title}</h1>${tools}
 const phRow=(attr,icon,name,note='')=>`<button ${attr}>${ic(icon,18)}<span><b>${name}</b>${note?`<small>${note}</small>`:''}</span>${ic('caret',14)}</button>`;
 const phPanels=(ws,list)=>WS[ws]&&!WS[ws].hidden?`<h2>${esc(WS[ws].name)}</h2><div class="phrows">${list.map(([p,note])=>phRow(`data-ph-open="${ws}:${p}"`,PN[p][1],PN[p][0],note)).join('')}</div>`:'';
 function phWatch(){
-  const tasks=S.tasks.map(t=>`<div class="item"><div class="top2">${av(t.by,1)}<b data-work="${esc(t.title)}" data-by="${t.by}">${esc(t.title)}</b><span class="tag ${t.ws==='research'?'r':t.ws==='learning'?'l':'d'}">${esc(WS[t.ws]?.name||'工作面')}</span></div>
-    <span class="small" style="color:var(${t.wait?'--warn':'--muted'})">${esc(t.st)}</span>${t.p?`<div class="bar"><i style="width:${t.p}%"></i></div>`:''}</div>`).join('');
   return phHead('观察',`<button class="iconbtn" data-resource-refresh aria-label="刷新" title="刷新">${ic('refresh',17)}</button>`)+
-    `<h2>进行中${S.tasks.length?` <em>${S.tasks.length}</em>`:''}</h2>${tasks||`<p class="phnone">${ic('check',14,2)}现在没有任务在跑</p>`}
+    `<h2>任务</h2>${taskItems()||`<p class="phnone">${ic('check',14,2)}现在没有任务在跑</p>`}
     <div data-side-devices>${LIVE.sideDevices||''}</div>
     <h2>额度</h2><div class="phquota" data-resource-list="acc">${resourceView?.accounts()||uiState('loading','正在读取…',{lines:2})}</div>`+
     phPanels('research',[['exp','指标和曲线'],['queue','排队和正在跑的实验'],['exprec','每次实验的结论'],['report','本周做了什么'],['gpu','显卡占用']]);

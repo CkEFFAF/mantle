@@ -100,7 +100,7 @@ const pendCount = ()=>S.pending.length;
 // Standalone panels can mount the shell without account or GPU services.
 let resourceView = null;
 function renderTop(){
-  const w=WS[S.ws], n=pendCount();
+  const w=WS[S.ws], n=pendCount(), asks=S.tasks.filter(k=>k.ask).length;
   // Learning names the open book; before one is open there is only the workspace.
   if(LIVE.on&&S.ws==='learning') w.title=grps(S.lay.learning).some(g=>g.act==='book')&&LIVE.bookTitle?.()||w.name;
   document.getElementById('top').innerHTML = `
@@ -109,7 +109,7 @@ function renderTop(){
     <button class="chip search" data-act="palette">${ic('search',15)}<span>搜索、打开、运行命令</span><kbd>⌘K</kbd></button>
     <div class="top-right">
       <button class="chip nextchip" data-act="ws" data-ws="daily" hidden></button>
-      ${n?`<button class="chip warn" data-win="pending">${ic('bell',14)}待处理 <b>${n}</b></button>`:''}${S.tasks.length?`<button class="chip" data-win="tasks"><span class="dot-run"></span>进行中 <b>${S.tasks.length}</b></button>`:''}
+      ${n?`<button class="chip warn" data-win="pending">${ic('bell',14)}待处理 <b>${n}</b></button>`:''}${asks?`<button class="chip warn" data-win="tasks">${ic('chat',14)}等你回答 <b>${asks}</b></button>`:''}${running()?`<button class="chip" data-win="tasks"><span class="dot-run"></span>进行中 <b>${running()}</b></button>`:''}
       <span class="toppins">${resourceView?.pins()||''}</span>
       <select id="laySel" class="chip laysel" aria-label="切换布局">${Object.keys(PRESETS[S.ws]).map(n=>`<option ${S.layName[S.ws]===n?'selected':''}>${n}</option>`).join('')}${S.layName[S.ws]==='自定义'?'<option selected>自定义</option>':''}</select>
       <button class="chip" data-act="addPanelTop">${ic('plus',15)}面板</button>
@@ -213,10 +213,18 @@ const labAsk=()=>{const b=LIVE.bots?.find(b=>b.slug==='lab-runner'&&WSB[S.ws]?.i
 const pendBlank=()=>`<div class="abtiles">${[['审批','花钱、改数据、停实验之前','check2'],['审阅','Bot 写好的内容请你过目','pen'],['提问','Bot 拿不准的地方','ask'],['通知','跑完、出错、到期','bell']].map(([n,d,i])=>`<div>${ic(i,16)}<b class="num">0</b><span>${n}</span><small>${d}</small></div>`).join('')}</div>
   <div class="abghost" aria-hidden="true"><span class="av gray sm"></span><i></i><i></i><i></i><u></u><u></u></div><p class="abdone">${ic('check',14,2)}没有需要你处理的事</p>`;
 // Every bot of the workspace has a lane, at work or free.
+// What waits for the owner comes first and leads to the question; it does not count as running.
+const running=()=>S.tasks.filter(k=>!k.you).length;
+function taskItems(){
+  const card=k=>{const go=k.you&&k.conv;return `<${go?`button data-task-go="${k.id}"`:'div'} class="item"><div class="top2">${av(k.by,1).replace(/ data-studio-bot="[^"]*"/,go?'':'$&')}<b style="flex:1" data-work="${esc(k.title)}" data-by="${k.by}">${esc(k.title)}</b><span class="tag ${k.ws==='research'?'r':k.ws==='learning'?'l':'d'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
+      <span class="small" style="color:var(${k.wait?'--warn':'--muted'})">${esc(k.st)}</span>${go?'<span class="link small">去回答</span>':''}${k.p?`<div class="bar"><i style="width:${k.p}%"></i></div>`:''}</${go?'button':'div'}>`};
+  const you=S.tasks.filter(k=>k.you),rest=S.tasks.filter(k=>!k.you),part=(name,list)=>list.length?`<div class="group-h">${name}</div>`+list.map(card).join(''):'';
+  return part('等你处理',you)+part('进行中',rest);
+}
 function taskLanes(){
   const lane=(k,ws)=>`<li>${av(k,1)}<b>${esc(BOT[k].n)}</b><small>${esc(dutyOf(k)||'空闲')}</small><button data-act="conv" data-id="${k}">交给它</button></li>`;
   const free=(WSB[S.ws]||[]).filter(k=>BOT[k]&&!S.tasks.some(t=>t.by===k));
-  return `${S.tasks.length?'':`<div class="abidle">${ghost('time')}<b>现在没有任务在跑</b></div>`}${free.length?`<div class="group-h">空闲的 Bot</div><ul class="ablanes">${free.map(k=>lane(k)).join('')}</ul>`:''}`;
+  return `${running()?'':`<div class="abidle">${ghost('time')}<b>现在没有任务在跑</b></div>`}${free.length?`<div class="group-h">空闲的 Bot</div><ul class="ablanes">${free.map(k=>lane(k)).join('')}</ul>`:''}`;
 }
 function renderAsst(){
   if (LIVE.on) syncDraftRoom();
@@ -247,11 +255,10 @@ function renderAsst(){
       return `<div class="group-h">${esc(WS[ws].name)}${ws===S.ws?' · 当前':''}</div>`+LIVE.pendHtml(items)}).join('')
       :pendBlank()}</div>`;
   } else {
-    body=`<div class="abody scroll">${S.tasks.map(k=>`<div class="item"><div class="top2">${av(k.by,1)}<b style="flex:1" data-work="${esc(k.title)}" data-by="${k.by}">${esc(k.title)}</b><span class="tag ${k.ws==='research'?'r':k.ws==='learning'?'l':'d'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
-      <span class="small" style="color:var(${k.wait?'--warn':'--muted'})">${esc(k.st)}</span>${k.p?`<div class="bar"><i style="width:${k.p}%"></i></div>`:''}</div>`).join('')}${LIVE.on?taskLanes():''}</div>`;
+    body=`<div class="abody scroll">${taskItems()}${LIVE.on?taskLanes():''}</div>`;
   }
   inner.innerHTML=`<div class="asst-head">${av(cid)}<div class="who"><b>${esc(c.name)}</b><span>${esc(c.st)}<i data-quota-of="${esc(cid)}">${resourceView?.badge(cid)||''}</i></span></div>
-      <div class="atabs" role="tablist">${t('chat','对话','chat')}${group?t('people','成员','users','<span class="cnt" data-people-count></span>'):''}${t('pending','待处理','bell',pendCount()?`<span class="badge">${pendCount()}</span>`:'')}${t('tasks','进行中','clock',S.tasks.length?`<span class="cnt">${S.tasks.length}</span>`:'')}</div>
+      <div class="atabs" role="tablist">${t('chat','对话','chat')}${group?t('people','成员','users','<span class="cnt" data-people-count></span>'):''}${t('pending','待处理','bell',pendCount()?`<span class="badge">${pendCount()}</span>`:'')}${t('tasks','进行中','clock',running()?`<span class="cnt">${running()}</span>`:'')}</div>
       <button class="iconbtn sm" data-act="asst" aria-label="收起助手" title="收起">${ic('right',16)}</button></div>${body}`;
   comp.hidden = S.atab!=='chat'; sugs.hidden = S.atab!=='chat' || !!inner.querySelector('.ablank');
   sugs.innerHTML = (LIVE.starters?.[cid]?.map(esc) || SUGS[S.ws]).map(s=>`<button data-act="sug">${s}</button>`).join('');

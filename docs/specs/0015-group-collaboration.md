@@ -183,6 +183,7 @@
 - 任务结束的通知先说结果：标题取 Bot 最后一条回复里第一句有内容的话，不额外调用模型；下面一行是任务标题、所在对话和时间。
 - 等用户处理和没有完成的排在前面，用卡片和操作按钮；已完成的是一个列表，整行可点，点开跳到那条消息并标为已读，另有「全部已读」。跳不到对话时只标为已读。
 - 交接的子任务完成时不发通知，由发起方汇报；说明不用回报的交接没有人汇报，完成时照常通知。失败和等待处理照常通知。正显示在屏幕上的对话里完成的任务自动标为已读；面板全屏盖住对话时不算。
+- 等所有者回答或批准的任务不算「进行中」：顶栏另有「等你回答」数量，任务窗口把它们排在最前，点一下跳到那个问题并展开选项。通知标为已读后仍然保留，直到回答为止。
 - 审批通知与对应的待批请求只显示一份。
 - 通知列表仍不带私人内容。任务标题和回复摘录由 `GET /v1/notifications/tasks` 单独读取：只接受浏览器会话，只含本人未读的任务通知，最多 100 条，摘录最多 600 字，`private, no-store`。读取失败时显示通用的中文说法。
 - 界面在 `notices.js`，有第一条通知时才加载；加载失败时不丢失也不标为已读，下次刷新重试。
@@ -200,7 +201,7 @@
 - 单元：`tests/unit/test_group_chat.py`、`tests/unit/test_followups.py`、`tests/unit/test_local_agent_bots.py`、`tests/unit/test_supervisor.py`。
 - 集成：`test_followups.py`（话题历史、情节、跨租户）、`test_reminder_dispatch.py`、`test_conversations_http.py`（所有者、跨租户、个人令牌）、`test_task_store.py`（完成与作业同事务、只排一次）。
 - 通知：`tests/unit/test_attention.py`、`tests/integration/test_inbox.py`。
-- 浏览器：`clients/studio/e2e/chat-activity.mjs`、`notices.mjs`（标题、跳转、已读、加载失败）、`marks.mjs`（动作图标、选 Bot）、`file-review.mjs`（改动文件、弹窗、选区、@设备），离线数据。
+- 浏览器：`clients/studio/e2e/chat-activity.mjs`、`notices.mjs`（标题、跳转、已读、加载失败）、`waiting-task.mjs`（等你回答的任务，桌面与手机）、`marks.mjs`（动作图标、选 Bot）、`file-review.mjs`（改动文件、弹窗、选区、@设备），离线数据。
 - 改动文件：`tests/unit/test_file_changes.py`、`device/tests/test_changes.py`。
 - 待验收：分类准确率的正式标注集（2026-12-23 用线上模型测 15 句合成消息，两轮全部判对；现有标注集只覆盖进行中的任务）；真实模型与真实本地 Agent 上的完整交接往返、线上旧会话的标识显示。
 
