@@ -255,7 +255,8 @@ function researchArchive() {
       ${v.code_refs?.length ? `<dt>代码</dt><dd><button class="lk" data-code-origin="${v.id}">${ic('code',13)}查看代码引用 · ${v.code_refs.length}</button></dd>` : ''}</dl></div>
       ${recordFold(v)}
       <section class="rruns" data-live-runs>${researchRuns(state,v.id)}</section>` : ''}
-    <section><h3>结论与下一步</h3><p>${esc(idea.conclusion || '还没有结论。')}</p></section></div>`;
+    <section><h3>结论与下一步</h3><p>${esc(idea.conclusion || '还没有结论。')}</p></section>
+    <section class="xbl"><h4>${ic('backlink',14)}关联 · ${esc(v ? idea.slug + '/' + v.slug : idea.slug)}</h4><div data-refs-of="${v ? 'variant:' + v.id : 'idea:' + idea.id}"></div></section></div>`;
   return browseShell('exp',researchTree(),doc,'搜想法、变体、改动、结果');
 }
 WS.research.title = '科研'; WS.research.sub = '论文与实验';

@@ -85,6 +85,7 @@ def main() -> None:
         "research-auto.js",
         "research-stops.js",
         "research-knowledge.js",
+        "research-refs-loader.js",
         "research-audit.js",
         "research-permissions.js",
         "research-candidates.js",
@@ -200,6 +201,12 @@ def main() -> None:
     marks = marks.replace("/*@TOOLS@*/", tools.group())
     (DIST / "marks.js").write_text(marks, encoding="utf-8", newline="\n")
     live = live.replace("__MARKS_TAG__", tag(marks))
+    refs = (ROOT / "src/research-refs.js").read_text(encoding="utf-8")
+    refs = refs.replace("/*@MARKDOWN@*/", (ROOT / "src/markdown.js").read_text(encoding="utf-8"))
+    moving = (ROOT / "src/desk-windows.js").read_text(encoding="utf-8")
+    refs = lean(refs.replace("__KATEX__", KATEX).replace("__WINDOWS_TAG__", tag(moving)))
+    (DIST / "research-refs.js").write_text(refs, encoding="utf-8", newline="\n")
+    live = live.replace("__REFS_TAG__", tag(refs))
     chat_css = (ROOT / "src/group-chat.css").read_text(encoding="utf-8")
     chat_css = re.sub(r"/\*.*?\*/\n?", "", chat_css, flags=re.S)
     markdown = (ROOT / "src/markdown.js").read_text(encoding="utf-8")

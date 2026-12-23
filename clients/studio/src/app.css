@@ -1588,16 +1588,12 @@ ol.mst li.done .mdot{background:var(--ok-soft);color:var(--ok)}
 
 /* Medium windows: narrower side columns first; a middle column that is still narrow stacks its groups. */
 @media (min-width:961px) and (max-width:1320px){.side:not(.rail){width:216px}.asst:not(.closed){width:320px}.atab{min-width:28px;padding:0 5px}}
-/* The top bar is one row; data-fit grows (fitTop) until everything fits. */
+/* The top bar is one row; data-fit lists the steps taken so that everything fits (fitTop). */
 @media (min-width:761px){.top{flex-wrap:nowrap}.top>*,.top-right>*{flex:none}.top .search{flex:0 1 400px;width:auto;min-width:150px;overflow:hidden}.search span{overflow:hidden;text-overflow:ellipsis}.top-right{flex-wrap:nowrap}.top h1{max-width:18em;overflow:hidden;text-overflow:ellipsis}
-.top:not([data-fit="0"]){gap:6px}
-.top:not([data-fit="0"]) .topnav .chip{font-size:0;gap:0}
-.top:not([data-fit="0"],[data-fit="1"]) .q3~.q3{display:none}
-.top:not([data-fit="0"],[data-fit="1"],[data-fit="2"]) .top-right .laysel{width:92px}.top:not([data-fit="0"],[data-fit="1"],[data-fit="2"]) .chip:is(.primary-chip,[data-act=addPanelTop]){font-size:0;gap:0}
-.top:is([data-fit="4"],[data-fit="5"],[data-fit="6"],[data-fit="7"]) .brand{padding-right:4px;border:0}.top:is([data-fit="4"],[data-fit="5"],[data-fit="6"],[data-fit="7"]) :is(.brand b,.search span,.search kbd){display:none}.top:is([data-fit="4"],[data-fit="5"],[data-fit="6"],[data-fit="7"]) .search{flex:none;min-width:0}
-.top:is([data-fit="5"],[data-fit="6"],[data-fit="7"]) :is([data-resource-pin=ds],[data-resource-pin=gpu],.topnav){display:none}
-.top:is([data-fit="6"],[data-fit="7"]) :is(.rpin,.crumb .small){display:none}
-.top[data-fit="7"]>.iconbtn{display:none}.top[data-fit="7"]>.crumb{flex:0 1 auto;min-width:0;overflow:hidden}}
+[data-fit~="1"]{gap:6px}[data-fit~="1"] .topnav .chip,[data-fit~="3"] .chip:is(.primary-chip,[data-act=addPanelTop]){font-size:0;gap:0}
+[data-fit~="3"] .top-right .laysel{width:92px}[data-fit~="4"] .brand{padding-right:4px;border:0}[data-fit~="4"] .search{flex:none;min-width:0}
+[data-fit~="2"] .q3~.q3,[data-fit~="4"] :is(.brand b,.search span,.search kbd),[data-fit~="5"] :is([data-resource-pin=ds],[data-resource-pin=gpu],.topnav),[data-fit~="6"] :is(.rpin,.crumb .small),[data-fit~="7"]>.iconbtn{display:none}
+[data-fit~="7"]>.crumb{flex:0 1 auto;min-width:0;overflow:hidden}}
 .main.tight>.lay{overflow:auto}
 .main.tight .sp.row{flex-direction:column}.main.tight .sp.row>.sh{display:none}
 .main.tight .sp.row>:is(.pa,.pb){flex:none!important;min-height:min(460px,72vh)}

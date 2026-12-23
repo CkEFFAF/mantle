@@ -245,6 +245,20 @@ async function study(state,row,index) {
   } catch { q.items = []; q.error = true }
   finally { q.busy = false; if (active()) libraryPaint() }
 }
+// Without research-refs.js the entry still says what refers to it.
+async function libraryBacklinks(state,row) {
+  row.links = null;
+  try {
+    const operation = 'research.backlinks';
+    const result = await API.post('/v1/research/lookup',{scope:state.scope,operation,kind:row.type,id:row.id});
+    if (!libraryCurrent(state)) return;
+    if (result.operation !== operation || result.scope !== state.scope || !Array.isArray(result.items))
+      throw new Error('links');
+    row.links = result.items.filter(item => researchId(item.id) && libraryTypes.has(item.kind) &&
+      (!item.scope_id || item.scope_id === state.scope));
+  } catch { row.links = false }
+  if (libraryCurrent(state)) libraryPaint();
+}
 function links(state,row) {
   const grouped = new Map();
   for (const item of row.links || []) {
@@ -266,9 +280,10 @@ function links(state,row) {
     `<div class="xblrow"><span class="small muted">${label}</span><div class="lks">${[...items].join('')}</div></div>`).join('');
   const codes = new Set([...((row.text || '').matchAll(/\[\[\s*([DFMC]-\d{1,4})\s*\]\]/g))].map(match => match[1]));
   const mentions = [...state.rows.values()].filter(r => r!==row && codes.has(r.code));
+  // research-refs.js puts the whole list here, both ways; without it the backlinks alone are shown.
   return (mentions.length ? `<section><h3>文内提及</h3><div class="lks">${mentions.map(chip).join('')}</div></section>` : '') +
-    `<section class="xbl"><h4>${ic('backlink',14)}反向链接</h4>${found || (row.links===false ? '<p class="small muted">反向链接读取失败，请刷新重试。</p>' :
-      row.links ? '<p class="small muted">还没有别的条目引用它。</p>' : uiState('loading','正在读取反向链接…',{compact:true}))}${studyHtml(state,row)}</section>`;
+    `<section class="xbl"><h4>${ic('backlink',14)}关联</h4><div data-refs-of="${row.type}:${row.id}">${found || (row.links===false ? '<p class="small muted">反向链接读取失败，请刷新重试。</p>' :
+      row.links ? '<p class="small muted">还没有别的条目引用它。</p>' : uiState('loading','正在读取反向链接…',{compact:true}))}</div>${studyHtml(state,row)}</section>`;
 }
 const seg = (name,rows,value,busy) => `<div class="seg2" role="group" aria-label="${name==='check'?'核验状态':'处理状态'}">${[...rows].map(([key,label]) =>
   `<button aria-pressed="${key===value}" data-library-${name}="${key}" ${busy?'disabled':''}>${label}</button>`).join('')}</div>`;
@@ -359,7 +374,7 @@ function form(state,title,fields,submit,making = '') {
     busy = send.disabled = true; send.textContent = '正在保存…'; fail('');
     try {
       const key = await submit(Object.fromEntries(new FormData(f)));
-      changed = busy = false; el.close(); toast('已保存');
+      changed = busy = false; el.close(); toast('已保存'); LIVE.refsChanged?.();
       if (state.scope===h.liveResearchScope()) await libraryFetch(state.scope,key);
     } catch (error) {
       fail(error.status===409 ? '内容在别处改过了。请复制你的改动，关闭后刷新，再重新编辑。' : error.status===422 ? '请检查标题和长度。' :
@@ -380,7 +395,7 @@ function form(state,title,fields,submit,making = '') {
 const field = (label,control,hint = '') => `<label>${label}${control}${hint?`<span class="small muted">${hint}</span>`:''}</label>`;
 const input = (name,value,max,extra = '') => `<input class="field" name="${name}" maxlength="${max}" value="${esc(value)}" autocomplete="off" ${extra}>`;
 const select = (name,rows,value) => `<select class="field" name="${name}">${[...rows].map(([k,l]) => `<option value="${k}" ${k===value?'selected':''}>${l}</option>`).join('')}</select>`;
-const writer = (label,value,max) => `<div class="edh"><span>${label}<span class="small"> · 支持 Markdown、$公式$、[[F-01]]</span></span><button type="button" class="btn sm2" data-preview aria-pressed="false">预览</button></div>
+const writer = (label,value,max) => `<div class="edh"><span>${label}<span class="small"> · 支持 Markdown、$公式$，输入 [[ 引用条目</span></span><button type="button" class="btn sm2" data-preview aria-pressed="false">预览</button></div>
   <textarea class="cmta" name="text" maxlength="${max}" aria-label="${label}">${esc(value)}</textarea><div class="pv kbmd" hidden></div>`;
 const must = value => { if (!value.trim()) throw {status:422}; return value.trim() };
 
@@ -426,14 +441,16 @@ function findingForm(state,row) {
 function claimForm(state,row) {
   if (row) return void form(state,'核验说明',`<p class="small muted" style="margin:0">${esc(row.title)}</p>` + writer('我们的结果与依据',row.text,4000),
     async v => 'claim:' + (await API.patch('/v1/research/claims/' + row.id,{version:row.version,status:row.status,note:v.text})).id);
+  let papers = [];
   const f = form(state,'新建论文核验',
     field('论文结论',`<textarea class="cmta" name="statement" rows="3" maxlength="1000" required placeholder="论文里的原话，或一句话概括"></textarea>`) +
     `<div class="two">${field('论文',input('paper','',200,'required list="kb-papers" placeholder="选择或填写论文名"') + '<datalist id="kb-papers"></datalist>')}${field('位置',input('anchor','',200,'placeholder="例如：表 2、第 4.3 节"'))}</div>`,
     async v => {
-      const paper = must(v.paper);
-      return 'claim:' + (await API.post('/v1/research/claims',{scope:state.scope,paper_kind:'library',paper_id:paper,statement:must(v.statement),anchor:v.anchor.trim()})).id;
+      // A paper that is here is linked itself, so the reader and the claim lead to each other.
+      const paper = must(v.paper), own = papers.find(p => p.title.slice(0,200)===paper && (!p.scope_id || p.scope_id===state.scope));
+      return 'claim:' + (await API.post('/v1/research/claims',{scope:state.scope,paper_kind:own ? 'record' : 'library',paper_id:own?.id || paper,statement:must(v.statement),anchor:v.anchor.trim()})).id;
     },'claim');
-  API.get('/v1/papers').then(rows => { f.querySelector('datalist').innerHTML = rows.map(p => `<option value="${esc(p.title.slice(0,200))}">`).join('') }).catch(() => {});
+  API.get('/v1/papers').then(rows => { papers = rows; f.querySelector('datalist').innerHTML = rows.map(p => `<option value="${esc(p.title.slice(0,200))}">`).join('') }).catch(() => {});
 }
 function act(button,state,row) {
   const {kb,id,libraryCheck,libraryState,libraryChapter} = button.dataset;
@@ -448,5 +465,5 @@ function act(button,state,row) {
   if (kb==='new') return void create(state,id);
   if (kb==='edit' && row) return row.type==='finding' ? findingForm(state,row) : row.type==='claim' ? claimForm(state,row) : docForm(state,row);
 }
-return {list,detail,act,canStudy,draftWindow};
+return {backlinks:libraryBacklinks,list,detail,act,canStudy,draftWindow};
 }

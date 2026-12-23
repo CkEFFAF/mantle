@@ -116,7 +116,8 @@ async function liveShell() {
   loadMessages(S.ws, S.conv[S.ws]);
   void chatWatch();
   setTimeout(()=>{void sideTools().catch(()=>{}); void deskView().catch(()=>{});
-    import('/studio/marks.js?v=__MARKS_TAG__').then(m=>m.mountMarks({LIVE,WS,BOT,API,P,ic,esc,av})).catch(()=>{})},1000);   // after the first screen has settled
+    import('/studio/marks.js?v=__MARKS_TAG__').then(m=>m.mountMarks({LIVE,WS,BOT,API,P,ic,esc,av})).catch(()=>{});
+    liveRefs()},1000);   // after the first screen has settled
 }
 // What runs now, and with it how each bot looks: at work, waiting for you, or resting.
 function taskRows(tasks) {

@@ -40,11 +40,11 @@ try {
       const bar = await page.evaluate(() => {
         const top = document.getElementById('top'), end = top.getBoundingClientRect().right
         const items = [...top.querySelectorAll('button,select,h1')].map(x => x.getBoundingClientRect()).filter(r => r.width)
-        return { height: top.offsetHeight, over: items.filter(r => r.right > end + .5).length, spread: Math.max(...items.map(r => r.top + r.height / 2)) - Math.min(...items.map(r => r.top + r.height / 2)), fit: +top.dataset.fit }
+        return { height: top.offsetHeight, over: items.filter(r => r.right > end + .5).length, spread: Math.max(...items.map(r => r.top + r.height / 2)) - Math.min(...items.map(r => r.top + r.height / 2)), fit: top.dataset.fit }
       })
       if (process.env.SHOTS && [1920, 1396, 960].includes(width)) await page.screenshot({ path: `${process.env.SHOTS}/top-${ws}-${width}.png`, clip: { x: 0, y: 0, width, height: 110 } })
       assert.ok(bar.height <= 66 && bar.over === 0 && bar.spread < 8, `${ws} ${width}: ${JSON.stringify(bar)}`)
-      if (width === 2560) assert.equal(bar.fit, 0)
+      if (width === 2560) assert.equal(bar.fit, '')
     }
   }
   assert.deepEqual(errors, [])

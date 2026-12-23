@@ -78,8 +78,14 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
     "research.ideas": ("List the current project's ideas.", _object()),
     "research.idea": ("Read an idea.", _object(id=_ID)),
     "research.variant": ("Read a variant.", _object(id=_ID)),
-    "research.search": ("Search this project's research archive.", _object(q=_text(200))),
-    "research.backlinks": ("Read backlinks to an archive entry.", _object(id=_ID)),
+    "research.search": (
+        "Search this project's research archive, papers included.",
+        _object(q=_text(200)),
+    ),
+    "research.backlinks": (
+        "Read what refers to an archive entry, in texts and by link.",
+        _object(id=_ID),
+    ),
     "research.codebase": (
         "Read this project's base codebase cards: overview, frameworks, datasets, models and "
         "losses (names and structure; read code excerpts with the SDK on a device).",
@@ -116,8 +122,11 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
     "research.doc.draft": (
         "Draft a project document in Markdown for the research library: kind domain explains the "
         "field, a dataset or a method; kind manual describes how to do something here. Formulas "
-        "go between dollar signs; refer to archive entries by code, like [[F-01]]. State only "
-        "what you have read, and say where it comes from. At most 18000 characters.",
+        "go between dollar signs. State only what you have read, and say where it comes from "
+        "with a reference the reader can open: [[F-01]] for a finding, claim, document, baseline "
+        "or figure by code, [[idea/variant]] for an experiment, [[run:ID]] for a run, and "
+        "[[paper:ID#anchor]] for a paragraph of a paper. Never invent marks such as 〔引〕 or 【引】; "
+        "say plainly when something is your own inference. At most 18000 characters.",
         _object(
             kind=_enum("domain", "manual"),
             name=_text(200),

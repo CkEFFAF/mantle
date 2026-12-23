@@ -102,7 +102,8 @@ _EXCERPTS = """
       AND (b.paper_id,b.anchor) IN (SELECT * FROM unnest($3::uuid[],$4::text[]))
 """
 RELATIONS = (
-    _OBJECTS
+    # Read once here: every connection is looked up among them.
+    _OBJECTS.replace("NOT MATERIALIZED", "MATERIALIZED")
     + r"""
 , texts(kind,id,body) AS NOT MATERIALIZED (
     SELECT 'idea',id,origin||E'\n'||conclusion FROM public.research_ideas
@@ -130,10 +131,12 @@ RELATIONS = (
       ON v.owner_id=i.owner_id AND v.item_id=i.id AND v.id=i.current_version_id
     JOIN public.blobs b ON b.owner_id=v.owner_id AND b.sha256=v.blob_sha256
     WHERE d.owner_id=$1 AND d.scope_id=$2 AND i.deleted_at IS NULL AND b.encrypted IS FALSE
-), mentions(kind,id,raw) AS (
+), mentions(kind,id,raw) AS MATERIALIZED (
+    -- Only its own text and the texts that name it are taken apart; a library can be long.
     SELECT DISTINCT t.kind,t.id,btrim(m[1]) FROM texts t
     CROSS JOIN LATERAL regexp_matches(t.body,'\[\[([^\[\]\n]{1,160})\]\]','g') AS m
-    WHERE strpos(t.body,'[[')>0
+    WHERE (t.kind=$3 AND t.id=$4)
+       OR strpos(t.body,(SELECT ref FROM objects WHERE kind=$3 AND id=$4))>0
 ), edges(src_kind,src_id,dst_kind,dst_id,rel,anchor) AS (
     SELECT m.kind,m.id,o.kind,o.id,'mentions',
         CASE WHEN o.kind='paper' THEN split_part(m.raw,'#',2) ELSE '' END
