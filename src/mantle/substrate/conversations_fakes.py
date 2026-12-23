@@ -327,6 +327,7 @@ class InMemoryConversationStore:
         after: UUID | None = None,
         limit: int = 50,
         task_id: UUID | None = None,
+        also_tasks: tuple[UUID, ...] = (),
     ) -> list[Message]:
         found = sorted(
             (
@@ -336,7 +337,7 @@ class InMemoryConversationStore:
                 and m.conversation_id == conversation_id
                 and (before is None or m.id < before)
                 and (after is None or m.id > after)
-                and (task_id is None or m.task_id == task_id)
+                and (task_id is None or m.task_id == task_id or m.task_id in also_tasks)
             ),
             key=lambda m: m.id,
         )

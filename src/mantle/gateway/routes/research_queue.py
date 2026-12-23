@@ -645,6 +645,7 @@ async def report_back(
             brief=brief,
             source="research.run.report",
             machine=True,
+            since=item.submitted_at,
         )
     except Exception:  # noqa: BLE001 - reporting back must never fail the worker's report
         logging.getLogger("mantle.research.sync").warning("Reporting a run back to its chat failed")

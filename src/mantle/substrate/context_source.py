@@ -210,7 +210,8 @@ _EARLIER = """
           SELECT FROM pg_catalog.unnest(e.message_ids) AS evidence(id)
           LEFT JOIN public.messages AS m ON (m.owner_kind, m.owner_id, m.id) = (
             e.owner_kind, e.owner_id, evidence.id)
-          WHERE m.task_id IS DISTINCT FROM $3 OR m.status IS DISTINCT FROM 'complete'
+          WHERE m.task_id IS NULL OR NOT (m.task_id = $3 OR m.task_id = ANY($6::uuid[]))
+            OR m.status IS DISTINCT FROM 'complete'
         )
       ))
     ORDER BY e.ended_at DESC, e.id DESC LIMIT 20
@@ -392,11 +393,14 @@ class PostgresContextSource:
         before: datetime,
         *,
         task_id: UUID | None = None,
+        also_tasks: tuple[UUID, ...] = (),
         bot_id: UUID | None = None,
         run_id: UUID | None = None,
     ) -> tuple[ContextPiece, ...]:
         async with self._database.tenant_transaction(ctx) as conn:
-            rows = await conn.fetch(_EARLIER, conversation_id, before, task_id, bot_id, run_id)
+            rows = await conn.fetch(
+                _EARLIER, conversation_id, before, task_id, bot_id, run_id, list(also_tasks)
+            )
         return tuple(_piece(row, ctx) for row in reversed(rows))
 
     @tenant_query

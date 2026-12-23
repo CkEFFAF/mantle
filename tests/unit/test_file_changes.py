@@ -135,7 +135,7 @@ async def test_a_named_folder_or_device_is_where_the_agent_works() -> None:
         (LAPTOP, "/home/me/other", None),
         (LAPTOP, "/home/me/project", "sess-1"),
         (VPS, "/srv/x", None),
-        (VPS, "/srv/x", "sess-1"),
+        (VPS, "/srv/x", "sess-3"),  # The session opened there, not the first one.
     ]
     assert "文件放在 /srv/x" in str(world.device.prompts[3]["prompt"])
 

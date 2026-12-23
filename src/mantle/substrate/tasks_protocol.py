@@ -78,6 +78,8 @@ class InvalidTask(ValueError):
 
 HANDOFF_SOURCE = "bot_handoff"
 HANDOFF_REPLY_SOURCE = "bot_handoff_reply"
+CONTINUES = "continues"
+"""``created_by`` key: the finished task a new one follows up, or null for a new topic."""
 MACHINE_PROMPTS = ("research.reminder", "research.run.report")
 """Task sources whose chat message the system wrote in the user's name (0016 §2)."""
 HANDOFF_FINISHED = "handoff.finished"

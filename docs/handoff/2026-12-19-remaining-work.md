@@ -369,7 +369,7 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 >
 > **设备远程（2026-12-22）**：终端、浏览器、桌面已实现，说明见 0014 §3.5.1；代码在 `device/src/mantle_device/remote*.py`、`src/mantle/fabric/remote.py`、`gateway/routes/device_remote.py`、`clients/studio/src/remote.js`。剩余：USB 手机、`device.remote` 授权给他人。本地 Agent 对其他设备按所有者决定只读（0011 §4.2），已实现。
 
-> **群聊协作（2026-12-22）**：点名、会话近况、`bots.handoff`、唤醒标识见 [0015](../specs/0015-group-collaboration.md)，GC-01–GC-05 已实现（PR #144），并入 `feat/research-learning-finish`。多人群里只有点名或回复才启动 Bot。GC-06、GC-07 待做。
+> **群聊协作（2026-12-22）**：点名、会话近况、`bots.handoff`、唤醒标识见 [0015](../specs/0015-group-collaboration.md)，GC-01–GC-05 已实现（PR #144），GC-10（话题延续，0015 §3.4）已实现，并入 `feat/research-learning-finish`。多人群里只有点名或回复才启动 Bot。GC-06、GC-07 待做。
 
 > **对话记忆（2026-12-22）**：系统代写消息、说话人、Bot 私有经验与对话内标识见 [0016](../specs/0016-conversation-memory.md)，CM-01–CM-05 已实现（PR #144），无新增迁移。CM-06 待做。
 

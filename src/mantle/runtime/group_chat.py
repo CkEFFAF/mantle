@@ -1,7 +1,7 @@
 """Who a chat message is addressed to, and what the rest of the chat said (0015 §3)."""
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
@@ -88,10 +88,13 @@ async def chat_background(
     reader: UUID,
     window_tokens: int,
     before: UUID | None = None,
-    skip: UUID | None = None,
+    skip: Collection[UUID] = (),
+    related: Collection[UUID] = (),
     own: bool = True,
 ) -> list[BackgroundMessage]:
     """The latest messages of the chat that belong to other tasks, labelled with their author.
+
+    ``related`` are the tasks this one continues; their messages are its history, not background.
 
     Slots are taken by position before looking at the status, so a reply that finishes
     while a run is going cannot push out a message that run has already read.
@@ -102,7 +105,8 @@ async def chat_background(
     def relevant(message: Message) -> bool:
         return (
             message.task_id != task_id
-            and message.id != skip
+            and message.task_id not in related
+            and message.id not in skip
             and message.author_kind in ("user", "bot")
             and all(block.get("type") not in ("choice", "notice") for block in message.content)
             # A local agent's own session already remembers its earlier turns.

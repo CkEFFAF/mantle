@@ -595,8 +595,12 @@ class ConversationStore(Protocol):
         after: UUID | None = None,
         limit: int = 50,
         task_id: UUID | None = None,
+        also_tasks: tuple[UUID, ...] = (),
     ) -> list[Message]:
-        """Up to ``limit`` messages older than ``before``, oldest first."""
+        """Up to ``limit`` messages older than ``before``, oldest first.
+
+        ``also_tasks`` widens ``task_id`` to the messages of those tasks as well.
+        """
         ...
 
     async def summaries(

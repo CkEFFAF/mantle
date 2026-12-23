@@ -17,15 +17,18 @@ from mantle.core.tenancy import TenantContext
 from mantle.gateway.agent_briefs import AgentBriefs
 from mantle.runtime.agent import AgentRuntime
 from mantle.runtime.devices import DeviceOffline, DeviceView, InvokeOutcome, LogSink
-from mantle.runtime.external import ExternalRuntime, PrepareBriefs, RuntimeSelector
+from mantle.runtime.external import AgentBrief, ExternalRuntime, PrepareBriefs, RuntimeSelector
 from mantle.runtime.fakes import ScriptedModel
+from mantle.runtime.model import ModelReply
 from mantle.runtime.permissions import PermissionEngine
 from mantle.runtime.supervisor import (
     APPROVE_ALWAYS,
     APPROVE_ONCE,
     DENY,
+    RouteDecision,
     Supervisor,
     conversation_history,
+    followed_history,
 )
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tool_permissions import ToolPermissions
@@ -43,7 +46,7 @@ from mantle.substrate.conversations_protocol import (
 from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.tasks_fakes import InMemoryTaskStore
-from mantle.substrate.tasks_protocol import TaskFilter
+from mantle.substrate.tasks_protocol import TaskDraft, TaskFilter
 from mantle.trust.reader import QuarantinedReader
 
 ALICE = TenantContext(UUID(int=4601))
@@ -75,6 +78,12 @@ class AgentDevice:
     fail: bool = False
     also: tuple[UUID, ...] = ()
     used: list[UUID] = field(default_factory=list)
+
+    opened: int = 0
+
+    def _new_session(self) -> str:
+        self.opened += 1
+        return f"sess-{self.opened}"
 
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
         features = {"invoke.v1", "acp"}
@@ -139,7 +148,7 @@ class AgentDevice:
                 **({"files": self.files} if self.files else {}),
                 "stop_reason": "end_turn",
                 "text": f"Answer {number}: done.",
-                "session_id": "sess-1",
+                "session_id": args.get("session_id") or self._new_session(),
                 "usage": {"input_tokens": 17, "output_tokens": 11},
                 "resumed": bool(args.get("session_id")) and self.load_success,
             },
@@ -200,6 +209,7 @@ async def _world(
     research: bool = False,
     research_member: bool = True,
     runtime: dict[str, JsonValue] = RUNTIME,
+    classifier: list[ModelReply | None] | None = None,
 ) -> World:
     clock = FakeClock(START)
     events = InMemoryEventLog(clock)
@@ -316,6 +326,7 @@ async def _world(
         clock=clock,
         ids=ids,
         history=history,
+        followed=followed_history(conversations, tasks),
         prepare_briefs=prepare,
         permissions=ToolPermissions(PermissionEngine(bots, events, clock), access, clock, ids, 10)
         if m5
@@ -329,7 +340,7 @@ async def _world(
         bots=bots,
         conversations=conversations,
         runtime=RuntimeSelector(native, external),
-        model=ScriptedModel([]),
+        model=ScriptedModel(classifier or []),
         access=access,
     )
     draft = (
@@ -388,6 +399,83 @@ async def test_the_chosen_model_goes_with_every_turn() -> None:
     await world.supervisor.wait_idle()
     (sent,) = world.device.prompts
     assert (sent["model"], sent["effort"]) == ("haiku", "low")
+
+
+def _verdict(decision: str, task_id: UUID | None = None) -> ModelReply:
+    answer = {"decision": decision, "task_id": str(task_id) if task_id else None}
+    return ModelReply(json.dumps({**answer, "confidence": 0.95}), (), "sim-classify")
+
+
+@pytest.mark.parametrize("briefs", (False, True))
+async def test_each_topic_keeps_its_own_agent_session(briefs: bool) -> None:
+    async def prepare(handle, query, sent):  # noqa: ANN001, ANN202
+        return AgentBrief("", frozenset()), None if sent is None else AgentBrief("", frozenset())
+
+    verdicts: list[ModelReply | None] = [_verdict("new_task")]
+    world = await _world(prepare if briefs else None, classifier=verdicts)
+    world.device.briefs = briefs
+    await world.say("Fix the failing test")
+    (approval,) = await world.access.approvals(ALICE)
+    await world.supervisor.decide_approval(ALICE, approval.id, APPROVE_ALWAYS)
+    await world.supervisor.wait_idle()
+    (first,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+
+    await world.say("Write the release notes")
+    other = world.device.prompts[-1]
+    assert "session_id" not in other and "failing test" not in str(other)
+
+    # Back to the first topic: its session, not the latest one.
+    said = next(m for m in await world.bot_messages() if m.task_id == first.id)
+    await world.say("Also cover the edge case", reply_to=said.id)
+    back = world.device.prompts[-1]
+    assert back["session_id"] == "sess-1" and back["prompt"] == "Also cover the edge case"
+    assert "Fix the failing test" in str(back["fallback_prompt"])
+    assert "release notes" not in str(back)
+
+    # A changed bot cannot reuse the session, so the new one is told what was said.
+    bots = world.supervisor._bots
+    await bots.update(ALICE, BOT, BotChanges(instructions="Be brief"), None, world.clock.now())
+    last = (await world.bot_messages())[-1]
+    await world.say("And document it", reply_to=last.id)
+    fresh = world.device.prompts[-1]
+    assert "session_id" not in fresh and "release notes" not in str(fresh)
+    for text in ("Fix the failing test", "Also cover the edge case", "And document it"):
+        assert text in str(fresh["prompt"])
+
+
+async def test_a_resumed_session_hears_what_the_built_in_model_said_meanwhile() -> None:
+    world = await _world()
+    await world.say("Fix the failing test")
+    (approval,) = await world.access.approvals(ALICE)
+    await world.supervisor.decide_approval(ALICE, approval.id, APPROVE_ALWAYS)
+    await world.supervisor.wait_idle()
+    await world.say("Is it flaky?")
+    stood_in = (await world.tasks.list_tasks(ALICE, TaskFilter()))[0]
+    (run,) = await world.tasks.runs(ALICE, stood_in.id)
+    # As if the built-in model had answered this one: no agent session, and the marker.
+    owner, saved = world.tasks._runs[run.id]
+    world.tasks._runs[run.id] = (owner, replace(saved, checkpoint={}))
+    owner, task = world.tasks._tasks[stood_in.id]
+    marked = replace(task, progress={"executor_fallback": {"to": "native"}})
+    world.tasks._tasks[stood_in.id] = (owner, marked)
+    await world.say("Then make it stable")
+    sent = world.device.prompts[-1]
+    assert sent["session_id"] == "sess-1"
+    assert "Is it flaky?" in str(sent["prompt"]) and "Answer 2: done." in str(sent["prompt"])
+
+
+async def test_tasks_nobody_placed_keep_the_latest_agent_session() -> None:
+    world = await _world()
+    await world.say("Fix the failing test")
+    (approval,) = await world.access.approvals(ALICE)
+    await world.supervisor.decide_approval(ALICE, approval.id, APPROVE_ALWAYS)
+    await world.supervisor.wait_idle()
+    chat = world.conversation.id
+    draft = TaskDraft(world.id(), BOT, "Nightly check", {}, conversation_id=chat)
+    await world.tasks.create(ALICE, draft, world.clock.now())
+    await world.supervisor.start_after_route(ALICE, RouteDecision("new_task", BOT))
+    await world.supervisor.wait_idle()
+    assert world.device.prompts[-1]["session_id"] == "sess-1"
 
 
 async def test_denial_ends_an_external_agent_task() -> None:

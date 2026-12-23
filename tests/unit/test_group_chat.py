@@ -296,6 +296,11 @@ async def test_handoff_runs_as_the_other_bot_and_reports_back_once(room: Room) -
     assert reply is not None and reply.bot_id == PARTNER
     assert "mR@50 = 26.4" in reply.description and "分析 v3" in reply.description
     assert reply.created_by["root"] == str(call.task.id)
+    # The sender picks up its own work; asking the same bot again continues that bot's work.
+    assert reply.created_by["continues"] == str(call.task.id)
+    assert task.created_by["continues"] is None
+    await room.tool().handler(call, {"to": "实验员", "request": "再跑一个种子"})
+    assert (await room.handed())[0].created_by["continues"] == str(task.id)
 
 
 PLAN = "".join(f"第 {n} 步：检查 <loss> 与学习率\n" for n in range(1600))

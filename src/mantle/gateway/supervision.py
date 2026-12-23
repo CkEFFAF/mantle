@@ -44,6 +44,7 @@ from mantle.runtime.device_notes import opening as device_opening
 from mantle.runtime.devices import build_device_tools
 from mantle.runtime.experiment_tools import build_experiment_tools
 from mantle.runtime.external import ExternalRuntime, RuntimeSelector
+from mantle.runtime.followups import lineage, placed
 from mantle.runtime.group_chat import chat_background
 from mantle.runtime.handoffs import HandoffReplies, build_handoff_reader, build_handoff_tool
 from mantle.runtime.learning_tools import build_learning_tools
@@ -53,7 +54,12 @@ from mantle.runtime.paper_tools import build_paper_tools
 from mantle.runtime.permissions import PermissionEngine
 from mantle.runtime.platform_tools import build_platform_tools
 from mantle.runtime.skill_tools import SkillRuntime
-from mantle.runtime.supervisor import Supervisor, conversation_history, model_message
+from mantle.runtime.supervisor import (
+    Supervisor,
+    conversation_history,
+    followed_history,
+    model_message,
+)
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tool_permissions import ToolPermissions
 from mantle.runtime.tools import ToolContext, ToolError, ToolRegistry, ToolResult
@@ -456,12 +462,14 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         approval_wait_s=APPROVAL_WAIT_S,
     )
     history = conversation_history(conversations, HISTORY)
+    followed = followed_history(conversations, tasks, HISTORY)
 
     async def background(ctx: TenantContext, task: Task, own: bool = False) -> list[Message]:
         """What the chat said outside this task, for prompts the compiler does not build."""
         if task.conversation_id is None:
             return []
         linked = task.created_by.get("message_id")
+        line = await lineage(tasks, ctx, task)
         found = await chat_background(
             conversations,
             bot_store,
@@ -470,8 +478,10 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             task_id=task.id,
             reader=task.bot_id,
             window_tokens=8192,
-            skip=UUID(linked) if isinstance(linked, str) else None,
-            own=own,
+            skip=(UUID(linked),) if isinstance(linked, str) else (),
+            related={item.id for item in line},
+            # An agent session holds only its own topic, so other work of this bot is news to it.
+            own=own or placed(task),
         )
         return [
             Message(
@@ -485,7 +495,23 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         ]
 
     async def native_history(ctx: TenantContext, task: Task) -> list[Message]:
-        return [*await background(ctx, task, own=True), *await history(ctx, task)]
+        own = await history(ctx, task)
+        if (
+            not own
+            and not task.untrusted_handoff
+            and task.request_trust(ctx.user_id) != "untrusted"
+        ):
+            # Without a message of its own the request must still come last, not old turns.
+            request = f"{task.title}\n\n{task.description}" if task.description else task.title
+            own = [
+                Message(
+                    "user",
+                    request,
+                    trust=task.request_trust(ctx.user_id),
+                    references=(f"task:{task.id}",),
+                )
+            ]
+        return [*await background(ctx, task, own=True), *await followed(ctx, task), *own]
 
     async def steering_message(ctx: TenantContext, message_id: UUID) -> Message | None:
         message = await conversations.get_message(ctx, message_id)
@@ -632,6 +658,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             limit = windows[-1] // 4
             if (size := estimator.count(brief)) > limit:
                 brief = brief[: len(brief) * limit // size] + "\n[shortened]"
+        line = await lineage(tasks, ctx, task)
 
         async def assemble(allowed_bot: Bot) -> CompileRequest:
             if conversation is not None and not KnowledgeBoundary(
@@ -649,6 +676,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 conversation=conversation,
                 scope_id=task.scope_id,
                 task_id=task.id,
+                line=line,
                 run_id=handle.run.id,
                 before_message=message_id,
                 before_at=before_at,
@@ -942,6 +970,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         clock=clock,
         ids=ids,
         history=history,
+        followed=followed,
         background=background,
         read_external=reader.read if reader else None,
         prepare_briefs=AgentBriefs(
