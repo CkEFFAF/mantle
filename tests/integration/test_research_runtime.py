@@ -262,7 +262,10 @@ async def test_device_catalog_reads_the_real_archive_only_during_invocation(
     assert not (await calls.call(*key, "mantle.research.ideas", {})).ok
 
 
-async def test_a_local_agent_leaves_one_candidate_after_the_owner_agrees(project: Project) -> None:
+@pytest.mark.parametrize("held", [False, True])
+async def test_a_local_agent_leaves_one_candidate_after_the_owner_agrees(
+    project: Project, held: bool
+) -> None:
     db, ctx, device = project.database, project.ctx, uid(891)
     bot = await project.bots.update(
         ALICE,
@@ -295,13 +298,25 @@ async def test_a_local_agent_leaves_one_candidate_after_the_owner_agrees(project
         ),
         access=access,
         questions=questions,
+        approval_wait_s=20.0 if held else 0.0,
     )
     questions.open(ALICE, run, updates)
     key = (ALICE, device, run.id, run.lease_epoch)
     assert not (await calls.call(BOB, *key[1:], "mantle." + CREATE, ARGS)).ok
+    store = PostgresCandidateStore(db)
+    if held:  # The owner answers while the agent's turn holds on.
+        waiting_call = asyncio.create_task(calls.call(*key, "mantle." + CREATE, ARGS))
+        card = await asyncio.wait_for(updates.get(), 10)
+        assert card.data == {"approval_id": str(uid(894)), "live": True}
+        assert not await store.candidates(ALICE, NESTED)
+        await access.decide(ALICE, uid(894), True, False, uid(895), NOW)
+        done = await waiting_call
+        assert done.ok and "No research action executed" in done.content
+        (item,) = await store.candidates(ALICE, NESTED)
+        assert item.proposal == ARGS and questions.active(ALICE, run)
+        return
     asked = await calls.call(*key, "mantle." + CREATE, ARGS)
     assert asked.ok and "Waiting for the owner" in asked.content
-    store = PostgresCandidateStore(db)
     assert not await store.candidates(ALICE, NESTED)
     result = updates.get_nowait()
     assert result.approval_id == uid(894)

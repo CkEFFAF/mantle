@@ -52,6 +52,7 @@ from mantle.substrate.events_protocol import EventActor, EventDraft, ForbiddenEv
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.fakes import InMemoryScopeRepository
 from mantle.substrate.groups import PostgresGroupStore
+from mantle.substrate.handoff_documents import PostgresHandoffDocumentStore
 from mantle.substrate.idempotency import PostgresIdempotencyStore
 from mantle.substrate.idempotency_protocol import IdempotencyScope, StoredResponse
 from mantle.substrate.imports import PostgresImportStore
@@ -146,6 +147,9 @@ TENANT_DEVICE_QUERIES = {
     "PostgresDeviceSync.outcome",
     "PostgresDeviceSync.late",
     "PostgresDeviceSync.adopt",
+    "PostgresHandoffDocumentStore.add",  # test_handoff_documents.py
+    "PostgresHandoffDocumentStore.get",
+    "PostgresHandoffDocumentStore.of_task",
     "PostgresAgentStore.refresh",
     "PostgresAgentStore.installs",
     "PostgresAgentStore.start",
@@ -579,6 +583,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresAccountExport,
             PostgresExamPlanStore,
             PostgresAgentStore,
+            PostgresHandoffDocumentStore,
             PostgresDeviceSync,
             PostgresTransferStore,
             PostgresSharingStore,

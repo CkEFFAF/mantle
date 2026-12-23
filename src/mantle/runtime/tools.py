@@ -59,6 +59,7 @@ ALLOWED_CLASSES: frozenset[str] = frozenset(
     }
 )
 HANDOFF = "bots.handoff"
+HANDOFF_READ = "handoff.read"
 NOTE_DELIVERY = "agent.note"
 """What an approved call returned, sealed with the approval of the launch that delivers it."""
 SWITCHED_OFF = "-"
@@ -72,6 +73,7 @@ def switched_off(bot: Bot, name: str) -> bool:
 ALWAYS_AVAILABLE = frozenset(
     {
         HANDOFF,
+        HANDOFF_READ,
         "ask_user",
         "tasks.update",
         "devices.list",
@@ -205,6 +207,8 @@ class Tool:
     action_class: ActionClass
     handler: Handler = field(repr=False)
     timeout_s: float = 60.0
+    verbatim: bool = False
+    """The result is the owner's own bots' writing: marked external where it is, never condensed."""
     resolves_device: bool = False
     prepare_context: (
         Callable[[ToolContext, Mapping[str, JsonValue]], Awaitable[ToolContext]] | None
@@ -372,7 +376,7 @@ class ToolRegistry:
         ):
             wanted.remove(PROPOSE_SHARED)
         if context is not None and context.task.conversation_id is None:
-            wanted.discard(HANDOFF)
+            wanted -= {HANDOFF, HANDOFF_READ}
         if "experiments" in bot.sidebar:
             wanted |= EXPERIMENT_ANALYSIS
         wanted.update(name for name in WORKSPACE_TOOLS if tool_domain(name) in domains)

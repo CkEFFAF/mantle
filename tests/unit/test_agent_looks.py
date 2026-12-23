@@ -12,6 +12,7 @@ import pytest
 from pydantic import JsonValue
 from test_agent_tool_calls import ALICE, BOB, BOT, LAPTOP, START, _world
 
+from mantle.runtime import agent_tools
 from mantle.runtime.agent_questions import AgentQuestions
 from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.runtime.devices import DeviceView, InvokeOutcome, build_device_tools
@@ -291,3 +292,87 @@ async def test_a_bot_limited_to_some_devices_reads_only_those(look: Look) -> Non
     await _resumable(look)
     refused = await look("device.read", device=str(SERVER), path="/work/a.py")
     assert not refused.ok and look.bridge.calls == []
+
+
+@pytest.fixture
+async def held(look: Look, monkeypatch: pytest.MonkeyPatch) -> Look:
+    """The agent's turn holds on for the owner."""
+    monkeypatch.setattr(agent_tools, "APPROVAL_POLL_S", 0.001)
+    look.calls._approval_wait = 5.0
+    return look
+
+
+async def _asked(look: Look, tool: str, **args: JsonValue) -> tuple[asyncio.Task[Any], Any]:
+    waiting = asyncio.create_task(look(tool, **args))
+    async with asyncio.timeout(3):
+        card = await look.events.get()
+    assert card.kind == "question" and card.data["live"] is True and not waiting.done()
+    (review,) = await look.access.approvals(ALICE)
+    assert card.data["approval_id"] == str(review.id) and look.bridge.calls == []
+    return waiting, review
+
+
+WRITE: dict[str, JsonValue] = {"device": str(SERVER), "path": "/work/a.py", "content": "x = 1"}
+
+
+async def test_a_quick_answer_lets_the_agent_go_on_in_the_same_turn(held: Look) -> None:
+    waiting, review = await _asked(held, "device.write", **WRITE)
+    busy = await held("device.run", device=str(SERVER), command="ls", cwd="/work")
+    assert not busy.ok  # One call at a time, also while it waits.
+    await held.access.decide(ALICE, review.id, True, False, UUID(int=6101), START)
+    done = await waiting
+    assert done.ok and "Wrote 5 bytes" in done.content
+    assert held.bridge.calls == [(SERVER, "files.write", "/work/a.py")]
+    assert held.questions.active(ALICE, held.run)  # The turn was never paused.
+    # The approval covered one write. The next one asks again.
+    waiting, _ = await _asked_again(held, **WRITE)
+    waiting.cancel()
+
+
+async def _asked_again(look: Look, **args: JsonValue) -> tuple[asyncio.Task[Any], Any]:
+    look.bridge.calls.clear()
+    files = await look.events.get()
+    assert files.data["files"][0]["path"] == "/work/a.py"
+    return await _asked(look, "device.write", **args)
+
+
+async def test_a_refusal_goes_back_to_the_agent_and_is_not_asked_twice(held: Look) -> None:
+    waiting, review = await _asked(held, "device.write", **WRITE)
+    await held.access.decide(ALICE, review.id, False, False, UUID(int=6101), START)
+    told = await waiting
+    assert not told.ok and "did not allow" in told.error
+    assert "did not allow" in (await held("device.write", **WRITE)).error
+    assert held.events.empty() and held.bridge.calls == []
+    assert held.questions.active(ALICE, held.run)
+
+
+async def test_a_late_answer_pauses_the_turn_and_resumes_it_as_before(held: Look) -> None:
+    held.calls._approval_wait = 0.02
+    waiting, review = await _asked(held, "device.write", **WRITE)
+    told = await waiting
+    assert told.ok and "This turn is paused" in told.content
+    paused = held.events.get_nowait()
+    assert paused.approval_id == review.id and held.bridge.calls == []
+    await held.access.decide(ALICE, review.id, True, False, UUID(int=6101), START)
+    held.questions.close(ALICE, held.run, held.events)
+    result = await held.calls.resume(ALICE, LAPTOP, await _resumable(held), review.id)
+    assert result.ok and held.bridge.calls == [(SERVER, "files.write", "/work/a.py")]
+
+
+@pytest.mark.parametrize("change", ["closed", "bot"])
+async def test_an_answer_counts_only_while_the_session_lives(held: Look, change: str) -> None:
+    waiting, review = await _asked(held, "device.write", **WRITE)
+    if change == "closed":
+        held.questions.close(ALICE, held.run, held.events)
+    else:
+        await held.update(name="Renamed")
+    told = await waiting
+    assert not told.ok and "no longer running" in told.error
+    await held.access.decide(ALICE, review.id, True, False, UUID(int=6101), START)
+    assert held.bridge.calls == []
+
+
+async def test_starting_another_agent_always_pauses(held: Look) -> None:
+    told = await held("device.agent", device=str(SERVER), agent="codex", cwd="/work", prompt="Go")
+    assert told.ok and "This turn is paused" in told.content
+    assert held.events.get_nowait().approval_id and held.events.empty()

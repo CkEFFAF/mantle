@@ -14099,6 +14099,45 @@
         "title": "Handoff",
         "type": "object"
       },
+      "HandoffDocumentReply": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "trust": {
+            "enum": [
+              "internal",
+              "untrusted"
+            ],
+            "title": "Trust",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "text",
+          "trust",
+          "created_at"
+        ],
+        "title": "HandoffDocumentReply",
+        "type": "object"
+      },
       "Health": {
         "enum": [
           "online",
@@ -17117,7 +17156,7 @@
             "type": "boolean"
           },
           "status": {
-            "$ref": "#/components/schemas/State"
+            "$ref": "#/components/schemas/mantle__substrate__transfers_protocol__State"
           },
           "updated_at": {
             "format": "date-time",
@@ -17859,7 +17898,7 @@
             "title": "Effort"
           },
           "fallback": {
-            "default": "wait",
+            "default": "native",
             "enum": [
               "wait",
               "native"
@@ -24586,6 +24625,17 @@
       },
       "Pulse": {
         "properties": {
+          "family": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Family"
+          },
           "gpu_models": {
             "items": {
               "type": "string"
@@ -25018,7 +25068,10 @@
           "unsupported",
           "slow",
           "failed",
-          "unreachable"
+          "unreachable",
+          "login",
+          "exited",
+          "network"
         ],
         "type": "string"
       },
@@ -26077,6 +26130,117 @@
           "failed"
         ],
         "type": "string"
+      },
+      "RemoteConsent": {
+        "properties": {
+          "allowed": {
+            "title": "Allowed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allowed"
+        ],
+        "title": "RemoteConsent",
+        "type": "object"
+      },
+      "RemoteStart": {
+        "additionalProperties": false,
+        "properties": {
+          "cols": {
+            "default": 80,
+            "maximum": 500.0,
+            "minimum": 2.0,
+            "title": "Cols",
+            "type": "integer"
+          },
+          "height": {
+            "default": 800,
+            "maximum": 2160.0,
+            "minimum": 150.0,
+            "title": "Height",
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/mantle__fabric__remote__Kind"
+          },
+          "rows": {
+            "default": 24,
+            "maximum": 300.0,
+            "minimum": 1.0,
+            "title": "Rows",
+            "type": "integer"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "width": {
+            "default": 1280,
+            "maximum": 3840.0,
+            "minimum": 200.0,
+            "title": "Width",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "RemoteStart",
+        "type": "object"
+      },
+      "RemoteStarted": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "idle_seconds": {
+            "title": "Idle Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "expires_at",
+          "idle_seconds"
+        ],
+        "title": "RemoteStarted",
+        "type": "object"
+      },
+      "RemoteState": {
+        "properties": {
+          "browser": {
+            "$ref": "#/components/schemas/mantle__gateway__routes__device_remote__State"
+          },
+          "desktop": {
+            "$ref": "#/components/schemas/mantle__gateway__routes__device_remote__State"
+          },
+          "terminal": {
+            "$ref": "#/components/schemas/mantle__gateway__routes__device_remote__State"
+          }
+        },
+        "required": [
+          "terminal",
+          "browser",
+          "desktop"
+        ],
+        "title": "RemoteState",
+        "type": "object"
       },
       "RemovedReply": {
         "additionalProperties": false,
@@ -29211,17 +29375,6 @@
         "title": "StartedBody",
         "type": "object"
       },
-      "State": {
-        "enum": [
-          "running",
-          "paused",
-          "verifying",
-          "done",
-          "cancelled",
-          "failed"
-        ],
-        "type": "string"
-      },
       "StatusBody": {
         "additionalProperties": false,
         "properties": {
@@ -30994,7 +31147,7 @@
             "type": "boolean"
           },
           "status": {
-            "$ref": "#/components/schemas/State"
+            "$ref": "#/components/schemas/mantle__substrate__transfers_protocol__State"
           },
           "updated_at": {
             "format": "date-time",
@@ -34954,6 +35107,14 @@
         },
         "type": "object"
       },
+      "mantle__fabric__remote__Kind": {
+        "enum": [
+          "terminal",
+          "browser",
+          "desktop"
+        ],
+        "type": "string"
+      },
       "mantle__gateway__device_work__ApproveBody": {
         "additionalProperties": false,
         "properties": {
@@ -35499,6 +35660,16 @@
         ],
         "title": "TemplateReply",
         "type": "object"
+      },
+      "mantle__gateway__routes__device_remote__State": {
+        "enum": [
+          "ready",
+          "off",
+          "ask",
+          "missing",
+          "root"
+        ],
+        "type": "string"
       },
       "mantle__gateway__routes__learning__DecideBody": {
         "additionalProperties": false,
@@ -39572,6 +39743,17 @@
           "failed",
           "cancelled",
           "lost"
+        ],
+        "type": "string"
+      },
+      "mantle__substrate__transfers_protocol__State": {
+        "enum": [
+          "running",
+          "paused",
+          "verifying",
+          "done",
+          "cancelled",
+          "failed"
         ],
         "type": "string"
       },
@@ -57925,6 +58107,361 @@
           }
         },
         "summary": "Open a web service running on a device"
+      }
+    },
+    "/v1/devices/{device_id}/remote": {
+      "get": {
+        "description": "What can be opened on this device right now, and what stands in the way.",
+        "operationId": "remote_state_v1_devices__device_id__remote_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Sign in, or confirm your password again"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The device is not yours"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The device does not offer this"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too many sessions"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The session did not start"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The device is offline"
+          }
+        },
+        "summary": "Remote State",
+        "tags": [
+          "device remote sessions"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/devices/{device_id}/remote-sessions": {
+      "post": {
+        "description": "Open a session. It ends unless a page connects to it within a minute.",
+        "operationId": "remote_start_v1_devices__device_id__remote_sessions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoteStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteStarted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Sign in, or confirm your password again"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The device is not yours"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The device does not offer this"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too many sessions"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The session did not start"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The device is offline"
+          }
+        },
+        "summary": "Remote Start",
+        "tags": [
+          "device remote sessions"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/devices/{device_id}/remote/consent": {
+      "post": {
+        "description": "Show a question on the device's screen: may its desktop be used from Mantle?",
+        "operationId": "remote_consent_v1_devices__device_id__remote_consent_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteConsent"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Sign in, or confirm your password again"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The device is not yours"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The device does not offer this"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too many sessions"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The session did not start"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The device is offline"
+          }
+        },
+        "summary": "Remote Consent",
+        "tags": [
+          "device remote sessions"
+        ],
+        "x-mantle-idempotent": false
       }
     },
     "/v1/devices/{device_id}/revoke": {
@@ -98325,6 +98862,105 @@
           }
         },
         "summary": "Cancel Task",
+        "tags": [
+          "tasks"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/tasks/{task_id}/documents": {
+      "get": {
+        "description": "The long texts one bot gave another with this task (0015 §4.1).",
+        "operationId": "task_documents_v1_tasks__task_id__documents_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/HandoffDocumentReply"
+                  },
+                  "title": "Response Task Documents V1 Tasks  Task Id  Documents Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Task or run unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The task changed or cannot make that move"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid task"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Task storage unavailable"
+          }
+        },
+        "summary": "Task Documents",
         "tags": [
           "tasks"
         ],

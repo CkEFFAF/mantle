@@ -31,7 +31,7 @@ const activity=[
   act(204,9,'schedule',bots[0],'每日晨报','汇总昨晚的运行',{status:'waiting',waiting_on:'approval'}),
   act(203,7,'handoff_reply',bots[0],'实验员 交回','结果'),
   act(205,6,'handoff',bots[0],'确认 seed','请确认 seed 4',{from_bot_id:bots[1].id}),
-  act(202,5,'handoff',bots[1],'复现 v3','复现 v3，三个 seed',{from_bot_id:bots[0].id}),
+  act(202,5,'handoff',bots[1],'复现 v3','复现 v3，三个 seed\n\n附件原文（用 handoff.read 读取）：\n- 《方案》（9 字）· '+id(777),{from_bot_id:bots[0].id}),
   act(201,3,'event',bots[1],'分析实验结果 edge/v3','运行 12 已结束',{message_id:id(101)}),
 ]
 const mem=(n,m,extra)=>({id:id(n),memory_id:id(n+50),operation:'add',source:'ep1',bot_id:null,by_bot_id:null,personal:false,undone:false,created_at:at(m),...extra})
@@ -65,6 +65,7 @@ try {
       headers:path==='/'?{'content-security-policy':"script-src 'self'"}:{},
       contentType:path==='/'?'text/html; charset=utf-8':path.endsWith('.css')?'text/css':'application/javascript'})
     if (path in fixtures) return route.fulfill({json:fixtures[path]})
+    if (path===`/v1/tasks/${id(202)}/documents`) return route.fulfill({json:[{id:id(777),name:'方案',text:'第一步 <b>跑三个 seed',trust:'internal',created_at:'2026-12-22T00:00:00Z'}]})
     if (path===`/v1/conversations/${id(30)}/activity`) return route.fulfill({json:activity})
     if (path===`/v1/conversations/${id(30)}/memories`) return route.fulfill({json:memories})
     if (path.startsWith('/v1/memory/')) {
@@ -108,6 +109,17 @@ try {
   assert.equal(await detail.locator('img').count(),0)
   assert.equal(await page.locator('#composer').evaluate(e=>e.inert),true)
   if (process.env.SHOT) await page.locator('#asst').screenshot({path:process.env.SHOT+'-peer.png'})
+  // A long text is named here and read in full on demand.
+  const paper=detail.locator('[data-doc]')
+  assert.match(await paper.innerText(),/方案\s*9 字/)
+  assert.doesNotMatch(await detail.innerText(),/handoff\.read|00000777|第一步/)
+  await paper.click()
+  await detail.locator('.md-doc pre',{hasText:'第一步 <b>跑'}).waitFor()
+  assert.equal(await detail.locator('.md-doc b').count(),0)
+  assert.equal(await paper.getAttribute('aria-expanded'),'true')
+  if (process.env.SHOT) await page.locator('#asst').screenshot({path:process.env.SHOT+'-doc.png'})
+  await paper.click()
+  assert.equal(await detail.locator('.md-doc pre').count(),0)
   // It follows the chat while open.
   messages.push(say(107,10,bots[0],'seed 4 也通过',id(205)))
   await page.evaluate(()=>window.refreshers.forEach(f=>f()))

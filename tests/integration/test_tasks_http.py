@@ -18,9 +18,12 @@ from mantle.core.device_pki import init_device_ca
 from mantle.core.fakes import FakeClock
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
+from mantle.core.tenancy import TenantContext
 from mantle.gateway.app import create_app
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
+from mantle.substrate.handoff_documents import PostgresHandoffDocumentStore
+from mantle.substrate.handoff_documents_protocol import HandoffDocument
 
 PASSWORD = "synthetic cherry sky and sandy fields"
 
@@ -125,6 +128,25 @@ async def test_task_http_journey(
             assert [t["id"] for t in listed.json()] == [second["id"]]
             assert (await stranger.get(first_path)).status_code == 404
             assert (await stranger.get("/v1/tasks")).json() == []
+            given = HandoffDocument(
+                UUID(int=3390),
+                UUID(str(first["id"])),
+                "完整要求",
+                "全文" * 9000,
+                "untrusted",
+                SystemClock().now(),
+            )
+            await PostgresHandoffDocumentStore(db).add(TenantContext(OWNER), given)
+            (shown,) = (await owner.get(f"{first_path}/documents")).json()
+            assert (shown["name"], shown["text"], shown["trust"]) == (
+                given.name,
+                given.body,
+                "untrusted",
+            )
+            assert (await owner.get(f"{second_path}/documents")).json() == []
+            assert (await stranger.get(f"{first_path}/documents")).status_code == 404
+            async with AsyncClient(base_url=origin, transport=transport) as nobody:
+                assert (await nobody.get(f"{first_path}/documents")).status_code == 401
 
             (run,) = (await owner.get(f"{first_path}/runs")).json()
             assert (run["attempt"], run["status"]) == (1, "running")

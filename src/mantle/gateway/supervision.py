@@ -34,7 +34,7 @@ from mantle.runtime.agent import (
     workspace_profile,
 )
 from mantle.runtime.agent_questions import AgentQuestions
-from mantle.runtime.agent_tools import AgentToolCalls
+from mantle.runtime.agent_tools import APPROVAL_WAIT_S, AgentToolCalls
 from mantle.runtime.connector_permissions import NativeConnector
 from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.daily_tools import build_daily_tools
@@ -43,7 +43,7 @@ from mantle.runtime.devices import build_device_tools
 from mantle.runtime.experiment_tools import build_experiment_tools
 from mantle.runtime.external import ExternalRuntime, RuntimeSelector
 from mantle.runtime.group_chat import chat_background
-from mantle.runtime.handoffs import HandoffReplies, build_handoff_tool
+from mantle.runtime.handoffs import HandoffReplies, build_handoff_reader, build_handoff_tool
 from mantle.runtime.learning_tools import build_learning_tools
 from mantle.runtime.memory_defaults import verify_memory
 from mantle.runtime.model import Message, ToolDef
@@ -76,6 +76,7 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import StreamEvent
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.groups import PostgresGroupStore
+from mantle.substrate.handoff_documents import PostgresHandoffDocumentStore
 from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job, JobDraft
@@ -269,11 +270,19 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         sensitive_recall=recall_service.legacy_pending,
         workspaces=memory_settings,
     )
-    core.append(
+    handed = PostgresHandoffDocumentStore(database)
+    core += [
         build_handoff_tool(
-            tasks=tasks, bots=bot_store, conversations=conversations, ids=ids, clock=clock
-        )
-    )
+            tasks=tasks,
+            bots=bot_store,
+            conversations=conversations,
+            ids=ids,
+            clock=clock,
+            documents=handed,
+            transaction=database.unit_of_work,
+        ),
+        build_handoff_reader(tasks=tasks, documents=handed),
+    ]
     if context_recall is None:
         legacy = next(tool for tool in core if tool.name == "memory.recall")
 
@@ -436,6 +445,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         questions=questions,
         skills=skill_runtime,
         connectors=connectors_for_run,
+        approval_wait_s=APPROVAL_WAIT_S,
     )
     history = conversation_history(conversations, HISTORY)
 
@@ -1081,6 +1091,9 @@ def _routing_worker(app: FastAPI, database: Database) -> Worker:
             PostgresBotStore(database, events),
             conversations,
             clock,
+            PostgresHandoffDocumentStore(database),
+            ids,
+            database.unit_of_work,
         )
         await replies.deliver(ctx, UUID(job.payload["task_id"]))
         app.state.supervision_run_wake.set()

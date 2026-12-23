@@ -1013,6 +1013,7 @@ class ExternalRuntime:
             self._questions.open(ctx, handle.run, updates)
         job = asyncio.create_task(call())
         asked = 0
+        shown: set[object] = set()
         requests: set[str] = set()
         try:
             async for event in _events(updates, device_id):
@@ -1030,6 +1031,8 @@ class ExternalRuntime:
                     metadata: JsonObject = {"wait_on": event.wait_on}
                     if event.approval_id:
                         metadata["approval_id"] = str(event.approval_id)
+                        # The owner already has this card; the turn only stopped waiting for it.
+                        metadata["shown"] = str(event.approval_id) in shown
                     await self._save_sources(
                         handle,
                         sources,
@@ -1123,6 +1126,8 @@ class ExternalRuntime:
                         provenance,
                     )
                     continue
+                if event.kind == "question":
+                    shown.add(event.data.get("approval_id"))
                 yield RunEvent(event.kind, event.text, event.data, "untrusted", provenance)
             outcome = await job
         except DeviceOffline:

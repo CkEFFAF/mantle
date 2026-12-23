@@ -343,7 +343,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | W-27 | 实验看板界面重做，可删除看板 | m32 §4.20 | 🔶 分支 `feat/research-learning-finish` |
 | W-28 | 面板间距、账号页图标、模型页额度图示与供应商小卡片 | m35 §6.4 | 🔶 分支 `feat/research-learning-finish` |
 | W-29 | 手机端（审核、观察、对话、学习）、窗口缩放与设置页版式 | m35 §6.5 | 🔶 分支 `feat/research-learning-finish` |
-| W-30 | 本地 Agent 与内置 Bot 功能一致（0106）：共用工具清单与权限，可跨设备写入、执行和启动一层 Agent，可提交科研提案；权限页可逐项设置 | 0011 §4.2 | 🔶 分支 `feat/research-learning-finish`；审批后原地继续、长内容交接、额度用完接手待做 |
+| W-30 | 本地 Agent 与内置 Bot 功能一致（0106、0107）：共用工具清单与权限，可跨设备写入、执行和启动一层 Agent，可提交科研提案；权限页可逐项设置；审批后原地继续；交接长内容原文送达 | 0011 §4.2、0015 §4 | 🔶 分支 `feat/research-learning-finish`；额度用完接手待做 |
 | W-17 | 群聊协作（点名、所有人、Bot 间交接、唤醒标识）与对话记忆归属，和多人群合并 | 0015、0016 | 🔶 PR #144，并入 `feat/research-learning-finish`，已上线 |
 | W-18 | 文件面板（浏览、图标、预览 / 源代码、下载）；设备默认开放整个文件系统（客户端 0.3.0）；设备卡片精简 | m35 §6.1、0014 §3.1、`docs/development/m4-device-files.md` | 🔶 分支 `feat/research-learning-finish`，已上线 |
 

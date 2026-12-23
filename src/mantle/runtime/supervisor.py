@@ -647,7 +647,10 @@ class Supervisor:
         if task.conversation_id is None:
             return
         blocks: list[dict[str, object]] = []
-        if event.kind == "message" and event.text.strip():
+        shown = event.data.get("shown") is True
+        if shown:
+            pass
+        elif event.kind == "message" and event.text.strip():
             blocks = [{"type": "text", "text": event.text}]
         elif event.kind == "question" and event.data.get("approval_id"):
             item = (
@@ -693,7 +696,7 @@ class Supervisor:
         if not blocks:
             return
         content, text = validate_content(blocks)
-        approval = event.data.get("approval_id") if event.kind == "question" else None
+        approval = event.data.get("approval_id") if event.kind == "question" and not shown else None
         provenance = dict(event.provenance or origin("bot", f"run:{run.id}", bot_id=bot.id))
         if approval:
             provenance["approval"] = str(approval)

@@ -2766,6 +2766,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/devices/{device_id}/remote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Remote State
+         * @description What can be opened on this device right now, and what stands in the way.
+         */
+        get: operations["remote_state_v1_devices__device_id__remote_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/devices/{device_id}/remote-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remote Start
+         * @description Open a session. It ends unless a page connects to it within a minute.
+         */
+        post: operations["remote_start_v1_devices__device_id__remote_sessions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/devices/{device_id}/remote/consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remote Consent
+         * @description Show a question on the device's screen: may its desktop be used from Mantle?
+         */
+        post: operations["remote_consent_v1_devices__device_id__remote_consent_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/devices/{device_id}/revoke": {
         parameters: {
             query?: never;
@@ -8641,6 +8701,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tasks/{task_id}/documents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Task Documents
+         * @description The long texts one bot gave another with this task (0015 §4.1).
+         */
+        get: operations["task_documents_v1_tasks__task_id__documents_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tasks/{task_id}/pause": {
         parameters: {
             query?: never;
@@ -14398,6 +14478,28 @@ export interface components {
             id: string;
             packet: components["schemas"]["Packet"];
         };
+        /** HandoffDocumentReply */
+        HandoffDocumentReply: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Text */
+            text: string;
+            /**
+             * Trust
+             * @enum {string}
+             */
+            trust: "internal" | "untrusted";
+        };
         /** @enum {string} */
         Health: "online" | "unstable" | "offline";
         /** HealthResponse */
@@ -15493,7 +15595,7 @@ export interface components {
              * @default false
              */
             stale: boolean;
-            status: components["schemas"]["State"];
+            status: components["schemas"]["mantle__substrate__transfers_protocol__State"];
             /**
              * Updated At
              * Format: date-time
@@ -15710,7 +15812,7 @@ export interface components {
             effort?: string | null;
             /**
              * Fallback
-             * @default wait
+             * @default native
              * @enum {string}
              */
             fallback: "wait" | "native";
@@ -17945,6 +18047,8 @@ export interface components {
         };
         /** Pulse */
         Pulse: {
+            /** Family */
+            family?: string | null;
             /** Gpu Models */
             gpu_models: string[];
             health: components["schemas"]["Health"];
@@ -18088,7 +18192,7 @@ export interface components {
             time_zone: string;
         };
         /** @enum {string} */
-        QuotaTrouble: "old_client" | "unsupported" | "slow" | "failed" | "unreachable";
+        QuotaTrouble: "old_client" | "unsupported" | "slow" | "failed" | "unreachable" | "login" | "exited" | "network";
         /**
          * QuotaWindow
          * @description One limit of a plan. ``minutes`` is its length: 300 is five hours, 10080 a week.
@@ -18483,6 +18587,58 @@ export interface components {
         ReminderDecision: "cancel";
         /** @enum {string} */
         ReminderStatus: "pending" | "scheduled" | "cancelled" | "dispatched" | "budget_exceeded" | "failed";
+        /** RemoteConsent */
+        RemoteConsent: {
+            /** Allowed */
+            allowed: boolean;
+        };
+        /** RemoteStart */
+        RemoteStart: {
+            /**
+             * Cols
+             * @default 80
+             */
+            cols: number;
+            /**
+             * Height
+             * @default 800
+             */
+            height: number;
+            kind: components["schemas"]["mantle__fabric__remote__Kind"];
+            /**
+             * Rows
+             * @default 24
+             */
+            rows: number;
+            /** Url */
+            url?: string | null;
+            /**
+             * Width
+             * @default 1280
+             */
+            width: number;
+        };
+        /** RemoteStarted */
+        RemoteStarted: {
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Idle Seconds */
+            idle_seconds: number;
+        };
+        /** RemoteState */
+        RemoteState: {
+            browser: components["schemas"]["mantle__gateway__routes__device_remote__State"];
+            desktop: components["schemas"]["mantle__gateway__routes__device_remote__State"];
+            terminal: components["schemas"]["mantle__gateway__routes__device_remote__State"];
+        };
         /** RemovedReply */
         RemovedReply: {
             /** Withdrawn Links */
@@ -19598,8 +19754,6 @@ export interface components {
             /** Run Id */
             run_id?: string | null;
         };
-        /** @enum {string} */
-        State: "running" | "paused" | "verifying" | "done" | "cancelled" | "failed";
         /** StatusBody */
         StatusBody: {
             /** Approved */
@@ -20232,7 +20386,7 @@ export interface components {
              * @default false
              */
             stale: boolean;
-            status: components["schemas"]["State"];
+            status: components["schemas"]["mantle__substrate__transfers_protocol__State"];
             /**
              * Updated At
              * Format: date-time
@@ -21482,6 +21636,8 @@ export interface components {
         mantle__core__protocol__JsonObject__2: {
             [key: string]: components["schemas"]["JsonValue"];
         };
+        /** @enum {string} */
+        mantle__fabric__remote__Kind: "terminal" | "browser" | "desktop";
         /** ApproveBody */
         mantle__gateway__device_work__ApproveBody: {
             /**
@@ -21661,6 +21817,8 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** @enum {string} */
+        mantle__gateway__routes__device_remote__State: "ready" | "off" | "ask" | "missing" | "root";
         /** DecideBody */
         mantle__gateway__routes__learning__DecideBody: {
             /** Items */
@@ -23074,6 +23232,8 @@ export interface components {
         mantle__substrate__research_runs_protocol__Outcome: "poor" | "invalid";
         /** @enum {string} */
         mantle__substrate__tasks_protocol__RunStatus: "running" | "waiting" | "paused" | "done" | "failed" | "cancelled" | "lost";
+        /** @enum {string} */
+        mantle__substrate__transfers_protocol__State: "running" | "paused" | "verifying" | "done" | "cancelled" | "failed";
         /** @enum {string} */
         mantle__substrate__triggers_protocol__Outcome: "queued" | "done" | "failed" | "cancelled" | "skipped";
         /** @enum {string} */
@@ -37086,6 +37246,292 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    remote_state_v1_devices__device_id__remote_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteState"];
+                };
+            };
+            /** @description Sign in, or confirm your password again */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The device is not yours */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The device does not offer this */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too many sessions */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The session did not start */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The device is offline */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remote_start_v1_devices__device_id__remote_sessions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoteStart"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteStarted"];
+                };
+            };
+            /** @description Sign in, or confirm your password again */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The device is not yours */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The device does not offer this */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too many sessions */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The session did not start */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The device is offline */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remote_consent_v1_devices__device_id__remote_consent_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteConsent"];
+                };
+            };
+            /** @description Sign in, or confirm your password again */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The device is not yours */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The device does not offer this */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too many sessions */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The session did not start */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The device is offline */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
             };
         };
     };
@@ -67832,6 +68278,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["mantle__gateway__routes__tasks__TaskReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Permission or CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Task or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The task changed or cannot make that move */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid task */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Task storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    task_documents_v1_tasks__task_id__documents_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandoffDocumentReply"][];
                 };
             };
             /** @description Authentication required */

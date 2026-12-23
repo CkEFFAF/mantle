@@ -14,7 +14,7 @@ from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.daily_tools import build_daily_tools
 from mantle.runtime.devices import build_device_tools
 from mantle.runtime.experiment_tools import build_experiment_tools
-from mantle.runtime.handoffs import build_handoff_tool
+from mantle.runtime.handoffs import build_handoff_reader, build_handoff_tool
 from mantle.runtime.learning_tools import build_learning_tools
 from mantle.runtime.paper_tools import build_paper_tools
 from mantle.runtime.platform_tools import build_platform_tools
@@ -32,7 +32,11 @@ def _everything() -> list[Tool]:
     some: Any = AsyncMock()
     return [
         *build_core_tools(memory=some, records=some, refs=some, tasks=some, clock=some, ids=some),
-        build_handoff_tool(tasks=some, bots=some, conversations=some, ids=some, clock=some),
+        build_handoff_tool(
+            tasks=some, bots=some, conversations=some, ids=some, clock=some, documents=some,
+            transaction=some,
+        ),
+        build_handoff_reader(tasks=some, documents=some),
         *build_device_tools(bridge=some, access=some, clock=some, ids=some, permissions=some),
         *build_daily_tools(
             submit=some, ids=some, collections=some, planner=some, captures=some, zone_of=some,

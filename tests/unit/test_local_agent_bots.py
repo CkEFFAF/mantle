@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import pytest
 from pydantic import JsonValue
 
 from mantle.context.protocol import CompileRequest, ContextPiece, KnowledgeBoundary
@@ -195,6 +196,7 @@ async def _world(
     questions=None,
     records=None,
     tool=None,
+    approval_wait_s=0.0,
     research: bool = False,
     research_member: bool = True,
     runtime: dict[str, JsonValue] = RUNTIME,
@@ -281,6 +283,7 @@ async def _world(
             permissions=gate,
             access=access,
             questions=questions,
+            approval_wait_s=approval_wait_s,
         )
         resume = calls.resume
 
@@ -296,6 +299,8 @@ async def _world(
                 asks[1],
             )
             assert result.ok
+            if "paused" not in result.content:
+                return  # Answered in time, so the agent finishes its turn.
             async with asyncio.timeout(3):
                 await asyncio.Event().wait()
 
@@ -885,6 +890,61 @@ async def test_the_outcome_of_an_approved_command_reaches_the_next_launch_unsave
     assert "3 passed" not in "".join(m.text for m in await world.bot_messages())
     files = [b for m in await world.bot_messages() for b in m.content if b["type"] == "files"]
     assert "/work/out.txt" in str(files)
+
+
+@pytest.mark.parametrize("answer", ["in time", "late"])
+async def test_one_card_whether_the_turn_goes_on_or_pauses(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from mantle.runtime import agent_tools
+    from mantle.runtime.agent_questions import AgentQuestions
+    from mantle.runtime.tools import Tool, ToolResult
+
+    monkeypatch.setattr(agent_tools, "APPROVAL_POLL_S", 0.001)
+    ran = AsyncMock(return_value=ToolResult("3 passed", trust="untrusted"))
+    tool = Tool("device.run", "run", {"type": "object"}, "record.write", ran)
+    world = await _world(
+        m5=True,
+        questions=AgentQuestions(),
+        records=AsyncMock(),
+        tool=tool,
+        approval_wait_s=5.0 if answer == "in time" else 0.05,
+    )
+    await world.say("Run the tests")
+
+    async def pending(op):
+        async with asyncio.timeout(3):
+            while True:
+                reviews = await world.access.approvals(ALICE)
+                if reviews and reviews[0].op == op and reviews[0].message_id:
+                    return reviews[0]
+                await asyncio.sleep(0.001)
+
+    launch = await pending("agent.run")
+    await world.supervisor.decide_approval(ALICE, launch.id, APPROVE_ONCE)
+    review = await pending("tool.execute")
+    if answer == "late":
+        await world.supervisor.wait_idle()
+        (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+        assert (task.status, task.waiting_on) == ("waiting", "approval")
+    await world.supervisor.decide_approval(ALICE, review.id, APPROVE_ONCE)
+    await world.supervisor.wait_idle()
+    ran.assert_awaited_once()
+    cards = [
+        b["question_id"]
+        for m in await world.bot_messages()
+        for b in m.content
+        if b["type"] == "choice"
+    ]
+    assert cards.count(str(review.id)) == 1
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    if answer == "in time":
+        assert task.status == "done" and len(world.device.prompts) == 1
+        assert len(cards) == 2  # The launch and the command; no second launch.
+    else:
+        assert (task.status, task.waiting_on) == ("waiting", "approval") and len(cards) == 3
 
 
 async def test_research_chat_tells_the_agent_its_project_and_how_to_use_the_sdk() -> None:

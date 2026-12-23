@@ -23,7 +23,7 @@ EXPORTED: Mapping[str, str] = MappingProxyType(
         ),
         "bots": (
             "bots bot_connectors bot_duties bot_reminders bot_reminder_refs bot_skills skills "
-            "skill_files tasks runs approvals action_log agent_installs agent_sessions "
+            "skill_files tasks handoff_documents runs approvals action_log agent_installs agent_sessions "
             "triggers trigger_fires workflows workflow_runs workflow_steps templates "
             "template_instances eval_cases eval_runs"
         ),

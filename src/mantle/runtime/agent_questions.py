@@ -1,7 +1,7 @@
 """Route a single, server-validated MCP pause to the owning run attempt."""
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
@@ -20,6 +20,8 @@ class Channel:
     posted: bool = False
     busy: bool = False
     connectors: AgentConnectors | None = None
+    denied: set[str] = field(default_factory=set)
+    """Calls the owner turned down in this turn; asking again would only nag."""
 
 
 class AgentQuestions:

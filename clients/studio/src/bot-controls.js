@@ -219,7 +219,7 @@ const toolGroups = [
   ['记忆与记录',{'memory.recall':'查记忆','memory.remember':'记住新内容','records.query':'查记录','records.get':'读记录','records.put':'写记录','refs.open':'打开引用'}],
   ['设备',{'devices.list':'查看设备','device.ls':'看目录','device.read':'读文件','device.write':'写文件','device.run':'运行命令','device.agent':'调用设备上的 Agent','device.copy':'设备之间复制文件'}],
   ['实验',{'experiments.list':'列出实验','experiments.get':'看实验详情','experiments.compare':'对比实验','experiments.best':'找最好结果','experiments.curve':'看曲线'}],
-  ['Bot 与群聊',{'bots.list':'查看 Bot','bots.create':'新建 Bot','bots.update':'修改 Bot','bots.handoff':'交接给其他 Bot','chats.list':'查看群聊','chats.create':'新建群聊','chats.update':'修改群聊'}],
+  ['Bot 与群聊',{'bots.list':'查看 Bot','bots.create':'新建 Bot','bots.update':'修改 Bot','bots.handoff':'交接给其他 Bot','handoff.read':'读取交接附件','chats.list':'查看群聊','chats.create':'新建群聊','chats.update':'修改群聊'}],
   ['论文',{'paper.search':'找论文','paper.read':'读论文','paper.key_points':'读重点和批注','paper.mark':'标重点','paper.translate':'存译文'}],
   ['学习',{'learning.graph':'看知识图谱','learning.suggest':'提图谱建议','learning.chapter':'读章节','learning.section.write':'写小节','learning.question.write':'出题','learning.edit.suggest':'提修改建议','learning.visual.write':'做图解','learning.explain_from_known':'从已知讲解'}],
   ['日常',{'daily.capture':'记到收件箱','daily.inbox.list':'看收件箱','daily.calendar.list':'看日历','daily.todos.list':'看待办','daily.collection.query':'查表格'}],

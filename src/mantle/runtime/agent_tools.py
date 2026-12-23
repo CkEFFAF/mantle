@@ -12,6 +12,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -24,7 +25,11 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import TrustLevel, external_text
 from mantle.substrate.bots_protocol import Bot, BotStore
 from mantle.substrate.conversations_protocol import ConversationStore
-from mantle.substrate.device_access_protocol import DeviceAccessStore, normal_path
+from mantle.substrate.device_access_protocol import (
+    DeviceAccessStore,
+    normal_path,
+    operation_fingerprint,
+)
 from mantle.substrate.tasks_protocol import Run, Task, TaskStore, owns_run_lease
 
 from .agent import ReadExternal, RunEvent
@@ -78,6 +83,11 @@ _OWN_DEVICE = frozenset({"device.ls", "device.read", "device.write", "device.run
 AGENT_RUN_S = 420
 """How long a command may take while the agent waits. The device drops a call after 600 s."""
 MAX_NOTE = 32_000
+APPROVAL_WAIT_S = 100.0
+"""How long an agent's turn holds on for the owner. With the longest command it stays below the
+600 s after which the device drops the call; a later answer resumes the task as before."""
+APPROVAL_POLL_S = 1.0
+DENIED = "The owner did not allow this. Do not try it again; find another way or ask them."
 MAX_CONTENT = 65_536
 # The device RPC and stdio socket time out at 600s. Leave time to abort staged writes.
 SHARE_TIMEOUT_S = 480.0
@@ -271,7 +281,9 @@ class AgentToolCalls:
         questions: AgentQuestions | None = None,
         skills: SkillRuntime | None = None,
         connectors: AgentConnectorCatalog | None = None,
+        approval_wait_s: float = 0.0,
     ) -> None:
+        self._approval_wait = approval_wait_s
         self._connectors = connectors
         self._skills = skills
         self._active_reads: dict[tuple[UUID, UUID, int, UUID], AgentReads] = {}
@@ -778,26 +790,95 @@ class AgentToolCalls:
         native: bool = False,
         resumed: bool = False,
     ) -> CallOutcome:
-        ctx, bot, run = context.tenant, context.bot, context.run
-        run_id = run.id
-        device = UUID(str(bot.runtime["device_id"]))
+        """Run the call. A short wait for the owner happens here, so the agent's turn goes on."""
+        loop = asyncio.get_running_loop()
+        # Another agent may need longer than a device waits for a call. Always pause for it.
+        hold = 0.0 if resumed or name == "device.agent" else self._approval_wait
+        deadline = loop.time() + hold
+        key = operation_fingerprint({"tool": name, "args": dict(args)})
+        if channel and key in channel.denied:
+            return refused(DENIED)
+        while True:
+            result = await self._attempt(
+                context, tool, name, args, channel, native=native, resumed=resumed
+            )
+            if isinstance(result, CallOutcome):
+                return result
+            if channel is None or result.approval_id is None or loop.time() >= deadline:
+                break
+            try:
+                status = await self._owner_decides(context, channel, result, deadline)
+            except ToolError as error:
+                return refused(str(error))
+            if status == "pending":
+                break
+            if status != "approved":
+                channel.denied.add(key)
+                return refused(DENIED)
+            # Approved: the same call again uses up the approval and passes every check anew.
+        if self.questions and channel and self.questions.post(context.tenant, context.run, result):
+            return CallOutcome(True, "Waiting for the owner in Mantle. This turn is paused.")
+        return refused("This tool needs the owner; ask in the chat instead")
 
-        async def check_live() -> None:
-            current = await self._tasks.get_run(ctx, run_id)
-            current_bot = await self._bots.get(ctx, bot.id)
-            task = await self._tasks.get(ctx, run.task_id)
-            if (
-                (channel and (not self.questions or self.questions.active(ctx, run) is not channel))
-                or not current_bot
-                or current_bot.version != bot.version
-                or current_bot.tools != bot.tools
-                or current is None
-                or task is None
-                or task.scope_id != context.task.scope_id
-                or not _active(current_bot, task, current, device, self._clock)
-                or not owns_run_lease(current, run, self._clock.now())
-            ):
-                raise ToolError("The operation is no longer running")
+    async def _owner_decides(
+        self, context: ToolContext, channel: Channel, asked: ToolResult, deadline: float
+    ) -> str:
+        """Show the question in the chat and wait for the answer while the agent holds on."""
+        assert asked.approval_id is not None and self._access is not None
+        channel.updates.put_nowait(
+            RunEvent(
+                "question",
+                (asked.question or "")[:2000],
+                {"approval_id": str(asked.approval_id), "live": True},
+            )
+        )
+        loop = asyncio.get_running_loop()
+        while True:
+            await self._check_live(context, channel)
+            found = await self._access.get(context.tenant, asked.approval_id)
+            if found is None:
+                raise ToolError("The approval is no longer available")
+            if found.status != "pending":
+                return found.status
+            if found.review and found.review.expires_at <= self._clock.now():
+                return "expired"
+            if (left := deadline - loop.time()) <= 0:
+                return "pending"
+            await asyncio.sleep(min(APPROVAL_POLL_S, left))
+
+    async def _check_live(self, context: ToolContext, channel: Channel | None) -> None:
+        ctx, bot, run = context.tenant, context.bot, context.run
+        device = UUID(str(bot.runtime["device_id"]))
+        current = await self._tasks.get_run(ctx, run.id)
+        current_bot = await self._bots.get(ctx, bot.id)
+        task = await self._tasks.get(ctx, run.task_id)
+        if (
+            (channel and (not self.questions or self.questions.active(ctx, run) is not channel))
+            or not current_bot
+            or current_bot.version != bot.version
+            or current_bot.tools != bot.tools
+            or current is None
+            or task is None
+            or task.scope_id != context.task.scope_id
+            or not _active(current_bot, task, current, device, self._clock)
+            or not owns_run_lease(current, run, self._clock.now())
+        ):
+            raise ToolError("The operation is no longer running")
+
+    async def _attempt(
+        self,
+        context: ToolContext,
+        tool: Tool,
+        name: str,
+        args: Mapping[str, JsonValue],
+        channel: Channel | None,
+        *,
+        native: bool,
+        resumed: bool,
+    ) -> CallOutcome | ToolResult:
+        """One pass through every check. A question comes back unanswered."""
+        ctx, bot, run = context.tenant, context.bot, context.run
+        check_live = partial(self._check_live, context, channel)
 
         if name == "files.share":
             context = replace(context, check_run=check_live)
@@ -864,7 +945,7 @@ class AgentToolCalls:
                     self._read_external
                     and result.trust == "untrusted"
                     and result.question is None
-                    and not name.startswith("device")
+                    and not (tool.verbatim or name.startswith("device"))
                 ):
                     content = await self._read_external(
                         ctx,
@@ -888,9 +969,7 @@ class AgentToolCalls:
                 RunEvent("tool_result", name, {"ok": result.ok, "files": [*result.files]})
             )
         if result.question is not None:
-            if self.questions and channel and self.questions.post(ctx, run, result):
-                return CallOutcome(True, "Waiting for the owner in Mantle. This turn is paused.")
-            return refused("This tool needs the owner; ask in the chat instead")
+            return result
         return (
             CallOutcome(True, _render(result.content, result.trust, name))
             if result.ok

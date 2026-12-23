@@ -19,6 +19,7 @@ from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.groups import PostgresGroupStore
 from mantle.substrate.groups_protocol import Membership
+from mantle.substrate.handoff_documents import PostgresHandoffDocumentStore
 from mantle.substrate.protocol import Owner, UnitOfWork
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.scopes_protocol import SLUG
@@ -394,6 +395,35 @@ async def get_task(
     request: Request, task_id: UUID, principal: TaskReader, found: Found
 ) -> TaskReply:
     return _task(await _read_task(request, task_id, principal, found))
+
+
+class HandoffDocumentReply(BaseModel):
+    id: UUID
+    name: str
+    text: str
+    trust: Literal["internal", "untrusted"]
+    created_at: datetime
+
+
+@router.get(
+    "/v1/tasks/{task_id}/documents", openapi_extra={"x-mantle-idempotent": False}, responses=_ERRORS
+)
+async def task_documents(
+    request: Request, task_id: UUID, principal: BrowserPrincipal, found: Found
+) -> list[HandoffDocumentReply]:
+    """The long texts one bot gave another with this task (0015 §4.1)."""
+    await _read_task(request, task_id, principal, found)
+    store = PostgresHandoffDocumentStore(await identity_database(request))
+    return [
+        HandoffDocumentReply(
+            id=d.id,
+            name=d.name,
+            text=d.body,
+            trust="untrusted" if d.trust == "untrusted" else "internal",
+            created_at=d.created_at,
+        )
+        for d in await store.of_task(principal.tenant(), task_id)
+    ]
 
 
 async def _read_task(request: Request, task_id: UUID, principal: Principal, found: Found) -> Task:

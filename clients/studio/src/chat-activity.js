@@ -17,7 +17,9 @@ const CSS = `
 #mdet .cvt{display:none}
 #mdet textarea{display:block;width:100%;box-sizing:border-box}
 #mdet .warn{color:var(--warn)}
-#mdet .msg p,#mdet .md-why{white-space:pre-wrap;overflow-wrap:anywhere} #mdet .md-why{margin:0;line-height:1.6}
+#mdet .msg p,#mdet .md-why p{white-space:pre-wrap;overflow-wrap:anywhere} #mdet .md-why,#mdet .md-why p{margin:0;line-height:1.6}
+#mdet .md-doc{margin-top:6px} .md-doc .btn{max-width:100%} .md-doc .btn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .md-doc small{color:var(--muted);flex:none}
+.md-doc pre{margin:6px 0 0;padding:10px 12px;max-height:320px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 var(--mono,monospace);border:1px solid var(--line);border-radius:10px}
 #mdet footer{padding:10px 14px calc(12px + env(safe-area-inset-bottom,0px));border-top:1px solid var(--line2);font-size:12px;color:var(--muted)}
 .mem{display:flex;flex-direction:column;gap:4px} .mem+.mem{padding-top:14px;border-top:1px solid var(--line2)}
 .mem p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6} .mem.gone p{text-decoration:line-through;color:var(--muted)}
@@ -153,14 +155,43 @@ const marksNow = () => (S.msgs[S.ws][S.conv[S.ws]] || []).flatMap(m => m.marks |
 const under = on => { for (const id of ['asstInner', 'sugs', 'composer']) document.getElementById(id).inert = on };
 const face = id => LIVE.keyOf[id] ? av(LIVE.keyOf[id]) : '<span class="av gray">?</span>';
 const seg = (a, text) => `<div class="md-seg" data-seg="${esc(a.task_id)}">${esc(text)}<span class="${a.status === 'waiting' || a.status === 'failed' ? 'warn' : ''}">${esc(stateOf(a))}</span></div>`;
+// 附件只写了名字和编号，点开时才读全文。
+const DOC_LINE = /^- 《(.+)》（(\d+) 字）· ([0-9a-f-]{36})$/, DOCS = new Map();
+function said(a) {
+  const kept = [], docs = [];
+  for (const line of (a.detail || a.title).split('\n')) {
+    const m = DOC_LINE.exec(line);
+    if (m) docs.push(m); else if (!line.startsWith('附件原文（用 ')) kept.push(line);
+  }
+  return `<p>${esc(kept.join('\n').trim())}</p>` + docs.map(([, name, size, id]) => {
+    const s = DOCS.get(id);
+    return `<div class="md-doc"><button type="button" class="btn sm2" data-doc="${esc(id)}" data-doc-task="${esc(a.task_id)}" aria-expanded="${!!s}">${ic('file', 13)}<span>${esc(name)}</span><small>${esc(size)} 字</small></button>${
+      s ? `<pre tabindex="0" aria-label="${esc(name)}">${esc(s.text ?? s.err ?? '正在读取…')}</pre>` : ''}</div>`;
+  }).join('');
+}
+async function docToggle(b) {
+  const id = b.dataset.doc, uid = LIVE.uid;
+  if (DOCS.delete(id)) draw();
+  else {
+    DOCS.set(id, {}); draw();
+    try {
+      const rows = await API.get(`/v1/tasks/${b.dataset.docTask}/documents`);
+      if (LIVE.uid !== uid || !DOCS.has(id)) return;
+      const found = rows.find(r => r.id === id);
+      DOCS.set(id, found ? { text: found.text } : { err: '这份附件已不在' });
+    } catch { if (DOCS.has(id)) DOCS.set(id, { err: '没有读到，请再点一次' }) }
+    draw();
+  }
+  document.querySelector(`#mdet [data-doc="${cssId(id)}"]`)?.focus();
+}
 function bodyHtml(mark) {
   if (mark.mems) return mark.mems.map(memRow).join('');
   const talk = mark.tasks[0].a.kind === 'handoff';
   const tasks = talk ? marksNow().filter(k => k.key === mark.key).flatMap(k => k.tasks) : mark.tasks;
   return (tasks.length ? tasks : mark.tasks).map(({ a, log }) => talk
-    ? seg(a, `${nameOf(a.from_bot_id)} 交给 ${nameOf(a.bot_id)}`) + `<div class="msg">${face(a.from_bot_id)}<div class="b"><div class="h"><b>${esc(nameOf(a.from_bot_id))}</b>${esc(hhmm(a.created_at))}</div><p>${esc(a.detail || a.title)}</p></div></div>`
+    ? seg(a, `${nameOf(a.from_bot_id)} 交给 ${nameOf(a.bot_id)}`) + `<div class="msg">${face(a.from_bot_id)}<div class="b"><div class="h"><b>${esc(nameOf(a.from_bot_id))}</b>${esc(hhmm(a.created_at))}</div>${said(a)}</div></div>`
       + (log.map(msgHtml).join('') || '<p class="cnote">还没有回复</p>')
-    : seg(a, `${hhmm(a.created_at)} · ${a.title}`) + `<p class="md-why">${esc(a.detail || a.title)}</p>` + log.map(msgHtml).join('')).join('');
+    : seg(a, `${hhmm(a.created_at)} · ${a.title}`) + `<div class="md-why">${said(a)}</div>` + log.map(msgHtml).join('')).join('');
 }
 function heads(mark) {
   if (mark.mems) return [markText(mark), `${mark.mems.length} 条`, '记错了可以当场改，或者撤销。'];
@@ -194,7 +225,10 @@ function draw() {
   const html = bodyHtml(view.mark);
   if (html === view.html) return;
   const talk = view.mark.tasks, end = talk && view.html && body.scrollHeight - body.scrollTop - body.clientHeight < 40, top = body.scrollTop;
+  // 重画会丢掉焦点，Esc 就关不掉了：回到同一个附件，否则回到返回按钮。
+  const doc = body.contains(document.activeElement) && !document.activeElement.matches('textarea') ? document.activeElement.dataset.doc || ' ' : '';
   view.html = html; body.innerHTML = html;
+  if (doc) (doc !== ' ' && body.querySelector(`[data-doc="${cssId(doc)}"]`) || document.querySelector('#mdet [data-mark-back]'))?.focus({ preventScroll: true });
   body.scrollTop = end ? body.scrollHeight : top;
 }
 function close(refocus) {
@@ -205,9 +239,10 @@ function close(refocus) {
 new MutationObserver(() => { if (view) chatKey() === view.chat ? draw() : close() })
   .observe(document.getElementById('asstInner'), { childList: true });
 document.addEventListener('click', e => {
-  const mark = e.target.closest('[data-mark]'), act = e.target.closest('[data-mem][data-op]');
+  const mark = e.target.closest('[data-mark]'), act = e.target.closest('[data-mem][data-op]'), doc = e.target.closest('#mdet [data-doc]');
   if (mark) open(mark.dataset.mark);
   else if (act) void memAct(act);
+  else if (doc) void docToggle(doc);
   else if (e.target.closest('[data-mark-back]')) close(true);
 });
 document.addEventListener('input', e => { const s = MEM.get(e.target.dataset?.memText); if (s) s.draft = e.target.value });

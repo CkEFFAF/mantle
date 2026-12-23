@@ -874,6 +874,7 @@ class AgentRuntime:
                 content = result.content[: limits.result_chars]
                 if (
                     not external
+                    and not (ref.name in tools and tools[ref.name].verbatim)
                     and self._read_external is not None
                     and result.trust == "untrusted"
                     and not result.question

@@ -9,10 +9,17 @@ import pytest
 from mantle.convo.activity import activity_of
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import external_text
 from mantle.runtime.agent import AgentRuntime
 from mantle.runtime.fakes import ScriptedModel
 from mantle.runtime.group_chat import BACKGROUND_MESSAGES, chat_background, find_mentions
-from mantle.runtime.handoffs import MAX_PER_CHAIN, HandoffReplies, build_handoff_tool, roster_note
+from mantle.runtime.handoffs import (
+    MAX_PER_CHAIN,
+    HandoffReplies,
+    build_handoff_reader,
+    build_handoff_tool,
+    roster_note,
+)
 from mantle.runtime.supervisor import Supervisor, conversation_history
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tools import ToolContext, ToolError, ToolRegistry
@@ -27,6 +34,7 @@ from mantle.substrate.conversations_protocol import (
     validate_content,
 )
 from mantle.substrate.events_fakes import InMemoryEventLog
+from mantle.substrate.handoff_documents_fakes import InMemoryHandoffDocumentStore
 from mantle.substrate.tasks_fakes import InMemoryTaskStore
 from mantle.substrate.tasks_protocol import Task, TaskDraft, TaskFilter, Transition
 
@@ -47,7 +55,7 @@ class Room:
 
     def __init__(self) -> None:
         self.clock = FakeClock(START)
-        events = InMemoryEventLog(self.clock)
+        events = self.events = InMemoryEventLog(self.clock)
         self.bots = InMemoryBotStore(events)
         known = {key for key, _, _ in NAMES}
         self.tasks = InMemoryTaskStore(
@@ -56,7 +64,11 @@ class Room:
         self.conversations = InMemoryConversationStore(
             events, lambda ctx, bot: bot in known, lambda ctx, scope: scope.startswith(ROOT)
         )
+        self.documents = InMemoryHandoffDocumentStore(self._owns)
         self._next = 0x01900000_0000_7000_8000_000000000000
+
+    async def _owns(self, ctx: TenantContext, task: UUID) -> bool:
+        return await self.tasks.get(ctx, task) is not None
 
     def ids(self) -> UUID:
         self._next += 1
@@ -135,6 +147,19 @@ class Room:
             conversations=self.conversations,
             ids=self.ids,
             clock=self.clock,
+            documents=self.documents,
+            transaction=self.events.unit_of_work,
+        )
+
+    def replies(self) -> HandoffReplies:
+        return HandoffReplies(
+            self.tasks,
+            self.bots,
+            self.conversations,
+            self.clock,
+            self.documents,
+            self.ids,
+            self.events.unit_of_work,
         )
 
     async def handed(self) -> list[Task]:
@@ -259,7 +284,7 @@ async def test_handoff_runs_as_the_other_bot_and_reports_back_once(room: Room) -
     )
     assert "already" in again.content and len(await room.handed()) == 1
 
-    replies = HandoffReplies(room.tasks, room.bots, room.conversations, room.clock)
+    replies = room.replies()
     assert not await replies.deliver(ME, task.id)
     await room.tasks.start_next(ME, RUNNER, room.ids(), room.clock.now(), user_limit=10)
     await room.post("mR@50 = 26.4", RUNNER, task.id)
@@ -271,6 +296,103 @@ async def test_handoff_runs_as_the_other_bot_and_reports_back_once(room: Room) -
     assert reply is not None and reply.bot_id == PARTNER
     assert "mR@50 = 26.4" in reply.description and "分析 v3" in reply.description
     assert reply.created_by["root"] == str(call.task.id)
+
+
+PLAN = "".join(f"第 {n} 步：检查 <loss> 与学习率\n" for n in range(1600))
+
+
+async def _whole(room: Room, call: ToolContext, key: UUID) -> str:
+    """Read a document page by page, as a bot would."""
+    reader = build_handoff_reader(tasks=room.tasks, documents=room.documents)
+    text, offset, pages = "", 0, 0
+    while True:
+        page = await reader.handler(call, {"document": str(key), "offset": offset})
+        assert len(external_text(page.content, "untrusted", "x").encode()) < 32_000
+        head, body = page.content.split("\n", 1)
+        text, pages = text + body, pages + 1
+        if "this is the end" in head:
+            assert pages > 1 or len(text) < 10_000
+            return text
+        offset = int(head.rpartition("offset ")[2].rstrip("]"))
+
+
+async def test_long_work_arrives_word_for_word_both_ways(room: Room) -> None:
+    call = await room.running(PARTNER)
+    patch = "--- a.py\n+++ a.py\n" + "+    x = 1\n" * 3000
+    args = {
+        "to": "runner",
+        "request": PLAN,
+        "materials": ["run:12"],
+        "documents": [{"name": "补丁", "text": patch}],
+    }
+    assert (await room.tool().handler(call, args)).ok
+    assert "already" in (await room.tool().handler(call, args)).content
+    (task,) = await room.handed()
+    # What goes into the prompt stays short; the rest is named, not cut away.
+    assert len(task.description) < 1200 and "第 0 步" in task.description
+    whole, diff = await room.documents.of_task(ME, task.id)
+    assert (whole.name, diff.name) == ("完整要求", "补丁")
+    assert str(whole.id) in task.description and "《补丁》" in task.description
+    worker = replace(call, bot=await room.member(RUNNER), task=task)
+    assert (await _whole(room, worker, whole.id)).startswith(PLAN.strip())
+    assert "run:12" in whole.body and await _whole(room, worker, diff.id) == patch
+
+    await room.tasks.start_next(ME, RUNNER, room.ids(), room.clock.now(), user_limit=10)
+    await room.post(PLAN, RUNNER, task.id)
+    await room.tasks.transition(ME, task.id, Transition("done"), None, room.clock.now())
+    assert await room.replies().deliver(ME, task.id)
+    assert not await room.replies().deliver(ME, task.id)
+    reply = await room.tasks.get(ME, UUID(str(task.created_by["reply_task_id"])))
+    assert reply is not None and len(reply.description) < 1200
+    (result,) = await room.documents.of_task(ME, reply.id)
+    back = replace(call, task=reply)
+    assert result.name == "实验员 的结果" and await _whole(room, back, result.id) == PLAN
+    # The sender may look up what it handed over; its own earlier task never had a document.
+    assert await _whole(room, back, diff.id) == patch
+    assert len(room.documents.rows) == 3
+
+
+async def test_documents_stay_inside_the_work_they_came_with(room: Room) -> None:
+    call = await room.running(PARTNER)
+    await room.tool().handler(
+        call, {"to": "runner", "request": "看附件", "documents": [{"name": "方案", "text": "秘密"}]}
+    )
+    (task,) = await room.handed()
+    (document,) = await room.documents.of_task(ME, task.id)
+    reader = build_handoff_reader(tasks=room.tasks, documents=room.documents)
+    worker = replace(call, task=task)
+    asked = {"document": str(document.id)}
+    assert "秘密" in (await reader.handler(worker, asked)).content
+    stranger = TenantContext(UUID(int=9))
+    for other in (
+        call,  # The task above it: nothing was given to that one.
+        replace(worker, tenant=stranger),
+        replace(worker, task=replace(task, id=room.ids(), parent_id=None)),
+        replace(worker, task=replace(task, conversation_id=None)),
+        replace(worker, task=replace(task, id=room.ids(), conversation_id=room.ids())),
+    ):
+        with pytest.raises(ToolError, match="No such document"):
+            await reader.handler(other, asked)
+    with pytest.raises(ToolError, match="characters"):
+        await reader.handler(worker, {**asked, "offset": 50})
+    with pytest.raises(ToolError, match="id of the document"):
+        await reader.handler(worker, {"document": "x" * 36})
+    with pytest.raises(ToolError, match="plain text"):
+        await room.tool().handler(
+            call, {"to": "coder", "request": "x", "documents": [{"name": "空", "text": " "}]}
+        )
+    assert len(room.documents.rows) == 1
+
+
+async def test_a_document_with_outside_text_stays_marked(room: Room) -> None:
+    call = replace(await room.running(PARTNER), trust="untrusted", tainted_by=("web:page",))
+    await room.tool().handler(call, {"to": "runner", "request": PLAN})
+    (task,) = await room.handed()
+    (document,) = await room.documents.of_task(ME, task.id)
+    reader = build_handoff_reader(tasks=room.tasks, documents=room.documents)
+    page = await reader.handler(replace(call, task=task), {"document": str(document.id)})
+    assert page.trust == "untrusted" and page.references == (f"task:{task.id}",)
+    assert reader.verbatim and reader.action_class == "read"
 
 
 async def test_handoff_refuses_strangers_itself_and_endless_chains(room: Room) -> None:
