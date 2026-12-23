@@ -4,7 +4,9 @@ import asyncio
 from itertools import count
 from types import SimpleNamespace
 
+import psycopg
 import pytest
+from conftest import DatabaseUrls, psycopg_url
 from fastapi import Response
 from research_fixtures import NOW, uid
 from test_research_candidates_store import BOT, NESTED
@@ -33,7 +35,7 @@ TEXT = "# 先验\n\n设备上没有 /SSG。"
 
 
 async def test_a_returned_draft_becomes_the_owners_message_in_the_same_task(
-    candidate_db: Database,
+    candidate_db: Database, migrated_database: DatabaseUrls
 ) -> None:
     db, clock, serial = candidate_db, FakeClock(NOW), count(940)
     log = PostgresEventLog(db, clock)
@@ -77,10 +79,9 @@ async def test_a_returned_draft_becomes_the_owners_message_in_the_same_task(
     assert "退回草稿「先验」" in message.text and message.text.count("路径别写进去") == 1
     # A server model starts without its draft, so it gets the text again.
     assert message.content[1] == {"type": "code", "language": "markdown", "text": TEXT}
-    async with db.tenant_transaction(ALICE) as conn:
-        assert await conn.fetchval(
-            "SELECT count(*) FROM public.jobs WHERE payload->>'message_id'=$1", str(message.id)
-        )
+    with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+        queued = "SELECT count(*) FROM admin.jobs WHERE payload->>'message_id'=%s"
+        assert conn.execute(queued, (str(message.id),)).fetchone() == (1,)
     # A second click, or a decision made elsewhere, sends nothing.
     with pytest.raises(MantleError) as twice:
         await give_back(owner(ALICE.user_id))

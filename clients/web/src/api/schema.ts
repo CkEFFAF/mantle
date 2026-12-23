@@ -789,6 +789,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/bots/{bot_id}/full-trust": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Full Trust
+         * @description Let a bot act without asking, or take that back. Work in progress follows at once.
+         */
+        put: operations["set_full_trust_v1_bots__bot_id__full_trust_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/bots/{bot_id}/pause": {
         parameters: {
             query?: never;
@@ -3039,6 +3059,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/duties/tasks/{task_id}/redo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Redo
+         * @description Send a finished draft back: the words are kept as feedback and a new task makes the change.
+         */
+        post: operations["redo_v1_duties_tasks__task_id__redo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/duties/tasks/{task_id}/reference": {
         parameters: {
             query?: never;
@@ -3915,6 +3955,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/learning/chapters/{chapter_id}/reopen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reopen Chapter
+         * @description Take back an approval so the chapter, or an outline not written yet, can be sent back.
+         */
+        post: operations["reopen_chapter_v1_learning_chapters__chapter_id__reopen_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/learning/edits/{edit_id}/decide": {
         parameters: {
             query?: never;
@@ -4404,6 +4464,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/learning/questions/{question_id}/return": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Return Question
+         * @description Send a question back with the owner's words; the new version comes in as a draft.
+         */
+        post: operations["return_question_v1_learning_questions__question_id__return_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/learning/questions/{question_id}/status": {
         parameters: {
             query?: never;
@@ -4839,6 +4919,26 @@ export interface paths {
         put?: never;
         /** Decide Visual */
         post: operations["decide_visual_v1_learning_visuals__visual_id__decide_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/learning/visuals/{visual_id}/return": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Return Visual
+         * @description Send a diagram back with the owner's words; the illustrator hands in a new version.
+         */
+        post: operations["return_visual_v1_learning_visuals__visual_id__return_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6952,6 +7052,27 @@ export interface paths {
          * @description Accept a draft or reject it. This never runs or approves a proposed action.
          */
         post: operations["review_candidate_v1_research_candidates__candidate_id__decide_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/research/candidates/{candidate_id}/return": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Return Candidate
+         * @description Send a document draft back: the bot gets the owner's words in the chat it was written in,
+         *     as part of the same task, and drafts again. Both happen or neither does.
+         */
+        post: operations["return_candidate_v1_research_candidates__candidate_id__return_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -14158,6 +14279,11 @@ export interface components {
             /** Template Key */
             template_key: string;
         };
+        /** FullTrust */
+        FullTrust: {
+            /** On */
+            on: boolean;
+        };
         /** Generate */
         Generate: {
             /** @default last */
@@ -17663,7 +17789,7 @@ export interface components {
              * Preset
              * @enum {string}
              */
-            preset: "ask_every_time" | "ask_for_risky" | "autopilot_within_limits" | "custom";
+            preset: "ask_every_time" | "ask_for_risky" | "autopilot_within_limits" | "full_trust" | "custom";
             /**
              * Rules
              * @default []
@@ -17840,7 +17966,7 @@ export interface components {
              * Preset
              * @enum {string}
              */
-            preset: "ask_every_time" | "ask_for_risky" | "autopilot_within_limits" | "custom";
+            preset: "ask_every_time" | "ask_for_risky" | "autopilot_within_limits" | "full_trust" | "custom";
             /**
              * Rules
              * @default []
@@ -18504,6 +18630,19 @@ export interface components {
              */
             code: string;
         };
+        /** Redo */
+        Redo: {
+            /** Note */
+            note: string;
+        };
+        /** RedoReply */
+        RedoReply: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+        };
         RefId: string;
         /** @enum {string} */
         RefKind: "record" | "memory" | "scope" | "url";
@@ -18735,6 +18874,11 @@ export interface components {
              * Format: uuid
              */
             version: string;
+        };
+        /** ReopenBody */
+        ReopenBody: {
+            /** Version */
+            version: number;
         };
         /** Replace */
         Replace: {
@@ -19935,6 +20079,8 @@ export interface components {
             origin: string;
             /** Reject Reason */
             reject_reason: string;
+            /** Replaces */
+            replaces?: string | null;
             /**
              * Space Id
              * Format: uuid
@@ -21054,6 +21200,8 @@ export interface components {
             origin: string;
             /** Reject Reason */
             reject_reason: string;
+            /** Replaces */
+            replaces?: string | null;
             /**
              * Space Id
              * Format: uuid
@@ -21904,6 +22052,18 @@ export interface components {
         };
         /** @enum {string} */
         mantle__gateway__routes__device_remote__State: "ready" | "off" | "ask" | "missing" | "root";
+        /**
+         * SendBack
+         * @description An owner's "change this": the words, and who redoes it (default: whoever has the duty).
+         */
+        mantle__gateway__routes__duties__SendBack: {
+            /** Note */
+            note: string;
+            /** Version */
+            version: number;
+            /** Writer */
+            writer?: string | null;
+        };
         /** DecideBody */
         mantle__gateway__routes__learning__DecideBody: {
             /** Items */
@@ -22589,6 +22749,15 @@ export interface components {
             /** Scope */
             scope: string;
             status: components["schemas"]["CandidateDecision"];
+            /** Version */
+            version: number;
+        };
+        /** SendBack */
+        mantle__gateway__routes__research_candidates__SendBack: {
+            /** Note */
+            note: string;
+            /** Scope */
+            scope: string;
             /** Version */
             version: number;
         };
@@ -27006,6 +27175,86 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_full_trust_v1_bots__bot_id__full_trust_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FullTrust"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotReply"];
+                };
+            };
+            /** @description Authentication or recent confirmation required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Permission or CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Bot unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Slug taken or the bot changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid bot */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Bot storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -38784,6 +39033,86 @@ export interface operations {
             };
         };
     };
+    redo_v1_duties_tasks__task_id__redo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Redo"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reply"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     reference_v1_duties_tasks__task_id__reference_get: {
         parameters: {
             query?: never;
@@ -43659,6 +43988,77 @@ export interface operations {
             };
         };
     };
+    reopen_chapter_v1_learning_chapters__chapter_id__reopen_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                chapter_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReopenBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChapterReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The item changed or is not in that state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     decide_edit_v1_learning_edits__edit_id__decide_post: {
         parameters: {
             query?: never;
@@ -46042,6 +46442,86 @@ export interface operations {
             };
             /** @description Invalid value */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    return_question_v1_learning_questions__question_id__return_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                question_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["mantle__gateway__routes__duties__SendBack"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RedoReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Exam state changed, time expired, already answered, or hints not allowed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too many redos */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -48467,6 +48947,86 @@ export interface operations {
             };
             /** @description Visual checker unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    return_visual_v1_learning_visuals__visual_id__return_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                visual_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["mantle__gateway__routes__duties__SendBack"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RedoReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Already decided or key taken */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid visual or lesson */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too many redos */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -59997,6 +60557,77 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["mantle__gateway__routes__research_candidates__Decision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["mantle__research__candidates__Summary"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    return_candidate_v1_research_candidates__candidate_id__return_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["mantle__gateway__routes__research_candidates__SendBack"];
             };
         };
         responses: {

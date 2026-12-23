@@ -35,6 +35,8 @@ class Request(_Shape):
     expected_revision: int | None = Field(default=None, ge=1)
     block_idx: int | None = Field(default=None, ge=0, lt=MAX_BLOCKS)
     bot_id: _Id | None = None
+    previous_id: _Id | None = None
+    """The diagram or question the owner sent back; the duty hands in its next version."""
 
 
 class _Node(_Shape):
@@ -118,6 +120,10 @@ class _Option(_Shape):
     reason: str = Field(default="", max_length=300)
 
 
+class _Other(_Option):
+    block_idx: int = Field(ge=0, lt=MAX_BLOCKS)
+
+
 class _Rewrite(_Shape):
     section_id: _Id
     block_idx: int = Field(ge=0, lt=MAX_BLOCKS)
@@ -125,6 +131,8 @@ class _Rewrite(_Shape):
     reason: str = Field(default="", max_length=300)
     alternatives: list[_Option] = Field(default_factory=list, max_length=2)
     """Up to two more versions of the same block, for the user to choose from."""
+    others: list[_Other] = Field(default_factory=list, max_length=11)
+    """Other blocks of the section the feedback also asks to change, one suggestion each."""
 
 
 class _Voice(_Shape):
@@ -186,7 +194,8 @@ DUTIES = {
     "learning.outline": DutySpec(
         "chapter_id",
         _Outline,
-        "按本章知识点和联系拟定大纲，等待用户批准。",
+        "按本章知识点和联系拟定大纲，等待用户批准。"
+        "request.instruction 不为空时，是用户退回现有大纲的意见：照意见修改 outline，交回完整的新大纲。",
         ("learning.graph", "learning.explain_from_known", "learning.chapter"),
     ),
     "learning.write": DutySpec(
@@ -203,13 +212,15 @@ DUTIES = {
     "learning.questions": DutySpec(
         "chapter_id",
         _Question,
-        "为本章拟一题并附答案。例如 type=single，body={q,options}，answer={index}。",
+        "为本章拟一题并附答案。例如 type=single，body={q,options}，answer={index}。"
+        "输入有 previous 时，它是被用户退回的题：按 request.instruction 修改，交回这道题完整的新版本。",
         ("learning.chapter", "learning.question.write"),
     ),
     "learning.visual": DutySpec(
         "space_id",
         _Visual,
-        "生成组件图解。spec 需 components 和 steps，explanation 需 what、legend、steps、myths、remember 和 quiz。",
+        "生成组件图解。spec 需 components 和 steps，explanation 需 what、legend、steps、myths、remember 和 quiz。"
+        "输入有 previous 时，它是被用户退回的图解：按 request.instruction 修改，交回完整的新版本，key 不变。",
         ("learning.graph", "learning.explain_from_known", "learning.visual.write"),
     ),
     "learning.check": DutySpec(
@@ -221,7 +232,8 @@ DUTIES = {
     "learning.rewrite": DutySpec(
         "section_id",
         _Rewrite,
-        "根据反馈提出针对本节一个块的改写建议。指定 block_idx 时只改所给块，原样返回其编号。"
+        "根据反馈（feedback 和 request.instruction）提出针对本节一个块的改写建议。指定 block_idx 时只改所给块，原样返回其编号。"
+        "没有指定 block_idx 而反馈涉及多处时，其余要改的块逐个放进 others，每块一条，不要改反馈没提到的块。"
         "保留原意与出处，段落每句一行，列表每项一行。"
         "有明显不同的写法时，把另外 1–2 个放进 alternatives，各写一句理由；没有就留空，不要凑数。",
         ("learning.chapter", "learning.edit.suggest"),
@@ -296,6 +308,8 @@ def validate_input(duty: str, subject: JsonObject, data: JsonObject) -> Request:
         or "source_ids" in data
     ):
         raise InvalidLearning("input")
+    if request.previous_id is not None and duty not in ("learning.visual", "learning.questions"):
+        raise InvalidLearning("previous_id")
     _size(data)
     return request
 
@@ -435,6 +449,15 @@ def validate_output(duty: str, subject: JsonObject, data: JsonObject, output: Js
                 raise InvalidLearning("edited")
             if len({text.strip() for text in options}) != len(options):
                 raise InvalidLearning("alternatives")
+            if draft.others:
+                changed = [draft.block_idx, *(o.block_idx for o in draft.others)]
+                if request.block_idx is not None or len(set(changed)) != len(changed):
+                    raise InvalidLearning("others")
+                rows = _records(data, "blocks")
+                if any(
+                    len(o.edited) > limits.get(str(rows[o.block_idx]["t"]), 0) for o in draft.others
+                ):
+                    raise InvalidLearning("others")
         elif isinstance(draft, _FeynmanCheck | _Grade):
             text = str(data.get("text", ""))
             rings = draft.rings if isinstance(draft, _FeynmanCheck) else draft.points

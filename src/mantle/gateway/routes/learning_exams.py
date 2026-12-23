@@ -21,7 +21,7 @@ from mantle.substrate.learning_practice import PostgresPracticeStore
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 
 from ..authentication import BrowserPrincipal, identity_database
-from .duties import coach_task
+from .duties import SendBack, coach_task, send_back_learning
 
 router = APIRouter(prefix="/v1/learning", tags=["learning"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -40,6 +40,10 @@ _WRITE = {"x-mantle-idempotent": False}
 
 class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class RedoReply(_Body):
+    task_id: UUID
 
 
 class QuestionReply(_Body):
@@ -295,6 +299,21 @@ async def question_status(
         )
     except _HANDLED as error:
         _fail(error)
+
+
+@router.post(
+    "/questions/{question_id}/return",
+    status_code=201,
+    openapi_extra=_WRITE,
+    responses={**_ERRORS, 429: {"model": ErrorEnvelope, "description": "Too many redos"}},
+)
+async def return_question(
+    question_id: UUID, body: SendBack, request: Request, principal: BrowserPrincipal
+) -> RedoReply:
+    """Send a question back with the owner's words; the new version comes in as a draft."""
+    return RedoReply(
+        task_id=await send_back_learning(request, principal.tenant(), "question", question_id, body)
+    )
 
 
 @router.post("/exam/sessions", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)

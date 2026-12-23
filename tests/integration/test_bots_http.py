@@ -209,6 +209,22 @@ async def test_bot_http_journey(
             )
             assert not_recent.status_code == 401
 
+            trust = f"{path}/full-trust"
+            assert (await owner.put(trust, json={"on": True})).status_code == 403
+            assert (
+                await stranger.put(trust, json={"on": True}, headers=stranger_headers)
+            ).status_code == 401
+            assert (await owner.put(trust, json={"on": 2}, headers=headers)).status_code == 422
+            unknown_bot = f"/v1/bots/{UUID(int=3299)}/full-trust"
+            missing = await owner.put(unknown_bot, json={"on": True}, headers=headers)
+            assert missing.status_code == 404
+            for on, preset in ((True, "full_trust"), (False, "ask_for_risky")):
+                turned = await owner.put(trust, json={"on": on}, headers=headers)
+                assert turned.status_code == 200, turned.text
+                assert turned.json()["permission_mode"]["preset"] == preset
+                assert turned.json()["permission_mode"]["rules"][0]["class"] == "files.write"
+                assert turned.json()["version"] == relaxed.json()["version"]
+
             paused = await owner.post(f"{path}/pause", headers=headers)
             assert paused.json()["status"] == "paused"
             inactive = (await owner.get(report)).json()

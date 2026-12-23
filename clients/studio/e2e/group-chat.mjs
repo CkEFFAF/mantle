@@ -42,7 +42,7 @@ const fixtures = { '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '
   '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/scopes': { items: [], next_cursor: null }, '/v1/conversations': chats,
   '/v1/role-templates': [{ id: 'research', name: '研究员', instructions: '' }] }
 const origin = 'https://mantle.invalid'
-const files = new Map([['/', 'index.html'], ['/studio/boot.js', 'boot.js'], ['/studio/app.js', 'app.js'], ['/studio/app.css', 'app.css'], ['/studio/library-view.js', 'library-view.js'], ['/studio/library-view.css', 'library-view.css'], ['/studio/papers.js', 'papers.js'], ['/studio/papers.css', 'papers.css']])
+const files = new Map([['/', 'index.html'], ['/studio/boot.js', 'boot.js'], ['/studio/app.js', 'app.js'], ['/studio/app.css', 'app.css'], ['/studio/library-view.js', 'library-view.js'], ['/studio/library-view.css', 'library-view.css'], ['/studio/chat-activity.js', 'chat-activity.js'], ['/studio/desk-windows.js', 'desk-windows.js'], ['/studio/papers.js', 'papers.js'], ['/studio/papers.css', 'papers.css']])
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
 const shots = process.env.SHOTS
 if (shots) mkdirSync(shots, { recursive: true })
@@ -67,7 +67,7 @@ try {
     const reply = (json, status = 200) => route.fulfill({ json, status })
     if (path === '/v1/workspaces/bootstrap' || path === '/v1/workspaces') return reply(spaces)
     const [, , kind, key, part, sub] = path.split('/')
-    if (kind === 'conversations' && key && verb === 'GET') return reply(part === 'members' ? members[key] : part === 'messages' ? (url.searchParams.get('before') ? [] : messages[key] || []) : chats.find(c => c.id === key))
+    if (kind === 'conversations' && key && verb === 'GET') return reply(part === 'members' ? members[key] : part === 'messages' ? (url.searchParams.get('before') ? [] : messages[key] || []) : part ? [] : chats.find(c => c.id === key))
     if (path === '/v1/conversation-invitations') return reply(invites)
     if (path === '/v1/research/candidates') return reply(drafts.filter(d => d.scope_id === url.searchParams.get('scope') && d.status === 'pending').map(({ proposal, ...d }) => d))
     if (path.startsWith('/v1/research/candidates/') && verb === 'GET') return reply(drafts.find(d => path.endsWith(d.id)))
@@ -104,6 +104,7 @@ try {
       members[chat.id].people[0].bots = row.bot_ids.map(x => ({ id: x, name: bots.find(b => b.id === x).name, color: '#0ea5a4' }))
       return reply(row)
     }
+    if (kind === 'bots' && part === 'full-trust') { const bot = bots.find(b => b.id === key); bot.permission_mode = { preset: body.on ? 'full_trust' : 'ask_for_risky', rules: [] }; return reply(bot) }
     if (kind === 'bots') { const bot = bots.find(b => b.id === key); bot.status = part === 'pause' ? 'paused' : 'active'; return reply(bot) }
     return reply({}, 202)
   })
@@ -129,17 +130,29 @@ try {
   assert.equal(await asst.locator('[data-people-count]').innerText(), '5')
   await shot('chat')
   // What the server asks in English is read in Chinese; the whole command stays visible, as text.
-  // A decided approval is one line; opening it shows everything.
-  const lines = asst.locator('.abody .cvap')
-  assert.deepEqual((await lines.locator('b').allInnerTexts()), ['未允许', '已允许', '等你批准', '等你批准'])
-  await lines.nth(0).locator('summary').click()
-  assert.equal(await lines.nth(0).locator('p').innerText(), '写作助手 想在「工位」的 /home/me/x 执行命令：')
-  assert.equal(await lines.nth(0).locator('pre').innerText(), 'git status; ls "a in b" <i>')
-  assert.equal(await lines.nth(0).locator('small').innerText(), '起因里有未经核实的内容，来自一台设备、2 条对话或任务内容')
-  assert.match(await lines.nth(1).innerText(), /写作助手 想在「VPS」启动 Claude Code，工作文件夹 \/srv/)
-  // The outcome is told by the line; an expired one keeps its own words.
+  // All of one bot's requests are one small line: who wants what, and what I decided. The details are in a window.
+  const line = asst.locator('.abody .mark'), detail = page.locator('#mdet'), one = detail.locator('.md-ask')
+  assert.deepEqual(await line.locator('span').allInnerTexts(), ['写作助手 想往研究库提交一份文档草稿（科研工作面，类型 domain，约 5110 字符） 等 4 个请求'])
+  assert.deepEqual(await line.locator('em').allInnerTexts(), ['2 个等你批准'])
+  assert.ok(await line.evaluate(el => el.offsetHeight) <= 26)
+  assert.equal(await asst.locator('.abody .cvq').count(), 1)
+  await line.click()
+  assert.equal(await detail.getAttribute('aria-label'), '写作助手 的请求')
+  assert.deepEqual(await one.locator('.md-st').allInnerTexts(), ['已过期', '已允许', '等你批准', '等你批准'])
+  assert.equal(await one.nth(0).locator('p').innerText(), '写作助手 想在「工位」的 /home/me/x 执行命令：')
+  assert.equal(await one.nth(0).locator('pre').innerText(), 'git status; ls "a in b" <i>')
+  assert.equal(await one.nth(0).locator('small').innerText(), '起因里有未经核实的内容，来自一台设备、2 条对话或任务内容')
+  assert.match(await one.nth(1).innerText(), /写作助手 想在「VPS」启动 Claude Code，工作文件夹 \/srv/)
+  assert.equal(await one.nth(3).locator('[data-option]').count(), 2)
+  if (shots) await page.screenshot({ path: shots + '/ask-window.png' })
+  // On a phone the details fill the screen.
+  await page.setViewportSize({ width: 390, height: 800 })
+  assert.deepEqual(await detail.evaluate(el => [el.offsetWidth, el.offsetHeight, el.querySelector('.abody').scrollWidth <= el.offsetWidth]), [390, 800, true])
+  if (shots) await page.screenshot({ path: shots + '/ask-phone.png' })
+  await page.setViewportSize({ width: 1600, height: 900 })
+  await page.keyboard.press('Escape')
+  assert.equal(await detail.count(), 0)
   assert.equal(await asst.getByText('已拒绝，这一步没有执行。').count(), 0)
-  await asst.getByText('请求已过期或取消，这一步没有执行。').waitFor()
   assert.doesNotMatch(await asst.innerText(), /Untrusted|Allow once|Denied|expired/)
   // What waits for me is decided over the composer, one at a time.
   const tray = page.locator('#askTray')
@@ -148,14 +161,30 @@ try {
   await tray.getByRole('button', { name: '下一项' }).click()
   assert.match(await tray.innerText(), /2 \/ 2[\s\S]*rm -r out/)
   assert.deepEqual(await tray.locator('[data-option]').allInnerTexts(), ['只允许这次', '拒绝'])
-  await lines.nth(2).click()
+  await tray.getByRole('button', { name: '详情' }).click()
+  assert.equal(await one.count(), 4)
+  await detail.getByRole('button', { name: '关闭' }).click()
+  await tray.getByRole('button', { name: '上一项' }).click()
   assert.match(await tray.innerText(), /1 \/ 2/)
   await tray.getByRole('button', { name: '只允许这次' }).click()
   await tray.getByText('rm -r out').waitFor()
   assert.deepEqual(writes.at(-1), { verb: 'POST', path: `/v1/messages/${id(209)}/choose`, body: { option_id: 'once' } })
   assert.doesNotMatch(await tray.innerText(), /\/ 2/)
-  await tray.getByRole('button', { name: '拒绝' }).click()
+  // Full trust: said plainly first, then the bot stops asking and what it asked for goes ahead.
+  await tray.getByRole('button', { name: '操作放权…' }).click()
+  const trust = page.locator('#chat-trust')
+  await trust.getByText('不会再有人把关').waitFor()
+  await trust.getByText('不包括内容审核').waitFor()
+  if (shots) await page.screenshot({ path: shots + '/full-trust.png' })
+  await trust.getByRole('button', { name: '取消' }).click()
+  assert.ok(!writes.some(w => w.path.endsWith('/full-trust')))
+  await tray.getByRole('button', { name: '操作放权…' }).click()
+  await trust.getByRole('button', { name: '操作放权', exact: true }).click()
+  await trust.waitFor({ state: 'detached' })
   await tray.waitFor({ state: 'hidden' })
+  assert.deepEqual(writes.slice(-2), [{ verb: 'PUT', path: `/v1/bots/${bots[1].id}/full-trust`, body: { on: true } },
+    { verb: 'POST', path: `/v1/messages/${id(210)}/choose`, body: { option_id: 'once' } }])
+  assert.deepEqual(await line.locator('em').allInnerTexts(), ['已允许 3，已过期 1'])
   // A finished draft waits here by name. It is read in a window of its own and can go back with a note.
   drafts.push(draft(401, '3DSSG 数据集先验'), draft(402, '谓词表'))
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))

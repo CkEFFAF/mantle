@@ -20,6 +20,8 @@ from .device_access_protocol import (
     FolderGrant,
     OpClass,
     covers,
+    device_root,
+    filesystem,
 )
 
 type Owns = Callable[[TenantContext, UUID], bool]
@@ -115,7 +117,16 @@ class InMemoryDeviceAccessStore:
                         ctx.user_id,
                         replace(found, uses_left=found.uses_left - 1),
                     )
-            return found.root
+            return device_root(found.root, path, op_class)
+        bot = await self._bots.get(ctx, bot_id) if self._bots else None
+        if (
+            bot is not None
+            and bot.status == "active"
+            and bot.permission_mode.get("preset") == "full_trust"
+            and not (approval and approval.explicit)
+            and self._owns(ctx, device_id)
+        ):
+            return filesystem(path)
         return None
 
     async def request(self, ctx: TenantContext, draft: ApprovalDraft, now: datetime) -> Approval:

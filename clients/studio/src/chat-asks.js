@@ -1,7 +1,7 @@
 /* What waits for the owner in a chat: approvals and finished drafts, one at a time over the composer, and the
  * server's English notes in Chinese. Loaded by group-chat.js when a chat first has any of it. */
 export function mountAsks(host) {
-  const { LIVE, S, WS, BOT, API, esc, ic, form, uuid, cidNow, loadMessages, openDraft, toast } = host;
+  const { LIVE, S, WS, BOT, API, esc, ic, form, uuid, cidNow, loadMessages, openDraft, toast, vModal, stepped } = host;
   // The server words these for the bot, in English. People read them here in Chinese, old messages included.
   const NOTE = { 'Is this about one of my tasks, or something new?': '这条消息是接着哪个任务说，还是一件新的事？', 'Start a new task': '开始新任务', Approve: '批准', Deny: '拒绝', "Research project is outside the bot's access": '这个 Bot 还不是当前科研项目的成员，不能在这里工作。请在「科研 · 工作面 Bot」里把它加为成员。', 'Always allow': '以后都允许',
     'Allow once': '只允许这次', 'Always allow in this folder': '这个文件夹以后都允许', 'May I go ahead?': '可以继续吗？', Waiting: '正在等待',
@@ -51,13 +51,36 @@ export function mountAsks(host) {
   // An approval takes one line in the chat. The one to decide is in the tray over the composer.
   const approval = b => b.type === 'choice' && ['once', 'deny'].every(id => b.options?.some(o => o.id === id));
   const asking = m => m?.raw && m.raw.status !== 'redacted' && m.raw.content?.find(approval);
-  const waiting = () => (S.msgs[S.ws]?.[cidNow()] || []).filter(m => { const b = asking(m); return b && !b.answered });
+  const waiting = () => (S.msgs[S.ws]?.[cidNow()] || []).flatMap(m => m.marks ? m.marks.flatMap(k => k.asks || []) : [m]).filter(m => { const b = asking(m); return b && !b.answered });
   const whoAsks = m => BOT[LIVE.keyOf[m.raw.author_id]]?.n || m.name || 'Bot';
+  // Used while the lines of chat-activity.js are not there; those open the details in a window.
   function approvalLine(m, b) {
     const brief = LIVE.plain(b.prompt).replace(/\s+/g, ' '), name = whoAsks(m), line = esc(brief.startsWith(name) ? brief : name + ' ' + brief);
     if (!b.answered) return `<button type="button" class="cvap wait" data-m="${m.id}" data-chat="toask" data-id="${m.id}">${ic('bell', 13)}<b>等你批准</b><span>${line}</span></button>`;
     const no = b.answered === 'deny';
-    return `<details class="cvap${no ? ' no' : ''}" data-m="${m.id}"><summary>${ic(no ? 'x' : 'check', 13)}<b>${no ? '未允许' : '已允许'}</b><span>${line}</span></summary>${question(b.prompt, name)}</details>`;
+    return `<div class="cvap${no ? ' no' : ''}" data-m="${m.id}">${ic(no ? 'x' : 'check', 13)}<b>${no ? '未允许' : '已允许'}</b><span>${line}</span></div>`;
+  }
+  const mine = id => LIVE.bots.find(b => b.id === id);
+  LIVE.askButtons = m => `<div>${asking(m).options.map(o => `<button type="button" class="btn sm2 ${o.id === 'once' ? 'primary' : ''}" data-chat="choose" data-id="${m.id}" data-option="${esc(o.id)}">${esc(zh(o.label))}</button>`).join('')}${
+    mine(m.raw.author_id) ? `<button type="button" class="link small" data-chat="trust" data-bot="${m.raw.author_id}">操作放权…</button>` : ''}</div>`;
+  // Full trust: the bot stops asking, also in what it is doing now. Turning it on needs a fresh sign-in.
+  function trust(id) {
+    const bot = mine(id), on = bot?.permission_mode?.preset !== 'full_trust';
+    if (!bot) return;
+    const save = async () => {
+      try { Object.assign(bot, await stepped(() => API.req('PUT', `/v1/bots/${id}/full-trust`, { on }))) }
+      catch (error) { throw Error(error.code === 'cancelled' ? '没有确认身份，设置没有改变' : '没有改成，请重试') }
+      let left = 0;
+      if (on) for (const m of waiting().filter(x => x.raw.author_id === id)) await stepped(() => API.post('/v1/messages/' + m.id + '/choose', { option_id: 'once' })).catch(() => { left++ });
+      toast(on ? left ? `已给 ${bot.name} 操作放权；有 ${left} 个旧请求没有批准成功，请再看一下` : `已给 ${bot.name} 操作放权` : `${bot.name} 恢复为有风险的先问你`);
+      LIVE.chat?.people(); void loadMessages(S.ws, cidNow());
+    };
+    vModal(on ? `给 ${bot.name} 操作放权？` : `收回 ${bot.name} 的操作放权？`, on
+      ? `<div class="cvtr"><p>之后它写文件、运行命令、启动 Agent、对外发送、花钱、删除都不再问你。正在做的任务马上按这个来，等你批准的请求也一并允许。</p>
+        <p><b>风险：</b>它读到的网页或文件里如果藏着恶意指令，不会再有人把关。你开放了「允许别人 @」时，别人交给它的事也不再问你。</p>
+        <p><b>不包括内容审核：</b>文档草稿、科研提案、图解、题目和测试集评估照旧等你审。</p>
+        <p class="muted">你单独设为「先问我」或「禁止」的动作、它能用的设备、设备自己限定的文件夹仍然有效。随时可以在群成员里收回。</p></div>`
+      : '<p>之后写文件、运行命令、对外发送、花钱、删除会先问你。</p>', on ? '操作放权' : '收回', save, 'chat-trust');
   }
   // Drafts of the project this chat is about wait here too, with their names; the text opens in a window.
   let asked = null, drafts = { scope: '', rows: [] }, drafting = 0;
@@ -84,15 +107,17 @@ export function mountAsks(host) {
     const at = Math.max(0, list.findIndex(x => x.id === asked)), one = list[at], { m, c } = one || {};
     box.hidden = !one; asked = one?.id || null;
     const step = (to, label, icon) => `<button type="button" class="iconbtn sm" data-chat="toask" data-id="${list[to]?.id || ''}" aria-label="${label}" ${list[to] ? '' : 'disabled'}>${ic(icon, 14)}</button>`;
-    const head = !one ? '' : `<div class="cvth"><b>${c ? '等你审阅' : '等你批准'}</b>${list.length > 1 ? `<span>${at + 1} / ${list.length}</span>${step(at - 1, '上一项', 'chevL')}${step(at + 1, '下一项', 'chevL')}` : ''}${m ? `<button type="button" class="link small" data-chat="show" data-id="${m.id}">看上下文</button>` : ''}</div>`;
+    const head = !one ? '' : `<div class="cvth"><b>${c ? '等你审阅' : '等你批准'}</b>${list.length > 1 ? `<span>${at + 1} / ${list.length}</span>${step(at - 1, '上一项', 'chevL')}${step(at + 1, '下一项', 'chevL')}` : ''}${m ? `<button type="button" class="link small" data-chat="show" data-id="${m.id}">详情</button>` : ''}</div>`;
     const draft = (what, label, extra = '') => `<button type="button" class="btn sm2 ${extra}" data-chat="draft" data-id="${c.id}" data-what="${what}">${label}</button>`;
     const b = m && asking(m), html = !one ? '' : head + (m
-      ? `<div class="cvq">${question(b.prompt, whoAsks(m))}<div>${b.options.map(o => `<button type="button" class="btn sm2 ${o.id === 'once' ? 'primary' : ''}" data-chat="choose" data-id="${m.id}" data-option="${esc(o.id)}">${esc(zh(o.label))}</button>`).join('')}</div></div>`
+      ? `<div class="cvq">${question(b.prompt, whoAsks(m))}${LIVE.askButtons(m)}</div>`
       : `<div class="cvq"><p>${esc(BOT[LIVE.keyOf[c.bot_id]]?.n || 'Bot')} 写好了一份${c.kind === 'manual' ? '实验手册' : '领域文档'}草稿</p><button type="button" class="cvdr" data-chat="draft" data-id="${c.id}" data-what="open">${ic('file', 15)}<span><b>${esc(c.name || '文档草稿')}</b><small>${esc(c.summary || '')}</small></span></button><div>${draft('open', '看全文', 'primary')}${draft('back', '退回修改')}${draft('keep', '存进研究库')}</div></div>`);
     if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html }
   }
   const question = (text, who = '') => { const { text: line, code, from } = said(text); return `<p>${esc(line.startsWith('想') ? (who + ' ' + line).trim() : line)}</p>${code ? `<pre>${esc(code)}</pre>` : ''}${from ? `<small class="muted">${esc(from)}</small>` : ''}` };
+  LIVE.askHtml = question;
   async function act(button) {
+    if (button.dataset.chat === 'trust') return trust(button.dataset.bot);
     if (button.dataset.chat === 'toask') {
       asked = button.dataset.id; tray();
       const box = document.getElementById('askTray');

@@ -344,6 +344,23 @@ async def test_learning_web_http(
                     headers=mine,
                 )
             ).status_code == 409  # nothing written yet
+            # An approval can be taken back while nothing is written.
+            reopen = f"/v1/learning/chapters/{chapter['id']}/reopen"
+            pinned = {"version": approved.json()["chapter"]["version"]}
+            assert (await owner.post(reopen, json=pinned)).status_code == 403
+            assert (await stranger.post(reopen, json=pinned, headers=theirs)).status_code == 404
+            assert (await owner.post(reopen, json={"version": 99}, headers=mine)).status_code == 409
+            assert (await owner.post(reopen, json={}, headers=mine)).status_code == 422
+            reopened = await owner.post(reopen, json=pinned, headers=mine)
+            assert reopened.status_code == 200 and reopened.json()["status"] == "outline"
+            pinned = {"version": reopened.json()["version"]}
+            assert (await owner.post(reopen, json=pinned, headers=mine)).status_code == 409
+            approved = await owner.post(
+                f"/v1/learning/chapters/{chapter['id']}/outline/approve",
+                json=pinned,
+                headers=mine,
+            )
+            assert approved.json()["chapter"]["status"] == "queued"
             note = await owner.post(
                 "/v1/learning/notes",
                 json={"space_id": space["id"], "title": "回表", "body": "多查一次聚簇索引"},
@@ -608,6 +625,27 @@ async def test_learning_web_http(
                 json={"version": 1, "approved": True},
                 headers=mine,
             )
+            # Sent back with a note: it stays in use until the next version is approved.
+            back = f"/v1/learning/questions/{q.json()['id']}/return"
+            words = {"note": "选项再多两个", "version": 2, "writer": writer}
+            assert (await owner.post(back, json=words)).status_code == 403
+            assert (await stranger.post(back, json=words, headers=theirs)).status_code == 404
+            for wrong, code in (({"note": " "}, 422), ({"version": 1}, 409)):
+                refused = await owner.post(back, json={**words, **wrong}, headers=mine)
+                assert refused.status_code == code, refused.text
+            redone = await owner.post(back, json=words, headers=mine)
+            assert redone.status_code == 201, redone.text
+            duty = f"/v1/duties/tasks/{redone.json()['task_id']}"
+            assert (await owner.get(duty)).json()["duty"] == "learning.questions"
+            assert (
+                await stranger.post(f"{duty}/redo", json={"note": "x"}, headers=theirs)
+            ).status_code == 404
+            # Nothing to redo before there is a draft.
+            assert (
+                await owner.post(f"{duty}/redo", json={"note": "x"}, headers=mine)
+            ).status_code == 409
+            lost = f"/v1/learning/visuals/{q.json()['id']}/return"
+            assert (await owner.post(lost, json=words, headers=mine)).status_code == 404
             run = await owner.post(
                 "/v1/learning/exam/sessions",
                 json={"kind": "chapter", "book_id": book_id, "chapter_idx": 0},
@@ -1170,6 +1208,8 @@ async def test_learning_web_http(
             owners = ([OWNER, STRANGER],)
             for sql in (
                 "DELETE FROM public.messages WHERE owner_id = ANY(%s::uuid[])",
+                # A note sent back with a question is remembered by the bot that redoes it.
+                "DELETE FROM public.memory_items WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM admin.jobs WHERE kind IN ('duty.run','conversation.quick.expire')"
                 " AND owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.runs WHERE owner_id = ANY(%s::uuid[])",

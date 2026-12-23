@@ -79,7 +79,10 @@ def project_tools(
             or bot.runtime != call.bot.runtime
             or bot.tools != call.bot.tools
             or bot.projects != call.bot.projects
-            or bot.permission_mode != call.bot.permission_mode
+            or (
+                bot.permission_mode != call.bot.permission_mode
+                and bot.permission_mode.get("preset") != "full_trust"
+            )
             or not await tasks.check_lease(ctx, call.run, clock.now(), work=unit)
         ):
             raise CandidateNotFound

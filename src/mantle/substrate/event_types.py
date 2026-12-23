@@ -184,6 +184,7 @@ class _PermissionPayload(_DevicePayload):
         "quiet",
         "tainted",
         "irreversible",
+        "full_trust",
         "inactive",
         "invalid_mode",
         "locked_action",

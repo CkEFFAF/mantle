@@ -13117,6 +13117,20 @@
         "title": "FromTemplateBody",
         "type": "object"
       },
+      "FullTrust": {
+        "additionalProperties": false,
+        "properties": {
+          "on": {
+            "title": "On",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "on"
+        ],
+        "title": "FullTrust",
+        "type": "object"
+      },
       "Generate": {
         "additionalProperties": false,
         "properties": {
@@ -23448,6 +23462,7 @@
               "ask_every_time",
               "ask_for_risky",
               "autopilot_within_limits",
+              "full_trust",
               "custom"
             ],
             "title": "Preset",
@@ -24004,6 +24019,7 @@
               "ask_every_time",
               "ask_for_risky",
               "autopilot_within_limits",
+              "full_trust",
               "custom"
             ],
             "title": "Preset",
@@ -25806,6 +25822,38 @@
         "title": "RedeemInvitation",
         "type": "object"
       },
+      "Redo": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "maxLength": 500,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "title": "Redo",
+        "type": "object"
+      },
+      "RedoReply": {
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "format": "uuid",
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "title": "RedoReply",
+        "type": "object"
+      },
       "RefId": {
         "type": "string"
       },
@@ -26392,6 +26440,21 @@
           "version"
         ],
         "title": "RenderOffice",
+        "type": "object"
+      },
+      "ReopenBody": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "ReopenBody",
         "type": "object"
       },
       "Replace": {
@@ -29836,6 +29899,18 @@
           "reject_reason": {
             "title": "Reject Reason",
             "type": "string"
+          },
+          "replaces": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces"
           },
           "space_id": {
             "format": "uuid",
@@ -33335,6 +33410,18 @@
             "title": "Reject Reason",
             "type": "string"
           },
+          "replaces": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces"
+          },
           "space_id": {
             "format": "uuid",
             "title": "Space Id",
@@ -35811,6 +35898,42 @@
         ],
         "type": "string"
       },
+      "mantle__gateway__routes__duties__SendBack": {
+        "additionalProperties": false,
+        "description": "An owner's \"change this\": the words, and who redoes it (default: whoever has the duty).",
+        "properties": {
+          "note": {
+            "maxLength": 500,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Note",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          },
+          "writer": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Writer"
+          }
+        },
+        "required": [
+          "note",
+          "version"
+        ],
+        "title": "SendBack",
+        "type": "object"
+      },
       "mantle__gateway__routes__learning__DecideBody": {
         "additionalProperties": false,
         "properties": {
@@ -37863,6 +37986,37 @@
           "version"
         ],
         "title": "Decision",
+        "type": "object"
+      },
+      "mantle__gateway__routes__research_candidates__SendBack": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Note",
+            "type": "string"
+          },
+          "scope": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Scope",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "scope",
+          "version",
+          "note"
+        ],
+        "title": "SendBack",
         "type": "object"
       },
       "mantle__gateway__routes__research_events__EventBody": {
@@ -44596,6 +44750,111 @@
         "summary": "Set Bot Connector",
         "tags": [
           "connectors"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/bots/{bot_id}/full-trust": {
+      "put": {
+        "description": "Let a bot act without asking, or take that back. Work in progress follows at once.",
+        "operationId": "set_full_trust_v1_bots__bot_id__full_trust_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Bot Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FullTrust"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication or recent confirmation required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bot unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Slug taken or the bot changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid bot"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bot storage unavailable"
+          }
+        },
+        "summary": "Set Full Trust",
+        "tags": [
+          "bots"
         ],
         "x-mantle-idempotent": false
       }
@@ -60096,6 +60355,111 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/duties/tasks/{task_id}/redo": {
+      "post": {
+        "description": "Send a finished draft back: the words are kept as feedback and a new task makes the change.",
+        "operationId": "redo_v1_duties_tasks__task_id__redo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Redo"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          }
+        },
+        "summary": "Redo",
+        "tags": [
+          "duties"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/duties/tasks/{task_id}/reference": {
       "get": {
         "description": "Prepare an unsent quotation for the same bot. No room, message or run is created.",
@@ -66387,6 +66751,101 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/learning/chapters/{chapter_id}/reopen": {
+      "post": {
+        "description": "Take back an approval so the chapter, or an outline not written yet, can be sent back.",
+        "operationId": "reopen_chapter_v1_learning_chapters__chapter_id__reopen_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "chapter_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Chapter Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReopenBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChapterReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The item changed or is not in that state"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Reopen Chapter",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/learning/edits/{edit_id}/decide": {
       "post": {
         "operationId": "decide_edit_v1_learning_edits__edit_id__decide_post",
@@ -69440,6 +69899,111 @@
           }
         },
         "summary": "Create Question",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/learning/questions/{question_id}/return": {
+      "post": {
+        "description": "Send a question back with the owner's words; the new version comes in as a draft.",
+        "operationId": "return_question_v1_learning_questions__question_id__return_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "question_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Question Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/mantle__gateway__routes__duties__SendBack"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedoReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Exam state changed, time expired, already answered, or hints not allowed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too many redos"
+          }
+        },
+        "summary": "Return Question",
         "tags": [
           "learning"
         ],
@@ -72620,6 +73184,111 @@
           }
         },
         "summary": "Decide Visual",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/learning/visuals/{visual_id}/return": {
+      "post": {
+        "description": "Send a diagram back with the owner's words; the illustrator hands in a new version.",
+        "operationId": "return_visual_v1_learning_visuals__visual_id__return_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "visual_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Visual Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/mantle__gateway__routes__duties__SendBack"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedoReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Already decided or key taken"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid visual or lesson"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too many redos"
+          }
+        },
+        "summary": "Return Visual",
         "tags": [
           "learning"
         ],
@@ -87961,6 +88630,101 @@
           }
         },
         "summary": "Review Candidate",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/research/candidates/{candidate_id}/return": {
+      "post": {
+        "description": "Send a document draft back: the bot gets the owner's words in the chat it was written in,\nas part of the same task, and drafts again. Both happen or neither does.",
+        "operationId": "return_candidate_v1_research_candidates__candidate_id__return_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "candidate_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Candidate Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/mantle__gateway__routes__research_candidates__SendBack"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/mantle__research__candidates__Summary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Return Candidate",
         "tags": [
           "research"
         ],

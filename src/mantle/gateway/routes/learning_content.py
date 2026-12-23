@@ -120,6 +120,10 @@ class ApproveBody(_Body):
     chat: UUID | None = None
 
 
+class ReopenBody(_Body):
+    version: int = Field(ge=1)
+
+
 class ApproveReply(_Body):
     chapter: ChapterReply
     task_id: UUID | None
@@ -365,6 +369,17 @@ async def approve_outline(
         await submit_learning(request, ctx, "learning.write", chapter_id, bot) if bot else None
     )
     return ApproveReply(chapter=_chapter(chapter), task_id=task_id)
+
+
+@router.post("/chapters/{chapter_id}/reopen", openapi_extra=_WRITE, responses=_ERRORS)
+async def reopen_chapter(
+    chapter_id: UUID, body: ReopenBody, principal: BrowserPrincipal, service: Service
+) -> ChapterReply:
+    """Take back an approval so the chapter, or an outline not written yet, can be sent back."""
+    try:
+        return _chapter(await service.reopen(principal.tenant(), chapter_id, body.version))
+    except _HANDLED as error:
+        _fail(error)
 
 
 @router.post("/sections/{section_id}/review", openapi_extra=_WRITE, responses=_ERRORS)

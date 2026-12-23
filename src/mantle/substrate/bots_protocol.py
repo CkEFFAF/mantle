@@ -180,6 +180,12 @@ class TemplateStore(Protocol):
         ...
 
 
+def trust_mode(mode: JsonObject, on: bool) -> JsonObject:
+    if (mode.get("preset") == "full_trust") == on:
+        return mode
+    return {"preset": "full_trust" if on else "ask_for_risky", "rules": mode.get("rules") or []}
+
+
 class BotStore(Protocol):
     async def create(
         self, ctx: TenantContext, draft: BotDraft, now: datetime, *, work: UnitOfWork | None = None
@@ -204,4 +210,14 @@ class BotStore(Protocol):
         clear_home: bool = False,
     ) -> Bot:
         """Apply changes; ``expected_version`` None skips the check (pause and resume)."""
+        ...
+
+    async def set_full_trust(
+        self, ctx: TenantContext, bot_id: UUID, on: bool, now: datetime
+    ) -> Bot:
+        """Switch between "ask about risky actions" and "never ask", keeping the owner's rules.
+
+        The version stays: every decision reads the live mode, so work in progress goes on under
+        the new mode instead of stopping because its bot changed.
+        """
         ...

@@ -43,7 +43,7 @@ const fixtures={'/v1/auth/session':{user_id:owner,csrf_token:'fixture'},'/v1/me'
   '/v1/notifications':{items:[]},'/v1/daily/calendar':{events:[],marks:[]},'/v1/duties':{},'/v1/scopes':{items:[],next_cursor:null},
   '/v1/workspaces':spaces,'/v1/workspaces/bootstrap':spaces}
 const origin='https://mantle.invalid'
-const files=new Map([['/','index.html'],...['boot.js','app.js','app.css','chat-activity.js','group-chat.js','group-chat.css'].map(f=>['/studio/'+f,f])])
+const files=new Map([['/','index.html'],...['boot.js','app.js','app.css','chat-activity.js','desk-windows.js','chat-asks.js','group-chat.js','group-chat.css'].map(f=>['/studio/'+f,f])])
 const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true})
 try {
   const context=await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:1500,height:920}})
@@ -87,7 +87,7 @@ try {
 
   // One slim line each: who talked, who was woken by what, whose memory changed. No boxes, no text.
   assert.deepEqual(await chat.locator('.mark span').allTextContents(),['实验员 被事件「分析实验结果 edge/v3」唤醒',
-    '研究伙伴 与 实验员 私聊','研究伙伴 被定时「每日晨报」唤醒','实验员 更新了记忆','更新了项目记忆'])
+    '研究伙伴 与 实验员 私聊 · 确认 seed','研究伙伴 被定时「每日晨报」唤醒','实验员 更新了记忆','更新了项目记忆'])
   for (const box of await chat.locator('.mark').evaluateAll(l=>l.map(e=>[e.offsetHeight,getComputedStyle(e).borderTopWidth])))
     assert.ok(box[0]<=26&&box[1]==='0px',JSON.stringify(box))
   assert.deepEqual(await chat.locator('.mark em').allTextContents(),['等你处理'])
@@ -97,7 +97,7 @@ try {
   assert.match(await chat.locator('.msg').first().innerText(),/实验员[\s\S]*尾部谓词/)
   assert.equal(await chat.getByText('复现结果 26.4').count(),0)
   assert.ok(await chat.getByText('汇总：v3 可以进基线').isVisible())
-  if (process.env.SHOT) await page.locator('#asst').screenshot({path:process.env.SHOT+'-closed.png'})
+  if (process.env.SHOT) await page.screenshot({path:process.env.SHOT+'-closed.png'})
 
   // Clicking goes into the two bots' own conversation, in order, and back out again.
   const talk=mark(202)
@@ -107,8 +107,15 @@ try {
   assert.deepEqual(await detail.locator('.msg p').allTextContents(),
     ['复现 v3，三个 seed','复现结果 26.4 <img src=x>','请确认 seed 4','再补一个 seed：26.1'])
   assert.equal(await detail.locator('img').count(),0)
-  assert.equal(await page.locator('#composer').evaluate(e=>e.inert),true)
-  if (process.env.SHOT) await page.locator('#asst').screenshot({path:process.env.SHOT+'-peer.png'})
+  // A window of its own beside the chat: movable, and the chat stays usable.
+  const place=()=>detail.evaluate(e=>[e.offsetLeft,e.offsetTop,e.offsetLeft+e.offsetWidth]), was=await place()
+  assert.ok(was[2]<=await page.locator('#asst').evaluate(e=>e.getBoundingClientRect().left),JSON.stringify(was))
+  assert.equal(await page.locator('#composer').evaluate(e=>e.inert),false)
+  const grip=await detail.locator('header b').boundingBox()
+  await page.mouse.move(grip.x+20,grip.y+8); await page.mouse.down()
+  await page.mouse.move(grip.x-80,grip.y+48,{steps:4}); await page.mouse.up()
+  assert.deepEqual((await place()).slice(0,2),[was[0]-100,was[1]+40])
+  if (process.env.SHOT) await page.screenshot({path:process.env.SHOT+'-peer.png'})
   // A long text is named here and read in full on demand.
   const paper=detail.locator('[data-doc]')
   assert.match(await paper.innerText(),/方案\s*9 字/)
@@ -117,7 +124,7 @@ try {
   await detail.locator('.md-doc pre',{hasText:'第一步 <b>跑'}).waitFor()
   assert.equal(await detail.locator('.md-doc b').count(),0)
   assert.equal(await paper.getAttribute('aria-expanded'),'true')
-  if (process.env.SHOT) await page.locator('#asst').screenshot({path:process.env.SHOT+'-doc.png'})
+  if (process.env.SHOT) await page.screenshot({path:process.env.SHOT+'-doc.png'})
   await paper.click()
   assert.equal(await detail.locator('.md-doc pre').count(),0)
   // It follows the chat while open.
@@ -136,9 +143,9 @@ try {
   // Why a bot woke up, and what it did about it.
   await mark(201).click()
   assert.match(await detail.innerText(),/实验员\s+事件唤醒[\s\S]*已完成[\s\S]*运行 12 已结束[\s\S]*尾部谓词/)
-  if (process.env.SHOT) await page.locator('#asst').screenshot({path:process.env.SHOT+'-wake.png'})
+  if (process.env.SHOT) await page.screenshot({path:process.env.SHOT+'-wake.png'})
   await detail.locator('[data-mark-back]').click()
-  assert.equal(await page.locator('#composer').evaluate(e=>e.inert),false)
+  assert.equal(await detail.count(),0)
 
   // Memory text is read only inside the detail, and can be fixed on the spot.
   assert.deepEqual(memoryCalls,[])
@@ -157,7 +164,7 @@ try {
   await mark(302).click()
   await row.getByText('v3 复现 26.4').waitFor()
   assert.match(await row.innerText(),/出自 实验员：复现结果 26.4/)
-  if (process.env.SHOT) await page.locator('#asst').screenshot({path:process.env.SHOT+'-memory.png'})
+  if (process.env.SHOT) await page.screenshot({path:process.env.SHOT+'-memory.png'})
   await row.getByText('撤销',{exact:true}).click()
   await row.getByText('已撤销').waitFor()
   assert.ok(memoryCalls.includes('POST lineage/'+id(302)+'/undo'))
@@ -167,7 +174,7 @@ try {
   const ask=page.locator('#ask'), list=page.locator('#askAt [role=option]')
   await ask.pressSequentially('请@')
   assert.deepEqual(await list.locator('b').allTextContents(),['研究伙伴','实验员','所有人'])
-  if (process.env.SHOT) await page.locator('#asst').screenshot({path:process.env.SHOT+'-open.png'})
+  if (process.env.SHOT) await page.screenshot({path:process.env.SHOT+'-open.png'})
   await ask.press('ArrowDown')
   await ask.press('Enter')
   assert.equal(await ask.inputValue(),'请@实验员 ')

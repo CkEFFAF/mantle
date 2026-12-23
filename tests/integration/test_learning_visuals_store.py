@@ -74,3 +74,32 @@ async def test_approval_and_section_isolation(visuals: VisualStore) -> None:
     assert await visuals.lessons(ME, SECTION) == []
     with pytest.raises(LearningNotFound):
         await visuals.delete_lesson(ME, lesson.id)
+
+
+async def test_an_approved_new_version_takes_the_place_of_the_old(visuals: VisualStore) -> None:
+    old = await visuals.save_visual(
+        ME, Visual(uid(620), SPACE, "flow2", "Old", "flow", {"n": 1}, {}, status="approved"), NOW
+    )
+    made = replace(
+        old,
+        id=uid(621),
+        key="flow2-2",
+        title="New",
+        spec={"n": 2},
+        status="candidate",
+        replaces=old.id,
+    )
+    made = await visuals.save_visual(ME, made, NOW)
+    assert made.replaces == old.id and await visuals.get_visual(ME, old.id) == old
+    with pytest.raises(LearningNotFound):
+        await visuals.replace_visual(THEM, made, NOW, expected=made.version)
+    with pytest.raises(LearningConflict):
+        await visuals.replace_visual(ME, made, NOW, expected=made.version + 1)
+    with pytest.raises(LearningConflict):  # Not a new version of anything.
+        await visuals.replace_visual(ME, old, NOW, expected=old.version)
+    new = await visuals.replace_visual(ME, made, NOW, expected=made.version)
+    assert (new.id, new.key, new.title, new.spec) == (old.id, "flow2", "New", {"n": 2})
+    assert (new.status, new.version) == ("approved", old.version + 1)
+    assert await visuals.visuals(ME, SPACE) == [new]
+    with pytest.raises(LearningNotFound):
+        await visuals.replace_visual(ME, made, NOW, expected=made.version)

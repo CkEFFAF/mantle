@@ -201,6 +201,7 @@ async def _world(
     *,
     m5: bool = False,
     deny_edits: bool = False,
+    full_trust: bool = False,
     ledger=None,
     questions=None,
     records=None,
@@ -236,6 +237,8 @@ async def _world(
             None,
             START,
         )
+    if full_trust:
+        await bots.set_full_trust(ALICE, BOT, True, START)
     tasks = InMemoryTaskStore(events, lambda ctx, bot: (3, "active") if bot == BOT else None)
     conversations = InMemoryConversationStore(
         events, lambda ctx, bot: bot == BOT, lambda ctx, scope: scope.startswith(root)
@@ -246,7 +249,9 @@ async def _world(
         return UUID(int=0x01900000_0000_7000_8000_000000000000 + next(counter))
 
     device = AgentDevice()
-    access = InMemoryDeviceAccessStore(lambda ctx, thing: thing in (LAPTOP, BOT, *device.also))
+    access = InMemoryDeviceAccessStore(
+        lambda ctx, thing: thing in (LAPTOP, BOT, *device.also), bots
+    )
     service = TaskService(tasks, clock, ids)
     history = conversation_history(conversations)
     native = AgentRuntime(
@@ -796,6 +801,31 @@ async def test_agent_permission_requests_reach_the_owner_during_the_run() -> Non
     assert "Answer 1: done." in texts
     # The request the agent stopped waiting for is closed when the run ends.
     assert texts[-1] == "Approval expired or cancelled. The action was not authorized."
+
+
+async def test_full_trust_answers_the_agent_without_asking_but_keeps_the_record() -> None:
+    from mantle.substrate.agents_fakes import InMemoryAgentStore
+    from mantle.substrate.agents_protocol import Adapter
+
+    ledger = InMemoryAgentStore(lambda ctx, d: d == LAPTOP, lambda ctx, run: ctx == ALICE)
+    await ledger.refresh(
+        ALICE, LAPTOP, [Adapter(UUID(int=711), "claude", "acp", None, "ok", True, START)], START
+    )
+    world = await _world(m5=True, full_trust=True, ledger=ledger)
+    world.device.inventory = True
+    world.device.access = world.access
+    world.device.requests = tuple(f"r{n}" for n in range(60))  # More than anyone would be asked.
+    await world.say("Edit many files")
+    await world.supervisor.wait_idle()
+    assert world.device.answers == ["approved"]  # The device waits for the first only.
+    assert not await world.access.approvals(ALICE)
+    everything = await world.access.approvals(ALICE, status=None, limit=100)
+    kept = [a for a in everything if a.op != "agent.run"]
+    assert [(a.status, a.detail["full_trust"]) for a in kept] == [("approved", True)] * 60
+    messages = await world.bot_messages()
+    assert not any(b.get("type") == "choice" for m in messages for b in m.content)
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert task.status == "done"
 
 
 async def test_explicit_edit_denial_blocks_live_elevation() -> None:

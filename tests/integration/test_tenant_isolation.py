@@ -449,7 +449,8 @@ TENANT_TASK_QUERIES = {
 }
 # The fake/PostgreSQL cases for these methods live in test_bot_store.py.
 TENANT_BOT_QUERIES = {
-    f"PostgresBotStore.{name}" for name in ("create", "list_bots", "get", "update")
+    f"PostgresBotStore.{name}"
+    for name in ("create", "list_bots", "get", "update", "set_full_trust")
 }
 # The fake/PostgreSQL cases for these methods live in test_routing_store.py.
 # The fake/PostgreSQL cases for these methods live in test_device_access_store.py.
@@ -952,6 +953,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "visuals",
                 "get_visual",
                 "save_visual",
+                "replace_visual",
                 "lessons",
                 "save_lesson",
                 "delete_lesson",

@@ -85,6 +85,8 @@ _PLACE = "acp_place"
 """Device and folder of a session the user moved with ``@``; absent for the bot's own."""
 _MAX_SENT = 1024
 MAX_PERMISSION_REQUESTS = 50
+MAX_TRUSTED_REQUESTS = 2000
+"""With full trust nobody is asked, so a long task may make many more requests."""
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _LOGGER = logging.getLogger(__name__)
 
@@ -1121,7 +1123,7 @@ class ExternalRuntime:
         if self._questions:
             self._questions.open(ctx, handle.run, updates)
         job = asyncio.create_task(call())
-        asked = 0
+        asked = unasked = 0
         shown: set[object] = set()
         requests: set[str] = set()
         try:
@@ -1161,7 +1163,7 @@ class ExternalRuntime:
                 if isinstance(event, _Permission):
                     # Agent output is untrusted, so every request it makes goes to the owner.
                     asked += 1
-                    if asked > MAX_PERMISSION_REQUESTS or event.request in requests:
+                    if asked - unasked > MAX_PERMISSION_REQUESTS or event.request in requests:
                         yield RunEvent("error", "Invalid agent request", {"code": "forbidden"})
                         await self._end(handle, Transition("failed", error_code="agent_forbidden"))
                         return
@@ -1178,6 +1180,7 @@ class ExternalRuntime:
                         expires,
                         (device_ref,),
                     )
+                    trusted = False
                     if self._permissions is not None:
                         try:
                             permission = await self._permissions.elevation(
@@ -1205,6 +1208,7 @@ class ExternalRuntime:
                         review = replace(
                             permission.review, expires_at=min(expires, permission.review.expires_at)
                         )
+                        trusted = permission.trusted
                     approval = await self._access.request(
                         ctx,
                         ApprovalDraft(
@@ -1222,11 +1226,19 @@ class ExternalRuntime:
                                 "kind": event.kind,
                                 "device_name": device.name,
                                 "lease_epoch": handle.run.lease_epoch,
+                                **({"full_trust": True} if trusted else {}),
                             },
                             review,
                         ),
                         self._clock.now(),
                     )
+                    if trusted:
+                        # Kept on record like any other, but nobody is asked.
+                        unasked += unasked < MAX_TRUSTED_REQUESTS
+                        await self._access.decide(
+                            ctx, approval.id, True, False, self._ids(), self._clock.now()
+                        )
+                        continue
                     yield RunEvent(
                         "question",
                         event.question(agent, device.name),

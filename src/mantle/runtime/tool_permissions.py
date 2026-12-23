@@ -53,6 +53,8 @@ _DEVICE: dict[str, ActionClass] = {
 class Check:
     use: ApprovalUse
     review: Review
+    trusted: bool = False
+    """The owner gave this bot full trust, so nothing about the action needs an answer."""
 
 
 def _identifier(raw: object) -> UUID:
@@ -180,7 +182,7 @@ class ToolPermissions:
             call.run.id,
             now,
         )
-        return Check(use, review)
+        return Check(use, review, trusted=decision.reason == "full_trust")
 
     async def elevation(
         self, call: ToolContext, device: UUID, request: str, kind: str, description: str
@@ -198,7 +200,7 @@ class ToolPermissions:
             category = "read"
         else:
             category = "device.exec"
-        await self._check(
+        action = await self._check(
             call,
             category,
             scope,
@@ -208,7 +210,7 @@ class ToolPermissions:
             description,
             irreversible=kind == "delete",
         )
-        return basic
+        return replace(basic, trusted=basic.trusted and action.trusted)
 
     async def job(
         self,

@@ -484,6 +484,28 @@ class Library:
             expected_sections=versions,
         )
 
+    async def reopen(self, ctx: TenantContext, chapter_id: UUID, expected: int) -> Chapter:
+        """Take back an approval: a final chapter is a draft again, with its text and reviews kept;
+        an approved outline nothing was written for yet waits for approval again."""
+        chapter = await self.content.get_chapter(ctx, chapter_id)
+        book = await self.content.get_book(ctx, chapter.book_id)
+        sections = await self.content.sections(ctx, chapter_id)
+        if chapter.version != expected or book.status == "archived":
+            raise LearningConflict(chapter.version)
+        if chapter.status == "final":
+            changed = replace(chapter, status="draft")
+        elif chapter.status in ("queued", "writing") and not sections:
+            changed = replace(chapter, status="outline")
+        else:
+            raise LearningConflict(chapter.version)
+        return await self.content.save_chapter(
+            ctx,
+            changed,
+            self._now(),
+            expected=expected,
+            expected_sections={s.id: s.version for s in sections},
+        )
+
     async def mark_read(self, ctx: TenantContext, section_id: UUID) -> Section:
         section = await self.content.get_section(ctx, section_id)
         if section.read_at is not None:

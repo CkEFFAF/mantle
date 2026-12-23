@@ -1030,7 +1030,7 @@ function dutyReady(b) {
   if (b.runtime?.kind !== 'acp' || !mode) return true;
   const rules = (mode.rules || []).filter(r => r.class === 'agent.elevate' && !r.scope && (!r.device || r.device === at));
   const rule = rules.find(r => r.device) || rules[0];
-  return rule ? rule.decision === 'allow' : mode.preset === 'autopilot_within_limits';
+  return rule ? rule.decision === 'allow' : ['autopilot_within_limits', 'full_trust'].includes(mode.preset);
 }
 /* The choices for a duty: members first, then the owner's local agents and the bots of other workspaces. */
 function dutyChoices(id, label = dutyLabel) {

@@ -147,7 +147,7 @@ def _evaluate(bot: Bot, action: ActionRequest, now: datetime, mode: Policy) -> D
     if selected:
         verdict, reason = selected.decision, "rule"
     elif mode.preset == "ask_every_time" or (
-        mode.preset != "autopilot_within_limits" and category in ASK
+        mode.preset not in ("autopilot_within_limits", "full_trust") and category in ASK
     ):
         verdict = "ask"
     if verdict == "deny":
@@ -187,6 +187,10 @@ def _evaluate(bot: Bot, action: ActionRequest, now: datetime, mode: Policy) -> D
     # Even a winning class-wide allow or an autopilot preset cannot release this lock.
     if action.action in LOCKED_ACTIONS:
         return Decision("ask", "locked_action", winner)
+    if mode.preset == "full_trust" and selected is None:
+        # The owner chose not to be asked about anything (0011 §1.3). Their own rules, the
+        # limits above and the locked research actions still hold.
+        return Decision("allow", "full_trust")
     if action.tainted_by and category in HIGH_RISK:
         return Decision("ask", "tainted", winner)
     if action.irreversible or category == "delete":

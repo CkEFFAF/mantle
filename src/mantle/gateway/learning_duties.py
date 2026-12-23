@@ -63,6 +63,38 @@ class LearningDrafts:
             raise LearningConflict(bot.version)
         return bot.version
 
+    async def _previous(
+        self, ctx: TenantContext, duty: str, snapshot: JsonObject, previous: str
+    ) -> JsonObject:
+        """The version the owner sent back, only from the place this duty may write to."""
+        if duty == "learning.visual":
+            visual = await self.visuals.store.get_visual(ctx, UUID(previous))
+            if str(visual.space_id) != snapshot["space_id"]:
+                raise LearningNotFound
+            if visual.status == "candidate":
+                raise LearningConflict(visual.version)
+            return {
+                "key": visual.key,
+                "title": visual.title,
+                "kind": visual.kind,
+                "spec": deepcopy(visual.spec),
+                "explanation": deepcopy(visual.explanation),
+                "node_ids": [str(n) for n in visual.node_ids],
+            }
+        question = await self.exams.store.get_question(ctx, UUID(previous))
+        if (
+            str(question.book_id) != snapshot["book_id"]
+            or question.chapter_idx != snapshot["chapter_idx"]
+        ):
+            raise LearningNotFound
+        return {
+            "type": question.type,
+            "body": deepcopy(question.body),
+            "answer": deepcopy(question.answer),
+            "hints": list[JsonValue](question.hints),
+            "explain": question.explain,
+        }
+
     async def prepare(
         self, ctx: TenantContext, duty: str, subject: JsonObject, data: JsonObject
     ) -> JsonObject:
@@ -186,6 +218,8 @@ class LearningDrafts:
         if not any(space.id == space_id for space in await web.spaces(ctx)):
             raise LearningNotFound
         snapshot["space_id"] = str(space_id)
+        if request.previous_id is not None:
+            snapshot["previous"] = await self._previous(ctx, duty, snapshot, request.previous_id)
         members = {m.node_id for m in await web.memberships(ctx, space_id)}
         if chapter_nodes is not None:
             members.intersection_update(chapter_nodes)
@@ -241,6 +275,7 @@ class LearningDrafts:
         validate_output(duty, subject, current, output)
         key = UUID(str(subject[DUTIES[duty].subject_key]))
         draft_id: UUID | None = None
+        previous = request.get("previous_id")
         if duty == "learning.outline":
             chapter = await self.library.content.get_chapter(ctx, key)
             outline: JsonObject = {"parts": output["parts"], "missing": output.get("missing", [])}
@@ -274,7 +309,7 @@ class LearningDrafts:
                 node_id=UUID(str(node)) if node else None,
                 hints=tuple(cast(list[str], output.get("hints", []))),
                 explain=str(output.get("explain", "")),
-                source={"by": author[:80]},
+                source={"by": author[:80], **({"replaces": previous} if previous else {})},
             )
             draft_id = question.id
         elif duty == "learning.rewrite":
@@ -303,6 +338,17 @@ class LearningDrafts:
                         expected_version=int(str(current["section_version"])),
                         source=f"agent:{author}"[:80],
                         reason=str(option.get("reason", "")),
+                    )
+            for other in cast(list[JsonObject], output.get("others", [])):
+                with suppress(InvalidLearning, LearningConflict):
+                    await self.marks.suggest(
+                        ctx,
+                        key,
+                        int(str(other["block_idx"])),
+                        str(other["edited"]),
+                        expected_version=int(str(current["section_version"])),
+                        source=f"agent:{author}"[:80],
+                        reason=str(other.get("reason", "")),
                     )
         elif duty == "learning.feynman.check":
             await self.exams.practice.coach_check(
@@ -337,6 +383,9 @@ class LearningDrafts:
                 cast(JsonObject, output["explanation"]),
                 node_ids=tuple(UUID(n) for n in cast(list[str], output.get("node_ids", []))),
                 executor=author,
+                previous=await self.visuals.store.get_visual(ctx, UUID(str(previous)))
+                if previous
+                else None,
             )
             draft_id = visual.id
         elif duty == "learning.voice":

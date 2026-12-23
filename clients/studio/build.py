@@ -144,7 +144,9 @@ def main() -> None:
     live = live.replace("__ROUTINE_PREVIEW_TAG__", tag(routine))
     access += "\n" + session
     (DIST / "memory-access.js").write_text(access, encoding="utf-8", newline="\n")
+    moving = (ROOT / "src/desk-windows.js").read_text(encoding="utf-8")
     chat = (ROOT / "src/chat-activity.js").read_text(encoding="utf-8")
+    chat = chat.replace("__WINDOWS_TAG__", tag(moving))
     (DIST / "chat-activity.js").write_text(chat, encoding="utf-8", newline="\n")
     live = live.replace("__ACTS_TAG__", tag(chat))
     channels = "\n".join(

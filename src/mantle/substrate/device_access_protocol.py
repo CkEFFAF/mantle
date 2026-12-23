@@ -66,6 +66,21 @@ def covers(root: str, path: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/") or root == "/"
 
 
+def filesystem(path: str) -> str:
+    """The top of the filesystem a normal path is on: ``/``, ``~`` or a drive."""
+    return "/" if path.startswith("/") else path.split("/", 1)[0]
+
+
+def device_root(root: str, path: str, op_class: str) -> str:
+    """The boundary to send the device with an authorized path.
+
+    Approving one write grants exactly that path. A device only writes below its boundary, never
+    to the boundary itself, so it gets the filesystem instead: the path was matched here, and the
+    device still applies its own allowed folders and follows no links.
+    """
+    return filesystem(path) if op_class == "files.write" and root == path else root
+
+
 @dataclass(frozen=True, slots=True)
 class FolderGrant:
     id: UUID
@@ -201,7 +216,10 @@ class DeviceAccessStore(Protocol):
         *,
         consume: bool = True,
     ) -> str | None:
-        """Return the authorized root. With consume=False, leave the grant intact."""
+        """Return the boundary for the device. With consume=False, leave the grant intact.
+
+        A bot with full trust needs no folder grant, unless the action itself must be approved.
+        """
         raise NotImplementedError
 
     async def request(

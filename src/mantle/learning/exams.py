@@ -9,6 +9,7 @@ review tomorrow, ≥ 70 % count as a good review.
 
 from collections import Counter
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Literal
@@ -214,9 +215,22 @@ class Exams:
     ) -> Question:
         question = await self.store.get_question(ctx, question_id)
         status: Literal["approved", "retired"] = "approved" if approved else "retired"
-        return await self.store.save_question(
+        saved = await self.store.save_question(
             ctx, replace(question, status=status), self._now(), expected=expected
         )
+        old = question.source.get("replaces")
+        if approved and isinstance(old, str):
+            # The new version is in; the one it was made from leaves the pool.
+            with suppress(LearningNotFound, LearningConflict):
+                previous = await self.store.get_question(ctx, UUID(old))
+                if previous.status == "approved" and previous.book_id == saved.book_id:
+                    await self.store.save_question(
+                        ctx,
+                        replace(previous, status="retired"),
+                        self._now(),
+                        expected=previous.version,
+                    )
+        return saved
 
     async def start(
         self,

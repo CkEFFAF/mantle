@@ -19,6 +19,7 @@ from .bots_protocol import (
     apply_changes,
     bot_event,
     bot_scope,
+    trust_mode,
 )
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
 from .protocol import UnitOfWork
@@ -133,6 +134,21 @@ class InMemoryBotStore:
             self._events._check_unit(ctx, work)
         found = self._bots.get(bot_id)
         return None if found is None or found[0] != ctx.user_id else found[1]
+
+    async def set_full_trust(
+        self, ctx: TenantContext, bot_id: UUID, on: bool, now: datetime
+    ) -> Bot:
+        async with self._work(ctx, None) as unit:
+            current = await self.get(ctx, bot_id, work=unit)
+            if current is None:
+                raise BotNotFound
+            mode = trust_mode(current.permission_mode, on)
+            if mode == current.permission_mode:
+                return current
+            bot = replace(current, permission_mode=mode, updated_at=now)
+            await self._events.append(ctx, bot_event(ctx, bot_id, "bot.updated"), uow=unit)
+            self._bots[bot_id] = (ctx.user_id, bot)
+            return bot
 
     async def update(
         self,

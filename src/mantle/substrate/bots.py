@@ -25,6 +25,7 @@ from .bots_protocol import (
     apply_changes,
     bot_event,
     bot_scope,
+    trust_mode,
 )
 from .database import Connection, Database
 from .events import PostgresEventLog
@@ -78,6 +79,7 @@ _GET_BOUND = _WITH_BINDINGS + " WHERE id = $1"
 _GET_BOUND_SHARE = _GET_BOUND + " FOR SHARE"
 _GET_BOUND_UPDATE = _GET_BOUND + " FOR NO KEY UPDATE"
 _BINDINGS = TypeAdapter(tuple[SkillBinding, ...])
+_TRUST = "UPDATE public.bots SET permission_mode=$2, updated_at=$3 WHERE id=$1"
 _UPDATE = f"""
     UPDATE public.bots SET
       name = $3, avatar_color = $4, instructions = $5, projects = $6, model_profiles = $7,
@@ -240,6 +242,27 @@ class PostgresBotStore:
                 query = _GET_BOUND if work is None else _GET_BOUND_SHARE
             row = await conn.fetchrow(query, bot_id)
         return None if row is None else _bot(row)
+
+    @tenant_query
+    async def set_full_trust(
+        self, ctx: TenantContext, bot_id: UUID, on: bool, now: datetime
+    ) -> Bot:
+        async with self._database.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            row = await conn.fetchrow(
+                "SELECT * FROM public.bots WHERE id=$1 FOR NO KEY UPDATE", bot_id
+            )
+            if row is None:
+                raise BotNotFound
+            current = _bot(row)
+            mode = trust_mode(current.permission_mode, on)
+            if mode != current.permission_mode:
+                await conn.execute(_TRUST, bot_id, mode, now)
+                await self._events.append(ctx, bot_event(ctx, bot_id, "bot.updated"), uow=unit)
+        found = await self.get(ctx, bot_id)
+        if found is None:
+            raise BotNotFound
+        return found
 
     @tenant_query
     async def update(

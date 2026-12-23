@@ -64,8 +64,9 @@ export function mountChat(host) {
     const typing = box.contains(document.activeElement) && document.activeElement.name === 'username' ? document.activeElement.value : null;
     const mine = data.people.find(p => p.me), spare = LIVE.bots.filter(b => !mine?.bots.some(x => x.id === b.id));
     const workspaceGroup = cidNow() === 'g';
+    const trusted = id => LIVE.bots.find(b => b.id === id)?.permission_mode?.preset === 'full_trust';
     const botChip = (person, bot) => `<span class="cvb"${small(bot.color)}>${person.me && LIVE.keyOf[bot.id] ? av(LIVE.keyOf[bot.id], 1) : `<i>${esc([...bot.name][0] || 'B')}</i>`}<span>${esc(bot.name)}</span>${
-      person.me ? `<button type="button" data-chat="bot-out" data-bot="${bot.id}" aria-label="把 ${esc(bot.name)} 移出群聊" title="移出群聊">${ic('x', 12)}</button>`
+      person.me ? `<button type="button" class="${trusted(bot.id) ? 'on' : ''}" data-chat="trust" data-bot="${bot.id}" aria-pressed="${trusted(bot.id)}" aria-label="${esc(bot.name)} 操作放权" title="${trusted(bot.id) ? '已操作放权：做事不再问你，内容仍由你审；点击收回' : '操作放权：做事不再问你'}">${ic('shield', 12)}${trusted(bot.id) ? '操作放权' : ''}</button><button type="button" data-chat="bot-out" data-bot="${bot.id}" aria-label="把 ${esc(bot.name)} 移出群聊" title="移出群聊">${ic('x', 12)}</button>`
         : person.bots_open ? `<button type="button" data-chat="call" data-name="${esc(callName(person, bot, data))}" aria-label="提到 ${esc(bot.name)}" title="在输入框里提到它">${ic('at', 12)}</button>` : ''}</span>`;
     const row = person => `<li class="cvp"><div class="cvp1">${letter(person.name)}<span class="cvpt2"><b>${esc(person.name)}</b><small class="muted">${[person.role === 'host' ? '群主' : '成员', person.me ? '你' : ''].filter(Boolean).join(' · ')}</small></span>${
       person.me && !data.host ? '<button type="button" class="btn sm2" data-chat="leave">退出群聊</button>'
@@ -108,8 +109,8 @@ export function mountChat(host) {
       if (what === 'at') return startMention();
       if (what === 'attach') return pick();
       if (what === 'call') { S.atab = 'chat'; renderAsst(); return insert(button.dataset.name) }
-      if (what === 'toask' || what === 'draft') return void await asks?.act(button);
-      if (what === 'show') return document.querySelector(`#abody [data-m="${button.dataset.id}"]`)?.scrollIntoView({ block: 'center' });
+      if (['toask', 'draft', 'trust'].includes(what)) { await needAsks(); return void await asks?.act(button) }
+      if (what === 'show') return LIVE.acts?.open(button.dataset.id);
       if (what === 'unreply') { replies.delete(id); return extras() }
       if (what === 'place') return void place(places.get(room()));
       if (what === 'unplace') return put(null);
@@ -301,10 +302,10 @@ export function mountChat(host) {
   // Two parts come when a chat first needs them: Markdown, and what waits for the owner (approvals, drafts, notes).
   let markdown = null, asks = null;
   const fetching = new Map();
-  const need = (name, run) => { if (!fetching.has(name)) fetching.set(name, run().then(() => { renderAsst(); document.dispatchEvent(new Event('mantle:chat-parts')) }, () => { setTimeout(() => fetching.delete(name), 5000) })) };
+  const need = (name, run) => { if (!fetching.has(name)) fetching.set(name, run().then(() => { renderAsst(); document.dispatchEvent(new Event('mantle:chat-parts')) }, () => { setTimeout(() => fetching.delete(name), 5000) })); return fetching.get(name) };
   const needAsks = () => asks || need('asks', async () => {
     const m = await import('/studio/chat-asks.js?v=__ASKS_TAG__');
-    asks = m.mountAsks({ LIVE, S, WS, BOT, API, esc, ic, form, uuid, cidNow, loadMessages, openDraft, toast });
+    asks = m.mountAsks({ LIVE, S, WS, BOT, API, esc, ic, form, uuid, cidNow, loadMessages, openDraft, toast, vModal, stepped });
     void asks.loadDrafts();
   });
   const MARKS = /[`*|#$~>\[]|^\s*(?:[-+]|\d+[.)])\s|^\s*-{3}/m;
@@ -622,5 +623,5 @@ export function mountChat(host) {
   if (code) { sessionStorage.removeItem('mantle.join'); join(code) }
   void tick();
   const quietly = run => (ws, cid) => run(convId(ws, cid)).catch(error => toast(say(error, { 404: '已经不在了，请刷新', 409: '内容刚刚变过，请再试一次' })));
-  return { act, work: put, create: newRoom, invite, rename: quietly(rename), leave: quietly(leave), message, outgoing, quote, follow, extras, people: () => { paintPeople(); void refreshPeople(false) }, seen: () => { const list = S.msgs[S.ws]?.[cidNow()], last = list?.findLast(m => m.raw)?.raw; if (last && seen) mark(here(), last.created_at) } };
+  return { act, needAsks, work: put, create: newRoom, invite, rename: quietly(rename), leave: quietly(leave), message, outgoing, quote, follow, extras, people: () => { paintPeople(); void refreshPeople(false) }, seen: () => { const list = S.msgs[S.ws]?.[cidNow()], last = list?.findLast(m => m.raw)?.raw; if (last && seen) mark(here(), last.created_at) } };
 }

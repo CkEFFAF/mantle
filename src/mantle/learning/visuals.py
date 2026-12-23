@@ -339,7 +339,13 @@ class Visuals:
         executor: str = "",
         origin: str = "agent",
         warnings: list[Issue] | None = None,
+        previous: Visual | None = None,
     ) -> Visual:
+        """A new candidate, or with ``previous`` its next version after the owner sent it back.
+
+        One that was never approved is redone in place. An approved one stays in use and the new
+        version waits beside it as a candidate that replaces it.
+        """
         if (
             _KEY.fullmatch(key) is None
             or not title.strip()
@@ -350,10 +356,30 @@ class Visuals:
         spec, explanation, issues = await self._inspect(ctx, space_id, node_ids, spec, explanation)
         if warnings is not None:
             warnings.extend(issues)
+        if previous is not None and previous.status == "rejected":
+            return await self.store.save_visual(
+                ctx,
+                replace(
+                    previous,
+                    title=title.strip(),
+                    kind=kind,
+                    spec=spec,
+                    explanation=explanation,
+                    node_ids=node_ids,
+                    status="candidate",
+                ),
+                self._now(),
+                expected=previous.version,
+            )
+        new = self._ids()
+        if previous is not None:
+            if previous.status != "approved":
+                raise LearningConflict(previous.version)
+            key = f"{previous.key[:27]}-{new.hex[-12:]}"
         return await self.store.save_visual(
             ctx,
             Visual(
-                self._ids(),
+                new,
                 space_id,
                 key,
                 title.strip(),
@@ -364,6 +390,7 @@ class Visuals:
                 origin,
                 executor[:80],
                 "approved" if origin == "user" else "candidate",
+                replaces=None if previous is None else previous.id,
             ),
             self._now(),
         )
@@ -385,6 +412,8 @@ class Visuals:
                 ctx, visual.space_id, visual.node_ids, visual.spec, visual.explanation
             )
             visual = replace(visual, spec=spec, explanation=explanation)
+            if visual.replaces is not None:
+                return await self.store.replace_visual(ctx, visual, self._now(), expected=expected)
         return await self.store.save_visual(
             ctx,
             replace(

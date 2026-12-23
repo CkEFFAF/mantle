@@ -308,6 +308,24 @@ async def test_extraction_never_commits_nodes_and_links() -> None:
     assert await service.library.web.nodes(ME) == before
 
 
+VISUAL: JsonObject = {
+    **SPACE_TARGET,
+    "key": "pair",
+    "title": "pair",
+    "kind": "flow",
+    "node_ids": [str(N1)],
+    "spec": {"components": [{"type": "box"}], "steps": [{"caption": "1"}]},
+    "explanation": {
+        "what": "why",
+        "steps": ["1"],
+        "legend": "legend",
+        "remember": "yes",
+        "myths": ["a", "b"],
+        "quiz": {"q": "Q", "a": "A"},
+    },
+}
+
+
 async def test_question_and_visual_check_ownership_and_stay_candidates() -> None:
     service, _, _ = await _setup()
     data = await service.prepare(ME, "learning.questions", CHAPTER_TARGET, {})
@@ -333,22 +351,7 @@ async def test_question_and_visual_check_ownership_and_stay_candidates() -> None
     q = await service.exams.store.get_question(ME, UUID(str(result["draft_id"])))
     assert q.status == "draft" and not await service.exams.store.questions(ME, BOOK)
     data = await service.prepare(ME, "learning.visual", SPACE_TARGET, {})
-    visual: JsonObject = {
-        **SPACE_TARGET,
-        "key": "pair",
-        "title": "pair",
-        "kind": "flow",
-        "node_ids": [str(N1)],
-        "spec": {"components": [{"type": "box"}], "steps": [{"caption": "1"}]},
-        "explanation": {
-            "what": "why",
-            "steps": ["1"],
-            "legend": "legend",
-            "remember": "yes",
-            "myths": ["a", "b"],
-            "quiz": {"q": "Q", "a": "A"},
-        },
-    }
+    visual = VISUAL
     bad_vis_cases: tuple[JsonObject, ...] = (
         {"node_ids": [str(OUTSIDE)]},
         {"spec": {"components": [{"type": "script"}]}},
@@ -564,3 +567,79 @@ async def test_rewrite_quota_is_per_user_and_not_shared_with_other_duties(
     await routes._rewrite_quota(request, api, OTHER, _REWRITE)
     clock.advance(timedelta(minutes=1))
     await routes._rewrite_quota(request, api, ME, _REWRITE)
+
+
+async def test_a_visual_sent_back_comes_in_as_its_next_version() -> None:
+    service, _, _ = await _setup()
+    duty, store = "learning.visual", service.visuals.store
+    data = await service.prepare(ME, duty, SPACE_TARGET, {})
+    made = await service.write(ME, duty, SPACE_TARGET, data, VISUAL, "illustrator")
+    key = UUID(str(made["draft_id"]))
+    again: JsonObject = {"instruction": "图例写清楚", "previous_id": str(key), "source_ids": []}
+    with pytest.raises(LearningConflict):  # Not sent back yet.
+        await service.prepare(ME, duty, SPACE_TARGET, again)
+    await service.visuals.decide(ME, key, "reject", "图例写清楚", 1)
+    with pytest.raises(LearningNotFound):
+        await service.prepare(ME, duty, {"space_id": str(OTHER_SPACE)}, again)
+    data = await service.prepare(ME, duty, SPACE_TARGET, again)
+    assert cast(JsonObject, data["previous"])["title"] == VISUAL["title"]
+    better = {**VISUAL, "title": "clearer"}
+    redone = await service.write(ME, duty, SPACE_TARGET, data, better, "illustrator")
+    # One never approved is redone in place.
+    assert redone["draft_id"] == str(key)
+    saved = await store.get_visual(ME, key)
+    assert (saved.status, saved.title, saved.replaces) == ("candidate", "clearer", None)
+    approved = await service.visuals.decide(ME, key, "approve", "", saved.version)
+    # An approved one stays in use until its next version is approved.
+    data = await service.prepare(ME, duty, SPACE_TARGET, again)
+    best = {**VISUAL, "title": "best"}
+    made = await service.write(ME, duty, SPACE_TARGET, data, best, "illustrator")
+    new = await store.get_visual(ME, UUID(str(made["draft_id"])))
+    assert new.id != key and (new.status, new.replaces) == ("candidate", key)
+    assert await store.get_visual(ME, key) == approved
+    final = await service.visuals.decide(ME, new.id, "approve", "", new.version)
+    assert (final.id, final.key, final.title) == (key, approved.key, "best")
+    with pytest.raises(LearningNotFound):
+        await store.get_visual(ME, new.id)
+
+
+async def test_an_approved_question_retires_only_when_its_next_version_is_in() -> None:
+    service, _, _ = await _setup()
+    duty, store = "learning.questions", service.exams.store
+    question: JsonObject = {
+        "book_id": str(BOOK),
+        "chapter_idx": 0,
+        "type": "single",
+        "body": {"q": "Pick", "options": ["A", "B"]},
+        "answer": {"index": 0},
+    }
+    data = await service.prepare(ME, duty, CHAPTER_TARGET, {})
+    made = await service.write(ME, duty, CHAPTER_TARGET, data, question, "examiner")
+    old = UUID(str(made["draft_id"]))
+    await service.exams.set_status(ME, old, True, 1)
+    again: JsonObject = {"instruction": "选项太短", "previous_id": str(old), "source_ids": []}
+    data = await service.prepare(ME, duty, CHAPTER_TARGET, again)
+    assert cast(JsonObject, data["previous"])["answer"] == {"index": 0}
+    made = await service.write(ME, duty, CHAPTER_TARGET, data, question, "examiner")
+    new = UUID(str(made["draft_id"]))
+    assert (await store.get_question(ME, old)).status == "approved"
+    await service.exams.set_status(ME, new, True, 1)
+    assert (await store.get_question(ME, old)).status == "retired"
+    assert (await store.get_question(ME, new)).status == "approved"
+
+
+async def test_feedback_on_a_section_may_change_other_blocks_too() -> None:
+    service, section, target = await _rewrite_setup()
+    request: JsonObject = {"instruction": "全文都短一点", "source_ids": []}
+    data = await service.prepare(ME, _REWRITE, target, request)
+    draft: JsonObject = {**target, "block_idx": 1, "edited": "One"}
+    with pytest.raises(InvalidLearning):  # The main block has its own fields.
+        others: list[JsonValue] = [{"block_idx": 1, "edited": "Again"}]
+        await service.write(ME, _REWRITE, target, data, {**draft, "others": others}, "Writer")
+    others = [{"block_idx": 0, "edited": "Zero", "reason": "同一处"}]
+    await service.write(ME, _REWRITE, target, data, {**draft, "others": others}, "Writer")
+    rows = await service.marks.store.edits(ME, section.id)
+    assert {(e.block_idx, e.edited, e.state) for e in rows} == {
+        (0, "Zero", "pending"),
+        (1, "One", "pending"),
+    }

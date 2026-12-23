@@ -20,6 +20,7 @@ from mantle.substrate.learning_visuals import PostgresVisualStore
 from mantle.substrate.learning_visuals_protocol import Lesson, Visual
 
 from ..authentication import BrowserPrincipal, identity_database
+from .duties import SendBack, send_back_learning
 
 router = APIRouter(prefix="/v1/learning", tags=["learning"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -55,6 +56,8 @@ class VisualReply(_Body):
     reject_reason: str
     version: int
     created_at: datetime | None
+    replaces: UUID | None = None
+    """The approved diagram this candidate is a new version of."""
 
 
 class SubmissionReply(VisualReply):
@@ -75,6 +78,10 @@ class DecideBody(_Body):
     version: int = Field(ge=1)
     action: Literal["approve", "reject"]
     reason: str = Field(default="", max_length=300)
+
+
+class RedoReply(_Body):
+    task_id: UUID
 
 
 class LessonReply(_Body):
@@ -106,6 +113,7 @@ def _visual(v: Visual) -> VisualReply:
         reject_reason=v.reject_reason,
         version=v.version,
         created_at=v.created_at,
+        replaces=v.replaces,
     )
 
 
@@ -202,6 +210,21 @@ async def decide_visual(
         )
     except _HANDLED as error:
         _fail(error)
+
+
+@router.post(
+    "/visuals/{visual_id}/return",
+    status_code=201,
+    openapi_extra=_RW,
+    responses={**_ERRORS, 429: {"model": ErrorEnvelope, "description": "Too many redos"}},
+)
+async def return_visual(
+    visual_id: UUID, body: SendBack, request: Request, principal: BrowserPrincipal
+) -> RedoReply:
+    """Send a diagram back with the owner's words; the illustrator hands in a new version."""
+    return RedoReply(
+        task_id=await send_back_learning(request, principal.tenant(), "visual", visual_id, body)
+    )
 
 
 @router.get("/sections/{section_id}/lessons", openapi_extra=_RW, responses=_ERRORS)

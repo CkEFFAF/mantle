@@ -137,6 +137,22 @@ async def test_no_traversal_links_or_narrower_grant_escape(tree, tmp_path):
     assert result["matches"] == []
 
 
+async def test_a_boundary_above_the_allowed_folder_writes_one_new_path(tree, tmp_path):
+    """What the server sends for a write approved once: the top of the filesystem."""
+    ops, root = tree
+    path = root / "new" / "deep" / "note.md"
+    data = {"data": base64.b64encode(b"copied").decode(), "base_hash": None}
+    for bad, boundary in ((path, path), (tmp_path / "outside.md", tmp_path.anchor)):
+        with pytest.raises(OperationError) as refused:
+            await ops.run(
+                "files.write", {"path": str(bad), "allowed_root": str(boundary), **data}, quiet
+            )
+        assert refused.value.code == "forbidden"
+    args = {"path": str(path), "allowed_root": path.anchor, "parents": True, **data}
+    await ops.run("files.write", args, quiet)
+    assert path.read_bytes() == b"copied"
+
+
 async def test_save_preserves_stale_edits_and_only_one_winner(tree):
     ops, root = tree
     path = root / "note.md"

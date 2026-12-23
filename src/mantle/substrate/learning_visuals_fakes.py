@@ -65,6 +65,31 @@ class InMemoryVisualStore:
         self._visuals[key] = saved
         return saved
 
+    async def replace_visual(
+        self, ctx: TenantContext, candidate: Visual, now: datetime, *, expected: int
+    ) -> Visual:
+        current = self._visuals.get((ctx.user_id, candidate.id))
+        if current is None:
+            raise LearningNotFound
+        if current.version != expected or current.status != "candidate" or current.replaces is None:
+            raise LearningConflict(current.version)
+        old = self._visuals.get((ctx.user_id, current.replaces))
+        if old is None or old.status != "approved":
+            raise LearningNotFound
+        saved = replace(
+            old,
+            title=candidate.title,
+            kind=candidate.kind,
+            spec=candidate.spec,
+            explanation=candidate.explanation,
+            node_ids=candidate.node_ids,
+            executor=candidate.executor,
+            version=old.version + 1,
+        )
+        del self._visuals[(ctx.user_id, candidate.id)]
+        self._visuals[(ctx.user_id, old.id)] = saved
+        return saved
+
     async def lessons(self, ctx: TenantContext, section_id: UUID) -> list[Lesson]:
         if (ctx.user_id, section_id) not in self.sections:
             raise LearningNotFound

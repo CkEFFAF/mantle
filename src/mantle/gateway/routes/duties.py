@@ -3,6 +3,7 @@
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -26,6 +27,7 @@ from mantle.substrate.learning_content_protocol import MAX_BLOCKS
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import MemoryDraft
+from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 from mantle.substrate.workspaces_protocol import bot_workspace_domains
 
@@ -61,6 +63,17 @@ class Submission(_Body):
 class Feedback(_Body):
     decision: Literal["adopt", "modify", "reject"]
     note: str = Field(default="", max_length=500)
+
+
+class Redo(_Body):
+    note: str = Field(min_length=1, max_length=500, pattern=r"\S")
+
+
+class SendBack(Redo):
+    """An owner's "change this": the words, and who redoes it (default: whoever has the duty)."""
+
+    version: int = Field(strict=True, ge=1)
+    writer: UUID | None = None
 
 
 class Reply(_Body):
@@ -105,6 +118,9 @@ def _errors() -> Iterator[None]:
         raise MantleError(
             ErrorCode.VALIDATION_FAILED, "Invalid duty input", status_code=422
         ) from None
+
+
+REDOABLE = frozenset(DUTIES) - COACH_DUTIES
 
 
 class Duties:
@@ -172,19 +188,109 @@ class Duties:
             bot = await self.bots.get(ctx, task.bot_id, work=work)
             if bot is None or task.scope_id != bot.scope_id:
                 raise DutyNotFound
-            memory = MemoryDraft(
-                self.ids(),
-                bot.scope_id,
-                "preference",
-                f"{task.duty} · {body.decision} {body.note.strip()}".rstrip(),
-                authority_bot_id=bot.id,
-                trust="untrusted",
-                provenance={"source": "duty_feedback", "duty": task.duty, "task_id": str(task.id)},
-            )
-            await PostgresMemoryStore(self.db, self.events, ids=self.ids).remember(
-                ctx, memory, now, work=work
-            )
+            await self._remember(ctx, bot, task, body.decision, body.note, now, work)
         return task
+
+    async def _remember(
+        self,
+        ctx: TenantContext,
+        bot: Bot,
+        task: DutyTask,
+        decision: str,
+        note: str,
+        now: datetime,
+        work: UnitOfWork | None = None,
+    ) -> None:
+        """The owner's taste, kept in the bot's own memory for its next work of this kind."""
+        memory = MemoryDraft(
+            self.ids(),
+            bot.scope_id,
+            "preference",
+            f"{task.duty} · {decision} {note.strip()}".rstrip(),
+            authority_bot_id=bot.id,
+            trust="untrusted",
+            provenance={"source": "duty_feedback", "duty": task.duty, "task_id": str(task.id)},
+        )
+        await PostgresMemoryStore(self.db, self.events, ids=self.ids).remember(
+            ctx, memory, now, work=work
+        )
+
+    async def send_back_visual(self, ctx: TenantContext, key: UUID, body: SendBack) -> DutyTask:
+        """A candidate is rejected and redone; an approved diagram stays until its new version is."""
+        visuals = self.learning.visuals
+        visual = await visuals.store.get_visual(ctx, key)
+        if visual.version != body.version:
+            raise LearningConflict(visual.version)
+        bot = await self.bot(ctx, "learning.visual", body.writer)
+        if visual.status == "candidate":
+            await visuals.decide(ctx, key, "reject", body.note.strip(), body.version)
+        return await self._again(ctx, "learning.visual", visual.space_id, bot, body.note, key)
+
+    async def send_back_question(self, ctx: TenantContext, key: UUID, body: SendBack) -> DutyTask:
+        """A draft is dropped and redone; a question in use stays until its new version is approved."""
+        exams = self.learning.exams
+        question = await exams.store.get_question(ctx, key)
+        if question.version != body.version or question.status == "retired":
+            raise LearningConflict(question.version)
+        chapters = await self.learning.library.content.chapters(ctx, question.book_id)
+        chapter = next((c for c in chapters if c.idx == question.chapter_idx), None)
+        if chapter is None:
+            raise InvalidLearning("chapter_idx")
+        bot = await self.bot(ctx, "learning.questions", body.writer)
+        if question.status == "draft":
+            await exams.set_status(ctx, key, False, body.version)
+        return await self._again(ctx, "learning.questions", chapter.id, bot, body.note, key)
+
+    async def _again(
+        self,
+        ctx: TenantContext,
+        duty: str,
+        target: UUID,
+        bot: Bot,
+        note: str,
+        previous: UUID | None = None,
+        *,
+        remember: bool = True,
+    ) -> DutyTask:
+        data: JsonObject = {"instruction": note.strip(), "source_ids": []}
+        if previous is not None:
+            data["previous_id"] = str(previous)
+        task = await self.submit(ctx, duty, target, bot, data)
+        if remember:
+            await self._remember(ctx, bot, task, "modify", note, self.clock.now())
+        return task
+
+    async def redo(self, ctx: TenantContext, key: UUID, note: str) -> DutyTask:
+        """Hand a finished draft back with the owner's words; the bot makes the next version."""
+        task = await self.tasks.get(ctx, key)
+        if task.status != "done" or task.feedback is not None:
+            raise DutyConflict
+        if task.duty not in REDOABLE:
+            raise InvalidLearning("duty")
+        draft = (task.output or {}).get("draft_id")
+        duty, target, previous = task.duty, UUID(str(next(iter(task.subject.values())))), None
+        if duty in ("learning.write", "learning.visual", "learning.questions") and not draft:
+            raise DutyConflict
+        if duty == "learning.write":
+            duty, target = "learning.rewrite", UUID(str(draft))
+        elif duty in ("learning.visual", "learning.questions"):
+            previous = UUID(str(draft))
+        assigned = (await self.tasks.assignments(ctx)).get(duty)
+        writer = assigned or task.bot_id
+        if previous is None:
+            made = await self._again(
+                ctx, duty, target, await self.bot(ctx, duty, writer), note, remember=False
+            )
+        elif duty == "learning.visual":
+            visual = await self.learning.visuals.store.get_visual(ctx, previous)
+            body = SendBack(note=note, version=visual.version, writer=writer)
+            made = await self.send_back_visual(ctx, previous, body)
+        else:
+            question = await self.learning.exams.store.get_question(ctx, previous)
+            body = SendBack(note=note, version=question.version, writer=writer)
+            made = await self.send_back_question(ctx, previous, body)
+        await self.review(ctx, key, Feedback(decision="modify", note=note.strip()))
+        return made
 
 
 async def services(request: Request) -> Duties:
@@ -220,6 +326,20 @@ async def submit_learning(
         api = await services(request)
         await _rewrite_quota(request, api, ctx, duty)
         return (await api.submit(ctx, duty, target, bot, {})).id
+
+
+async def send_back_learning(
+    request: Request,
+    ctx: TenantContext,
+    kind: Literal["visual", "question"],
+    key: UUID,
+    body: SendBack,
+) -> UUID:
+    with _errors():
+        api = await services(request)
+        await _rewrite_quota(request, api, ctx, "learning.rewrite")
+        send = api.send_back_visual if kind == "visual" else api.send_back_question
+        return (await send(ctx, key, body)).id
 
 
 COACH = "study-coach"
@@ -317,6 +437,20 @@ async def feedback(
 ) -> Reply:
     with _errors():
         return _reply(await (await services(request)).review(principal.tenant(), task_id, body))
+
+
+@router.post(
+    "/tasks/{task_id}/redo",
+    status_code=201,
+    openapi_extra=_META,
+    responses={429: {"model": ErrorEnvelope}},
+)
+async def redo(task_id: UUID, body: Redo, request: Request, principal: BrowserPrincipal) -> Reply:
+    """Send a finished draft back: the words are kept as feedback and a new task makes the change."""
+    api, ctx = await services(request), principal.tenant()
+    with _errors():
+        await _rewrite_quota(request, api, ctx, "learning.rewrite")
+        return _reply(await api.redo(ctx, task_id, body.note))
 
 
 @router.get("/tasks/{task_id}/reference", openapi_extra=_META)

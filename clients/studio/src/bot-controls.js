@@ -158,9 +158,10 @@ function devicePicker(target, bot, {hosts}, {esc, changed, runsOn}) {
   };
 }
 
-const modeNames = {ask_every_time:'每一步都先问我',ask_for_risky:'有风险的先问我',autopilot_within_limits:'限额内自动做，不问'};
+const modeNames = {ask_every_time:'每一步都先问我',ask_for_risky:'有风险的先问我',autopilot_within_limits:'限额内自动做，不问',full_trust:'操作放权：做事不再问我'};
 const modeNotes = {ask_every_time:'没有单独设成「允许」的动作都会先问你。',ask_for_risky:'读取和做记录直接进行；写文件、运行命令、对外发送、花钱、删除先问你。',
-  autopilot_within_limits:'每天的花费和 GPU 时间到上限就停；安静时段不对外发送。'};
+  autopilot_within_limits:'每天的花费和 GPU 时间到上限就停；安静时段不对外发送。',
+  full_trust:'写文件、运行命令、对外发送、花钱、删除都不再问你，没有额度上限。下面单独设成「先问我」或「禁止」的动作仍然有效。内容审核是另一回事：草稿、提案、图解和题目照旧由你审。'};
 // The classes the server asks about in the middle mode.
 const riskyClasses = new Set(['files.write','device.exec','trigger.create','agent.elevate','external.send','spend','delete','share.outside_project']);
 const policyClasses = ['read','memory.write','record.write','files.write','device.exec','agent.elevate','job.launch','job.move','trigger.create','external.send','share.outside_project','spend','delete'];

@@ -32,6 +32,8 @@ class Visual:
     reject_reason: str = ""
     version: int = 1
     created_at: datetime | None = None
+    replaces: UUID | None = None
+    """The approved visual this candidate is a new version of."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +59,15 @@ class VisualStore(Protocol):
     async def save_visual(
         self, ctx: TenantContext, visual: Visual, now: datetime, *, expected: int | None = None
     ) -> Visual: ...
+
+    async def replace_visual(
+        self, ctx: TenantContext, candidate: Visual, now: datetime, *, expected: int
+    ) -> Visual:
+        """Give the approved visual the candidate's content and drop the candidate.
+
+        The approved one keeps its id and key, so sections that show it show the new version.
+        """
+        ...
 
     async def lessons(self, ctx: TenantContext, section_id: UUID) -> list[Lesson]: ...
 

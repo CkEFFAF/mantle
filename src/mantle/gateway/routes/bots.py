@@ -834,6 +834,26 @@ async def set_permission_mode(
     )
 
 
+class FullTrust(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    on: bool
+
+
+@router.put("/v1/bots/{bot_id}/full-trust", openapi_extra=_READ, responses=_ERRORS)
+async def set_full_trust(
+    bot_id: UUID, body: FullTrust, principal: RecentPrincipal, found: Found
+) -> BotReply:
+    """Let a bot act without asking, or take that back. Work in progress follows at once."""
+    try:
+        bot = await found.bots.set_full_trust(
+            principal.tenant(), bot_id, body.on, found.clock.now()
+        )
+    except BotNotFound as error:
+        _fail(error)
+    return _reply(bot)
+
+
 @router.post("/v1/bots/{bot_id}/pause", openapi_extra=_READ, responses=_ERRORS)
 async def pause_bot(bot_id: UUID, principal: BrowserPrincipal, found: Found) -> BotReply:
     return await _update(found, principal, bot_id, BotChanges(status="paused"), None)

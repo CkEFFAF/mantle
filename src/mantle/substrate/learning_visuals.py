@@ -14,7 +14,7 @@ from .learning_protocol import LearningConflict, LearningNotFound
 from .learning_visuals_protocol import Lesson, Visual, VisualStatus
 from .registry import tenant_query
 
-_V = "id,space_id,key,title,kind,spec,explanation,node_ids,origin,executor,status,reject_reason,version,created_at"
+_V = "id,space_id,key,title,kind,spec,explanation,node_ids,origin,executor,status,reject_reason,version,created_at,replaces"
 _V_LIST = (
     "SELECT "
     + _V
@@ -24,12 +24,22 @@ _V_LIST = (
 _V_GET = "SELECT " + _V + " FROM public.learn_visuals WHERE owner_id=$1 AND id=$2"
 _V_NEW = (
     "INSERT INTO public.learn_visuals(owner_kind,owner_id,id,space_id,key,title,kind,spec,explanation,node_ids,origin,"
-    "executor,status,reject_reason,created_at,updated_at) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14)"
+    "executor,status,reject_reason,created_at,updated_at,replaces)"
+    " VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14,$15)"
     " RETURNING " + _V
 )
 _V_SET = (
     "UPDATE public.learn_visuals SET title=$3,kind=$4,spec=$5,explanation=$6,node_ids=$7,status=$8,reject_reason=$9,"
     "updated_at=$10,version=version+1 WHERE owner_id=$1 AND id=$2 AND version=$11 RETURNING " + _V
+)
+_V_TAKE = (
+    "DELETE FROM public.learn_visuals WHERE owner_id=$1 AND id=$2 AND version=$3"
+    " AND status='candidate' AND replaces IS NOT NULL RETURNING replaces"
+)
+_V_RENEW = (
+    "UPDATE public.learn_visuals SET title=$3,kind=$4,spec=$5,explanation=$6,node_ids=$7,executor=$8,"
+    "updated_at=$9,version=version+1 WHERE owner_id=$1 AND id=$2 AND status='approved' RETURNING "
+    + _V
 )
 _V_VERSION = "SELECT version FROM public.learn_visuals WHERE owner_id=$1 AND id=$2"
 _L = "id,section_id,title,beats,version"
@@ -71,6 +81,7 @@ def _visual(r: asyncpg.Record) -> Visual:
         r["reject_reason"],
         r["version"],
         r["created_at"],
+        r["replaces"],
     )
 
 
@@ -126,6 +137,7 @@ class PostgresVisualStore:
                         visual.status,
                         visual.reject_reason,
                         now,
+                        visual.replaces,
                     )
                 else:
                     row = await conn.fetchrow(
@@ -150,6 +162,32 @@ class PostgresVisualStore:
             except asyncpg.ForeignKeyViolationError:
                 raise LearningNotFound from None
         assert row is not None
+        return _visual(row)
+
+    @tenant_query
+    async def replace_visual(
+        self, ctx: TenantContext, candidate: Visual, now: datetime, *, expected: int
+    ) -> Visual:
+        async with self._db.tenant_transaction(ctx) as conn:
+            target = await conn.fetchval(_V_TAKE, ctx.user_id, candidate.id, expected)
+            if target is None:
+                current = await conn.fetchval(_V_VERSION, ctx.user_id, candidate.id)
+                raise LearningNotFound if current is None else LearningConflict(current)
+            row = await conn.fetchrow(
+                _V_RENEW,
+                ctx.user_id,
+                target,
+                candidate.title,
+                candidate.kind,
+                dict(candidate.spec),
+                dict(candidate.explanation),
+                list(candidate.node_ids),
+                candidate.executor,
+                now,
+            )
+            if row is None:
+                # The approved one is gone; rolling back keeps the candidate.
+                raise LearningNotFound
         return _visual(row)
 
     @tenant_query

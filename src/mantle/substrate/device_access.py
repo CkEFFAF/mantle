@@ -27,6 +27,8 @@ from .device_access_protocol import (
     OpClass,
     Review,
     covers,
+    device_root,
+    filesystem,
 )
 from .events import PostgresEventLog
 from .events_protocol import EventActor, EventDraft
@@ -65,6 +67,11 @@ _CANDIDATES = f"""
       ))
     ORDER BY uses_left IS NOT NULL, created_at
     FOR UPDATE
+"""
+_TRUSTED = """
+    SELECT 1 FROM public.bots AS b JOIN public.devices AS d ON d.owner_id = b.owner_id
+    WHERE b.id = $1 AND d.id = $2 AND b.status = 'active'
+      AND b.permission_mode->>'preset' = 'full_trust'
 """
 _SPEND = """
     UPDATE public.device_folder_grants SET uses_left = uses_left - 1
@@ -285,7 +292,11 @@ class PostgresDeviceAccessStore:
                 if consume and found.uses_left is not None:
                     await conn.execute(_SPEND, found.id)
                     await conn.execute(_SPENT, found.id)
-                return found.root
+                return device_root(found.root, path, op_class)
+            if not (approval and approval.explicit) and await conn.fetchval(
+                _TRUSTED, bot_id, device_id
+            ):
+                return filesystem(path)
         return None
 
     @tenant_query

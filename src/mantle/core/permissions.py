@@ -115,7 +115,9 @@ class AutopilotLimits(BaseModel):
 class Policy(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    preset: Literal["ask_every_time", "ask_for_risky", "autopilot_within_limits", "custom"]
+    preset: Literal[
+        "ask_every_time", "ask_for_risky", "autopilot_within_limits", "full_trust", "custom"
+    ]
     rules: tuple[PermissionRule, ...] = Field(default=(), max_length=100)
     limits: AutopilotLimits | None = None
 
