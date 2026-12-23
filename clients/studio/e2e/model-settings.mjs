@@ -21,7 +21,7 @@ const account = {id:id(2),label:'个人 <img>',kind:'user',adapter:'opencode_go'
   masked_hint:'abc…last',status:'ok',version:4,allowed:{bots:[id(6)]}};
 const shared = {...account,id:id(3),label:'实例',kind:'instance',adapter:'deepseek'};
 const accounts = [account,shared];
-const model = {account_id:account.id,adapter:account.adapter,model:'sim/chat',info:{tools:true},enabled:true};
+const model = {account_id:account.id,adapter:account.adapter,model:'sim/chat',info:{tools:true,json:true},enabled:true};
 const other = {...model,model:'sim/vision',info:{vision:true},enabled:true};
 const profiles = [{profile:'chat',version:8,bindings:[{account_id:account.id,model:model.model,conditions:{}}]}];
 const limit = {id:id(4),target:{account:account.id},period:'month',unit:'usd',amount:'15',
@@ -29,6 +29,7 @@ const limit = {id:id(4),target:{account:account.id},period:'month',unit:'usd',am
 const fixtures = {
   '/v1/auth/session':session, '/v1/providers':accounts, '/v1/models':[model,other],
   '/v1/usage/limits':[limit,{...limit,id:id(15),target:undefined}], '/v1/routing':profiles,
+  '/v1/routing/background/status':[{profile:'distill',source:'device',problem:null},{profile:'summarize',source:'none',problem:null}],
   '/v1/usage/cards':[{kind:'opencode_go',account_id:account.id,windows:[{kind:'rolling_5h',percent_used:'33'}]}],
   '/v1/devices':{items:[{id:id(7),name:'工位',status:'online'}, {id:id(8),name:'共享',shared_by:owner},
     {id:id(9),name:'旧设备',revoked_at:'2026-01-01'}]},
@@ -217,11 +218,23 @@ try {
   assert.deepEqual(writes.at(-1).body.bindings,bind(other.model,model.model));
   assert.equal(use('chat',1).value,'0');
   assert.equal(use('distill',1),null);
+  // Background work names its provider, offers only models that can do it, and says when it waits.
+  const row = key => use(key).closest('.v6u').textContent;
+  assert.deepEqual([...use('distill').querySelectorAll('optgroup')].map(g=>g.label),[account.label]);
+  assert.deepEqual([...use('distill').options].map(o=>o.textContent),['只用设备上的本地模型',model.model,'listed']);
+  assert.equal(use('chat').querySelectorAll('optgroup option').length,3);
+  assert.match(row('distill'),/由设备上的本地模型完成/);
+  assert.match(row('summarize'),/已暂停：没有可用模型/);
+  assert.match(row('classify'),/自动选择/);
+  fixtures['/v1/routing/background/status']=[{profile:'distill',source:'chosen',problem:null},{profile:'summarize',source:'chosen',problem:'limit'}];
   await pick('distill',0,'0');
+  assert.match(row('distill'),/发给所选供应商/);
+  assert.match(row('summarize'),/已暂停：到达用量上限/);
   assert.equal(writes.at(-1).path,'/v1/routing/distill');
   assert.deepEqual(writes.at(-1).body,{bindings:bind(model.model)});
   await pick('distill',0,'');
   assert.equal(writes.at(-1).method,'DELETE');
+  assert.match(text(),/只用设备上的本地模型/);
   assert.equal(profiles.length,1);
   assert.ok(!ctx.root.querySelector('[data-use]:disabled'));
   open();

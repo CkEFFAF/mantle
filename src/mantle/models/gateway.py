@@ -47,6 +47,7 @@ from .protocol import (
     ModelResponse,
     ProviderError,
     ProviderRateLimited,
+    ProviderRequestError,
     ProviderUnavailable,
     RateLimits,
     StreamDelta,
@@ -63,6 +64,8 @@ from .routing import (
 )
 
 _DEFAULT_OUTPUT = 1024
+_CHOSEN_OUTPUT = 8192
+_CUT_SHORT = frozenset({"length", "max_tokens"})
 _DEFAULT_CONTEXT_WINDOW = (
     16_384  # What a model without a stated window is taken to hold; the tools alone need 3,000.
 )
@@ -150,8 +153,14 @@ class NoRouteAvailable(RuntimeError):
         self.attempts = tuple(attempts)
 
 
+@dataclass(frozen=True, slots=True)
+class BackgroundState:
+    source: Literal["chosen", "device", "hosted", "none"]
+    problem: str | None
+
+
 class LocalBackgroundUnavailable(NoRouteAvailable):
-    """The background profile is waiting for a configured local model."""
+    """Background work is waiting for a model that can do it."""
 
 
 class LimitReached(RuntimeError):
@@ -257,6 +266,7 @@ class ModelRouter:
         if (open_hosted is None) != (hosted_ids is None):
             raise ValueError("Hosted completions require an account opener and reservation IDs")
         self._sticky: dict[tuple[UUID, str], tuple[UUID, str]] = {}
+        self._stalled: dict[tuple[UUID, str], str] = {}
         self._calibration: dict[UUID, tuple[datetime, dict[str, float]]] = {}
         self._reserved: dict[_HoldKey, Decimal] = {}
         self._locks: dict[UUID, asyncio.Lock] = {}
@@ -325,7 +335,8 @@ class ModelRouter:
             for p in await self._routing.profiles(ctx)
         }
         bindings = resolve(profile, [user_layer, *layers])
-        if not bindings:
+        # Background work reads private conversations: it never picks a provider by itself.
+        if not bindings and not self._on_device(profile):
             bindings = [
                 Binding(e.account_id, e.model)
                 for e in sorted(entries.values(), key=lambda e: (e.adapter, e.model))
@@ -551,7 +562,10 @@ class ModelRouter:
         switched = False
         while True:
             try:
-                if self._local_completion is not None and profile in LOCAL_BACKGROUND_PROFILES:
+                if self._on_device(profile):
+                    if profile == route.profile and await self._chosen(ctx, profile):
+                        yield RouteDelta("done", routed=await self._complete_chosen(ctx, route))
+                        return
                     try:
                         response = await self._complete_locally(ctx, route)
                     except LocalBackgroundUnavailable as local:
@@ -571,6 +585,70 @@ class ModelRouter:
                 if switched or switch.profile is None:
                     raise LimitReached(switch.limit) from None
                 switched, profile = True, switch.profile
+
+    def _on_device(self, profile: str) -> bool:
+        return self._local_completion is not None and profile in LOCAL_BACKGROUND_PROFILES
+
+    async def _chosen(self, ctx: TenantContext, profile: str) -> list[Binding]:
+        """The models the owner picked for this background work; none means devices only."""
+        return next(
+            (
+                [_binding(raw) for raw in row.bindings]
+                for row in await self._routing.profiles(ctx)
+                if row.profile == profile
+            ),
+            [],
+        )
+
+    async def background_state(self, ctx: TenantContext, profile: str) -> BackgroundState:
+        """What would do this background work now, and why the last attempt had to wait."""
+        problem = self._stalled.get((ctx.user_id, profile))
+        chosen = await self._chosen(ctx, profile)
+        if chosen:
+            usable = {(e.account_id, e.model) for e in await self._catalog(ctx) if e.enabled}
+            if not any((b.account_id, b.model) in usable for b in chosen):
+                return BackgroundState("none", "unavailable")
+            return BackgroundState("chosen", problem)
+        if self._local_completion is not None and await self._local_completion.candidates(
+            ctx, None
+        ):
+            return BackgroundState("device", None)
+        target = (await self._usage.hosted_preference(ctx)).target
+        if target is not None and target in await self.hosted_targets(ctx):
+            return BackgroundState("hosted", None)
+        return BackgroundState("none", None)
+
+    async def _complete_chosen(self, ctx: TenantContext, route: RouteRequest) -> RoutedResponse:
+        """Run background work on the owner's own choice; wait while that choice cannot answer.
+
+        Its words count like the chat model's: trust still follows the messages it read.
+        """
+        key = ctx.user_id, route.profile
+        request = route.request
+        # Models that reason first spend the same allowance on it.
+        room = max(request.max_output_tokens or 0, _CHOSEN_OUTPUT)
+        route = replace(route, request=replace(request, max_output_tokens=room))
+        attempts: list[Attempt] = []
+        final: RoutedResponse | None = None
+        try:
+            async for delta in self._try_profile(
+                ctx, route, route.profile, attempts, streaming=False
+            ):
+                final = delta.routed
+        except (LimitReached, _Switch):
+            self._stalled[key] = "limit"
+            raise LocalBackgroundUnavailable(attempts) from None
+        except NoRouteAvailable as error:
+            self._stalled[key] = error.attempts[-1].outcome if error.attempts else "unavailable"
+            raise LocalBackgroundUnavailable(error.attempts) from None
+        assert final is not None
+        answer = final.response
+        if not answer.content.strip() or answer.finish_reason in _CUT_SHORT:
+            # Paid for but unusable: an ordinary failure, so that retries stay bounded.
+            self._stalled[key] = "incomplete"
+            raise ProviderRequestError("The background model's answer is incomplete")
+        self._stalled.pop(key, None)
+        return final
 
     async def _complete_locally(self, ctx: TenantContext, route: RouteRequest) -> RoutedResponse:
         assert self._local_completion is not None

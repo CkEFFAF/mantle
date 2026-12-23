@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
+from mantle.models.local_completion import LOCAL_BACKGROUND_PROFILES
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.routing_protocol import ProfileConflict, ProfileNotFound, RoutingProfile
@@ -101,6 +102,14 @@ class HostedSettingsReply(BaseModel):
     used_or_reserved_microusd: int
 
 
+class BackgroundReply(BaseModel):
+    profile: str
+    source: Literal["chosen", "device", "hosted", "none"]
+    """Who does this work now; ``none`` means it waits."""
+    problem: str | None
+    """Why the chosen model could not answer last time."""
+
+
 def _reply(profile: RoutingProfile) -> ProfileReply:
     return ProfileReply(
         profile=profile.profile,
@@ -149,6 +158,23 @@ def _hosted_reply(
         daily_limit_microusd=HOSTED_DAILY_MICROUSD,
         used_or_reserved_microusd=spent,
     )
+
+
+@router.get("/background/status", openapi_extra=_WRITE, responses=_ERRORS)
+async def background_status(
+    request: Request, response: Response, principal: BrowserPrincipal
+) -> list[BackgroundReply]:
+    """Whether summaries and memory extraction have a model now, or are waiting for one."""
+    response.headers["Cache-Control"] = "no-store"
+    if not request.app.state.local_background_models:
+        return []
+    ctx = principal.tenant()
+    models = await model_router(request)
+    return [
+        BackgroundReply(profile=name, source=state.source, problem=state.problem)
+        for name in sorted(LOCAL_BACKGROUND_PROFILES)
+        for state in [await models.background_state(ctx, name)]
+    ]
 
 
 @router.get("/background/hosted-fallback", openapi_extra=_WRITE, responses=_ERRORS)

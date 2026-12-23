@@ -38,17 +38,30 @@ const purposes = [
   ['fast','bolt','省钱 / 快速','供 Bot 和工作面选用'],
   ['long-context','book','长上下文','供 Bot 和工作面选用'],
   ['vision','image','图像','供 Bot 和工作面选用'],
-  ['summarize','layers','摘要与整理','压缩长对话、整理经过'],
-  ['distill','brain','记忆提取','从对话中提炼记忆'],
+  ['summarize','layers','摘要与整理','压缩长对话、整理经过，会把对话发给所选供应商'],
+  ['distill','brain','记忆提取','从对话中提炼记忆，会把对话发给所选供应商'],
   ['classify','branch','判断分类','选择由哪个 Bot 接手'],
 ];
+// These two read whole private conversations, so nothing is picked for the owner.
+const background = ['summarize','distill'];
+const stalls = {
+  limit:'已暂停：到达用量上限', quota:'已暂停：供应商额度用完', rate_limited:'供应商限流，稍后自动重试',
+  capability:'已暂停：所选模型不支持 JSON 输出', incomplete:'上次回复不完整，会再试几次',
+  unavailable:'已暂停：所选模型不可用',
+};
+function working(state) {
+  if (!state) return null;
+  if (state.source === 'none' && !state.problem) return ['已暂停：没有可用模型，请选择一个', true];
+  if (state.problem) return [stalls[state.problem] || '所选模型上次没有答复，稍后自动重试', true];
+  return state.source === 'device' ? ['由设备上的本地模型完成', false] : null;
+}
 const pending = (name, text) => `<label class="v5f"><span>${name}</span><input class="field" disabled value="${text}"></label>`;
 
 export function mountModels(ctx) {
   const {root, owner, cache, live, esc, av, mgH, ic} = ctx;
   const waiting = root.innerHTML;
   let revision = 0, drawer = null, busy = false, tab = 'cloud', stopped = false;
-  let accounts = [], catalog = [], profiles = null, limits = null, usage = [], local = null;
+  let accounts = [], catalog = [], profiles = null, limits = null, usage = [], local = null, states = [];
   const probes = new Map();
   const active = () => !stopped && ctx.active() && live.uid === owner;
   const api = modelClient({live,owner,active});
@@ -103,9 +116,9 @@ export function mountModels(ctx) {
         await api.session();
         return Promise.all([
           api.get('/v1/providers'),api.get('/v1/models'),optional('/v1/routing'),
-          optional('/v1/usage/limits'),optional('/v1/usage/cards'),
+          optional('/v1/usage/limits'),optional('/v1/usage/cards'),optional('/v1/routing/background/status'),
         ]);
-      }, ([rows, models, routes, budgets, cards]) => {
+      }, ([rows, models, routes, budgets, cards, waiting]) => {
       if (!fresh(n)) return;
       if (!Array.isArray(rows) || !rows.every(accountValid) ||
           new Set(rows.map(a=>a.id)).size !== rows.length || !Array.isArray(models)) throw Error();
@@ -114,6 +127,7 @@ export function mountModels(ctx) {
       profiles = routes;
       limits = budgets;
       usage = cards || [];
+      states = Array.isArray(waiting) ? waiting : [];
       local = null;
       render(note);
       }, {force, lock:force, root, active:() => fresh(n), verify:api.session});
@@ -175,6 +189,7 @@ export function mountModels(ctx) {
     return '<div class="v6use">'+purposes.map(([key,icon,name,hint])=>{
       const route = profiles?.find(p => p.profile === key), plain = simpleRoute(route);
       const slots = plain && route ? route.bindings : [];
+      const behind = background.includes(key), state = behind ? working(states.find(s => s.profile === key)) : null;
       const lost = slots.some(b => !options.some(m => same(m,b)));
       const off = !profiles || !plain || !options.length ? 'disabled' : '';
       const pick = (slot,first) => {
@@ -182,9 +197,12 @@ export function mountModels(ctx) {
         return `<select class="field" data-use="${key}" data-slot="${slot}" aria-label="${name}${slot?' · 备用':''}" ${off}>
           <option value="" ${bound?'':'selected'}>${first}</option>
           ${bound && at<0?`<option value="keep" selected disabled>${esc(bound.model)}（不可用）</option>`:''}
-          ${options.map((m,i)=>`<option value="${i}" ${bound && i===at?'selected':''}>${esc(m.model)} · ${esc(accounts.find(a=>a.id===m.account_id).label)}</option>`).join('')}</select>`;
+          ${accounts.map(a => {
+            const own = options.map((m,i)=>m.account_id===a.id && (!behind || m.info?.json || i===at) ? `<option value="${i}" ${bound && i===at?'selected':''}>${esc(m.model)}</option>` : '').join('');
+            return own && `<optgroup label="${esc(a.label)}">${own}</optgroup>`;
+          }).join('')}</select>`;
       };
-      return `<div class="v6u"><i class="chico">${ic(icon,16)}</i><div><b>${name}</b><small class="${lost?'bad':'muted'}">${lost?'所选模型已停用或移除，请重新选择。':hint}</small></div><div class="v6pick">${pick(0,!profiles?'读取失败':!plain?'高级路由（多个模型或带条件）':!options.length?'没有可用模型':'自动选择')}
+      return `<div class="v6u"><i class="chico">${ic(icon,16)}</i><div><b>${name}</b><small class="${lost||state?.[1]?'bad':'muted'}">${lost?'所选模型已停用或移除，请重新选择。':state?.[0]||hint}</small></div><div class="v6pick">${pick(0,!profiles?'读取失败':!plain?'高级路由（多个模型或带条件）':!options.length?'没有可用模型':behind?'只用设备上的本地模型':'自动选择')}
         ${slots.length?pick(1,'不设备用'):''}</div></div>`;
     }).join('')+'</div>';
   }
@@ -205,7 +223,7 @@ export function mountModels(ctx) {
       try {
         if (next.length) await api.write('PUT','/v1/routing/'+key,{bindings:next, ...(route ? {version:route.version} : {})});
         else if (route) await api.write('DELETE','/v1/routing/'+key);
-        await load(next.length ? (twice ? '备用与主模型相同，只保留了主模型。' : '已保存「'+name+'」的模型。') : '「'+name+'」已改回自动选择。');
+        await load(next.length ? (twice ? '备用与主模型相同，只保留了主模型。' : '已保存「'+name+'」的模型。') : '「'+name+'」已改回'+(background.includes(key)?'只用设备上的本地模型。':'自动选择。'));
       } catch (err) {
         if (active()) render();
         throw err;
