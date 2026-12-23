@@ -1182,6 +1182,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | {  # test_inbox.py
             "PostgresInboxStore.deliver",
             "PostgresInboxStore.page",
+            "PostgresInboxStore.tasks",
             "PostgresInboxStore.get",
             "PostgresInboxStore.change",
             "PostgresInboxStore.save",

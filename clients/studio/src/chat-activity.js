@@ -1,5 +1,6 @@
 /* ---------- 群聊：唤醒标识与 Bot 间交接（0015） ----------
- * 谁和谁私聊、谁被什么唤醒、谁更新了记忆：对话里只留一行灰色小字，点进去才是详情。
+ * 私聊：两个小头像、双向箭头、头像下写名字。唤醒：图标 + 类别 + 一句说明，写在 Bot 那条回复的名字下面；
+ * 没有回复时单独一行。记忆是图标加一行灰色小字，请求批准是一行灰色小字。都点进去才是详情。
  * 紧挨着的同类动态合成一行。记忆正文在进入详情时才读，可以当场改或撤销（0016）。
  * 请求批准也是一行：谁想做什么、结果如何；详情在自己的小窗口里，可以拖动，不挡住对话。
  * 按需加载，控制首屏体积；加载失败时对话照常显示，只是没有标识。
@@ -11,10 +12,19 @@ const CSS = `
 .mark{display:flex;align-items:center;gap:4px;max-width:100%;padding:3px 8px;border-radius:8px;color:var(--muted);font-size:12px;line-height:1.5}
 .mark:hover,.mark:focus-visible{background:var(--gray-soft);color:var(--fg)}
 .mark span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .mark em{flex:none;font-style:normal;color:var(--warn)}
-.mark svg{flex:none;opacity:.6;transform:rotate(180deg)} .mark em.no{color:var(--rose)} .mark em.ok{color:inherit}
+.mark>svg{flex:none;opacity:.6;transform:rotate(180deg)} .mark em.no{color:var(--rose)} .mark em.ok{color:inherit}
+.mark.pair{align-items:flex-start;gap:6px;padding:6px 10px;line-height:1.3} .mark.pair>span{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:48px;max-width:80px} .mark.pair small{max-width:100%;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mark.pair>svg{margin-top:5px;transform:none} .mark.pair.live>svg{color:var(--ok);opacity:1;animation:pulse 1.4s ease-in-out infinite} .mark.pair em{align-self:center}
+.wk{display:inline-flex;align-items:center;gap:6px;max-width:100%;font-size:12px;line-height:1.5;color:var(--muted);text-align:left} button.wk{align-self:flex-start;border-radius:6px} button.wk:hover b,.mark:hover .wk b{text-decoration:underline;text-underline-offset:2px}
+.wk b{flex:none;font-weight:600;color:var(--fg)} .wk>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .wk em{flex:none;font-style:normal;color:var(--warn)} .mark .wk{flex:0 1 auto}
+.wk>i{display:grid;place-items:center;width:18px;height:18px;flex:none;border-radius:5px} .wk>.event{background:var(--amber-soft);color:var(--amber)} .wk>.schedule{background:var(--accent-soft);color:var(--accent)} .wk>.reminder{background:var(--violet-soft);color:var(--violet)} .wk>.automation{background:var(--teal-soft);color:var(--teal)}
+.mk{display:grid;place-items:center;width:18px;height:18px;flex:none;border-radius:5px;background:var(--gray-soft);color:var(--fg)} .mark:hover .mk{background:var(--surface)} #mdet .mk{width:24px;height:24px;border-radius:7px}
+#mdet .duo{display:flex;flex:none;align-items:center;gap:5px;color:var(--muted)}
+#mdet .talk .msg .b{flex:0 1 auto;max-width:84%;padding:8px 12px;border-radius:12px 12px 12px 4px;background:var(--gray-soft)} #mdet .talk.r .msg{flex-direction:row-reverse} #mdet .talk.r .msg .b{border-radius:12px 12px 4px 12px;background:var(--accent-soft)}
+@media (prefers-reduced-motion:reduce){.mark.pair.live>svg{animation:none}}
 #mdet{position:fixed;z-index:92;display:flex;flex-direction:column;width:min(560px,calc(100vw - 24px));height:min(600px,calc(100vh - 24px));min-width:320px;min-height:220px;border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:0 24px 70px var(--shadow);overflow:hidden;resize:both}
 #mdet.moving{opacity:.94} #mdet>header{flex:none;display:flex;align-items:center;gap:8px;padding:8px 8px 8px 16px;border-bottom:1px solid var(--line2);cursor:move;user-select:none}
-#mdet>header>div{flex:1;min-width:0;line-height:1.35} #mdet>header b,#mdet>header span{display:block;font-size:13.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #mdet>header span{font-size:12px;font-weight:400;color:var(--muted)}
+#mdet>header>div{flex:1;min-width:0;line-height:1.35} #mdet>header>div b,#mdet>header>div span{display:block;font-size:13.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #mdet>header>div span{font-size:12px;font-weight:400;color:var(--muted)}
 #mdet .abody{padding:14px 16px 18px;gap:14px;overflow:auto}
 #mdet .md-ask{display:flex;flex-direction:column;gap:8px;line-height:1.6} #mdet .md-ask+.md-ask{padding-top:14px;border-top:1px solid var(--line2)} #mdet .md-ask p{margin:0;overflow-wrap:anywhere}
 #mdet .md-ask pre{margin:0;padding:10px 12px;border-radius:8px;background:var(--gray-soft);font:12px/1.6 var(--mono,ui-monospace,monospace);white-space:pre-wrap;overflow-wrap:anywhere}
@@ -41,7 +51,8 @@ export function mount({ LIVE, S, API, BOT, av, esc, ic, hhmm, textOf, msgHtml })
 const sheet = new CSSStyleSheet();
 sheet.replaceSync(CSS);
 document.adoptedStyleSheets.push(sheet);
-const WAKE = { schedule: '定时', event: '事件', reminder: '自提醒', automation: '自动化' };
+const WAKE = { schedule: ['定时任务', 'clock'], event: ['事件唤醒', 'bolt'], reminder: ['自提醒', 'bell'], automation: ['自动化', 'repeat'] };
+const SWAP = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9h16l-4-4M20 15H4l4 4"/></svg>';
 const STATE = { queued: '排队', running: '进行中', paused: '已暂停', done: '已完成', failed: '没有完成', cancelled: '已取消' };
 const NAMES = new Map();  // 群里别人的 Bot：编号 → 名字，来自消息
 const nameOf = id => BOT[LIVE.keyOf[id]]?.n || NAMES.get(id) || '已移除的 Bot';
@@ -63,7 +74,7 @@ function chatItems(rows, { acts, mems }, show) {
     if (a.kind !== 'handoff' && !WAKE[a.kind]) continue;
     const entry = { a, log: [] };
     tasks.set(a.task_id, entry);
-    add(a.created_at, { mark: { id: a.task_id, key: a.kind === 'handoff' ? 'chat:' + pairOf(a) : a.kind + ':' + a.bot_id, tasks: [entry] } });
+    if (a.kind === 'handoff') add(a.created_at, { mark: { id: a.task_id, key: 'chat:' + pairOf(a), tasks: [entry] } });
   }
   for (const m of mems) add(m.created_at, { mark: { id: m.id, key: 'mem:' + (m.by_bot_id || m.bot_id || m.personal), mems: [m] } });
   for (const m of rows) {
@@ -85,6 +96,12 @@ function chatItems(rows, { acts, mems }, show) {
     }
     entry?.log.push(item);
     if (entry?.a.kind !== 'handoff') add(m.created_at, item);
+  }
+  // 唤醒写在它带来的第一条回复上；还没有回复就单独一行。
+  for (const { a, log } of tasks.values()) {
+    if (a.kind === 'handoff') continue;
+    const first = log.find(x => !x.me);
+    if (first) first.why = a; else add(a.created_at, { mark: { id: a.task_id, key: a.kind + ':' + a.bot_id, tasks: [{ a, log }] } });
   }
   const items = [];
   for (const { item } of found.sort((x, y) => x.at - y.at)) {
@@ -127,19 +144,28 @@ function markText({ tasks, mems, asks }) {
   }
   const a = tasks[0].a, n = tasks.length;
   if (a.kind === 'handoff') return `${nameOf(a.from_bot_id)} 与 ${nameOf(a.bot_id)} 私聊 · ${tasks.at(-1).a.title}`;
-  const what = n > 1 || a.kind === 'reminder' ? '' : `「${a.title}」`;
-  return `${nameOf(a.bot_id)} 被${WAKE[a.kind]}${what}唤醒${n > 1 ? ` ${n} 次` : ''}`;
+  return `${nameOf(a.bot_id)} ${WAKE[a.kind][0]} · ${n > 1 ? `${n} 次` : a.title}`;
 }
+const alertOf = a => needsYou(a) || a.status === 'failed' ? `<em>${esc(stateOf(a))}</em>` : '';
+const wakeLine = (a, n = 1) => `<i class="${a.kind}">${ic(WAKE[a.kind][1], 12, 2)}</i><b>${WAKE[a.kind][0]}</b>${n > 1 ? `<span>${n} 次</span>` : `<span data-work="${esc(a.title)}" data-by="${LIVE.keyOf[a.bot_id] || ''}" data-bare>${esc(a.title)}</span>`}`;
+const whyHtml = a => `<button type="button" class="wk" data-mark="${esc(a.task_id)}" title="${esc(a.title)}">${wakeLine(a)}${alertOf(a)}</button>`;
+// 小头像点了也是打开这一条，不是 Bot 设置。
+const small = id => LIVE.keyOf[id] ? av(LIVE.keyOf[id], 1).replace(/ data-studio-bot="[^"]*"/, '') : `<span class="av gray sm">${LIVE.face()}</span>`;
 // 平时不写状态，只有要你处理或没做完时才提示。
 function wakeHtml({ marks }) {
   if (!LIVE.plain && marks.some(k => k.asks)) LIVE.chat?.needAsks();
   return `<div class="marks">${marks.map(k => {
     if (k.asks) {
       const [text, state, tone] = askMark(k.asks);
-      return `<button type="button" class="mark" data-mark="${esc(k.id)}" title="${esc(text)}"><span>${esc(text)}</span><em class="${tone}">${esc(state)}</em>${ic('chevL', 11)}</button>`;
+      return `<button type="button" class="mark" data-mark="${esc(k.id)}" title="${esc(text)}"><span data-does="${esc(text)}">${esc(text)}</span><em class="${tone}">${esc(state)}</em>${ic('chevL', 11)}</button>`;
     }
     const all = (k.tasks || []).map(t => t.a), alert = all.find(needsYou) || (all.at(-1)?.status === 'failed' && all.at(-1));
-    return `<button type="button" class="mark" data-mark="${esc(k.id)}"><span>${esc(markText(k))}</span>${alert ? `<em>${esc(stateOf(alert))}</em>` : ''}${ic('chevL', 11)}</button>`;
+    if (all[0]?.kind === 'handoff') {
+      const seat = id => `<span>${small(id)}<small>${esc(nameOf(id))}</small></span>`, live = all.some(a => ['queued', 'running'].includes(a.status));
+      return `<button type="button" class="mark pair${live ? ' live' : ''}" data-mark="${esc(k.id)}" title="${esc(markText(k))}" aria-label="${esc(markText(k))}${live ? '，正在进行' : ''}">${seat(all[0].from_bot_id)}${SWAP}${seat(all[0].bot_id)}${alert ? `<em>${esc(stateOf(alert))}</em>` : ''}</button>`;
+    }
+    if (all.length) return `<button type="button" class="mark" data-mark="${esc(k.id)}" title="${esc(markText(k))}" aria-label="${esc(markText(k))}">${small(all[0].bot_id)}<span class="wk">${wakeLine(all[0], all.length)}</span>${alert ? `<em>${esc(stateOf(alert))}</em>` : ''}</button>`;
+    return `<button type="button" class="mark" data-mark="${esc(k.id)}"><i class="mk">${ic('brain', 12, 2)}</i><span>${esc(markText(k))}</span>${ic('chevL', 11)}</button>`;
   }).join('')}</div>`;
 }
 
@@ -192,9 +218,12 @@ async function memAct(button) {
 // 详情在自己的小窗口里，对话照常可用。对话刷新时跟着更新，切走就关闭。私聊列出当前对话里这两个 Bot 的全部往来。
 let view = null;
 const chatKey = () => S.asst && S.atab === 'chat' ? S.ws + ':' + S.conv[S.ws] : '';
-const marksNow = () => (S.msgs[S.ws][S.conv[S.ws]] || []).flatMap(m => m.marks || []);
+const marksNow = () => {
+  const items = S.msgs[S.ws][S.conv[S.ws]] || [];
+  return items.flatMap(m => m.marks || (m.why ? [{ id: m.why.task_id, key: 'why', tasks: [{ a: m.why, log: items.filter(x => x.raw?.task_id === m.why.task_id).map(x => ({ ...x, why: null })) }] }] : []));
+};
 const holds = (k, id) => k.id === id || k.asks?.some(m => m.id === id) || k.tasks?.some(t => t.a.task_id === id);
-const face = id => LIVE.keyOf[id] ? av(LIVE.keyOf[id]) : '<span class="av gray">?</span>';
+const face = id => LIVE.keyOf[id] ? av(LIVE.keyOf[id]) : `<span class="av gray">${LIVE.face()}</span>`;
 const seg = (a, text) => `<div class="md-seg" data-seg="${esc(a.task_id)}">${esc(text)}<span class="${a.status === 'waiting' || a.status === 'failed' ? 'warn' : ''}">${esc(stateOf(a))}</span></div>`;
 // 附件只写了名字和编号，点开时才读全文。
 const DOC_LINE = /^- 《(.+)》（(\d+) 字）· ([0-9a-f-]{36})$/, DOCS = new Map();
@@ -235,10 +264,11 @@ function bodyHtml(mark) {
   if (mark.asks) return mark.asks.map(askHtml).join('');
   if (mark.mems) return mark.mems.map(memRow).join('');
   const talk = mark.tasks[0].a.kind === 'handoff';
+  const left = mark.tasks[0].a.from_bot_id, side = (id, html) => `<div class="talk${id === left ? '' : ' r'}">${html}</div>`;
   const tasks = talk ? marksNow().filter(k => k.key === mark.key).flatMap(k => k.tasks) : mark.tasks;
   return (tasks.length ? tasks : mark.tasks).map(({ a, log }) => talk
-    ? seg(a, `${nameOf(a.from_bot_id)} 交给 ${nameOf(a.bot_id)}`) + `<div class="msg">${face(a.from_bot_id)}<div class="b"><div class="h"><b>${esc(nameOf(a.from_bot_id))}</b>${esc(hhmm(a.created_at))}</div>${said(a)}</div></div>`
-      + (log.map(msgHtml).join('') || '<p class="cnote">还没有回复</p>')
+    ? seg(a, `${nameOf(a.from_bot_id)} 交给 ${nameOf(a.bot_id)}`) + side(a.from_bot_id, `<div class="msg">${face(a.from_bot_id)}<div class="b"><div class="h"><b>${esc(nameOf(a.from_bot_id))}</b>${esc(hhmm(a.created_at))}</div>${said(a)}</div></div>`)
+      + (log.map(m => side(m.raw?.author_id, msgHtml(m))).join('') || '<p class="cnote">还没有回复</p>')
     : seg(a, `${hhmm(a.created_at)} · ${a.title}`) + `<div class="md-why">${said(a)}</div>` + log.map(msgHtml).join('')).join('');
 }
 function heads(mark) {
@@ -246,18 +276,18 @@ function heads(mark) {
   if (mark.asks) return [`${asker(mark.asks[0])} 的请求`, `${mark.asks.length} 个`, ''];
   const a = mark.tasks[0].a;
   return a.kind === 'handoff' ? [`${nameOf(a.from_bot_id)} 与 ${nameOf(a.bot_id)}`, 'Bot 私聊', '想补充要求，回到对话里 @ 其中一个 Bot。']
-    : [nameOf(a.bot_id), `${WAKE[a.kind]}唤醒`, ''];
+    : [nameOf(a.bot_id), WAKE[a.kind][0], ''];
 }
 function open(id) {
   const mark = marksNow().find(k => holds(k, id)); if (!mark) return;
   // 每次进入都重新读，别处改过的也能看到；没写完的修改留着。
   for (const m of mark.mems || []) if (!MEM.get(m.id)?.draft && !MEM.get(m.id)?.gone) MEM.delete(m.id);
-  const [title, sub, foot] = heads(mark);
+  const [title, sub, foot] = heads(mark), talk = mark.tasks?.[0].a;
   const old = document.getElementById('mdet'), spot = old && [old.offsetLeft, old.offsetTop];
   old?.remove();
   const box = Object.assign(document.createElement('section'), { id: 'mdet' });
   box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', title);
-  box.innerHTML = `<header tabindex="0" title="按住拖动"><div><b>${esc(title)}</b><span>${esc(sub)}</span></div>
+  box.innerHTML = `<header tabindex="0" title="按住拖动">${talk ? `<span class="duo">${talk.kind === 'handoff' ? small(talk.from_bot_id) + SWAP : ''}${small(talk.bot_id)}</span>` : mark.mems ? `<i class="mk">${ic('brain', 14, 2)}</i>` : ''}<div><b>${esc(title)}</b><span>${esc(sub)}</span></div>
     <button type="button" class="iconbtn" data-mark-back aria-label="关闭" title="关闭">${ic('x', 16)}</button></header><div class="abody scroll"></div>${foot ? `<footer>${esc(foot)}</footer>` : ''}`;
   document.body.append(box);
   view = { id, mark, chat: chatKey(), html: '' };
@@ -273,6 +303,7 @@ function open(id) {
   body.scrollTop = at ? at.getBoundingClientRect().top - body.getBoundingClientRect().top - 14 : 0;
   box.querySelector('[data-mark-back]').focus();
   if (mark.mems) void memLoad(mark.mems);
+  return true;
 }
 function draw() {
   const body = document.querySelector('#mdet .abody'); if (!view || !body) return;
@@ -309,5 +340,5 @@ document.addEventListener('keydown', e => {
   e.preventDefault(); e.stopPropagation(); close(true);
 }, true);
 
-return { load, chatItems, wakeHtml, open };
+return { load, chatItems, wakeHtml, whyHtml, open };
 }

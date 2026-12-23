@@ -94,7 +94,7 @@ async function knowledgeLoad(scope) {
 }
 
 function knowledgeCard(state,bot,index) {
-  const head = '<span class="av sm '+tone[index%tone.length]+'"'+botAttr(LIVE.keyOf[bot.id])+'>'+esc([...bot.name][0] || 'B')+'</span>'+
+  const head = (LIVE.keyOf[bot.id] ? av(LIVE.keyOf[bot.id],1) : '<span class="av sm '+tone[index%tone.length]+'">'+LIVE.face(bot.slug)+'</span>')+
     '<b>'+esc(bot.name)+'</b><span class="small muted">'+knowledgeStatus.get(bot.status)+'</span>';
   if (!bot.reads) return '<div class="kcard2"><div class="kch">'+head+
     '</div><span class="small muted">无法核对阅读状态，请刷新。</span></div>';

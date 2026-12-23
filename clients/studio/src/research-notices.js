@@ -54,29 +54,12 @@ function noticesPaint() {
   }
   pendingSaving();
 }
-function noticeItems(rows) {
-  const items = [], seen = new Set(), firings = new Set();
-  for (const n of rows) {
-    if (!researchId(n?.id) || seen.has(n.id) || n.read_at || n.delivered?.in_app===false) continue;
-    const firing = n.source?.research_firing_id;
-    const item = {id:'n:'+n.id,real:n.id,type:'notice',kind:'info',k:'通知',acts:[['知道了','','已标为已读']]};
-    if (n.kind==='connector.tools_changed') {
-      if (!researchId(n.source?.connector_change_id) || firing!=null) continue;
-      items.push({...item,by:'g',ws:S.ws,title:'连接器工具已变化',body:'请在设置的「连接器」中核对变更，再决定是否启用。'});
-    } else if (n.kind==='learning.exam.due') {
-      items.push({...item,by:'g',ws:'learning',title:'定期考核到时间了',body:'题目已经备好，在考核中心的「定期考核」里开始。',
-        open:'learning/exam',acts:[['去考核','primary','已打开考核中心'],['知道了','','已标为已读']]});
-    } else if (n.kind==='research.notice' || firing!=null) {
-      if (n.kind!=='research.notice' || !researchId(firing) || firings.has(firing)) continue;
-      items.push({...item,by:'g',ws:'research',firing});
-      firings.add(firing);
-    } else {
-      items.push({...item,by:LIVE.keyOf[n.source?.bot_id] || 'g',ws:S.ws,title:n.title,body:n.body || ''});
-    }
-    seen.add(n.id);
-  }
-  return items;
-}
+// How a notice reads, where it leads and how the list looks load with the first one (notices.js, 0015 §5.3).
+let noticeWait=null, noticeKit=null;
+const noticeView=()=>noticeWait ??= import('/studio/notices.js?v=__NOTICES_TAG__')
+  .then(m=>noticeKit=m.mountNotices({LIVE,S,WS,BOT,API,esc,av,toast,hhmm,convId,sideGo,spaceOfScope,researchId,liveInbox,noticesPaint,closeXm:()=>{ if (S.xmWin) { S.xmWin=null; renderXm() } }}))
+  .catch(()=>{noticeWait=null});
+LIVE.pendHtml = items => !items.length ? '' : noticeKit ? noticeKit.html(items) : uiState('error','没有加载出来，稍后会自动重试');
 async function noticeDetails(context) {
   const revision = ++context.revision;
   const needed = new Set(liveInbox.items.filter(n=>n.firing).map(n=>n.firing));
@@ -126,7 +109,13 @@ async function liveNoticesLoad() {
   const request = liveInbox.request = Promise.allSettled([
     API.get('/v1/approvals?status=pending&limit=50'),
     API.get('/v1/notifications?view=unread&limit=100'),
-  ]).then(([appr,notes])=>{
+  ]).then(async ([appr,notes])=>{
+    let about = new Map();
+    if (notes.status==='fulfilled' && notes.value?.items?.some(n=>/^task\./.test(n?.kind) && !n.read_at)) {
+      const rows = await API.get('/v1/notifications/tasks').catch(()=>[]);
+      if (Array.isArray(rows)) about = new Map(rows.map(t=>[t.notice_id,t]));
+    }
+    if (notes.value?.items?.length || appr.value?.length) await noticeView();
     if (version!==liveInbox.version || owner!==LIVE.uid) return;
     if (appr.status==='fulfilled' && Array.isArray(appr.value)) {
       liveInbox.approvals = appr.value.filter(a=>researchId(a?.id)).map(a=>({
@@ -135,8 +124,8 @@ async function liveNoticesLoad() {
         acts:[['允许一次','primary','已允许'],['拒绝','','已拒绝']],
       }));
     } else if (appr.reason?.status===403) liveInbox.approvals=[];
-    if (notes.status==='fulfilled' && Array.isArray(notes.value?.items)) {
-      liveInbox.items = noticeItems(notes.value.items);
+    if (notes.status==='fulfilled' && Array.isArray(notes.value?.items) && (noticeKit || !notes.value.items.length)) {
+      liveInbox.items = !noticeKit ? [] : noticeKit.items(notes.value.items,about);
     } else if (notes.reason?.status===403) liveInbox.items=[];
     noticesPaint();
     if (noticeProject) void noticeDetails(noticeProject);
@@ -161,6 +150,7 @@ async function liveNoticesResolve(p,i) {
     liveInbox.version++;
     noticesPaint();
     if (p.open && i===0) location.hash = p.open;
+    if (p.go && i===0) return noticeKit.go(p.go);
     if (!p.firing || project===noticeProject) toast(p.acts[i][2]);
   } catch (err) {
     if (!p.firing || project===noticeProject)

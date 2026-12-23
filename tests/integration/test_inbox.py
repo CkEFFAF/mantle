@@ -39,16 +39,18 @@ from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.inbox_fakes import InMemoryInboxStore
 from mantle.substrate.inbox_protocol import (
     DELIVER,
+    NOTICE_TEXT,
     Channels,
     Intent,
     MissingNotice,
     NoticeSource,
+    NoticeTask,
     Preferences,
     StaleSettings,
 )
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.tasks import PostgresTaskStore
-from mantle.substrate.tasks_protocol import Transition
+from mantle.substrate.tasks_protocol import TaskDraft, Transition
 from mantle.worker import inbox_worker
 
 
@@ -271,6 +273,7 @@ async def test_http_ws_and_token_contract(migrated_database, users, cleanup, tmp
         url = base + "/v1/notifications"
         prefs = base + "/v1/notification-settings"
         assert (await http.get(url)).status_code == 401
+        assert (await http.get(url + "/tasks")).status_code == 401
         anon_item = f"{url}/{UUID(int=401)}"
         assert (await http.get(anon_item + "/action")).status_code == 401
         assert (await http.get(prefs)).status_code == 401
@@ -296,6 +299,8 @@ async def test_http_ws_and_token_contract(migrated_database, users, cleanup, tmp
             event = await _next(ws, "notification.changed")
             assert event["data"]["payload"] == {"user_id": str(ctx.user_id), "reason": "received"}
         newer = await service.notify(ctx, intent(4))
+        about = await http.get(url + "/tasks", headers=alice)
+        assert about.json() == [] and "no-store" in about.headers["Cache-Control"]
         item = f"{url}/{row.id}"
         page = await http.get(url, params={"limit": 1}, headers=alice)
         assert page.headers["cache-control"] == "private, no-store"
@@ -392,6 +397,7 @@ async def test_http_ws_and_token_contract(migrated_database, users, cleanup, tmp
             async with AsyncClient(trust_env=False) as agent:
                 assert (await agent.get(url, headers=headers)).status_code == expected
                 assert (await agent.get(item + "/action", headers=headers)).status_code == 401
+                assert (await agent.get(url + "/tasks", headers=headers)).status_code == 401
                 assert (await agent.get(prefs, headers=headers)).status_code == 401
                 assert (
                     await agent.put(prefs, headers=headers, json={"version": 0})
@@ -484,6 +490,70 @@ async def test_question_reloads_private_details_until_answered(
         clock.advance(timedelta(seconds=20))
         assert await worker.run_once() >= 1
         assert (await store.get(ctx, row.id)).read_at is not None
+
+
+async def test_unread_task_notices_say_what_they_are_about(inbox):
+    service, clock = inbox
+    store, now = service.store, clock.now()
+    if isinstance(store, InMemoryInboxStore):
+        task_id = UUID(int=71)
+        store.task_text[ALICE.user_id, task_id] = NoticeTask(
+            notice_id=task_id,
+            title="Rerun seed 3",
+            scope_id=None,
+            conversation_id=UUID(int=72),
+            conversation_title="Lab",
+            waiting_reason=None,
+            message_id=UUID(int=73),
+            text="Seed 3 is done.",
+        )
+    else:
+        db, events = store._db, store._events
+        world = World(PostgresTaskStore(db, events), PostgresBotStore(db, events), events, clock)
+        bot = await world.bot(ALICE, "about")
+        chats = PostgresConversationStore(db, events)
+        chat = await chats.create(
+            ALICE,
+            ConversationDraft(
+                world.id(), "direct", f"user:{ALICE.user_id}", title="Lab", bot_ids=(bot,)
+            ),
+            now,
+        )
+        draft = TaskDraft(
+            world.id(), bot, "Rerun seed 3", {"kind": "user"}, conversation_id=chat.id
+        )
+        await world.tasks.create(ALICE, draft, now)
+        task_id = draft.id
+        for text in ("Starting.", "Seed 3 is done." + "x" * 900):
+            await chats.post(
+                ALICE,
+                MessageDraft(
+                    world.id(),
+                    chat.id,
+                    "bot",
+                    bot,
+                    "assistant",
+                    [{"type": "text", "text": text}],
+                    text,
+                    task_id=task_id,
+                ),
+                now,
+            )
+    about = intent().model_copy(update={"source": NoticeSource(task_id=task_id)})
+    row = await service.notify(ALICE, about)
+    # The same task id under another owner reveals nothing.
+    await service.notify(BOB, about)
+    (found,) = await store.tasks(ALICE, now)
+    assert (found.notice_id, found.title, found.conversation_title) == (
+        row.id,
+        "Rerun seed 3",
+        "Lab",
+    )
+    assert found.text.startswith("Seed 3 is done.") and len(found.text) <= NOTICE_TEXT
+    assert found.message_id and found.conversation_id
+    assert await store.tasks(BOB, now) == []
+    await store.change(ALICE, [row.id], "read", now)
+    assert await store.tasks(ALICE, now) == []
 
 
 @pytest.mark.integration

@@ -21,6 +21,7 @@ from mantle.substrate.inbox_protocol import (
     InboxStore,
     MissingNotice,
     Notice,
+    NoticeTask,
     Preferences,
     StaleSettings,
     View,
@@ -126,6 +127,15 @@ async def list_notifications(
         last = items[limit - 1]
         after = f"{last.updated_at.isoformat()}|{last.id}"
     return NotificationPage(items=items[:limit], unread_count=count, next_cursor=after)
+
+
+@router.get("/notifications/tasks", openapi_extra=_READ, responses=_ERRORS)
+async def notification_tasks(
+    request: Request, response: Response, principal: BrowserPrincipal, store: Store
+) -> list[NoticeTask]:
+    """What the unread task notices are about. Browser sessions only: it quotes the bot."""
+    response.headers["Cache-Control"] = "private, no-store"
+    return await store.tasks(principal.tenant(), _now(request))
 
 
 async def _change(

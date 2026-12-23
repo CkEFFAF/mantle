@@ -211,6 +211,8 @@ def build_handoff_tool(
                 if report
                 else "The result will not come back to you."
             )
+            + " The chat already shows the user this exchange: do not announce it or name this "
+            "tool. Go on with what is left, or close in a few words."
         )
 
     return Tool(

@@ -185,6 +185,12 @@ def main() -> None:
     pages_css = (ROOT / "src/settings-pages.css").read_text(encoding="utf-8")
     (DIST / "settings-pages.css").write_text(pages_css, encoding="utf-8", newline="\n")
     live = live.replace("__PAGES_CSS__", tag(pages_css))
+    notices = (ROOT / "src/notices.js").read_text(encoding="utf-8")
+    (DIST / "notices.js").write_text(notices, encoding="utf-8", newline="\n")
+    live = live.replace("__NOTICES_TAG__", tag(notices))
+    marks = (ROOT / "src/marks.js").read_text(encoding="utf-8")
+    (DIST / "marks.js").write_text(marks, encoding="utf-8", newline="\n")
+    live = live.replace("__MARKS_TAG__", tag(marks))
     chat_css = (ROOT / "src/group-chat.css").read_text(encoding="utf-8")
     markdown = (ROOT / "src/markdown.js").read_text(encoding="utf-8")
     for name, mark in (("group-chat.js", "__CHAT_TAG__"), ("bots-page.js", "__BOTS_TAG__")):

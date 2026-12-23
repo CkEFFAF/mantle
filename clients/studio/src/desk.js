@@ -230,9 +230,7 @@ export function mountDesk(host) {
     return (seen.map(kind === 'oc' ? goCard : priceCard).join('') || (s?.read ? uiState('empty', '还没有接入账户', { icon: 'chart' }) : uiAuto('正在读取…', { compact: true }))) +
       '<button type="button" class="link small" data-act="mOpen" data-s="models" style="align-self:flex-start">管理账户</button>';
   };
-  const pendItem = p => `<div class="item"><div class="top2">${av(p.by, 1)}<span class="kind ${p.kind}">${p.k}</span><span class="small muted">${esc(BOT[p.by]?.n || '群聊')} · ${esc(WS[p.ws]?.name || '工作面')}</span></div>
-    <b>${esc(p.title)}</b><span style="line-height:1.6">${esc(p.body)}</span>${p.meta ? `<span class="small muted">${esc(p.meta)}</span>` : ''}${acts(p)}</div>`;
-  const taskItem = k => `<div class="item" style="gap:6px"><div class="top2">${av(k.by, 1)}<b style="flex:1">${esc(k.title)}</b><span class="tag ${k.ws === 'research' ? 'r' : k.ws === 'learning' ? 'l' : 'd'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
+  const taskItem = k => `<div class="item" style="gap:6px"><div class="top2">${av(k.by, 1)}<b style="flex:1" data-work="${esc(k.title)}" data-by="${k.by}">${esc(k.title)}</b><span class="tag ${k.ws === 'research' ? 'r' : k.ws === 'learning' ? 'l' : 'd'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
     <span class="small" style="color:var(${k.wait ? '--warn' : '--muted'})">${esc(k.st)}</span>${k.p ? `<div class="bar"><i style="width:${k.p}%"></i></div>` : ''}</div>`;
   const quick = askWindow({ S, WS, BOT, LIVE, API, ic, esc, av, load, save, uiState, loadMessages, chatView, say: send, asks });
   const windows = deskWindows({ ic, esc, load, save }, {
@@ -241,7 +239,7 @@ export function mountDesk(host) {
     ds: { title: () => 'DeepSeek', tools: tools('ds'), body: () => accounts('ds') },
     gpu: { title: () => 'GPU', tools: tools('gpu'),
       body: () => `<div data-resource-gpu>${cards('gpu')}</div>${gpu.ready() ? '' : '<button type="button" class="link small" data-gpu-open style="align-self:flex-start">在面板里看详情</button>'}`, ready() { gpu.bind(); void readPulse() } },
-    pending: { title: () => '待处理', body: () => S.pending.map(pendItem).join('') || uiState('empty', '没有要处理的事', { icon: 'check2', art: 'list', hint: 'Bot 要花钱、改数据或停实验之前，会先在这里问你。' }) },
+    pending: { title: () => '待处理', body: () => LIVE.pendHtml(S.pending) || uiState('empty', '没有要处理的事', { icon: 'check2', art: 'list', hint: 'Bot 要花钱、改数据或停实验之前，会先在这里问你。' }) },
     tasks: { title: () => '进行中', body: () => S.tasks.map(taskItem).join('') || uiState('empty', '没有进行中的任务', { icon: 'clock', art: 'time' }) },
     ask: quick.view,
   });
@@ -316,16 +314,15 @@ export function mountDesk(host) {
 
   const head = t => `<div class="xm-win-h" tabindex="0" title="按住拖动"><h3>${t}</h3><button class="iconbtn" data-act="xmWin" data-w="" aria-label="关闭小窗">${ic('x', 16)}</button></div>`;
   const pinb = k => `<button class="pinb" data-act="pin" data-k="${k}" aria-pressed="${!!S.pins[k]}" aria-label="${S.pins[k] ? '从顶栏取下' : '钉到顶栏'}" title="${S.pins[k] ? '从顶栏取下' : '钉到顶栏'}">${ic('pin', 15)}</button>`;
-  const acts = p => `<div class="acts">${p.acts.map(([l, cls], i) => `<button class="btn ${cls}" data-act="resolve" data-id="${p.id}" data-i="${i}">${l}</button>`).join('')}</div>`;
   const WINDOWS = {
     res: () => head('资源').replace('<button class="iconbtn"', `${editing ? '' : `<button class="iconbtn" data-resource-refresh aria-label="刷新" title="刷新">${ic('refresh', 15)}</button>`}<button class="btn sm2 ${editing ? 'primary' : ''}" data-res-edit>${editing ? '完成' : '自定义'}</button><button class="iconbtn"`) + body(),
     appr() {
       const items = S.pending.filter(p => p.kind !== 'info');
-      return head('审批与审阅') + `<div class="xm-win-b scroll">${items.map(pendItem).join('') || uiState('empty', '没有要你批的事', { icon: 'check2', art: 'list', hint: 'Bot 要花钱、改数据或停实验之前，会先在这里问你。' })}</div>`;
+      return head('审批与审阅') + `<div class="xm-win-b scroll">${LIVE.pendHtml(items) || uiState('empty', '没有要你批的事', { icon: 'check2', art: 'list', hint: 'Bot 要花钱、改数据或停实验之前，会先在这里问你。' })}</div>`;
     },
     note() {
       const infos = S.pending.filter(p => p.kind === 'info');
-      return head('通知') + `<div class="xm-win-b scroll">${infos.map(p => `<div class="item"><div class="top2">${av(p.by, 1)}<b style="flex:1">${esc(p.title)}</b></div><span class="small muted">${esc(p.body)}</span>${acts(p)}</div>`).join('')}
+      return head('通知') + `<div class="xm-win-b scroll">${LIVE.pendHtml(infos)}
         ${S.tasks.length ? '<div class="small muted" style="font-weight:500">进行中</div>' : infos.length ? '' : uiState('empty', '没有新通知', { icon: 'bell', art: 'time' })}
         ${S.tasks.map(taskItem).join('')}</div>`;
     },

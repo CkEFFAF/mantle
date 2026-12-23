@@ -63,9 +63,29 @@ LIVE.dev = (id, name, off) => `<span class="dvt${off ? ' off' : ''}" style="--h:
 // The mark of a coding agent that answers from a device.
 LIVE.agent = id => `<i class="agm ${esc((id || '').split('-')[0])}" title="本地 Agent"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="${/^claude/.test(id) ? 'M12 3v18M4 7.5l16 9M20 7.5l-16 9' : 'm5 7 5 5-5 5M13 18h6'}"/></svg></i>`;
 
+// A drawn face per bot, in the line style of the icons. Built-in roles hold their own thing; others get one of four heads that stays with them.
+const EYES = (y, l = 9.2, r = 14.8) => `<path class="ey" d="M${l} ${y}v.6M${r} ${y}v.6"/>`;
+const HEADS = ['<path d="M12 6.500V3.500"/><rect x="4" y="6.500" width="16" height="13" rx="4.500"/>' + EYES(12.4), '<path d="M4.500 20v-8.500a7.500 7.500 0 0 1 15 0V20l-2.500-1.800-2.500 1.800-2.500-1.800L9.500 20 7 18.200z"/>' + EYES(11),
+  '<path d="M4.500 13V4.500L9 7.500h6l4.500-3V13a7.500 7.500 0 0 1-15 0z"/>' + EYES(12.4), '<path d="M12 3c4 4.500 7 7.500 7 11.200a7 7 0 0 1-14 0C5 10.500 8 7.500 12 3z"/>' + EYES(13.6)];
+const FACES = {
+  'research-partner': '<circle cx="12" cy="12" r="9"/><circle cx="8.600" cy="11.500" r="2.900"/><circle cx="15.400" cy="11.500" r="2.900"/>' + EYES(11.2, 8.6, 15.4),
+  'paper-reader': '<path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5M10 17.500h4"/>' + EYES(12.4),
+  'lab-runner': '<path d="M9 3h6M10 3v5.500L4.600 18.500A1.700 1.700 0 0 0 6.100 21h11.800a1.700 1.700 0 0 0 1.500-2.500L14 8.500V3"/>' + EYES(15.4, 9.6, 14.4),
+  'code-helper': '<rect x="3" y="4" width="18" height="13" rx="3"/><path d="M9 21h6"/>' + EYES(10),
+  'study-coach': '<path d="M12 3 2.500 7.500 12 12l9.500-4.500z"/><path d="M5.500 9.500V14a6.500 6.500 0 0 0 13 0V9.500"/>' + EYES(14),
+  'textbook-writer': '<path d="M12 7C10 5.500 7 5 3 5v13c4 0 7 .5 9 2 2-1.500 5-2 9-2V5c-4 0-7 .5-9 2z"/>' + EYES(11.6, 7.8, 16.2),
+  'visual-maker': '<path d="M12 3a9 9 0 1 0 0 18c1.700 0 2-1.200 1.500-2.300-.6-1.400.3-2.700 1.900-2.700H18a3 3 0 0 0 3-3c0-5.600-4-10-9-10z"/>' + EYES(10),
+  reviewer: '<circle cx="10.500" cy="10.500" r="7.500"/><path d="m16 16 5 5"/>' + EYES(10, 8, 13),
+  scheduler: '<rect x="3.500" y="5" width="17" height="16" rx="2.500"/><path d="M8 3v4M16 3v4M3.500 9.500h17"/>' + EYES(14.4),
+  'life-assistant': '<path d="m3 11 9-8 9 8M5.500 9v11.500h13V9"/>' + EYES(13.6),
+  clerk: '<rect x="5" y="4.500" width="14" height="16.500" rx="2"/><path d="M9 4.500V3h6v1.500M10 17h4"/>' + EYES(11.6),
+  'news-scout': '<path d="m8 3 4 4 4-4"/><rect x="3" y="7" width="18" height="13" rx="3"/>' + EYES(13),
+  archivist: '<path d="M3 4h18v5H3zM4.500 9v11h15V9"/>' + EYES(14),
+};
+LIVE.face = (slug, h = 0) => `<svg class="fc" viewBox="0 0 24 24" aria-hidden="true">${FACES[slug] || HEADS[h % 4]}</svg>`;
 function botKey(bot) {
   const key = 'b' + bot.id.replace(/-/g, ''), h = [...key].reduce((n, c) => (n * 31 + c.charCodeAt()) >>> 0, 7);   // A look that stays with the bot.
-  BOT[key] = { n: bot.name, i: [...bot.name.trim()][0] || 'B', c: tone[h % 6] + ' s' + (h >> 4) % 5, m: bot.runtime?.kind === 'acp' ? LIVE.agent(bot.runtime.agent) : '' };
+  BOT[key] = { n: bot.name, i: [...bot.name.trim()][0] || 'B', c: tone[h % 6] + ' s' + (h >> 4) % 5, f: LIVE.face(bot.slug, h >>> 8), st: BOT[key]?.st, m: bot.runtime?.kind === 'acp' ? LIVE.agent(bot.runtime.agent) : '' };
   LIVE.keyOf[bot.id] = key; LIVE.idOf[key] = bot.id; return key;
 }
 async function liveShell() {
@@ -82,10 +102,7 @@ async function liveShell() {
     workspaceUnavailable();
   }
   LIVE.on = true;
-  S.tasks = tasks.filter(t => ['running', 'queued', 'waiting', 'paused'].includes(t.status)).map(t => ({
-    by: LIVE.keyOf[t.bot_id] || 'g', ws: spaceOfScope(t.scope_id), title: t.title,
-    st: ({ running: '运行中', queued: '排队', waiting: '等待 · ' + (t.waiting_reason || '等你'), paused: '已暂停' })[t.status], p: Math.round(t.progress?.percent || 0), wait: t.status === 'waiting',
-  }));
+  taskRows(tasks);
   livePanelStart();
   updateLearning();
   void liveResearchStart();
@@ -98,7 +115,31 @@ async function liveShell() {
   if (['auto','memory','connectors','account','models'].includes(S.mg.s)) renderMgmt();
   loadMessages(S.ws, S.conv[S.ws]);
   void chatWatch();
-  setTimeout(()=>{void sideTools().catch(()=>{}); void deskView().catch(()=>{})},1000);   // after the first screen has settled
+  setTimeout(()=>{void sideTools().catch(()=>{}); void deskView().catch(()=>{});
+    import('/studio/marks.js?v=__MARKS_TAG__').then(m=>m.mountMarks({LIVE,BOT,P,ic,esc,av})).catch(()=>{})},1000);   // after the first screen has settled
+}
+// What runs now, and with it how each bot looks: at work, waiting for you, or resting.
+function taskRows(tasks) {
+  S.tasks = tasks.filter(t => ['running', 'queued', 'waiting', 'paused'].includes(t.status)).map(t => ({
+    by: LIVE.keyOf[t.bot_id] || 'g', ws: spaceOfScope(t.scope_id), title: t.title,
+    st: ({ running: '运行中', queued: '排队', waiting: '等待 · ' + (t.waiting_reason || '等你'), paused: '已暂停' })[t.status], p: Math.round(t.progress?.percent || 0), wait: t.status === 'waiting',
+  }));
+  const at = {};
+  for (const t of tasks) {
+    const key = LIVE.keyOf[t.bot_id];
+    if (key && t.status === 'waiting' && ['user', 'approval'].includes(t.waiting_on)) at[key] = 'wait';
+    else if (key && t.status === 'running') at[key] ??= 'run';
+  }
+  for (const key of Object.values(LIVE.keyOf)) if (BOT[key]) BOT[key].st = at[key] || '';
+}
+async function liveTasks() {
+  const rows = await API.get('/v1/tasks?limit=100').catch(() => null), look = () => JSON.stringify([S.tasks, Object.values(LIVE.keyOf).map(k => BOT[k]?.st)]), was = look();
+  if (!Array.isArray(rows)) return;
+  taskRows(rows);
+  if (was === look()) return;
+  renderTop(); renderSide();
+  if (S.asst && S.atab !== 'tasks') for (const el of document.querySelectorAll('#asst .av[data-studio-bot]')) { const st = BOT[el.dataset.studioBot]?.st; el.classList.toggle('run', st === 'run'); el.classList.toggle('wait', st === 'wait') }
+  else renderAsst();
 }
 function spaceOfScope(scope) {
   for (const ws of Object.keys(DOMAIN)) if (scope && LIVE.scope[ws] && (scope === LIVE.scope[ws] || scope.startsWith(LIVE.scope[ws] + '/'))) return ws;
@@ -197,6 +238,7 @@ document.addEventListener('click', e => {
 setInterval(() => {
   if (!LIVE.on || document.visibilityState !== 'visible') return;
   void livePending();
+  void liveTasks();
   // 定时、事件和交接不由用户发起，没有发送后的轮询，靠这里出现在对话里。
   if (S.asst && S.atab === 'chat') void loadMessages(S.ws, S.conv[S.ws]);
 }, 30000);
@@ -1043,8 +1085,9 @@ function dutyChoices(id, label = dutyLabel) {
 const dutyOptions = id => `<option value="">未分配</option>${
   id && !dutyBot(id) ? `<option selected disabled value="${esc(id)}">Bot 已不可用</option>` : ''}${dutyChoices(id)}`;
 const dutyTeam = () => Object.fromEntries(ROLES.map(([role]) => [role, DUTY.assigned?.[DUTY_ROLES[role]] || '']));
+const dutyFace = id => BOT[LIVE.keyOf[id]]?.f || '';
 const dutyChips = team => [...new Set(Object.values(team).filter(Boolean))].map(id =>
-  `<span class="agc kb-bot sm">${esc(dutyLabel(id))}</span>`).join('');
+  `<span class="agc kb-bot sm">${dutyFace(id)}${esc(dutyLabel(id))}</span>`).join('');
 const dutyBook = b => ({ ...b, date: b.created_at?.slice(5,10) || '', kind: DUTY_GOALS[b.goal],
   cv: [b.title.slice(0,8), '学习笔记'], cvs: DUTY_GOALS[b.goal], color: '#d9a441', ink: '#2d2204', motif: 'disk' });
 async function dutyHistory(assigned) {
@@ -1109,14 +1152,14 @@ function dutyWizardStep() {
   if (nw.step === 2) return `${learningMaterials(nw.spaceId,nw.src)}
     <p class="small muted">按当前学习空间的主干生成章节。批准大纲后，写作 Bot 可读取此空间最近六份资料的摘录。</p>`;
   if (nw.step === 3) return `<table class="ptab rtab"><thead><tr><th>分工</th><th>交给谁</th><th>要你批准</th></tr></thead>
-    <tbody>${ROLES.map(([r,n,d]) => `<tr><th scope="row"><b>${n}</b><small class="muted">${d}</small></th>
+    <tbody>${ROLES.map(([r,n,d]) => `<tr><th scope="row"><b data-work="${DUTY_ROLES[r]}">${n}</b><small class="muted">${d}</small></th>
     <td><select class="field" data-act="nwAg" data-r="${r}">${dutyOptions(nw.team[r])}</select></td>
     <td>${r === 'outline' ? '必须' : '—'}</td></tr>`).join('')}</tbody></table>
     <p class="small muted">分工对所有学习空间生效。运行方式由所选 Bot 的配置决定，在设备上运行的 Bot 会等设备上线。选其他工作面的 Bot 不会把它加进学习群聊。</p>${LIVE.bots.every(dutyReady) ? '' :
       '<p class="small muted">分工在后台进行，没法临时问你。要交给本地 Agent，先在它的「能力与权限」里允许「调用设备上的 Agent」，再到设备页把它的工作文件夹授权给 Agent。</p>'}`;
   return `<div class="nwsum">${coverSvg(dutyBook({ title: nw.topic, goal: nw.goalKey }),110)}<div><h3>${esc(nw.topic)}</h3>
     <p class="small muted">${nw.goal} · ${{quick:'速览',sys:'系统学',deep:'深入'}[nw.depth]} · 资料 ${nw.src.length} 份</p>
-    <div class="agrow">${ROLES.map(([r,n]) => `<span class="small muted">${n}</span><span class="agc kb-bot sm">${esc(dutyLabel(nw.team[r]))}</span>`).join('')}</div>
+    <div class="agrow">${ROLES.map(([r,n]) => `<span class="small muted">${n}</span><span class="agc kb-bot sm">${dutyFace(nw.team[r])}${esc(dutyLabel(nw.team[r]))}</span>`).join('')}</div>
     <p class="small muted">${nw.canCreate ? '先创建章节大纲。若已指定大纲 Bot，将为每章提交草稿任务，写作须逐章批准。' : '先保存分工。导入资料并设置知识网主干后可生成章节。'}</p></div></div>`;
 }
 function openDutyWizard() {
@@ -1153,12 +1196,12 @@ function dutyLog(t) {
   const ref = t.status === 'done' && dutyMember(t.bot_id);
   const role = ROLES.find(([r]) => DUTY_ROLES[r] === t.duty)?.[1] ||
     ({ 'learning.rewrite':'改写', 'learning.questions':'出题' })[t.duty];
-  const label = esc(dutyLabel(t.bot_id));
+  const label = dutyFace(t.bot_id) + esc(dutyLabel(t.bot_id));
   const actions = t.status === 'done' && !t.feedback ? `<div class="fgact">${[['adopt','采纳'],['modify','提修改意见'],['reject','驳回']].map(([decision,name]) =>
     `<button class="btn sm2" data-act="dutyFeedback" data-id="${t.id}" data-decision="${decision}">${name}</button>`).join('')}</div>` : '';
   return `<li><span class="small muted">${esc(t.created_at.slice(5,16).replace('T',' '))}</span>
     ${ref ? `<button class="agc kb-bot sm" data-act="dutyReference" data-id="${t.id}" title="转到对话，仅填入私聊草稿">${label} ${ic('chat',11)}</button>` : `<span class="agc kb-bot sm">${label}</span>`}
-    <div class="small">${esc(role || t.duty)} · ${DUTY_STATE[t.status] || '—'}
+    <div class="small" data-work="${esc(t.duty)}">${esc(role || t.duty)} · ${DUTY_STATE[t.status] || '—'}
     ${t.draft ? `<details><summary>查看草稿</summary><p style="overflow-wrap:anywhere">${esc(JSON.stringify(t.draft))}</p></details>` : ''}
     ${t.feedback ? esc(({adopt:'已采纳',modify:'已提修改意见',reject:'已驳回'})[t.feedback.decision] || '已反馈') : actions}</div></li>`;
 }
@@ -1185,7 +1228,7 @@ function dutyForge() {
         chapters.some(c => c.id === t.subject.chapter_id)));
       const state = task?.status === 'running' ? 'run' : task?.status === 'done' ? 'done' : 'queue';
       return `<li class="lane ${state}"><span class="lnum">${state === 'done' ? ic('check',14) : state === 'run' ? '<span class="dotpulse"></span>' : lane + 1}</span>
-        <div class="lmain"><div class="row"><span class="lduty"><b>${n}</b><small class="muted">${d}</small></span>${task ? `<span class="pill2">${DUTY_STATE[task.status] || '—'}</span>` : ''}
+        <div class="lmain"><div class="row"><span class="lduty"><b data-work="${DUTY_ROLES[r]}">${n}</b><small class="muted">${d}</small></span>${task ? `<span class="pill2">${DUTY_STATE[task.status] || '—'}</span>` : ''}
         <label class="agsel"><span class="sr-only">${n}由谁做</span><select data-act="fgAgent" data-r="${r}">${dutyOptions(team[r])}</select></label></div>
         ${r === 'outline' ? chapters.filter(c => c.status === 'outline').map(dutyOutline).join('') : ''}</div></li>`;
     }).join('')}</ol>

@@ -100,6 +100,9 @@ kbd{font-family:var(--sans);font-size:11px;padding:1px 5px;border:1px solid var(
 .av.accent{background:var(--accent-soft);color:var(--accent)}
 .av.teal{background:var(--teal-soft);color:var(--teal)}
 .av.amber{background:var(--amber-soft);color:var(--amber)}
+.fc{width:1.5em;height:1.5em;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}.fc .ey{stroke-width:2.5}.av.sm .fc{width:1.42em;height:1.42em;stroke-width:1.9}
+/* Lists and headers show what a bot is doing: ringed at work, amber when it waits for you, eyes closed at rest. */
+:is(#side,.asst-head,.ablanes) .av.run{box-shadow:0 0 0 2px var(--panel),0 0 0 3.5px var(--ok)}:is(#side,.asst-head,.ablanes) .av.wait{box-shadow:0 0 0 2px var(--panel),0 0 0 3.5px var(--warn)}:is(#side,.asst-head) .av:not(.run,.wait) .ey{transform-box:fill-box;transform-origin:center;transform:scaleY(.36);stroke-width:3.4}
 .av.gray{background:var(--gray-soft);color:var(--fg)}
 .av.rose{background:var(--rose-soft);color:var(--rose)}.av.violet{background:var(--violet-soft);color:var(--violet)}
 .av.s1{border-radius:50%}.av.s2{border-radius:50% 50% 50% 18%}.av.s3{border-radius:46% 14%}.av.s4{border-radius:62% 38% 54% 46%/48% 60% 40% 52%}

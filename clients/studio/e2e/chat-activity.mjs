@@ -85,12 +85,32 @@ try {
   const chat=page.locator('#abody'), mark=n=>chat.locator(`[data-mark="${id(n)}"]`), detail=page.locator('#mdet')
   await mark(201).waitFor()
 
-  // One slim line each: who talked, who was woken by what, whose memory changed. No boxes, no text.
-  assert.deepEqual(await chat.locator('.mark span').allTextContents(),['实验员 被事件「分析实验结果 edge/v3」唤醒',
-    '研究伙伴 与 实验员 私聊 · 确认 seed','研究伙伴 被定时「每日晨报」唤醒','实验员 更新了记忆','更新了项目记忆'])
-  for (const box of await chat.locator('.mark').evaluateAll(l=>l.map(e=>[e.offsetHeight,getComputedStyle(e).borderTopWidth])))
-    assert.ok(box[0]<=26&&box[1]==='0px',JSON.stringify(box))
+  // Two bots talking: two small faces, an arrow both ways, a name under each. Nothing else.
+  const pair=chat.locator('.mark.pair')
+  assert.equal(await pair.count(),1)
+  assert.deepEqual(await pair.locator('small').allTextContents(),['研究伙伴','实验员'])
+  assert.equal(await pair.locator('.av svg.fc').count(),2)
+  assert.equal(await pair.getAttribute('aria-label'),'研究伙伴 与 实验员 私聊 · 确认 seed')
+  const seat=await pair.locator('.av').evaluateAll(l=>l.map(e=>[e.offsetWidth,e.offsetHeight]))
+  assert.ok(seat.flat().every(n=>n<=24),JSON.stringify(seat))
+  assert.ok((await pair.boundingBox()).height<=60)
+  assert.equal(await pair.evaluate(e=>getComputedStyle(e).borderTopWidth),'0px')
+  assert.equal(await chat.locator('.mark.live').count(),0)
+  // A wake-up is told under the name on the reply it brought: an icon, its kind and what it was.
+  const why=chat.locator('.msg .wk')
+  assert.deepEqual(await why.evaluateAll(l=>l.map(e=>[e.querySelector('i').className,e.querySelector('b').textContent,e.querySelector('span').textContent])),
+    [['event','事件唤醒','分析实验结果 edge/v3']])
+  assert.match(await chat.locator('.msg',{has:page.locator('.wk')}).innerText(),/^实验员[\s\S]*事件唤醒[\s\S]*尾部谓词/)
+  // Without a reply it is a line of its own.
+  assert.match(await mark(204).innerText(),/^\s*定时任务\s*每日晨报\s*等你处理\s*$/)
+  assert.equal(await mark(204).locator('.wk i.schedule svg').count(),1)
+  assert.equal(await mark(201).count(),1)
+  assert.deepEqual(await chat.locator('.mark:not(.pair,:has(.wk)) span').allTextContents(),['实验员 更新了记忆','更新了项目记忆'])
+  assert.equal(await chat.locator('.mark .mk svg').count(),2)
+  for (const box of await chat.locator('.mark:not(.pair)').evaluateAll(l=>l.map(e=>[e.offsetHeight,getComputedStyle(e).borderTopWidth])))
+    assert.ok(box[0]<=30&&box[1]==='0px',JSON.stringify(box))
   assert.deepEqual(await chat.locator('.mark em').allTextContents(),['等你处理'])
+  assert.equal(await page.getByText('undefined').count(),0)
   assert.deepEqual(await chat.locator('.mine').allTextContents(),['先看看 v3'])
   // The notice about a wake that has its own line is not repeated.
   assert.equal(await chat.locator('.cnote').count(),0)
@@ -107,6 +127,10 @@ try {
   assert.deepEqual(await detail.locator('.msg p').allTextContents(),
     ['复现 v3，三个 seed','复现结果 26.4 <img src=x>','请确认 seed 4','再补一个 seed：26.1'])
   assert.equal(await detail.locator('img').count(),0)
+  // The faces sit in the middle of their tiles.
+  for (const off of await detail.locator('.duo .av').evaluateAll(l=>l.map(e=>{const a=e.getBoundingClientRect(),b=e.querySelector('svg').getBoundingClientRect();return Math.abs(a.top+a.height/2-b.top-b.height/2)}))) assert.ok(off<1.5,String(off))
+  // The two sides face each other.
+  assert.deepEqual(await detail.locator('.talk').evaluateAll(l=>l.map(e=>e.classList.contains('r'))),[false,true,true,false])
   // A window of its own beside the chat: movable, and the chat stays usable.
   const place=()=>detail.evaluate(e=>[e.offsetLeft,e.offsetTop,e.offsetLeft+e.offsetWidth]), was=await place()
   assert.ok(was[2]<=await page.locator('#asst').evaluate(e=>e.getBoundingClientRect().left),JSON.stringify(was))

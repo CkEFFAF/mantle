@@ -186,6 +186,23 @@ class Notice(Intent):
     updated_at: datetime
 
 
+class NoticeTask(Model):
+    """What a task notice is about. Private text: never stored in the notice or sent outside."""
+
+    notice_id: UUID
+    title: str
+    scope_id: str | None
+    conversation_id: UUID | None
+    conversation_title: str | None
+    waiting_reason: str | None
+    message_id: UUID | None = None
+    text: str = ""
+    """The start of the last finished message the bot wrote for the task."""
+
+
+NOTICE_TEXT = 600
+
+
 def merge(previous: Notice | None, item: Notice) -> Notice:
     if (
         previous
@@ -245,6 +262,10 @@ class InboxStore(Protocol):
         before: Cursor | None = None,
         limit: int = 50,
     ) -> tuple[list[Notice], int]: ...
+    async def tasks(self, ctx: TenantContext, now: datetime) -> list[NoticeTask]:
+        """The tasks behind the unread notices, newest first."""
+        ...
+
     async def get(self, ctx: TenantContext, key: UUID) -> Notice: ...
     async def change(
         self,

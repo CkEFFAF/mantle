@@ -410,6 +410,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `GET /v1/conversations/{id}/summaries?limit=` | S | 读取最新摘要，按覆盖边界倒序 |
 | `POST /v1/conversations/{id}/summaries` | S | 202 确认手动摘要请求，返回 `queued` 和目标消息 ID |
 | `GET /v1/notifications` / `POST /v1/notifications/read` / `PATCH /v1/notifications/{id}` | S, T:notifications.read | 个人根范围。按 `inbox/unread/later/digest` 分页并返回未读数。批量已读和单条已读、未读、稍后提醒、恢复支持 I |
+| `GET /v1/notifications/tasks` | S | 未读任务通知对应的任务标题、对话、等待原因与最后回复摘录（≤100 条，≤600 字）。`private, no-store`；个人令牌不可用，见 0015 §5.3 |
 | `GET /v1/notifications/{id}/action` | S | 在展开时复查当前审批、会话选择题或记忆问题。提交仍使用原业务接口 |
 | `GET/PUT /v1/notification-settings` | S | 个人通知开关、最低优先级、摘要、时区与免打扰时段。PUT 支持 I，版本冲突返回 409 |
 
