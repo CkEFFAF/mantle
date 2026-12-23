@@ -132,12 +132,18 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
       config.items.filter(c=>c.last_result==='failed').length,'最近一次投递失败的通道');
     const adding=!workspace && Object.hasOwn(transports,open);
     config.icon=name=>ic(name,17);
+    // The time zone list may be open while a save or refresh finishes: keep it open.
+    const search=root.querySelector('.tzbox input')?.value;
     root.innerHTML=mgH(workspace?'通知去向':'通道',workspace?'选择这个工作面的通知发到哪里。':'通知总会进收件箱，也可以同时发到这些地方。',
       `<span class="fgact" style="margin:0">${button('refresh','刷新')}</span>`)+
       `<p role="status" class="small muted">${esc(message)}</p>`+
       (config.items.length?`<div class="chcard">${config.items.map(card).join('')}</div>`:workspace?'<p class="small muted">还没有外发通道，先在全局「通道」里添加。</p>':'')+
       (workspace?routing():(config.items.length?'<h3 class="mg3">再加一个</h3>':'')+picker(config,adding?open:null)+(adding?setup(config,open):'')+personal());
     visibility();
+    if (search===undefined) return;
+    root.querySelector('[data-tz]')?.click();
+    const field=root.querySelector('.tzbox input');
+    if (field && search) {field.value=search;field.dispatchEvent(new Event('input',{bubbles:true}))}
   }
   async function load(message='',focus=null,force=true) {
     const id=++seq;
@@ -257,6 +263,7 @@ export function mount(root,{cache,active:mounted,uid,workspace,API,esc,ic,mgH,st
       } else return;
       const held=op==='personal' && document.activeElement?.name;
       if (current()) await load(message,focus);
+      root.querySelector('.tzbox input')?.focus();
       if (held) root.querySelector(`.chcard [name="${held}"]`)?.focus();
     } catch (err) {
       if (!current()) return;

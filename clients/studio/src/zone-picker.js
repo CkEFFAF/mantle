@@ -48,10 +48,14 @@ function zonePicker(root,esc) {
   root.addEventListener('change',event=>{if(box?.contains(event.target)) event.stopImmediatePropagation()},true);
   root.addEventListener('keydown',event=>{
     if (!box?.contains(event.target)) return;
-    if (event.key==='Escape') {event.preventDefault();event.stopPropagation();close(true)}
-    else if (event.key==='ArrowDown'||event.key==='ArrowUp') {event.preventDefault();at=(at+(event.key==='ArrowDown'?1:shown.length-1))%(shown.length||1);paint()}
+    if (event.key==='ArrowDown'||event.key==='ArrowUp') {event.preventDefault();at=(at+(event.key==='ArrowDown'?1:shown.length-1))%(shown.length||1);paint()}
     else if (event.key==='Enter') {event.preventDefault();if(shown[at]) pick(shown[at].zone)}
     else if (event.key==='Tab') close();
   });
+  // Escape closes the list even when a save in progress has taken the focus away from it.
+  root.ownerDocument.addEventListener('keydown',event=>{
+    if (event.key!=='Escape' || !box?.isConnected) return;
+    event.preventDefault();event.stopPropagation();close(true);
+  },true);
   root.ownerDocument.addEventListener('pointerdown',event=>{if(box && !box.parentElement.contains(event.target)) close()});
 }

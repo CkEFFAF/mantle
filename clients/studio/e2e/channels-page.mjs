@@ -14,6 +14,7 @@ const config = { smtp: true, relay: false, application_key: null, schedule: null
 const prefs = { version: 1, channels: { in_app: true, minimum: 'low' }, digest: { enabled: true }, quiet_hours: { enabled: true, start: '23:00', end: '07:00', time_zone: 'UTC' } }
 const spaces = ['research', 'learning', 'daily'].map(key => ({ key, bot_ids: [], scope_id: 'user:' + id(1) + '/domain:' + key, hub_id: key }))
 const writes = []
+let gate = null
 const reply = (method, path, body) => {
   if (method !== 'GET' && path.startsWith('/v1/notification')) writes.push([method, path, body])
   if (path === '/v1/notification-settings') return method === 'PUT' ? Object.assign(prefs, body, { version: prefs.version + 1 }) : prefs
@@ -36,6 +37,7 @@ try {
       const file = new URL(path.slice(8) || 'index.html', dist)
       return existsSync(file) ? route.fulfill({ body: readFileSync(file), contentType: type[file.pathname.split('.').pop()] }) : route.fulfill({ status: 404, body: '' })
     }
+    if (gate && path === '/v1/notification-settings') await gate
     return route.fulfill({ json: reply(route.request().method(), path, route.request().postDataJSON()) })
   })
   await page.goto(origin + '/studio/')
@@ -61,6 +63,24 @@ try {
   await page.keyboard.press('Enter')
   await page.waitForFunction(() => /东京/.test(document.querySelector('#mgmt [data-tz]')?.innerText))
   await zone.click()
+  await page.keyboard.press('Escape')
+  await box.locator('.tzbox').waitFor({ state: 'detached' })
+  assert.ok(await box.isVisible(), 'Escape closes the list, not the settings')
+
+  // Opened again while the last choice is still being saved, the list stays and Escape still belongs to it.
+  let release
+  gate = new Promise(done => { release = done })
+  await zone.click()
+  await box.locator('.tzbox input').fill('纽约')
+  await box.locator('[data-zone="America/New_York"]').click()
+  await zone.click()
+  await box.locator('.tzbox input').fill('巴黎')
+  await zone.evaluate(el => { el.dataset.before = '1' })
+  gate = null
+  release()
+  await box.locator('[data-tz][data-before]').waitFor({ state: 'detached' })
+  assert.equal(await box.locator('.tzbox input').inputValue(), '巴黎')
+  await box.locator('[data-zone="Europe/Paris"]').waitFor()
   await page.keyboard.press('Escape')
   await box.locator('.tzbox').waitFor({ state: 'detached' })
   assert.ok(await box.isVisible(), 'Escape closes the list, not the settings')
