@@ -55,13 +55,18 @@ function working(state) {
   if (state.problem) return [stalls[state.problem] || '所选模型上次没有答复，稍后自动重试', true];
   return state.source === 'device' ? ['由设备上的本地模型完成', false] : null;
 }
+const outcome = {
+  formulas:{ok:'测试通过，公式能识别成 LaTeX', invalid:'令牌无效或额度用完，请更换', busy:'对方正在限流，请稍后再试', unreachable:'没有得到识别结果，请稍后再试'},
+  arxiv:{ok:'测试通过，可以下载论文', busy:'arXiv 正在限流，请稍后再试', unreachable:'服务器连不上 arXiv，可以改为上传 PDF'},
+};
 const pending = (name, text) => `<label class="v5f"><span>${name}</span><input class="field" disabled value="${text}"></label>`;
 
 export function mountModels(ctx) {
   const {root, owner, cache, live, esc, av, mgH, ic} = ctx;
   const waiting = root.innerHTML;
   let revision = 0, drawer = null, busy = false, tab = 'cloud', stopped = false;
-  let accounts = [], catalog = [], profiles = null, limits = null, usage = [], local = null, states = [];
+  let accounts = [], catalog = [], profiles = null, limits = null, usage = [], local = null, states = [], formulas = null;
+  const tried = {};
   const probes = new Map();
   const active = () => !stopped && ctx.active() && live.uid === owner;
   const api = modelClient({live,owner,active});
@@ -107,6 +112,11 @@ export function mountModels(ctx) {
     try { const result = await api.get(path); return Array.isArray(result) ? result : null }
     catch (err) { if (err.status === 401) throw err; return null }
   }
+  // Whether a SimpleTex key is saved; null when this server has no papers.
+  async function keySaved() {
+    try { return (await api.get('/v1/papers/formula-key'))?.configured ?? null }
+    catch (err) { if (err.status === 401) throw err; return null }
+  }
   async function load(note='', force=true) {
     const n = ++revision;
     close();
@@ -117,8 +127,9 @@ export function mountModels(ctx) {
         return Promise.all([
           api.get('/v1/providers'),api.get('/v1/models'),optional('/v1/routing'),
           optional('/v1/usage/limits'),optional('/v1/usage/cards'),optional('/v1/routing/background/status'),
+          keySaved(),
         ]);
-      }, ([rows, models, routes, budgets, cards, waiting]) => {
+      }, ([rows, models, routes, budgets, cards, waiting, saved]) => {
       if (!fresh(n)) return;
       if (!Array.isArray(rows) || !rows.every(accountValid) ||
           new Set(rows.map(a=>a.id)).size !== rows.length || !Array.isArray(models)) throw Error();
@@ -128,6 +139,7 @@ export function mountModels(ctx) {
       limits = budgets;
       usage = cards || [];
       states = Array.isArray(waiting) ? waiting : [];
+      formulas = saved ?? null;
       local = null;
       render(note);
       }, {force, lock:force, root, active:() => fresh(n), verify:api.session});
@@ -204,7 +216,56 @@ export function mountModels(ctx) {
       };
       return `<div class="v6u"><i class="chico">${ic(icon,16)}</i><div><b>${name}</b><small class="${lost||state?.[1]?'bad':'muted'}">${lost?'所选模型已停用或移除，请重新选择。':state?.[0]||hint}</small></div><div class="v6pick">${pick(0,!profiles?'读取失败':!plain?'高级路由（多个模型或带条件）':!options.length?'没有可用模型':behind?'只用设备上的本地模型':'自动选择')}
         ${slots.length?pick(1,'不设备用'):''}</div></div>`;
-    }).join('')+search()+'</div>';
+    }).join('')+'</div>'+services();
+  }
+  // Outside services that are not chat models. Each row says what is sent there and can be tried.
+  const row = (icon,name,text,bad,buttons) => `<div class="v6u"><i class="chico">${ic(icon,16)}</i><div><b>${name}</b><small class="${bad?'bad':'muted'}">${text}</small></div>
+      <div class="v6pick v6try">${buttons}</div></div>`;
+  function services() {
+    const paper = formulas === null ? '' :
+      row('eye','SimpleTex · 公式识别',outcome.formulas[tried.formulas] || (formulas ? '令牌已保存。把论文 PDF 里的公式图片识别成 LaTeX' : '未接入，PDF 里的公式显示为图片'),tried.formulas && tried.formulas!=='ok',
+        (formulas ? button('try-formulas','测试') : '')+button('formulas',formulas?'设置':'填写令牌')) +
+      row('book','arXiv · 论文下载',outcome.arxiv[tried.arxiv] || '按链接导入论文时使用，不需要密钥',tried.arxiv && tried.arxiv!=='ok',button('try-arxiv','测试'));
+    const all = search() + paper;
+    return all && `<h3 class="v6more">其他 API 服务</h3><div class="v6use">${all}</div>`;
+  }
+  async function attempt(name) {
+    const result = await api.write('POST','/v1/papers/services/'+name+'/test',{});
+    if (result?.status === 'unset') formulas = false;
+    else if (!Object.hasOwn(outcome[name],result?.status)) throw Error();
+    tried[name] = result.status;
+    return outcome[name][result.status] || '还没有保存令牌。';
+  }
+  function formulaDrawer(anchor) {
+    const el = showDrawer(anchor,'SimpleTex · 公式识别',
+      `<label class="v5f"><span>用户授权令牌</span><input name="apiKey" class="field" type="password" autocomplete="new-password" maxlength="200" placeholder="${formulas?'已配置，填写新的会替换':'粘贴令牌'}">
+      <small class="muted">在 <a href="https://simpletex.cn/user/center" target="_blank" rel="noopener">simpletex.cn 用户中心</a> 创建。加密保存，保存后不再显示。</small></label>
+      <p class="small muted">只发送公式那一小块图片，不带论文标题和正文。之后导入或重新解析的 PDF 会识别公式。</p>`,
+      (formulas?'<button type="button" class="btn sm2 danger" data-model="drop">停用</button>':'')+button('cancel','取消')+'<button type="button" class="btn primary sm2" data-model="save">保存并测试</button>');
+    const field = el.querySelector('[name=apiKey]');
+    el.onclick = e => {
+      const action = e.target.closest('[data-model]')?.dataset.model;
+      if (busy || !action) return;
+      if (action==='cancel') return close(true);
+      const key = action==='drop' ? null : field.value.trim();
+      if (key === '') return drawer.say('请先粘贴令牌。');
+      void exclusive(async () => {
+        try { await api.write('PUT','/v1/papers/formula-key',{key}) }
+        catch (err) { if (err.status!==422) throw err; return drawer.say('这不像 SimpleTex 的令牌，请重新复制。') }
+        field.value = '';
+        formulas = key !== null;
+        delete tried.formulas;
+        cache.drop();
+        let note = '已停用公式识别。';
+        if (key) {
+          drawer?.say('已保存，正在测试…');
+          try { note = '令牌已保存。'+await attempt('formulas') }
+          catch (err) { if (err.status===401) throw err; note = '令牌已保存，测试没有完成，请再点「测试」。' }
+        }
+        close();
+        render(note);
+      });
+    };
   }
   // Finding past conversations by meaning. Without a model, search still matches words.
   function search() {
@@ -215,9 +276,8 @@ export function mountModels(ctx) {
     const text = broken ? '已暂停：令牌无效，请换一个新的' :
       state.source === 'none' ? '未开启，现在只按关键词查找过去的对话' :
       state.waiting ? '正在建立索引，还有 '+state.waiting+' 段对话' : '按意思查找过去的对话和记忆，索引已完成';
-    return `<div class="v6u"><i class="chico">${ic('searchS',16)}</i><div><b>语义搜索</b><small class="${broken?'bad':'muted'}">${text}</small></div>
-      <div class="v6pick">${at<0 || state.source==='device' ? '<span class="small muted">由服务器本地完成</span>' :
-        `<button type="button" class="btn sm2" data-model="search">${cards[at].id?'Cloudflare 设置':'接入 Cloudflare（免费额度）'}</button>`}</div></div>`;
+    return row('searchS','Cloudflare · 语义搜索',text,broken,at<0 || state.source==='device' ? '<span class="small muted">由服务器本地完成</span>' :
+      (cards[at].id?button('try-search','测试'):'')+button('search',cards[at].id?'设置':'接入（免费额度）'));
   }
   async function setUse(select) {
     const key = select.dataset.use, slot = Number(select.dataset.slot);
@@ -264,7 +324,7 @@ export function mountModels(ctx) {
       ${note}
       <div class="v6f"><span class="small muted">${esc(a.kind==='instance'?'实例共享 · 只读':spend)}</span>
         <span class="v6who">${ownBots(a).slice(0,4).map(b=>av(live.keyOf[b.id],true)).join('')}</span>
-        <span class="v6ic">${a.kind==='user'?`<button class="iconbtn sm" data-model="probe" aria-label="测试连接">${ic('play',13)}</button>`:''}
+        <span class="v6ic">${a.kind==='user'?`${button('probe','测试')}`:''}
           <button class="iconbtn sm" aria-label="配置 ${esc(a.label)}">${ic('gear',13)}</button></span></div></div>`;
   }
   function localCard(d, index) {
@@ -579,6 +639,16 @@ export function mountModels(ctx) {
     }
     if (action==='add') return configure(presets.find(p=>p.adapter==='openai_compat'),e.target.closest('button'));
     if (action==='search') return configure(cloudCards().find(a=>a.adapter==='cloudflare' && a.kind!=='instance'),e.target.closest('button'));
+    if (action==='formulas') return formulaDrawer(e.target.closest('button'));
+    if (action==='try-search' || action==='try-formulas' || action==='try-arxiv') {
+      close();
+      const service = action.slice(4), cloudflare = accounts.find(a=>a.adapter==='cloudflare' && a.kind==='user');
+      return void exclusive(async () => {
+        e.target.closest('button').textContent = '测试中…';
+        try { render(await (service==='search' ? probe(cloudflare) : attempt(service))) }
+        catch (err) { render(); throw err }
+      });
+    }
     if (!anchor) return;
     const row = (tab==='local' ? local : cloudCards())[Number(anchor.dataset.card)];
     if (!row) return;

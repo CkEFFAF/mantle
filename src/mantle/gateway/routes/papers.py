@@ -19,6 +19,7 @@ from mantle.files.service import Library
 from mantle.files.spread import library_backend
 from mantle.research.formulas import valid_token
 from mantle.research.papers import Papers, SourceFile, question_text, select
+from mantle.research.service_checks import ServiceState, check_arxiv, check_formulas
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_protocol import Bot
@@ -239,6 +240,10 @@ class FormulaKeyBody(_Body):
 
 class FormulaKeyReply(BaseModel):
     configured: bool
+
+
+class ServiceCheckReply(BaseModel):
+    status: ServiceState
 
 
 class AskBody(_Body):
@@ -470,6 +475,17 @@ async def save_formula_key(
         )
     await service.store.save_formula_key(principal.tenant(), key, service.now())
     return FormulaKeyReply(configured=key is not None)
+
+
+@router.post("/services/{name}/test", openapi_extra=_RW, responses=_ERRORS)
+async def check_service(
+    name: Literal["formulas", "arxiv"], principal: BrowserPrincipal, service: Service
+) -> ServiceCheckReply:
+    """Ask an outside service once. It gets a made-up formula, or a public page's address."""
+    if name == "arxiv":
+        return ServiceCheckReply(status=await check_arxiv())
+    key = await service.store.formula_key(principal.tenant())
+    return ServiceCheckReply(status=await check_formulas(key, service.recognize))
 
 
 @router.get("/notes", openapi_extra=_RW, responses=_ERRORS)

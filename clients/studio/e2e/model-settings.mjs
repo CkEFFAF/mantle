@@ -35,7 +35,7 @@ const fixtures = {
     {id:id(9),name:'旧设备',revoked_at:'2026-01-01'}]},
   ['/v1/devices/'+id(7)+'/inventory']:{data:{agents_models:{ollama:true}},excluded:[]},
 };
-const calls = [], writes = [];
+const calls = [], writes = [], tests = {arxiv:'unreachable',formulas:'invalid'};
 let verify = false, reject = 0, pauseSession, mismatched = false;
 win.HTMLElement.prototype.scrollIntoView = () => {};
 Object.assign(globalThis,{window:win, document:doc, confirm:()=>true});
@@ -58,6 +58,8 @@ globalThis.fetch = async (path,opts) => {
     return new Response(null,{status:204});
   }
   if (verify) return Response.json({error:{code:'step_up_required'}},{status:401});
+  if (path==='/v1/papers/formula-key') return Response.json({configured:body.key!==null});
+  if (path.startsWith('/v1/papers/services/')) return Response.json({status:tests[path.split('/')[4]]});
   if (path.startsWith('/admin/v1/models/')) {
     fixtures['/v1/models'].push({...model,model:'listed',info:body});
     return new Response(null,{status:204});
@@ -263,6 +265,32 @@ try {
   await click('revoke');
   assert.equal(writes.at(-1).method,'DELETE');
   assert.equal(accounts.length,2);
+  // Other services: hidden without papers, then a key is saved, tried and dropped.
+  assert.equal(btn('formulas'),null);
+  fixtures['/v1/papers/formula-key']={configured:false};
+  await click('refresh');
+  const formula=()=>btn('formulas').closest('.v6u').textContent;
+  assert.match(formula(),/未接入/);
+  assert.equal(btn('try-formulas'),null);
+  await click('try-arxiv');
+  assert.equal(writes.at(-1).path,'/v1/papers/services/arxiv/test');
+  assert.match(btn('try-arxiv').closest('.v6u').textContent,/服务器连不上 arXiv/);
+  await click('formulas');
+  await click('save');
+  assert.match(text(),/请先粘贴令牌/);
+  type('apiKey','dummy-formula-token-1');
+  await click('save');
+  assert.deepEqual(writes.at(-2).body,{key:'dummy-formula-token-1'});
+  assert.equal(writes.at(-1).path,'/v1/papers/services/formulas/test');
+  assert.match(formula(),/令牌无效或额度用完/);
+  assert.equal(doc.body.innerHTML.includes('dummy-formula-token-1'),false);
+  tests.formulas='ok';
+  await click('try-formulas');
+  assert.match(formula(),/测试通过/);
+  await click('formulas');
+  await click('drop');
+  assert.deepEqual(writes.at(-1).body,{key:null});
+  assert.match(formula(),/未接入/);
   // Semantic search: an account ID and a token, never an address.
   const hidden='0a'.repeat(16), searching=()=>btn('search').closest('.v6u').textContent;
   assert.equal(btn('search'),null);
@@ -284,6 +312,8 @@ try {
   assert.equal(connected.base_url,'https://api.cloudflare.com/client/v4/accounts/'+hidden+'/ai/v1');
   assert.match(text(),/过去的对话会在后台建立索引/);
   assert.match(searching(),/还有 7 段对话/);
+  await click('try-search');
+  assert.match(writes.at(-1).path,/^\/v1\/providers\/.+\/test$/);
   await click('search');
   assert.equal(input('endpoint').value,hidden);
   assert.equal(input('apiKey').value,'');

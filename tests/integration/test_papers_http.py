@@ -54,7 +54,11 @@ def clean(migrated_database: DatabaseUrls, group_db: Database) -> Iterator[None]
 
 @pytest.mark.integration
 async def test_papers_over_http(
-    migrated_database: DatabaseUrls, group_db: Database, clean: None, tmp_path: Path
+    migrated_database: DatabaseUrls,
+    group_db: Database,
+    clean: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     origin = "https://mantle.example.test"
     secrets = tmp_path / "secrets"
@@ -103,6 +107,7 @@ async def test_papers_over_http(
         formula = "/v1/papers/formula-key"
         assert (await owner.get(formula)).status_code == 401
         assert (await owner.put(formula, json={"key": None})).status_code == 401
+        assert (await owner.post("/v1/papers/services/formulas/test")).status_code == 401
         assert (await owner.get("/v1/papers")).status_code == 401
         assert (await owner.post("/v1/papers", json=link)).status_code == 401
         mine, theirs = await login(owner, OWNER), await login(stranger, STRANGER)
@@ -123,6 +128,29 @@ async def test_papers_over_http(
         assert (await owner.put(formula, json={"key": None}, headers=mine)).json() == {
             "configured": False
         }
+        check = "/v1/papers/services/formulas/test"
+        assert (await owner.post(check)).status_code == 403
+        assert (await owner.post(check, headers=mine)).json() == {"status": "unset"}
+        assert (await owner.post(check.replace("formulas", "x"), headers=mine)).status_code == 422
+        await owner.put(formula, json={"key": key}, headers=mine)
+        tried: list[str | None] = []
+
+        async def formulas(used: str | None, recognize: object) -> str:
+            tried.append(used)
+            return "invalid"
+
+        async def arxiv() -> str:
+            return "ok"
+
+        monkeypatch.setattr("mantle.gateway.routes.papers.check_formulas", formulas)
+        monkeypatch.setattr("mantle.gateway.routes.papers.check_arxiv", arxiv)
+        answer = await owner.post(check, headers=mine)
+        assert answer.json() == {"status": "invalid"} and key not in answer.text
+        await stranger.post(check, headers=theirs)
+        assert tried == [key, None]
+        reached = await owner.post("/v1/papers/services/arxiv/test", headers=mine)
+        assert reached.json() == {"status": "ok"}
+        await owner.put(formula, json={"key": None}, headers=mine)
         made = await owner.post("/v1/papers", json=link, headers=mine)
         assert made.status_code == 201 and made.json()["paper"]["parse_status"] == "pending"
         again = await owner.post("/v1/papers", json=link, headers=mine)

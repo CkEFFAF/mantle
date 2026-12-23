@@ -28757,6 +28757,28 @@
         "title": "SeriesReply",
         "type": "object"
       },
+      "ServiceCheckReply": {
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ServiceState"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ServiceCheckReply",
+        "type": "object"
+      },
+      "ServiceState": {
+        "enum": [
+          "ok",
+          "unset",
+          "invalid",
+          "busy",
+          "unreachable"
+        ],
+        "type": "string"
+      },
       "SessionView": {
         "properties": {
           "finished_at": {
@@ -83076,6 +83098,94 @@
           }
         },
         "summary": "Search Papers",
+        "tags": [
+          "papers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/papers/services/{name}/test": {
+      "post": {
+        "description": "Ask an outside service once. It gets a made-up formula, or a public page's address.",
+        "operationId": "check_service_v1_papers_services__name__test_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "enum": [
+                "formulas",
+                "arxiv"
+              ],
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceCheckReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed meanwhile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Check Service",
         "tags": [
           "papers"
         ],

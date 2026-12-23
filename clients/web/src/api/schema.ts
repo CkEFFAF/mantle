@@ -6251,6 +6251,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/papers/services/{name}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Service
+         * @description Ask an outside service once. It gets a made-up formula, or a public page's address.
+         */
+        post: operations["check_service_v1_papers_services__name__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/papers/{paper_id}": {
         parameters: {
             query?: never;
@@ -19724,6 +19744,12 @@ export interface components {
             /** Values */
             values: number[];
         };
+        /** ServiceCheckReply */
+        ServiceCheckReply: {
+            status: components["schemas"]["ServiceState"];
+        };
+        /** @enum {string} */
+        ServiceState: "ok" | "unset" | "invalid" | "busy" | "unreachable";
         /** SessionView */
         SessionView: {
             /** Finished At */
@@ -56341,6 +56367,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HitReply"][];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Changed meanwhile */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    check_service_v1_papers_services__name__test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: "formulas" | "arxiv";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceCheckReply"];
                 };
             };
             /** @description Authentication required */
