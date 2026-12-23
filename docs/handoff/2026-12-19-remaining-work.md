@@ -359,7 +359,7 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 > **加载体验与设备页（2026-12-22）**：空状态 / 加载态组件、设置预取与缓存、设备页与远程控制的设计见 [0014](../specs/0014-settings-loading-and-devices.md)，其中 UX-01、UX-02 的界面已在分支 `ui/states-devices` 完成。
 
-> **群聊协作（2026-12-22）**：点名、会话近况、`bots.handoff`、唤醒标识见 [0015](../specs/0015-group-collaboration.md)，GC-01–GC-05 在分支 `m8/group-chat-collab` 实现，未部署。GC-06、GC-07 待做。
+> **群聊协作（2026-12-22）**：点名、会话近况、`bots.handoff`、唤醒标识见 [0015](../specs/0015-group-collaboration.md)，GC-01–GC-05、GC-08（话题延续）在分支 `m8/group-chat-collab` 实现，未部署。GC-06、GC-07 待做。
 
 > **对话记忆（2026-12-22）**：系统代写消息、说话人、Bot 私有经验与对话内标识见 [0016](../specs/0016-conversation-memory.md)，CM-01–CM-05 已实现，未部署，无新增迁移。CM-06 待做。
 

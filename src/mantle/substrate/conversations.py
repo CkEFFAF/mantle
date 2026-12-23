@@ -167,7 +167,7 @@ _TOUCH = """
 """
 _PAGE = f"""
     SELECT {_MESSAGE} FROM public.messages
-    WHERE conversation_id = $1 AND ($2::uuid IS NULL OR id < $2) AND ($4::uuid IS NULL OR task_id = $4)
+    WHERE conversation_id = $1 AND ($2::uuid IS NULL OR id < $2) AND ($4::uuid IS NULL OR task_id = $4 OR task_id = ANY($6::uuid[]))
       AND ($5::uuid IS NULL OR id > $5)
       AND ($4::uuid IS NULL OR NOT EXISTS (
           SELECT FROM public.steering_messages AS s JOIN public.runs AS r ON r.id = s.run_id
@@ -525,10 +525,17 @@ class PostgresConversationStore:
         after: UUID | None = None,
         limit: int = 50,
         task_id: UUID | None = None,
+        also_tasks: tuple[UUID, ...] = (),
     ) -> list[Message]:
         async with self._database.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(
-                _PAGE, conversation_id, before, max(1, min(limit, 200)), task_id, after
+                _PAGE,
+                conversation_id,
+                before,
+                max(1, min(limit, 200)),
+                task_id,
+                after,
+                list(also_tasks),
             )
         return [_message(row) for row in reversed(rows)]
 

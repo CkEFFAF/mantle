@@ -15,6 +15,7 @@ from mantle.ops.jobs import Worker
 from mantle.research import duties as diagnostic
 from mantle.research import reminders
 from mantle.runtime.duties import DutyRunner, Plan
+from mantle.runtime.followups import topic_at
 from mantle.runtime.permissions import ActionRequest, evaluate
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_protocol import Bot
@@ -47,7 +48,7 @@ from mantle.substrate.reminders_protocol import (
 )
 from mantle.substrate.research_audit import research_actor
 from mantle.substrate.tasks import PostgresTaskStore
-from mantle.substrate.tasks_protocol import TaskDraft, TaskNotFound
+from mantle.substrate.tasks_protocol import CONTINUES, TaskDraft, TaskNotFound
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from .learning_duties import LearningDuties
@@ -110,6 +111,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
             ):
                 return False
             message, brief = wake_text(row)
+            topic = await topic_at(tasks, ctx, row.bot_id, chat.id, row.created_at)
             message_id = ids()
             try:
                 # The task first: if the bot cannot take it, nothing has been written yet.
@@ -125,6 +127,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                             "message_id": str(message_id),
                             "source": "research.reminder",
                             "trust": "internal",
+                            **({} if topic is None else {CONTINUES: str(topic.id)}),
                         },
                         brief[:20000],
                         scope_id=chat.scope_id,

@@ -194,6 +194,7 @@ class InMemoryContextSource:
         before: datetime,
         *,
         task_id: UUID | None = None,
+        also_tasks: tuple[UUID, ...] = (),
         bot_id: UUID | None = None,
         run_id: UUID | None = None,
     ) -> tuple[ContextPiece, ...]:

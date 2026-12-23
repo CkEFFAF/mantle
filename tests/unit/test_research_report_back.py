@@ -90,7 +90,7 @@ async def test_finished_run_is_handed_back_to_the_bot(monkeypatch: pytest.Monkey
     assert call["text"].startswith("【实验结果自动回报】edge / v3：止损停止：loss 发散")
     assert f"record show {UUID(int=1)} --variant {UUID(int=2)}" in call["text"]
     assert call["brief"] == f"digest {UUID(int=1)} {UUID(int=2)}"
-    assert call["source"] == "research.run.report"
+    assert call["source"] == "research.run.report" and call["since"] == item.submitted_at
     assert "record notes" in call["text"] and "按项目手册决定下一步" in call["text"]
 
 

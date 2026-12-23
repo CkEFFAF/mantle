@@ -11,6 +11,7 @@ from mantle.context.service import TokenEstimator
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel, content_trust, external_sources
+from mantle.runtime.followups import lineage_messages
 from mantle.runtime.group_chat import chat_background
 from mantle.runtime.memory_defaults import read_roots
 from mantle.runtime.model import ToolDef
@@ -23,6 +24,7 @@ from mantle.substrate.memory_protocol import Embedding, MemoryItem, MemoryNotFou
 from mantle.substrate.records_protocol import RecordStore
 from mantle.substrate.refs_protocol import Ref, RefNotFound, RefStore
 from mantle.substrate.scopes_protocol import ScopeStore
+from mantle.substrate.tasks_protocol import Task
 from mantle.substrate.workspaces_protocol import WorkspaceStore
 
 from .context_recall import pending_sensitive
@@ -116,6 +118,7 @@ class ContextCompilation:
         scope_id: str | None = None,
         task_scope: str | None = None,
         task_id: UUID | None = None,
+        line: tuple[Task, ...] = (),
         run_id: UUID | None = None,
         before_message: UUID | None = None,
         before_at: datetime | None = None,
@@ -158,7 +161,7 @@ class ContextCompilation:
         recent: tuple[ContextPiece, ...] = ()
         if conversation is not None and boundary.proximity(conversation.scope_id):
             earlier, recent = await self._history(
-                ctx, conversation, before_at or now, task_id, before_message, bot.id, run_id
+                ctx, conversation, before_at or now, task_id, line, before_message, bot.id, run_id
             )
             if task_id is not None and self._bots is not None:
                 background = await chat_background(
@@ -170,6 +173,8 @@ class ContextCompilation:
                     reader=bot.id,
                     window_tokens=window_tokens,
                     before=before_message,
+                    skip={piece.id for piece in recent},
+                    related={task.id for task in line},
                 )
                 # First, so a small window drops these before the task's own turns.
                 recent = (
@@ -353,6 +358,7 @@ class ContextCompilation:
         conversation: Conversation,
         cutoff: datetime,
         task_id: UUID | None,
+        line: tuple[Task, ...],
         before_message: UUID | None,
         bot_id: UUID,
         run_id: UUID | None,
@@ -360,6 +366,17 @@ class ContextCompilation:
         messages = await self._conversations.messages(
             ctx, conversation.id, limit=_RECENT_MESSAGES, task_id=task_id, before=before_message
         )
+        # What was said in the finished tasks this one follows up comes first (0015 §3.4).
+        messages = [
+            *await lineage_messages(
+                self._conversations,
+                ctx,
+                line,
+                limit=_RECENT_MESSAGES - len(messages),
+                before=before_message,
+            ),
+            *messages,
+        ]
         recent = tuple(
             ContextPiece(
                 msg.id,
@@ -376,6 +393,12 @@ class ContextCompilation:
             if msg.status == "complete" and msg.text and msg.author_kind != "system"
         )
         earlier = await self._source.earlier(
-            ctx, conversation.id, cutoff, task_id=task_id, bot_id=bot_id, run_id=run_id
+            ctx,
+            conversation.id,
+            cutoff,
+            task_id=task_id,
+            also_tasks=tuple(task.id for task in line),
+            bot_id=bot_id,
+            run_id=run_id,
         )
         return earlier, recent

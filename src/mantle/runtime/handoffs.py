@@ -12,8 +12,10 @@ from mantle.core.trust import TrustLevel
 from mantle.substrate.bots_protocol import Bot, BotStore
 from mantle.substrate.conversations_protocol import Conversation, ConversationStore
 from mantle.substrate.tasks_protocol import (
+    CONTINUES,
     HANDOFF_REPLY_SOURCE,
     HANDOFF_SOURCE,
+    TERMINAL,
     Task,
     TaskDraft,
     TaskFilter,
@@ -21,6 +23,7 @@ from mantle.substrate.tasks_protocol import (
     TaskStore,
 )
 
+from .followups import latest_of_topic
 from .group_chat import find_mentions
 from .tools import HANDOFF, Tool, ToolContext, ToolError, ToolResult
 
@@ -99,6 +102,8 @@ def build_handoff_tool(
             )
         tainted = call.trust == "untrusted" or bool(call.tainted_by)
         report = args.get("report_back", True) is not False
+        # Work handed back to the same bot within one request is the same piece of work.
+        done = next((o for o in chain if o.bot_id == target.id and o.status in TERMINAL), None)
         try:
             await tasks.create(
                 ctx,
@@ -113,6 +118,7 @@ def build_handoff_tool(
                         "trust": "untrusted" if tainted else "internal",
                         "root": root,
                         "from_task": str(task.id),
+                        CONTINUES: None if done is None else str(done.id),
                         **({"reply_task_id": str(ids())} if report else {}),
                     },
                     description,
@@ -201,7 +207,8 @@ class HandoffReplies:
             return False
         result, trust = await self._result(ctx, task)
         name = worker.name if worker is not None else "对方"
-        origin = task.parent_id and await self.tasks.get(ctx, task.parent_id)
+        origin = None if task.parent_id is None else await self.tasks.get(ctx, task.parent_id)
+        topic = None if origin is None else await latest_of_topic(self.tasks, ctx, origin)
         outcome = "已完成" if task.status == "done" else "没有完成"
         lines = [f"你交给 {name} 的工作{outcome}。"]
         if origin:
@@ -225,6 +232,7 @@ class HandoffReplies:
                 "trust": trust,
                 "root": str(task.created_by.get("root") or task.id),
                 "from_task": str(task.id),
+                CONTINUES: None if topic is None else str(topic.id),
             },
             "\n".join(lines),
             scope_id=task.scope_id,

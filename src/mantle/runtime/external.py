@@ -1,11 +1,12 @@
 """Local agent bots: a bot whose answers come from a coding agent on one of the owner's
 devices, driven through ACP (focus F-02).
 
-The bot's ``runtime`` names the device, the agent and the working folder. Each run sends
-the task (and, when the agent session continues, only what the user added since) as one
-prompt turn, streams the agent's text into the chat and keeps the ACP session id in the
-run checkpoint so the next turn continues the same session. Running the agent needs a
-folder grant of class ``agent``; without one the bot asks the owner first.
+The bot's ``runtime`` names the device, the agent and the working folder. Each run sends the
+task (and, when the agent session continues, only what the user added since) as one prompt
+turn, streams the agent's text into the chat and keeps the ACP session id in the run
+checkpoint so a follow-up continues the same session. A new topic gets a new session.
+Running the agent needs a folder grant of class ``agent``; without one the bot asks the
+owner first.
 """
 
 import asyncio
@@ -62,6 +63,7 @@ from .agent_connectors import UNAVAILABLE
 from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
 from .agent_questions import AgentQuestions
 from .devices import DeviceBridge, DeviceOffline, InvokeOutcome
+from .followups import lineage, placed
 from .model import Message
 from .research_context import agent_research_context, is_research_project
 from .research_policy import research_project
@@ -167,6 +169,7 @@ class ExternalRuntime:
         history: History,
         prepare_briefs: PrepareBriefs | None = None,
         background: History | None = None,
+        followed: History | None = None,
         permissions: ToolPermissions | None = None,
         read_external: ReadExternal | None = None,
         ledger: AgentStore | None = None,
@@ -191,6 +194,7 @@ class ExternalRuntime:
         self._history = history
         self._prepare_briefs = prepare_briefs
         self._background = background
+        self._followed = followed
 
     async def _end(self, handle: RunHandle, change: Transition) -> None:
         with suppress(RunNotFound, TaskConflict, TaskNotFound):
@@ -242,8 +246,7 @@ class ExternalRuntime:
         )
 
     async def _session(self, handle: RunHandle, briefed: bool) -> _Session | None:
-        """The ACP session to continue: this task's, else the latest one of this bot in the
-        same conversation, so a chat with a local agent keeps one agent session."""
+        """The ACP session to continue: this task's, else that of the work it follows up."""
         saved = await self._session_checkpoint(handle)
         if saved is None:
             return None
@@ -255,7 +258,11 @@ class ExternalRuntime:
             return handle.run.checkpoint, handle.task.id
         ctx, task = handle.tenant, handle.task
         candidates = [task.id]
-        if task.conversation_id is not None:
+        if placed(task):
+            # A new topic starts a clean session. Unrelated work would only be noise in it.
+            candidates += [other.id for other in await lineage(self._tasks, ctx, task)]
+        elif task.conversation_id is not None:
+            # Nobody decided for triggers and older tasks: keep the bot's latest session here.
             others = await self._tasks.list_tasks(
                 ctx, TaskFilter(bot_id=task.bot_id, conversation_id=task.conversation_id), limit=20
             )
@@ -691,8 +698,8 @@ class ExternalRuntime:
         saved = None if scope else await self._session(handle, briefed)
         session = saved.id if saved is not None else None
 
-        async def history(task: Task) -> list[Message]:
-            turns = await self._history(ctx, task)
+        async def history(task: Task, load: History = self._history) -> list[Message]:
+            turns = await load(ctx, task)
             if self._read_external is None:
                 return turns
             for i, turn in enumerate(turns):
@@ -735,6 +742,8 @@ class ExternalRuntime:
         prompt, sources, request_id = self._prompt(
             handle, turns, session is not None, briefed=briefed
         )
+        # The work this follows up. Its session, when there is one, already holds these turns.
+        before = await history(handle.task, self._followed) if self._followed else []
         args: dict[str, JsonValue] = {
             "agent": agent,
             "cwd": cwd,
@@ -754,7 +763,9 @@ class ExternalRuntime:
         if saved is not None:
             args["session_id"] = saved.id
             fallback_turns = turns
-            if briefed and saved.task_id != handle.task.id:
+            if before:
+                fallback_turns = [*before, *turns]
+            elif briefed and saved.task_id != handle.task.id:
                 prior = await self._tasks.get(ctx, saved.task_id)
                 if (
                     prior is not None
@@ -766,6 +777,15 @@ class ExternalRuntime:
             args["fallback_prompt"], additional, _ = self._prompt(
                 handle, fallback_turns, False, briefed=briefed, fallback=True
             )
+            if briefed and before and not turns:
+                args["fallback_prompt"] = f"{args['fallback_prompt']}\n\n{prompt}"
+            sources.update(additional)
+        elif before:
+            # No session to continue: give the new one what was said.
+            text, additional, _ = self._prompt(
+                handle, [*before, *turns], False, briefed=briefed, fallback=True
+            )
+            args["prompt"] = f"{text}\n\n{prompt}" if briefed and not turns else text
             sources.update(additional)
         reads = None
         if self._agent_tools and self._permissions and not scope and "call.v1" in device.features:

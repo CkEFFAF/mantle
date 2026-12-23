@@ -92,6 +92,8 @@ async def test_reminder_wakes_the_bot_in_its_chat(
     assert task and task.bot_id == BOT and task.conversation_id == chat
     assert PRIVATE in task.description and task.status == "queued"
     (wake,) = messages
+    # The wake continues the work that set the reminder (0015 §3.4).
+    assert task.created_by["continues"] == str(project.ctx.task.id)
     assert "自提醒到期" in wake.text and PRIVATE not in wake.text
     assert wake.task_id == final.task_id
     # A duplicate wake changes nothing.
