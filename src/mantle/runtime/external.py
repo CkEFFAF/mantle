@@ -68,7 +68,7 @@ from .research_context import agent_research_context, is_research_project
 from .research_policy import research_project
 from .tasks import TaskService
 from .tool_permissions import ToolPermissions
-from .tools import ToolContext, ToolError, ToolResult
+from .tools import NOTE_DELIVERY, ToolContext, ToolError, ToolResult
 
 if TYPE_CHECKING:
     from .agent_tools import AgentToolCalls
@@ -503,6 +503,7 @@ class ExternalRuntime:
         device_source = origin("device", device_ref)
         resumed_entry = None
         connector_note = None
+        resumed_note = None
         pending_alias = handle.run.checkpoint.get("acp_connector")
         delivering = handle.run.checkpoint.get("acp_delivery") is True
         if "acp_connector" in handle.run.checkpoint:
@@ -574,6 +575,15 @@ class ExternalRuntime:
                 )
                 await self._end(handle, Transition("waiting", "approval", result.question[:500]))
                 return
+            resumed_note = result.note
+            if result.files:
+                yield RunEvent(
+                    "tool_result",
+                    "completed",
+                    {"ok": True, "files": [*result.files]},
+                    "untrusted",
+                    device_source,
+                )
             checkpoint_after = {**handle.run.checkpoint, "mcp_completed": result.content}
             checkpoint_after.pop("approval_id", None)
             checkpoint_after.pop("mcp_pending", None)
@@ -695,6 +705,14 @@ class ExternalRuntime:
                     "facts": connector_note,
                     "device": str(device_id),
                     "lease_device": str(handle.run.device_id),
+                    "version": bot.version,
+                }
+            elif resumed_note:
+                delivery = {
+                    "operation": NOTE_DELIVERY,
+                    "receipt": result.content,
+                    "note": resumed_note,
+                    "device": str(device_id),
                     "version": bot.version,
                 }
             approval = await self._access.request(
@@ -853,8 +871,8 @@ class ExternalRuntime:
             for field in ("prompt", "fallback_prompt"):
                 if field in args:
                     args[field] = f"{args[field]}\n\n{note}"
-                    if connector_note:
-                        args[field] = f"{args[field]}\n{connector_note}"
+                    if after := connector_note or resumed_note:
+                        args[field] = f"{args[field]}\n{after}"
         initial = delta = None
         if briefed and self._prepare_briefs is not None:
             try:
@@ -1193,7 +1211,7 @@ async def _events(
 ) -> AsyncIterator[RunEvent | _Permission | str | ToolResult]:
     """Turn the device's agent updates into run events until the call ends."""
     while (raw := await updates.get()) is not _DONE:
-        if isinstance(raw, ToolResult):
+        if isinstance(raw, (ToolResult, RunEvent)):
             yield raw
             continue
         try:

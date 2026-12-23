@@ -418,19 +418,20 @@ async def test_bound_acp_bare_and_prefixed_tools_require_same_capability(
         "mantle.records.query",
         "files.share",
         "mantle.files.share",
+        "mantle.device.copy",
     }
     for name in (
         "memory.recall",
         "memory.remember",
         "experiments.best",
         "records.put",
-        "device.copy",
         "files.share",
     ):
         params: JsonObject = (
             {"from_device": str(OTHER), "to_device": str(LAPTOP)} if name == "files.share" else {}
         )
         assert not (await calls.call(*key, prefix + name, params)).ok
+    assert not (await calls.call(*key, "device.copy", {})).ok
     denied.assert_not_awaited()
     assert (await calls.call(*key, prefix + "records.query", {})).ok
     query.assert_awaited_once()

@@ -33,9 +33,9 @@ function grantBot(raw,scope) {
   const native = raw.executor?.kind==='native' && (!raw.runtime || raw.runtime.kind==='native');
   const local = ['local_agent','acp'].includes(raw.executor?.kind);
   const unknown = raw.tools.some(t=>t.startsWith('research.') && !researchGrantNames.has(t));
-  const reason = local ? '在设备上运行，只读' : !native || unknown ? '请核对工具版本' :
+  const reason = !(native || local) || unknown ? '请核对工具版本' :
     raw.status!=='active' ? '未启用' : '';
-  return {id:raw.id,name:raw.name,version:raw.version,projects:raw.projects.length,reason,
+  return {id:raw.id,name:raw.name,version:raw.version,projects:raw.projects.length,reason,local,
     status:raw.status,executor:raw.executor?.kind==='local_agent'?raw.executor:null,
     tools:new Set(raw.tools.filter(n=>researchGrantNames.has(n)))};
 }
@@ -68,7 +68,6 @@ function grantChosen(s) {
   return s.bots.get(last) || bots.find(b=>!b.reason) || bots[0];
 }
 const grantWhy = {
-  '在设备上运行，只读':'它由设备上的 Agent 运行，自带工具在那台设备上管理。在本项目里它只能查询，不能提交提案。',
   '未启用':'这个 Bot 没有启用，启用后才能修改权限。',
   '请核对工具版本':'这个 Bot 带有当前页面不认识的工具，为避免误改，这里只能查看。',
 };
@@ -94,7 +93,7 @@ function livePermissionsPanel() {
       <option value="native" ${bot.executor.fallback==='native'?'selected':''}>改用内置模型（计入模型用量）</option>
       <option value="wait" ${bot.executor.fallback==='native'?'':'selected'}>等设备上线</option></select></label>` : '';
   const picker=`<div class="grantbar"><label class="grantpick"><span class="small muted">Bot</span><select class="field" data-grant-pick ${off}>${names}</select></label>${spare}
-    <span class="small muted" data-grant-runs>${bot.executor?esc(agentAt(bot.executor)):bot.reason==='在设备上运行，只读'?'设备上的 Agent':'内置模型'}</span></div>`;
+    <span class="small muted" data-grant-runs>${bot.executor?esc(agentAt(bot.executor)):bot.local?'设备上的 Agent':'内置模型'}</span></div>`;
   if (bot.reason) return wrap(header+picker+`<p class="grantnote"><b>${bot.reason}</b><span>${grantWhy[bot.reason]}</span></p>`);
   const rows=[...researchProposals].map(([tool,{label,action}])=>{
     const selected=bot.tools.has(tool);

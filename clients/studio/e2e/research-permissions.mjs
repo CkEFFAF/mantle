@@ -33,7 +33,7 @@ try {
   const context = await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:1410,height:890}})
   const page = await context.newPage()
   page.setDefaultTimeout(6000)
-  const errors=[],patches=[],previews=[],spares=[]
+  const errors=[],patches=[],previews=[],spares=[],grants=[]
   let mode='step'
   page.on('pageerror',err=>errors.push(err.message))
   await page.addInitScript(()=>{
@@ -65,7 +65,12 @@ try {
       return reply(active)
     }
     if (path==='/v1/bots/'+local.id && req.method()==='PATCH') {
-      const {version,executor}=req.postDataJSON()
+      const {version,executor,...rest}=req.postDataJSON()
+      if (rest.research_tools) {
+        grants.push({version,...rest})
+        local={...local,version:version+1,tools:['device.info',...rest.research_tools]}
+        return reply(local)
+      }
       spares.push({version,executor})
       if (!spares[1]) return reply({error:{code:'step_up_required'}},401)
       local={...local,version:version+1,executor}
@@ -94,8 +99,9 @@ try {
   assert.match(await panel.innerText(),/未启用/)
   assert.equal(await panel.locator('[data-grant-tool]').count(),0)
   await pick.selectOption(local.id)
-  assert.match(await panel.innerText(),/在设备上运行，只读/)
-  assert.equal(await panel.locator('[data-grant-tool]').count(),0)
+  // A Bot run by an agent on a device takes the same permissions as a built-in one.
+  assert.equal(await panel.locator('select[data-grant-tool]').count(),13)
+  assert.doesNotMatch(await panel.innerText(),/只读/)
   const spare=panel.locator('[data-grant-fallback]')
   assert.equal(await spare.inputValue(),'wait')
   await spare.selectOption('native')
@@ -106,6 +112,11 @@ try {
   await panel.getByText(/会改用内置模型/).waitFor()
   assert.equal(await spare.inputValue(),'native')
   assert.deepEqual(spares[1],{version:1,executor:{kind:'local_agent',device_id:id(9),agent:'codex-local',cwd:'/work',fallback:'native'}})
+  await field.selectOption('ask')
+  await save.click()
+  await panel.getByText(/已更新 代理/).waitFor()
+  assert.equal(await field.inputValue(),'ask')
+  assert.deepEqual(grants,[{version:2,research_tools:['research.idea.create','research.ideas','research.queue.submit']}])
   if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS+'/perm-local.png'})
   await page.reload({waitUntil:'networkidle'})  // The last Bot looked at is remembered.
   await page.locator('[data-rules-view="perm"]').click()

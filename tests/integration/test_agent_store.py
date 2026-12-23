@@ -64,6 +64,22 @@ async def test_installs_and_metering_are_tenant_bound_and_fenced(agents: AgentSt
     assert len(latest) == 1 and not latest[0].available
 
 
+async def test_a_run_holds_one_session_for_each_installed_agent(agents: AgentStore) -> None:
+    first = Adapter(UUID(int=750), "claude", "acp", None, "ok", True, NOW)
+    second = Adapter(UUID(int=751), "codex", "acp", None, "ok", True, NOW)
+    await agents.refresh(ALICE, LAPTOP, [first, second], NOW)
+    outer = AgentSession(UUID(int=752), first.id, RUN_ID, 0, {}, NOW)
+    inner = AgentSession(UUID(int=753), second.id, RUN_ID, 0, {}, NOW)
+    await agents.start(ALICE, outer)
+    await agents.start(ALICE, inner)
+    for used in (first, second):
+        with pytest.raises(AgentMissing):
+            await agents.start(ALICE, AgentSession(UUID(int=754), used.id, RUN_ID, 0, {}, NOW))
+    await agents.finish(ALICE, replace(inner, status="done", finished_at=NOW))
+    left = [s.id for s in await agents.sessions(ALICE, LAPTOP) if s.status == "running"]
+    assert left == [outer.id]
+
+
 @pytest.mark.integration
 async def test_parent_transition_fences_unfinished_agent_session(access_db: Database) -> None:
     from test_device_access_store import TASK_ID

@@ -1,9 +1,11 @@
 """Real permission gate, lease, candidate inbox and archive, without external calls."""
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from itertools import count
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -17,6 +19,7 @@ from mantle.core.fakes import FakeClock
 from mantle.core.protocol import JsonObject
 from mantle.gateway.research_tools import project_tools
 from mantle.runtime.agent import AgentRuntime, RunHandle
+from mantle.runtime.agent_questions import AgentQuestions
 from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.runtime.fakes import ScriptedModel
 from mantle.runtime.model import CallRef
@@ -257,3 +260,60 @@ async def test_device_catalog_reads_the_real_archive_only_during_invocation(
     assert not (await calls.call(*key, "mantle." + CREATE, ARGS)).ok
     calls.close_reads(reads)
     assert not (await calls.call(*key, "mantle.research.ideas", {})).ok
+
+
+async def test_a_local_agent_leaves_one_candidate_after_the_owner_agrees(project: Project) -> None:
+    db, ctx, device = project.database, project.ctx, uid(891)
+    bot = await project.bots.update(
+        ALICE,
+        BOT,
+        BotChanges(
+            allowed_devices=(device,),
+            runtime={"kind": "acp", "device_id": str(device), "agent": "codex", "cwd": "/work"},
+        ),
+        ctx.bot.version,
+        NOW,
+    )
+    tasks = PostgresTaskStore(db, project.events)
+    await tasks.checkpoint(ALICE, ctx.run.id, {"acp_active_version": bot.version}, None)
+    run = await tasks.get_run(ALICE, ctx.run.id)
+    assert run
+    access = PostgresDeviceAccessStore(db, project.clock)
+    questions, updates = AgentQuestions(), asyncio.Queue[Any]()
+    calls = AgentToolCalls(
+        ToolRegistry(list(project.tools.values())),
+        tasks,
+        project.bots,
+        project.clock,
+        db.unit_of_work,
+        permissions=ToolPermissions(
+            PermissionEngine(project.bots, project.events, project.clock),
+            access,
+            project.clock,
+            lambda: uid(894),
+            60,
+        ),
+        access=access,
+        questions=questions,
+    )
+    questions.open(ALICE, run, updates)
+    key = (ALICE, device, run.id, run.lease_epoch)
+    assert not (await calls.call(BOB, *key[1:], "mantle." + CREATE, ARGS)).ok
+    asked = await calls.call(*key, "mantle." + CREATE, ARGS)
+    assert asked.ok and "Waiting for the owner" in asked.content
+    store = PostgresCandidateStore(db)
+    assert not await store.candidates(ALICE, NESTED)
+    result = updates.get_nowait()
+    assert result.approval_id == uid(894)
+    questions.close(ALICE, run, updates)
+    await access.decide(ALICE, uid(894), True, False, uid(895), NOW)
+    checkpoint = {**run.checkpoint, "approval_id": str(uid(894)), "mcp_pending": True}
+    await tasks.checkpoint(ALICE, run.id, checkpoint, None)
+    waiting = await tasks.get_run(ALICE, run.id)
+    assert waiting
+    told = await calls.resume(ALICE, device, waiting, uid(894))
+    assert told.ok, told.content
+    (item,) = await store.candidates(ALICE, NESTED)
+    assert item.proposal == ARGS and item.status == "pending"
+    assert not await PostgresResearchStore(db).ideas(ALICE, NESTED)
+    assert not (await calls.resume(ALICE, device, waiting, uid(894))).ok

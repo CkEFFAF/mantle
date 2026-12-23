@@ -28,7 +28,7 @@ from mantle.substrate.research_protocol import IDEA_SLUG, VARIANT_SLUG
 
 from .research_policy import RESEARCH_READS as RESEARCH_READS
 from .research_policy import RESEARCH_WRITES as RESEARCH_WRITES
-from .research_policy import research_category, research_granted, research_project
+from .research_policy import from_own_device, research_category, research_granted, research_project
 from .tools import ActionClass, Tool, ToolContext, ToolError, ToolResult, check_arguments
 
 type ResearchCall = Callable[[ToolContext, str, str, JsonObject], Awaitable[str]]
@@ -269,14 +269,7 @@ def _valid(name: str, args: JsonObject) -> bool:
 
 def validate_research(call: ToolContext, name: str, args: Mapping[str, JsonValue]) -> str:
     """Resolve scope from a live task. Check before requesting approval and before dispatch."""
-    device = call.bot.runtime.get("device_id")
-    acp = (
-        name in RESEARCH_READS
-        and call.bot.runtime.get("kind") in ("acp", "local_agent")
-        and isinstance(device, str)
-        and call.trust == "untrusted"
-        and f"device:{device}" in call.tainted_by
-    )
+    acp = from_own_device(call.bot, call.trust, call.tainted_by)
     scope = research_project(call.bot, call.task.scope_id, call.tenant.user_id, acp=acp)
     if (
         not scope
@@ -286,7 +279,8 @@ def validate_research(call: ToolContext, name: str, args: Mapping[str, JsonValue
         or call.task.id != call.run.task_id
         or call.run.status != "running"
         or (
-            name in RESEARCH_WRITES and (not call.invocation or call.invocation.get("name") != name)
+            name in RESEARCH_WRITES
+            and (not call.invocation or call.invocation.get("mcp" if acp else "name") != name)
         )
     ):
         raise ToolError("Research tool unavailable.")

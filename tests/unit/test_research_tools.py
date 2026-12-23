@@ -1,8 +1,10 @@
 """Research tools can inspect the current project or propose, never execute (m32 §3.4)."""
 
+import asyncio
 import json
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -12,6 +14,7 @@ from mantle.core.permissions import RESEARCH_ACTIONS
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.runtime.agent import AgentRuntime, RunHandle
+from mantle.runtime.agent_questions import AgentQuestions
 from mantle.runtime.agent_tools import AGENT_TOOLS, AgentToolCalls
 from mantle.runtime.fakes import ScriptedModel
 from mantle.runtime.model import CallRef, ModelReply
@@ -383,3 +386,110 @@ async def test_running_acp_cannot_invoke_research_directly() -> None:
         refused = await mcp.call(USER, device, run.id, run.lease_epoch, name, args)
         assert not refused.ok and refused.error == "This tool is not available to agents"
     assert not world.calls
+
+
+async def _device_world(
+    *, rule: JsonObject | None = None, tools: tuple[str, ...] | None = None
+) -> tuple[World, AgentToolCalls, UUID, asyncio.Queue[Any]]:
+    """The same bot and project, now run by an agent on the owner's laptop."""
+    world = await _world(rule)
+    laptop = UUID(int=99)
+    runtime: JsonObject = {
+        "kind": "acp",
+        "device_id": str(laptop),
+        "agent": "codex",
+        "cwd": "/project",
+    }
+    changes = BotChanges(runtime=runtime, allowed_devices=(laptop,))
+    if tools is not None:
+        changes = replace(changes, tools=tools)
+    bot = await world.bots.update(USER, BOT, changes, None, NOW)
+    run = await world.tasks.claim_run(USER, world.ctx.run.id, NOW, device_id=laptop)
+    assert run
+    await world.tasks.checkpoint(USER, run.id, {"acp_active_version": bot.version}, None)
+    run = await world.tasks.get_run(USER, run.id)
+    assert run
+    world.ctx = replace(world.ctx, bot=bot, run=run)
+    questions, updates = AgentQuestions(), asyncio.Queue[Any]()
+    questions.open(USER, run, updates)
+    mcp = AgentToolCalls(
+        ToolRegistry(list(world.tools.values())),
+        world.tasks,
+        world.bots,
+        FakeClock(NOW),
+        world.events.unit_of_work,
+        access=world.access,
+        permissions=world.guard,
+        questions=questions,
+    )
+    return world, mcp, laptop, updates
+
+
+@pytest.mark.parametrize("name", RESEARCH_WRITES)
+async def test_a_local_agent_proposes_after_the_owner_agrees(name: str) -> None:
+    world, mcp, laptop, updates = await _device_world()
+    run = world.ctx.run
+    key = (USER, laptop, run.id, run.lease_epoch)
+    catalog = await mcp.call(*key, "mantle.tools", {})
+    assert "mantle." + name in {row["name"] for row in json.loads(catalog.content)}
+    assert not (await mcp.call(*key, "mantle." + name, EXAMPLES[name] | {"scope": PROJECT})).ok
+    asked = await mcp.call(*key, "mantle." + name, EXAMPLES[name])
+    assert asked.ok and "Waiting for the owner" in asked.content and not world.calls
+    (review,) = await world.access.approvals(USER)
+    assert mcp.questions
+    mcp.questions.close(USER, run, updates)
+    assert not (await mcp.resume(USER, laptop, run, review.id)).ok and not world.calls
+    await world.access.decide(USER, review.id, True, False, UUID(int=900), NOW)
+    told = await mcp.resume(USER, laptop, run, review.id)
+    assert told.ok and told.note and "pending confirmation" in told.note
+    assert world.calls == [("draft", name, PROJECT, EXAMPLES[name])]
+
+
+async def test_a_local_agent_proposes_only_what_it_was_given() -> None:
+    kept = "research.idea.create"
+    world, mcp, laptop, _ = await _device_world(tools=(kept,))
+    run = world.ctx.run
+    key = (USER, laptop, run.id, run.lease_epoch)
+    names = {row["name"] for row in json.loads((await mcp.call(*key, "mantle.tools", {})).content)}
+    # As for a built-in bot, the project brings self-reminders and document drafts along.
+    given = {kept, "bot.remind", "research.doc.draft"}
+    assert names & {"mantle." + n for n in RESEARCH_WRITES} == {"mantle." + n for n in given}
+    for name in set(RESEARCH_WRITES) - given:
+        assert not (await mcp.call(*key, "mantle." + name, EXAMPLES[name])).ok
+    # The archive is read through the pinned route of a running invocation only.
+    assert not (await mcp.call(*key, "mantle.research.ideas", {})).ok
+    assert not world.calls and not await world.access.approvals(USER)
+
+
+async def test_a_proposal_must_come_from_the_bots_own_device() -> None:
+    world, _, laptop, _ = await _device_world()
+    name = "research.idea.create"
+    tool, args = world.tools[name], EXAMPLES[name]
+    own = replace(
+        world.ctx,
+        trust="untrusted",
+        tainted_by=(f"device:{laptop}",),
+        invocation={"mcp": name, "args": args},
+    )
+    assert name in world.offered(own)
+    for call in (
+        replace(own, trust="internal"),
+        replace(own, tainted_by=(f"device:{ID}",)),
+        replace(own, invocation=None),
+        replace(own, invocation={"name": name}),
+        replace(own, invocation={"mcp": "research.run.stop"}),
+        replace(own, task=replace(own.task, scope_id=ROOT)),
+    ):
+        with pytest.raises(ToolError, match="unavailable"):
+            await tool.handler(call, args)
+    assert not world.calls
+    denied, mcp, laptop, _ = await _device_world(
+        rule={
+            "class": RESEARCH_ACTIONS[RESEARCH_WRITES[name]],
+            "action": RESEARCH_WRITES[name],
+            "decision": "deny",
+        }
+    )
+    run = denied.ctx.run
+    assert not (await mcp.call(USER, laptop, run.id, run.lease_epoch, "mantle." + name, args)).ok
+    assert not denied.calls and not await denied.access.approvals(USER)

@@ -21,6 +21,7 @@ from mantle.substrate.workspaces_protocol import WorkspaceStore, bot_workspace_d
 from .model import ToolDef
 from .research_policy import (
     RESEARCH_READS,
+    from_own_device,
     is_research_tool,
     offered_research_tools,
     research_category,
@@ -58,6 +59,8 @@ ALLOWED_CLASSES: frozenset[str] = frozenset(
     }
 )
 HANDOFF = "bots.handoff"
+NOTE_DELIVERY = "agent.note"
+"""What an approved call returned, sealed with the approval of the launch that delivers it."""
 SWITCHED_OFF = "-"
 """``-name`` in a bot's tools takes away a tool it would have by default."""
 
@@ -149,6 +152,8 @@ class ToolResult:
     pending_connector: str | None = None
     files: tuple[JsonObject, ...] = ()
     """What the tool changed on a device, shown with the bot's reply."""
+    note: str | None = None
+    """The outcome of a resumed agent call. It goes into the next prompt and is never saved."""
 
     def isolation_sources(self) -> tuple[RefId, ...]:
         extra = (
@@ -383,7 +388,12 @@ class ToolRegistry:
             and context.run.task_id == context.task.id
             and context.run.status == "running"
         ):
-            project = research_project(bot, context.task.scope_id, context.tenant.user_id)
+            project = research_project(
+                bot,
+                context.task.scope_id,
+                context.tenant.user_id,
+                acp=from_own_device(bot, context.trust, context.tainted_by),
+            )
             research = offered_research_tools(bot, project, now, permissions=permissions)
             if "research" not in domains:
                 research.intersection_update(bot.tools)

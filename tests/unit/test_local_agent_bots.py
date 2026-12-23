@@ -194,6 +194,7 @@ async def _world(
     ledger=None,
     questions=None,
     records=None,
+    tool=None,
     research: bool = False,
     research_member: bool = True,
     runtime: dict[str, JsonValue] = RUNTIME,
@@ -261,6 +262,13 @@ async def _world(
                 ids=ids,
             )
         )
+        if tool:
+            registry.register(tool)
+        asks = (
+            (tool.name, {})
+            if tool
+            else ("records.put", {"type": "note", "body": {"text": "private first draft"}})
+        )
         gate = ToolPermissions(
             PermissionEngine(bots, events, clock), access, clock, ids, 600, records=records
         )
@@ -284,8 +292,8 @@ async def _world(
                 LAPTOP,
                 run_id,
                 run.lease_epoch,
-                "mantle.records.put",
-                {"type": "note", "body": {"text": "private first draft"}},
+                "mantle." + asks[0],
+                asks[1],
             )
             assert result.ok
             async with asyncio.timeout(3):
@@ -835,6 +843,48 @@ async def test_mcp_owner_approval_resumes_the_exact_request_before_the_next_agen
     assert "completed the approved records.put" in world.device.prompts[-1]["prompt"]
     (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
     assert task.status == "done"
+
+
+async def test_the_outcome_of_an_approved_command_reaches_the_next_launch_unsaved() -> None:
+    from unittest.mock import AsyncMock
+
+    from mantle.runtime.agent_questions import AgentQuestions
+    from mantle.runtime.tools import Tool, ToolResult
+
+    ran = AsyncMock(
+        return_value=ToolResult(
+            "3 passed in 0.1s",
+            trust="untrusted",
+            files=({"device_id": str(LAPTOP), "path": "/work/out.txt", "op": "create"},),
+        )
+    )
+    tool = Tool("device.run", "run", {"type": "object"}, "record.write", ran)
+    world = await _world(m5=True, questions=AgentQuestions(), records=AsyncMock(), tool=tool)
+    await world.say("Run the tests")
+
+    async def approve(op):
+        (review,) = await world.access.approvals(ALICE)
+        assert review.op == op and "3 passed" not in str(review)
+        await world.supervisor.decide_approval(ALICE, review.id, APPROVE_ONCE)
+        await world.supervisor.wait_idle()
+
+    await approve("agent.run")
+    ran.assert_not_awaited()
+    await approve("tool.execute")
+    ran.assert_awaited_once()
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    (run,) = await world.tasks.runs(ALICE, task.id)
+    assert "3 passed" not in str(run.checkpoint)
+    await approve("agent.run")  # The launch asks again; the outcome waits sealed with it.
+    ran.assert_awaited_once()
+    prompt = world.device.prompts[-1]["prompt"]
+    assert "completed the approved device.run" in prompt and "3 passed in 0.1s" in prompt
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    (run,) = await world.tasks.runs(ALICE, task.id)
+    assert task.status == "done" and "3 passed" not in str(run.checkpoint)
+    assert "3 passed" not in "".join(m.text for m in await world.bot_messages())
+    files = [b for m in await world.bot_messages() for b in m.content if b["type"] == "files"]
+    assert "/work/out.txt" in str(files)
 
 
 async def test_research_chat_tells_the_agent_its_project_and_how_to_use_the_sdk() -> None:

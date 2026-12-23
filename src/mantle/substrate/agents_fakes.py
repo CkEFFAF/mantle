@@ -54,7 +54,8 @@ class InMemoryAgentStore:
                     s.id == session.id
                     or (
                         s.status == "running"
-                        and (s.run_id, s.lease_epoch) == (session.run_id, session.lease_epoch)
+                        and (s.run_id, s.lease_epoch, s.install_id)
+                        == (session.run_id, session.lease_epoch, session.install_id)
                     )
                 )
                 for (owner, _), s in self.history.items()

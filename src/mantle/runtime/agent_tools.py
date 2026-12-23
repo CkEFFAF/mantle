@@ -12,6 +12,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from typing import Any
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -26,7 +27,7 @@ from mantle.substrate.conversations_protocol import ConversationStore
 from mantle.substrate.device_access_protocol import DeviceAccessStore, normal_path
 from mantle.substrate.tasks_protocol import Run, Task, TaskStore, owns_run_lease
 
-from .agent import ReadExternal
+from .agent import ReadExternal, RunEvent
 from .agent_connectors import UNAVAILABLE, WIRE_PREFIX, AgentConnectors
 from .agent_questions import AgentQuestions, Channel
 from .connector_permissions import AgentConnectorCatalog, NativeConnector, resumed_approval
@@ -40,6 +41,8 @@ from .tools import (
     ALWAYS_AVAILABLE,
     EXPERIMENT_ANALYSIS,
     HANDOFF,
+    NOTE_DELIVERY,
+    WORKSPACE_TOOLS,
     Tool,
     ToolContext,
     ToolError,
@@ -47,6 +50,7 @@ from .tools import (
     ToolResult,
     check_arguments,
     switched_off,
+    tool_domain,
 )
 
 AGENT_TOOLS = (
@@ -69,16 +73,11 @@ _EXTRA = {
     "device.read": "device.read",
     HANDOFF: HANDOFF,
 }
-_LOOKS = {
-    "devices.list": "List the owner's other devices, their ids and whether they are online.",
-    "device.ls": "List a folder on another of the owner's devices. Read only.",
-    "device.read": (
-        "Read a text file on another of the owner's devices, about 32,000 characters at a time. "
-        "Read only: you cannot change files or run commands there. Give the owner the code, "
-        "patch or commands to use instead."
-    ),
-}
-"""An agent looks at other devices and advises (0011 §4.2). Writing and running stay out."""
+_LOOKS = frozenset({"devices.list", "device.ls", "device.read"})
+_OWN_DEVICE = frozenset({"device.ls", "device.read", "device.write", "device.run"})
+AGENT_RUN_S = 420
+"""How long a command may take while the agent waits. The device drops a call after 600 s."""
+MAX_NOTE = 32_000
 MAX_CONTENT = 65_536
 # The device RPC and stdio socket time out at 600s. Leave time to abort staged writes.
 SHARE_TIMEOUT_S = 480.0
@@ -112,6 +111,34 @@ def _safe_share(args: Mapping[str, JsonValue], device: UUID) -> bool:
         return isinstance(dest, str) and str(UUID(dest)) == dest and dest != str(device)
     except ValueError:
         return False
+
+
+def _elsewhere(args: Mapping[str, JsonValue], device: UUID) -> bool:
+    """An agent started on its own device would share this run's tools and could start more."""
+    target = args.get("device")
+    try:
+        return isinstance(target, str) and str(UUID(target)) == target and target != str(device)
+    except ValueError:
+        return False
+
+
+def _for_agent(tool: Tool) -> Tool:
+    """The native tool, with the limits and hints that hold while an agent waits on a device."""
+    about, schema = tool.description, tool.parameters
+    if tool.name in _OWN_DEVICE:
+        about += " Another of the owner's devices; on the device you run on, use your own tools."
+    if tool.name == "device.run":
+        about += (
+            f" At most {AGENT_RUN_S} seconds: start longer work in the background there and "
+            "look at its log later."
+        )
+        props = schema.get("properties")
+        if isinstance(props, dict):
+            limit: JsonValue = {"type": "number", "minimum": 1, "maximum": AGENT_RUN_S}
+            schema = {**schema, "properties": {**props, "timeout_s": limit}}
+    if tool.name == "device.agent":
+        about += " Use the canonical id of another device; that agent cannot start further ones."
+    return replace(tool, description=about, parameters=schema)
 
 
 def _legacy_device(bot: Bot) -> bool:
@@ -221,6 +248,11 @@ def _in_domain(call: ToolContext, name: str, clock: Clock) -> bool:
         ),
         clock.now(),
     ).result == "allow"
+
+
+# Served by the pinned read route, which is stricter about where the data may go.
+_PINNED = frozenset(_READ_TOOLS) | RESEARCH_READS
+_LISTED = (frozenset(AGENT_TOOLS) | frozenset(_EXTRA)) - {"files.share"}
 
 
 class AgentToolCalls:
@@ -401,12 +433,25 @@ class AgentToolCalls:
         finally:
             channel.busy = False
 
+    async def _reads_offered(self, context: ToolContext, name: str) -> bool:
+        """Given to the bot, or a default of a workspace it belongs to, as for a built-in bot."""
+        bot = context.bot
+        if name in bot.tools:
+            return True
+        return (
+            name in WORKSPACE_TOOLS
+            and not switched_off(bot, name)
+            and await self._registry.has_domain(context.tenant, bot, tool_domain(name))
+        )
+
     async def prepare_reads(self, context: ToolContext, device: UUID) -> AgentReads | None:
         if not self._permissions or not _read_allowed(context, device, self._clock):
             return None
         tools = {}
         for name in _READ_TOOLS:
-            if name not in context.bot.tools or not _in_domain(context, name, self._clock):
+            if not await self._reads_offered(context, name) or not _in_domain(
+                context, name, self._clock
+            ):
                 continue
             tool = self._registry.get(name)
             if tool and tool.action_class == "read" and not tool.resolves_device:
@@ -447,11 +492,13 @@ class AgentToolCalls:
     async def _verify_reads(self, reads: AgentReads, *, opening: bool = False) -> None:
         await reads.verify()
         ctx = reads.context
-        if any(
-            tool.name in RESEARCH_READS and tool.name not in ctx.bot.tools
+        defaults = {
+            tool_domain(tool.name): tool.name
             for tool in reads.tools.values()
-        ) and not await self._registry.has_domain(ctx.tenant, ctx.bot, "research"):
-            raise ToolError("The workspace tool is no longer available.")
+            if tool.name not in ctx.bot.tools
+        }
+        for name in defaults.values():
+            await self._registry.verify_default(ctx.tenant, ctx.bot, name)
         task = await self._tasks.get(ctx.tenant, ctx.task.id)
         bot = await self._bots.get(ctx.tenant, ctx.bot.id)
         run = await self._tasks.get_run(ctx.tenant, ctx.run.id)
@@ -543,6 +590,19 @@ class AgentToolCalls:
             and "memory.recall" in bot.tools
         )
 
+    async def _native(self, context: ToolContext) -> dict[str, Tool]:
+        """What a built-in bot with the same settings gets beyond the names above (0011 §4.2)."""
+        if not self.questions or not self._permissions:
+            return {}
+        offered = await self._registry.available_for(
+            context.tenant, context.bot, context=context, now=self._clock.now(), permissions=True
+        )
+        return {
+            tool.name: _for_agent(tool)
+            for tool in offered
+            if tool.name not in _LISTED and tool.name not in _PINNED
+        }
+
     def catalog(
         self, bot: Bot | None = None, *, can_ask: bool = True
     ) -> list[dict[str, JsonValue]]:
@@ -559,8 +619,8 @@ class AgentToolCalls:
             tool = self._registry.get(op)
             if tool is None or (bot and not self._granted(bot, op)):
                 continue
-            description = _LOOKS.get(op, tool.description)
-            parameters = tool.parameters
+            shown = _for_agent(tool)
+            description, parameters = shown.description, shown.parameters
             if op == "device.copy":
                 description = "Copy a path from this device to another owned device. Use canonical device UUIDs. Existing files cannot be replaced."
                 props = parameters.get("properties")
@@ -580,6 +640,8 @@ class AgentToolCalls:
         epoch: int,
         name: str,
         args: Mapping[str, JsonValue],
+        *,
+        resumed: bool = False,
     ) -> CallOutcome:
         run = await self._tasks.get_run(ctx, run_id)
         if run is None or run.lease_epoch != epoch or run.status != "running":
@@ -592,8 +654,19 @@ class AgentToolCalls:
         reads = self._active_reads.get((ctx.user_id, run_id, epoch, device_id))
         if name.startswith(WIRE_PREFIX):
             return await self._connector_call(ctx, run, name, dict(args))
+        base = ToolContext(
+            ctx, bot, task, run, trust="untrusted", tainted_by=(f"device:{device_id}",)
+        )
         if name == "mantle.tools":
             catalog = self.catalog(bot, can_ask=task.conversation_id is not None)
+            catalog.extend(
+                {
+                    "name": "mantle." + key,
+                    "description": item.description,
+                    "inputSchema": item.parameters,
+                }
+                for key, item in (await self._native(base)).items()
+            )
             if reads:
                 try:
                     await self._verify_reads(reads)
@@ -634,10 +707,23 @@ class AgentToolCalls:
         if name == PERMISSION_TOOL:
             return await self._permission(ctx, run, args.get("request"), device_id, bot.version)
         extended = self.questions is not None and self._permissions is not None
+        native = None
+        if extended and name.startswith("mantle."):
+            native = (await self._native(base)).get(name.removeprefix("mantle."))
         if self._permissions:
             name = name.removeprefix("mantle.")
         channel = None
-        if name in _EXTRA and extended:
+        tool: Tool | None
+        if native is not None:
+            channel = self.questions.active(ctx, run) if self.questions else None
+            if not channel or channel.busy:
+                return refused("No active agent session")
+            if name == "device.agent" and not _elsewhere(args, device_id):
+                return refused("Give the id of another device; agents cannot start agents here")
+            if name == "device.run":
+                args = {"timeout_s": AGENT_RUN_S, **args}
+            tool = native
+        elif name in _EXTRA and extended:
             channel = self.questions.active(ctx, run) if self.questions else None
             if not channel or channel.busy:
                 return refused("No active agent session")
@@ -650,7 +736,7 @@ class AgentToolCalls:
             tool = self._registry.get(name) if name in AGENT_TOOLS else None
         if tool is None:
             return refused("This tool is not available to agents")
-        if not self._granted(bot, tool.name):
+        if native is None and not self._granted(bot, tool.name):
             return refused("This tool is not available to this bot or project")
         if (
             name == "memory.remember"
@@ -660,13 +746,8 @@ class AgentToolCalls:
             return refused("This tool is not available to this project")
         if problem := check_arguments(tool.parameters, dict(args)):
             return refused(problem)
-        context = ToolContext(
-            ctx,
-            bot,
-            task,
-            run,
-            trust="untrusted",
-            tainted_by=(f"device:{device_id}",),
+        context = replace(
+            base,
             invocation={
                 "mcp": name,
                 "args": dict(args),
@@ -679,7 +760,9 @@ class AgentToolCalls:
         if channel:
             channel.busy = True
         try:
-            return await self._execute(context, tool, name, args, channel)
+            return await self._execute(
+                context, tool, name, args, channel, native=native is not None, resumed=resumed
+            )
         finally:
             if channel:
                 channel.busy = False
@@ -691,6 +774,9 @@ class AgentToolCalls:
         name: str,
         args: Mapping[str, JsonValue],
         channel: Channel | None,
+        *,
+        native: bool = False,
+        resumed: bool = False,
     ) -> CallOutcome:
         ctx, bot, run = context.tenant, context.bot, context.run
         run_id = run.id
@@ -716,17 +802,20 @@ class AgentToolCalls:
         if name == "files.share":
             context = replace(context, check_run=check_live)
         try:
+            # After an approval Mantle runs the call itself and no device is waiting for it.
             async with asyncio.timeout(
-                min(SHARE_TIMEOUT_S, tool.timeout_s) if name == "files.share" else tool.timeout_s
+                tool.timeout_s if resumed and native else min(SHARE_TIMEOUT_S, tool.timeout_s)
             ):
                 context = await tool.prepare(context, args)
+                if native:
+                    await self._registry.verify_default(ctx, bot, tool.name)
                 pending = None
                 if self._permissions is not None:
                     pending = await self._permissions.before(
                         context, tool, args, interactive=channel is not None
                     )
                     await check_live()
-                    if name == "memory.remember" and pending is None:
+                    if (native or name == "memory.remember") and pending is None:
                         context = replace(context, permission_checked=True)
                 if pending is not None:
                     result = pending
@@ -758,7 +847,11 @@ class AgentToolCalls:
                         ):
                             raise ToolError("The operation is no longer running")
                 else:
+                    if native:
+                        await self._registry.verify_default(ctx, bot, tool.name)
                     result = await tool.handler(context, args)
+                    if native and tool.action_class == "read":
+                        await self._registry.verify_default(ctx, bot, tool.name)
                     if (
                         name in _READ_TOOLS
                         or name in RESEARCH_READS
@@ -771,7 +864,7 @@ class AgentToolCalls:
                     self._read_external
                     and result.trust == "untrusted"
                     and result.question is None
-                    and name not in _LOOKS
+                    and not name.startswith("device")
                 ):
                     content = await self._read_external(
                         ctx,
@@ -785,6 +878,15 @@ class AgentToolCalls:
             return refused(str(error)[:4096] or "The tool failed")
         except TimeoutError:
             return refused("The tool timed out")
+        except Exception as error:
+            if not native:
+                raise
+            return refused(f"{name} failed ({type(error).__name__}).")
+        if channel and result.files:
+            # Shown with the reply, as for a built-in bot.
+            channel.updates.put_nowait(
+                RunEvent("tool_result", name, {"ok": result.ok, "files": [*result.files]})
+            )
         if result.question is not None:
             if self.questions and channel and self.questions.post(ctx, run, result):
                 return CallOutcome(True, "Waiting for the owner in Mantle. This turn is paused.")
@@ -814,13 +916,20 @@ class AgentToolCalls:
             or saved.get("version") != run.checkpoint.get("acp_active_version")
         ):
             return rejected
+        if saved.get("operation") == NOTE_DELIVERY:
+            approved = await self._access.get(ctx, approval_id)
+            receipt, note = saved.get("receipt"), saved.get("note")
+            if (
+                approved is None
+                or approved.op != "agent.run"
+                or approved.device_id != device_id
+                or not isinstance(receipt, str)
+                or not isinstance(note, str)
+            ):
+                return rejected
+            return ToolResult(receipt, note=note)
         op, args = saved.get("mcp"), saved.get("args")
-        if (
-            not isinstance(op, str)
-            or op not in _EXTRA
-            or op == "ask_user"
-            or not isinstance(args, dict)
-        ):
+        if not isinstance(op, str) or op == "ask_user" or not isinstance(args, dict):
             return rejected
         if op in _LOOKS:
             # What a file holds is neither saved nor put in a prompt. The approval covers one
@@ -828,16 +937,32 @@ class AgentToolCalls:
             return ToolResult(
                 f"The owner allowed the {op} call. Call {op} again with exactly the same arguments."
             )
-        updates: asyncio.Queue[ToolResult] = asyncio.Queue()
+        updates: asyncio.Queue[Any] = asyncio.Queue()
         self.questions.open(ctx, run, updates)
         try:
-            outcome = await self.call(ctx, device_id, run.id, run.lease_epoch, op, args)
-            if not updates.empty():
-                return updates.get_nowait()
+            outcome = await self.call(
+                ctx, device_id, run.id, run.lease_epoch, "mantle." + op, args, resumed=True
+            )
+            files: tuple[JsonObject, ...] = ()
+            while not updates.empty():
+                item = updates.get_nowait()
+                if isinstance(item, ToolResult):
+                    return item
+                files += tuple(item.data.get("files") or ())
             if not outcome.ok:
-                return rejected
+                if op in _EXTRA:
+                    return rejected
+                # The approved call was tried once. The agent decides what to do about a failure.
+                return ToolResult(
+                    f"Mantle tried the approved {op} call and it failed. Do not assume it worked.",
+                    note=external_text(
+                        (outcome.error or "The tool failed")[:MAX_NOTE], "untrusted", f"tool:{op}"
+                    ),
+                )
             return ToolResult(
-                f"Mantle completed the approved {op} call. Do not repeat that action."
+                f"Mantle completed the approved {op} call. Do not repeat that action.",
+                note=None if op in _EXTRA else _render(outcome.content, "internal", op),
+                files=files,
             )
         finally:
             self.questions.close(ctx, run, updates)

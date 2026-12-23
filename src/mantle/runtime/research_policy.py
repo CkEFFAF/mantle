@@ -1,6 +1,6 @@
-"""Native research tools: policy names and the sole project a task may address."""
+"""Research tools: policy names and the sole project a task may address."""
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from types import MappingProxyType
 from uuid import UUID
@@ -53,6 +53,17 @@ def research_category(name: str) -> ActionClass | None:
         return "read"
     action = RESEARCH_WRITES.get(name)
     return RESEARCH_ACTIONS[action] if action is not None else None
+
+
+def from_own_device(bot: Bot, trust: str, tainted_by: Collection[str]) -> bool:
+    """A local agent's call, marked by the server as coming from the bot's own device."""
+    device = bot.runtime.get("device_id")
+    return (
+        bot.runtime.get("kind") in ("acp", "local_agent")
+        and isinstance(device, str)
+        and trust == "untrusted"
+        and f"device:{device}" in tainted_by
+    )
 
 
 def research_project(bot: Bot, scope: str | None, owner: UUID, *, acp: bool = False) -> str | None:
