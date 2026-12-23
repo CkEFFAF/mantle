@@ -54,8 +54,18 @@ export function mountAsks(host) {
   const asking = m => m?.raw && m.raw.status !== 'redacted' && m.raw.content?.find(approval);
   // What a bot asks in its own words (ask_user): the chat shows it whole, the tray has the answers to tap.
   const closed = new Set();
-  const asksYou = m => m?.raw && m.raw.status !== 'redacted' && m.raw.content?.[0]?.type === 'choice' && m.raw.content[0].question_id === 'question' ? m.raw.content[0] : null;
+  const asksChoice = m => m?.raw && m.raw.status !== 'redacted' && m.raw.content?.[0]?.type === 'choice' && m.raw.content[0].question_id === 'question' ? m.raw.content[0] : null;
   const shown = () => { const rows = new Map(); for (const m of S.msgs[S.ws]?.[cidNow()] || []) for (const x of m.marks ? m.marks.flatMap(k => (k.tasks || []).flatMap(t => t.log)) : [m]) if (x?.raw) rows.set(x.id, x); return [...rows.values()] };
+  // The same question in words only: without options, or from before the buttons. It is the last thing said by a task that waits for the owner.
+  function asksWords(m) {
+    const r = m?.raw;
+    if (!r?.task_id || r.author_kind !== 'bot' || r.status !== 'complete' || r.content?.some(b => b.type === 'choice') || !S.tasks.some(t => t.ask && t.id === r.task_id)) return null;
+    if (shown().some(x => x.raw.task_id === r.task_id && x.raw.author_kind === 'bot' && x.raw.created_at > r.created_at)) return null;
+    const text = (r.content || []).map(b => b.text || '').join('\n').trim(), list = r.content[0]?.type === 'notice' && /\n- [^\n]+(?:\n- [^\n]+)*$/.exec(text);
+    const prompt = list && list.index ? text.slice(0, list.index) : text;
+    return prompt ? { prompt: prompt.length > 300 ? prompt.slice(0, 300) + '…' : prompt, words: true, options: list && list.index ? list[0].trim().split('\n').map(o => ({ id: o.slice(2), label: o.slice(2) })) : [] } : null;
+  }
+  const asksYou = m => asksChoice(m) || asksWords(m);
   // Answered in words, or followed by a newer question of the same task: nothing to tap any more.
   const unanswered = (m, rows = shown()) => { const b = asksYou(m); return !!b && !b.answered && !m.raw.author_name && !closed.has(m.id) && !rows.some(x => x.raw.reply_to === m.id && x.raw.author_kind === 'user' || x.raw.task_id === m.raw.task_id && x.raw.created_at > m.raw.created_at && (x.raw.author_kind === 'user' || asksYou(x))) };
   const questions = () => { const rows = shown(); return rows.filter(m => unanswered(m, rows)) };
@@ -64,7 +74,7 @@ export function mountAsks(host) {
     if (!b) return '';
     return `<div class="cvqa">${rich(b.prompt, [])}${picked ? `<p class="cvok">${ic('check', 13)}<span>${esc(picked.label)}</span></p>` : unanswered(m) ? `<button type="button" class="link small" data-chat="toask" data-id="${m.id}">等你回答</button>` : ''}</div>`;
   }
-  const questionTray = m => `<div class="cvq"><p class="cvqp">${esc(asksYou(m).prompt)}</p><div class="cvop">${asksYou(m).options.map(o => `<button type="button" class="btn sm2" data-chat="choose" data-id="${m.id}" data-option="${esc(o.id)}">${esc(o.label)}</button>`).join('')}<button type="button" class="link small" data-chat="reply" data-id="${m.id}">自己写…</button></div></div>`;
+  const questionTray = m => `<div class="cvq"><p class="cvqp">${esc(asksYou(m).prompt)}</p><div class="cvop">${asksYou(m).options.map(o => `<button type="button" class="btn sm2" data-chat="${asksYou(m).words ? 'tell' : 'choose'}" data-id="${m.id}" data-option="${esc(o.id)}">${esc(o.label)}</button>`).join('')}<button type="button" class="link small" data-chat="reply" data-id="${m.id}">自己写…</button></div></div>`;
   const waiting = () => (S.msgs[S.ws]?.[cidNow()] || []).flatMap(m => m.marks ? m.marks.flatMap(k => k.asks || []) : [m]).filter(m => { const b = asking(m); return b && !b.answered });
   const whoAsks = m => BOT[LIVE.keyOf[m.raw.author_id]]?.n || m.name || 'Bot';
   // Used while the lines of chat-activity.js are not there; those open the details in a window.

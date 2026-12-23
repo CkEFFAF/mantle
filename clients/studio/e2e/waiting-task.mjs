@@ -13,7 +13,7 @@ const space=(key,num,name)=>({id:id(num),key,title:name,icon:key,scope_id:prefix
   hidden:false,version:1,settings:{},group_id:id(num+20),bot_ids:bots.map(b=>b.id),
   bots:bots.map((b,i)=>({bot_id:b.id,primary:true,idx:i,pending:0,running:0,automations:0}))})
 const spaces=[space('research',10,'科研'),space('learning',11,'学习'),space('daily',12,'日常')]
-const reason='这里没有实验员，怎么办？\n- 去群聊里试\n- 先不测了', ask={type:'choice',question_id:'question',prompt:reason,answered:null,options:[{id:'o1',label:'去群聊里试'},{id:'o2',label:'先不测了'}]}
+const reason='这里没有实验员，怎么办？\n- 去群聊里试\n- 先不测了', ask={type:'choice',question_id:'question',prompt:'这里没有实验员，怎么办？',answered:null,options:[{id:'o1',label:'去群聊里试'},{id:'o2',label:'先不测了'}]}
 const say=(n,author,content,task)=>({id:id(n),author_kind:author?'bot':'user',author_id:author?.id??owner,content,status:'complete',task_id:task,created_at:at})
 const long=n=>say(n,null,[{type:'text',text:'旧消息 '+n+'\n\n'+'字'.repeat(300)}],null)
 const chat=[...Array.from({length:8},(_,i)=>long(400+i)),say(420,bots[1],[ask],id(204))]
@@ -48,14 +48,14 @@ async function open(viewport) {
   await page.goto(origin+'/',{waitUntil:'networkidle'})
   return page
 }
-async function answer(page) {
+async function answer(page,sent=['/v1/messages/'+id(420)+'/choose',{option_id:'o2'}]) {
   // The question is on the screen and its answers are ready to tap.
   await page.waitForFunction(m=>{const r=document.querySelector(`#abody [data-m="${m}"]`)?.getBoundingClientRect();const box=document.querySelector('#abody').getBoundingClientRect();return r&&r.top>=box.top&&r.bottom<=box.bottom+1},id(420))
   const option=page.locator('#askTray').getByRole('button',{name:'先不测了'})
   await option.waitFor(); await option.click()
   if (process.env.SHOT) await page.screenshot({path:process.env.SHOT+'-answer.png'})
   await page.waitForTimeout(200)
-  assert.deepEqual(posts.pop(),['/v1/messages/'+id(420)+'/choose',{option_id:'o2'}])
+  assert.deepEqual(posts.pop(),sent)
 }
 try {
   const page=await open({width:1500,height:920})
@@ -77,12 +77,35 @@ try {
   await win.locator(`[data-task-go="${id(204)}"]`).click()
   if (process.env.SHOT) { await page.waitForTimeout(600); await page.screenshot({path:process.env.SHOT+'-jump.png'}) }
   await answer(page)
+  assert.equal(await win.count(),0)   // it would cover the chat
 
   const phone=await open({width:390,height:844})
   await phone.locator('[data-ph-tab="watch"]').click()
   if (process.env.SHOT) await phone.screenshot({path:process.env.SHOT+'-phone.png'})
   await phone.locator(`#phpage [data-task-go="${id(204)}"]`).click()
   await answer(phone)
+
+  // A question from before the buttons is a notice with the options as lines: they become buttons, and the answer is a reply.
+  chat[8].content=[{type:'notice',level:'info',text:reason}]
+  const old=await open({width:1500,height:920})
+  await old.locator('#top [data-win="tasks"]').first().click()
+  await old.locator(`.fwin [data-task-go="${id(204)}"]`).click()
+  await old.locator('#askTray').getByRole('button',{name:'去群聊里试'}).waitFor()
+  assert.equal(await old.locator('#askTray .cvqp').innerText(),'这里没有实验员，怎么办？')
+  if (process.env.SHOT) { await old.waitForTimeout(400); await old.screenshot({path:process.env.SHOT+'-old.png'}) }
+  await answer(old,['/v1/conversations/'+id(50)+'/messages',{content:[{type:'text',text:'先不测了'}],reply_to:id(420)}])
+  await old.waitForFunction(()=>document.querySelector('#askTray').hidden)
+
+  // Without options there is still a place to answer; a list in ordinary words is not taken for options.
+  chat[8].content=[{type:'text',text:'用哪份数据？\n- v3 的\n- v4 的'}]
+  const words=await open({width:1500,height:920})
+  await words.locator('#top [data-win="tasks"]').first().click()
+  await words.locator(`.fwin [data-task-go="${id(204)}"]`).click()
+  const tray=words.locator('#askTray')
+  await tray.getByText('用哪份数据？').waitFor()
+  assert.deepEqual(await tray.locator('.cvop button').allInnerTexts(),['自己写…'])
+  await tray.getByRole('button',{name:'自己写…'}).click()
+  await words.locator('#askExtras',{hasText:'回复 实验员'}).waitFor()
   assert.deepEqual(errors,[])
   console.log('waiting task ok')
 } finally { await browser.close() }

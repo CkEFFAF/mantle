@@ -116,7 +116,7 @@ async function liveShell() {
   loadMessages(S.ws, S.conv[S.ws]);
   void chatWatch();
   setTimeout(()=>{void sideTools().catch(()=>{}); void deskView().catch(()=>{});
-    import('/studio/marks.js?v=__MARKS_TAG__').then(m=>m.mountMarks({LIVE,BOT,P,ic,esc,av})).catch(()=>{})},1000);   // after the first screen has settled
+    import('/studio/marks.js?v=__MARKS_TAG__').then(m=>m.mountMarks({LIVE,WS,BOT,API,P,ic,esc,av})).catch(()=>{})},1000);   // after the first screen has settled
 }
 // What runs now, and with it how each bot looks: at work, waiting for you, or resting.
 function taskRows(tasks) {
@@ -138,7 +138,7 @@ async function liveTasks() {
   if (!Array.isArray(rows)) return;
   taskRows(rows);
   if (was === look()) return;
-  renderTop(); renderSide(); desk?.windows.redraw('tasks');
+  renderTop(); renderSide(); desk?.windows.redraw('tasks'); LIVE.chat?.extras();
   if (S.asst && S.atab !== 'tasks') for (const el of document.querySelectorAll('#asst .av[data-studio-bot]')) { const st = BOT[el.dataset.studioBot]?.st; el.classList.toggle('run', st === 'run'); el.classList.toggle('wait', st === 'wait') }
   else renderAsst();
 }

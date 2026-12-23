@@ -38,6 +38,7 @@ export function mountNotices({ LIVE, S, WS, BOT, API, esc, av, toast, hhmm, conv
     const t = S.tasks.find(k=>k.id===id), place = t && noticePlace(t.conv,t.ws);
     if (!place) return toast('这个对话不在列表里，可能已归档');
     noticeGo({place,task:id,ask:true});
+    return true;
   }
   function noticeGo({place:[ws,cid],message,task,ask}) {
     sideGo(ws,cid);
@@ -50,7 +51,7 @@ export function mountNotices({ LIVE, S, WS, BOT, API, esc, av, toast, hhmm, conv
       const seek = () => message && document.querySelector('#abody [data-m="'+CSS.escape(message)+'"]'), el = seek();
       const show = () => { const at = seek(); at?.scrollIntoView({block:'center'}); at?.classList.add('flash') };
       // The answers open under the chat and draw it again, so the question is looked up once more.
-      if (el && ask) { document.querySelector('#abody [data-chat="toask"][data-id="'+CSS.escape(message)+'"]')?.click(); return void setTimeout(show,150) }
+      if (el && ask) { void LIVE.chat?.act({dataset:{chat:'toask',id:message}}); return void setTimeout(show,150) }
       if (el) return show();
       if (LIVE.acts?.open(task) || !--left) return;
       setTimeout(find,250);

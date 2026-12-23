@@ -133,6 +133,13 @@ export function mountChat(host) {
         const now = document.getElementById('abody'); if (now) now.scrollTop = now.scrollHeight - below;
         return;
       }
+      // An option of a question kept as words: the answer is a reply.
+      if (what === 'tell') {
+        button.closest('.cvq').querySelectorAll('button').forEach(b => { b.disabled = true });
+        try { await API.post('/v1/conversations/' + id + '/messages', { content: [{ type: 'text', text: button.dataset.option }], reply_to: button.dataset.id }); asks?.close(button.dataset.id) }
+        finally { button.closest('.cvq')?.querySelectorAll('button').forEach(b => { b.disabled = false }) }
+        return void loadMessages(S.ws, cidNow());
+      }
       if (what === 'choose') {
         const box = button.closest('.cvq');
         box.querySelectorAll('button').forEach(b => { b.disabled = true });
@@ -325,7 +332,7 @@ export function mountChat(host) {
   // In a project's chat a draft may be waiting even when nothing was asked.
   function tray() {
     if (asks) return asks.tray();
-    if (LIVE.on && (asksScope(LIVE, S, cidNow()) || S.msgs[S.ws]?.[cidNow()]?.some(isAsk))) needAsks();
+    if (LIVE.on && (asksScope(LIVE, S, cidNow()) || S.msgs[S.ws]?.[cidNow()]?.some(isAsk) || S.tasks.some(t => t.ask && t.conv === here()))) needAsks();
   }
   const count1 = i => i.added === undefined ? '' : `<em>${[i.added && `<b>+${i.added}</b>`, i.removed && `<s>−${i.removed}</s>`].filter(Boolean).join(' ')}</em>`;
   const placed = b => `${LIVE.dev(b.device_id, b.name || '设备')}${b.path ? ` · ${esc(b.path)}` : ''}`;

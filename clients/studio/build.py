@@ -189,6 +189,15 @@ def main() -> None:
     (DIST / "notices.js").write_text(notices, encoding="utf-8", newline="\n")
     live = live.replace("__NOTICES_TAG__", tag(notices))
     marks = (ROOT / "src/marks.js").read_text(encoding="utf-8")
+    # The names of the tools are kept once, with the switches that turn them on.
+    tools = re.search(
+        r"^const toolGroups = \[\n.*?^\];$",
+        (ROOT / "src/bot-controls.js").read_text(encoding="utf-8"),
+        flags=re.S | re.M,
+    )
+    if tools is None:
+        raise SystemExit("src/bot-controls.js lost toolGroups")
+    marks = marks.replace("/*@TOOLS@*/", tools.group())
     (DIST / "marks.js").write_text(marks, encoding="utf-8", newline="\n")
     live = live.replace("__MARKS_TAG__", tag(marks))
     chat_css = (ROOT / "src/group-chat.css").read_text(encoding="utf-8")
