@@ -265,7 +265,16 @@ TENANT_EPISODE_QUERIES = {
 }
 TENANT_MEMORY_WRITER_QUERIES = {
     f"PostgresMemoryWriterStore.{name}"
-    for name in ("finish", "postpone", "questions", "answer", "lineage", "undo", "written_in")
+    for name in (
+        "finish",
+        "postpone",
+        "questions",
+        "answer",
+        "lineage",
+        "undo",
+        "written_in",
+        "read_elsewhere",
+    )
 }
 # See test_personal_evaluations.py for the owner and stranger contract.
 TENANT_IMPORT_QUERIES = {

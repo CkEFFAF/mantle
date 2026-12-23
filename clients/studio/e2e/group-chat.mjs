@@ -37,7 +37,7 @@ const messages = { [group]: [
 const draft = (n, name) => ({ id: id(n), scope_id: spaces[0].hub_id, bot_id: bots[1].id, run_id: id(400), tool: 'research.doc.draft', created_at: at(20), status: 'pending', version: 1, decided_at: null,
   proposal: { kind: 'domain', name, summary: '类别、谓词与划分的统计 <img src=x>', text: '# ' + name + '\n\n设备上没有 /SSG。\n\n<img src=x onerror=alert(1)>\n\n' + '每类样本数见下表。\n\n'.repeat(40) } })
 const drafts = [], work = {}
-let lost = false, ending = 'cancelled'
+let away = 0, lost = false, ending = 'cancelled'
 let invites = [{ id: id(90), title: '周末读书', host_name: 'carol', invitee_name: 'alice', created_at: at(0), expires_at: '2027-01-01T00:00:00Z', max_uses: 1, uses: 0, code: null }]
 const fixtures = { '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '/v1/me': { username: 'alice' }, '/v1/bots': bots, '/v1/notifications': { items: [] },
   '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/scopes': { items: [], next_cursor: null }, '/v1/conversations': chats,
@@ -73,6 +73,7 @@ try {
     if (kind === 'conversations' && key && verb === 'GET') return reply(part === 'members' ? members[key] : part === 'messages' ? (url.searchParams.get('before') ? [] : messages[key] || []) : part === 'work' ? work[key] || [] : part ? [] : chats.find(c => c.id === key))
     if (path === '/v1/conversation-invitations') return reply(invites)
     if (path === '/v1/research/candidates') return reply(drafts.filter(d => d.scope_id === url.searchParams.get('scope') && d.status === 'pending').map(({ proposal, ...d }) => d))
+    if (path.endsWith(id(401)) && verb === 'GET' && away && away--) return route.fulfill({ status: 502 })
     if (path.startsWith('/v1/research/candidates/') && verb === 'GET') return reply(drafts.find(d => path.endsWith(d.id)))
     if (verb === 'GET') return reply(fixtures[path] ?? [])
     const body = request.postDataJSON()
@@ -196,8 +197,12 @@ try {
   assert.match(await tray.innerText(), /等你审阅[\s\S]*1 \/ 2[\s\S]*写作助手 写好了一份领域文档草稿/)
   if (await tray.getByText('谓词表').count()) await tray.getByRole('button', { name: '下一项' }).click()
   if (shots) await asst.screenshot({ path: shots + '/draft-tray.png' })
+  // The server restarts just then: the window waits for it and then shows the text by itself.
+  away = 1
   await tray.getByRole('button', { name: '看全文' }).click()
   const reader = page.getByRole('dialog', { name: '文档草稿' })
+  await reader.getByText('暂时连不上，正在重新连接…').waitFor()
+  assert.equal(await reader.getByText('草稿没有读到').count(), 0)
   await reader.getByText('设备上没有 /SSG。').waitFor()
   assert.equal(await reader.locator('img').count(), 0)
   await reader.getByRole('button', { name: '退回修改' }).click()

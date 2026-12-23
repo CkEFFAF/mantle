@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID
@@ -198,6 +199,7 @@ async def test_a_group_chat_teaches_the_bot_and_the_project(group: Group) -> Non
                 "scope": "bot",
                 "messages": [number[str(SAID)]],
                 "text": HABIT,
+                "importance": 3,
             },
             {
                 **add,
@@ -213,6 +215,9 @@ async def test_a_group_chat_teaches_the_bot_and_the_project(group: Group) -> Non
 
     queue = PostgresJobQueue(group.db, kinds=(WRITE_MEMORY,))
     (job,) = await queue.claim("background", 1, 30, _at(group))
+    # The same messages in another episode, such as the agent session they came from.
+    twin = replace(episode, id=UUID(int=97_031))
+    assert await group.writer.read_elsewhere(ALICE, twin) == frozenset()
     writer = MemoryWriter(group.episodes, group.memory, group.writer, distill, group.clock, embed)
     assert await writer.run(ALICE, job, episode.id)
     (prompt,) = seen
@@ -230,6 +235,13 @@ async def test_a_group_chat_teaches_the_bot_and_the_project(group: Group) -> Non
     }
     assert {line.source for line in lines} == {str(EPISODE)}
     assert await group.writer.written_in(BOB, CHAT) == ()
+    assert {(line.kind, line.tier, line.importance, line.status) for line in lines} == {
+        ("procedure", "confirmed", 0.9, "active"),
+        ("result", "observed", 0.5, "active"),
+    }
+    assert await group.writer.read_elsewhere(ALICE, twin) == set(episode.message_ids)
+    assert await group.writer.read_elsewhere(ALICE, episode) == frozenset()
+    assert await group.writer.read_elsewhere(BOB, twin) == frozenset()
     line = next(line for line in lines if line.memory_id == shared.id)
     assert await group.writer.undo(ALICE, line.id, _at(group)) == "accepted"
     after = {line.memory_id: line.undone for line in await group.writer.written_in(ALICE, CHAT)}

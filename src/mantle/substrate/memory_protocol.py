@@ -37,6 +37,8 @@ MEMORY_KINDS: tuple[MemoryKind, ...] = (
 )
 MAX_CONTENT = 4000
 MAX_SUMMARY = 200
+IMPORTANT = 0.9
+"""What a chat taught that changes later work. The default is 0.5."""
 MAX_RECALL_TEXT = 2000
 CANDIDATES = 50
 EMBED_MEMORY = "memory.embed"

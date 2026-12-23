@@ -44,6 +44,7 @@ from mantle.substrate.evaluations import capture_repeat
 from mantle.substrate.evaluations_protocol import repeated_statement
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs import PostgresJobQueue
+from mantle.substrate.memory_protocol import MemoryKind, MemoryStatus, MemoryTier
 from mantle.substrate.memory_writer_protocol import LineageOperation, MemoryAnswer
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.rooms import PostgresRoomStore
@@ -160,6 +161,10 @@ class WrittenMemoryReply(BaseModel):
     bot_id: UUID | None
     by_bot_id: UUID | None
     personal: bool
+    kind: MemoryKind
+    tier: MemoryTier
+    importance: float
+    status: MemoryStatus
     undone: bool
     created_at: datetime
 

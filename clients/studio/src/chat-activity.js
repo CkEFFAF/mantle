@@ -18,7 +18,7 @@ const CSS = `
 .wk{display:inline-flex;align-items:center;gap:6px;max-width:100%;font-size:12px;line-height:1.5;color:var(--muted);text-align:left} button.wk{align-self:flex-start;border-radius:6px} button.wk:hover b,.mark:hover .wk b{text-decoration:underline;text-underline-offset:2px}
 .wk b{flex:none;font-weight:600;color:var(--fg)} .wk>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .wk em{flex:none;font-style:normal;color:var(--warn)} .mark .wk{flex:0 1 auto}
 .wk>i{display:grid;place-items:center;width:18px;height:18px;flex:none;border-radius:5px} .wk>.event{background:var(--amber-soft);color:var(--amber)} .wk>.schedule{background:var(--accent-soft);color:var(--accent)} .wk>.reminder{background:var(--violet-soft);color:var(--violet)} .wk>.automation{background:var(--teal-soft);color:var(--teal)}
-.mk{display:grid;place-items:center;width:18px;height:18px;flex:none;border-radius:5px;background:var(--gray-soft);color:var(--fg)} .mark:hover .mk{background:var(--surface)} #mdet .mk{width:24px;height:24px;border-radius:7px}
+.mk{box-sizing:border-box;padding:0;display:grid;place-items:center;width:18px;height:18px;flex:none;border-radius:5px;background:var(--gray-soft);color:var(--fg)} .mark:hover .mk{background:var(--surface)} #mdet .mk{width:24px;height:24px;border-radius:7px}
 #mdet .duo{display:flex;flex:none;align-items:center;gap:5px;color:var(--muted)}
 #mdet .talk .msg .b{flex:0 1 auto;max-width:84%;padding:8px 12px;border-radius:12px 12px 12px 4px;background:var(--gray-soft)} #mdet .talk.r .msg{flex-direction:row-reverse} #mdet .talk.r .msg .b{border-radius:12px 12px 4px 12px;background:var(--accent-soft)}
 @media (prefers-reduced-motion:reduce){.mark.pair.live>svg{animation:none}}
@@ -30,7 +30,7 @@ const CSS = `
 #mdet .md-ask pre{margin:0;padding:10px 12px;border-radius:8px;background:var(--gray-soft);font:12px/1.6 var(--mono,ui-monospace,monospace);white-space:pre-wrap;overflow-wrap:anywhere}
 #mdet .md-ask>div:not(.cvq){display:flex;gap:8px;font-size:12px;color:var(--muted)} #mdet .md-ask .cvq{padding:0;border:0;background:none}
 #mdet .md-st{font-weight:600;color:var(--ok)} #mdet .md-st.no{color:var(--rose)} #mdet .md-st.warn{color:var(--warn)}
-@media (max-width:760px){#mdet{inset:0!important;width:100%;height:100%;border:0;border-radius:0;resize:none}#mdet>header{cursor:auto}}
+@media (max-width:760px){#mdet{inset:0!important;width:100%!important;height:100%!important;border:0;border-radius:0;resize:none}#mdet>header{cursor:auto}}
 #mdet .md-seg{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)} #mdet .md-seg::before,#mdet .md-seg::after{content:'';flex:1;border-top:1px solid var(--line2)}
 #mdet .cvt{display:none}
 #mdet textarea{display:block;width:100%;box-sizing:border-box}
@@ -45,6 +45,9 @@ const CSS = `
 .mem .mm{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)} .mem .mm span:first-child{flex:1;min-width:0}
 .mem .mm button{color:var(--accent);padding:2px 4px}
 .mem textarea{width:100%;min-height:64px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:inherit;font:inherit;resize:vertical}
+#mdet .mem+.mem{margin-top:12px} .mem.pick{position:relative;padding-left:30px} .mem.pick>input{position:absolute;left:4px;top:4px;width:17px;height:17px;margin:0;accent-color:var(--accent)} .mem.pick+.mem.pick>input{top:18px}
+#mdet .memb{position:sticky;z-index:1;top:-14px;margin:-14px -16px 0;padding:10px 16px;background:var(--surface);display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px} #mdet .memb>span{flex:1;min-width:0}
+#mdet .mhead{margin:0;font-size:13px;font-weight:600} #mdet .mfold{display:flex;flex:none;align-items:center;gap:8px;width:100%;padding:9px 12px;border-radius:10px;background:var(--gray-soft);font-size:13px;text-align:left} #mdet .mfold span{flex:1;min-width:0;color:var(--muted)} #mdet .mfold svg{flex:none;transform:rotate(180deg)} #mdet .mfold[aria-expanded=true] svg{transform:rotate(-90deg)}
 .cvsent{align-self:flex-end;margin-top:2px;font-size:11.5px;color:var(--muted)}
 #askWork{display:flex;flex-direction:column;gap:2px;margin:0 12px 6px;padding:5px 6px 5px 10px;border:1px solid color-mix(in srgb,var(--accent) 35%,var(--line));border-radius:12px;background:var(--accent-soft);font-size:13px} #askWork[hidden]{display:none}
 #askWork.rest{border-color:var(--line);background:var(--gray-soft)} #askWork.lost{border-color:var(--warn)}
@@ -267,20 +270,69 @@ function memFrom(m, item) {
   return who ? `出自 ${who}：${text.length > 120 ? text.slice(0, 120) + '…' : text}` : `出自 ${hhmm(cited.at)} 的对话`;
 }
 const memWhere = m => m.bot_id ? nameOf(m.bot_id) : m.personal ? '关于你' : '项目';
+// 旧版本在外部内容前面写了出处编号，看的人用不上。
+const memText = item => item.content.replace(/^Reported in message [0-9a-f-]{36}: /, '');
+const shelved = m => m.status === 'archived', goneMem = m => m.undone || !!MEM.get(m.id)?.gone;
+const keyMem = m => m.importance >= .8 || m.tier === 'confirmed';
+// 同一条记忆改过几次，只看最近一次。
+function memNow(mems) {
+  const last = new Map();
+  for (const m of [...mems].sort((a, b) => a.undone - b.undone || (a.created_at < b.created_at ? 1 : -1))) if (!last.has(m.memory_id)) last.set(m.memory_id, m);
+  return [...last.values()];
+}
+const memOpen = mems => memNow(mems).filter(m => !goneMem(m) && !shelved(m));
+// 重点直接看，其余按种类收起，打开才读正文。
+function memParts(mems) {
+  const all = memNow(mems), live = all.filter(m => !shelved(m)), rest = live.filter(m => !keyMem(m)), few = live.length <= 5;
+  const kinds = [...new Set(rest.map(m => m.kind))].map(kind => { const rows = rest.filter(m => m.kind === kind); return { id: kind, name: MEM_KIND[kind] || '其他', note: rows.every(m => m.tier === 'tentative') ? '待核实，没用上会自动归档' : '', rows } });
+  const old = all.filter(shelved);
+  return { top: few ? live : live.filter(keyMem), few, folds: [...few ? [] : kinds, ...old.length ? [{ id: 'archived', name: '已归档', note: 'Bot 不再用到，可以恢复', rows: old }] : []] };
+}
+const memSeen = mems => { const { top, folds } = memParts(mems); return [...top, ...folds.filter(f => view?.folds?.has(f.id)).flatMap(f => f.rows)] };
+function memHtml(mems) {
+  const { top, few, folds } = memParts(mems), open = memOpen(mems), n = view?.pick?.size || 0, off = view?.busy ? ' disabled' : '';
+  const bar = open.length < 2 ? '' : view?.pick ? `<div class="memb"><span role="status">${view.busy ? '正在撤销…' : `已选 ${n} 条`}</span><button type="button" class="btn sm2 primary" data-mem-bulk="off"${n ? off : ' disabled'}>撤销选中的</button><button type="button" class="btn sm2" data-mem-bulk="stop"${off}>取消</button></div>`
+    : `<div class="memb"><span role="status">${view?.busy ? '正在撤销…' : ''}</span><button type="button" class="btn sm2" data-mem-bulk="pick"${off}>多选</button><button type="button" class="btn sm2" data-mem-bulk="all"${off}>这批都不要</button></div>`;
+  return bar + (top.length && !few ? '<h3 class="mhead">重点</h3>' : '') + (top.length ? `<div>${top.map(memRow).join('')}</div>` : '')
+    + folds.map(f => { const on = !!view?.folds?.has(f.id); return `<button type="button" class="mfold" data-mem-fold="${f.id}" aria-expanded="${on}"><b>${esc(f.name)} ${f.rows.length}</b><span>${esc(f.note)}</span>${ic('chevL', 12)}</button>${on ? `<div>${f.rows.map(memRow).join('')}</div>` : ''}` }).join('');
+}
+async function memOff(m) {
+  try {
+    if (!MEM.get(m.id)?.item) await memRead(m);
+    const s = MEM.get(m.id), op = s.item.lineage?.length && s.item.lineage[0].id !== m.id ? 'forget' : 'undo';
+    await API.post(op === 'forget' ? `/v1/memory/${m.memory_id}/retract` : `/v1/memory/lineage/${m.id}/undo`);
+    s.gone = op;
+    return true;
+  } catch { MEM.set(m.id, { ...MEM.get(m.id), err: '没有成功，请重试' }) }
+}
+async function memBulk(what) {
+  const now = view;
+  if (!now?.mark.mems || now.busy) return;
+  if (what === 'pick' || what === 'stop') { now.pick = what === 'pick' ? new Set() : null; return draw() }
+  const rows = memOpen(now.mark.mems).filter(m => what === 'all' || now.pick?.has(m.id));
+  if (!rows.length || what === 'all' && !confirm(`这 ${rows.length} 条都不要？Bot 以后不会再用到它们。`)) return;
+  now.busy = true; draw();
+  let left = rows.length;
+  const queue = [...rows];
+  await Promise.all([1, 2, 3, 4].map(async () => { for (let m; (m = queue.shift());) if (await memOff(m)) { left--; now.pick?.delete(m.id) } }));
+  now.busy = false; now.note = left ? `${left} 条没有撤销成功，请重试` : '';
+  if (!left) now.pick = null;
+  if (view === now) draw();
+}
 function memRow(m) {
   const s = MEM.get(m.id) || {}, item = s.item, gone = m.undone || s.gone;
-  const seen = !item ? (s.err || '读取中…') : item.sensitivity === 'sensitive' ? '敏感内容，请到设置的「记忆」里查看' : item.content;
+  const seen = !item ? (s.err || '读取中…') : item.sensitivity === 'sensitive' ? '敏感内容，请到设置的「记忆」里查看' : memText(item);
   // 之后又改过的记忆不能只退回这一步，改为整条忘掉。
   const changed = item?.lineage?.length && item.lineage[0].id !== m.id;
-  const kept = item?.status === 'active' && item.sensitivity !== 'sensitive';
+  const kept = item?.status === 'active' && item.sensitivity !== 'sensitive', off = shelved(m), pick = view?.pick && !gone && !off;
   const act = (op, text) => `<button type="button" data-mem="${esc(m.id)}" data-op="${op}"${s.busy ? ' disabled' : ''}>${text}</button>`;
-  const what = [memWhere(m), MEM_KIND[item?.kind], MEM_OP[m.operation], item?.tier === 'tentative' && '待核实'].filter(Boolean).join(' · ');
-  return `<div class="mem${gone ? ' gone' : ''}">${s.edit ? `<textarea aria-label="修改记忆" data-mem-text="${esc(m.id)}" maxlength="4000">${esc(s.draft ?? item.content)}</textarea>` : `<p>${esc(seen)}</p>`}
-    ${memFrom(m, item) ? `<div class="mf">${esc(memFrom(m, item))}</div>` : ''}<div class="mm"><span>${esc(gone ? (s.gone === 'forget' ? '已忘掉' : '已撤销') : s.err && item ? s.err : what)}</span>${gone || !item ? '' : s.edit ? act('save', '保存') + act('cancel', '取消') : (kept ? act('edit', '修改') : '') + (changed ? act('forget', '忘掉') : act('undo', '撤销'))}</div></div>`;
+  const what = [memWhere(m), MEM_KIND[item?.kind], MEM_OP[m.operation], item?.tier === 'tentative' ? '待核实' : item?.tier === 'confirmed' && '你说过'].filter(Boolean).join(' · ');
+  return `<div class="mem${gone ? ' gone' : ''}${pick ? ' pick' : ''}">${pick ? `<input type="checkbox" data-mem-pick="${esc(m.id)}" aria-label="选中这条"${view.pick.has(m.id) ? ' checked' : ''}>` : ''}${s.edit ? `<textarea aria-label="修改记忆" data-mem-text="${esc(m.id)}" maxlength="4000">${esc(s.draft ?? memText(item))}</textarea>` : `<p>${esc(seen)}</p>`}
+    ${memFrom(m, item) ? `<div class="mf">${esc(memFrom(m, item))}</div>` : ''}<div class="mm"><span>${esc(gone ? (s.gone === 'forget' ? '已忘掉' : '已撤销') : s.err && item ? s.err : what)}</span>${gone || !item || pick ? '' : off ? act('restore', '恢复') : s.edit ? act('save', '保存') + act('cancel', '取消') : (kept ? act('edit', '修改') : '') + (changed ? act('forget', '忘掉') : act('undo', '撤销'))}</div></div>`;
 }
 const memRead = async m => MEM.set(m.id, { item: await API.get('/v1/memory/' + m.memory_id) });
 async function memLoad(mems) {
-  const todo = mems.filter(m => !m.undone && !MEM.has(m.id));
+  const todo = memSeen(mems).filter(m => !m.undone && !MEM.has(m.id));
   await Promise.all(todo.map(m => { MEM.set(m.id, {}); return memRead(m).catch(e => MEM.set(m.id, { err: e.status === 404 ? '这条记忆已删除' : '没有读到，返回后再进来重试' })) }));
   if (todo.length) draw();
 }
@@ -290,10 +342,11 @@ async function memAct(button) {
   s.err = '';
   if (op === 'edit' || op === 'cancel') { s.edit = op === 'edit'; delete s.draft; draw(); if (s.edit) document.querySelector(`[data-mem-text="${cssId(m.id)}"]`)?.focus(); return }
   const text = s.draft?.trim();
-  if (op === 'save' && (!text || text === s.item.content)) { s.edit = false; return draw() }
+  if (op === 'save' && (!text || text === memText(s.item))) { s.edit = false; return draw() }
   s.busy = true; draw();
   try {
     if (op === 'save') { await API.patch('/v1/memory/' + m.memory_id, { content: text, version: s.item.version }); await memRead(m) }
+    else if (op === 'restore') { await API.post(`/v1/memory/${m.memory_id}/feedback`, { signal: 'restore', version: s.item.version }); m.status = 'active'; await memRead(m) }
     else { await API.post(op === 'forget' ? `/v1/memory/${m.memory_id}/retract` : `/v1/memory/lineage/${m.id}/undo`); s.gone = op }
   } catch (e) {
     if (e.status === 409) { await memRead(m).catch(() => {}); Object.assign(MEM.get(m.id), { err: '这条记忆刚被改过，已显示最新内容' }) }
@@ -349,7 +402,7 @@ function askHtml(m) {
 }
 function bodyHtml(mark) {
   if (mark.asks) return mark.asks.map(askHtml).join('');
-  if (mark.mems) return mark.mems.map(memRow).join('');
+  if (mark.mems) return memHtml(mark.mems);
   const talk = mark.tasks[0].a.kind === 'handoff';
   const left = mark.tasks[0].a.from_bot_id, side = (id, html) => `<div class="talk${id === left ? '' : ' r'}">${html}</div>`;
   const tasks = talk ? marksNow().filter(k => k.key === mark.key).flatMap(k => k.tasks) : mark.tasks;
@@ -358,8 +411,9 @@ function bodyHtml(mark) {
       + (log.map(m => side(m.raw?.author_id, msgHtml(m))).join('') || '<p class="cnote">还没有回复</p>')
     : seg(a, `${hhmm(a.created_at)} · ${a.title}`) + `<div class="md-why">${said(a)}</div>` + log.map(msgHtml).join('')).join('');
 }
+const memCount = mems => { const open = memOpen(mems), key = open.filter(keyMem).length; return `记了 ${open.length} 条${key && key < open.length ? `，重点 ${key} 条` : ''}` };
 function heads(mark) {
-  if (mark.mems) return [markText(mark), `${mark.mems.length} 条`, '记错了可以当场改，或者撤销。'];
+  if (mark.mems) return [markText(mark), memCount(mark.mems), view?.note || '不用逐条看，也不用批准。记错了可以改，或者撤销。'];
   if (mark.asks) return [`${asker(mark.asks[0])} 的请求`, `${mark.asks.length} 个`, ''];
   const a = mark.tasks[0].a;
   return a.kind === 'handoff' ? [`${nameOf(a.from_bot_id)} 与 ${nameOf(a.bot_id)}`, 'Bot 私聊', '想补充要求，回到对话里 @ 其中一个 Bot。']
@@ -377,7 +431,7 @@ function open(id) {
   box.innerHTML = `<header tabindex="0" title="按住拖动">${talk ? `<span class="duo">${talk.kind === 'handoff' ? small(talk.from_bot_id) + SWAP : ''}${small(talk.bot_id)}</span>` : mark.mems ? `<i class="mk">${ic('brain', 14, 2)}</i>` : ''}<div><b>${esc(title)}</b><span>${esc(sub)}</span></div>
     <button type="button" class="iconbtn" data-mark-back aria-label="关闭" title="关闭">${ic('x', 16)}</button></header><div class="abody scroll"></div>${foot ? `<footer>${esc(foot)}</footer>` : ''}`;
   document.body.append(box);
-  view = { id, mark, chat: chatKey(), html: '' };
+  view = { id, mark, chat: chatKey(), html: '', folds: new Set() };
   draw();
   // 内容少时窗口也小；挨着助手栏打开，拖到哪里，下一个就在哪里。
   const put = movable(box, 'header', () => {}), wide = document.getElementById('asst').getBoundingClientRect().left;
@@ -397,13 +451,15 @@ function draw() {
   // 已滑出加载范围的动态保留最后的内容，不打断阅读。
   view.mark = marksNow().find(k => holds(k, view.id)) || view.mark;
   if (view.mark.mems) void memLoad(view.mark.mems);
-  const html = bodyHtml(view.mark);
+  const html = bodyHtml(view.mark), [, sub, foot] = heads(view.mark), head = document.querySelector('#mdet>header>div>span'), end0 = document.querySelector('#mdet>footer');
+  if (view.mark.mems) { if (head.textContent !== sub) head.textContent = sub; if (end0.textContent !== foot) end0.textContent = foot }
   if (html === view.html) return;
   const talk = view.mark.tasks, end = talk && view.html && body.scrollHeight - body.scrollTop - body.clientHeight < 40, top = body.scrollTop;
   // 重画会丢掉焦点，Esc 就关不掉了：回到同一个附件，否则回到返回按钮。
-  const doc = body.contains(document.activeElement) && !document.activeElement.matches('textarea') ? document.activeElement.dataset.doc || ' ' : '';
+  const at = body.contains(document.activeElement) && !document.activeElement.matches('textarea') ? document.activeElement : null;
+  const same = at && ['doc', 'memFold', 'memPick', 'memBulk'].filter(k => at.dataset[k]).map(k => `[data-${k.replace(/[A-Z]/g, c => '-' + c.toLowerCase())}="${cssId(at.dataset[k])}"]:not(:disabled)`)[0];
   view.html = html; body.innerHTML = html;
-  if (doc) (doc !== ' ' && body.querySelector(`[data-doc="${cssId(doc)}"]`) || document.querySelector('#mdet [data-mark-back]'))?.focus({ preventScroll: true });
+  if (at) (same && body.querySelector(same) || document.querySelector('#mdet [data-mark-back]'))?.focus({ preventScroll: true });
   body.scrollTop = end ? body.scrollHeight : top;
 }
 function close(refocus) {
@@ -415,6 +471,14 @@ function close(refocus) {
 new MutationObserver(() => { if (view) chatKey() === view.chat ? draw() : close() })
   .observe(document.getElementById('asstInner'), { childList: true });
 document.addEventListener('click', e => {
+  const fold = e.target.closest('[data-mem-fold]')?.dataset.memFold, bulk = e.target.closest('[data-mem-bulk]'), pick = e.target.closest('[data-mem-pick]');
+  if (view && fold) { if (!view.folds.delete(fold)) view.folds.add(fold);
+    // 展开后内容变长，窗口跟着长到平常的高度。
+    const box = document.getElementById('mdet'); draw();
+    if (innerWidth > 760 && box.offsetHeight < 600) { box.style.height = ''; box.style.top = Math.max(12, Math.min(box.offsetTop, innerHeight - box.offsetHeight - 12)) + 'px' }
+    return }
+  if (view && bulk) return void memBulk(bulk.dataset.memBulk);
+  if (view?.pick && pick) { if (!view.pick.delete(pick.dataset.memPick)) view.pick.add(pick.dataset.memPick); return draw() }
   const mark = e.target.closest('[data-mark]'), act = e.target.closest('[data-mem][data-op]'), doc = e.target.closest('#mdet [data-doc]');
   if (mark) open(mark.dataset.mark);
   else if (act) void memAct(act);

@@ -79,6 +79,32 @@ def test_distinct_support_and_corrections() -> None:
     assert decide(ITEM, Signals(recalled=10, used=1), NOW) is None
 
 
+def test_unused_outside_statements_from_a_chat_leave_after_a_month() -> None:
+    late = ITEM.created_at + timedelta(days=30)
+    noted = replace(
+        ITEM,
+        kind="result",
+        tier="tentative",
+        trust="untrusted",
+        episode_id=UUID(int=7),
+        provenance=origin("provider", "episode:test"),
+        last_used_at=None,
+        statement_at=None,
+        use_count=0,
+    )
+    assert decide(noted, Signals(), late) == "archive"
+    assert decide(noted, Signals(reverted="archive"), late) is None
+    for kept in (
+        replace(noted, use_count=1),
+        replace(noted, statement_at=late),
+        replace(noted, episode_id=None),
+        replace(noted, provenance=origin("import", "file:test")),
+        replace(noted, trust="internal"),
+        replace(noted, tier="confirmed"),
+    ):
+        assert decide(kept, Signals(), late) != "archive"
+
+
 def test_age_boundaries_and_manual_confirmation() -> None:
     item = replace(ITEM, created_at=NOW - 180 * DAY)
     assert decide(item, Signals(), NOW) == "archive"

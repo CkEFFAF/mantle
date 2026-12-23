@@ -35034,6 +35034,13 @@
             "title": "Id",
             "type": "string"
           },
+          "importance": {
+            "title": "Importance",
+            "type": "number"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MemoryKind"
+          },
           "memory_id": {
             "format": "uuid",
             "title": "Memory Id",
@@ -35050,6 +35057,12 @@
             "title": "Source",
             "type": "string"
           },
+          "status": {
+            "$ref": "#/components/schemas/MemoryStatus"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/MemoryTier"
+          },
           "undone": {
             "title": "Undone",
             "type": "boolean"
@@ -35063,6 +35076,10 @@
           "bot_id",
           "by_bot_id",
           "personal",
+          "kind",
+          "tier",
+          "importance",
+          "status",
           "undone",
           "created_at"
         ],

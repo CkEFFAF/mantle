@@ -46,7 +46,7 @@ HTTP：`GET /v1/memory?scope=&kind=&tier=&q=`、`POST /v1/memory/browse`（浏�
 
 晋级：被召回并在 3 次运行中使用且未被纠正，或从 2 个独立情节中抽取到同一陈述 → 升一级（至多 `observed`；`confirmed` 只来自用户）。降级与归档见 §4.3。
 
-写入器用证据中的用户原句校验 `confirmed`。比对时统一标点、空白和常见的「请记住」措辞。来自用户的可信证据若只支持模型推断，仍以 `observed` 保存。用户手动替换正文或确认提案后，以用户的来源标记为 `trusted` 和 `confirmed`，原证据保存在谱系中。读取时对当前用户判定为不可信的条目以 `tentative` 处理。新增的不可信条目以 `tentative` 的 `result` 保存，正文注明所引消息。
+写入器用证据中的用户原句校验 `confirmed`。比对时统一标点、空白和常见的「请记住」措辞。来自用户的可信证据若只支持模型推断，仍以 `observed` 保存。用户手动替换正文或确认提案后，以用户的来源标记为 `trusted` 和 `confirmed`，原证据保存在谱系中。读取时对当前用户判定为不可信的条目以 `tentative` 处理。新增的不可信条目以 `tentative` 的 `result` 保存，所引消息记在谱系中。提炼的取舍、用户原话与 30 天归档见 [0016 §8](../0016-conversation-memory.md)。
 
 **断言**：其他助手或外部页面的说法不是事实，存为 `tentative` 的 `result`，文本注明来源（“ChatGPT 建议……”“论文报告……”），`trust = untrusted`。
 

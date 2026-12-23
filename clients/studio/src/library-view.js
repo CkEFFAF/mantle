@@ -38,16 +38,25 @@ const draftRows = state => state.drafts?.length ? `<div class="kbh">${ic('bell',
 // state carries `box`; a decision taken from the chat without opening it has neither.
 const paint = state => state.box ? draftPaint(state) : state.alone ? undefined : libraryPaint();
 const shown = state => state.alone ? !state.box || state.box.isConnected : libraryCurrent(state);
+// The server is away for some seconds during a release: read again instead of calling the draft unreadable.
+async function reconnect(read,waiting) {
+  for (let left = 10; ; left--) {
+    try { return await read() } catch (e) { if (!left || !(e.offline || e.status>=502 && e.status<=504) || !waiting()) throw e }
+    await new Promise(done => setTimeout(done,2000));
+  }
+}
 async function openDraft(state,id) {
   const c = state.drafts?.find(x => x.id===id);
   if (!c) return;
   state.selected = 'draft:' + id; state.notice = ''; paint(state);
-  if (c.proposal) return;
+  if (c.proposal || c.reading) return;
+  c.reading = true; c.failed = false; paint(state);
   try {
-    const d = await API.get('/v1/research/candidates/' + id + '?scope=' + encodeURIComponent(state.scope)), p = d.proposal;
+    const d = await reconnect(() => API.get('/v1/research/candidates/' + id + '?scope=' + encodeURIComponent(state.scope)),() => { if (!shown(state)) return false; c.wait = true; paint(state); return true }), p = d.proposal;
     if (d.id!==id || ![p?.name,p?.text,p?.summary].every(v => typeof v==='string')) throw Error();
     Object.assign(c,{proposal:p,version:d.version,title:p.name,failed:false,created_at:d.created_at,bot_id:d.bot_id,note:d.status==='pending'?c.note:'这份草稿已经处理过了。',done:d.status!=='pending'});
   } catch { c.failed = true }
+  c.reading = c.wait = false;
   if (shown(state)) paint(state);
 }
 function draftView(state,c) {
@@ -63,7 +72,7 @@ function draftView(state,c) {
       <div><button class="btn primary sm2" ${off}>${c.busy==='back'?'正在退回…':`退回给 ${esc(name)}`}</button><button type="button" class="btn sm2" data-kb="back" data-id="${c.id}" ${off}>取消</button><span class="small muted">意见会发到原来的对话，改好后重新交给你看。</span></div></form>`:''}
     ${c.note?`<div class="xcta" role="alert">${esc(c.note)}</div>`:''}
     ${p?`<div class="small muted">${esc(p.summary)}</div><div class="xbody kbmd">${markdown(p.text,byCode(state))}</div>`:
-      c.failed?uiState('error','草稿没有读到',{action:`<button class="btn sm2" data-kb="draft" data-id="${c.id}">重试</button>`}):uiState('loading','正在读取草稿…',{lines:4})}</div>`;
+      c.failed?uiState('error','草稿没有读到',{action:`<button class="btn sm2" data-kb="draft" data-id="${c.id}">重试</button>`}):uiState('loading',c.wait?'暂时连不上，正在重新连接…':'正在读取草稿…',{lines:4})}</div>`;
 }
 const didDraft = {keep:'已存进研究库',drop:'已删掉草稿',back:'已退回，改好后会重新交给你看'};
 async function decideDraft(state,id,what) {

@@ -44,6 +44,16 @@ def _propose(item: MemoryItem, signals: Signals, now: datetime) -> Action | None
         return "demote"
     if signals.pending_question or item.tier == "confirmed":
         return None
+    # Something read elsewhere in a chat that nothing has needed for a month was not worth keeping.
+    if (
+        item.episode_id is not None
+        and item.tier == "tentative"
+        and item.use_count == 0
+        and item.provenance.get("kind") != "import"
+        and content_trust(item.trust, item.provenance, reader=item.owner.id) == "untrusted"
+        and last <= now - timedelta(days=30)
+    ):
+        return "archive"
     if last <= now - timedelta(days=180):
         return "archive"
     if item.status != "active":

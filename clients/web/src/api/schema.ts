@@ -21872,6 +21872,9 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** Importance */
+            importance: number;
+            kind: components["schemas"]["MemoryKind"];
             /**
              * Memory Id
              * Format: uuid
@@ -21882,6 +21885,8 @@ export interface components {
             personal: boolean;
             /** Source */
             source: string;
+            status: components["schemas"]["MemoryStatus"];
+            tier: components["schemas"]["MemoryTier"];
             /** Undone */
             undone: boolean;
         };

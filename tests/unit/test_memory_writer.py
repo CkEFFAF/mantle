@@ -143,7 +143,7 @@ def test_untrusted_content_stays_tentative_and_cannot_replace_the_current_memory
     reinforce = _proposal(action="reinforce", target_id=ITEM, text=None)
     added, reinforced = _decide(add, replace_old, reinforce, source=external)
     assert (added.scope_id, added.kind, added.tier) == (PROJECT, "result", "tentative")
-    assert added.proposal.text == f"Reported in message {MESSAGE}: {add.text}"
+    assert (added.proposal.text, added.trust) == (add.text, "untrusted")
     assert (reinforced.proposal.action, reinforced.tier, reinforced.target_version) == (
         "reinforce",
         "confirmed",
@@ -535,7 +535,7 @@ def test_quote_of_second_external_message_does_not_credit_the_first() -> None:
     raw = '{"edits":[{"action":"add","kind":"fact","messages":[1,2],"text":2,"confidence":1}]}'
     (proposal,) = parse_proposals(raw, (first, second))
     (decision,) = _with_two_messages(first, second, CURRENT, proposal)
-    assert decision.proposal.text == f"Reported in message {OTHER}: Message two"
+    assert (decision.proposal.text, decision.proposal.quoted_id) == ("Message two", OTHER)
     assert decision.proposal.evidence_ids == (MESSAGE, OTHER)
     assert decision.tier == "tentative"
 
@@ -672,3 +672,95 @@ def test_the_prompt_names_speakers_and_the_work_they_were_asked_for() -> None:
         (SOURCE,),
     )
     assert parsed.scope == "bot"
+
+
+# What a chat with an agent looks like: the whole episode read outside text (0016 §8).
+MIXED = replace(SUMMARY, trust="untrusted")
+RULE = "主文档只写实际路径。"
+
+
+def test_the_users_own_sentence_stays_theirs_beside_outside_text() -> None:
+    said = replace(SOURCE, text=f"@Claude 看过了。{RULE}要不要再查一遍？")
+    (kept,) = _decide(_proposal(kind="decision", text=RULE), source=said, episode=MIXED)
+    assert (kept.tier, kept.kind, kept.trust) == ("confirmed", "decision", "internal")
+    long = replace(said, text=said.text + "转贴的内容。" * 80)
+    other = replace(said, role="assistant", trust="untrusted")
+    for text, source in (
+        ("主文档要写实际路径", said),  # a paraphrase
+        ("只写实际路径", said),  # part of a sentence
+        ("要不要再查一遍", said),  # a question
+        (RULE, long),  # probably pasted
+        (RULE, other),
+    ):
+        (outside,) = _decide(_proposal(kind="decision", text=text), source=source, episode=MIXED)
+        assert (outside.tier, outside.kind) == ("tentative", "result")
+
+
+def test_the_users_own_words_ask_before_replacing_a_confirmed_rule() -> None:
+    said = replace(SOURCE, text=RULE)
+    change = _proposal(action="supersede", target_id=ITEM, text=RULE)
+    (question,) = _decide(change, source=said, episode=MIXED)
+    assert (question.disposition, question.tier) == ("ask", "confirmed")
+    assert not _decide(
+        _proposal(action="expire", target_id=ITEM, text=None), source=said, episode=MIXED
+    )
+
+
+def test_outside_text_is_merged_only_into_unverified_outside_text() -> None:
+    report = replace(
+        SOURCE, role="assistant", trust="untrusted", text="数据在 /home/SSG，共 385 间"
+    )
+    merge = _proposal(action="update", kind="result", target_id=ITEM, text=report.text)
+    note = replace(CURRENT, kind="result", tier="tentative", trust="untrusted")
+    (merged,) = _decide(merge, source=report, target=note, episode=MIXED)
+    assert (merged.proposal.action, merged.tier, merged.trust) == (
+        "update",
+        "tentative",
+        "untrusted",
+    )
+    for target in (
+        replace(note, tier="observed", trust="internal"),
+        replace(note, tier="tentative", trust="internal"),
+        replace(note, tier="confirmed", trust="trusted"),
+    ):
+        assert not _decide(merge, source=report, target=target, episode=MIXED)
+
+
+def test_an_episode_adds_a_few_of_its_most_important_statements() -> None:
+    report = replace(SOURCE, role="assistant", trust="untrusted", text="long report")
+    levels = (2, 1, 2, 3, 2, 2, 2, 3)
+    adds = [_proposal(kind="fact", text=f"fact {i}", importance=n) for i, n in enumerate(levels)]
+    kept = _decide(*adds, source=report, episode=MIXED)
+    assert [row.proposal.text for row in kept] == [f"fact {i}" for i in (0, 2, 3, 4, 7)]
+    trivial = _proposal(kind="decision", text=RULE, importance=1)
+    assert not _decide(trivial, source=replace(SOURCE, text=RULE))
+    # Asked to remember it, the writer's opinion does not count.
+    assert _decide(trivial, source=replace(SOURCE, text=f"请记住，{RULE}"))
+
+
+def test_adding_what_is_already_known_only_reinforces_it() -> None:
+    (again,) = _decide(
+        _proposal(kind="fact", text=f" {CURRENT.content}。 "), _proposal(text=CURRENT.content)
+    )
+    assert (again.proposal.action, again.proposal.target_id, again.kind) == (
+        "reinforce",
+        ITEM,
+        "preference",
+    )
+
+
+async def test_messages_that_already_taught_something_are_not_read_again() -> None:
+    episodes, memory = AsyncMock(spec=EpisodeStore), AsyncMock(spec=MemoryStore)
+    episodes.get.return_value = SUMMARY
+    episodes.evidence.return_value = (SOURCE,)
+    store = AsyncMock(spec=MemoryWriterStore)
+    store.read_elsewhere.return_value = frozenset({MESSAGE})
+    distill = AsyncMock()
+    writer = MemoryWriter(
+        episodes, memory, store, distill, FakeClock(AT), AsyncMock(return_value=None)
+    )
+    job = AsyncMock(spec=Job)
+    assert await writer.run(TenantContext(USER), job, EPISODE)
+    distill.assert_not_awaited()
+    commit = store.finish.await_args.args[1]
+    assert (commit.evidence, commit.decisions) == ((SOURCE,), ())
