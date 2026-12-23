@@ -186,8 +186,9 @@ def test_an_update_starts_the_next_client_and_other_commands_use_it(tmp_path: Pa
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
-@pytest.mark.parametrize("how", [signal.SIGTERM, signal.SIGKILL])
-def test_the_client_ends_with_its_parent(tmp_path: Path, how: signal.Signals) -> None:
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGKILL"])  # Windows has no SIGKILL to import.
+def test_the_client_ends_with_its_parent(tmp_path: Path, name: str) -> None:
+    how = getattr(signal, name)
     state, note = State(tmp_path), tmp_path / "pid"
     stub(state, NEW, f"open({str(note)!r}, 'w').write(str(os.getpid())); time.sleep(60)")
     state.write(active=NEW)

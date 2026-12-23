@@ -14,6 +14,10 @@ jobs:
   device:
     runs-on: windows-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [first, second]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,7 +33,9 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          uv run --locked pytest -q --tb=short --ignore=tests/test_idle.py 2>&1 | tee result.txt
+          # Two halves of the files side by side. The nightly run measures test_idle.py.
+          files=$(ls tests/test_*.py | grep -v test_idle | awk -v odd=${{ matrix.part == 'first' && 1 || 0 }} 'NR % 2 == odd')
+          uv run --locked pytest -q --tb=short --durations=5 $files 2>&1 | tee result.txt
       - name: Show what failed on the run's summary page
         if: failure()
         working-directory: device
