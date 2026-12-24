@@ -156,7 +156,17 @@ async def site(
                 )
         finally:
             with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
-                conn.execute("DELETE FROM admin.jobs WHERE owner_id=%s", (OWNER.user_id,))
+                for query in (
+                    "DELETE FROM admin.jobs WHERE owner_id=ANY(%s)",
+                    "DELETE FROM public.background_commands WHERE owner_id=ANY(%s)",
+                    "DELETE FROM public.messages WHERE owner_id=ANY(%s)",
+                    "DELETE FROM public.runs WHERE owner_id=ANY(%s)",
+                    "DELETE FROM public.tasks WHERE owner_id=ANY(%s)",
+                    "DELETE FROM public.conversations WHERE owner_id=ANY(%s)",
+                    "DELETE FROM public.bots WHERE owner_id=ANY(%s)",
+                    "DELETE FROM public.scopes WHERE owner_id=ANY(%s)",
+                ):
+                    conn.execute(query, ([OWNER.user_id, OTHER.user_id],))
 
 
 async def _task(site: Site) -> UUID:
