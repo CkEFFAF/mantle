@@ -284,7 +284,8 @@ async def test_preview_and_native_task_share_the_context_boundary(
             async with asyncio.timeout(10):
                 call = await calls.get()
                 assert call.messages[-1].content == "Nebula"
-                assert call.max_output_tokens == 2048 and call.run_id is not None
+                assert (call.max_output_tokens, call.minimum_context_tokens) == (4096, 16_384)
+                assert call.run_id is not None
                 prompt = "\n".join(message.content for message in call.messages)
                 assert f'<external source="memory:{VISIBLE}">' in prompt
                 assert "another project" not in prompt
