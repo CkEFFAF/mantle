@@ -189,6 +189,56 @@ async def test_a_part_done_for_another_bot_is_not_announced(made, status, announ
 
 
 @pytest.mark.parametrize(
+    ("whose", "status", "others", "announced"),
+    [
+        ("lead", "done", "running", False),
+        ("lead", "failed", "running", True),
+        ("lead", "done", None, True),
+        ("member", "done", "done", False),
+        ("member", "failed", "done", False),
+    ],
+)
+async def test_a_team_is_announced_once_when_the_lead_is_done(whose, status, others, announced):
+    clock = FakeClock()
+    store = InMemoryInboxStore(InMemoryEventLog(clock))
+    lead, member, chat = UUID(int=5), UUID(int=15), UUID(int=6)
+    team = {"team": [str(lead), str(member)]}
+
+    def task(key, bot, state, **made):
+        return SimpleNamespace(
+            id=UUID(int=key),
+            status=state,
+            waiting_on=None,
+            bot_id=bot,
+            conversation_id=chat,
+            parent_id=None,
+            created_at=clock.now() + timedelta(seconds=key),
+            updated_at=clock.now(),
+            created_by=team | made,
+        )
+
+    rows = [task(7, lead, status if whose == "lead" else "done", kind="user")]
+    if others:
+        made = {"source": "bot_handoff", "id": str(lead), "root": str(UUID(int=7))}
+        state = status if whose == "member" else others
+        rows.append(task(8, member, state, reply_task_id=str(UUID(int=9)), **made))
+    target = rows[-1 if whose == "member" else 0]
+    payload = {"source": "task", "target": str(target.id), "status": status, "event_id": 9}
+    job = SimpleNamespace(id=1, kind=DELIVER, owner_id=USER.user_id, payload=payload)
+    found = await Attention(store, clock, UUID7Source(clock)).consume(
+        USER,
+        job,
+        tasks=SimpleNamespace(
+            get=AsyncMock(return_value=target), list_tasks=AsyncMock(return_value=rows)
+        ),
+        bots=SimpleNamespace(get=AsyncMock(return_value=None)),
+        conversations=SimpleNamespace(),
+        access=SimpleNamespace(),
+    )
+    assert found is announced
+
+
+@pytest.mark.parametrize(
     ("status", "kind", "priority"),
     [("done", "review.redone", "normal"), ("failed", "review.redo_failed", "high")],
 )

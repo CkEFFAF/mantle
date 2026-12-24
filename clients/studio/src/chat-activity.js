@@ -65,7 +65,7 @@ const CSS = `
 `;
 export function mount({ LIVE, S, API, BOT, av, esc, ic, hhmm, textOf, msgHtml }) {
 const sheet = new CSSStyleSheet();
-sheet.replaceSync(CSS);
+sheet.replaceSync(CSS + TEAM_CSS);
 document.adoptedStyleSheets.push(sheet);
 const WAKE = { schedule: ['定时任务', 'clock'], event: ['事件唤醒', 'bolt'], reminder: ['自提醒', 'bell'], automation: ['自动化', 'repeat'] };
 const SWAP = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9h16l-4-4M20 15H4l4 4"/></svg>';
@@ -76,9 +76,10 @@ const cssId = id => window.CSS.escape(id);
 // 两份动态一起取；取不到时对话照常显示，只是没有标识。
 async function load(id) {
   const get = part => API.get(`/v1/conversations/${id}/${part}`).catch(() => []);
-  const [acts, mems, now] = await Promise.all([get('activity'), get('memories'), API.get(`/v1/conversations/${id}/work`).catch(() => null)]);
+  const [acts, mems, teams, now] = await Promise.all([get('activity'), get('memories'), get('teams'), API.get(`/v1/conversations/${id}/work`).catch(() => null)]);
+  team.set(id, teams);
   if (now) took(id, now); else { LOST.add(id); strip() }
-  return { acts, mems };
+  return { acts, mems, teams };
 }
 // 正在做的事（0017 §5）：输入框上方一行，写谁在做什么，可以停下，也可以另开一件事。
 // 你在它工作时说的话，在消息下面写明它看到了没有。
@@ -98,7 +99,7 @@ function took(id, rows) {
   return was !== JSON.stringify(rows);
 }
 // 跑了多久：每秒只改数字，不重画对话。
-const spent = from => { const s = Math.max(0, Math.round((Date.now() - Date.parse(from)) / 1000)), m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分` : m ? `${m} 分 ${s % 60} 秒` : `${s} 秒` };
+const spent = (from, to = Date.now()) => { const s = Math.max(0, Math.round((to - Date.parse(from)) / 1000)), m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分` : m ? `${m} 分 ${s % 60} 秒` : `${s} 秒` };
 const since = from => from ? `<time data-since="${esc(from)}"></time>` : '';
 // 做到哪了、大概什么时候好（0021）：分段是步骤，亮的是做完的，闪的是正在做的。
 const span = m => m >= 60 ? `${Math.floor(m / 60)} 小时${m % 60 ? ` ${m % 60} 分` : ''}` : `${m} 分钟`;
@@ -126,6 +127,8 @@ setInterval(() => { if (document.visibilityState === 'visible') tick() }, 1000);
 // 做完、没做完、被停下，都留一行，直到你说下一句话或关掉它。
 const END = { done: ['check', '做完了'], failed: ['x', '没有完成'], cancelled: ['x', '已停止'] };
 async function ended(id, w) {
+  // 一起做的事由卡片说明，不逐个报。
+  if (team.of(w)) return;
   const took = w.started_at && spent(w.started_at), task = await API.get('/v1/tasks/' + w.task_id).catch(() => null);
   if (!END[task?.status]) return;
   ENDED.set(id, [...(ENDED.get(id) || []).filter(x => x.bot_id !== w.bot_id), { ...w, status: task.status, took }].slice(-3));
@@ -139,16 +142,17 @@ function busy(r) {
 }
 const sent = m => `<small class="cvsent" role="status">${HEARD.get(m.id) ? '已送达' : '等这一步做完'}</small>`;
 function strip() {
-  const id = chatNow(), rows = (WORK.get(id) || []).filter(w => LIVE.keyOf[w.bot_id] && (w.status !== 'waiting' || w.waiting_on === 'device')), form = document.getElementById('composer');
-  const over = (ENDED.get(id) || []).filter(x => !rows.some(w => w.bot_id === x.bot_id));
+  const id = chatNow(), all = (WORK.get(id) || []).filter(w => LIVE.keyOf[w.bot_id] && (w.status !== 'waiting' || w.waiting_on === 'device')), rows = all.filter(w => !team.of(w)), teams = team.list(id).filter(t => team.live(t) && team.shown(t)), form = document.getElementById('composer');
+  team.choice();
+  const over = (ENDED.get(id) || []).filter(x => !all.some(w => w.bot_id === x.bot_id));
   let box = document.getElementById('askWork');
-  if (!box) { if (!rows.length && !over.length || !form) return; box = Object.assign(document.createElement('div'), { id: 'askWork' }); box.setAttribute('role', 'region'); box.setAttribute('aria-label', '正在做'); form.before(box) }
-  const html = rows.slice(0, 3).map(w => `<div><i class="${w.status === 'running' ? 'spin' : 'wait'}"></i><p title="${esc(w.title)}">${esc(nameOf(w.bot_id))} ${w.status === 'running' ? '正在做' : w.status === 'queued' ? '排队中' : '等设备上线'} <small data-work="${esc(w.title)}" data-by="${LIVE.keyOf[w.bot_id]}" data-bare>${esc(w.title)}</small></p>${w.status === 'running' ? since(w.started_at) : ''}${
+  if (!box) { if (!rows.length && !over.length && !teams.length || !form) return; box = Object.assign(document.createElement('div'), { id: 'askWork' }); box.setAttribute('role', 'region'); box.setAttribute('aria-label', '正在做'); form.before(box) }
+  const html = teams.slice(-2).map(team.strip).join('') + rows.slice(0, 3).map(w => `<div><i class="${w.status === 'running' ? 'spin' : 'wait'}"></i><p title="${esc(w.title)}">${esc(nameOf(w.bot_id))} ${w.status === 'running' ? '正在做' : w.status === 'queued' ? '排队中' : '等设备上线'} <small data-work="${esc(w.title)}" data-by="${LIVE.keyOf[w.bot_id]}" data-bare>${esc(w.title)}</small></p>${w.status === 'running' ? since(w.started_at) : ''}${
     w.status === 'running' && w.run_id ? `<button type="button" class="btn sm2" data-work-stop="${esc(w.run_id)}"${STOPPING.has(w.run_id) ? ' disabled' : ''}>${STOPPING.has(w.run_id) ? '正在停…' : '停止'}</button>` : ''}</div>${w.status === 'queued' ? '' : progress(w)}`).join('')
     + over.map(x => `<div><span class="end${x.status === 'done' ? '' : ' bad'}">${ic(END[x.status][0], 15, 2.5)}</span><p title="${esc(x.title)}">${esc(nameOf(x.bot_id))} ${END[x.status][1]}${x.took ? `，用时 ${x.took}` : ''} <small>${esc(x.title)}</small></p><button type="button" class="iconbtn sm" data-work-seen="${esc(x.task_id)}" aria-label="知道了">${ic('x', 13)}</button></div>`).join('')
-    + (LOST.has(id) && rows.length ? '<div><p><small>暂时连不上，状态可能不是最新的，正在重试</small></p></div>' : '')
-    + (rows.length ? `<div><p><small>${rows.length > 3 ? `还有 ${rows.length - 3} 件。` : ''}${APART.has(id) ? '下一条消息会单独开始，不影响正在做的事' : '直接说话，会加进正在做的事'}</small></p><button type="button" class="apart" data-work-apart aria-pressed="${APART.has(id)}">${ic('plus', 12)}另开一件事</button></div>` : '');
-  box.hidden = !rows.length && !over.length; box.classList.toggle('rest', !rows.some(w => w.status === 'running')); box.classList.toggle('lost', LOST.has(id));
+    + (LOST.has(id) && (rows.length || teams.length) ? '<div><p><small>暂时连不上，状态可能不是最新的，正在重试</small></p></div>' : '')
+    + (rows.length || teams.length ? `<div><p><small>${rows.length > 3 ? `还有 ${rows.length - 3} 件。` : ''}${APART.has(id) ? '下一条消息会单独开始，不影响正在做的事' : teams.length ? `直接说话，由 ${esc(nameOf(teams.at(-1).lead))} 转达` : '直接说话，会加进正在做的事'}</small></p><button type="button" class="apart" data-work-apart aria-pressed="${APART.has(id)}">${ic('plus', 12)}另开一件事</button></div>` : '');
+  box.hidden = !rows.length && !over.length && !teams.length; box.classList.toggle('rest', !teams.length && !rows.some(w => w.status === 'running')); box.classList.toggle('lost', LOST.has(id));
   if (box.dataset.html !== html) {
     const at = box.contains(document.activeElement) && document.activeElement, held = at && (at.matches('[data-work-apart]') ? '[data-work-apart]' : at.dataset.workSteps && `[data-work-steps="${cssId(at.dataset.workSteps)}"]`);
     box.innerHTML = html; box.dataset.html = html;
@@ -156,16 +160,17 @@ function strip() {
     tick();
   }
   clearTimeout(workTimer);
-  if (rows.length) workTimer = setTimeout(async () => {
+  if (all.length || teams.length) workTimer = setTimeout(async () => {
     if (id !== chatNow() || document.visibilityState !== 'visible') return void (workTimer = setTimeout(strip, 2500));
     const now = await API.get(`/v1/conversations/${id}/work`).catch(() => null);
     // 状态变了，对话里多半也有新内容。
-    if (now ? took(id, now) : (LOST.add(id), strip(), false)) LIVE.reload?.();
+    // 大家刚交回、牵头的还没被叫醒时，没有在做的事，但还没完。
+    if (now ? took(id, now) || !now.length && team.openHere(id) : (LOST.add(id), strip(), false)) LIVE.reload?.();
   }, 2500);
 }
 // 发送时取走「另开一件事」；发出后恢复。
-const apart = id => APART.has(id) ? { new_topic: true } : {};
-const sentOff = id => { APART.delete(id); ENDED.delete(id); strip() };
+const apart = id => ({ ...(APART.has(id) ? { new_topic: true } : {}), ...team.outgoing() });
+const sentOff = id => { APART.delete(id); ENDED.delete(id); team.sent(id); strip() };
 document.addEventListener('click', async e => {
   const stop = e.target.closest('[data-work-stop]');
   if (e.target.closest('[data-work-apart]')) { const id = chatNow(); if (!APART.delete(id)) APART.add(id); strip(); if (APART.has(id)) document.getElementById('ask')?.focus() }
@@ -180,7 +185,7 @@ document.addEventListener('click', async e => {
 });
 const pairOf = a => [a.from_bot_id, a.bot_id].sort().join('|');
 // 一条标识 { id, key, tasks: [{ a, log }] } 或 { id, key, mems }；key 相同且紧挨着的合并。
-function chatItems(rows, { acts, mems }, show) {
+function chatItems(rows, { acts, mems, teams = [] }, show) {
   const tasks = new Map(), asked = new Map(), found = [];
   const since = rows.length >= 40 ? Date.parse(rows[0].created_at) : 0;
   const add = (at, item) => { if (Date.parse(at) >= since) found.push({ at: Date.parse(at), item }) };
@@ -191,6 +196,18 @@ function chatItems(rows, { acts, mems }, show) {
     tasks.set(a.task_id, entry);
     if (a.kind === 'handoff') add(a.created_at, { mark: { id: a.task_id, key: 'chat:' + pairOf(a), tasks: [entry] } });
   }
+  // 分工合作：各部分收进一张卡，原文仍可点开；成员替这部分做的后续也算在它名下。
+  const inTeam = new Set();
+  for (const t of teams.filter(team.shown)) {
+    const marks = t.parts.map(p => {
+      const a = { kind: 'handoff', detail: p.title, created_at: p.started_at, ...tasks.get(p.task_id)?.a, task_id: p.task_id, bot_id: p.bot_id, from_bot_id: p.from_bot_id, title: p.title, status: p.status, waiting_on: p.waiting_on };
+      const entry = { a, log: [] };
+      for (const id of p.task_ids) { tasks.set(id, entry); inTeam.add(id) }
+      return { id: p.task_id, key: 'chat:' + pairOf(a), tasks: [entry] };
+    });
+    if (Date.parse(t.updated_at) >= since) found.push({ at: Math.max(Date.parse(t.created_at) + 1, since), item: { wake: 1, team: t, marks } });
+  }
+  for (const [i, f] of [...found.entries()].reverse()) if (f.item.mark?.tasks && inTeam.has(f.item.mark.id)) found.splice(i, 1);
   for (const m of mems) add(m.created_at, { mark: { id: m.id, key: 'mem:' + (m.by_bot_id || m.bot_id || m.personal), mems: [m] } });
   for (const m of rows) {
     if (m.author_kind === 'bot' && m.author_name) NAMES.set(m.author_id, m.author_name);
@@ -223,7 +240,7 @@ function chatItems(rows, { acts, mems }, show) {
   const items = [];
   for (const { item } of found.sort((x, y) => x.at - y.at)) {
     if (!item.mark) { items.push(item); continue }
-    if (!items.at(-1)?.wake) items.push({ wake: 1, marks: [] });
+    if (!items.at(-1)?.wake || items.at(-1).team) items.push({ wake: 1, marks: [] });
     const marks = items.at(-1).marks, same = marks.find(k => k.key === item.mark.key);
     if (same) for (const part of ['tasks', 'mems', 'asks']) same[part]?.push(...item.mark[part]);
     else marks.push(item.mark);
@@ -269,7 +286,8 @@ const whyHtml = a => `<button type="button" class="wk" data-mark="${esc(a.task_i
 // 小头像点了也是打开这一条，不是 Bot 设置。
 const small = id => LIVE.keyOf[id] ? av(LIVE.keyOf[id], 1).replace(/ data-studio-bot="[^"]*"/, '') : `<span class="av gray sm">${LIVE.face()}</span>`;
 // 平时不写状态，只有要你处理或没做完时才提示。
-function wakeHtml({ marks }) {
+function wakeHtml({ marks, team: whole }) {
+  if (whole) return team.card(whole);
   if (!LIVE.plain && marks.some(k => k.asks)) LIVE.chat?.needAsks();
   return `<div class="marks">${marks.map(k => {
     if (k.asks) {
@@ -286,6 +304,7 @@ function wakeHtml({ marks }) {
   }).join('')}</div>`;
 }
 
+const team = mountTeams({ LIVE, S, API, esc, ic, small, nameOf, far, since, spent, tick, chatNow, redraw: strip });
 const SAID = new Map();  // 已加载的消息 id → [谁, 原文]，给记忆注明出处
 const MEM = new Map();   // 谱系 id → { item, edit, busy, gone, err }
 const MEM_KIND = { profile: '个人情况', preference: '偏好', decision: '决定', fact: '事实', procedure: '做法', todo: '待办', result: '结果' };
@@ -518,5 +537,5 @@ document.addEventListener('keydown', e => {
   e.preventDefault(); e.stopPropagation(); close(true);
 }, true);
 
-return { load, chatItems, wakeHtml, whyHtml, open, strip, busy, apart, sentOff };
+return { load, chatItems, wakeHtml, whyHtml, open, strip, busy, apart, sentOff, named: team.choice };
 }

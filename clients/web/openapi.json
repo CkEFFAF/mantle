@@ -5449,6 +5449,18 @@
             "title": "Task Id",
             "type": "string"
           },
+          "team": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team"
+          },
           "title": {
             "title": "Title",
             "type": "string"
@@ -25302,6 +25314,17 @@
               }
             ],
             "title": "Thread Id"
+          },
+          "together": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Together"
           }
         },
         "required": [
@@ -31715,6 +31738,274 @@
           "status"
         ],
         "title": "TaskSummary",
+        "type": "object"
+      },
+      "TeamPartReply": {
+        "properties": {
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "from_bot_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Bot Id"
+          },
+          "held_up": {
+            "title": "Held Up",
+            "type": "boolean"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/mantle__gateway__routes__tasks__ProgressReply"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "task_id": {
+            "format": "uuid",
+            "title": "Task Id",
+            "type": "string"
+          },
+          "task_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Task Ids",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "waiting_on": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WaitingOn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "task_id",
+          "bot_id",
+          "from_bot_id",
+          "title",
+          "status",
+          "waiting_on",
+          "held_up",
+          "run_id",
+          "started_at",
+          "ended_at",
+          "task_ids"
+        ],
+        "title": "TeamPartReply",
+        "type": "object"
+      },
+      "TeamReply": {
+        "description": "Several bots on one request: the card in the chat (0022 §5).",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "follows": {
+            "title": "Follows",
+            "type": "boolean"
+          },
+          "lead": {
+            "format": "uuid",
+            "title": "Lead",
+            "type": "string"
+          },
+          "lead_report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/mantle__gateway__routes__tasks__ProgressReply"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lead_status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "lead_task_id": {
+            "format": "uuid",
+            "title": "Lead Task Id",
+            "type": "string"
+          },
+          "lead_waiting_on": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WaitingOn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "leading": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Leading",
+            "type": "array"
+          },
+          "members": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "message_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Id"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/TeamPartReply"
+            },
+            "title": "Parts",
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/components/schemas/TeamState"
+          },
+          "task_id": {
+            "format": "uuid",
+            "title": "Task Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/TeamUsageReply"
+          }
+        },
+        "required": [
+          "task_id",
+          "lead",
+          "members",
+          "title",
+          "message_id",
+          "follows",
+          "state",
+          "leading",
+          "lead_task_id",
+          "lead_status",
+          "lead_waiting_on",
+          "lead_report",
+          "created_at",
+          "updated_at",
+          "parts",
+          "usage"
+        ],
+        "title": "TeamReply",
+        "type": "object"
+      },
+      "TeamState": {
+        "enum": [
+          "splitting",
+          "working",
+          "merging",
+          "done",
+          "stopped",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "TeamUsageReply": {
+        "properties": {
+          "cost": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Cost",
+            "type": "object"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tokens",
+          "requests",
+          "cost"
+        ],
+        "title": "TeamUsageReply",
         "type": "object"
       },
       "Template": {
@@ -41156,6 +41447,18 @@
           },
           "status": {
             "$ref": "#/components/schemas/TaskStatus"
+          },
+          "team": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team"
           },
           "title": {
             "title": "Title",
@@ -51705,6 +52008,105 @@
           }
         },
         "summary": "Request Summary",
+        "tags": [
+          "conversations"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/conversations/{conversation_id}/teams": {
+      "get": {
+        "description": "Work that several bots did together, oldest first. Browser sessions only.",
+        "operationId": "list_teams_v1_conversations__conversation_id__teams_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TeamReply"
+                  },
+                  "title": "Response List Teams V1 Conversations  Conversation Id  Teams Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation or message unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The conversation changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid conversation or message"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation storage unavailable"
+          }
+        },
+        "summary": "List Teams",
         "tags": [
           "conversations"
         ],
@@ -105423,6 +105825,94 @@
           "tasks"
         ],
         "x-mantle-grant": "tasks.read",
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/tasks/{task_id}/team/stop": {
+      "post": {
+        "description": "Stop everyone who works on the request that this task started. Nobody is woken to merge.",
+        "operationId": "stop_team_v1_tasks__task_id__team_stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Task or run unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The task changed or cannot make that move"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid task"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Task storage unavailable"
+          }
+        },
+        "summary": "Stop Team",
+        "tags": [
+          "tasks"
+        ],
         "x-mantle-idempotent": false
       }
     },

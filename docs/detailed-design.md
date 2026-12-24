@@ -535,7 +535,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `comment.suggest` | interactive | 用户在协同文档或当前资料库文本上明确指定机器人。只传引用、前后各 32 字符内的上下文及提问，按根评论去重 | M4 |
 | `office.convert_pdf` | background | 首次请求预览时按文件版本去重，可在未启用 Collabora 时独立运行 | M4 |
 | `attention.digest` | background | 早间与离开后返回 | M5 |
-| `handoff.finished` | interactive | 要求回报的 Bot 交接任务完成或失败时同事务入队，唤醒发起方（[0015](specs/0015-group-collaboration.md)） | M8 |
+| `handoff.finished` | interactive | 要求回报的 Bot 交接任务完成或失败时同事务入队，唤醒发起方（[0015](specs/0015-group-collaboration.md)）；分工合作中取消、等设备或等额度时也入队，由牵头的汇总一次（[0022](specs/0022-teamwork.md)） | M8 |
 | `trigger.tick` | interactive | 后台进程选主，空闲时每 0.5 s 查到期索引，允许误差 5 s | M5 |
 | `workflow.wake` | interactive | 对应运行修订的 `wake_at`，包含最早的节点等待或全局停止检查 | M5-04 |
 | `workflow.exhausted` | interactive | 领导锁 12 下回收已耗尽重试的唤醒，换新作业 ID 并清理对应修订 | M5-04 |

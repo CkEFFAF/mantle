@@ -20,6 +20,8 @@ from .tasks_protocol import (
     ACTIVE_RUN,
     PENDING_ACTION,
     RUN_LEASE_SECONDS,
+    TEAM,
+    TEAM_STOPPED,
     TRANSITIONS,
     ChatWork,
     Run,
@@ -258,6 +260,22 @@ class InMemoryTaskStore:
             unit.undo.append(lambda: self._runs.__setitem__(active.id, (ctx.user_id, active)))
             if run.status not in ACTIVE_RUN:
                 await self._events.append(ctx, run_event(ctx, run, "run.ended"), uow=unit)
+        return task
+
+    async def stop_team(self, ctx: TenantContext, root_id: UUID, now: datetime) -> Task:
+        async with self._work(ctx, None) as unit:
+            current = self._mine(ctx, root_id)
+            if current is None or TEAM not in current.created_by:
+                raise TaskNotFound
+            task = replace(
+                current,
+                created_by={**current.created_by, TEAM_STOPPED: True},
+                version=current.version + 1,
+                updated_at=now,
+            )
+            await self._events.append(ctx, task_event(ctx, task, "task.updated"), uow=unit)
+            self._tasks[root_id] = (ctx.user_id, task)
+            unit.undo.append(lambda: self._tasks.__setitem__(root_id, (ctx.user_id, current)))
         return task
 
     async def start_next(

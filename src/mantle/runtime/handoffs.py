@@ -23,12 +23,22 @@ from mantle.substrate.tasks_protocol import (
     CONTINUES,
     HANDOFF_REPLY_SOURCE,
     HANDOFF_SOURCE,
+    REPLY_ID,
+    TEAM,
     TERMINAL,
     Task,
     TaskDraft,
     TaskFilter,
     TaskNotFound,
     TaskStore,
+)
+from mantle.substrate.teams_protocol import (
+    LATE,
+    LATE_ID,
+    RESULTS,
+    Team,
+    team_members,
+    team_of,
 )
 
 from .followups import latest_of_topic
@@ -170,7 +180,10 @@ def build_handoff_tool(
                 "Too many handoffs came from one request. Tell the user where it stands."
             )
         tainted = call.trust == "untrusted" or bool(call.tainted_by)
-        report = args.get("report_back", True) is not False
+        team = team_members(task)
+        leads = bool(team) and team[0] == call.bot.id
+        # The lead of a team merges, so it hears about every part.
+        report = leads or args.get("report_back", True) is not False
         trust: TrustLevel = "untrusted" if tainted else "internal"
         key = ids()
         # Work handed back to the same bot within one request is the same piece of work.
@@ -191,7 +204,9 @@ def build_handoff_tool(
                         "root": root,
                         "from_task": str(task.id),
                         CONTINUES: None if done is None else str(done.id),
-                        **({"reply_task_id": str(ids())} if report else {}),
+                        **({REPLY_ID: str(ids())} if report else {}),
+                        **({TEAM: [str(member) for member in team]} if team else {}),
+                        **({LATE_ID: str(ids())} if leads else {}),
                     },
                     description,
                     scope_id=task.scope_id,
@@ -207,7 +222,10 @@ def build_handoff_tool(
         return ToolResult(
             f"Handed to {target.name}. "
             + (
-                "You will be woken with the result; do not wait or redo it."
+                "You will be woken once, with every result, when all parts are handed back. Hand "
+                "out the other parts that can start now, do your own, then stop."
+                if leads
+                else "You will be woken with the result; do not wait or redo it."
                 if report
                 else "The result will not come back to you."
             )
@@ -337,23 +355,26 @@ class HandoffReplies:
 
     async def deliver(self, ctx: TenantContext, task_id: UUID) -> bool:
         task = await self.tasks.get(ctx, task_id)
-        if (
-            task is None
-            or task.created_by.get("source") != HANDOFF_SOURCE
-            or task.status not in ("done", "failed")
-            or task.conversation_id is None
-        ):
+        if task is None or task.conversation_id is None:
             return False
-        try:
-            reply = UUID(str(task.created_by.get("reply_task_id")))
-            sender = UUID(str(task.created_by.get("id")))
-        except ValueError:
+        if not team_members(task):
+            return await self._one(ctx, task)
+        rows = await self.tasks.list_tasks(
+            ctx, TaskFilter(conversation_id=task.conversation_id), limit=200
+        )
+        team = team_of(rows, task)
+        if team is None or team.stopped:
             return False
-        if await self.tasks.get(ctx, reply) is not None:
-            return False
-        chat = await self.conversations.get(ctx, task.conversation_id)
-        bot = await self.bots.get(ctx, sender)
-        worker = await self.bots.get(ctx, task.bot_id)
+        if task.created_by.get("id") != str(team.lead) and await self._one(ctx, task):
+            return True
+        return await self._together(ctx, team)
+
+    async def _listening(
+        self, ctx: TenantContext, conversation_id: UUID, bot_id: UUID
+    ) -> tuple[Conversation, Bot] | None:
+        """The chat and the bot, if it can still be woken there."""
+        chat = await self.conversations.get(ctx, conversation_id)
+        bot = await self.bots.get(ctx, bot_id)
         if (
             chat is None
             or chat.archived_at is not None
@@ -361,7 +382,115 @@ class HandoffReplies:
             or bot.status != "active"
             or bot.id not in chat.bot_ids
         ):
+            return None
+        return chat, bot
+
+    async def _together(self, ctx: TenantContext, team: Team) -> bool:
+        """Wake the lead of a team once, when nobody is at work any more (0022 §3)."""
+        chat_id, now = team.root.conversation_id, self.clock.now()
+        assert chat_id is not None
+        held = {t.id for t in team.held_up(now)}
+        if any(t.id not in held for t in team.active):
             return False
+        for owed in team.owed():
+            asker = UUID(str(owed.created_by["id"]))
+            if await self._listening(ctx, chat_id, asker) is not None:
+                return False  # Its own job wakes that member first.
+        back, late = team.back(), team.newly_late(now)
+        found = await self._listening(ctx, chat_id, team.lead)
+        if not (back or late) or found is None:
+            return False
+        first, key = (back[0], REPLY_ID) if back else (late[0], LATE_ID)
+        wake = UUID(str(first.created_by[key]))
+        if await self.tasks.get(ctx, wake) is not None:
+            return False
+        await self._wake(ctx, team, found, wake, back, late)
+        return True
+
+    async def _wake(
+        self,
+        ctx: TenantContext,
+        team: Team,
+        to: tuple[Conversation, Bot],
+        key: UUID,
+        back: tuple[Task, ...],
+        late: tuple[Task, ...],
+    ) -> None:
+        chat, lead = to
+        names: dict[UUID, str] = {b.id: b.name for b in await _members(self.bots, ctx, chat)}
+        lines = [f"大家都交回了。用户的要求：{team.root.title}"]
+        if late:
+            lines = [f"能交回的都交回了，还有人卡住。用户的要求：{team.root.title}"]
+        documents: list[tuple[UUID, str, str]] = []
+        trust: TrustLevel = "untrusted" if team.root.untrusted_handoff else "internal"
+        for part in back:
+            name = names.get(part.bot_id, "对方")
+            newest = team.result_of(part)
+            text, how = await self._result(ctx, newest)
+            result, attached = _pack(
+                text[:MAX_DOCUMENT_CHARS], f"{name} 的结果"[:200], (), self.ids
+            )
+            documents += attached
+            trust = "untrusted" if how == "untrusted" else trust
+            outcome = {"done": "已完成", "cancelled": "被用户停止"}.get(newest.status, "没有完成")
+            lines += ["", f"## {name}：{part.title}（{outcome}）", result]
+        for part in late:
+            stuck = next(t for t in team.held_up(self.clock.now()) if team.part_of(t) == part)
+            why = "设备离线" if stuck.waiting_on == "device" else "额度用完"
+            lines += [
+                "",
+                f"## {names.get(part.bot_id, '对方')}：{part.title}（{why}，还没做完）",
+                "恢复后会接着做，做完再告诉你。",
+            ]
+        lines += ["", "核对、合并，给用户一份完整结果。"]
+        if late:
+            lines[-1] = "先决定：换人做、自己补上，还是说明缺什么。然后给用户目前能给的结果。"
+        parent = (back or late)[0]
+        draft = TaskDraft(
+            key,
+            lead.id,
+            f"汇总：{team.root.title}"[:200],
+            {
+                "kind": "bot",
+                "id": str(parent.bot_id),
+                "source": HANDOFF_REPLY_SOURCE,
+                "trust": trust,
+                "root": str(team.root.id),
+                "from_task": str(parent.id),
+                CONTINUES: str(team.leading[-1].id),
+                TEAM: [str(member) for member in team_members(team.root)],
+                RESULTS: [str(part.id) for part in back],
+                LATE: [str(part.id) for part in late],
+            },
+            "\n".join(lines),
+            scope_id=team.root.scope_id,
+            conversation_id=chat.id,
+            parent_id=parent.id,
+        )
+        async with self.transaction(ctx) as work:
+            await self.tasks.create(ctx, draft, self.clock.now(), work=work)
+            await _attach(self.documents, ctx, key, documents, trust, self.clock, work)
+
+    async def _one(self, ctx: TenantContext, task: Task) -> bool:
+        """Bring one result back to whoever asked for it."""
+        if (
+            task.created_by.get("source") != HANDOFF_SOURCE
+            or task.status not in ("done", "failed")
+            or task.conversation_id is None
+        ):
+            return False
+        try:
+            reply = UUID(str(task.created_by.get(REPLY_ID)))
+            sender = UUID(str(task.created_by.get("id")))
+        except ValueError:
+            return False
+        if await self.tasks.get(ctx, reply) is not None:
+            return False
+        found = await self._listening(ctx, task.conversation_id, sender)
+        if found is None:
+            return False
+        chat, bot = found
+        worker = await self.bots.get(ctx, task.bot_id)
         text, trust = await self._result(ctx, task)
         name = worker.name if worker is not None else "对方"
         origin = None if task.parent_id is None else await self.tasks.get(ctx, task.parent_id)
@@ -391,6 +520,7 @@ class HandoffReplies:
                 "root": str(task.created_by.get("root") or task.id),
                 "from_task": str(task.id),
                 CONTINUES: None if topic is None else str(topic.id),
+                **({TEAM: task.created_by[TEAM]} if TEAM in task.created_by else {}),
             },
             "\n".join(lines),
             scope_id=task.scope_id,

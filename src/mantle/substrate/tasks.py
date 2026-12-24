@@ -31,7 +31,10 @@ from .tasks_protocol import (
     DEVICE_RECHECK,
     HANDOFF_FINISHED,
     PENDING_ACTION,
+    REPLY_ID,
     RUN_LEASE_SECONDS,
+    TEAM,
+    TERMINAL,
     TRANSITIONS,
     ChatWork,
     InvalidTask,
@@ -55,6 +58,7 @@ from .tasks_protocol import (
     task_event,
     wake_checkpoint,
 )
+from .teams_protocol import HELD_UP, LATE_AFTER
 from .wake import snapshot
 from .wake_protocol import WakeFacts, WakePacket
 
@@ -87,6 +91,12 @@ _UPDATE = f"""
     UPDATE public.tasks SET title = $3, description = $4, priority = $5, progress = $6,
       version = version + 1, updated_at = $7
     WHERE id = $1 AND version = $2
+    RETURNING {_TASK}
+"""
+_STOP_TEAM = f"""
+    UPDATE public.tasks SET created_by = created_by || '{{"team_stopped": true}}'::jsonb,
+      version = version + 1, updated_at = $2
+    WHERE id = $1 AND kind = 'regular' AND created_by ? 'team'
     RETURNING {_TASK}
 """
 _VERSION = "SELECT version FROM public.tasks WHERE id = $1"
@@ -457,13 +467,30 @@ class PostgresTaskStore:
                     waiting_on=task.waiting_on,
                     transition_version=task.version,
                 )
-            if task.status in ("done", "failed") and "reply_task_id" in task.created_by:
+            in_team = TEAM in task.created_by
+            if (task.status in ("done", "failed") and REPLY_ID in task.created_by) or (
+                in_team and task.status in TERMINAL
+            ):
                 await PostgresJobQueue(self._database).enqueue(
                     JobDraft(
                         "interactive",
                         HANDOFF_FINISHED,
                         now,
                         f"{HANDOFF_FINISHED}:{task.id}",
+                        ctx.user_id,
+                        {"task_id": str(task.id)},
+                    ),
+                    now,
+                    work=unit,
+                )
+            if in_team and task.waiting_on in HELD_UP:
+                # The others may be done long before the device is back.
+                await PostgresJobQueue(self._database).enqueue(
+                    JobDraft(
+                        "interactive",
+                        HANDOFF_FINISHED,
+                        now + LATE_AFTER,
+                        f"handoff.late:{task.id}:{task.version}",
                         ctx.user_id,
                         {"task_id": str(task.id)},
                     ),
@@ -530,6 +557,17 @@ class PostgresTaskStore:
                                 draft, run_after=now + timedelta(seconds=EPISODE_IDLE_SECONDS)
                             )
                         await self._episode_jobs.enqueue(draft, now, work=unit)
+            return task
+
+    @tenant_query
+    async def stop_team(self, ctx: TenantContext, root_id: UUID, now: datetime) -> Task:
+        async with self._database.unit_of_work(ctx, None) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            row = await conn.fetchrow(_STOP_TEAM, root_id, now)
+            if row is None:
+                raise TaskNotFound
+            task = _task(row)
+            await self._events.append(ctx, task_event(ctx, task, "task.updated"), uow=unit)
             return task
 
     @tenant_query

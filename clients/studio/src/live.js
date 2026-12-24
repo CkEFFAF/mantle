@@ -124,7 +124,7 @@ function taskRows(tasks) {
   S.tasks = tasks.filter(t => ['running', 'queued', 'waiting', 'paused'].includes(t.status)).map(t => ({
     id: t.id, conv: t.conversation_id, you: t.status === 'waiting' && ['user', 'approval'].includes(t.waiting_on), ask: t.status === 'waiting' && t.waiting_on === 'user',
     by: LIVE.keyOf[t.bot_id] || 'g', ws: spaceOfScope(t.scope_id), title: t.title,
-    st: ({ running: '运行中', queued: '排队', waiting: { user: '等你回答', approval: '等你批准' }[t.waiting_on] || '等待', paused: '已暂停' })[t.status], why: t.status === 'waiting' && t.waiting_reason?.trim().split('\n')[0] || '', run: t.status === 'running', at: t.created_at, report: t.report,
+    st: ({ running: '运行中', queued: '排队', waiting: { user: '等你回答', approval: '等你批准' }[t.waiting_on] || '等待', paused: '已暂停' })[t.status], why: t.status === 'waiting' && t.waiting_reason?.trim().split('\n')[0] || '', run: t.status === 'running', at: t.created_at, report: t.report, team: t.team,
   }));
   const at = {};
   for (const t of tasks) {

@@ -33,6 +33,7 @@ from mantle.substrate.tasks_protocol import (
     TaskStore,
     Transition,
 )
+from mantle.substrate.teams_protocol import LATE_AFTER
 
 ALICE = TenantContext(UUID(int=3101))
 BOB = TenantContext(UUID(int=3102))
@@ -650,3 +651,50 @@ async def test_finished_handoff_queues_one_durable_reply(
         conn.execute(f"DELETE {query}", (ALICE.user_id,))
     # Cancelling is the user's decision, so nobody is woken to carry on.
     assert {row[0] for row in rows} == {str(ids["done"]), str(ids["failed"])}
+
+
+async def test_only_a_teams_first_task_can_be_marked_stopped(world: World) -> None:
+    bot = await world.bot(ALICE, "lead")
+    team, plain = world.id(), await world.task(ALICE, bot, "plain")
+    created = {**CREATOR, "team": [str(bot)]}
+    await world.tasks.create(ALICE, TaskDraft(team, bot, "team", created), world.clock.now())
+    for ctx, key in ((BOB, team), (ALICE, plain), (ALICE, world.id())):
+        with pytest.raises(TaskNotFound):
+            await world.tasks.stop_team(ctx, key, world.clock.now())
+    stopped = await world.tasks.stop_team(ALICE, team, world.clock.now())
+    assert stopped.created_by == {**created, "team_stopped": True} and stopped.version == 2
+    kept = await world.tasks.get(ALICE, team)
+    assert kept is not None and kept.created_by == stopped.created_by
+
+
+@pytest.mark.integration
+async def test_every_end_and_every_long_wait_in_a_team_queues_a_look(
+    task_db: Database, migrated_database: DatabaseUrls
+) -> None:
+    clock = FakeClock(SystemClock().now())
+    events = PostgresEventLog(task_db, clock)
+    world = World(
+        PostgresTaskStore(task_db, events), PostgresBotStore(task_db, events), events, clock
+    )
+    bot, ids = await world.bot(ALICE, "member"), {}
+    moves = {
+        "done": Transition("done"),
+        "cancelled": Transition("cancelled"),
+        "device": Transition("waiting", "device", "offline"),
+        "user": Transition("waiting", "user", "which one?"),
+    }
+    for name, move in moves.items():
+        ids[name] = world.id()
+        draft = TaskDraft(ids[name], bot, name, {"team": [str(bot)]})
+        await world.tasks.create(ALICE, draft, clock.now())
+        assert await world.tasks.start_next(ALICE, bot, world.id(), clock.now(), user_limit=10)
+        await world.tasks.transition(ALICE, ids[name], move, None, clock.now())
+    with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+        query = "FROM admin.jobs WHERE kind = 'handoff.finished' AND owner_id = %s"
+        rows = conn.execute(
+            f"SELECT payload->>'task_id', run_after {query}", (ALICE.user_id,)
+        ).fetchall()
+        conn.execute(f"DELETE {query}", (ALICE.user_id,))
+    due = {key: at - clock.now() for key, at in rows}
+    assert set(due) == {str(ids[name]) for name in ("done", "cancelled", "device")}
+    assert due[str(ids["device"])] == LATE_AFTER and due[str(ids["done"])] <= timedelta()

@@ -1,5 +1,6 @@
 """Tasks and runs (M2-14, m22)."""
 
+from contextlib import suppress
 from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Literal, NoReturn
@@ -40,6 +41,7 @@ from mantle.substrate.tasks_protocol import (
     TaskStatus,
     WaitingOn,
 )
+from mantle.substrate.teams_protocol import root_of, team_members
 
 from ..authentication import (
     BrowserPrincipal,
@@ -109,6 +111,8 @@ class TaskReply(BaseModel):
     has_device_job: bool = False
     trigger_id: UUID | None = None
     workflow_run_id: UUID | None = None
+    team: UUID | None = None
+    """The first task of the team it belongs to (0022)."""
 
 
 class RunReply(BaseModel):
@@ -169,6 +173,7 @@ def _task(task: Task) -> TaskReply:
         has_device_job=task.has_device_job,
         trigger_id=task.trigger_id,
         workflow_run_id=task.workflow_run_id,
+        team=root_of(task) if team_members(task) else None,
     )
 
 
@@ -504,6 +509,35 @@ async def resume_task(task_id: UUID, principal: BrowserPrincipal, found: Found) 
 @router.post("/v1/tasks/{task_id}/cancel", openapi_extra=_READ, responses=_ERRORS)
 async def cancel_task(task_id: UUID, principal: BrowserPrincipal, found: Found) -> TaskReply:
     return await _move(found, principal, task_id, "cancel")
+
+
+@router.post(
+    "/v1/tasks/{task_id}/team/stop", status_code=204, openapi_extra=_READ, responses=_ERRORS
+)
+async def stop_team(task_id: UUID, principal: BrowserPrincipal, found: Found) -> Response:
+    """Stop everyone who works on the request that this task started. Nobody is woken to merge."""
+    tenant = principal.tenant()
+    task = await found.store.get(tenant, task_id)
+    if task is None or task.conversation_id is None or not team_members(task):
+        _fail(TaskNotFound())
+    root_id = root_of(task)
+    try:
+        await found.store.stop_team(tenant, root_id, found.clock.now())
+    except TaskNotFound as error:
+        _fail(error)
+    # Marked first: whatever ends from here on wakes nobody. A part handed out in the meantime
+    # is found by the second look.
+    for _ in range(3):
+        rows = await found.store.list_tasks(
+            tenant, TaskFilter(conversation_id=task.conversation_id, active_only=True), limit=200
+        )
+        active = [row for row in rows if team_members(row) and root_of(row) == root_id]
+        if not active:
+            break
+        for row in active:
+            with suppress(TaskConflict, TaskNotFound):
+                await found.service.cancel(tenant, row.id)
+    return Response(status_code=204)
 
 
 @router.get("/v1/tasks/{task_id}/runs", openapi_extra=_PAT_READ, responses=_ERRORS)

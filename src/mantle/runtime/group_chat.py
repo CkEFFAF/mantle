@@ -25,6 +25,8 @@ class Mentions:
     bots: tuple[Bot, ...] = ()
     unresolved: bool = False
     """The message opens by addressing a name that is not exactly one member."""
+    everyone: bool = False
+    """All of them were meant by one word, not one by one."""
 
 
 def _names(rest: str, handle: str) -> bool:
@@ -44,6 +46,7 @@ def find_mentions(
     the people (``everyone=False``).
     """
     found: dict[UUID, Bot] = {}
+    called_all = False
     for at in _AT.finditer(text):
         rest = text[at.end() : at.end() + 120].lower()
         slugs = [(len(bot.slug), bot) for bot in members if _names(rest, bot.slug)]
@@ -62,11 +65,12 @@ def find_mentions(
             if len(matched) == 1:
                 found.setdefault(matched[0].id, matched[0])
         elif everyone and any(_names(rest, word) for word in EVERYONE):
+            called_all = True
             for bot in members:
                 if bot.status == "active":
                     found.setdefault(bot.id, bot)
     opens = _AT.match(text.lstrip()) is not None
-    return Mentions(tuple(found.values()), opens and not found and len(members) > 1)
+    return Mentions(tuple(found.values()), opens and not found and len(members) > 1, called_all)
 
 
 @dataclass(frozen=True, slots=True)

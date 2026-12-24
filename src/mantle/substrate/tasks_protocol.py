@@ -78,6 +78,12 @@ class InvalidTask(ValueError):
 
 HANDOFF_SOURCE = "bot_handoff"
 HANDOFF_REPLY_SOURCE = "bot_handoff_reply"
+REPLY_ID = "reply_task_id"
+"""``created_by`` key of a handoff: the id of the task that will bring the result back."""
+TEAM = "team"
+"""``created_by`` key: the bots asked to do one thing together, the lead first (0022)."""
+TEAM_STOPPED = "team_stopped"
+"""``created_by`` key of a team's first task: the user stopped the whole team."""
 CONTINUES = "continues"
 """``created_by`` key: the finished task a new one follows up, or null for a new topic."""
 MACHINE_PROMPTS = ("research.reminder", "research.run.report")
@@ -387,6 +393,10 @@ class TaskStore(Protocol):
         lease: Run | None = None,
     ) -> Task:
         """Move the task and its active run; disallowed moves raise ``TaskConflict``."""
+        ...
+
+    async def stop_team(self, ctx: TenantContext, root_id: UUID, now: datetime) -> Task:
+        """Mark a team's first task so that nobody is woken to merge; else ``TaskNotFound``."""
         ...
 
     async def start_next(

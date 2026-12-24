@@ -1,6 +1,7 @@
 """Tasks and runs over HTTP."""
 
 import asyncio
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -22,8 +23,11 @@ from mantle.core.tenancy import TenantContext
 from mantle.gateway.app import create_app
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.handoff_documents import PostgresHandoffDocumentStore
 from mantle.substrate.handoff_documents_protocol import HandoffDocument
+from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.tasks_protocol import TaskDraft
 
 PASSWORD = "synthetic cherry sky and sandy fields"
 
@@ -47,6 +51,9 @@ async def test_task_http_journey(
             password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
         )
     )
+    # This journey checks queueing and slots, so started runs are not executed. The supervisor
+    # reads this once, when it is built.
+    app.state.run_bots = False
     transport = ASGITransport(app=app, client=("192.0.2.123", 12345))
     try:
         async with (
@@ -95,8 +102,6 @@ async def test_task_http_journey(
                 assert made.status_code == 201, made.text
                 return str(made.json()["id"])
 
-            # This journey checks queueing and slots, so started runs are not executed.
-            app.state.run_bots = False
             bot = await make_bot(owner, headers, 3301)
             foreign_bot = await make_bot(stranger, stranger_headers, 3302)
             changed = await owner.patch(
@@ -184,6 +189,52 @@ async def test_task_http_journey(
             assert [(r["attempt"], r["status"]) for r in runs] == [(1, "paused"), (2, "running")]
             ended = await owner.post(f"/v1/runs/{run['id']}/interrupt", headers=headers)
             assert ended.status_code == 404
+
+            # Two bots on one request: one card, and one button that stops everyone.
+            helper = await owner.post(
+                "/v1/bots",
+                json={"template": "general", "name": "Helper", "slug": "helper"},
+                headers={**headers, "Idempotency-Key": str(UUID(int=3303))},
+            )
+            chat = await owner.post(
+                "/v1/conversations",
+                json={"title": "Team", "bot_ids": [bot, helper.json()["id"]]},
+                headers=headers,
+            )
+            assert chat.status_code == 201, chat.text
+            store = PostgresTaskStore(db, PostgresEventLog(db, SystemClock()))
+            me, team = TenantContext(OWNER), [bot, str(helper.json()["id"])]
+            root, part = UUID(int=3401), UUID(int=3402)
+            where = {"conversation_id": UUID(chat.json()["id"])}
+            made_by = {"kind": "user", "id": str(OWNER), "team": team, "continues": None}
+            now = SystemClock().now()
+            await store.create(me, TaskDraft(root, UUID(bot), "写成综述", made_by, **where), now)
+            handed = {
+                "kind": "bot",
+                "id": bot,
+                "source": "bot_handoff",
+                "root": str(root),
+                "team": team,
+                "reply_task_id": str(UUID(int=3403)),
+            }
+            draft = TaskDraft(part, UUID(team[1]), "核对数据", handed, parent_id=root, **where)
+            await store.create(me, draft, now + timedelta(seconds=1))
+            cards = f"/v1/conversations/{chat.json()['id']}/teams"
+            (card,) = (await owner.get(cards)).json()
+            assert (card["task_id"], card["lead"], card["members"]) == (str(root), bot, team)
+            assert card["state"] == "working" and card["usage"]["requests"] == 0
+            assert [(p["task_id"], p["title"]) for p in card["parts"]] == [(str(part), "核对数据")]
+            work = (await owner.get(f"/v1/conversations/{chat.json()['id']}/work")).json()
+            assert {row["team"] for row in work} == {str(root)}
+            assert (await stranger.get(cards)).status_code == 404
+            stop = f"/v1/tasks/{part}/team/stop"
+            assert (await owner.post(stop)).status_code == 403
+            assert (await stranger.post(stop, headers=stranger_headers)).status_code == 404
+            assert (await owner.post(f"{first_path}/team/stop", headers=headers)).status_code == 404
+            assert (await owner.post(stop, headers=headers)).status_code == 204
+            (card,) = (await owner.get(cards)).json()
+            assert (card["state"], card["parts"][0]["status"]) == ("stopped", "cancelled")
+            assert (await owner.post(stop, headers=headers)).status_code == 204
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)
@@ -191,6 +242,7 @@ async def test_task_http_journey(
                 "DELETE FROM public.steering_messages WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.runs WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.tasks WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.conversations WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.bots WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.events WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[]) AND kind = 'agent'",

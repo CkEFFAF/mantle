@@ -503,7 +503,7 @@ export function mountChat(host) {
     const before = input.value.slice(0, from), text = (!typed && before && !/\s$/.test(before) ? ' ' : '') + '@' + name + ' ';
     input.value = before + text + input.value.slice(at);
     input.focus(); input.setSelectionRange(from + text.length, from + text.length);
-    options = []; paintOptions();
+    options = []; paintOptions(); LIVE.acts?.named();
   }
   async function invite(name) {
     if (!name) return document.querySelector('#asstInner [data-chat-invite] input')?.focus();

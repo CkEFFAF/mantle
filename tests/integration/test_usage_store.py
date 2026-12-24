@@ -367,6 +367,24 @@ async def test_records_roll_up_into_hourly_totals(stores: Stores) -> None:
     assert bob.requests == 1
 
 
+async def test_what_some_tasks_used_is_read_together(stores: Stores) -> None:
+    usage, mine, other = stores.usage, UUID(int=9101), UUID(int=9102)
+    await usage.record(ALICE_CTX, _call(task_id=mine))
+    await usage.record(ALICE_CTX, _call(5, task_id=mine, cost=Decimal("2"), currency="cny"))
+    await usage.record(ALICE_CTX, _call(6, task_id=mine, cost=None, currency=None))
+    await usage.record(ALICE_CTX, _call(7, task_id=other, outcome="error"))
+    await usage.record(ALICE_CTX, _call(8))
+    await usage.record(BOB_CTX, _call(task_id=mine))
+    found = await usage.of_tasks(ALICE_CTX, [mine, other, UUID(int=9103)], HOUR)
+    assert set(found) == {mine, other}
+    assert (found[mine].requests, found[mine].input_tokens, found[mine].errors) == (3, 300, 0)
+    assert found[mine].cost == {"usd": Decimal("0.01"), "cny": Decimal("2")}
+    assert found[other].errors == 1
+    later = await usage.of_tasks(ALICE_CTX, [mine], HOUR + timedelta(minutes=5))
+    assert later[mine].requests == 2
+    assert (await usage.of_tasks(BOB_CTX, [mine, other], HOUR))[mine].requests == 1
+
+
 async def test_spent_follows_target_and_unit(stores: Stores) -> None:
     usage = stores.usage
     await usage.record(ALICE_CTX, _call())

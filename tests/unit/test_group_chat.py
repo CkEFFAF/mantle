@@ -203,8 +203,8 @@ async def test_shared_names_are_unresolved_but_a_slug_settles_it(room: Room) -> 
     assert not find_mentions("@dataclass 怎么用", twins[:1]).unresolved
 
 
-async def test_naming_several_bots_starts_a_task_for_each_with_the_request(room: Room) -> None:
-    message = await room.post("@实验员 @代码助手 对一下 v3")
+async def test_asking_several_bots_for_their_view_starts_a_task_for_each(room: Room) -> None:
+    message = await room.post("@实验员 @代码助手 各自说说 v3")
     decisions = await room.supervisor.handle(ME, room.chat, message)
     assert [(d.decision, d.bot_id) for d in decisions] == [
         ("new_task", RUNNER),

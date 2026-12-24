@@ -27,14 +27,17 @@ export function mountNotices({ LIVE, S, WS, BOT, API, esc, ic, av, uiState, toas
       r.far||''}${r.link?`<span class="link">${r.link}</span>`:''}${r.acts?`<span class="acts">${r.acts}</span>`:''}</span></${tag}>`;
   }
   const group = (name,rows,needs,extra='') => rows.length ? `<section class="ngroup${needs?' needs':''}"><h4 class="nhead">${name} <em>${rows.length}</em>${extra}</h4><div class="nlist">${rows.join('')}</div></section>` : '';
+  // Parts of one piece of work (0022) stand together and say with whom.
+  const mates = k => { const names = k.team && [...new Set(S.tasks.filter(t=>t.team===k.team && t.by!==k.by).map(t=>BOT[t.by]?.n).filter(Boolean))]; return names?.length ? '和 '+names.join('、')+' 分工合作' : '' };
+  const together = rows => rows.filter(k=>!k.team || rows.find(t=>t.team===k.team)===k).flatMap(k=>k.team ? rows.filter(t=>t.team===k.team) : [k]);
   function tasksHtml(){
     const card = k => {
       const at = k.conv && noticePlace(k.conv,k.ws), chat = at && WS[at[0]].convs.find(c=>c.id===at[1])?.name;
       return row({by:k.by,ws:k.ws,title:taskName(k.title),full:k.title,mark:` data-work="${esc(k.title)}" data-by="${k.by}"`,attr:k.conv && `data-task-go="${k.id}"`,
         state:pill(k.you?'ask':k.run?'run':'',k.st),time:k.at ? (k.run?lasted:when)(k.at) : '',far:k.you ? '' : k.report?.percent!=null && !LIVE.far ? `<span class="small muted">${k.report.percent}%</span>` : LIVE.far?.(k.report,k.run && k.at) || '',
-        body:k.why && (LIVE.plain?.(k.why) || k.why),meta:chat && chat!==BOT[k.by]?.n ? '在「'+chat+'」' : '',link:k.you && k.conv ? (k.ask?'去回答':'去批准') : ''});
+        body:k.why && (LIVE.plain?.(k.why) || k.why),meta:[mates(k),chat && chat!==BOT[k.by]?.n && '在「'+chat+'」'].filter(Boolean).join(' · '),link:k.you && k.conv ? (k.ask?'去回答':'去批准') : ''});
     };
-    return group('等你处理',S.tasks.filter(k=>k.you).map(card),1)+group('进行中',S.tasks.filter(k=>!k.you).map(card));
+    return group('等你处理',S.tasks.filter(k=>k.you).map(card),1)+group('进行中',together(S.tasks.filter(k=>!k.you)).map(card));
   }
   // The server words a request for the bot. Its action is the headline; a command stands apart.
   function asked(p){

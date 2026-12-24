@@ -1,6 +1,7 @@
 """Conversations and messages (M2-16, m20)."""
 
 import asyncio
+from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import asdict
 from datetime import datetime
@@ -50,8 +51,26 @@ from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.rooms import PostgresRoomStore
 from mantle.substrate.rooms_protocol import RoomNotFound, host_of, read_members
 from mantle.substrate.tasks import PostgresTaskStore
-from mantle.substrate.tasks_protocol import TaskConflict, TaskFilter, TaskStatus, WaitingOn
+from mantle.substrate.tasks_protocol import (
+    CONTINUES,
+    HANDOFF_SOURCE,
+    TERMINAL,
+    TaskConflict,
+    TaskFilter,
+    TaskStatus,
+    WaitingOn,
+)
+from mantle.substrate.teams_protocol import (
+    TOGETHER,
+    Team,
+    TeamState,
+    root_of,
+    team_members,
+    teams_in,
+)
 from mantle.substrate.triggers import PostgresTriggerStore
+from mantle.substrate.usage import PostgresUsageStore
+from mantle.substrate.usage_protocol import UsageTotal
 
 from ..authentication import (
     BrowserPrincipal,
@@ -159,6 +178,54 @@ class ChatWorkReply(BaseModel):
     started_at: datetime | None
     unread: list[UUID]
     report: ProgressReply | None = None
+    team: UUID | None = None
+    """The first task of the team it belongs to (0022)."""
+
+
+class TeamPartReply(BaseModel):
+    task_id: UUID
+    bot_id: UUID
+    from_bot_id: UUID | None
+    title: str
+    status: TaskStatus
+    waiting_on: WaitingOn | None
+    held_up: bool
+    """Waiting for a device or quota for so long that the lead was told."""
+    run_id: UUID | None
+    started_at: datetime
+    ended_at: datetime | None
+    task_ids: list[UUID]
+    """Everything the bot did for this part, the last one with the result."""
+    report: ProgressReply | None = None
+
+
+class TeamUsageReply(BaseModel):
+    tokens: int
+    requests: int
+    cost: dict[str, float]
+
+
+class TeamReply(BaseModel):
+    """Several bots on one request: the card in the chat (0022 §5)."""
+
+    task_id: UUID
+    lead: UUID
+    members: list[UUID]
+    title: str
+    message_id: UUID | None
+    follows: bool
+    """It follows up earlier work of the team and may need no one else."""
+    state: TeamState
+    leading: list[UUID]
+    """What the lead did for it: the split, answers to the user midway, the merge."""
+    lead_task_id: UUID
+    lead_status: TaskStatus
+    lead_waiting_on: WaitingOn | None
+    lead_report: ProgressReply | None
+    created_at: datetime
+    updated_at: datetime
+    parts: list[TeamPartReply]
+    usage: TeamUsageReply
 
 
 class WrittenMemoryReply(BaseModel):
@@ -225,6 +292,9 @@ class PostMessage(BaseModel):
     task_id: UUID | None = None
     new_topic: bool = False
     """Start something separate instead of adding to the work under way."""
+    together: bool | None = None
+    """For a message that names several bots: one piece of work for all of them, or an answer
+    from each. Left out, the words decide (0022)."""
 
 
 class EditMessage(BaseModel):
@@ -254,6 +324,61 @@ def conversation_reply(conversation: Conversation) -> ConversationReply:
         updated_at=conversation.updated_at,
         shared=conversation.shared,
         people=max(1, sum(m.get("left_at") is None for m in conversation.members)),
+    )
+
+
+def team_reply(
+    team: Team, runs: Mapping[UUID, UUID | None], used: Mapping[UUID, UsageTotal], now: datetime
+) -> TeamReply:
+    held = {task.id for task in team.held_up(now)}
+    parts = []
+    for part in (t for t in team.rows if t.created_by.get("source") == HANDOFF_SOURCE):
+        did = team.work_on(part) if part in team.parts else (part,)
+        last = did[-1]
+        parts.append(
+            TeamPartReply(
+                task_id=part.id,
+                bot_id=part.bot_id,
+                from_bot_id=UUID(str(part.created_by["id"])),
+                title=part.title,
+                status=last.status,
+                waiting_on=last.waiting_on,
+                held_up=last.id in held,
+                run_id=runs.get(last.id),
+                started_at=part.created_at,
+                ended_at=last.updated_at if last.status in TERMINAL else None,
+                task_ids=[task.id for task in did],
+                report=progress_reply(last),
+            )
+        )
+    lead = team.leading[-1]
+    cost: dict[str, float] = {}
+    totals = [used[task.id] for task in team.rows if task.id in used]
+    for total in totals:
+        for currency, amount in total.cost.items():
+            cost[currency] = cost.get(currency, 0) + float(amount)
+    message = team.root.created_by.get("message_id")
+    return TeamReply(
+        task_id=team.root.id,
+        lead=team.lead,
+        members=list(team.members),
+        title=team.root.title,
+        message_id=UUID(str(message)) if message else None,
+        follows=bool(team.root.created_by.get(CONTINUES)),
+        state=team.state,
+        leading=[task.id for task in team.leading],
+        lead_task_id=lead.id,
+        lead_status=lead.status,
+        lead_waiting_on=lead.waiting_on,
+        lead_report=progress_reply(lead),
+        created_at=team.root.created_at,
+        updated_at=max(task.updated_at for task in team.rows),
+        parts=parts,
+        usage=TeamUsageReply(
+            tokens=sum(total.input_tokens + total.output_tokens for total in totals),
+            requests=sum(total.requests for total in totals),
+            cost=cost,
+        ),
     )
 
 
@@ -577,9 +702,46 @@ async def list_work(
             started_at=row.started_at,
             unread=list(row.unread),
             report=progress_reply(row.task),
+            team=root_of(row.task) if team_members(row.task) else None,
         )
         for row in rows
     ]
+
+
+@router.get(
+    "/v1/conversations/{conversation_id}/teams",
+    response_model=list[TeamReply],
+    openapi_extra=_READ,
+    responses=_ERRORS,
+)
+async def list_teams(
+    conversation_id: UUID, response: Response, principal: CurrentPrincipal, stores: Stores
+) -> list[TeamReply]:
+    """Work that several bots did together, oldest first. Browser sessions only."""
+    response.headers["Cache-Control"] = "no-store"
+    tenant = principal.tenant()
+    if (
+        principal.kind is not PrincipalKind.SESSION
+        or await stores.store.get(tenant, conversation_id) is None
+    ):
+        _not_found()
+    events = PostgresEventLog(stores.database, stores.clock)
+    store = PostgresTaskStore(stores.database, events)
+    teams = teams_in(
+        await store.list_tasks(tenant, TaskFilter(conversation_id=conversation_id), limit=200)
+    )
+    if not teams:
+        return []
+    runs = (
+        {row.task.id: row.run_id for row in await store.work_in(tenant, conversation_id)}
+        if any(team.active for team in teams)
+        else {}
+    )
+    used = await PostgresUsageStore(stores.database, events).of_tasks(
+        tenant, [task.id for team in teams for task in team.rows], teams[0].root.created_at
+    )
+    now = stores.clock.now()
+    return [team_reply(team, runs, used, now) for team in teams]
 
 
 @router.get(
@@ -662,6 +824,8 @@ async def post_message(
         trust, provenance = principal.content_source()
         if body.new_topic:
             provenance = {**provenance, NEW_TOPIC: True}
+        if body.together is not None:
+            provenance = {**provenance, TOGETHER: body.together}
         draft = MessageDraft(
             stores.ids(),
             conversation_id,

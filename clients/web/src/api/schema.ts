@@ -1427,6 +1427,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/conversations/{conversation_id}/teams": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Teams
+         * @description Work that several bots did together, oldest first. Browser sessions only.
+         */
+        get: operations["list_teams_v1_conversations__conversation_id__teams_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/conversations/{conversation_id}/work": {
         parameters: {
             query?: never;
@@ -9473,6 +9493,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tasks/{task_id}/team/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop Team
+         * @description Stop everyone who works on the request that this task started. Nobody is woken to merge.
+         */
+        post: operations["stop_team_v1_tasks__task_id__team_stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/template-instances": {
         parameters: {
             query?: never;
@@ -12050,6 +12090,8 @@ export interface components {
              * Format: uuid
              */
             task_id: string;
+            /** Team */
+            team?: string | null;
             /** Title */
             title: string;
             /** Unread */
@@ -18953,6 +18995,8 @@ export interface components {
             task_id?: string | null;
             /** Thread Id */
             thread_id?: string | null;
+            /** Together */
+            together?: boolean | null;
         };
         "Predicate-Output": string;
         /** Preferences */
@@ -21256,6 +21300,100 @@ export interface components {
             created_at: string;
             /** Status */
             status: string;
+        };
+        /** TeamPartReply */
+        TeamPartReply: {
+            /**
+             * Bot Id
+             * Format: uuid
+             */
+            bot_id: string;
+            /** Ended At */
+            ended_at: string | null;
+            /** From Bot Id */
+            from_bot_id: string | null;
+            /** Held Up */
+            held_up: boolean;
+            report?: components["schemas"]["mantle__gateway__routes__tasks__ProgressReply"] | null;
+            /** Run Id */
+            run_id: string | null;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            status: components["schemas"]["TaskStatus"];
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Task Ids */
+            task_ids: string[];
+            /** Title */
+            title: string;
+            waiting_on: components["schemas"]["WaitingOn"] | null;
+        };
+        /**
+         * TeamReply
+         * @description Several bots on one request: the card in the chat (0022 §5).
+         */
+        TeamReply: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Follows */
+            follows: boolean;
+            /**
+             * Lead
+             * Format: uuid
+             */
+            lead: string;
+            lead_report: components["schemas"]["mantle__gateway__routes__tasks__ProgressReply"] | null;
+            lead_status: components["schemas"]["TaskStatus"];
+            /**
+             * Lead Task Id
+             * Format: uuid
+             */
+            lead_task_id: string;
+            lead_waiting_on: components["schemas"]["WaitingOn"] | null;
+            /** Leading */
+            leading: string[];
+            /** Members */
+            members: string[];
+            /** Message Id */
+            message_id: string | null;
+            /** Parts */
+            parts: components["schemas"]["TeamPartReply"][];
+            state: components["schemas"]["TeamState"];
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Title */
+            title: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            usage: components["schemas"]["TeamUsageReply"];
+        };
+        /** @enum {string} */
+        TeamState: "splitting" | "working" | "merging" | "done" | "stopped" | "failed";
+        /** TeamUsageReply */
+        TeamUsageReply: {
+            /** Cost */
+            cost: {
+                [key: string]: number;
+            };
+            /** Requests */
+            requests: number;
+            /** Tokens */
+            tokens: number;
         };
         /** Template */
         Template: {
@@ -24408,6 +24546,8 @@ export interface components {
             /** Scope Id */
             scope_id: string | null;
             status: components["schemas"]["TaskStatus"];
+            /** Team */
+            team?: string | null;
             /** Title */
             title: string;
             /** Trigger Id */
@@ -32037,6 +32177,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SummaryRequestReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Permission or CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conversation or message unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The conversation changed since it was read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid conversation or message */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conversation storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_teams_v1_conversations__conversation_id__teams_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamReply"][];
                 };
             };
             /** @description Authentication required */
@@ -72999,6 +73215,80 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["mantle__gateway__routes__tasks__RunReply"][];
                 };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Permission or CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Task or run unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The task changed or cannot make that move */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid task */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Task storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    stop_team_v1_tasks__task_id__team_stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Authentication required */
             401: {

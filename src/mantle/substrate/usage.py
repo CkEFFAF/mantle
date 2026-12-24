@@ -1,6 +1,7 @@
 """PostgreSQL usage records, hourly totals, quota windows and usage limits."""
 
 import json
+from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import cast
@@ -98,6 +99,19 @@ _TOTALS = """
     FROM public.usage_hourly
     WHERE hour >= $1 AND hour < $2 AND ($4::uuid IS NULL OR account_id = $4)
     GROUP BY 1, currency
+"""
+_OF_TASKS = """
+    SELECT task_id, currency,
+      pg_catalog.sum(input_tokens)::bigint AS input_tokens,
+      pg_catalog.sum(cached_tokens)::bigint AS cached_tokens,
+      pg_catalog.sum(output_tokens)::bigint AS output_tokens,
+      pg_catalog.sum(reasoning_tokens)::bigint AS reasoning_tokens,
+      pg_catalog.count(*) AS requests,
+      pg_catalog.count(*) FILTER (WHERE outcome <> 'ok') AS errors,
+      COALESCE(pg_catalog.sum(cost_estimate), 0) AS cost
+    FROM public.usage_records
+    WHERE owner_id = $1 AND ts >= $3 AND task_id = ANY($2::uuid[])
+    GROUP BY task_id, currency
 """
 _SPENT = """
     SELECT COALESCE(pg_catalog.sum(CASE $1::text
@@ -219,6 +233,27 @@ def _hosted_preference(row: asyncpg.Record | None) -> HostedPreference:
         return HostedPreference()
     target = None if row["account_id"] is None else HostedTarget(row["account_id"], row["model"])
     return HostedPreference(target, row["version"])
+
+
+def _merged(rows: Iterable[tuple[str | None, asyncpg.Record]]) -> list[UsageTotal]:
+    """One total per key; the rows of a key differ in their currency."""
+    merged: dict[str | None, UsageTotal] = {}
+    for key, row in rows:
+        before = merged.get(key)
+        cost = dict(before.cost) if before else {}
+        if row["currency"] is not None:
+            cost[row["currency"]] = cost.get(row["currency"], Decimal(0)) + row["cost"]
+        merged[key] = UsageTotal(
+            key,
+            (before.input_tokens if before else 0) + row["input_tokens"],
+            (before.cached_tokens if before else 0) + row["cached_tokens"],
+            (before.output_tokens if before else 0) + row["output_tokens"],
+            (before.reasoning_tokens if before else 0) + row["reasoning_tokens"],
+            (before.requests if before else 0) + row["requests"],
+            (before.errors if before else 0) + row["errors"],
+            cost,
+        )
+    return sorted(merged.values(), key=lambda total: total.key or "")
 
 
 class PostgresUsageStore:
@@ -431,24 +466,16 @@ class PostgresUsageStore:
     ) -> list[UsageTotal]:
         async with self._database.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(_TOTALS, start, end, group_by, account_id)
-        merged: dict[str | None, UsageTotal] = {}
-        for row in rows:
-            key = row["key"]
-            before = merged.get(key)
-            cost = dict(before.cost) if before else {}
-            if row["currency"] is not None:
-                cost[row["currency"]] = cost.get(row["currency"], Decimal(0)) + row["cost"]
-            merged[key] = UsageTotal(
-                key,
-                (before.input_tokens if before else 0) + row["input_tokens"],
-                (before.cached_tokens if before else 0) + row["cached_tokens"],
-                (before.output_tokens if before else 0) + row["output_tokens"],
-                (before.reasoning_tokens if before else 0) + row["reasoning_tokens"],
-                (before.requests if before else 0) + row["requests"],
-                (before.errors if before else 0) + row["errors"],
-                cost,
-            )
-        return sorted(merged.values(), key=lambda total: total.key or "")
+        return _merged((row["key"], row) for row in rows)
+
+    @tenant_query
+    async def of_tasks(
+        self, ctx: TenantContext, task_ids: Sequence[UUID], since: datetime
+    ) -> dict[UUID, UsageTotal]:
+        async with self._database.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_OF_TASKS, ctx.user_id, list(task_ids), since)
+        found = _merged((str(row["task_id"]), row) for row in rows)
+        return {UUID(total.key): total for total in found if total.key}
 
     @tenant_query
     async def spent(
