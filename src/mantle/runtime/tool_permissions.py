@@ -9,7 +9,7 @@ from uuid import UUID
 
 from pydantic import JsonValue
 
-from mantle.core.permissions import ActionClass
+from mantle.core.permissions import ActionClass, Verdict
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.substrate.device_access_protocol import (
     ApprovalDraft,
@@ -25,7 +25,7 @@ from mantle.substrate.workspaces_protocol import WorkspaceStore
 
 from .memory_defaults import bind_memory
 from .model import CallRef
-from .permissions import ActionRequest, PermissionEngine
+from .permissions import ActionRequest, PermissionEngine, evaluate
 from .research_policy import DOC_DRAFT, RESEARCH_WRITES, is_research_tool, research_category
 from .research_tools import validate_research
 from .shared_memory_policy import PROPOSE_SHARED, shared_project
@@ -48,6 +48,13 @@ _DEVICE: dict[str, ActionClass] = {
     "shell.exec": "device.exec",
     "agent.run": "agent.elevate",
 }
+
+
+ADMIN_OFF = (
+    "The owner has not given you administrator rights on this device. Do not look for a way "
+    "around it. If the work needs them, say so and tell the owner where to turn them on: "
+    "设置 › Bot › 能力与权限 › 管理员权限."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -288,6 +295,12 @@ class ToolPermissions:
         )
         return Check(replace(check.use, explicit=explicit or check.use.explicit), check.review)
 
+    def admin(self, call: ToolContext, device: UUID) -> Verdict:
+        """What the owner's settings say about this bot being administrator on the device."""
+        scope = call.task.scope_id or call.bot.scope_id
+        action = ActionRequest(call.bot.id, call.run.id, "device.admin", scope, device)
+        return evaluate(call.bot, action, self._clock.now()).result
+
     async def device(
         self,
         call: ToolContext,
@@ -308,6 +321,23 @@ class ToolPermissions:
             and (args.get("mode") == "overwrite" or args.get("overwrite") is True),
         )
 
+        if op == "shell.exec" and args.get("admin") is True:
+            decision = await self._engine.decide(
+                call.tenant,
+                ActionRequest(
+                    call.bot.id,
+                    call.run.id,
+                    "device.admin",
+                    call.task.scope_id or call.bot.scope_id,
+                    device,
+                    tainted_by=call.run.tainted_by,
+                ),
+                version=call.bot.version,
+            )
+            if decision.result == "deny":
+                raise ToolError(ADMIN_OFF)
+            if decision.result == "ask":
+                return replace(check, use=replace(check.use, explicit=True), trusted=False)
         if op == "agent.run" and args.get("expected_tier") in ("cli", "terminal"):
             return replace(check, use=replace(check.use, explicit=True))
         return check

@@ -46,6 +46,15 @@
 - 本地 Agent 自己提出的请求照样写入 `approvals`（`detail.full_trust=true`）并自动批准，不发消息。每次任务最多 2,000 个，询问所有者的仍是 50 个。
 - 入口：审批卡片和详情窗口里的「操作放权…」、群成员里 Bot 名旁的盾牌、Bot 设置的权限模式。打开前写明风险；打开后该 Bot 正等批准的请求一并允许。
 
+### 1.4 管理员权限（2026-12-24，所有者要求在设置里配置）
+
+- 动作类别 `device.admin`：Bot 以 root 身份在一台设备上运行命令。没有对应规则就是禁止，**任何预设都不带上它，包括 `full_trust`**。所有者按 Bot、按设备写规则 `{"class":"device.admin","device":"<uuid>","decision":"allow|ask|deny"}`，不需要新表或迁移。
+- 入口有两处，改的是同一份规则：Bot 设置「能力与权限 → 管理员权限」；设备管理里的「管理员」页。可选：不允许、每次先问我、允许。两处都走 `PATCH /v1/bots/{id}` 的 `permission_mode`，需要近期验证。
+- 工具：`device.run` 加 `admin: true`，整条命令经 `sudo -n` 以 root 运行。先判 `device.admin`，再照常判 `device.exec` 和文件夹授权。`ask` 时每次都要批准，审批卡写明「以管理员（root）身份」。`devices.list` 写明 Bot 在每台设备上的这项权限，免得它按旧记忆回答「没有权限」。
+- 设备端（客户端 0.3.12，特性 `admin.v1`）：账号能免密 `sudo` 时，没有授权的命令、作业和本地 Agent 一律以 `no_new_privs` 启动，其中的 `sudo` 会失败。规则为 `allow` 时，该 Bot 在这台设备上的本地 Agent 不加这一限制，可以自己用 `sudo`；`ask` 时不放开。所有者自己开的远程终端不受影响。
+- 这是防止误用和越权的一道关，不是沙箱：未授权的命令仍与客户端同一账号，能改这个账号自己的文件。要求严格隔离的设备不要给客户端账号免密 `sudo`。
+- 设备报告 `system.admin`：`root`（客户端本身是 root，这项设置关不掉，界面如实写明）、`sudo`、`none`（界面给出开通命令）、`unsupported`（非 Linux）。
+
 ## 2. 能力：工具、MCP、skill
 
 三者都是「Bot 能做什么」，区别在来源与形态：

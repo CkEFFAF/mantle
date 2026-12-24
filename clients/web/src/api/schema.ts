@@ -10534,7 +10534,7 @@ export interface components {
             undone_at?: string | null;
         };
         /** @enum {string} */
-        ActionClass: "read" | "web.read" | "record.write" | "memory.write" | "files.write" | "device.exec" | "job.launch" | "job.move" | "trigger.create" | "agent.elevate" | "external.send" | "spend" | "delete" | "share.outside_project" | "device.share";
+        ActionClass: "read" | "web.read" | "record.write" | "memory.write" | "files.write" | "device.exec" | "device.admin" | "job.launch" | "job.move" | "trigger.create" | "agent.elevate" | "external.send" | "spend" | "delete" | "share.outside_project" | "device.share";
         /** ActionPage */
         ActionPage: {
             /** Items */
@@ -16115,6 +16115,8 @@ export interface components {
         };
         /** InventorySummary */
         InventorySummary: {
+            /** Admin */
+            admin?: ("root" | "sudo" | "none" | "unsupported") | null;
             /**
              * Agents
              * @default []

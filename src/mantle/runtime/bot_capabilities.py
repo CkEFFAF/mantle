@@ -34,6 +34,7 @@ _PREVIEWS: tuple[ActionClass, ...] = (
     "files.write",
     "external.send",
     "device.exec",
+    "device.admin",
     "job.launch",
     "job.move",
     "trigger.create",

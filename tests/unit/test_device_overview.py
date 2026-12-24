@@ -31,7 +31,13 @@ def test_health_follows_the_last_heartbeat(silent: int, expected: str) -> None:
 
 def test_summary_keeps_card_fields_and_honours_exclusions() -> None:
     data = {
-        "system": {"family": "linux", "version": "6.1", "architecture": "x86_64", "host": "secret"},
+        "system": {
+            "family": "linux",
+            "version": "6.1",
+            "architecture": "x86_64",
+            "host": "secret",
+            "admin": "sudo",
+        },
         "processor_memory": {"model": "CPU", "ram_bytes": 16 * 2**30},
         "accelerators": {"gpus": [{"model": "A100", "vram_gb": 80, "serial": "secret"}]},
         "agents_models": {"codex": True, "ollama": False, "other": True},
@@ -39,6 +45,8 @@ def test_summary_keeps_card_fields_and_honours_exclusions() -> None:
     }
     found = summarize(data, ())
     assert found.gpus[0].model == "A100" and found.agents == ["codex"]
+    assert found.admin == "sudo"
+    assert summarize({"system": {"admin": "yes"}}, ()).admin is None
     assert "secret" not in found.model_dump_json() and "192.0.2" not in found.model_dump_json()
     assert summarize(data, tuple(data)) == InventorySummary()
 

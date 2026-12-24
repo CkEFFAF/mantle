@@ -17,6 +17,7 @@ type ActionClass = Literal[
     "memory.write",
     "files.write",
     "device.exec",
+    "device.admin",
     "job.launch",
     "job.move",
     "trigger.create",

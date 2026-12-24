@@ -409,13 +409,17 @@ async def run_agent(
     track: bool = True,
     model: str | None = None,
     effort: str | None = None,
+    admin: bool = False,
 ) -> dict[str, object]:
     """Run one prompt turn and return the stop reason, the reply text and the session id."""
+    from .admin import without
     from .agent_models import choose
 
     resolved = agent_command(command)
     if resolved is None:
         raise AgentError("not_found", f"{command[0]} is not installed on this device")
+    if not admin:
+        resolved = await asyncio.to_thread(without, resolved)
     process = await asyncio.create_subprocess_exec(
         *resolved,
         cwd=cwd,

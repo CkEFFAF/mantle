@@ -1205,6 +1205,12 @@ class ExternalRuntime:
             await self._end(handle, Transition("failed", error_code="agent_access"))
             return
         args["allowed_root"] = live_root
+        if self._permissions is not None:
+            rights = self._permissions.admin(
+                ToolContext(ctx, bot, handle.task, handle.run), device_id
+            )
+            if rights == "allow":
+                args["admin"] = True
         updates: asyncio.Queue[Any] = asyncio.Queue()
 
         async def relay(level: str, message: str) -> None:

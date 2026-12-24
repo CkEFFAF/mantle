@@ -777,6 +777,7 @@
           "memory.write",
           "files.write",
           "device.exec",
+          "device.admin",
           "job.launch",
           "job.move",
           "trigger.create",
@@ -16685,6 +16686,23 @@
       },
       "InventorySummary": {
         "properties": {
+          "admin": {
+            "anyOf": [
+              {
+                "enum": [
+                  "root",
+                  "sudo",
+                  "none",
+                  "unsupported"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admin"
+          },
           "agents": {
             "default": [],
             "items": {

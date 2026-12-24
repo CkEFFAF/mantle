@@ -13,6 +13,7 @@ import os
 import platform
 import re
 import socket
+import subprocess
 import sys
 import time
 from collections.abc import Awaitable, Callable
@@ -23,7 +24,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import UUID
 
-from . import direct, files, guest, jobs, proxy, proxy_socket, relay, remote, sdk, status
+from . import admin, direct, files, guest, jobs, proxy, proxy_socket, relay, remote, sdk, status
 from .acp import AgentError, agent_settings, available_agents, run_agent
 from .agent_models import read_models
 from .agents import catalog, patch, sandbox
@@ -256,6 +257,7 @@ class Operations:
             "home": os.path.realpath(Path.home()),
             "file_service": "files.v2",
             "agents": available_agents(self.directory),
+            "admin": await asyncio.to_thread(admin.held, fresh=True),
         }
 
     async def agent(self, args: dict[str, Any], emit: Emit, call: ToolCall | None = None) -> object:
@@ -400,6 +402,7 @@ class Operations:
                     effort=_choice(args.get("effort")),
                     # A patch run works in a throwaway copy and delivers its own diff.
                     track=workspace is None,
+                    admin=args.get("admin") is True and not duty,
                 )
                 if duty:
                     return {"text": reply.get("text"), "stop_reason": reply.get("stop_reason")}
@@ -449,7 +452,21 @@ class Operations:
         argv = args.get("argv")
         command = args.get("command")
         env = {**os.environ, **{str(k): str(v) for k, v in (args.get("env") or {}).items()}}
-        if isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv):
+        root = args.get("admin") is True
+        rights = await asyncio.to_thread(admin.held, fresh=root)
+        if root and rights not in ("root", "sudo"):
+            raise OperationError(
+                "forbidden", "This device's account cannot become administrator without a password"
+            )
+        if not (isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv)):
+            argv = None
+            if (root or rights == "sudo") and isinstance(command, str) and command.strip():
+                argv = ["/bin/sh", "-c", command]
+        if argv and root:
+            argv = admin.as_root(argv)
+        elif argv:
+            argv = admin.without(argv)
+        if argv:
             process = await asyncio.create_subprocess_exec(
                 *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -555,3 +572,6 @@ async def _stop(process: asyncio.subprocess.Process) -> None:
             process.kill()
     except ProcessLookupError:
         pass
+    except PermissionError:
+        with suppress(OSError, subprocess.SubprocessError):
+            await asyncio.to_thread(admin.kill_session, process.pid)

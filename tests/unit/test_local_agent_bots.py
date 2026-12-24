@@ -1177,3 +1177,18 @@ async def test_only_project_members_can_launch_the_local_research_agent() -> Non
     (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
     assert task.status == "failed"
     assert world.device.prompts == [] and not await world.access.approvals(ALICE)
+
+
+@pytest.mark.parametrize("decision", ["allow", "ask", None])
+async def test_the_agent_may_become_administrator_only_when_allowed(decision: str | None) -> None:
+    rule: dict[str, JsonValue] = {"class": "device.admin", "device": str(LAPTOP)}
+    world = await _world(
+        m5=True,
+        mode={
+            "preset": "full_trust",
+            "rules": [{**rule, "decision": decision}] if decision else [],
+        },
+    )
+    await world.say("Clean the disk")
+    (sent,) = world.device.prompts
+    assert sent.get("admin") is (True if decision == "allow" else None)

@@ -44,6 +44,7 @@ export function mountAsks(host) {
   }
   const SAID = [
     [/^May (.+?) run `([\s\S]*)` in (.+) on (.+)\?$/, (_, who, code, at, on) => ({ text: `${who} 想在「${on}」的 ${at} 执行命令：`, code })],
+    [/^May (.+?) run as administrator `([\s\S]*)` in (.+) on (.+)\?$/, (_, who, code, at, on) => ({ text: `${who} 想以管理员（root）身份在「${on}」的 ${at} 执行命令：`, code })],
     [/^May (.+?) run the (\S+) agent in (.+) on (.+?)( \(.*\))?\?$/, (_, who, agent, at, on, only) => ({ text: `${who} 想在「${on}」启动 ${agentOf(agent)}，工作文件夹 ${at}${only ? '。只限这次任务，只能读取和回复，不能联网' : ''}` })],
     [/^May (.+?) (write|read) (.+) on (.+)\?$/, (_, who, op, path, on) => ({ text: `${who} 想${op === 'write' ? '写入' : '读取'}「${on}」上的 ${path}` })],
     [/^The (\S+) agent on (.+?) asks to: ([\s\S]*)$/, (_, agent, on, what) => ({ text: `「${on}」上的 ${agentOf(agent)} 请求：`, code: what.replace(/^Kind: /gm, '类型：').replace(/^Path: /gm, '文件：') })],

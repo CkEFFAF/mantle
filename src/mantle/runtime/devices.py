@@ -30,18 +30,21 @@ from .protocol import DeviceOffline as DeviceOffline
 from .protocol import DeviceView as DeviceView
 from .protocol import InvokeOutcome as InvokeOutcome
 from .protocol import LogSink as LogSink
-from .tool_permissions import Check, ToolPermissions
+from .tool_permissions import ADMIN_OFF, Check, ToolPermissions
 from .tools import Tool, ToolContext, ToolError, ToolResult
 from .transfer import CheckedBridge, TransferFailed, copy_path
 
 MAX_TEXT = 32_000
+ADMIN = "admin.v1"
+"""A client that can run a command as administrator, and keep the others from becoming one."""
 WHOLE_CHUNK, MAX_WHOLE = 512 * 1024, 4 * 1024 * 1024
 """How much one request gets from a device, and how long a file may be to be read in one go."""
 
 
 def describe(op: str, args: Mapping[str, JsonValue]) -> str:
     if op == "shell.exec":
-        return f"run `{args.get('command')}` in {args.get('cwd')}"
+        how = "run as administrator" if args.get("admin") is True else "run"
+        return f"{how} `{args.get('command')}` in {args.get('cwd')}"
     if op == "files.write":
         return f"write {args.get('path')}"
     if op == "agent.run":
@@ -146,6 +149,8 @@ def build_device_tools(
             except AgentMissing:
                 raise ToolError("Refresh agent inventory and check the policy settings") from None
             args.update(launch_scope(adapter))
+            if permissions and permissions.admin(call, device.id) == "allow":
+                args["admin"] = True
         suffix = launch_description(adapter)
         check = (
             await permissions.device(
@@ -257,6 +262,15 @@ def build_device_tools(
             f"The device refused: {outcome.error or outcome.error_code}", trust="untrusted"
         )
 
+    def administrator(call: ToolContext, device: DeviceView) -> str:
+        if permissions is None or ADMIN not in device.features:
+            return ""
+        return {
+            "allow": "; administrator: allowed, pass admin=true to device.run",
+            "ask": "; administrator: the owner is asked each time, pass admin=true to device.run",
+            "deny": "; administrator: not allowed by the owner",
+        }[permissions.admin(call, device.id)]
+
     async def list_devices(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         found = allowed(call.bot, list(await bridge.devices(call.tenant)))
         noted = await notes.counts(call.tenant) if notes else {}
@@ -265,6 +279,7 @@ def build_device_tools(
             f"- {d.name} ({d.id}) {'online' if d.online else 'offline'}"
             + ("; preferred, use it unless told otherwise" if d.id == call.bot.home_device else "")
             + (f"; can: {', '.join(sorted(d.features))}" if d.features else "")
+            + administrator(call, d)
             + (f"\n  {about[d.id]}" if about.get(d.id) else "")
             + (f"\n  {noted[d.id]} notes: read them with device.notes" if d.id in noted else "")
             for d in found
@@ -344,6 +359,15 @@ def build_device_tools(
             "cwd": args["cwd"],
             "timeout_s": timeout,
         }
+        if args.get("admin") is True:
+            if permissions is None:
+                raise ToolError(ADMIN_OFF)
+            if ADMIN not in device.features:
+                raise ToolError(
+                    f"The Mantle client on {device.name} must be updated before a bot can be "
+                    "administrator there"
+                )
+            request["admin"] = True
         outcome = await gated(call, device, "shell.exec", "cwd", request, timeout + 30)
         if isinstance(outcome, ToolResult):
             return outcome
@@ -543,7 +567,9 @@ def build_device_tools(
         ),
         Tool(
             "device.run",
-            "Run a shell command in a folder on a device and get its exit code and output tail.",
+            "Run a shell command in a folder on a device and get its exit code and output tail. "
+            "With admin=true all of it runs as root, on devices where the owner allows you that; "
+            "use it only for what needs it. sudo inside an ordinary command does not work.",
             {
                 "type": "object",
                 "properties": {
@@ -551,6 +577,7 @@ def build_device_tools(
                     "command": {"type": "string", "minLength": 1, "maxLength": 8000},
                     "cwd": path_arg,
                     "timeout_s": {"type": "number", "minimum": 1, "maximum": 86400},
+                    "admin": {"type": "boolean"},
                 },
                 "required": ["device", "command", "cwd"],
                 "additionalProperties": False,

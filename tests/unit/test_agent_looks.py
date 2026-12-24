@@ -29,6 +29,7 @@ CODE = "def train(epochs):\n    return epochs\n" * 600
 
 class Bridge:
     def __init__(self) -> None:
+        self.more: set[str] = set()
         self.calls: list[tuple[UUID, str, str]] = []
         self.online = True
         self.exit = 0
@@ -38,7 +39,7 @@ class Bridge:
         if ctx != ALICE:
             return []
         names = {LAPTOP: "Laptop", SERVER: "GPU server", SPARE: "Spare"}
-        can = frozenset({"invoke.v1", "acp"})
+        can = frozenset({"invoke.v1", "acp", *self.more})
         return [DeviceView(k, v, self.online, can) for k, v in names.items()]
 
     async def invoke(
@@ -376,3 +377,43 @@ async def test_starting_another_agent_always_pauses(held: Look) -> None:
     told = await held("device.agent", device=str(SERVER), agent="codex", cwd="/work", prompt="Go")
     assert told.ok and "This turn is paused" in told.content
     assert held.events.get_nowait().approval_id and held.events.empty()
+
+
+async def _admin(look: Look, decision: str | None) -> None:
+    rules: list[JsonValue] = (
+        [{"class": "device.admin", "device": str(SERVER), "decision": decision}] if decision else []
+    )
+    await look.update(permission_mode={"preset": "full_trust", "rules": rules})
+    look.access._bots = look.calls._bots  # type: ignore[assignment]
+
+
+async def test_administrator_rights_are_used_only_where_the_owner_gave_them(look: Look) -> None:
+    asked: dict[str, JsonValue] = {"device": str(SERVER), "command": "rm /var/x", "cwd": "/"}
+    look.bridge.more = {"admin.v1"}
+    await _admin(look, None)
+    refused = await look("device.run", **asked, admin=True)
+    assert not refused.ok and "管理员权限" in refused.error and look.bridge.calls == []
+    assert "administrator: not allowed" in (await look("devices.list")).content
+    # Everything else stays with full trust, and says nothing about rights.
+    assert (await look("device.run", **asked)).ok and "admin" not in look.bridge.args
+
+
+async def test_an_allowed_command_runs_as_administrator_without_a_question(look: Look) -> None:
+    asked: dict[str, JsonValue] = {"device": str(SERVER), "command": "rm /var/x", "cwd": "/"}
+    await _admin(look, "allow")
+    old = await look("device.run", **asked, admin=True)
+    assert not old.ok and "must be updated" in old.error
+    look.bridge.more = {"admin.v1"}
+    assert "administrator: allowed" in (await look("devices.list")).content
+    assert "exit 0" in (await look("device.run", **asked, admin=True)).content
+    assert look.bridge.args["admin"] is True and await look.access.approvals(ALICE) == []
+
+
+async def test_administrator_rights_can_need_a_yes_each_time(look: Look) -> None:
+    look.bridge.more = {"admin.v1"}
+    await _admin(look, "ask")
+    asked: dict[str, JsonValue] = {"device": str(SERVER), "command": "rm /var/x", "cwd": "/"}
+    waiting = await look("device.run", **asked, admin=True)
+    assert "Waiting for the owner" in waiting.content and look.bridge.calls == []
+    (review,) = await look.access.approvals(ALICE)
+    assert review.review and "run as administrator `rm /var/x`" in review.review.summary

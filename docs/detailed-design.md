@@ -697,6 +697,7 @@ M3-11 的[旧库记忆核对](development/m3-octopus-migration.md)沿用 0041 �
 | `memory.write` | 写记忆 | allow（自动记忆仍经蒸馏闸门） |
 | `files.write` | 写设备文件、资料库 | ask |
 | `device.exec` | `shell.exec` | ask |
+| `device.admin` | `device.run` 带 `admin`（以 root 运行，0011 §1.4） | deny，任何预设都不放开 |
 | `job.launch` | 提交设备作业 | allow（在限额内） |
 | `job.move` | 迁移运行到其他设备 | allow |
 | `trigger.create` | 创建触发器、工作流 | ask |

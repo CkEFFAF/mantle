@@ -142,6 +142,10 @@ def _evaluate(bot: Bot, action: ActionRequest, now: datetime, mode: Policy) -> D
         if best is None or rank > best:
             winner, best = index, rank
     selected = mode.rules[winner] if winner is not None else None
+    if category == "device.admin" and selected is None:
+        # Administrator rights are the owner's to give, one bot and device at a time. No preset
+        # includes them, not even full trust (0011 §1.4).
+        return Decision("deny", "admin_off")
     reason = "preset"
     verdict: Verdict = "allow"
     if selected:

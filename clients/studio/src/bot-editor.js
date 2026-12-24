@@ -378,6 +378,7 @@ export function openBotEditor(ctx) {
       const found=await ownHosts(API);
       if (!active() || !q('[data-execution]')) return;
       runs=executionPicker(q('[data-section=ov]'),bot,found,{API,esc,changed(){hosts?.paint?.();edited()}});
+      policy.hosts(found.hosts);
       hosts=devicePicker(q('[data-devices]'),bot,found,{esc,changed:edited,runsOn:()=>runs.device()});
       controls();
       place();
