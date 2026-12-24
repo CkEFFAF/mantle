@@ -77,7 +77,7 @@ try {
   const admin = pop.locator('[data-admin]')
   assert.deepEqual(await admin.locator('select').evaluateAll(all => all.map(s => [s.closest('label').querySelector('span').firstChild.data, s.disabled])),
     [['3090GPU服务器2', false], ['云服务器', false], ['SSG3090 GPU', true], ['VPS服务器', false]])
-  await admin.locator('label', { hasText: '云服务器' }).locator('select').selectOption('允许')
+  await admin.locator('label', { hasText: '云服务器' }).locator('select').selectOption('allow')
   await admin.scrollIntoViewIfNeeded()
   await shot('bot-admin')
   // The same colours after a reload.
