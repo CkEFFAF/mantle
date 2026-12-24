@@ -152,8 +152,12 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
         "and put the mark it returns, such as [^s3], after the statement; [^推论:s3,s5] marks your "
         "own inference and what it rests on. To mention an object without citing it write "
         "[[F-01]], [[idea/variant]], [[run:ID]] or [[paper:ID#anchor]]. A draft with other marks, "
-        "such as 〔引〕, 【引】 or [^1], is refused. At most 18000 characters.",
+        "such as 〔引〕, 【引】 or [^1], is refused. At most 18000 characters. To revise a saved "
+        "document give its code, such as D-02, in updates and hand in the whole new text: the "
+        "owner sees what changed and it becomes that document's next version.",
         _object(
+            optional=("updates",),
+            updates={"type": "string", "pattern": "^[DM]-[0-9]{2,4}$"},
             kind=_enum("domain", "manual"),
             name=_text(200),
             summary=_text(1000),

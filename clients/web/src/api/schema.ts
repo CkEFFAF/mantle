@@ -7242,6 +7242,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/research/candidates/{candidate_id}/target": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Draft Target Route
+         * @description The saved document a pending draft would replace, with its text to compare.
+         */
+        get: operations["draft_target_route_v1_research_candidates__candidate_id__target_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/research/claims": {
         parameters: {
             query?: never;
@@ -7889,6 +7909,47 @@ export interface paths {
          *     A file on a device is not read for this, so no device is woken by opening a document.
          */
         post: operations["cited_sources_v1_research_refs_citations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/research/refs/citations/copy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cited Copy
+         * @description A cited device file as it was when it was cited.
+         */
+        post: operations["cited_copy_v1_research_refs_citations_copy_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/research/refs/citations/keep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep Cited Files
+         * @description Read files that were cited before copies were kept, and keep them now. Asked for by the
+         *     owner, so it reads the way the file panel does and needs no approval of a bot.
+         */
+        post: operations["keep_cited_files_v1_research_refs_citations_keep_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -10734,8 +10795,16 @@ export interface components {
         };
         /** Apply */
         Apply: {
+            /**
+             * Save
+             * @default new
+             * @enum {string}
+             */
+            save: "new" | "update" | "copy";
             /** Scope */
             scope: string;
+            /** Seq */
+            seq?: number | null;
             /** Version */
             version: number;
         };
@@ -12052,6 +12121,8 @@ export interface components {
             device_id: string | null;
             /** Device Name */
             device_name: string;
+            /** Kept */
+            kept: boolean;
             /** Line */
             line: number | null;
             /** Number */
@@ -12558,6 +12629,29 @@ export interface components {
             items: components["schemas"]["Instance"][];
             /** Next Cursor */
             next_cursor: string | null;
+        };
+        /** CopyLookup */
+        CopyLookup: {
+            /** Number */
+            number: number;
+            /** Scope */
+            scope: string;
+        };
+        /** CopyReply */
+        CopyReply: {
+            /**
+             * Checked At
+             * Format: date-time
+             */
+            checked_at: string;
+            /** Line */
+            line: number | null;
+            /** Name */
+            name: string;
+            /** Quote */
+            quote: string;
+            /** Text */
+            text: string;
         };
         /** CopySkill */
         CopySkill: {
@@ -13838,6 +13932,22 @@ export interface components {
              * Seq
              * @description The revision the text was read from
              */
+            seq: number;
+            /** Text */
+            text: string;
+        };
+        /** DraftTarget */
+        DraftTarget: {
+            /** Code */
+            code: string;
+            /**
+             * Doc Id
+             * Format: uuid
+             */
+            doc_id: string;
+            /** Name */
+            name: string;
+            /** Seq */
             seq: number;
             /** Text */
             text: string;
@@ -16220,6 +16330,15 @@ export interface components {
             lens: string;
             /** Looks At */
             looks_at: string;
+        };
+        /** KeepReply */
+        KeepReply: {
+            /** Changed */
+            changed: number[];
+            /** Failed */
+            failed: number[];
+            /** Kept */
+            kept: number[];
         };
         /** KeyResultBody */
         KeyResultBody: {
@@ -62627,6 +62746,75 @@ export interface operations {
             };
         };
     };
+    draft_target_route_v1_research_candidates__candidate_id__target_get: {
+        parameters: {
+            query: {
+                scope: string;
+            };
+            header?: never;
+            path: {
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftTarget"] | null;
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_claims_v1_research_claims_get: {
         parameters: {
             query?: {
@@ -65696,6 +65884,126 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CitationReply"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cited_copy_v1_research_refs_citations_copy_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CopyLookup"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CopyReply"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    keep_cited_files_v1_research_refs_citations_keep_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CitationLookup"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeepReply"];
                 };
             };
             /** @description Unauthorized */

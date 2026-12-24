@@ -1,5 +1,6 @@
 """Wire scoped runtime tools to the archive and the candidate inbox, never the executor."""
 
+import re
 from uuid import UUID
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
@@ -18,6 +19,7 @@ from mantle.substrate.database import Database, DatabaseUnitOfWork
 from mantle.substrate.device_access_protocol import InvalidPath, normal_path
 from mantle.substrate.duties_protocol import DutyNotFound
 from mantle.substrate.events_protocol import EventLog
+from mantle.substrate.papers_protocol import arxiv_id
 from mantle.substrate.reminders import PostgresReminderStore
 from mantle.substrate.reminders_protocol import REMIND
 from mantle.substrate.research import PostgresResearchStore
@@ -55,7 +57,19 @@ def _cited(saved: Citation) -> ToolResult:
     return ToolResult(
         f"[^s{saved.number}] stands for this quote{where}. Put it right after the statement it "
         "supports; use the same mark again for the same source."
+        + (_PAPER if saved.path and _paper_name(saved.path) else "")
     )
+
+
+_PAPER = (
+    " This file looks like the text of an arXiv paper. If paper.search finds that paper, cite "
+    "paper:ID instead of this file and leave this mark out: a reader can open the paper."
+)
+
+
+def _paper_name(path: str) -> bool:
+    stem = re.split(r"[\\/]", path)[-1].rpartition(".")[0]
+    return arxiv_id(stem) is not None
 
 
 def project_tools(

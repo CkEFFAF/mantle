@@ -1,3 +1,29 @@
+// Finding words in what is drawn, and in the source behind it --------------------------------
+function strings(root) {
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, n => n.parentElement.closest('.fpln,.frmark,.fpslide>small') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT), list = [];
+  let text = '';
+  while (walk.nextNode()) { list.push([text.length, walk.currentNode]); text += walk.currentNode.data }
+  return { text, list };
+}
+function rangeOf({ list }, start, end) {
+  const spot = i => { let n = list.length - 1; while (n > 0 && list[n][0] > i) n--; return [list[n][1], Math.min(i - list[n][0], list[n][1].length)] };
+  if (!list.length) return null;
+  const range = document.createRange();
+  range.setStart(...spot(start)); const [node, offset] = spot(end - 1); range.setEnd(node, Math.min(offset + 1, node.length));
+  return range;
+}
+// Spaces and Markdown signs do not count: a rendered paragraph is found in its source.
+function squeeze(text, signs) {
+  let out = ''; const map = [], skip = signs ? /[\s*_`#>~|\\-]/ : /\s/;
+  for (let i = 0; i < text.length; i++) if (!skip.test(text[i])) { out += text[i]; map.push(i) }
+  return { out, map };
+}
+function locate(text, quote, nth = 0, signs = false) {
+  const a = squeeze(text, signs), b = squeeze(quote, signs).out;
+  let i = -1; do i = b ? a.out.indexOf(b, i + 1) : -1; while (i >= 0 && nth-- > 0);
+  return i < 0 ? null : [a.map[i], a.map[i + b.length - 1] + 1, a.out.indexOf(b, i + 1) >= 0];
+}
+
 /* One file in a window (0015 §8): look at it, see what a bot changed, select a part of it, then
  * comment, edit it here or ask the bot to. Works for text, Word, Excel, PowerPoint, PDF and pictures. */
 export function mountReview({ LIVE, S, BOT, API, esc, ic, fileMark, uiState, toast, convId, WS }) {
@@ -110,31 +136,6 @@ export function mountReview({ LIVE, S, BOT, API, esc, ic, fileMark, uiState, toa
     } catch { void task?.destroy(); return !alive() }
   }
 
-  // Finding words in what is drawn, and in the source behind it --------------------------------
-  function strings(root) {
-    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, n => n.parentElement.closest('.fpln,.frmark,.fpslide>small') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT), list = [];
-    let text = '';
-    while (walk.nextNode()) { list.push([text.length, walk.currentNode]); text += walk.currentNode.data }
-    return { text, list };
-  }
-  function rangeOf({ list }, start, end) {
-    const spot = i => { let n = list.length - 1; while (n > 0 && list[n][0] > i) n--; return [list[n][1], Math.min(i - list[n][0], list[n][1].length)] };
-    if (!list.length) return null;
-    const range = document.createRange();
-    range.setStart(...spot(start)); const [node, offset] = spot(end - 1); range.setEnd(node, Math.min(offset + 1, node.length));
-    return range;
-  }
-  // Spaces and Markdown signs do not count: a rendered paragraph is found in its source.
-  function squeeze(text, signs) {
-    let out = ''; const map = [], skip = signs ? /[\s*_`#>~|\\-]/ : /\s/;
-    for (let i = 0; i < text.length; i++) if (!skip.test(text[i])) { out += text[i]; map.push(i) }
-    return { out, map };
-  }
-  function locate(text, quote, nth = 0, signs = false) {
-    const a = squeeze(text, signs), b = squeeze(quote, signs).out;
-    let i = -1; do i = b ? a.out.indexOf(b, i + 1) : -1; while (i >= 0 && nth-- > 0);
-    return i < 0 ? null : [a.map[i], a.map[i + b.length - 1] + 1, a.out.indexOf(b, i + 1) >= 0];
-  }
   const lineOf = (text, i) => text.slice(0, i).split('\n').length;
   const shownCode = () => $('.fpbody .fpcode code');
   // The page shows \n for \r\n; the file and the server count both characters.

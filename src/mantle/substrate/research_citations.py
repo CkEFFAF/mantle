@@ -11,12 +11,34 @@ from mantle.core.tenancy import TenantContext
 from .database import Connection, Database
 from .protocol import UnitOfWork
 from .registry import tenant_query
-from .research_citations_protocol import MAX_MARKS, Citation, Material
+from .research_citations_protocol import MAX_COPIES, MAX_MARKS, Citation, Material
 from .research_protocol import check_scope
 from .research_refs import BODIES, PostgresResearchRefs
 from .research_refs_protocol import Ref, RefEntry
 
-_COLUMNS = "id,scope_id,number,bot_id,ref,device_id,device_name,path,line,quote,sha256,checked_at"
+_COLUMNS = """id,scope_id,number,bot_id,ref,device_id,device_name,path,line,quote,sha256,checked_at,
+    EXISTS (SELECT FROM public.research_cited_files f
+        WHERE f.owner_id=research_citations.owner_id
+          AND f.sha256=research_citations.sha256) AS kept"""
+_COPY_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1::text,115))"
+_COPY = """
+    INSERT INTO public.research_cited_files(owner_kind,owner_id,sha256,size,content,created_at)
+    SELECT 'user',$1,$2,$3,$4,$5
+    WHERE (SELECT coalesce(sum(size),0) FROM public.research_cited_files WHERE owner_id=$1)
+        + $3::integer <= $6::bigint
+    ON CONFLICT (owner_id,sha256) DO NOTHING
+"""
+_WAS = """
+    SELECT sha256 FROM public.research_citations
+    WHERE owner_id=$1 AND scope_id=$2 AND ref=$3 AND device_id IS NOT DISTINCT FROM $4
+      AND path=$5 AND quote=$6
+"""
+_UNUSED = """
+    DELETE FROM public.research_cited_files f WHERE f.owner_id=$1 AND f.sha256=$2
+      AND NOT EXISTS (SELECT FROM public.research_citations c
+          WHERE c.owner_id=$1 AND c.sha256=$2)
+"""
+_CONTENT = "SELECT content FROM public.research_cited_files WHERE owner_id=$1 AND sha256=$2"
 _LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1::text||' '||$2::text,112))"
 _AGAIN = (
     """
@@ -135,12 +157,41 @@ class PostgresCitationStore:
 
     @tenant_query
     async def keep(
-        self, ctx: TenantContext, draft: Citation, work: UnitOfWork | None = None
+        self,
+        ctx: TenantContext,
+        draft: Citation,
+        work: UnitOfWork | None = None,
+        *,
+        text: str | None = None,
     ) -> Citation:
         check_scope(ctx, draft.scope_id)
         async with self._db.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._db, ctx)
             await conn.execute(_LOCK, str(ctx.user_id), draft.scope_id)
+            before = None
+            if draft.sha256 is not None:
+                # Projects share copies: one may not drop what another is about to use.
+                await conn.execute(_COPY_LOCK, str(ctx.user_id))
+                before = await conn.fetchval(
+                    _WAS,
+                    ctx.user_id,
+                    draft.scope_id,
+                    draft.ref,
+                    draft.device_id,
+                    draft.path,
+                    draft.quote,
+                )
+                # PostgreSQL has no text with NUL; such a file is hardly one to read.
+                if text is not None and "\x00" not in text:
+                    await conn.execute(
+                        _COPY,
+                        ctx.user_id,
+                        draft.sha256,
+                        len(text.encode()),
+                        text,
+                        draft.checked_at,
+                        MAX_COPIES,
+                    )
             row = await conn.fetchrow(
                 _AGAIN,
                 ctx.user_id,
@@ -170,8 +221,22 @@ class PostgresCitationStore:
                     draft.sha256,
                     draft.checked_at,
                 )
+            if before is not None and before != draft.sha256:
+                await conn.execute(_UNUSED, ctx.user_id, before)
         assert row is not None
         return _citation(row)
+
+    @tenant_query
+    async def copy(self, ctx: TenantContext, scope: str, number: int) -> tuple[Citation, str]:
+        check_scope(ctx, scope)
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_NUMBERED, ctx.user_id, scope, [number])
+            found = (
+                None if row is None else await conn.fetchrow(_CONTENT, ctx.user_id, row["sha256"])
+            )
+        if row is None or found is None:
+            raise LookupError("copy")
+        return _citation(row), found["content"]
 
     @tenant_query
     async def numbered(

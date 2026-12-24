@@ -3,14 +3,18 @@
 import base64
 import json
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
 import pytest
 from pydantic import JsonValue
 
+from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.fakes import FakeClock
 from mantle.gateway.routes import research_refs
+from mantle.gateway.routes.devices import registry
+from mantle.gateway.routes.sharing import sharing_store
 from mantle.research.citations import Citations, NoSource, NotQuoted, find, nearest
 from mantle.runtime import devices
 from mantle.runtime.devices import InvokeOutcome
@@ -140,6 +144,27 @@ async def test_a_file_keeps_its_line_and_hash(citations: Citations) -> None:
         await citations.quote_file(ME, SCOPE, BOT, (BOX, "GPU"), "/w/count.py", text, "rows = 9")
 
 
+async def test_a_cited_file_outlives_its_device(
+    citations: Citations, store: InMemoryCitationStore
+) -> None:
+    text = "import csv\n\nrows = 1335\n"
+    kept = await citations.quote_file(
+        ME, SCOPE, BOT, (BOX, "GPU"), "/w/count.py", text, "rows = 1335"
+    )
+    assert kept.kept and await citations.copy(ME, SCOPE, 1) == (kept, text)
+    store.rows[ME.user_id][0] = replace(kept, device_id=None)
+    [shown] = await citations.show(ME, SCOPE, [1])
+    assert shown.state == "checked"
+    # Cited before copies were kept: read once more, and kept if the words are still there.
+    await store.keep(ME, replace(kept, id=PAPER, path="/w/old.py", sha256="a" * 64))
+    [old] = await citations.without_copy(ME, SCOPE, [1, 2])
+    assert (old.number, old.kept) == (2, False)
+    assert await citations.keep_copy(ME, old, "rows = 9") is None
+    saved = await citations.keep_copy(ME, old, "\nrows = 1335")
+    assert saved and (saved.number, saved.line, saved.kept) == (2, 2, True)
+    assert await citations.without_copy(ME, SCOPE, [1, 2]) == []
+
+
 async def test_a_draft_has_only_marks_that_were_given(citations: Citations) -> None:
     await citations.quote_object(ME, SCOPE, BOT, "F-01", "尾部召回下降")
     for fine in ("没有出处的一句。", "下降[^s1]，所以[^推论:s1]。", "见 [[F-01]] 与 [1]。"):
@@ -252,6 +277,45 @@ async def test_an_agent_quotes_files_of_its_own_folder_without_a_second_grant(
     assert not (await _whole(look, monkeypatch, LAPTOP)).question
     # Being allowed to start an agent elsewhere is not being allowed to read there.
     assert (await _whole(look, monkeypatch, SERVER)).question
+
+
+async def test_the_owner_opens_and_keeps_copies(
+    api: Gateway, citations: Citations, store: InMemoryCitationStore, monkeypatch: Any
+) -> None:
+    api.app.dependency_overrides[research_refs.citations] = lambda: citations
+    api.app.dependency_overrides[registry] = lambda: None
+    api.app.dependency_overrides[sharing_store] = lambda: None
+    for n, path in enumerate(("/w/a.py", "/w/gone.py", "/w/new.py"), 1):
+        await store.keep(
+            ME,
+            Citation(
+                UUID(int=9300 + n), SCOPE, BOT, "x = 1", START, device_id=BOX, path=path, line=1
+            ),
+        )
+
+    async def read(request: object, device: UUID, principal: object, path: str, *_: object) -> str:
+        if path == "/w/gone.py":
+            raise MantleError(ErrorCode.DEVICE_UNAVAILABLE, "Device offline", status_code=503)
+        return "\nx = 1" if path == "/w/a.py" else "x = 2"
+
+    monkeypatch.setattr(research_refs, "read_text", read)
+    body: dict[str, Any] = {"scope": SCOPE, "numbers": [1, 2, 3]}
+    one = {"scope": SCOPE, "number": 1}
+    api.token("experiments.read", "files.read")
+    assert (await api.client.post("refs/citations/keep", json=body)).status_code == 401
+    assert (await api.client.post("refs/citations/copy", json=one)).status_code == 401
+    api.browser()
+    assert (await api.client.post("refs/citations/copy", json=one)).status_code == 404
+    done = await api.client.post("refs/citations/keep", json=body)
+    assert done.json() == {"kept": [1], "changed": [3], "failed": [2]}
+    copy = await api.client.post("refs/citations/copy", json=one)
+    assert (copy.json()["name"], copy.json()["text"], copy.json()["line"]) == ("a.py", "\nx = 1", 2)
+    [first, *_] = (await api.client.post("refs/citations", json=body)).json()
+    assert first["kept"] is True
+    foreign = {"scope": SCOPE.replace(str(ME.user_id), str(UUID(int=77)))}
+    for at, sent in (("keep", body), ("copy", one)):
+        refused = await api.client.post(f"refs/citations/{at}", json=sent | foreign)
+        assert refused.status_code == 404
 
 
 # What the browser gets ----------------------------------------------------------------------

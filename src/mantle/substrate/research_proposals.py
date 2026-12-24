@@ -37,6 +37,9 @@ _CHILD = (
 )
 _FINDING = "SELECT version FROM public.research_findings WHERE owner_id=$1 AND scope_id=$2 AND id=$3 FOR SHARE"
 _CLAIM = "SELECT version FROM public.research_claims WHERE owner_id=$1 AND scope_id=$2 AND id=$3 FOR SHARE"
+_DOC = """SELECT EXISTS (SELECT FROM public.research_docs d JOIN public.library_items i
+    ON i.owner_id=d.owner_id AND i.id=d.entry_id
+    WHERE d.owner_id=$1 AND d.scope_id=$2 AND d.code=$3 AND i.deleted_at IS NULL)"""
 _BOARD = "SELECT version,baseline_id FROM public.research_boards WHERE owner_id=$1 AND scope_id=$2 AND id=$3 FOR SHARE"
 _QUEUE = "SELECT revision FROM public.research_queues WHERE owner_id=$1 AND scope_id=$2 FOR SHARE"
 _ITEMS = """
@@ -370,6 +373,8 @@ async def validate_proposal(
             raise InvalidCandidate("kind")
         for key in ("name", "summary", "text"):
             _text(args.get(key))
+        if "updates" in args and not await conn.fetchval(_DOC, owner, scope, str(args["updates"])):
+            raise CandidateNotFound
     else:
         raise InvalidCandidate("tool")
     await refs.verify(conn, owner, scope)

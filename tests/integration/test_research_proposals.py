@@ -203,6 +203,40 @@ async def test_every_referenced_object_requires_owner_and_identical_project(db: 
             await _validate(db, name, {**_tools()["research." + name], **changes})
 
 
+async def test_a_draft_can_only_revise_a_document_of_its_project(db: Database) -> None:
+    entry, doc = uid(960), uid(961)
+    async with db.tenant_transaction(ME) as conn:
+        await conn.execute(
+            """INSERT INTO public.library_items(id,owner_kind,owner_id,scope_id,name,kind,
+                tags,provenance,trust,version,created_at,updated_at)
+            VALUES ($1,'user',$2,$3,'脉络.md','folder','{}','{"source":"test"}','untrusted',1,$4,$4)""",
+            entry,
+            ME.user_id,
+            SCOPE,
+            NOW,
+        )
+        await conn.execute(
+            """INSERT INTO public.research_docs(owner_kind,owner_id,id,scope_id,entry_id,code,kind,
+                revised_at,created_at) VALUES ('user',$1,$2,$3,$4,'D-02','domain',$5,$5)""",
+            ME.user_id,
+            doc,
+            SCOPE,
+            entry,
+            NOW,
+        )
+    draft = _tools()["research.doc.draft"]
+    await _validate(db, "doc.draft", {**draft, "updates": "D-02"})
+    for args, scope in (({"updates": "D-03"}, SCOPE), ({"updates": "D-02"}, OTHER)):
+        with pytest.raises(CandidateNotFound):
+            await _validate(db, "doc.draft", {**draft, **args}, scope=scope)
+    async with db.tenant_transaction(ME) as conn:
+        await conn.execute(
+            "UPDATE public.library_items SET deleted_at=$2,trash_root=id WHERE id=$1", entry, NOW
+        )
+    with pytest.raises(CandidateNotFound):
+        await _validate(db, "doc.draft", {**draft, "updates": "D-02"})
+
+
 async def test_stale_versions_duplicate_slugs_and_ended_runs_cannot_be_proposed(
     db: Database,
 ) -> None:

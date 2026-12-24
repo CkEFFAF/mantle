@@ -1,6 +1,7 @@
 """Checked quotes get the project's next number, and connect a text with its sources (0112)."""
 
 import asyncio
+import hashlib
 from dataclasses import replace
 from datetime import timedelta
 from uuid import UUID
@@ -60,6 +61,37 @@ async def test_numbers_run_through_the_project_and_a_quote_keeps_its_own(
     assert (await store.keep(ME, quote(5, scope=OTHER))).number == 1
     assert [c.number for c in await store.numbered(ME, SCOPE, [3, 1, 9])] == [1, 3]
     assert [c.id for c in await store.numbered(ME, OTHER, [1, 2, 3])] == [uid(905)]
+
+
+async def test_whole_files_are_kept_once_and_go_with_their_last_quote(
+    store: CitationStore,
+) -> None:
+    def file(n: int, words: str, text: str, scope: str = SCOPE) -> Citation:
+        sha = hashlib.sha256(text.encode()).hexdigest()
+        return quote(
+            n, words, scope, ref="", path="/w/a.py", device_id=DEVICE, device_name="GPU", sha256=sha
+        )
+
+    old, new = "x = 1\ny = 2", "y = 2\n"
+    first = await store.keep(ME, file(1, "x = 1", old), text=old)
+    second = await store.keep(ME, file(2, "y = 2", old), text=old)
+    assert first.kept and second.kept
+    assert (await store.copy(ME, SCOPE, 1))[1] == old
+    # Quoted again from a changed file: the other quote still needs the older text.
+    assert (await store.keep(ME, file(3, "y = 2", new), text=new)).number == 2
+    assert [(await store.copy(ME, SCOPE, n))[1] for n in (1, 2)] == [old, new]
+    await store.keep(ME, file(4, "x = 1", "x = 1"), text="x = 1")
+    again = await store.keep(ME, file(5, "z", old, OTHER))
+    assert not again.kept  # The older text went with its last quote.
+    assert not (await store.keep(ME, file(6, "nul", "\x00"), text="\x00")).kept
+    for scope, number in ((SCOPE, 3), (SCOPE, 9), (OTHER, 2)):
+        with pytest.raises(LookupError):
+            await store.copy(ME, scope, number)
+    theirs = SCOPE.replace(str(ME.user_id), str(THEM.user_id))
+    with pytest.raises(LookupError):
+        await store.copy(THEM, theirs, 1)
+    with pytest.raises(InvalidResearch):
+        await store.copy(THEM, SCOPE, 1)
 
 
 async def test_what_can_be_quoted_from_each_object(store: CitationStore) -> None:

@@ -3,6 +3,7 @@
 For the owner's browser. Search words and references travel in bodies, never in URLs.
 """
 
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -15,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.research.citations import Citations, State
 from mantle.substrate.research_citations import PostgresCitationStore
-from mantle.substrate.research_citations_protocol import MAX_MARKS
+from mantle.substrate.research_citations_protocol import MAX_MARKS, Citation
 from mantle.substrate.research_protocol import InvalidResearch, ResearchNotFound
 from mantle.substrate.research_refs import PostgresResearchRefs
 from mantle.substrate.research_refs_protocol import (
@@ -28,7 +29,10 @@ from mantle.substrate.research_refs_protocol import (
 )
 
 from ..authentication import BrowserPrincipal, identity_database
+from .device_files import read_text
+from .devices import RegistryDependency
 from .research import check_scope_owner
+from .sharing import ShareStoreDependency
 
 router = APIRouter(
     prefix="/v1/research/refs",
@@ -114,6 +118,29 @@ class CitationReply(BaseModel):
     line: int | None
     bot_id: UUID | None
     checked_at: datetime
+    kept: bool
+    """The server has the whole file as it was cited, so it opens without the device."""
+
+
+class CopyLookup(_Body):
+    scope: Scope
+    number: int = Field(ge=1, le=999_999_999)
+
+
+class CopyReply(BaseModel):
+    name: str
+    text: str
+    line: int | None
+    quote: str
+    checked_at: datetime
+
+
+class KeepReply(BaseModel):
+    kept: list[int]
+    changed: list[int]
+    """The file no longer has the quote, so there is nothing to keep it for."""
+    failed: list[int]
+    """The device is away or the file could not be read."""
 
 
 async def citations(request: Request) -> Citations:
@@ -222,9 +249,60 @@ async def cited_sources(
             line=row.citation.line,
             bot_id=row.citation.bot_id,
             checked_at=row.citation.checked_at,
+            kept=row.citation.kept,
         )
         for row in rows
     ]
+
+
+@router.post("/citations/copy", openapi_extra=_META)
+async def cited_copy(
+    body: CopyLookup, principal: BrowserPrincipal, service: Quotes, response: Response
+) -> CopyReply:
+    """A cited device file as it was when it was cited."""
+    check_scope_owner(principal, body.scope)
+    with _errors(response):
+        try:
+            row, text = await service.copy(principal.tenant(), body.scope, body.number)
+        except LookupError:
+            raise ResearchNotFound from None
+    name = re.split(r"[\\/]", row.path)[-1]
+    return CopyReply(
+        name=name, text=text, line=row.line, quote=row.quote, checked_at=row.checked_at
+    )
+
+
+@router.post("/citations/keep", openapi_extra=_META)
+async def keep_cited_files(
+    request: Request,
+    body: CitationLookup,
+    principal: BrowserPrincipal,
+    service: Quotes,
+    registry: RegistryDependency,
+    shares: ShareStoreDependency,
+    response: Response,
+) -> KeepReply:
+    """Read files that were cited before copies were kept, and keep them now. Asked for by the
+    owner, so it reads the way the file panel does and needs no approval of a bot."""
+    check_scope_owner(principal, body.scope)
+    ctx = principal.tenant()
+    reply = KeepReply(kept=[], changed=[], failed=[])
+    with _errors(response):
+        files: dict[tuple[UUID, str], list[Citation]] = {}
+        for row in await service.without_copy(ctx, body.scope, body.numbers):
+            assert row.device_id is not None
+            files.setdefault((row.device_id, row.path), []).append(row)
+        for (device, path), rows in files.items():
+            try:
+                text = await read_text(request, device, principal, path, registry, shares)
+            except MantleError:
+                reply.failed += [row.number for row in rows]
+                continue
+            for row in rows:
+                saved = await service.keep_copy(ctx, row, text)
+                place = reply.changed if saved is None else reply.kept
+                (reply.failed if saved and not saved.kept else place).append(row.number)
+    return reply
 
 
 @router.get("/{kind}/{object_id}")

@@ -2,7 +2,7 @@
 
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -247,6 +247,59 @@ class Apply(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     scope: str = Field(min_length=1, max_length=1024)
     version: int = Field(strict=True, ge=1, le=2147483647)
+    save: Literal["new", "update", "copy"] = "new"
+    """For a document draft: a new document, a new version of the one it revises, or a new
+    document under a free name."""
+    seq: int | None = Field(default=None, ge=0)
+    """With ``update``: the revision of the document the owner has seen."""
+
+
+class DraftTarget(BaseModel):
+    doc_id: UUID
+    code: str
+    name: str
+    text: str
+    seq: int
+
+
+@router.get("/candidates/{candidate_id}/target")
+async def draft_target_route(
+    request: Request,
+    candidate_id: UUID,
+    scope: Scope,
+    principal: BrowserPrincipal,
+    service: Service,
+    response: Response,
+) -> DraftTarget | None:
+    """The saved document a pending draft would replace, with its text to compare."""
+    from .research_apply import draft_target
+
+    with _errors(response):
+        detail = await service.get(principal, scope, candidate_id)
+        if not isinstance(detail, Detail) or detail.tool != "research.doc.draft":
+            raise CandidateNotFound
+        if detail.status != "pending":
+            return None
+        found = await draft_target(request, principal.tenant(), _candidate(detail))
+    if found is None:
+        return None
+    return DraftTarget(
+        doc_id=found.id, code=found.code, name=found.name, text=found.text, seq=found.seq
+    )
+
+
+def _candidate(detail: Detail) -> Candidate:
+    return Candidate(
+        detail.id,
+        detail.scope_id,
+        detail.bot_id,
+        detail.run_id,
+        detail.tool,
+        dict(detail.proposal),
+        detail.created_at,
+        detail.status,
+        detail.version,
+    )
 
 
 @router.post("/candidates/{candidate_id}/apply", openapi_extra={"x-mantle-idempotent": False})
@@ -268,19 +321,10 @@ async def apply_candidate_route(
             raise CandidateConflict
         if detail.version != body.version:
             raise CandidateConflict
-        row = Candidate(
-            detail.id,
-            detail.scope_id,
-            detail.bot_id,
-            detail.run_id,
-            detail.tool,
-            dict(detail.proposal),
-            detail.created_at,
-            detail.status,
-            detail.version,
-        )
         try:
-            applied = await apply_candidate(request, principal.tenant(), row)
+            applied = await apply_candidate(
+                request, principal.tenant(), _candidate(detail), body.save, body.seq
+            )
         except NotApplied as error:
             raise MantleError(
                 ErrorCode.VALIDATION_FAILED,

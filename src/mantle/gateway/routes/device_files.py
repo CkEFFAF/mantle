@@ -32,6 +32,7 @@ from mantle.files.device import (
     unavailable,
     validate_path,
 )
+from mantle.runtime.devices import MAX_WHOLE
 from mantle.substrate.actions import device_action
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import EventActor, EventDraft
@@ -213,6 +214,25 @@ async def _service(
         return result.data
 
     return DeviceFileService(call)
+
+
+async def read_text(
+    request: Request,
+    device_id: UUID,
+    principal: Principal,
+    path: str,
+    store: RegistryDependency,
+    shares: ShareStoreDependency,
+) -> str:
+    """One whole text file, no longer than what a bot may cite."""
+    service = await _service(request, device_id, principal, path, store, shares)
+    data, total, revision = await service.read(path, 0, MAX_CONTENT, None)
+    if total > MAX_WHOLE:
+        raise MantleError(ErrorCode.VALIDATION_FAILED, "The file is too long", status_code=422)
+    parts = [data]
+    while (have := sum(map(len, parts))) < total and parts[-1]:
+        parts.append((await service.read(path, have, MAX_CONTENT, revision))[0])
+    return b"".join(parts).decode("utf-8", "replace")
 
 
 @router.get("", openapi_extra=_READ)

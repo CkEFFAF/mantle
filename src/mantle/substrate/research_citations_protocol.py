@@ -14,6 +14,8 @@ from .research_refs_protocol import Ref, RefEntry
 
 MAX_QUOTE = 1000
 MAX_MARKS = 100
+MAX_COPIES = 256 * 1024 * 1024
+"""Bytes of cited files kept for one owner. Beyond it only the quote is kept."""
 
 FOOTNOTE = re.compile(r"\[\^([^\]\n]{1,200})\]")
 """Anything written like a footnote."""
@@ -51,6 +53,8 @@ class Citation:
     line: int | None = None
     sha256: str | None = None
     number: int = 0
+    kept: bool = False
+    """Whether the server has the whole file as it was when it was cited."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,9 +76,19 @@ class CitationStore(Protocol):
         ...
 
     async def keep(
-        self, ctx: TenantContext, draft: Citation, work: UnitOfWork | None = None
+        self,
+        ctx: TenantContext,
+        draft: Citation,
+        work: UnitOfWork | None = None,
+        *,
+        text: str | None = None,
     ) -> Citation:
-        """Give it the project's next number. The same quote of the same source keeps its own."""
+        """Give it the project's next number. The same quote of the same source keeps its own.
+        ``text`` is the whole file ``draft.sha256`` stands for."""
+        ...
+
+    async def copy(self, ctx: TenantContext, scope: str, number: int) -> tuple[Citation, str]:
+        """The file as it was when it was cited; ``LookupError`` when there is no copy."""
         ...
 
     async def numbered(

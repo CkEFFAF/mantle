@@ -20,7 +20,7 @@ from mantle.gateway.routes import (
     research_queue,
     research_rules,
 )
-from mantle.gateway.routes.research_apply import NotApplied, apply_candidate
+from mantle.gateway.routes.research_apply import NotApplied, apply_candidate, draft_target
 from mantle.substrate.library_fakes import FakeLibraryStore, FakeLibraryUnit
 from mantle.substrate.research_candidates_protocol import Candidate
 from tests.unit.test_research_services import ME, SCOPE, Lab
@@ -161,3 +161,32 @@ async def test_a_drafted_document_is_saved_and_registered(
             _row("research.doc.draft", **{**draft, "name": "."}),
         )
     assert len(await lab.rules.store.docs(ME, SCOPE)) == 1
+
+    # A second draft with that name: the owner picks what happens, nothing is replaced silently.
+    again = _row("research.doc.draft", **{**draft, "summary": "加了测试集", "text": "# 说明\n新"})
+    with pytest.raises(NotApplied, match="同名的 D-01"):
+        await apply_candidate(request, ME, again)  # type: ignore[arg-type]
+    target = await draft_target(request, ME, again)  # type: ignore[arg-type]
+    assert target and (target.id, target.code, target.name) == (doc.id, "D-01", "3DSSG 训练／验证")
+    assert target.text == "# 说明\n训练 1061 个场景"
+    with pytest.raises(NotApplied, match="又改过"):
+        await apply_candidate(request, ME, again, "update", target.seq + 1)  # type: ignore[arg-type]
+    saved = await apply_candidate(request, ME, again, "update", target.seq)  # type: ignore[arg-type]
+    assert (saved["doc_id"], saved["code"]) == (str(doc.id), "D-01")
+    after = await lab.rules.store.get_doc(ME, doc.id)
+    assert (after.summary, after.version) == ("加了测试集", doc.version + 1)
+    versions = await files.versions(doc.entry_id, None, 10)
+    assert len(versions) == 2  # The one before stays in the history.
+    # Its own document under the next free name.
+    for name in ("3DSSG 训练／验证 (2).md", "3DSSG 训练／验证 (3).md"):
+        copy = await apply_candidate(request, ME, again, "copy")  # type: ignore[arg-type]
+        other = await lab.rules.store.get_doc(ME, UUID(copy["doc_id"]))
+        assert (await files.get(other.entry_id)).name == name
+    # The bot can say which one it revised, whatever the new name is.
+    named = _row("research.doc.draft", **{**draft, "name": "换了名字", "updates": "D-02"})
+    found = await draft_target(request, ME, named)  # type: ignore[arg-type]
+    assert found and found.code == "D-02"
+    unknown = _row("research.doc.draft", **{**draft, "name": "没有的"})
+    assert await draft_target(request, ME, unknown) is None  # type: ignore[arg-type]
+    with pytest.raises(NotApplied, match="不在了"):
+        await apply_candidate(request, ME, unknown, "update", 0)  # type: ignore[arg-type]

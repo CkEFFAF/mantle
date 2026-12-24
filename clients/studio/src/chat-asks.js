@@ -131,7 +131,7 @@ export function mountAsks(host) {
     const query = '?scope=' + encodeURIComponent(scope);
     try {
       const rows = (await API.get('/v1/research/candidates' + query + '&status=pending')).filter(c => c.tool === 'research.doc.draft' && c.status === 'pending' && uuid.test(c.id)).reverse();
-      const full = await Promise.all(rows.map(async c => { if (!proposals.has(c.id)) proposals.set(c.id, (await API.get('/v1/research/candidates/' + c.id + query)).proposal); return { ...c, ...proposals.get(c.id) } }));
+      const full = await Promise.all(rows.map(async c => { if (!proposals.has(c.id)) proposals.set(c.id, (await API.get('/v1/research/candidates/' + c.id + query)).proposal); const same = await API.get('/v1/research/candidates/' + c.id + '/target' + query).catch(() => null); return { ...c, ...proposals.get(c.id), code: same?.code } }));
       if (turn !== drafting || scope !== draftScope()) return;
       drafts = { scope, rows: full }; tray();
     } catch { /* The library lists them too, and the next look tries again. */ }
@@ -149,7 +149,7 @@ export function mountAsks(host) {
     const draft = (what, label, extra = '') => `<button type="button" class="btn sm2 ${extra}" data-chat="draft" data-id="${c.id}" data-what="${what}">${label}</button>`;
     const b = m && asking(m), html = !one ? '' : head + (q ? questionTray(m) : m
       ? `<div class="cvq">${question(b.prompt, whoAsks(m))}${LIVE.askButtons(m)}</div>`
-      : `<div class="cvq"><p>${esc(BOT[LIVE.keyOf[c.bot_id]]?.n || 'Bot')} 写好了一份${c.kind === 'manual' ? '实验手册' : '领域文档'}草稿</p><button type="button" class="cvdr" data-chat="draft" data-id="${c.id}" data-what="open">${ic('file', 15)}<span><b>${esc(c.name || '文档草稿')}</b><small>${esc(c.summary || '')}</small></span></button><div>${draft('open', '看全文', 'primary')}${draft('back', '退回修改')}${draft('keep', '存进研究库')}</div></div>`);
+      : `<div class="cvq"><p>${esc(BOT[LIVE.keyOf[c.bot_id]]?.n || 'Bot')} 写好了一份${c.kind === 'manual' ? '实验手册' : '领域文档'}草稿</p><button type="button" class="cvdr" data-chat="draft" data-id="${c.id}" data-what="open">${ic('file', 15)}<span><b>${esc(c.name || '文档草稿')}</b><small>${esc(c.summary || '')}</small></span></button><div>${draft('open', '看全文', 'primary')}${draft('back', '退回修改')}${draft('keep', c.code ? `更新 ${esc(c.code)}…` : '存进研究库')}</div></div>`);
     if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html }
   }
   const question = (text, who = '') => { const { text: line, code, from } = said(text); return `<p>${esc(line.startsWith('想') ? (who + ' ' + line).trim() : line)}</p>${code ? `<pre>${esc(code)}</pre>` : ''}${from ? `<small class="muted">${esc(from)}</small>` : ''}` };

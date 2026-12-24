@@ -55,7 +55,8 @@ export function mountCites({ API, LIVE, esc, ic, toast, fileMark, node, scopeOf,
   const title = r => r.path ? base(r.path) : r.object ? (['paper', 'run', 'report', 'board'].includes(r.object.kind) ? '' : r.object.ref + ' ') + r.object.title : r.ref.replace(/:.*/, '') === 'paper' ? '论文' : r.ref;
   const icon = (r, big) => r.path ? big ? fileMark(base(r.path)) : ic('file', 13) : r.object ? chipIcon(r.object.kind) : ic('link', 13);
   const spot = at => { const m = /^s-?([\d.-]*\d)[.-]p(\d+)$/.exec(at || ''); return m ? ` · 第 ${m[1].replace(/-/g, '.')} 节第 ${m[2]} 段` : '' };
-  const where = r => r.path ? `${r.device_name}${r.line ? ` · 第 ${r.line} 行` : ''}` : r.object ? kindName(r.object.kind) + spot(r.ref.split('#')[1]) : '';
+  const only = r => r.path && r.device_id && !r.kept;
+  const where = r => r.path ? `${r.kept ? '已存原件' : r.device_name}${r.line ? ` · 第 ${r.line} 行` : ''}` : r.object ? kindName(r.object.kind) + spot(r.ref.split('#')[1]) : '';
 
   /* ---- in the text ---- */
   function scan(root) {
@@ -97,17 +98,18 @@ export function mountCites({ API, LIVE, esc, ic, toast, fileMark, node, scopeOf,
       b.setAttribute('aria-label', `${b.classList.contains('inf') ? '推论，依据' : '来源'} ${nos.join('、')}：${rows.map(title).join('、')}${rows.some(bad) ? '，没对上' : ''}`);
     }
     paths(doc, files);
-    const sign = marks.map(b => b.dataset.cs + b.className).join('|');
+    const sign = marks.map(b => b.dataset.cs + b.className).join('|') + list.map(s => [...s.rows.values()].map(r => +!!r.kept).join('')).join();
     if (doc.citeSign === sign && (!marks.length || doc.querySelector(':scope>.cites'))) return;
     doc.citeSign = sign;
     doc.querySelectorAll(':scope>.cites,:scope>.citebar').forEach(x => x.remove());
     if (!marks.length) return;
     const wrong = marks.filter(b => b.classList.contains('bad')), off = list.filter(s => [...s.rows.values()].some(bad)).length;
+    const lone = list.flatMap(s => [...s.rows.values()]).filter(only);
     const bare = [...doc.querySelectorAll('p,li')].filter(p => !p.closest('.cites') && !p.querySelector('p,li') && p.textContent.trim().length > 24 && !p.querySelector('.cn,[data-ref],a')).length;
-    const bar = node(`<div class="citebar"><button type="button" data-cb="list">${list.length} 个来源</button>${wrong.length ? `<button type="button" class="warn" data-cb="bad">${off} 个没对上，逐个看</button>` : '<span>引用的原句都在</span>'}${bare ? `<span>${bare} 段没有标出处</span>` : ''}</div>`);
+    const bar = node(`<div class="citebar"><button type="button" data-cb="list">${list.length} 个来源</button>${wrong.length ? `<button type="button" class="warn" data-cb="bad">${off} 个没对上，逐个看</button>` : '<span>引用的原句都在</span>'}${lone.length ? `<button type="button" data-cb="keep" title="设备坏了或文件删了就只剩引用的那一句">${new Set(lone.map(source)).size} 个文件只在设备上，存一份</button>` : ''}${bare ? `<span>${bare} 段没有标出处</span>` : ''}</div>`);
     const tail = node(`<section class="cites" aria-label="来源"><h4>来源</h4><ol>${list.map((s, i) => {
       const rows = [...s.rows.values()], r = rows[0], w = rows.find(bad);
-      return `<li><button type="button" class="cn" data-cb="back" data-i="${i}" title="回到正文" aria-label="回到正文里的来源 ${i + 1}">${i + 1}</button><button type="button" data-cs="${rows.map(x => x.number)}" data-ref-scope="${esc(s.first.dataset.refScope)}">${icon(r)}<b>${esc(title(r))}</b><small>${esc(rows.length > 1 ? (r.path ? r.device_name + ' · ' : '') + `引用了 ${rows.length} 处` : where(r))}</small>${w ? `<em>${WHY[w.state]}</em>` : ''}</button></li>`;
+      return `<li><button type="button" class="cn" data-cb="back" data-i="${i}" title="回到正文" aria-label="回到正文里的来源 ${i + 1}">${i + 1}</button><button type="button" data-cs="${rows.map(x => x.number)}" data-ref-scope="${esc(s.first.dataset.refScope)}">${icon(r)}<b>${esc(title(r))}</b><small>${esc(rows.length > 1 ? (r.path ? (r.kept ? '已存原件' : r.device_name) + ' · ' : '') + `引用了 ${rows.length} 处` : where(r))}</small>${w ? `<em>${WHY[w.state]}</em>` : ''}</button></li>`;
     }).join('')}</ol></section>`);
     const go = b => { b.scrollIntoView({ block: 'center', behavior: 'smooth' }); b.classList.add('at'); setTimeout(() => b.classList.remove('at'), 1800); b.focus({ preventScroll: true }) };
     let turn = 0;
@@ -117,10 +119,26 @@ export function mountCites({ API, LIVE, esc, ic, toast, fileMark, node, scopeOf,
       e.preventDefault(); e.stopPropagation();
       if (b.dataset.cb === 'list') tail.scrollIntoView({ block: 'start', behavior: 'smooth' });
       if (b.dataset.cb === 'bad') go(wrong[turn++ % wrong.length]);
+      if (b.dataset.cb === 'keep') void keep(b, list[0].first.dataset.refScope, lone.map(r => r.number));
       if (b.dataset.cb === 'back') go(list[+b.dataset.i].first);
     };
     bar.addEventListener('click', act); tail.addEventListener('click', act);
     doc.prepend(bar); doc.append(tail);
+  }
+  // Citations from before the server kept whole files (0019 §7).
+  async function keep(b, scope, numbers) {
+    b.disabled = true; b.textContent = '正在从设备读取…';
+    const sum = { kept: 0, changed: 0, failed: 0 };
+    try {
+      for (let i = 0; i < numbers.length; i += 100) {
+        const done = await API.post('/v1/research/refs/citations/keep', { scope, numbers: numbers.slice(i, i + 100) });
+        for (const k in sum) sum[k] += done[k].length;
+      }
+      toast([sum.kept && `已存下 ${sum.kept} 处引用的原件`, sum.changed && `${sum.changed} 处的文件已经改过，找不到原句，只留着那一句`, sum.failed && `${sum.failed} 处没有读到，设备上线后再试`].filter(Boolean).join('；') || '都已经存好了');
+    } catch { toast('没有存成功，请重试') }
+    for (const n of numbers) known.delete(key(scope, n));
+    for (const n of numbers) lookup(scope, n);
+    b.disabled = false; b.textContent = '再试一次';
   }
   // A full path is long and says little: the name with its icon, and the rest on pointing.
   function paths(doc, files) {
@@ -137,7 +155,7 @@ export function mountCites({ API, LIVE, esc, ic, toast, fileMark, node, scopeOf,
   const unpop = () => { clearTimeout(wait); pop?.remove(); pop = null };
   const rowsOf = b => b.dataset.cs.split(',').map(n => known.get(key(b.dataset.refScope, n))?.row).filter(Boolean);
   const time = at => new Date(at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-  const state = r => `<div class="st${bad(r) ? ' bad' : ''}">${ic(bad(r) ? 'x' : 'check2', 14)}<span>${r.state === 'changed' ? '来源改过了，现在找不到这句' : r.state === 'gone' ? r.path ? '这台设备已经移除，打不开原文件' : '来源已经删除' : r.path ? `${time(r.checked_at)} 引用时核对过，原文有这句` : '原文有这句'}</span></div>`;
+  const state = r => `<div class="st${bad(r) ? ' bad' : ''}">${ic(bad(r) ? 'x' : 'check2', 14)}<span>${r.state === 'changed' ? '来源改过了，现在找不到这句' : r.state === 'gone' ? r.path ? '这台设备已经移除，打不开原文件' : '来源已经删除' : r.path ? `${time(r.checked_at)} 引用时核对过，原文有这句${r.kept ? '。整份文件已存在服务器，设备不在也能看' : '。整份文件还只在设备上'}` : '原文有这句'}</span></div>`;
   const words = r => `<blockquote class="${r.path ? 'code' : ''}">${esc(r.quote)}</blockquote>`;
   function near(el, b) {
     (b.closest('dialog[open]') || document.body).append(el);
@@ -159,11 +177,20 @@ export function mountCites({ API, LIVE, esc, ic, toast, fileMark, node, scopeOf,
   document.addEventListener('pointerout', e => { if (e.target.closest?.('.cn')) unpop() });
   addEventListener('scroll', unpop, true);
   function close() { const had = win?.el.contains(document.activeElement), from = win?.from; win?.el.remove(); win = null; if (had && from?.isConnected) from.focus({ preventScroll: true }) }
+  async function copy(scope, r) {
+    try {
+      const c = await API.post('/v1/research/refs/citations/copy', { scope, number: r.number });
+      // The window shows the first megabyte; the quote may stand further on.
+      const at = c.text.length > 3e5 ? c.text.indexOf(c.quote) : 0, from = at > 1e5 ? c.text.lastIndexOf('\n', at - 1e5) + 1 : 0, text = from ? c.text.slice(from, from + 3e5) : c.text;
+      if (from) toast('文件很长，从引用的地方附近开始显示');
+      LIVE.showFile({ row: { path: r.device_name + '：' + r.path, size: new Blob([text]).size, updated_at: c.checked_at }, name: c.name, text, find: c.quote });
+    } catch { toast('原件没有打开，请重试') }
+  }
   async function card(b) {
     const rows = rowsOf(b), scope = b.dataset.refScope, inf = b.classList.contains('inf');
     if (!rows.length) return;
     close();
-    const el = node(`<section class="refw citew" role="dialog" tabindex="-1" data-ref-scope="${esc(scope)}" aria-label="来源"><div class="refwh" tabindex="0" title="按住拖动"><b>${inf ? '推论的依据' : b.closest('.cites') && rows.length > 1 ? `引用了 ${rows.length} 处` : '来源'}</b><button type="button" class="iconbtn sm" data-cw="close" aria-label="关闭">${ic('x', 15)}</button></div><div class="refwb">${rows.map((r, i) => `<div class="src"><b>${icon(r, true)}<span>${esc(title(r))}</span></b><div class="refm" ${r.path ? `title="${esc(r.path)}"` : ''}>${esc(where(r))}</div>${r.path ? `<div class="refm">${esc(r.path)}</div>` : ''}${words(r)}${state(r)}<div class="do">${r.state === 'gone' ? '' : `<button type="button" class="btn sm2${i ? '' : ' primary'}" data-cw="open" data-i="${i}">打开原文</button>`}<button type="button" class="btn sm2" data-cw="copy" data-i="${i}">复制原句</button></div></div>`).join('')}</div></section>`);
+    const el = node(`<section class="refw citew" role="dialog" tabindex="-1" data-ref-scope="${esc(scope)}" aria-label="来源"><div class="refwh" tabindex="0" title="按住拖动"><b>${inf ? '推论的依据' : b.closest('.cites') && rows.length > 1 ? `引用了 ${rows.length} 处` : '来源'}</b><button type="button" class="iconbtn sm" data-cw="close" aria-label="关闭">${ic('x', 15)}</button></div><div class="refwb">${rows.map((r, i) => `<div class="src"><b>${icon(r, true)}<span>${esc(title(r))}</span></b><div class="refm" ${r.path ? `title="${esc(r.path)}"` : ''}>${esc(where(r))}</div>${r.path ? `<div class="refm">${esc(r.device_name + '：' + r.path)}</div>` : ''}${words(r)}${state(r)}<div class="do">${r.state === 'gone' ? '' : `<button type="button" class="btn sm2${i ? '' : ' primary'}" data-cw="open" data-i="${i}">打开原文</button>`}${r.kept && r.device_id ? `<button type="button" class="btn sm2" data-cw="live" data-i="${i}">设备上现在的文件</button>` : ''}<button type="button" class="btn sm2" data-cw="copy" data-i="${i}">复制原句</button></div></div>`).join('')}</div></section>`);
     win = { el, from: b };
     el.style.zIndex = 300;
     const [x, y] = near(el, b), put = (await movable())(el, '.refwh', () => {});
@@ -176,6 +203,7 @@ export function mountCites({ API, LIVE, esc, ic, toast, fileMark, node, scopeOf,
       if (hit.dataset.cw === 'copy') return void navigator.clipboard.writeText(r.quote).then(() => toast('已复制原句'), () => toast('没有复制成功'));
       const at = b.isConnected ? b : document.body;
       close();
+      if (r.path && r.kept && hit.dataset.cw === 'open') return void copy(scope, r);
       if (r.path) return void LIVE.review('open', { device: r.device_id, path: r.path, find: { quote: r.quote, line: r.line } });
       const [ref, anchor] = r.ref.split('#');
       if (r.object.kind === 'paper') { b.closest('dialog[open]')?.close(); return void openPaper(r.object.id, anchor) }

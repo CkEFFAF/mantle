@@ -53,9 +53,10 @@ async function openDraft(state,id) {
   if (c.proposal || c.reading) return;
   c.reading = true; c.failed = false; paint(state);
   try {
-    const d = await reconnect(() => API.get('/v1/research/candidates/' + id + '?scope=' + encodeURIComponent(state.scope)),() => { if (!shown(state)) return false; c.wait = true; paint(state); return true }), p = d.proposal;
+    const at = '/v1/research/candidates/' + id, query = '?scope=' + encodeURIComponent(state.scope), d = await reconnect(() => API.get(at + query),() => { if (!shown(state)) return false; c.wait = true; paint(state); return true }), p = d.proposal;
     if (d.id!==id || ![p?.name,p?.text,p?.summary].every(v => typeof v==='string')) throw Error();
-    Object.assign(c,{proposal:p,version:d.version,title:p.name,failed:false,created_at:d.created_at,bot_id:d.bot_id,note:d.status==='pending'?c.note:'这份草稿已经处理过了。',done:d.status!=='pending'});
+    const same = d.status==='pending' ? await reconnect(() => API.get(at + '/target' + query),() => shown(state)).catch(() => null) : null; // Saving still says so when it is there.
+    Object.assign(c,{same:same?.code ? same : null,diff:null,proposal:p,version:d.version,title:p.name,failed:false,created_at:d.created_at,bot_id:d.bot_id,note:d.status==='pending'?c.note:'这份草稿已经处理过了。',done:d.status!=='pending'});
   } catch { c.failed = true }
   c.reading = c.wait = false;
   if (shown(state)) paint(state);
@@ -65,23 +66,57 @@ function draftView(state,c) {
   return `<div class="xdoc"><div class="xcrumb small muted">${esc(name)} 起草${c.created_at?' · ' + when(c.created_at):''}</div>
     <div class="xhead"><h2>${esc(c.title || '文档草稿')}</h2>${p?`<span class="pill2">${p.kind==='manual'?'实验手册':'领域文档'}</span>`:''}${state.alone || !p || c.done?'':`<button class="btn sm2" data-kb="council" data-id="${c.id}" style="margin-left:auto" title="请几个 Bot 从不同视角提意见">${ic('users',14)}审议院</button>`}</div>
     <div class="kbdo">${state.alone || state.rows.size?'':`<button class="btn sm2" data-kb="undraft">返回</button>`}
-    <button class="btn primary sm2" data-kb="keep" data-id="${c.id}" ${off}>${c.busy==='keep'?'正在保存…':'存进研究库'}</button>
+    ${c.same?`<button class="btn primary sm2" data-kb="update" data-id="${c.id}" ${off}>${c.busy==='update'?'正在更新…':'更新 ' + esc(c.same.code)}</button><button class="btn sm2" data-kb="copy" data-id="${c.id}" ${off}>${c.busy==='copy'?'正在保存…':'另存一份'}</button><button class="btn sm2" data-kb="diff" data-id="${c.id}" aria-pressed="${!!c.comparing}">看改动</button>`
+      :`<button class="btn primary sm2" data-kb="keep" data-id="${c.id}" ${off}>${c.busy==='keep'?'正在保存…':'存进研究库'}</button>`}
     <button class="btn sm2" data-kb="back" data-id="${c.id}" aria-expanded="${!!c.back}" ${off}>${ic('pen',14)}退回修改</button>
     <button class="btn sm2" data-kb="drop" data-id="${c.id}" ${off}>不要</button></div>
     ${c.back?`<form class="kbback" data-draft-back="${c.id}"><label for="kb-back-${c.id}">哪里要改？</label>
       <textarea class="cmta" id="kb-back-${c.id}" rows="4" maxlength="4000" required placeholder="例如：第 2 节的路径说明不要写进去；谓词表补上每类的样本数">${esc(c.words || '')}</textarea>
       <div><button class="btn primary sm2" ${off}>${c.busy==='back'?'正在退回…':`退回给 ${esc(name)}`}</button><button type="button" class="btn sm2" data-kb="back" data-id="${c.id}" ${off}>取消</button><span class="small muted">意见会发到原来的对话，改好后重新交给你看。</span></div></form>`:''}
     ${c.note?`<div class="xcta" role="alert">${esc(c.note)}</div>`:''}
-    ${p?`<div class="small muted">${esc(p.summary)}</div><div class="xbody kbmd" data-device="${esc(deviceOf(c))}">${markdown(p.text,byCode(state))}</div>`:
+    ${c.same && !c.done?`<div class="kbsame">研究库里已有 <b>${esc(c.same.code)}「${esc(c.same.name)}」</b>。更新后编号和引用不变，旧版留在文档的历史版本里。<button type="button" class="link small" data-kb="merge" data-id="${c.id}" ${off}>让 ${esc(name)} 合并两份…</button></div>`:''}
+    ${p && c.same && c.comparing?changes(c):p?`<div class="small muted">${esc(p.summary)}</div><div class="xbody kbmd" data-device="${esc(deviceOf(c))}">${markdown(p.text,byCode(state))}</div>`:
       c.failed?uiState('error','草稿没有读到',{action:`<button class="btn sm2" data-kb="draft" data-id="${c.id}">重试</button>`}):uiState('loading',c.wait?'暂时连不上，正在重新连接…':'正在读取草稿…',{lines:4})}</div>`;
 }
-const didDraft = {keep:'已存进研究库',drop:'已删掉草稿',back:'已退回，改好后会重新交给你看'};
+// Which lines the draft takes out and puts in, with a little of what stays around them.
+function changes(c) {
+  c.diff ??= lineDiff(c.same.text,c.proposal.text);
+  const rows = c.diff, near = rows.map((r,i) => r[0]!=='=' || rows.slice(Math.max(0,i - 2),i + 3).some(x => x[0]!=='='));
+  const count = k => rows.filter(r => r[0]===k && r[1].trim()).length;
+  let html = '';
+  for (let i = 0; i<rows.length; i++) {
+    if (!near[i]) { let n = i; while (n<rows.length && !near[n]) n++; html += `<i>${n - i} 行没有变</i>`; i = n - 1; continue }
+    const [k,line] = rows[i];
+    html += k==='=' ? `<p>${esc(line) || '&nbsp;'}</p>` : k==='-' ? `<del>${esc(line) || '&nbsp;'}</del>` : `<ins>${esc(line) || '&nbsp;'}</ins>`;
+  }
+  return `<div class="small muted">和 ${esc(c.same.code)} 相比：加了 ${count('+')} 行，去掉 ${count('-')} 行</div><div class="kbdiff">${count('+') + count('-')?html:'<p>两份内容一样。</p>'}</div>`;
+}
+function lineDiff(before,after) {
+  const a = before.replace(/\r\n/g,'\n').split('\n'), b = after.replace(/\r\n/g,'\n').split('\n');
+  let from = 0, end = 0;
+  while (from<a.length && from<b.length && a[from]===b[from]) from++;
+  while (end<a.length - from && end<b.length - from && a.at(-1 - end)===b.at(-1 - end)) end++;
+  const x = a.slice(from,a.length - end), y = b.slice(from,b.length - end), same = l => ['=',l], out = [];
+  if (x.length * y.length>4e6) out.push(...x.map(l => ['-',l]),...y.map(l => ['+',l]));
+  else {
+    const w = y.length + 1, t = new Uint16Array((x.length + 1) * w);
+    for (let i = x.length - 1; i>=0; i--) for (let j = y.length - 1; j>=0; j--) t[i * w + j] = x[i]===y[j] ? t[(i + 1) * w + j + 1] + 1 : Math.max(t[(i + 1) * w + j],t[i * w + j + 1]);
+    let i = 0, j = 0;
+    while (i<x.length || j<y.length) {
+      if (i<x.length && j<y.length && x[i]===y[j]) { out.push(same(x[i++])); j++ }
+      else if (j>=y.length || i<x.length && t[(i + 1) * w + j]>=t[i * w + j + 1]) out.push(['-',x[i++]]);
+      else out.push(['+',y[j++]]);
+    }
+  }
+  return [...a.slice(0,from).map(same),...out,...a.slice(a.length - end).map(same)];
+}
+const didDraft = {keep:'已存进研究库',copy:'已另存一份',update:'已更新，旧版在历史版本里',drop:'已删掉草稿',back:'已退回，改好后会重新交给你看'};
 async function decideDraft(state,id,what) {
   const c = state.drafts?.find(x => x.id===id), words = c?.words?.trim();
   if (!c?.proposal || c.busy || c.done || what==='back' && !words || what==='drop' && !confirm('不要这份草稿？它不会存进研究库。')) return;
   c.busy = what; c.note = ''; paint(state);
-  const send = () => API.post(`/v1/research/candidates/${id}/${{keep:'apply',drop:'decide',back:'return'}[what]}`,
-    {scope:state.scope,version:c.version,...(what==='drop'?{status:'rejected'}:what==='back'?{note:words}:{})});
+  const send = () => API.post(`/v1/research/candidates/${id}/${{drop:'decide',back:'return'}[what] || 'apply'}`,
+    {scope:state.scope,version:c.version,...(what==='drop'?{status:'rejected'}:what==='back'?{note:words}:what==='update'?{save:what,seq:c.same.seq}:what==='copy'?{save:what}:{})});
   try {
     const reply = await send().catch(async error => {
       if (error.code!=='step_up_required') throw error;
@@ -91,7 +126,7 @@ async function decideDraft(state,id,what) {
     toast(didDraft[what]);
     state.close?.();
     const page = h.library();
-    if (libraryCurrent(page) && page.scope===state.scope) await libraryFetch(state.scope,what==='keep' ? 'doc:' + reply.applied.doc_id : null);
+    if (libraryCurrent(page) && page.scope===state.scope) await libraryFetch(state.scope,reply.applied ? 'doc:' + reply.applied.doc_id : null);
     LIVE.draftsChanged?.();
     return true;
   } catch (error) {
@@ -100,7 +135,24 @@ async function decideDraft(state,id,what) {
     c.note = error.cancelled ? '' : c.done ? '这份草稿已经处理过了。' : error.status===422 ? error.details?.reason || '没有成功：名称、正文或意见不符合要求。' : '没有成功，请重试。';
     if (c.done) LIVE.draftsChanged?.();
     if (shown(state)) paint(state);
+    // Saved or changed by someone since it was opened: read again what the library has.
+    if (error.status===422 && what!=='back' && what!=='drop') {
+      const note = c.note;
+      c.proposal = null; await openDraft(state,id); c.note = note;
+      if (shown(state)) paint(state);
+    }
   }
+}
+function compare(state,id) {
+  const c = state.drafts?.find(x => x.id===id);
+  if (c?.same) { c.comparing = !c.comparing; paint(state) }
+}
+function merge(state,id) {
+  const c = state.drafts?.find(x => x.id===id);
+  if (!c?.same || c.busy || c.done) return;
+  c.words ||= `请把这份草稿和研究库里现有的 ${c.same.code}「${c.same.name}」合并成一份：两边独有的内容都保留，重复的只留一处，说法冲突的地方核对来源后写明。提交时注明更新 ${c.same.code}。`;
+  c.back = true; paint(state);
+  document.getElementById('kb-back-' + id)?.focus();
 }
 function toggleBack(state,id) {
   const c = state.drafts?.find(x => x.id===id);
@@ -151,7 +203,9 @@ async function draftWindow(scope,id,what,movable) {
   const page = h.library(), state = {scope,alone:true,rows:page?.scope===scope ? page.rows : new Map(),drafts:[{id}]};
   if (what==='keep') {
     await openDraft(state,id);
-    if (await decideDraft(state,id,'keep')) return;
+    // The library has this document already: the owner looks and picks.
+    if (state.drafts[0].same) state.drafts[0].comparing = true;
+    else if (await decideDraft(state,id,'keep')) return;
   }
   window1?.close();
   const box = state.box = Object.assign(document.createElement('section'),{className:'kbwin',tabIndex:-1,innerHTML:
@@ -458,7 +512,9 @@ function act(button,state,row) {
   if (button.hasAttribute('data-library-study') || libraryChapter!==undefined) return void study(state,row,libraryChapter);
   if (libraryCheck || libraryState) return void save(state,row,libraryCheck || libraryState);
   if (kb==='draft') return void openDraft(state,id);
-  if (kb==='keep' || kb==='drop') return void decideDraft(state,id,kb);
+  if (['keep','drop','update','copy'].includes(kb)) return void decideDraft(state,id,kb);
+  if (kb==='diff') return compare(state,id);
+  if (kb==='merge') return merge(state,id);
   if (kb==='back') return toggleBack(state,id);
   if (kb==='council') return void h.draftWindow(state.scope,id,'council').catch(() => toast('审议院没有打开，请重试'));
   if (kb==='undraft') { state.selected = null; return libraryPaint() }

@@ -32,6 +32,7 @@ const setup = `
       if (url.pathname.startsWith('/v1/research/')) {
         const scope = url.searchParams.get('scope')
         if (scope===other && url.pathname==='/v1/research/candidates') return fixture.drafts ?? []
+        if (scope===other && url.pathname.endsWith('/target')) return fixture.same ?? null
         if (scope===other && url.pathname.startsWith('/v1/research/candidates/')) return {...fixture.drafts[0],proposal:{kind:'domain',
           name:'3DSSG 划分',summary:'训练与验证场景数',text:'# 说明\\n训练 **1061** 个 <img src=x>'}}
         if (scope===other) return fixture.made ? url.pathname.endsWith('/docs') ? [fixture.made] : [] : []
@@ -250,6 +251,29 @@ try {
   await panel.getByRole('button',{name:'不要'}).click()
   await panel.getByText('待你确认').waitFor({state:'detached'})
   assert.deepEqual(await page.evaluate(()=>[fixture.writes.at(-1).path.split('/').at(-1),fixture.writes.at(-1).body.status]),['decide','rejected'])
+
+  // The library has a document of that name: see what changes, then a new version of it or one beside it (0019 §9).
+  const saveAs = async (name,button) => {
+    await drafted(); await page.evaluate(()=>{ fixture.applied=1; fixture.same={doc_id:'00000029-0000-4000-8000-000000000000',code:'D-01',name:'3DSSG 划分',seq:4,
+      text:'# 说明\n旧的一行\n训练 **1061** 个 <img src=x>\n\n'+Array.from({length:30},(_,i)=>'第 '+i+' 行').join('\n')} }); await refresh()
+    await panel.locator('[data-kb=draft]').click()
+    await panel.getByText('研究库里已有 D-01').waitFor()
+    assert.equal(await panel.getByRole('button',{name:'存进研究库'}).count(),0)
+    if (name==='update') {
+      await panel.getByRole('button',{name:'看改动'}).click()
+      assert.match(await panel.locator('.kbdiff del').allInnerTexts().then(x=>x.join('|')),/^旧的一行\|/)
+      assert.equal(await panel.locator('.kbdiff p',{hasText:'训练 **1061** 个 <img src=x>'}).count(),1)
+      if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS + '/draft-changes.png'})
+      await panel.getByRole('button',{name:/合并两份/}).click()
+      assert.match(await panel.locator('.kbback textarea').inputValue(),/D-01「3DSSG 划分」合并成一份/)
+      await panel.locator('.kbback').getByRole('button',{name:'取消'}).click()
+    }
+    await panel.getByRole('button',{name:button}).click()
+    await panel.getByText('待你确认').waitFor({state:'detached'})
+    return page.evaluate(()=>{ const {scope,...sent}=fixture.writes.at(-1).body; return sent })
+  }
+  assert.deepEqual(await saveAs('update','更新 D-01'),{version:1,save:'update',seq:4})
+  assert.deepEqual(await saveAs('copy','另存一份'),{version:1,save:'copy'})
 
   // A new finding can name the experiment it rests on.
   await panel.locator('[data-kb=new]').first().click()

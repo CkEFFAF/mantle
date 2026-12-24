@@ -6,18 +6,19 @@ queue item, a kind that needs its own approval screen), the candidate stays pend
 reason is returned, so nothing is silently half-done.
 """
 
-from dataclasses import replace
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import Request
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.files.documents import Documents
-from mantle.substrate.library_protocol import Duplicate, LibraryError, QuotaExceeded
+from mantle.files.documents import Documents, document_text
+from mantle.substrate.library_protocol import Conflict, Duplicate, LibraryError, QuotaExceeded
 from mantle.substrate.research_candidates_protocol import Candidate
 
+type SaveDraft = Literal["new", "update", "copy"]
 MANUAL = {
     "research.test_eval.request": "测试集评测需要在「测试集评测」面板里选检查点并确认",
 }
@@ -40,15 +41,122 @@ def _filename(title: str) -> str:
     return name.encode()[:240].decode("utf-8", "ignore").strip()
 
 
-async def apply_candidate(request: Request, ctx: TenantContext, row: Candidate) -> dict[str, Any]:
-    """Run the proposal; return what was created or changed (ids only)."""
+@dataclass(frozen=True, slots=True)
+class SavedDoc:
+    """The library document a draft is a new version of."""
+
+    id: UUID
+    code: str
+    name: str
+    text: str
+    seq: int
+    """The revision of the text the owner compares the draft with."""
+
+
+async def _doc_names(request: Request, ctx: TenantContext, scope: str) -> dict[UUID, str]:
     from .library import library_for
+
+    docs = Documents(await library_for(request, ctx))
+    names: dict[UUID, str] = {}
+    after: UUID | None = None
+    while True:
+        page = await docs.list(scope, after, 100)
+        names.update({item.id: item.name for item, _ in page})
+        if len(page) < 100:
+            return names
+        after = page[-1][0].id
+
+
+async def draft_target(request: Request, ctx: TenantContext, row: Candidate) -> SavedDoc | None:
+    """The document the bot said it revised, or else the one that has the same name."""
+    from .library import library_for
+    from .research_rules import rules as build_rules
+
+    saved = await (await build_rules(request)).store.docs(ctx, row.scope_id)
+    code = row.proposal.get("updates")
+    if code:
+        found = next((doc for doc in saved if doc.code == code), None)
+    else:
+        names = await _doc_names(request, ctx, row.scope_id)
+        wanted = f"{_filename(str(row.proposal.get('name', '')))}.md".casefold()
+        found = next((d for d in saved if names.get(d.entry_id, "").casefold() == wanted), None)
+    if found is None:
+        return None
+    try:
+        item, document = await Documents(await library_for(request, ctx)).get(found.entry_id)
+    except LibraryError:
+        return None
+    if document.format != "markdown":
+        return None
+    name = item.name.removesuffix(".md")
+    return SavedDoc(found.id, found.code, name, document_text(document), document.seq)
+
+
+async def _save_draft(
+    request: Request, ctx: TenantContext, row: Candidate, how: SaveDraft, seq: int | None
+) -> dict[str, Any]:
+    from .library import library_for
+    from .research_rules import rules as build_rules
+
+    p: Any = row.proposal
+    docs = Documents(await library_for(request, ctx))
+    rules = await build_rules(request)
+    text = str(p["text"]).replace("\r\n", "\n").replace("\x00", "")
+    name, summary = _filename(str(p["name"])), str(p["summary"])[:1000]
+    same = await draft_target(request, ctx, row)
+    try:
+        if how == "update":
+            if same is None:
+                raise NotApplied("要更新的文档已经不在了，可以另存一份")
+            if seq != same.seq:
+                raise NotApplied(f"{same.code} 刚刚又改过，请重新打开草稿看一遍改动")
+            doc = await rules.store.get_doc(ctx, same.id)
+            async with request.app.state.library_slots:
+                # What is typed but not yet a version becomes one, so the history has it.
+                await docs.publish(await docs.prepare(doc.entry_id))
+                await docs.write(doc.entry_id, same.seq, text, await docs.stage(text.encode()))
+            doc = await rules.store.get_doc(ctx, same.id)
+            doc = await rules.update_doc(ctx, doc.id, doc.version, summary=summary)
+            return {"doc_id": str(doc.id), "code": doc.code, "updated": True}
+        for n in range(1, 100 if how == "copy" else 2):
+            title = name if n == 1 else f"{name} ({n})"
+            async with request.app.state.library_slots:
+                plan = await docs.create(row.scope_id, title, "markdown", text)
+            try:
+                entry, _ = await docs.publish(plan)
+                break
+            except Duplicate:
+                if how != "copy":
+                    raise
+        else:
+            raise Duplicate
+    except LibraryError as error:
+        why = {
+            QuotaExceeded: "资料空间不够",
+            Duplicate: f"研究库里已有同名的 {same.code}，请选择更新它或另存一份"
+            if same
+            else "资料里已有同名文件，请选择另存一份",
+            Conflict: "文档刚刚又改过，请重新打开草稿看一遍改动",
+        }
+        raise NotApplied(why.get(type(error), "文档名称或正文不符合要求")) from None
+    doc = await rules.register_doc(ctx, row.scope_id, entry.id, p["kind"], summary=summary)
+    return {"doc_id": str(doc.id), "code": doc.code}
+
+
+async def apply_candidate(
+    request: Request,
+    ctx: TenantContext,
+    row: Candidate,
+    how: SaveDraft = "new",
+    seq: int | None = None,
+) -> dict[str, Any]:
+    """Run the proposal; return what was created or changed (ids only). ``how`` and ``seq`` say
+    what happens to a document draft when the library already has that document."""
     from .research import archive as build_archive
     from .research_auto import engine as build_engine
     from .research_boards import boards as build_boards
     from .research_findings import findings as build_findings
     from .research_queue import queues as build_queues
-    from .research_rules import rules as build_rules
 
     p: Any = row.proposal
     scope = row.scope_id
@@ -189,23 +297,7 @@ async def apply_candidate(request: Request, ctx: TenantContext, row: Candidate) 
             snap = await service.freeze(ctx, scope, p["kind"], p["spec"])
             return {"snapshot_id": str(snap.id), "code": snap.code}
         if row.tool == "research.doc.draft":
-            docs = Documents(await library_for(request, ctx))
-            text = str(p["text"]).replace("\r\n", "\n").replace("\x00", "")
-            try:
-                async with request.app.state.library_slots:
-                    plan = await docs.create(scope, _filename(str(p["name"])), "markdown", text)
-                entry, _ = await docs.publish(plan)
-            except LibraryError as error:
-                why = {
-                    QuotaExceeded: "资料空间不够",
-                    Duplicate: "资料里已有同名文档，请让 Bot 换个名字",
-                }
-                raise NotApplied(why.get(type(error), "文档名称或正文不符合要求")) from None
-            rules = await build_rules(request)
-            doc = await rules.register_doc(
-                ctx, scope, entry.id, p["kind"], summary=str(p["summary"])[:1000]
-            )
-            return {"doc_id": str(doc.id), "code": doc.code}
+            return await _save_draft(request, ctx, row, how, seq)
     except NotApplied:
         raise
     except KeyError:

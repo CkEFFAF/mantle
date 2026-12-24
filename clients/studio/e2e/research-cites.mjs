@@ -15,11 +15,12 @@ const cite = (number, more) => ({ number, state: 'checked', quote: '', ref: '', 
 const sources = [
   cite(3, { path, line: 41, device_id: id(20), device_name: 'GPU-1', quote: "assert not train & val  # " + evil }),
   cite(4, { path, line: 58, device_id: id(20), device_name: 'GPU-1', quote: 'scenes = 1335' }),
+  cite(8, { path: '/home/ubuntu/work/out/count.txt', line: 2, device_name: '旧机器', quote: 'val 385', kept: true }),
   cite(5, { ref: `paper:${id(8)}#s-4.p2`, object: object('paper', 8, 'paper:' + id(8), 'SpatialLM'), quote: 'We split by room.' }),
   cite(6, { ref: 'F-01', object: object('finding', 6, 'F-01', '尾部召回下降'), quote: '下降 3 点', state: 'changed' }),
   cite(7, { path: '/data/old.csv', line: 1, device_name: '旧机器', quote: 'a,b', state: 'gone' }),
 ]
-const text = `# 3DSSG 划分\ntrain 与 val 的房间不重叠[^s3]。共 1,335 个场景[^s4][^s5]，尾部会更难[^推论:s3,s6]。\n\n- 旧统计[^s7]\n- 参考 \`${path}\` 和 \`/home/ubuntu/work/data/\`，运行 \`python a.py\`\n- 这一条说了很长的一段话，但是没有写明它是从哪里来的，所以要数出来\n\n未知记号[^s99]与脚注[^1]照原样。`
+const text = `# 3DSSG 划分\ntrain 与 val 的房间不重叠[^s3]。共 1,335 个场景[^s4][^s5]，尾部会更难[^推论:s3,s6]。\n\n- 旧统计[^s7]，保存过原件的[^s8]\n- 参考 \`${path}\` 和 \`/home/ubuntu/work/data/\`，运行 \`python a.py\`\n- 这一条说了很长的一段话，但是没有写明它是从哪里来的，所以要数出来\n\n未知记号[^s99]与脚注[^1]照原样。`
 const draft = { id: id(30), scope_id: hub, bot_id: id(3), tool: 'research.doc.draft', status: 'pending', version: 1, created_at: now, decided_at: null, run_id: id(31) }
 const file = Array.from({ length: 80 }, (_, i) => i === 40 ? '    ' + sources[0].quote : i === 57 ? 'scenes = 1335' : 'line_' + (i + 1)).join('\n')
 const json = {
@@ -50,6 +51,8 @@ try {
       return existsSync(found) ? route.fulfill({ body: readFileSync(found), contentType: type[name.split('.').pop()], headers: name === 'index.html' ? { 'Content-Security-Policy': csp } : {} }) : route.fulfill({ status: 404, body: '' })
     }
     if (at === '/v1/research/refs/citations') { const body = r.postDataJSON(); assert.equal(body.scope, hub); asked.push(body.numbers); return route.fulfill({ json: sources.filter(s => body.numbers.includes(s.number)) }) }
+    if (at === '/v1/research/refs/citations/copy') { assert.deepEqual(r.postDataJSON(), { scope: hub, number: 8 }); return route.fulfill({ json: { name: 'count.txt', text: 'train 1061\nval 385\n', line: 2, quote: 'val 385', checked_at: now } }) }
+    if (at === '/v1/research/refs/citations/keep') { const { numbers } = r.postDataJSON(); assert.deepEqual(numbers, [3, 4]); sources[0].kept = true; return route.fulfill({ json: { kept: [3], changed: [], failed: [4] } }) }
     if (at === '/v1/research/refs/resolve') return route.fulfill({ json: r.postDataJSON().refs.map(ref => ({ ref, object: null, excerpt: null })) })
     if (at.startsWith(`/v1/devices/${id(20)}/files/`)) {
       if (at.endsWith('/stat')) return route.fulfill({ json: { path, name: 'count_splits.py', kind: 'file', size: file.length, mtime: now, sha256: 'a'.repeat(64) } })
@@ -62,11 +65,11 @@ try {
   const doc = page.locator('.kbmd').first(), marks = doc.locator('.cn:not(.cites .cn)'), win = page.locator('.refw.citew'), pop = page.locator('.refpop.citew')
   await doc.locator('.cites').waitFor()
   // One number for each source, in the order of the text; other brackets stay as written.
-  assert.deepEqual(await marks.allInnerTexts(), ['1', '1', '2', '推论', '4'])
+  assert.deepEqual(await marks.allInnerTexts(), ['1', '1', '2', '推论', '4', '5'])
   assert.match(await doc.innerText(), /未知记号\[\^s99\]与脚注\[\^1\]照原样/)
-  assert.deepEqual([...new Set(asked.flat())].sort((a, b) => a - b), [3, 4, 5, 6, 7, 99])
-  assert.match(await doc.locator('.citebar').innerText(), /4 个来源[\s\S]*2 个没对上[\s\S]*2 段没有标出处/)
-  assert.equal(await doc.locator('.cites li').count(), 4)
+  assert.deepEqual([...new Set(asked.flat())].sort((a, b) => a - b), [3, 4, 5, 6, 7, 8, 99])
+  assert.match(await doc.locator('.citebar').innerText(), /5 个来源[\s\S]*2 个没对上[\s\S]*1 个文件只在设备上，存一份[\s\S]*2 段没有标出处/)
+  assert.equal(await doc.locator('.cites li').count(), 5)
   assert.match(await doc.locator('.cites').innerText(), /count_splits\.py[\s\S]*GPU-1 · 引用了 2 处[\s\S]*SpatialLM[\s\S]*第 4 节第 2 段[\s\S]*F-01 尾部召回下降[\s\S]*原文已变[\s\S]*old\.csv[\s\S]*来源已删除/)
   // Paths are names; a command stays code.
   assert.deepEqual(await doc.locator('.cpath>span:last-child').allInnerTexts(), ['count_splits.py', 'data'])
@@ -89,6 +92,19 @@ try {
   await page.waitForFunction(() => [...(CSS.highlights.get('fr-now') || [])].some(r => r.toString() === 'scenes = 1335'))
   if (shots) await page.screenshot({ path: shots + '/cites-file.png' })
   await page.locator('.frbox [data-fp=close]').click()
+  // The device is gone; the file is not (0019 §7).
+  await marks.nth(5).click(); await win.waitFor()
+  assert.match(await win.innerText(), /已存原件 · 第 2 行[\s\S]*旧机器：\/home\/ubuntu\/work\/out\/count\.txt[\s\S]*设备不在也能看/)
+  assert.equal(await win.getByRole('button', { name: '设备上现在的文件' }).count(), 0)
+  await win.getByRole('button', { name: '打开原文' }).click()
+  await page.locator('.libwin .fpcode').waitFor()
+  await page.waitForFunction(() => [...(CSS.highlights.get('fr-now') || [])].some(r => r.toString() === 'val 385'))
+  if (shots) await page.screenshot({ path: shots + '/cites-copy.png' })
+  await page.locator('.libwin [data-fp=close]').click()
+  assert.equal(await page.evaluate(() => CSS.highlights.has('fr-now')), false)
+  // Older citations: their files are read once more and kept.
+  await doc.locator('.citebar [data-cb=keep]').click()
+  await page.getByText('已存下 1 处引用的原件；1 处没有读到，设备上线后再试').waitFor()
   // From the line at the top to what is wrong, and from the list back into the text.
   await doc.locator('.citebar .warn').click()
   assert.equal(await marks.nth(3).evaluate(x => x === document.activeElement), true)

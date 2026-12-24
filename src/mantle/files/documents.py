@@ -63,6 +63,11 @@ def merged(row: Document) -> bytes:
     return merge_updates(row.ydoc_state, *row.pending) if row.pending else row.ydoc_state
 
 
+def document_text(row: Document) -> str:
+    """The Markdown as it is now, saved as a version or not."""
+    return _export(merged(row), "markdown").decode()
+
+
 def _merge(row: Document, delta: bytes) -> tuple[bytes, bytes] | None:
     if not 2 <= len(delta) <= MAX_STATE:
         raise Invalid

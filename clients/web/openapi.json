@@ -1596,11 +1596,33 @@
       "Apply": {
         "additionalProperties": false,
         "properties": {
+          "save": {
+            "default": "new",
+            "enum": [
+              "new",
+              "update",
+              "copy"
+            ],
+            "title": "Save",
+            "type": "string"
+          },
           "scope": {
             "maxLength": 1024,
             "minLength": 1,
             "title": "Scope",
             "type": "string"
+          },
+          "seq": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seq"
           },
           "version": {
             "maximum": 2147483647.0,
@@ -5675,6 +5697,10 @@
             "title": "Device Name",
             "type": "string"
           },
+          "kept": {
+            "title": "Kept",
+            "type": "boolean"
+          },
           "line": {
             "anyOf": [
               {
@@ -5727,7 +5753,8 @@
           "path",
           "line",
           "bot_id",
-          "checked_at"
+          "checked_at",
+          "kept"
         ],
         "title": "CitationReply",
         "type": "object"
@@ -7147,6 +7174,70 @@
           "next_cursor"
         ],
         "title": "Copies",
+        "type": "object"
+      },
+      "CopyLookup": {
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "maximum": 999999999.0,
+            "minimum": 1.0,
+            "title": "Number",
+            "type": "integer"
+          },
+          "scope": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "number"
+        ],
+        "title": "CopyLookup",
+        "type": "object"
+      },
+      "CopyReply": {
+        "properties": {
+          "checked_at": {
+            "format": "date-time",
+            "title": "Checked At",
+            "type": "string"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "quote": {
+            "title": "Quote",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "text",
+          "line",
+          "quote",
+          "checked_at"
+        ],
+        "title": "CopyReply",
         "type": "object"
       },
       "CopySkill": {
@@ -10747,6 +10838,40 @@
           "text"
         ],
         "title": "DocumentText",
+        "type": "object"
+      },
+      "DraftTarget": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "doc_id": {
+            "format": "uuid",
+            "title": "Doc Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "doc_id",
+          "code",
+          "name",
+          "text",
+          "seq"
+        ],
+        "title": "DraftTarget",
         "type": "object"
       },
       "DryRunBody": {
@@ -17219,6 +17344,38 @@
           "looks_at"
         ],
         "title": "KeepLens",
+        "type": "object"
+      },
+      "KeepReply": {
+        "properties": {
+          "changed": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Changed",
+            "type": "array"
+          },
+          "failed": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Failed",
+            "type": "array"
+          },
+          "kept": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Kept",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kept",
+          "changed",
+          "failed"
+        ],
+        "title": "KeepReply",
         "type": "object"
       },
       "KeyResultBody": {
@@ -91667,6 +91824,109 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/research/candidates/{candidate_id}/target": {
+      "get": {
+        "description": "The saved document a pending draft would replace, with its text to compare.",
+        "operationId": "draft_target_route_v1_research_candidates__candidate_id__target_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "candidate_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Candidate Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": true,
+            "schema": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "title": "Scope",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/DraftTarget"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Draft Target Route V1 Research Candidates  Candidate Id  Target Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Draft Target Route",
+        "tags": [
+          "research"
+        ]
+      }
+    },
     "/v1/research/claims": {
       "get": {
         "operationId": "list_claims_v1_research_claims_get",
@@ -95733,6 +95993,152 @@
           }
         },
         "summary": "Cited Sources",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/research/refs/citations/copy": {
+      "post": {
+        "description": "A cited device file as it was when it was cited.",
+        "operationId": "cited_copy_v1_research_refs_citations_copy_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopyLookup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopyReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Cited Copy",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/research/refs/citations/keep": {
+      "post": {
+        "description": "Read files that were cited before copies were kept, and keep them now. Asked for by the\nowner, so it reads the way the file panel does and needs no approval of a bot.",
+        "operationId": "keep_cited_files_v1_research_refs_citations_keep_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CitationLookup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeepReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Keep Cited Files",
         "tags": [
           "research"
         ],

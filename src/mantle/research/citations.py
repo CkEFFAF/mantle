@@ -3,7 +3,7 @@
 import hashlib
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 from uuid import UUID
 
@@ -160,7 +160,34 @@ class Citations:
                 sha256=hashlib.sha256(text.encode()).hexdigest(),
             ),
             work,
+            text=text,
         )
+
+    async def without_copy(
+        self, ctx: TenantContext, scope: str, numbers: Sequence[int]
+    ) -> list[Citation]:
+        """Files the server only has a quote of, on devices that are still there."""
+        rows = await self._store.numbered(ctx, scope, numbers)
+        return [c for c in rows if c.path and c.device_id and not c.kept]
+
+    async def keep_copy(self, ctx: TenantContext, row: Citation, text: str) -> Citation | None:
+        """Keep the file as it is now, if it still has the quote. None when it does not."""
+        span = find(text, row.quote)
+        if span is None:
+            return None
+        return await self._store.keep(
+            ctx,
+            replace(
+                row,
+                checked_at=self._clock.now(),
+                line=text.count("\n", 0, span[0]) + 1,
+                sha256=hashlib.sha256(text.encode()).hexdigest(),
+            ),
+            text=text,
+        )
+
+    async def copy(self, ctx: TenantContext, scope: str, number: int) -> tuple[Citation, str]:
+        return await self._store.copy(ctx, scope, number)
 
     async def problem(
         self, ctx: TenantContext, scope: str, text: str, work: UnitOfWork | None = None
@@ -197,7 +224,7 @@ class Citations:
         shown: list[Shown] = []
         for c in rows:
             if not c.ref:
-                shown.append(Shown(c, "checked" if c.device_id else "gone"))
+                shown.append(Shown(c, "checked" if c.device_id or c.kept else "gone"))
             elif (material := now.get(c.ref)) is None:
                 shown.append(Shown(c, "gone"))
             else:
