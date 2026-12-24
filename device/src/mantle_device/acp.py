@@ -14,6 +14,7 @@ import json
 import os
 import secrets
 import shutil
+import subprocess
 import sys
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack, suppress
@@ -22,6 +23,7 @@ from itertools import count
 from pathlib import Path
 from typing import Any
 
+from .admin import stop_rest, without
 from .brief import brief_prompt
 from .changes import ChangeLog, read_text
 from .errors import DeviceError
@@ -368,8 +370,10 @@ async def stop_agent(process: asyncio.subprocess.Process, reader: asyncio.Task[N
     """End the agent with everything it started, then its reader."""
     try:
         if sys.platform != "win32":
-            with suppress(ProcessLookupError):
+            with suppress(ProcessLookupError, PermissionError):
                 os.killpg(process.pid, 9)
+            with suppress(OSError, subprocess.SubprocessError):
+                await asyncio.to_thread(stop_rest, process.pid)
         elif process.returncode is None:
             import psutil
 
@@ -412,7 +416,6 @@ async def run_agent(
     admin: bool = False,
 ) -> dict[str, object]:
     """Run one prompt turn and return the stop reason, the reply text and the session id."""
-    from .admin import without
     from .agent_models import choose
 
     resolved = agent_command(command)

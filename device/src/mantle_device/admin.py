@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Literal
 
 from .quiet import NO_WINDOW
@@ -70,8 +71,26 @@ def as_root(argv: Sequence[str]) -> list[str]:
     return [shutil.which("sudo") or "sudo", "-n", "-H", "--", *argv]
 
 
+def _alive(session: int) -> bool:
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            state, _, _, sid = (entry / "stat").read_text().rpartition(")")[2].split()[:4]
+        except (OSError, ValueError):
+            continue
+        if int(sid) == session and state not in "ZX":
+            return True
+    return False
+
+
+def stop_rest(session: int) -> None:
+    """After its group was killed: root's processes stay, since this account may only signal sudo."""
+    if held() == "sudo" and _alive(session):
+        kill_session(session)
+
+
 def kill_session(session: int) -> None:
-    """Stop what ``as_root`` started: this account may not signal root's processes itself."""
     script = 'pkill -KILL -s "$1"; kill -KILL -- "-$1"'
     subprocess.run(
         as_root(["/bin/sh", "-c", script, "sh", str(session)]),

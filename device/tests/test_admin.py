@@ -86,3 +86,18 @@ def test_what_root_started_is_stopped_through_sudo(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(subprocess, "run", lambda argv, **_: seen.append(argv))
     admin.kill_session(4321)
     assert seen[0][1:4] == ["-n", "-H", "--"] and seen[0][-1] == "4321"
+
+
+def test_only_what_is_left_of_a_session_is_stopped_as_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    stopped: list[int] = []
+    monkeypatch.setattr(admin, "held", lambda **_: "sudo")
+    monkeypatch.setattr(admin, "kill_session", stopped.append)
+    process = subprocess.Popen(["/bin/sh", "-c", "sleep 30"], start_new_session=True)
+    try:
+        admin.stop_rest(process.pid)
+        assert stopped == [process.pid]
+    finally:
+        admin.os.killpg(process.pid, 9)
+        process.wait()
+    admin.stop_rest(process.pid)
+    assert stopped == [process.pid]

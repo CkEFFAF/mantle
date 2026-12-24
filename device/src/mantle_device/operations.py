@@ -573,5 +573,6 @@ async def _stop(process: asyncio.subprocess.Process) -> None:
     except ProcessLookupError:
         pass
     except PermissionError:
-        with suppress(OSError, subprocess.SubprocessError):
-            await asyncio.to_thread(admin.kill_session, process.pid)
+        pass
+    with suppress(OSError, subprocess.SubprocessError):
+        await asyncio.to_thread(admin.stop_rest, process.pid)
