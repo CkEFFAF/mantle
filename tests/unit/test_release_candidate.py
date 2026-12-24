@@ -25,6 +25,7 @@ GATEWAY_FILES = {
     )
 } | {
     "mantle/learning/visual_skill.md": "packages/mantle-visuals/skill/SKILL.md",
+    "mantle/learning/visual_bot.md": "packages/mantle-visuals/skill/BOT.md",
     "mantle/learning/check.js": "packages/mantle-visuals/src/check.js",
     "mantle/learning/visuals.js": "packages/mantle-visuals/src/visuals.js",
 }

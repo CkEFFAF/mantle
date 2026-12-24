@@ -70,10 +70,13 @@ try {
   await draft.waitFor()
   assert.match(await wait.innerText(), /少扣了一次[\s\S]*还没画好/)
   const player = draft.frameLocator('iframe')
-  await draft.scrollIntoViewIfNeeded() // the player loads once it is near the screen
+  // The player loads once it is near the screen, and the page may still be drawing itself anew.
+  for (let i = 0; i < 20 && !await player.locator('svg.mv').first().isVisible(); i++) {
+    await draft.evaluate(x => x.scrollIntoView({ block: 'center' })); await page.waitForTimeout(400)
+  }
   await player.locator('svg.mv').first().waitFor()
   assert.equal(await text.locator('[data-eblock="0:5"] [data-figure-draft]').count(), 1)
-  await draft.scrollIntoViewIfNeeded(); await page.waitForTimeout(700)
+  await draft.evaluate(x => x.scrollIntoView({ block: 'center' })); await page.waitForTimeout(700)
   if (shots) await page.screenshot({ path: shots + '/figure-draft.png' })
   await player.getByRole('button', { name: '放大' }).click()
   await player.getByRole('button', { name: '退出放大' }).waitFor()
@@ -95,7 +98,7 @@ try {
   if (await page.locator('.shelf .tlc').count()) await page.locator('.shelf .tlc', { hasText: 'MySQL' }).click()
   const second = text.locator(`[data-figure-draft="${id(11)}"]`)
   await second.waitFor(); await page.waitForTimeout(500)
-  await second.scrollIntoViewIfNeeded(); await page.waitForTimeout(700)
+  await second.evaluate(x => x.scrollIntoView({ block: 'center' })); await page.waitForTimeout(700)
   if (shots) await page.screenshot({ path: shots + '/figure-second.png' })
   await second.getByRole('button', { name: '退回重画' }).click()
   const ask = page.locator('#fig-back')
@@ -108,7 +111,7 @@ try {
   // A phone opens the chat first; a fresh page lands on the shelf.
   await page.goto('about:blank'); await page.goto('https://mantle.invalid/#learning/shelf')
   await page.locator('.shelf .tlc', { hasText: 'MySQL' }).click()
-  await text.locator('.btable').scrollIntoViewIfNeeded(); await page.waitForTimeout(300)
+  await text.locator('.btable').evaluate(x => x.scrollIntoView({ block: 'center' })); await page.waitForTimeout(300)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   await text.locator('.bstep').nth(1).evaluate(x => x.scrollIntoView()); await page.waitForTimeout(700)
   // Each step brings the part it talks about into view.

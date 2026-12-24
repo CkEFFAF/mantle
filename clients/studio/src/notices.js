@@ -100,7 +100,8 @@ export function mountNotices({ LIVE, S, WS, BOT, API, esc, ic, av, uiState, toas
       if (S.ws!==ws || S.conv[ws]!==cid) return;
       if (ask) message = (S.msgs[ws]?.[cid] || []).findLast(m=>m.raw?.task_id===task && m.raw.author_kind==='bot')?.id;
       const seek = () => message && document.querySelector('#abody [data-m="'+CSS.escape(message)+'"]'), el = seek();
-      const show = () => { const at = seek(); at?.scrollIntoView({block:'center'}); at?.classList.add('flash') };
+      // The chat holds to its end until told otherwise, and would pull the reader back there.
+      const show = () => { const at = seek(); if (at) document.getElementById('abody').stick = false; at?.scrollIntoView({block:'center'}); at?.classList.add('flash') };
       // The answers open under the chat and draw it again, so the question is looked up once more.
       if (el && ask) { void LIVE.chat?.act({dataset:{chat:'toask',id:message}}); return void setTimeout(show,150) }
       if (el) return show();
