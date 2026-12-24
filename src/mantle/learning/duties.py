@@ -20,7 +20,7 @@ from mantle.substrate.learning_visuals_protocol import VisualKind
 
 from .content import validate_blocks
 from .grading import check_question
-from .plans import Plan, check_plan
+from .plans import Plan, PlanSource, check_found, check_plan
 from .sources import MAX_LINKS, MAX_NODES
 from .visuals import check_beats, check_visual
 
@@ -91,6 +91,8 @@ class _Write(_Shape):
     idx: int = Field(ge=0, le=19)
     title: _Title
     blocks: list[JsonObject] = Field(min_length=1, max_length=MAX_BLOCKS)
+    found: list[PlanSource] = Field(default_factory=list, max_length=4)
+    """New sources a writer that searched the web rests on (0020 §4). Empty for everyone else."""
 
 
 class _Question(_Shape):
@@ -189,7 +191,9 @@ class DutySpec:
     tools: tuple[str, ...]
     version: int = 1
     web: bool = False
-    """May search the web, in a session that has no other access (0020 §3)."""
+    """Needs the web, in a session that has no other access (0020 §3)."""
+    searches: str = ""
+    """What to add to the instruction when its device can search the web. It works without, too."""
 
     @property
     def schema(self) -> JsonObject:
@@ -213,6 +217,15 @@ _PLAN = (
     "有 mantle.learning.plan.submit 工具时用它交稿，它会指出哪一处不合格，改好再交。"
 )
 
+_SEARCH = (
+    "这次可以上网。先看 outline.missing 和所附资料：缺依据或不够写清本节时，搜索网页并打开原文，"
+    "优先官方文档、论文、教材和源码；mantle.paper.search 和 mantle.paper.read 可以查用户自己的论文。资料够用就不必搜。"
+    "引用到的新来源放进 found，最多 4 条，key 自取（如 w1），why 写为什么选它，每条只用一种："
+    "url 加 excerpt（从打开的网页逐字抄录有关段落，不得改写或凭记忆写），或 paper_id 加 anchors（段落编号，原文由服务器取）。"
+    "句子的 cite.source_id 填这个 key，quote 必须逐字出现在那条来源里。没有引用到的不要列。"
+    "用 mantle.learning.section.submit 交稿，它会指出哪一处不合格，改好再交。"
+)
+
 DUTIES = {
     PLAN: DutySpec("space_id", Plan, _PLAN, ("learning.graph",), web=True),
     "learning.extract": DutySpec(
@@ -231,13 +244,14 @@ DUTIES = {
     "learning.write": DutySpec(
         "chapter_id",
         _Write,
-        "写一个新节，使用输入的 idx。段落格式 {t:'p',s:[{sid:'s_ab',text,cite:{kind:'source',source_id,quote}}]}。引用必须逐字存在于所附资料。没有依据标 unsourced。",
+        "写一个新节，使用输入的 idx。段落格式 {t:'p',s:[{sid:'s_ab',text,cite:{kind:'source',source_id,quote}}]}。引用必须逐字存在于所附资料，quote 不超过 120 个字符：原句更长时，只取其中连续的一小段。每段最多 8 句，每句 text 不超过 300 字。没有依据标 unsourced。",
         (
             "learning.chapter",
             "learning.graph",
             "learning.explain_from_known",
             "learning.section.write",
         ),
+        searches=_SEARCH,
     ),
     "learning.questions": DutySpec(
         "chapter_id",
@@ -357,7 +371,10 @@ def _records(data: JsonObject, key: str) -> list[JsonObject]:
     return [item for item in rows if isinstance(item, dict)]
 
 
-def _citations(section: _Write, data: JsonObject, nodes: set[str], sources: dict[str, str]) -> None:
+def _citations(section: _Write, data: JsonObject, nodes: set[str], given: dict[str, str]) -> None:
+    if section.found and data.get("web") is not True:
+        raise InvalidLearning("found")
+    sources: dict[str, str | None] = {**given, **check_found(section.found)}
     if _size(section.blocks) > MAX_BLOCK_BYTES:
         raise InvalidLearning("blocks")
     blocks = validate_blocks(section.blocks, nodes)
@@ -381,13 +398,15 @@ def _citations(section: _Write, data: JsonObject, nodes: set[str], sources: dict
                 continue
             if kind == "source" and set(cite) <= {"kind", "source_id", "quote", "range"}:
                 text = sources.get(str(cite["source_id"]), "")
+                if text is None:
+                    continue  # Checked once the server has read the paper.
             elif kind == "link" and set(cite) == {"kind", "link_id", "quote"}:
                 text = links.get(str(cite["link_id"]), "")
             else:
                 raise InvalidLearning("cite")
             quote = cite.get("quote")
             if not isinstance(quote, str) or not quote.strip() or quote not in text:
-                raise InvalidLearning("quote")
+                raise InvalidLearning(f"{sentence['sid']}.quote")
             if "range" in cite:
                 span = cite["range"]
                 if (

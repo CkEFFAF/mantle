@@ -3,7 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import Mock
 from uuid import UUID
 
@@ -37,12 +37,14 @@ from mantle.substrate.learning_fakes import InMemoryLearningStore
 from mantle.substrate.learning_marks_fakes import InMemoryMarkStore
 from mantle.substrate.learning_practice_fakes import InMemoryPracticeStore
 from mantle.substrate.learning_protocol import (
+    Evidence,
     InvalidLearning,
     LearningConflict,
     LearningNotFound,
     Link,
     Membership,
     Node,
+    Source,
     Space,
 )
 from mantle.substrate.learning_visuals_fakes import InMemoryVisualStore
@@ -643,3 +645,133 @@ async def test_feedback_on_a_section_may_change_other_blocks_too() -> None:
         (0, "Zero", "pending"),
         (1, "One", "pending"),
     }
+
+
+WRITE = "learning.write"
+
+
+def _found(**change: object) -> dict[str, object]:
+    return {
+        "key": "w1",
+        "title": "Docs",
+        "url": "https://example.org/sort",
+        "excerpt": "Swap adjacent pairs until sorted.",
+        **change,
+    }
+
+
+def _searched(*found: dict[str, object], cite: str = "w1") -> JsonObject:
+    section = _section(SPACE)
+    sentence = cast(Any, section)["blocks"][0]["s"][0]
+    sentence["cite"] = {"kind": "source", "source_id": cite, "quote": "adjacent pairs"}
+    return {**section, "found": cast(JsonValue, list(found))}
+
+
+async def test_a_writer_that_searched_brings_only_the_sources_it_cites() -> None:
+    drafts, _, _ = await _setup()
+    data = await drafts.prepare(ME, WRITE, CHAPTER_TARGET, {})
+    assert data["web"] is True
+    unused = _found(key="w2", title="Unused", url="https://example.org/unused")
+    output = _searched(_found(), unused)
+    # A material that arrives while the bot writes must not throw its work away.
+    after = NOW + timedelta(minutes=5)
+    late = await Sources(drafts.library.web, lambda: UUID(int=5000), lambda: after).add(
+        ME, "Late", "Something new", space_id=SPACE
+    )
+    with pytest.raises(LearningConflict):
+        await drafts.write(ME, WRITE, CHAPTER_TARGET, data, output, "Claude")
+    saved = await drafts.write(ME, WRITE, CHAPTER_TARGET, data, output, "Claude", asked_at=NOW)
+    section = await drafts.library.content.get_section(ME, UUID(str(saved["draft_id"])))
+    cite = cast(Any, section.blocks)[0]["s"][0]["cite"]
+    kept = await drafts.library.web.get_source(ME, UUID(cite["source_id"]))
+    assert (kept.kind, kept.url, kept.space_id) == ("web", "https://example.org/sort", SPACE)
+    assert kept.text == "Swap adjacent pairs until sorted."
+    titles = {s.title for s in await drafts.library.web.sources(ME, SPACE)}
+    assert titles == {"Lecture", "Late", "Docs"} and late.title in titles
+    # Checking and the next section start from what the text cites.
+    for duty, target in (
+        ("learning.check", {"section_id": str(section.id)}),
+        (WRITE, CHAPTER_TARGET),
+    ):
+        again = await drafts.prepare(ME, duty, cast(JsonObject, target), {})
+        assert cast(Any, again)["sources"][0]["id"] == str(kept.id)
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        [],
+        [_found(key="other")],
+        [_found(excerpt="Nothing of the kind.")],
+        [_found(excerpt="")],
+        [_found(url="ftp://example.org/x")],
+        [_found(url="")],
+        [_found(source_id=str(SPACE))],
+        [_found(paper_id=str(SPACE), anchors=["s-1"])],
+        [_found(), _found()],
+        [_found(key=f"w{i}") for i in range(1, 6)],
+    ],
+)
+async def test_a_found_source_must_say_what_is_quoted(found: list[dict[str, object]]) -> None:
+    drafts, _, _ = await _setup()
+    data = await drafts.prepare(ME, WRITE, CHAPTER_TARGET, {})
+    with pytest.raises(InvalidLearning):
+        await drafts.write(ME, WRITE, CHAPTER_TARGET, data, _searched(*found), "Claude")
+    assert not await drafts.library.content.sections(ME, CHAPTER)
+    assert len(await drafts.library.web.sources(ME, SPACE)) == 1
+
+
+async def test_a_paper_passage_is_read_by_the_server_and_other_papers_are_refused() -> None:
+    from test_learning_plans import PAPER, PAPERS
+
+    drafts, _, _ = await _setup()
+    drafts.papers = PAPERS
+    data = await drafts.prepare(ME, WRITE, CHAPTER_TARGET, {})
+    paper = _found(url="", paper_id=str(PAPER), anchors=["s-1"], excerpt="adjacent pairs, made up")
+    # The agent's own copy of the passage never counts.
+    with pytest.raises(InvalidLearning):
+        await drafts.write(ME, WRITE, CHAPTER_TARGET, data, _searched(paper), "Claude")
+    output = _searched(paper)
+    cast(Any, output)["blocks"][0]["s"][0]["cite"]["quote"] = "Repeating history"
+    with pytest.raises(InvalidLearning):  # Not in the copy it handed in either.
+        validate_output(WRITE, CHAPTER_TARGET, data, output)
+    cast(Any, output)["found"][0]["excerpt"] = ""
+    saved = await drafts.write(ME, WRITE, CHAPTER_TARGET, data, output, "Claude")
+    assert saved["draft_id"]
+    (kept,) = [s for s in await drafts.library.web.sources(ME, SPACE) if s.kind == "paper"]
+    full = await drafts.library.web.get_source(ME, kept.id)
+    assert full.text == "Repeating history on restart."
+
+
+async def test_a_space_with_research_copies_is_written_without_the_web() -> None:
+    drafts, own, _ = await _setup()
+    web = drafts.library.web
+    before = await drafts.prepare(ME, WRITE, CHAPTER_TARGET, {})
+    held = Source(UUID(int=77), "Lab", "research", "adjacent pairs", "f" * 64, OTHER_SPACE)
+    await web.add_source(ME, held, NOW)
+    assert await drafts.prepare(ME, WRITE, CHAPTER_TARGET, {}) == before
+    # A link of this chapter that was drawn from that copy counts as well.
+    evidence = (Evidence("adjacent pairs", held.id),)
+    await web.save_link(ME, Link(UUID(int=78), N1, N2, "cause", evidence=evidence), NOW)
+    data = await drafts.prepare(ME, WRITE, CHAPTER_TARGET, {})
+    assert "web" not in data
+    with pytest.raises(InvalidLearning, match="found"):
+        await drafts.write(ME, WRITE, CHAPTER_TARGET, data, _searched(_found()), "Claude")
+    assert (await drafts.write(ME, WRITE, CHAPTER_TARGET, data, _section(own), "Claude"))[
+        "draft_id"
+    ]
+
+
+async def test_a_wrong_quote_names_its_sentence() -> None:
+    drafts, own, _ = await _setup()
+    data = await drafts.prepare(ME, WRITE, CHAPTER_TARGET, {})
+    for quote in ("not there", "x" * 121):
+        section = _section(own)
+        cast(Any, section)["blocks"][0]["s"][0]["cite"] = {
+            "kind": "source",
+            "source_id": str(own),
+            "quote": quote,
+        }
+        with pytest.raises(InvalidLearning, match=r"^s_ab\.quote$"):
+            validate_output(WRITE, CHAPTER_TARGET, data, section)
+    assert "120" in DUTIES[WRITE].instruction

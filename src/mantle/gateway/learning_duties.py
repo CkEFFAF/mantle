@@ -3,6 +3,7 @@
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import cast
 from uuid import UUID
 
@@ -14,7 +15,13 @@ from mantle.learning.content import Library
 from mantle.learning.duties import DUTIES, PLAN, validate_input, validate_output
 from mantle.learning.exams import Exams
 from mantle.learning.marks import Marks
-from mantle.learning.plans import EXCERPT, check_plan, with_paper_text
+from mantle.learning.plans import (
+    EXCERPT,
+    PlanSource,
+    check_plan,
+    paper_passages,
+    with_paper_text,
+)
 from mantle.learning.practice import Practice
 from mantle.learning.sources import BRIEF_TEXT
 from mantle.learning.visuals import Visuals
@@ -36,6 +43,17 @@ from mantle.substrate.papers import PostgresPaperStore
 from mantle.substrate.papers_protocol import PaperStore
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 from mantle.substrate.workspaces_protocol import WorkspaceStore, bot_workspace_domains
+
+
+def _cited(blocks: list[JsonObject]) -> set[str]:
+    """The materials these blocks quote."""
+    found: set[str] = set()
+    for block in blocks:
+        for sentence in cast(list[JsonObject], block.get("s", [])):
+            cite = sentence.get("cite")
+            if isinstance(cite, dict) and "source_id" in cite:
+                found.add(str(cite["source_id"]))
+    return found
 
 
 def _rings(chain: tuple[JsonObject, ...]) -> list[JsonValue]:
@@ -102,8 +120,8 @@ class LearningDrafts:
     async def _plan(
         self, ctx: TenantContext, space_id: UUID, snapshot: JsonObject, previous: str | None
     ) -> JsonObject:
-        """The learner's own points and this space's materials. No research project is included:
-        this session can reach the web (0020 §3)."""
+        """The learner's own points and this space's materials. Nothing from a research project is
+        included, imported copies neither: this session can reach the web (0020 §3)."""
         web = self.library.web
         space = next((s for s in await web.spaces(ctx) if s.id == space_id), None)
         if space is None:
@@ -113,13 +131,21 @@ class LearningDrafts:
         inside = sorted((n for n in everything if n.id in members), key=lambda n: n.id)[:120]
         known = [n.label for n in everything if n.known_state == "confirmed"][:200]
         sources: list[JsonValue] = []
-        for meta in (await web.sources(ctx, space_id))[:6]:
+        present = await web.sources(ctx, space_id)
+        private = any(s.kind == "research" for s in present)
+        for meta in [s for s in present if s.kind != "research"][:6]:
             full = await web.get_source(ctx, meta.id)
             sources.append({"id": str(full.id), "title": full.title, "text": full.text[:EXCERPT]})
         snapshot.update(
             space_title=space.title,
             nodes=[
-                {"id": str(n.id), "label": n.label, "gist": n.gist, "known_state": n.known_state}
+                {
+                    "id": str(n.id),
+                    "label": n.label,
+                    # It may be drawn from the imported research.
+                    "gist": "" if private else n.gist,
+                    "known_state": n.known_state,
+                }
                 for n in inside
             ],
             known=list[JsonValue](known),
@@ -151,10 +177,64 @@ class LearningDrafts:
         plan = await with_paper_text(self.papers, ctx, check_plan(output, web=web, own=own))
         return cast(JsonObject, plan.model_dump(mode="json"))
 
-    async def prepare(
-        self, ctx: TenantContext, duty: str, subject: JsonObject, data: JsonObject
+    async def resolve_section(
+        self, ctx: TenantContext, data: JsonObject, output: JsonObject
     ) -> JsonObject:
-        """Only the requested material, one chapter or one section, never a chat history."""
+        """Check a section, with the passages of papers it found read by the server."""
+        subject: JsonObject = {"chapter_id": data["chapter_id"]}
+        validate_output("learning.write", subject, data, output)
+        found = [
+            PlanSource.model_validate(s) for s in cast(list[JsonValue], output.get("found", []))
+        ]
+        if not found:
+            return output
+        read = await paper_passages(self.papers, ctx, found)
+        full: JsonObject = {**output, "found": [s.model_dump(mode="json") for s in read]}
+        validate_output("learning.write", subject, data, full)
+        return full
+
+    async def _keep_found(
+        self, ctx: TenantContext, space_id: UUID, output: JsonObject
+    ) -> list[JsonObject]:
+        """Save the sources the section really cites and point its sentences at them."""
+        blocks = cast(list[JsonObject], deepcopy(output["blocks"]))
+        cites = [
+            cite
+            for block in blocks
+            for sentence in cast(list[JsonObject], block.get("s", []))
+            if isinstance(cite := sentence.get("cite"), dict) and cite.get("kind") == "source"
+        ]
+        for raw in cast(list[JsonValue], output.get("found", [])):
+            source = PlanSource.model_validate(raw)
+            using = [cite for cite in cites if cite["source_id"] == source.key]
+            if not using:
+                continue
+            kept = await self.library.keep_source(
+                ctx,
+                space_id,
+                source.title,
+                source.excerpt,
+                url=source.url,
+                paper_id=source.paper_id,
+            )
+            for cite in using:
+                cite["source_id"] = str(kept)
+        return blocks
+
+    async def prepare(
+        self,
+        ctx: TenantContext,
+        duty: str,
+        subject: JsonObject,
+        data: JsonObject,
+        *,
+        asked_at: datetime | None = None,
+    ) -> JsonObject:
+        """Only the requested material, one chapter or one section, never a chat history.
+
+        ``asked_at`` is when a finished task was made: materials added since are left out, so what
+        another chapter's writer found does not undo this one.
+        """
         request = validate_input(duty, subject, data)
         spec = DUTIES[duty]
         snapshot: JsonObject = {**subject, "version": spec.version, "request": deepcopy(data)}
@@ -205,6 +285,7 @@ class LearningDrafts:
             return snapshot
 
         chapter_nodes: tuple[UUID, ...] | None = None
+        written: list[JsonObject] = []
         if spec.subject_key == "space_id":
             space_id = key
         else:
@@ -244,6 +325,7 @@ class LearningDrafts:
                     blocks=list[JsonValue](deepcopy(section.blocks)),
                     feedback=section.feedback,
                 )
+                written = list(section.blocks)
                 key = section.chapter_id
             chapter = await content.get_chapter(ctx, key)
             book = await content.get_book(ctx, chapter.book_id)
@@ -267,7 +349,9 @@ class LearningDrafts:
                 goal=book.goal,
             )
             if duty == "learning.write":
-                occupied = {s.idx for s in await content.sections(ctx, key)}
+                before = await content.sections(ctx, key)
+                occupied = {s.idx for s in before}
+                written = [block for s in before for block in s.blocks]
                 available = next((idx for idx in range(20) if idx not in occupied), None)
                 if available is None:
                     raise LearningConflict(chapter.version)
@@ -302,12 +386,29 @@ class LearningDrafts:
         ]
         selected = [UUID(s) for s in request.source_ids]
         if "source_ids" not in data and duty in ("learning.write", "learning.check"):
-            present = [s.id for s in await web.sources(ctx, space_id)]
+            stored = [
+                s
+                for s in await web.sources(ctx, space_id)
+                if asked_at is None or s.created_at is None or s.created_at <= asked_at
+            ]
+            present = [s.id for s in stored]
             outline = snapshot.get("outline")
             chosen = outline.get("sources") if isinstance(outline, dict) else None
             wanted = {str(s) for s in chosen} if isinstance(chosen, list) else set()
-            # The plan names what each chapter rests on (0020). Removed ones are left out.
-            selected = ([s for s in present if str(s) in wanted] or present)[:6]
+            # The plan names what each chapter rests on (0020). Removed ones are left out. What the
+            # text already cites comes first: the writer may have found it later.
+            pool = [s for s in present if str(s) in wanted] or present
+            cited = _cited(written)
+            first = [s for s in present if str(s) in cited]
+            selected = [*first, *(s for s in pool if s not in first)][:6]
+            if duty == "learning.write":
+                # Copies of a research project, and links drawn from one, never enter a session
+                # that reaches the web (§3).
+                private = {s.id for s in await web.sources(ctx) if s.kind == "research"}
+                if private.isdisjoint(present) and private.isdisjoint(
+                    e.source_id for link in internal for e in link.evidence
+                ):
+                    snapshot["web"] = True
         materials: list[JsonValue] = []
         for source_id in selected:
             material = await web.get_source(ctx, source_id)
@@ -327,6 +428,8 @@ class LearningDrafts:
         data: JsonObject,
         output: JsonObject,
         author: str,
+        *,
+        asked_at: datetime | None = None,
     ) -> JsonObject:
         """Refetch the authorized input before writeback. Never trust model-supplied routing."""
         request = data.get("request")
@@ -335,9 +438,13 @@ class LearningDrafts:
         if duty == PLAN:
             # Only a proposal: the points and materials may have changed while the bot read.
             return await self.resolve_plan(ctx, data, output)
-        current = await self.prepare(ctx, duty, subject, request)
+        current = await self.prepare(ctx, duty, subject, request, asked_at=asked_at)
+        if "web" not in data:
+            current.pop("web", None)  # Asked for before writers could search.
         if current != data:
             raise LearningConflict(int(str(current.get("chapter_version", 1))))
+        if duty == "learning.write":
+            output = await self.resolve_section(ctx, current, output)
         validate_output(duty, subject, current, output)
         key = UUID(str(subject[DUTIES[duty].subject_key]))
         draft_id: UUID | None = None
@@ -360,7 +467,7 @@ class LearningDrafts:
                 key,
                 int(str(current["idx"])),
                 str(output["title"]),
-                output["blocks"],
+                await self._keep_found(ctx, UUID(str(current["space_id"])), output),
                 author,
                 expected_chapter=int(str(current["chapter_version"])),
             )

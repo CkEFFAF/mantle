@@ -2,6 +2,7 @@
 
 import json
 from copy import deepcopy
+from dataclasses import replace
 from typing import Any, cast
 from uuid import UUID
 
@@ -19,6 +20,7 @@ from mantle.substrate.learning_protocol import (
     InvalidLearning,
     LearningConflict,
     LearningNotFound,
+    Source,
 )
 from mantle.substrate.papers_protocol import Block, PaperNotFound, PaperStore
 
@@ -127,6 +129,7 @@ def test_only_a_bot_on_the_web_may_name_pages_and_only_given_materials_count() -
     with pytest.raises(InvalidLearning):
         validate_input("learning.write", {"chapter_id": str(SPACE)}, {"web": True})
     assert [name for name, spec in DUTIES.items() if spec.web] == [PLAN]
+    assert [name for name, spec in DUTIES.items() if spec.searches] == ["learning.write"]
 
 
 async def test_passages_come_from_the_learners_own_paper() -> None:
@@ -170,6 +173,18 @@ async def test_the_bot_sees_this_space_and_hands_in_only_a_proposal() -> None:
         validate_output(PLAN, SPACE_TARGET, data, {**output, "space_id": str(OTHER_SPACE)})
     with pytest.raises(LearningNotFound):
         await drafts.prepare(OTHER, PLAN, SPACE_TARGET, ASKED)
+
+
+async def test_copies_of_a_research_project_stay_out_of_a_session_on_the_web() -> None:
+    drafts, own, _ = await _setup()
+    web = drafts.library.web
+    held = Source(UUID(int=77), "Lab", "research", "unpublished result", "f" * 64, SPACE)
+    await web.add_source(ME, held, NOW)
+    (node,) = [n for n in await web.nodes(ME) if n.label == "sort"]
+    await web.save_node(ME, replace(node, gist="unpublished gist"), NOW, expected=node.version)
+    data = await drafts.prepare(ME, PLAN, SPACE_TARGET, ASKED)
+    assert [s["id"] for s in cast(list[dict[str, Any]], data["sources"])] == [str(own)]
+    assert "unpublished" not in json.dumps(data)
 
 
 async def test_a_returned_plan_comes_with_its_last_version() -> None:

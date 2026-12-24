@@ -8,7 +8,7 @@ const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE 
 const id = n => n.toString(16).padStart(8, '0') + '-0000-4000-8000-000000000655'
 const me = id(1), prefix = 'user:' + me + '/domain:', host = id(60)
 const bots = [['学习教练', 'native'], ['Claude', 'acp'], ['Codex', 'acp']].map(([name, kind], i) => ({ name, id: id(i + 10), slug: 'bot' + i, status: 'active', role: 'learning', version: 1, instructions: '', projects: [],
-  runtime: kind === 'acp' ? { kind, agent: name.toLowerCase(), device_id: host, cwd: '/w' } : { kind }, model_profiles: {}, permission_mode: { preset: 'full_trust' }, allowed_devices: [], home_device: null }))
+  runtime: kind === 'acp' ? { kind, agent: name.toLowerCase(), device_id: host, cwd: '/w' } : { kind }, model_profiles: {}, permission_mode: { preset: i === 2 ? 'ask_for_risky' : 'full_trust' }, allowed_devices: [], home_device: null }))
 const spaces = ['research', 'learning', 'daily'].map((key, i) => ({ id: id(20 + i), key, title: ['科研', '学习', '个人日常'][i], icon: key, scope_id: prefix + key, hub_id: prefix + key + '/project:hub', idx: i, hidden: false,
   version: 1, settings: {}, group_id: null, bot_ids: [], bots: [] }))
 const plan = { space_id: id(200), title: 'WAL <img src=x onerror=alert(1)> 为什么快', summary: '从顺序写讲起。', nodes: [{ label: 'WAL' }, { label: '检查点' }], links: [],
@@ -121,6 +121,8 @@ try {
   await win.getByRole('heading', { name: '来源' }).waitFor()
   await win.getByLabel('保留章节：恢复').uncheck()
   await win.getByLabel('使用来源：可疑来源').uncheck()
+  // An agent that would have to ask first cannot be given work nobody is there to approve.
+  assert.match(await win.getByLabel('谁来写').locator('option:disabled').innerText(), /Codex · 先在生成工坊/)
   // The agent that led the plan writes it unless told otherwise.
   assert.equal(await win.getByLabel('谁来写').inputValue(), bots[1].id)
   // It stays usable on a phone.

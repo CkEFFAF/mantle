@@ -453,10 +453,10 @@ async def test_a_plan_searches_the_web_alone_and_is_told_what_is_wrong(
             "mantle.learning.plan.submit",
         }
         assert not (await call("mantle.learning.plan.submit", {})).ok
-        refused = await call("mantle.learning.plan.submit", {"plan": {"n": 1}})
+        refused = await call("mantle.learning.plan.submit", {"draft": {"n": 1}})
         assert "sources.0.url" in refused.content
-        assert "已收下" in (await call("mantle.learning.plan.submit", {"plan": {"n": 2}})).content
-        assert not (await call("mantle.learning.plan.submit", {"plan": {"n": 3}})).ok
+        assert "已收下" in (await call("mantle.learning.plan.submit", {"draft": {"n": 2}})).content
+        assert not (await call("mantle.learning.plan.submit", {"draft": {"n": 3}})).ok
         return {}
 
     device = DutyAgent(script)
@@ -480,7 +480,66 @@ async def test_a_plan_searches_the_web_alone_and_is_told_what_is_wrong(
     assert len(device.runs) == 1
 
 
-async def test_only_plans_reach_the_web(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_writing_searches_when_its_device_can_and_goes_on_when_it_cannot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = Scenario(monkeypatch)
+    await s.grant()
+    page: JsonObject = {
+        "key": "w1",
+        "title": "Docs",
+        "url": "https://example.org/sort",
+        "excerpt": "Swap adjacent pairs.",
+    }
+    cited = json.loads(json.dumps(PARAGRAPH).replace(str(SOURCE), "w1"))
+    draft: JsonObject = {**RESULTS["learning.write"], "blocks": [cited], "found": [page]}
+    names: list[set[str]] = []
+
+    async def search(run: UUID, epoch: int) -> JsonObject:
+        async def call(tool: str, args: JsonObject) -> CallResultPayload:
+            result = await duty_acp.dispatch_duty_call(s.app, OWNER, DEVICE, run, epoch, tool, args)
+            assert result is not None
+            return result
+
+        names.append({t["name"] for t in json.loads((await call("mantle.tools", {})).content)})
+        if "mantle.learning.section.submit" not in names[-1]:
+            return draft
+        submit = "mantle.learning.section.submit"
+        wrong = {**draft, "found": [{**page, "url": "file:///etc/passwd"}]}
+        assert "没有收下" in (await call(submit, {"draft": wrong})).content
+        assert "已收下" in (await call(submit, {"draft": draft})).content
+        return {}
+
+    device = DutyAgent(search)
+    device.features = device.features | {duty_acp.WEB_FEATURE}
+    s.app.state.device_links = device
+    task = await s.create("learning.write")
+    online: JsonObject = {**task.input, "web": True}
+    # Not offered in this space, so neither the web nor what it would have brought.
+    with pytest.raises(ValueError):
+        await s.run(task)
+    assert "web" not in device.args[-1] and "上网" not in str(device.args[-1]["prompt"])
+
+    task = replace(task, input=online)
+    s.tasks._tasks[task.id] = (OWNER, task)
+    assert await s.run(task) == draft
+    assert device.args[-1]["web"] is True and "上网" in str(device.args[-1]["prompt"])
+    assert "mantle.paper.read" in names[-1] and "mantle.learning.section.write" not in names[-1]
+
+    # An older client writes from the given materials and cannot name a page.
+    device.features = device.features - {duty_acp.WEB_FEATURE}
+    with pytest.raises(ValueError):
+        await s.run(task)
+    device.script = AsyncMock(return_value=RESULTS["learning.write"])
+    assert await s.run(task) == RESULTS["learning.write"]
+    assert "web" not in device.args[-1]
+    # Unlike a plan, nobody started this by hand: "ask" is still a no.
+    s.bot = replace(s.bot, permission_mode={"preset": "ask_for_risky"})
+    with pytest.raises(PermissionError):
+        await s.run(task)
+
+
+async def test_other_duties_never_reach_the_web(monkeypatch: pytest.MonkeyPatch) -> None:
     s = Scenario(monkeypatch)
     await s.grant()
     task = await s.create()

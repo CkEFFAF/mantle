@@ -150,7 +150,7 @@ function build({ LIVE, API, esc, ic, toast }) {
       <h3>大纲</h3><div class="lplist">${chapters.map((c, i) => chapter(c, i, titles)).join('')}</div>
       <h3>来源</h3>${sources.length ? `<div class="lplist">${sources.map(source).join('')}</div>` : `<p class="lptell">没有来源${p.web ? '' : '：这个 Bot 不能上网，空间里也没有可用资料'}。写作时没有依据的句子会标为无出处。</p>`}
       ${p.decision ? '' : `<div class="lpr"><label for="lp-change">要它改什么</label><textarea id="lp-change" class="field" data-change maxlength="500" rows="2" placeholder="例如：第 2 章太浅，补上源码；来源多用官方文档">${esc(state.note)}</textarea><div><button class="btn sm2" data-lp="change" ${state.busy || !state.note.trim() ? 'disabled' : ''}>退回，让它重做</button></div></div>`}${wrong()}`,
-    p.decision ? '' : `<span>采用后来源存进学习资料，大纲不用再逐章批准。</span><label class="small" for="lp-writer">谁来写</label><select id="lp-writer" class="field" data-writer><option value="">先不写</option>${writers.map(b => `<option value="${esc(b.id)}" ${chosen() === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>
+    p.decision ? '' : `<span>采用后来源存进学习资料，大纲不用再逐章批准。本地 Agent 写作时还会上网补依据。</span><label class="small" for="lp-writer">谁来写</label><select id="lp-writer" class="field" data-writer><option value="">先不写</option>${writers.map(b => `<option value="${esc(b.id)}" ${chosen() === b.id ? 'selected' : ''} ${ready(b) ? '' : 'disabled'}>${esc(b.name)}${ready(b) ? '' : ' · 先在生成工坊的分工里允许它自动启动'}</option>`).join('')}</select>
       <button class="btn primary sm2" data-lp="use" ${state.busy || !left ? 'disabled' : ''}>${state.busy === 'use' ? '正在采用…' : `采用 ${left} 章`}</button>`);
   }
   async function use() {
@@ -169,10 +169,17 @@ function build({ LIVE, API, esc, ic, toast }) {
       draw();
     }
   }
+  // Writing runs in the background, where nobody can be asked whether an agent may start.
+  function ready(b) {
+    const mode = b.permission_mode, at = b.runtime?.device_id;
+    if (!local(b) || !mode) return true;
+    const rules = (mode.rules || []).filter(r => r.class === 'agent.elevate' && !r.scope && (!r.device || r.device === at)), rule = rules.find(r => r.device) || rules[0];
+    return rule ? rule.decision === 'allow' : ['autopilot_within_limits', 'full_trust'].includes(mode.preset);
+  }
   // A local agent that led the plan goes on to write it, unless the owner picks someone else.
   function chosen() {
     if (state.writer !== undefined) return state.writer;
-    const lead = bot(state.plan.bot_id), able = id => choices().some(b => b.id === id);
+    const lead = bot(state.plan.bot_id), able = id => choices().some(b => b.id === id && ready(b));
     return lead && local(lead) && able(lead.id) ? lead.id : able(state.standing) ? state.standing : able(lead?.id) ? lead.id : '';
   }
   // Writing is a standing duty: a different writer has to be given it first.

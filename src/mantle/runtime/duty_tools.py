@@ -17,6 +17,7 @@ from .learning_tools import LearningCall, LearningHandler, build_learning_tools
 from .tools import Handler, Tool, ToolError, ToolResult, check_arguments
 
 SUBMIT_PLAN = "learning.plan.submit"
+SUBMIT_SECTION = "learning.section.submit"
 
 
 class DutyTools:
@@ -32,9 +33,10 @@ class DutyTools:
         *,
         inspect_visual: Callable[[JsonObject], Awaitable[None]],
         library: Sequence[Tool] = (),
-        accept_plan: Callable[[JsonObject], Awaitable[None]] | None = None,
+        submit: tuple[str, Callable[[JsonObject], Awaitable[None]]] | None = None,
     ) -> None:
-        """``library`` holds live read-only tools of this duty; ``accept_plan`` checks a plan."""
+        """``library`` holds live read-only tools of this duty. ``submit`` is one tool that takes
+        the whole draft, and the check behind it."""
         self._context = LearningCall(ctx, bot)
         self._snapshot = snapshot
         self._validate = validate
@@ -57,21 +59,21 @@ class DutyTools:
         for tool in library:
             self._catalog["mantle." + tool.name] = tool
             self._handlers[tool.name] = cast(LearningHandler, tool.handler)
-        if accept_plan is not None:
-            self._accept_plan = accept_plan
-            self._catalog["mantle." + SUBMIT_PLAN] = Tool(
-                SUBMIT_PLAN,
-                "Hand in the whole plan. The answer says which part is wrong, if any.",
+        if submit is not None:
+            name, self._accept = submit
+            self._catalog["mantle." + name] = Tool(
+                name,
+                "Hand in the whole draft. The answer says which part is wrong, if any.",
                 {
                     "type": "object",
-                    "properties": {"plan": {"type": "object"}},
-                    "required": ["plan"],
+                    "properties": {"draft": {"type": "object"}},
+                    "required": ["draft"],
                     "additionalProperties": False,
                 },
                 "record.write",
-                cast(Handler, self._plan),
+                cast(Handler, self._whole),
             )
-            self._handlers[SUBMIT_PLAN] = self._plan
+            self._handlers[name] = self._whole
 
     @property
     def visual_submitted(self) -> bool:
@@ -108,17 +110,17 @@ class DutyTools:
         result = await self._handlers[tool.name](self._context, args)
         return result.content
 
-    async def _plan(self, _call: object, args: Mapping[str, JsonValue]) -> ToolResult:
-        plan = deepcopy(args["plan"])
+    async def _whole(self, _call: object, args: Mapping[str, JsonValue]) -> ToolResult:
+        draft = deepcopy(args["draft"])
         if self.draft is not None:
-            raise ToolError("The plan is already handed in")
-        assert isinstance(plan, dict)
+            raise ToolError("The draft is already handed in")
+        assert isinstance(draft, dict)
         try:
-            await self._accept_plan(plan)
+            await self._accept(draft)
         except InvalidLearning as error:
             # Only the place, never the text: the agent knows what it wrote there.
             return ToolResult(f"没有收下，请改好再交：{error}", ok=False)
-        self.draft = plan
+        self.draft = draft
         return ToolResult("已收下，等用户查看。最后回复“已提交”即可。")
 
     def _records(self, key: str) -> list[JsonObject]:

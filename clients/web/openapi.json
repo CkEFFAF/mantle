@@ -772,6 +772,7 @@
       "ActionClass": {
         "enum": [
           "read",
+          "web.read",
           "record.write",
           "memory.write",
           "files.write",

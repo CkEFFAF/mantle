@@ -37,6 +37,8 @@ from mantle.substrate.learning_protocol import (
     Node,
 )
 
+from .sources import Sources
+
 _SID = re.compile(r"s_[a-z0-9]{2,16}")
 _TERM = re.compile(r"\[\[([0-9a-fA-F-]{36})\|([^\]]{1,40})\]\]")
 _CITES = (
@@ -51,6 +53,7 @@ _CITES = (
     "edited",
     "unsourced",
 )
+MAX_QUOTE = 120
 ORDER: tuple[tuple[str, str], ...] = (
     ("pre", "先要懂什么"),
     ("part", "由什么组成"),
@@ -80,13 +83,13 @@ def _sentence(raw: object, seen: set[str], nodes: set[str]) -> JsonObject:
     if _SID.fullmatch(sid) is None or sid in seen:
         raise InvalidLearning("sid")
     seen.add(sid)
-    text = _s(raw.get("text"), "text", 300)
+    text = _s(raw.get("text"), f"{sid}.text", 300)
     _check_terms(text, nodes)
     cite = raw.get("cite")
     if not isinstance(cite, dict) or cite.get("kind") not in _CITES:
         raise InvalidLearning("cite")
     if cite["kind"] != "unsourced" and "quote" in cite:
-        _s(cite["quote"], "quote", 120, required=False)
+        _s(cite["quote"], f"{sid}.quote", MAX_QUOTE, required=False)
     if cite["kind"] == "calc":
         _s(cite.get("expr"), "expr", 120)
     if cite["kind"] == "source" and not isinstance(cite.get("source_id"), str):
@@ -359,6 +362,20 @@ class Library:
                 *excerpts,
             ]
         )
+
+    async def keep_source(
+        self,
+        ctx: TenantContext,
+        space_id: UUID,
+        title: str,
+        passage: str,
+        *,
+        url: str = "",
+        paper_id: str | None = None,
+    ) -> UUID:
+        """A source the writer found, saved among the space's materials (0020)."""
+        sources = Sources(self.web, self._ids, self._now)
+        return await sources.keep(ctx, space_id, title, passage, url=url, paper_id=paper_id)
 
     async def write_section(
         self,

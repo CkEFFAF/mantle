@@ -28,12 +28,11 @@ from mantle.substrate.learning_protocol import (
     LearningStore,
     LinkType,
     Membership,
-    SourceKind,
     web_url,
 )
 from mantle.substrate.papers_protocol import PaperNotFound, PaperStore
 
-from .sources import ProposedLink, ProposedNode, Sources, digest
+from .sources import ProposedLink, ProposedNode, Sources
 
 EXCERPT = 2500
 """Writing reads this much of one source, so a longer excerpt would never be used."""
@@ -163,11 +162,12 @@ def check_plan(raw: object, *, web: bool, own: dict[str, str]) -> Plan:
     return plan
 
 
-async def with_paper_text(papers: PaperStore | None, ctx: TenantContext, plan: Plan) -> Plan:
+async def paper_passages(
+    papers: PaperStore | None, ctx: TenantContext, sources: list[PlanSource]
+) -> list[PlanSource]:
     """Take the named passages from the learner's own papers instead of the agent's copy."""
     filled: list[PlanSource] = []
-    texts: dict[str, str] = {}
-    for i, source in enumerate(plan.sources):
+    for i, source in enumerate(sources):
         if source.paper_id is not None:
             if papers is None:
                 raise InvalidLearning(f"sources.{i}.paper_id")
@@ -181,10 +181,33 @@ async def with_paper_text(papers: PaperStore | None, ctx: TenantContext, plan: P
             if not text.strip():
                 raise InvalidLearning(f"sources.{i}.anchors")
             source = source.model_copy(update={"excerpt": text})
-            texts[source.key] = text
         filled.append(source)
-    _quotes(plan, texts)
+    return filled
+
+
+async def with_paper_text(papers: PaperStore | None, ctx: TenantContext, plan: Plan) -> Plan:
+    filled = await paper_passages(papers, ctx, plan.sources)
+    _quotes(plan, {s.key: s.excerpt for s in filled if s.paper_id is not None})
     return plan.model_copy(update={"sources": filled})
+
+
+def check_found(sources: list[PlanSource]) -> dict[str, str | None]:
+    """What each source a writer found says, by key; ``None`` until its paper has been read."""
+    texts: dict[str, str | None] = {}
+    for i, source in enumerate(sources):
+        at = f"found.{i}"
+        if source.key in texts:
+            raise InvalidLearning(f"{at}.key")
+        if source.source_id is not None or bool(source.url) == (source.paper_id is not None):
+            raise InvalidLearning(at)
+        if source.url:
+            web_url(source.url)
+            if not source.excerpt.strip():
+                raise InvalidLearning(f"{at}.excerpt")
+        elif not source.anchors:
+            raise InvalidLearning(f"{at}.anchors")
+        texts[source.key] = source.excerpt or None
+    return texts
 
 
 class Plans:
@@ -201,23 +224,9 @@ class Plans:
     async def _source(self, ctx: TenantContext, space_id: UUID, item: PlanSource) -> UUID:
         if item.source_id is not None:
             return (await self.web.get_source(ctx, UUID(item.source_id))).id
-        kind: SourceKind = "web" if item.url else "paper"
-        # The place is part of the digest, so applying again finds the same source and the same
-        # passage kept in another space does not stand in for it.
-        mark = digest(f"{space_id}|{item.url or item.paper_id}|{item.excerpt}")
-        for known in await self.web.sources(ctx, space_id):
-            if known.sha256 == mark:
-                return known.id
-        made = await self.sources.add(
-            ctx,
-            item.title.strip(),
-            item.excerpt,
-            kind=kind,
-            space_id=space_id,
-            url=item.url,
-            sha256=mark,
+        return await self.sources.keep(
+            ctx, space_id, item.title, item.excerpt, url=item.url, paper_id=item.paper_id
         )
-        return made.id
 
     async def apply(
         self,

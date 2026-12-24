@@ -240,6 +240,12 @@ function showReaderCite(r,button) {
   if (source?.kind==='research' && readerId(source.id) && ['source','research'].includes(ref.kind))
     addResearchSnapshot(r,button,pop,source.id);
   document.body.appendChild(pop);
+  // The writer may have added this source after the list was read.
+  if (!source && ref.kind==='source' && readerId(ref.source_id)) void API.get('/v1/learning/sources/'+ref.source_id).then(late => {
+    if (!pop.isConnected || !activeReader(r) || late.id!==ref.source_id || late.space_id!==r.book.space_id) return;
+    pop.firstElementChild.textContent=late.title;
+    pop.insertAdjacentHTML('beforeend',webSource(late));
+  }).catch(()=>{});
 }
 function liveReaderHtml() {
   const r = reader;

@@ -17,7 +17,9 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from ipaddress import ip_address
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -110,6 +112,10 @@ MAX_PERMISSION_REQUESTS = 50
 MAX_TRUSTED_REQUESTS = 2000
 """With full trust nobody is asked, so a long task may make many more requests."""
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_ADDRESS = re.compile(r"[a-z][a-z0-9+.-]*://[^\s\"'<>`]*", re.I)
+_SEARCHING = re.compile(r"(?:web )?search\b", re.I)
+_PUBLIC_NAME = re.compile(r"(?:[a-z0-9_-]+\.)+[a-z][a-z0-9-]*[a-z0-9]", re.I)
+_LOCAL = (".local", ".internal", ".lan", ".home", ".localhost", ".home.arpa", ".intranet", ".corp")
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -134,6 +140,29 @@ class _Permission:
             str(update.get("kind") or "")[:40],
             tuple(str(p)[:500] for p in paths[:5]) if isinstance(paths, list) else (),
         )
+
+    def web(self) -> bool:
+        """A web search, or a public page whose whole address the request shows (0020 §7)."""
+        if self.kind != "fetch" or self.paths or len(self.title) >= 300:
+            return False
+        if _SEARCHING.match(self.title):
+            return True
+        addresses = _ADDRESS.findall(self.title)
+        for address in addresses:
+            if "\\" in address:
+                return False  # Browsers and this parser disagree about what follows.
+            try:
+                host = (urlsplit(address).hostname or "").rstrip(".")
+            except ValueError:
+                return False
+            with suppress(ValueError):
+                if not ip_address(host).is_global:
+                    return False
+                continue
+            # A bare name or a local suffix is a machine on the owner's own network.
+            if not _PUBLIC_NAME.fullmatch(host) or host.endswith(_LOCAL):
+                return False
+        return bool(addresses)
 
     def question(self, agent: str, device: str) -> str:
         lines = [f"The {agent} agent on {device} asks to: {self.title}"]
@@ -1312,6 +1341,7 @@ class ExternalRuntime:
                                 event.request,
                                 event.kind,
                                 question,
+                                web=event.web(),
                             )
                         except ToolError:
                             yield RunEvent(
@@ -1342,7 +1372,11 @@ class ExternalRuntime:
                                 "kind": event.kind,
                                 "device_name": device.name,
                                 "lease_epoch": handle.run.lease_epoch,
-                                **({"full_trust": True} if trusted else {}),
+                                **(
+                                    {"web" if event.web() else "full_trust": True}
+                                    if trusted
+                                    else {}
+                                ),
                             },
                             review,
                         ),

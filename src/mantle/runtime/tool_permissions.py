@@ -4,12 +4,13 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from typing import cast
 from uuid import UUID
 
 from pydantic import JsonValue
 
 from mantle.core.permissions import ActionClass
-from mantle.core.protocol import Clock, IdSource
+from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.substrate.device_access_protocol import (
     ApprovalDraft,
     ApprovalUse,
@@ -185,9 +186,20 @@ class ToolPermissions:
         return Check(use, review, trusted=decision.reason == "full_trust")
 
     async def elevation(
-        self, call: ToolContext, device: UUID, request: str, kind: str, description: str
+        self,
+        call: ToolContext,
+        device: UUID,
+        request: str,
+        kind: str,
+        description: str,
+        *,
+        web: bool = False,
     ) -> Check:
-        """An untrusted request needs both the agent policy and its action policy."""
+        """An untrusted request needs both the agent policy and its action policy.
+
+        ``web`` is a search or a public page: the bot's own rule for the web decides, without a
+        question each time (0020 §7). A rule of the owner's about agents or commands still holds.
+        """
         scope = call.task.scope_id or call.bot.scope_id
         args: dict[str, JsonValue] = {"request": request, "kind": kind}
         basic = await self._check(
@@ -210,6 +222,16 @@ class ToolPermissions:
             description,
             irreversible=kind == "delete",
         )
+        if web:
+            reading = await self._check(
+                call, "web.read", scope, device, "agent.permission", args, description
+            )
+            rules = cast(list[JsonObject], call.bot.permission_mode.get("rules") or [])
+            asked = reading.use.explicit or any(
+                isinstance(at := c.review.action["rule"], int) and rules[at]["decision"] == "ask"
+                for c in (basic, action)
+            )
+            return replace(basic, trusted=not asked)
         return replace(basic, trusted=basic.trusted and action.trusted)
 
     async def job(

@@ -58,6 +58,7 @@ async def bot() -> Bot:
     ("category", "expected"),
     [
         ("read", "allow"),
+        ("web.read", "allow"),
         ("record.write", "allow"),
         ("memory.write", "allow"),
         ("files.write", "ask"),

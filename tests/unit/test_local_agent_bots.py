@@ -72,6 +72,7 @@ class AgentDevice:
     access: InMemoryDeviceAccessStore | None = None
     requests: tuple[str, ...] = ()
     """Permission requests the agent makes; the device waits only for the first."""
+    asks: tuple[str, str] = ("Edit notes.md", "edit")
     answers: list[str] = field(default_factory=list)
     reports: list[dict[str, JsonValue]] = field(default_factory=list)
     files: list[JsonValue] = field(default_factory=list)
@@ -123,9 +124,9 @@ class AgentDevice:
             report = {
                 "acp": "permission",
                 "request": request,
-                "title": "Edit notes.md",
-                "kind": "edit",
-                "paths": ["/home/me/project/notes.md"],
+                "title": self.asks[0],
+                "kind": self.asks[1],
+                "paths": ["/home/me/project/notes.md"] if self.asks[1] == "edit" else [],
                 "detail": '{"file_path": "notes.md"}',
             }
             await on_log("info", json.dumps(report))
@@ -202,6 +203,7 @@ async def _world(
     m5: bool = False,
     deny_edits: bool = False,
     full_trust: bool = False,
+    mode: dict[str, JsonValue] | None = None,
     ledger=None,
     questions=None,
     records=None,
@@ -237,6 +239,8 @@ async def _world(
             None,
             START,
         )
+    if mode is not None:
+        await bots.update(ALICE, BOT, BotChanges(permission_mode=mode), None, START)
     if full_trust:
         await bots.set_full_trust(ALICE, BOT, True, START)
     tasks = InMemoryTaskStore(events, lambda ctx, bot: (3, "active") if bot == BOT else None)
@@ -852,6 +856,70 @@ async def test_explicit_edit_denial_blocks_live_elevation() -> None:
     assert any("denied by policy" in m.text for m in await world.bot_messages())
     (closed,) = await ledger.sessions(ALICE, LAPTOP)
     assert closed.status == "cancelled"
+
+
+async def _web_request(title: str, mode: dict[str, JsonValue] | None = None) -> str:
+    """How one web request ends: answered alone, waiting for the owner, or refused."""
+    from mantle.substrate.agents_fakes import InMemoryAgentStore
+    from mantle.substrate.agents_protocol import Adapter
+
+    ledger = InMemoryAgentStore(lambda ctx, d: d == LAPTOP, lambda ctx, run: ctx == ALICE)
+    await ledger.refresh(
+        ALICE, LAPTOP, [Adapter(UUID(int=711), "claude", "acp", None, "ok", True, START)], START
+    )
+    world = await _world(m5=True, ledger=ledger, mode=mode)
+    world.device.inventory = True
+    world.device.requests = ("w1",)
+    world.device.asks = (title, "fetch")
+    await world.say("Look it up")
+    for launch in await world.access.approvals(ALICE):
+        assert launch.op == "agent.run"
+        await world.supervisor.decide_approval(ALICE, launch.id, APPROVE_ONCE)
+    await world.supervisor.wait_idle()
+    kept = [
+        a for a in await world.access.approvals(ALICE, status=None) if a.op == "agent.permission"
+    ]
+    if not kept:
+        assert any("denied by policy" in m.text for m in await world.bot_messages())
+        return "refused"
+    (request,) = kept
+    if request.status == "approved":
+        assert request.detail["web"] is True and "full_trust" not in request.detail
+        return "answered"
+    return "asked"
+
+
+def _rule(category: str, decision: str) -> dict[str, JsonValue]:
+    rules: list[JsonValue] = [{"class": category, "decision": decision}]
+    return {"preset": "ask_for_risky", "rules": rules}
+
+
+@pytest.mark.parametrize(
+    ("title", "mode", "expected"),
+    [
+        ('Search "wal http://localhost error"', None, "answered"),
+        ("Fetch https://sqlite.org/wal.html", None, "answered"),
+        ("Fetch https://93.184.216.34/", None, "answered"),
+        ("Fetch http://localhost:8080/admin", None, "asked"),
+        ("Fetch http://192.168.1.1/", None, "asked"),
+        ("Fetch http://[::1]/", None, "asked"),
+        ("Fetch http://2130706433/", None, "asked"),
+        ("Fetch http://nas.local/x", None, "asked"),
+        ("Fetch http://sqlite.org\\@localhost/", None, "asked"),
+        ("Fetch sqlite.org", None, "asked"),
+        ("Fetch https://sqlite.org/?q=" + "x" * 300, None, "asked"),
+        ('Search "wal"', {"preset": "ask_every_time", "rules": []}, "asked"),
+        ('Search "wal"', _rule("web.read", "ask"), "asked"),
+        ('Search "wal"', _rule("web.read", "deny"), "refused"),
+        # What the owner said about commands and agents before this rule existed still holds.
+        ('Search "wal"', _rule("device.exec", "ask"), "asked"),
+        ('Search "wal"', _rule("device.exec", "deny"), "refused"),
+    ],
+)
+async def test_the_web_is_read_without_a_question_unless_the_owner_wants_one(
+    title: str, mode: dict[str, JsonValue] | None, expected: str
+) -> None:
+    assert await _web_request(title, mode) == expected
 
 
 async def test_metered_agent_run_is_linked_to_the_approved_install() -> None:

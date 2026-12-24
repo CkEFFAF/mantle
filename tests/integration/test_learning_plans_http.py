@@ -27,6 +27,7 @@ from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.core.tenancy import TenantContext
 from mantle.gateway.app import create_app
+from mantle.gateway.learning_duties import LearningDuties
 from mantle.learning.duties import PLAN
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.bots import PostgresBotStore
@@ -215,6 +216,37 @@ async def test_a_plan_is_asked_for_read_and_applied_once(web: Web) -> None:
         count = "SELECT count(*) FROM public.tasks WHERE owner_id=$1 AND duty='learning.write'"
         assert await conn.fetchval(count, OWNER) == 1
     assert (await owner.get(path)).json()["decision"] == "adopt"
+
+    # The chapter is written with a page the writer found; it joins the space's materials.
+    chapter: JsonObject = {"chapter_id": detail["chapters"][0]["id"]}
+    learning = LearningDuties(web.db, SystemClock(), uuid4)
+    made = await learning.prepare(ME, "learning.write", chapter, {})
+    asked_at = SystemClock().now()
+    assert made["web"] is True
+    cite: JsonObject = {"kind": "source", "source_id": "w1", "quote": "before the page"}
+    sentence: JsonObject = {"sid": "s_ab", "text": "先写日志。", "cite": cite}
+    section: JsonObject = {
+        **chapter,
+        "idx": made["idx"],
+        "title": "先写日志",
+        "blocks": [{"t": "p", "s": [sentence]}],
+        "found": [
+            {
+                "key": "w1",
+                "title": "WAL",
+                "url": "https://example.org/wal",
+                "excerpt": "The log is written before the page.",
+            }
+        ],
+    }
+    await learning.library.keep_source(ME, web.space, "别章的", "x", url="https://example.org/o")
+    saved = await learning.write(
+        ME, "learning.write", chapter, made, section, "Claude", asked_at=asked_at
+    )
+    stored = await learning.library.content.get_section(ME, UUID(str(saved["draft_id"])))
+    used = cast(Any, stored.blocks)[0]["s"][0]["cite"]["source_id"]
+    listed = (await owner.get(f"/v1/learning/sources?space={web.space}")).json()
+    assert {s["id"]: s["url"] for s in listed}[used] == "https://example.org/wal"
 
 
 @pytest.mark.integration

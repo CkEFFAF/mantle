@@ -1,6 +1,6 @@
 // Loaded with the existing avatar editor. This projection cannot issue a grant.
 const actionLabels={
-  read:'读取资料','memory.write':'写记忆','record.write':'写记录','files.write':'写文件',
+  read:'读取资料','web.read':'上网搜索和看公开网页','memory.write':'写记忆','record.write':'写记录','files.write':'写文件',
   'external.send':'发消息到外部','device.exec':'执行设备命令','job.launch':'启动作业',
   'job.move':'调整作业','trigger.create':'创建触发器','agent.elevate':'调用设备上的 Agent',
   'share.outside_project':'跨项目共享',

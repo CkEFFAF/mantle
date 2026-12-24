@@ -37,7 +37,7 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job, JobDraft
 from mantle.substrate.learning_exam_plans_protocol import EXAM_DUE
-from mantle.substrate.learning_protocol import LearningConflict, LearningNotFound
+from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.reminders import PostgresReminderStore
@@ -62,10 +62,11 @@ WEB_SECONDS = 1200
 """Searching, reading several pages and planning takes an agent longer than one draft."""
 
 
-def _seconds(duty: str) -> int:
-    if duty == "learning.interview":
+def _seconds(task: DutyTask) -> int:
+    if task.duty == "learning.interview":
         return 120
-    return WEB_SECONDS if duty in DUTIES and DUTIES[duty].web else 600
+    searches = task.input.get("web") is True or (task.duty in DUTIES and DUTIES[task.duty].web)
+    return WEB_SECONDS if searches else 600
 
 
 def duty_worker(app: FastAPI, database: Database) -> Worker:
@@ -221,6 +222,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
             except (LearningConflict, LearningNotFound):
                 return
 
+        on_device = False
         try:
             task = await store.get(ctx, task_id)
             if task.status in ("cancelled", "done", "failed"):
@@ -275,18 +277,39 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
 
                     async def write(output: JsonObject, author: str) -> JsonObject:
                         return await learning.write(
-                            ctx, task.duty, task.subject, task.input, output, author
+                            ctx,
+                            task.duty,
+                            task.subject,
+                            task.input,
+                            output,
+                            author,
+                            asked_at=task.created_at,
                         )
+
+                    def validate(raw: JsonObject) -> None:
+                        if raw.get("found") and not on_device:
+                            # Only a session that searched can have found anything (0020 §4).
+                            raise InvalidLearning("found")
+                        validate_output(task.duty, task.subject, task.input, raw)
 
                     plan = Plan(
                         spec.version,
                         spec.instruction,
                         spec.schema,
-                        lambda raw: validate_output(task.duty, task.subject, task.input, raw),
+                        validate,
                         write,
                         guidance=duty_guidance(task.duty),
                         workspace="learning" if task.duty in COACH_DUTIES else None,
                     )
+
+                async def call(
+                    ctx: TenantContext, bot: Bot, task: DutyTask, prompt: str
+                ) -> JsonObject:
+                    nonlocal on_device
+                    raw = await device(ctx, bot, task, prompt)
+                    on_device = True
+                    return raw
+
                 runner = DutyRunner(
                     store,
                     PostgresBotStore(database, events),
@@ -294,11 +317,11 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                     clock,
                     ids,
                     RouterCaller(process_router(app, database)),
-                    device,
+                    call,
                     workspaces=PostgresWorkspaceStore(database),
                 )
                 try:
-                    async with asyncio.timeout(_seconds(task.duty)):
+                    async with asyncio.timeout(_seconds(task)):
                         result = await runner.execute(ctx, task, plan)
                 except TimeoutError:
                     await interview_fallback(task)

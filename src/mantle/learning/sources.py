@@ -114,6 +114,29 @@ class Sources:
         source = Source(self._ids(), title, kind, text, mark, space_id, url=url)
         return await self.store.add_source(ctx, source, self._now())
 
+    async def keep(
+        self,
+        ctx: TenantContext,
+        space_id: UUID,
+        title: str,
+        passage: str,
+        *,
+        url: str = "",
+        paper_id: str | None = None,
+    ) -> UUID:
+        """Save a page or paper passage a bot found; the same one is only kept once (0020)."""
+        # The place is part of the digest, so applying again finds the same source and the same
+        # passage kept in another space does not stand in for it.
+        mark = digest(f"{space_id}|{url or paper_id}|{passage}")
+        for known in await self.store.sources(ctx, space_id):
+            if known.sha256 == mark:
+                return known.id
+        kind: SourceKind = "web" if url else "paper"
+        made = await self.add(
+            ctx, title.strip(), passage, kind=kind, space_id=space_id, url=url, sha256=mark
+        )
+        return made.id
+
     async def brief(self, ctx: TenantContext, source: Source) -> str:
         known = [n.label for n in await self.store.nodes(ctx)]
         title = None
