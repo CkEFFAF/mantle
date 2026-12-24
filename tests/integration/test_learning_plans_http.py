@@ -229,7 +229,11 @@ async def test_a_plan_is_asked_for_read_and_applied_once(web: Web) -> None:
         **chapter,
         "idx": made["idx"],
         "title": "先写日志",
-        "blocks": [{"t": "p", "s": [sentence]}],
+        "blocks": [
+            {"t": "p", "s": [sentence]},
+            {"t": "list", "items": ["先写日志", "再写数据页"]},
+            {"t": "sum", "text": "日志先落盘。"},
+        ],
         "found": [
             {
                 "key": "w1",
