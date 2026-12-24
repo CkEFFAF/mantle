@@ -278,6 +278,8 @@ class Transition:
     lost: bool = False
     set_aside: bool = False
     """Go on without the action that waited for approval: the user said something first."""
+    note: JsonObject = field(default_factory=dict)
+    """Written into the run's checkpoint in the same step, so a late caller cannot undo it."""
 
     def __post_init__(self) -> None:
         if (self.to == "waiting") != (self.waiting_on is not None) or (

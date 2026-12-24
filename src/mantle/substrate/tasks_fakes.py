@@ -243,6 +243,7 @@ class InMemoryTaskStore:
                         for key, value in active.checkpoint.items()
                         if not (change.set_aside and key in PENDING_ACTION)
                     },
+                    **change.note,
                     **resume_marker(current, run_status),
                 },
                 ended_at=None if run_status in ACTIVE_RUN else now,
