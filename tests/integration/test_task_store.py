@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from uuid import UUID
 
@@ -534,10 +534,17 @@ async def test_setting_a_request_aside_keeps_the_work_but_not_the_pending_action
     await world.tasks.checkpoint(ALICE, run.id, saved, None)
     waiting = Transition("waiting", "approval", "May I?")
     await world.tasks.transition(ALICE, task_id, waiting, None, now)
-    await world.tasks.transition(ALICE, task_id, Transition("running", set_aside=True), None, now)
+    seen = (await world.tasks.get(ALICE, task_id)).version
+    move = Transition("running", set_aside=True, note={"mcp_completed": "No"})
+    await world.tasks.transition(ALICE, task_id, move, seen, now)
     after = await world.tasks.get_run(ALICE, run.id)
     assert after.status == "running" and after.checkpoint["completed_tools"] == ["a"]
+    assert after.checkpoint["mcp_completed"] == "No"
     assert not {"approval_id", "native_pending"} & after.checkpoint.keys()
+    # The same answer applied a second time changes nothing.
+    with pytest.raises(TaskConflict):
+        await world.tasks.transition(ALICE, task_id, replace(move, note={"late": 1}), seen, now)
+    assert await world.tasks.get_run(ALICE, run.id) == after
 
 
 async def test_scopeless_wake_only_counts_its_own_conversation(world, request):

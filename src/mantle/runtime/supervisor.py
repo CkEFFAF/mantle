@@ -1129,21 +1129,18 @@ class Supervisor:
         if run is None:
             return
         done = run.checkpoint.get("completed_tools")
-        await self._tasks.checkpoint(
-            ctx,
-            run.id,
-            {
-                **run.checkpoint,
-                # A local agent reads the first, a built-in bot the second.
-                "mcp_completed": REFUSED,
-                "completed_tools": [
-                    *(done if isinstance(done, list) else [])[-7:],
-                    f"Permission request: {REFUSED}",
-                ],
-            },
-            None,
-        )
-        await self._service.move(ctx, task.id, Transition("running", set_aside=True), task.version)
+        note: JsonObject = {
+            # A local agent reads the first, a built-in bot the second.
+            "mcp_completed": REFUSED,
+            "completed_tools": [
+                *(done if isinstance(done, list) else [])[-7:],
+                f"Permission request: {REFUSED}",
+            ],
+        }
+        # In one step: the answer is also applied by a job, and whichever comes second must not
+        # write over a run that already goes on.
+        move = Transition("running", set_aside=True, note=note)
+        await self._service.move(ctx, task.id, move, task.version)
         await self.start_after_route(ctx, RouteDecision("answer", task.bot_id, task.id))
 
     # Routing ---------------------------------------------------------------------------

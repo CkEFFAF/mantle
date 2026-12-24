@@ -510,7 +510,7 @@ class PostgresTaskStore:
                     now,
                     change.summary,
                     change.error_code,
-                    resume_marker(current, run_status),
+                    {**change.note, **resume_marker(current, run_status)},
                     [*PENDING_ACTION] if change.set_aside else [],
                 )
                 assert ended is not None
