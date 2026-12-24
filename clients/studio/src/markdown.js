@@ -29,6 +29,9 @@ function inline(text,codes) {
   return back(codes.names ? codes.names(out) : out);
 }
 const cells = line => line.trim().replace(/^\||\|$/g,'').split(/(?<!\\)\|/).map(cell => cell.trim().replace(/\\\|/g,'|'));
+// How wide a column wants to be, from its longest cell: a year or a yes stays on one line, prose gets room to read.
+const seen = cell => cell.replace(/\[\[[^\]]*\]\]/g,'引用引用引用').replace(/\[\^[^\]]*\]/g,'').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1').replace(/[*`~]/g,'').replace(/[^\x00-\xff]/g,'xx').length;
+const room = longest => longest <= 14 ? ' class="c1"' : longest > 48 ? ' class="c3"' : ' class="c2"';
 function markdown(text,codes) {
   const lines = text.replace(/\r\n/g,'\n').split('\n'), out = [], open = [];
   let para = [], quote = [];
@@ -63,8 +66,9 @@ function markdown(text,codes) {
     } else if (/\|/.test(line) && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1] || '')) {
       flush(); lists(0); const top = cells(line), rows = []; i++;
       while (i + 1 < lines.length && lines[i + 1].includes('|')) rows.push(cells(lines[++i]));
-      out.push(`<div class="kbtw"><table><thead><tr>${top.map(c => `<th>${inline(c,codes)}</th>`).join('')}</tr></thead><tbody>${rows.map(r =>
-        `<tr>${top.map((_,n) => `<td>${inline(r[n] || '',codes)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+      const wide = top.map((c,n) => room(Math.max(seen(c),...rows.map(r => seen(r[n] || '')))));
+      out.push(`<div class="kbtw" tabindex="0"><table><thead><tr>${top.map((c,n) => `<th${wide[n]}>${inline(c,codes)}</th>`).join('')}</tr></thead><tbody>${rows.map(r =>
+        `<tr>${top.map((_,n) => `<td${wide[n]}>${inline(r[n] || '',codes)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
     } else if (open.length && /^\s/.test(line)) out.push('<br>' + inline(line.trim(),codes));
     else { lists(0); para.push(line) }
   }

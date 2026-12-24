@@ -39,8 +39,9 @@
 .kbmd blockquote{margin:0 0 12px;padding:2px 0 2px 14px;border-left:3px solid var(--line);color:var(--muted)}
 .kbmd hr{border:0;border-top:1px solid var(--line)}
 .kbmd a{color:var(--accent-ink);text-decoration:underline;text-underline-offset:2px}
-.kbtw{overflow-x:auto}.kbtw table{border-collapse:collapse;font-size:13.5px}
-.kbtw th,.kbtw td{padding:6px 12px;border:1px solid var(--line);text-align:left}.kbtw th{background:var(--panel);font-weight:600}
+.kbtw{overflow:auto;max-height:min(80vh,900px);scrollbar-width:thin}.kbtw table{border-collapse:separate;border-spacing:0;font-size:13.5px;line-height:1.6;border:solid var(--line);border-width:1px 0 0 1px}
+.kbtw th,.kbtw td{padding:6px 12px;border:solid var(--line);border-width:0 1px 1px 0;text-align:left;vertical-align:top;overflow-wrap:break-word}.kbtw th{position:sticky;top:0;z-index:1;background:var(--panel);font-weight:600}
+.kbtw .c1{white-space:nowrap}.kbtw .c2{min-width:9em}.kbtw .c3{min-width:18em}.kbtw td .lk{max-width:220px}
 .kbmd .lk{height:22px;padding:0 6px;margin:-2px 1px;vertical-align:middle}
 .kbpre{white-space:pre-wrap}
 .kb0{display:grid;gap:18px;max-width:920px;width:100%;margin:0 auto;padding:22px 0}
