@@ -128,6 +128,40 @@ async def test_the_newest_task_that_handed_in_a_draft_is_found(store: DutyStore)
     assert await store.made(ALICE, DUTY, TASK) is None
 
 
+async def test_tasks_about_a_chapter_are_listed_and_stopped(store: DutyStore) -> None:
+    chapter, section, space = (UUID(int=0xCAFE + n) for n in range(3))
+    kinds = (
+        ({"chapter_id": str(chapter)}, {}),
+        ({"section_id": str(section)}, {}),
+        ({"space_id": str(space)}, {"request": {"chapter_id": str(chapter)}}),
+        ({"space_id": str(space)}, {"request": {}}),
+    )
+    keys = [UUID(int=0x5EA0 + n) for n in range(len(kinds))]
+    await store.assign(ALICE, DUTY, BOT, NOW)
+    for n, (subject, given) in enumerate(kinds):
+        task = replace(DRAFT, id=keys[n], created_at=NOW + timedelta(seconds=n))
+        await store.create(ALICE, replace(task, subject=dict(subject), input=dict(given)))
+    assert [t.id for t in await store.about(ALICE, [chapter])] == [keys[2], keys[0]]
+    assert [t.id for t in await store.about(ALICE, [section, space])] == [keys[3], keys[2], keys[1]]
+    assert [t.id for t in await store.about(ALICE, [chapter], limit=1)] == [keys[2]]
+    assert await store.about(ALICE, []) == [] == await store.about(BOB, [chapter, section, space])
+
+    await store.claim(ALICE, keys[0], LEASE, NOW)
+    await store.claim(ALICE, keys[1], LEASE_2, NOW)
+    await store.finish(ALICE, keys[1], LEASE_2, "done", {}, NOW)
+    assert await store.cancel(BOB, keys, NOW) == 0
+    assert await store.cancel(ALICE, keys[:3], NOW) == 2
+    assert [(await store.get(ALICE, k)).status for k in keys] == [
+        "cancelled",
+        "done",
+        "cancelled",
+        "queued",
+    ]
+    with pytest.raises(DutyConflict):
+        await store.finish(ALICE, keys[0], LEASE, "done", {}, NOW)
+    assert await store.cancel(ALICE, keys[:3], NOW) == 0
+
+
 async def test_first_assignment_and_claim_have_single_winners(store: DutyStore) -> None:
     results = await asyncio.gather(
         *(store.assign(ALICE, DUTY, bot, NOW, only_if_empty=True) for bot in (BOT, OTHER)),

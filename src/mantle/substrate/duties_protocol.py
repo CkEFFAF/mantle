@@ -1,6 +1,7 @@
 """Conversation-free bot duties (0007 §3)."""
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Literal, Protocol
@@ -101,6 +102,8 @@ class DutyTask:
     attempt: int = 0
     description: str = ""
     executor: JsonObject | None = None
+    changed_at: datetime | None = field(default=None, compare=False)
+    """When its state last changed; for a finished one, when it ended."""
 
 
 def diagnosis_request(ctx: TenantContext, task: DutyTask) -> DiagnosisRequest:
@@ -247,6 +250,16 @@ class DutyStore(Protocol):
 
     async def made(self, ctx: TenantContext, duty: str, draft_id: UUID) -> DutyTask | None:
         """The newest task of this duty that handed in this draft: who wrote it, and what was asked."""
+        ...
+
+    async def about(
+        self, ctx: TenantContext, targets: Collection[UUID], *, limit: int = 200
+    ) -> list[DutyTask]:
+        """The newest tasks whose subject, or the chapter they are for, is one of these."""
+        ...
+
+    async def cancel(self, ctx: TenantContext, task_ids: Collection[UUID], now: datetime) -> int:
+        """Stop those that are not over. What was already handed in stays."""
         ...
 
     async def claim(

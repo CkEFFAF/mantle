@@ -124,7 +124,9 @@ def _section(source: UUID, **extra: object) -> JsonObject:
                         },
                     }
                 ],
-            }
+            },
+            {"t": "flow", "title": "One pass", "steps": [["Compare", "two"], ["Swap", "them"]]},
+            {"t": "sum", "text": "Neighbors are compared."},
         ],
     }
 
@@ -367,6 +369,54 @@ async def test_question_and_visual_check_ownership_and_stay_candidates() -> None
     assert saved.status == "candidate"
 
 
+async def test_a_section_follows_its_part_and_is_more_than_paragraphs() -> None:
+    service, source, _ = await _setup()
+    content, duty = service.library.content, "learning.write"
+    chapter = await content.get_chapter(ME, CHAPTER)
+    parts: list[JsonValue] = [
+        {"kind": "part", "heading": h, "labels": ["sort"]} for h in ("Why", "How")
+    ]
+    await content.save_chapter(
+        ME, replace(chapter, outline={"parts": parts}), NOW, expected=chapter.version
+    )
+    book = await content.get_book(ME, BOOK)
+    await content.save_book(ME, replace(book, goal="interview"), NOW, expected=book.version)
+    data = await service.prepare(ME, duty, CHAPTER_TARGET, {})
+    asked = cast(JsonObject, data["section"])
+    assert (asked["part"], asked["number"], asked["of"], asked["last"]) == (parts[0], 1, 2, False)
+    draft = _section(source)
+    blocks = cast(list[JsonObject], draft["blocks"])
+    for kept, missing in ((blocks[:1], "cmp"), (blocks[:2], "sum")):
+        with pytest.raises(InvalidLearning, match=missing):
+            validate_output(duty, CHAPTER_TARGET, data, {**draft, "blocks": [*kept]})
+    # A task from before sections followed the outline is judged by the old rule.
+    old = {k: v for k, v in data.items() if k != "section"}
+    validate_output(duty, CHAPTER_TARGET, old, {**draft, "blocks": blocks[:1]})
+    await service.write(ME, duty, CHAPTER_TARGET, data, draft, "Writer")
+
+    data = await service.prepare(ME, duty, CHAPTER_TARGET, {})
+    asked = cast(JsonObject, data["section"])
+    assert (asked["part"], asked["last"]) == (parts[1], True)
+    assert asked["before"] == [{"title": "Adjacent pairs", "sum": "Neighbors are compared."}]
+    draft = {**draft, "idx": 1}
+    with pytest.raises(InvalidLearning, match="ans30"):
+        validate_output(duty, CHAPTER_TARGET, data, draft)
+    answer: JsonObject = {"t": "ans30", "text": "Compare and swap."}
+    validate_output(duty, CHAPTER_TARGET, data, {**draft, "blocks": [*blocks, answer]})
+
+
+async def test_a_diagram_for_a_chapter_shows_its_points() -> None:
+    service, _, _ = await _setup()
+    asked: JsonObject = {"chapter_id": str(CHAPTER)}
+    data = await service.prepare(ME, "learning.visual", SPACE_TARGET, asked)
+    assert cast(JsonObject, data["chapter"])["title"] == "Algorithms"
+    with pytest.raises(LearningNotFound):
+        other: JsonObject = {"space_id": str(OTHER_SPACE)}
+        await service.prepare(ME, "learning.visual", other, asked)
+    with pytest.raises(InvalidLearning):
+        validate_input("learning.write", CHAPTER_TARGET, asked)
+
+
 async def test_selected_material_and_node_scope_are_not_expandable_by_a_draft() -> None:
     service, source, _ = await _setup()
     duty = "learning.write"
@@ -382,7 +432,11 @@ async def test_selected_material_and_node_scope_are_not_expandable_by_a_draft() 
             **CHAPTER_TARGET,
             "idx": 0,
             "title": "Example",
-            "blocks": [{"t": "p", "s": [{"sid": "s_12", "text": text, "cite": cite}]}],
+            "blocks": [
+                {"t": "p", "s": [{"sid": "s_12", "text": text, "cite": cite}]},
+                {"t": "list", "items": ["one", "two"]},
+                {"t": "sum", "text": "both"},
+            ],
         }
 
     validate_output(duty, CHAPTER_TARGET, data, linked(valid))

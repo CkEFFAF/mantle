@@ -1,5 +1,6 @@
 """Single-loop duty store. Never expose mutable references to a stored task."""
 
+from collections.abc import Collection
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
@@ -177,6 +178,36 @@ class InMemoryDutyStore:
             and task.output.get("draft_id") == str(draft_id)
         ]
         return deepcopy(max(rows, key=lambda t: (t.created_at, t.id), default=None))
+
+    async def about(
+        self, ctx: TenantContext, targets: Collection[UUID], *, limit: int = 200
+    ) -> list[DutyTask]:
+        wanted = {str(t) for t in targets}
+
+        def matches(task: DutyTask) -> bool:
+            asked = task.input.get("request")
+            chapter = asked.get("chapter_id") if isinstance(asked, dict) else None
+            keys = [task.subject.get(k) for k in ("section_id", "chapter_id", "space_id")]
+            return task.duty.startswith("learning.") and bool(
+                wanted & {*map(str, keys), str(chapter)}
+            )
+
+        rows = [t for owner, t in self._tasks.values() if owner == ctx.user_id and matches(t)]
+        rows.sort(key=lambda t: (t.created_at, t.id), reverse=True)
+        return deepcopy(rows[:limit])
+
+    async def cancel(self, ctx: TenantContext, task_ids: Collection[UUID], now: datetime) -> int:
+        stopped = 0
+        for key in task_ids:
+            owner, task = self._tasks.get(key, (None, None))
+            if (
+                owner == ctx.user_id
+                and task is not None
+                and task.status in ("queued", "running", "waiting")
+            ):
+                self._save(ctx, replace(task, status="cancelled", lease_id=None, lease_until=None))
+                stopped += 1
+        return stopped
 
     async def claim(
         self, ctx: TenantContext, task_id: UUID, lease_id: UUID, now: datetime

@@ -113,6 +113,7 @@ def main() -> None:
     learning_layers = (
         "learning-reader.js",
         "learning-visuals.js",
+        "learning-workshop.js",
         "learning-player.js",
         "learning-notes.js",
         "learning-marks.js",

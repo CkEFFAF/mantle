@@ -25,6 +25,7 @@ from mantle.learning.plans import (
 from mantle.learning.practice import Practice
 from mantle.learning.sources import BRIEF_TEXT
 from mantle.learning.visuals import Visuals
+from mantle.learning.workshop import section_of
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_protocol import BotStore
 from mantle.substrate.database import Database
@@ -54,6 +55,14 @@ def _cited(blocks: list[JsonObject]) -> set[str]:
             if isinstance(cite, dict) and "source_id" in cite:
                 found.add(str(cite["source_id"]))
     return found
+
+
+def _asked(data: JsonObject) -> JsonObject:
+    """The input without what earlier sections say: their text may change while the bot writes."""
+    part = data.get("section")
+    if not isinstance(part, dict):
+        return data
+    return {**data, "section": {k: v for k, v in part.items() if k != "before"}}
 
 
 def _rings(chain: tuple[JsonObject, ...]) -> list[JsonValue]:
@@ -357,13 +366,35 @@ class LearningDrafts:
             )
             if duty == "learning.write":
                 before = await content.sections(ctx, key)
-                occupied = {s.idx for s in before}
-                written = [block for s in before for block in s.blocks]
-                available = next((idx for idx in range(20) if idx not in occupied), None)
+                if request.section_id is not None:
+                    old = next((s for s in before if str(s.id) == request.section_id), None)
+                    if old is None:
+                        raise LearningNotFound
+                    available: int | None = old.idx
+                    written = list(old.blocks)
+                    snapshot["section_revision"] = old.revision
+                    snapshot["previous"] = {
+                        "title": old.title,
+                        "blocks": list[JsonValue](deepcopy(old.blocks)),
+                    }
+                else:
+                    occupied = {s.idx for s in before}
+                    written = [block for s in before for block in s.blocks]
+                    available = next((idx for idx in range(20) if idx not in occupied), None)
                 if available is None:
                     raise LearningConflict(chapter.version)
                 snapshot["idx"] = available
+                snapshot["section"] = section_of(chapter, before, available)
 
+        if request.chapter_id is not None:
+            chapter = await content.get_chapter(ctx, UUID(request.chapter_id))
+            if (await content.get_book(ctx, chapter.book_id)).space_id != space_id:
+                raise LearningNotFound
+            chapter_nodes = chapter.node_ids
+            snapshot["chapter"] = {
+                "title": chapter.title,
+                "outline": deepcopy(chapter.outline),
+            }
         if not any(space.id == space_id for space in await web.spaces(ctx)):
             raise LearningNotFound
         snapshot["space_id"] = str(space_id)
@@ -452,7 +483,9 @@ class LearningDrafts:
         current = await self.prepare(ctx, duty, subject, request, asked_at=asked_at)
         if "web" not in data:
             current.pop("web", None)  # Asked for before writers could search.
-        if current != data:
+        if "section" not in data:
+            current.pop("section", None)  # Asked for before sections followed the outline.
+        if _asked(current) != _asked(data):
             raise LearningConflict(int(str(current.get("chapter_version", 1))))
         if duty == "learning.write":
             output = await self.resolve_section(ctx, current, output)
@@ -481,6 +514,9 @@ class LearningDrafts:
                 await self._keep_found(ctx, UUID(str(current["space_id"])), output),
                 author,
                 expected_chapter=int(str(current["chapter_version"])),
+                replaces=(UUID(str(request["section_id"])), int(str(current["section_revision"])))
+                if request.get("section_id")
+                else None,
             )
             draft_id = section.id
         elif duty == "learning.questions":

@@ -33,7 +33,6 @@ try {
     '/v1/workspaces/bootstrap': ['research','daily','learning'].map(key => ({
       key, bot_ids: key === 'learning' ? ['native','device'] : [], scope_id: key, hub_id: key,
     })),
-    '/v1/tasks': ['real','regular'].map(id => ({id, bot_id:'device', title: 'learning.write', status:'done', created_at:'2026-01-01T10:15:00Z'})),
     '/v1/duties': assigned,
     '/v1/duties/tasks/real': task,
     '/v1/learning/spaces': [{ id: 'space', title: '真实空间', kind: 'research' }],
@@ -41,6 +40,12 @@ try {
     '/v1/learning/sources': [{id:'source', title:'真实资料'}],
     '/v1/learning/shelf': books,
   }
+  const workshop = () => ({ book_id: 'book', percent: 0, working: false, can_continue: false, visuals: [], checks: [],
+    steps: ['collect','outline','write','visual','voice','check','questions'].map(role => ({ role, now: [], since: null,
+      state: role === 'outline' && chapter.status === 'outline' ? 'approve' : 'idle', done: 0, total: 1 })),
+    chapters: [{ ...chapter, parts: chapter.outline.parts, missing: [], planned: 1, sections: [] }],
+    log: [{ id: 'real', bot_id: 'device', duty: 'learning.write', status: 'done', text: '写好「<script>untrusted</script>」',
+      created_at: '2026-01-01T10:15:00Z', changed_at: null, chapter_idx: 0, section_id: null, decision: task.feedback?.decision || null }] })
   await page.route('**/*', async route => {
     const req = route.request(), { origin,pathname: path } = new URL(req.url())
     if (origin !== 'https://mantle.invalid') return route.abort()
@@ -61,7 +66,7 @@ try {
     if (path === '/v1/duties/tasks/real/reference') return route.fulfill({ json: { bot_id: referenceId, text: '私聊引用' } })
     if (path === '/v1/duties/tasks/real/feedback') task.feedback = body
     if (path === '/v1/learning/chapters/ch/outline/approve') chapter.status = 'writing'
-    if (path === '/v1/duties/tasks/regular') return route.fulfill({ status:404, json:{} })
+    if (path === '/v1/learning/books/book/workshop') return route.fulfill({ json: workshop() })
     return route.fulfill({ json: mocks[path] ?? [] })
   })
   await page.goto('https://mantle.invalid/')
@@ -117,6 +122,7 @@ try {
   await act('dutyApprove').click()
   await act('dutyApprove').waitFor({state:'hidden'})
   assert.deepEqual(writes.find(w => w.path.endsWith('/outline/approve')).body,{version:3,writer:'native'})
+  await page.locator('.fglog summary').click()
   await page.locator('[data-act="dutyFeedback"][data-decision="reject"]').click()
   await act('dutyFeedback').waitFor({state:'hidden'})
   assert.deepEqual(task.feedback,{decision:'reject',note:''})
@@ -139,7 +145,7 @@ try {
   await page.locator('.shelf .tlc').click()
   const agent = page.locator('[data-act="fgAgent"][data-r="write"]')
   await agent.waitFor()
-  await act('dutyReference').waitFor()
+  await page.locator('.fglog summary').waitFor()
   page.once('dialog', dialog => dialog.dismiss())
   await agent.selectOption('device')
   await page.waitForFunction(() => document.querySelector('[data-act="fgAgent"][data-r="write"]').value === 'native')

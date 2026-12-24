@@ -4035,6 +4035,103 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/learning/books/{book_id}/workshop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Look */
+        get: operations["look_v1_learning_books__book_id__workshop_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/learning/books/{book_id}/workshop/checks/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Settle
+         * @description Have the writer make the changes a check asks for, or leave the section as it is.
+         */
+        post: operations["settle_v1_learning_books__book_id__workshop_checks__task_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/learning/books/{book_id}/workshop/continue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Carry On
+         * @description Make what is missing: outlines, the next section of each chapter, checks, diagrams, questions.
+         */
+        post: operations["carry_on_v1_learning_books__book_id__workshop_continue_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/learning/books/{book_id}/workshop/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause
+         * @description Stop what is queued or being made. Nothing that is already written is lost.
+         */
+        post: operations["pause_v1_learning_books__book_id__workshop_pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/learning/books/{book_id}/workshop/rewrite": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rewrite
+         * @description Have sections written anew. Their present text stays in the history of the section.
+         */
+        post: operations["rewrite_v1_learning_books__book_id__workshop_rewrite_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/learning/chapters/{chapter_id}": {
         parameters: {
             query?: never;
@@ -11765,6 +11862,18 @@ export interface components {
         };
         /** @enum {string} */
         CandidateDecision: "accepted" | "rejected";
+        /** CandidateLine */
+        CandidateLine: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Title */
+            title: string;
+            /** Version */
+            version: number;
+        };
         /** @enum {string} */
         CandidateStatus: "pending" | "accepted" | "rejected";
         /** CapabilityAd */
@@ -12084,6 +12193,30 @@ export interface components {
             /** Sections */
             sections: components["schemas"]["SectionReply"][];
         };
+        /** ChapterLine */
+        ChapterLine: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Idx */
+            idx: number;
+            /** Missing */
+            missing: string[];
+            /** Parts */
+            parts: components["schemas"]["JsonObject-Output"][];
+            /** Planned */
+            planned: number;
+            /** Sections */
+            sections: components["schemas"]["SectionLine"][];
+            /** Status */
+            status: string;
+            /** Title */
+            title: string;
+            /** Version */
+            version: number;
+        };
         /**
          * ChapterRef
          * @description An owned, finalized chapter and the research revision its source captured.
@@ -12171,6 +12304,29 @@ export interface components {
             /** Unread */
             unread: string[];
             waiting_on: components["schemas"]["WaitingOn"] | null;
+        };
+        /** CheckLine */
+        CheckLine: {
+            /** Chapter Idx */
+            chapter_idx: number;
+            /** Decision */
+            decision: string | null;
+            /** Issues */
+            issues: components["schemas"]["JsonObject-Output"][];
+            /**
+             * Section Id
+             * Format: uuid
+             */
+            section_id: string;
+            /** Section Idx */
+            section_idx: number;
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Title */
+            title: string;
         };
         /** CheckReply */
         CheckReply: {
@@ -12897,6 +13053,11 @@ export interface components {
         CouncilStatus: "planning" | "ready" | "reviewing" | "done" | "stopped" | "adopted";
         /** @enum {string} */
         CouncilSubject: "research_draft" | "learning_section" | "learning_visual" | "learning_question";
+        /** CountReply */
+        CountReply: {
+            /** Tasks */
+            tasks: number;
+        };
         /** CreateAccount */
         CreateAccount: {
             adapter: components["schemas"]["Adapter"];
@@ -17025,6 +17186,38 @@ export interface components {
             /** Points */
             points: components["schemas"]["PointBody"][];
         };
+        /** LogLine */
+        LogLine: {
+            /**
+             * Bot Id
+             * Format: uuid
+             */
+            bot_id: string;
+            /** Changed At */
+            changed_at: string | null;
+            /** Chapter Idx */
+            chapter_idx: number | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Decision */
+            decision: string | null;
+            /** Duty */
+            duty: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Section Id */
+            section_id: string | null;
+            /** Status */
+            status: string;
+            /** Text */
+            text: string;
+        };
         /** LogReply */
         LogReply: {
             /** Accepted */
@@ -20304,16 +20497,6 @@ export interface components {
             /** Source */
             source: string;
         };
-        /** RewriteBody */
-        RewriteBody: {
-            /** Chat */
-            chat?: string | null;
-            /**
-             * Writer
-             * Format: uuid
-             */
-            writer: string;
-        };
         /** @enum {string} */
         "Role-Input": "trunk" | "detail" | "anchor";
         /** RoomBotReply */
@@ -20679,6 +20862,20 @@ export interface components {
             /** Section Revision */
             section_revision: number;
         };
+        /** SectionLine */
+        SectionLine: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Idx */
+            idx: number;
+            /** Rich */
+            rich: boolean;
+            /** Title */
+            title: string;
+        };
         /** SectionReply */
         SectionReply: {
             /** Authors */
@@ -20816,6 +21013,16 @@ export interface components {
             model_accounts_invalid: number;
             /** Usage Pct */
             usage_pct: number | null;
+        };
+        /** SettleBody */
+        SettleBody: {
+            /** Accept */
+            accept: boolean;
+        };
+        /** SettleReply */
+        SettleReply: {
+            /** Task Id */
+            task_id: string | null;
         };
         /** SharePreview */
         SharePreview: {
@@ -21153,16 +21360,8 @@ export interface components {
             /** Version */
             version: number;
         };
-        /** StepReply */
-        StepReply: {
-            /**
-             * State
-             * @enum {string}
-             */
-            state: "todo" | "doing" | "done";
-            /** Title */
-            title: string;
-        };
+        /** @enum {string} */
+        StepState: "idle" | "queued" | "running" | "waiting" | "approve" | "failed" | "done";
         /** @enum {string} */
         StepStatus: "waiting" | "done" | "failed" | "cancelled";
         /** StepUpRequest */
@@ -22842,6 +23041,30 @@ export interface components {
             /** Wake At */
             wake_at: string | null;
         };
+        /** WorkshopReply */
+        WorkshopReply: {
+            /**
+             * Book Id
+             * Format: uuid
+             */
+            book_id: string;
+            /** Can Continue */
+            can_continue: boolean;
+            /** Chapters */
+            chapters: components["schemas"]["ChapterLine"][];
+            /** Checks */
+            checks: components["schemas"]["CheckLine"][];
+            /** Log */
+            log: components["schemas"]["LogLine"][];
+            /** Percent */
+            percent: number;
+            /** Steps */
+            steps: components["schemas"]["mantle__gateway__routes__learning_workshop__StepReply"][];
+            /** Visuals */
+            visuals: components["schemas"]["CandidateLine"][];
+            /** Working */
+            working: boolean;
+        };
         /** WorkspaceBot */
         WorkspaceBot: {
             /**
@@ -23554,6 +23777,16 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** RewriteBody */
+        mantle__gateway__routes__learning_content__RewriteBody: {
+            /** Chat */
+            chat?: string | null;
+            /**
+             * Writer
+             * Format: uuid
+             */
+            writer: string;
+        };
         /** TaskReply */
         mantle__gateway__routes__learning_content__TaskReply: {
             /**
@@ -23898,6 +24131,25 @@ export interface components {
              * Format: uuid
              */
             task_id: string;
+        };
+        /** RewriteBody */
+        mantle__gateway__routes__learning_workshop__RewriteBody: {
+            /** Section Ids */
+            section_ids: string[];
+        };
+        /** StepReply */
+        mantle__gateway__routes__learning_workshop__StepReply: {
+            /** Done */
+            done: number;
+            /** Now */
+            now: string[];
+            /** Role */
+            role: string;
+            /** Since */
+            since: string | null;
+            state: components["schemas"]["StepState"];
+            /** Total */
+            total: number;
         };
         /** SessionReply */
         mantle__gateway__routes__login__SessionReply: {
@@ -24637,7 +24889,7 @@ export interface components {
             /** Percent */
             percent: number | null;
             /** Steps */
-            steps: components["schemas"]["StepReply"][];
+            steps: components["schemas"]["mantle__gateway__routes__tasks__StepReply"][];
         };
         /** RunReply */
         mantle__gateway__routes__tasks__RunReply: {
@@ -24682,6 +24934,16 @@ export interface components {
              * Format: uuid
              */
             task_id: string;
+        };
+        /** StepReply */
+        mantle__gateway__routes__tasks__StepReply: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "todo" | "doing" | "done";
+            /** Title */
+            title: string;
         };
         /** TaskReply */
         mantle__gateway__routes__tasks__TaskReply: {
@@ -45904,6 +46166,350 @@ export interface operations {
             };
         };
     };
+    look_v1_learning_books__book_id__workshop_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                book_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkshopReply"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    settle_v1_learning_books__book_id__workshop_checks__task_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                book_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettleBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettleReply"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    carry_on_v1_learning_books__book_id__workshop_continue_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                book_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CountReply"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    pause_v1_learning_books__book_id__workshop_pause_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                book_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CountReply"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    rewrite_v1_learning_books__book_id__workshop_rewrite_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                book_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["mantle__gateway__routes__learning_workshop__RewriteBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CountReply"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_chapter_v1_learning_chapters__chapter_id__get: {
         parameters: {
             query?: never;
@@ -50257,7 +50863,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["RewriteBody"];
+                "application/json": components["schemas"]["mantle__gateway__routes__learning_content__RewriteBody"];
             };
         };
         responses: {

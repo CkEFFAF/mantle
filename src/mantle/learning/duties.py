@@ -52,6 +52,10 @@ class Request(_Shape):
     depth: Depth | None = None
     web: bool = False
     """Whether the bot that does this can search the web (0020 §3). Set by the server."""
+    chapter_id: _Id | None = None
+    """The chapter a diagram is for. Without one it is for the whole space."""
+    section_id: _Id | None = None
+    """The section the owner wants written anew. Its old text stays as a revision."""
 
 
 class _Node(_Shape):
@@ -220,6 +224,27 @@ _PLAN = (
     "有 mantle.learning.plan.submit 工具时用它交稿，它会指出哪一处不合格，改好再交。"
 )
 
+_WRITING = (
+    "写本章的一节，使用输入的 idx。section 说明这一节：part 是大纲里这一部分的标题和知识点，只写它；"
+    "before 是前面已经写好的节，可以承接，不要重复；last 为 true 时是本章最后一节。"
+    "输入有 previous 时，它是这一节的旧稿，用户要你重写：保留正确、有出处的内容，按下面的要求重新组织。"
+    "读者没有学过这部分：先从已懂的知识或一个具体问题切入，再讲机制，再给数字或例子。"
+    "用短句，一句只讲一件事，尽量不超过 60 字；一段 2–4 句，讲完一层意思就换段。"
+    "知识点第一次出现时写成 [[知识点 id|名称]]，只能用 nodes 里的 id。"
+    "blocks 的数量：depth 为 quick 时 3–4 个，system 时 4–6 个，deep 时 6–9 个。不能全是段落，格式有："
+    "段落 {t:'p',s:[{sid:'s_ab',text,cite}]}，每段最多 8 句，每句不超过 300 字，sid 在本节内不重复；"
+    "对比 {t:'cmp',title,start,a:{h,steps,end},b:{h,steps,end}}，start 是两边共同的起点，steps 1–4 步，每项不超过 40 字；"
+    "流程 {t:'flow',title,steps:[[标题,说明]]}，2–6 步，标题不超过 20 字，说明不超过 60 字；"
+    "列表 {t:'list',items}，2–8 项，每项不超过 200 字；"
+    "易错 {t:'note',text}，写一个常见误解和正确说法，不超过 200 字；"
+    "小结 {t:'sum',text}，不超过 120 字；面试回答 {t:'ans30',text}，不超过 300 字。"
+    "每节至少有一个对比、流程或列表，挑最能讲清这部分的那种，并且有一个小结。"
+    "goal 为 interview 且 last 为 true 时，最后加一个 ans30：30 秒内怎么回答这一章的核心问题。"
+    "每句的 cite：资料原文用 {kind:'source',source_id,quote}，quote 逐字取自所附资料中连续的一小段，不超过 120 个字符；"
+    "已有联系用 {kind:'link',link_id,quote}，quote 逐字取自那条联系的 text；自己算出的数字用 {kind:'calc',expr}；"
+    "确实没有依据才用 {kind:'unsourced'}。举例设定的数据不算事实，也标 unsourced，并在句中写明是示例。不要编造出处。"
+)
+
 _SEARCH = (
     "这次可以上网。先看 outline.missing 和所附资料：缺依据或不够写清本节时，搜索网页并打开原文，"
     "优先官方文档、论文、教材和源码；mantle.paper.search 和 mantle.paper.read 可以查用户自己的论文。资料够用就不必搜。"
@@ -252,7 +277,7 @@ DUTIES = {
     "learning.write": DutySpec(
         "chapter_id",
         _Write,
-        "写一个新节，使用输入的 idx。段落格式 {t:'p',s:[{sid:'s_ab',text,cite:{kind:'source',source_id,quote}}]}。引用必须逐字存在于所附资料，quote 不超过 120 个字符：原句更长时，只取其中连续的一小段。每段最多 8 句，每句 text 不超过 300 字。没有依据标 unsourced。",
+        _WRITING,
         (
             "learning.chapter",
             "learning.graph",
@@ -272,7 +297,8 @@ DUTIES = {
     "learning.visual": DutySpec(
         "space_id",
         _Visual,
-        "生成组件图解。spec 需 components 和 steps，explanation 需 what、legend、steps、myths、remember 和 quiz。"
+        "生成组件图解。输入有 chapter 时，这张图解为这一章而画：挑这一章最难用文字讲清的一个机制，"
+        "分步演示它怎么发生，node_ids 填它讲到的本章知识点。spec 需 components 和 steps，explanation 需 what、legend、steps、myths、remember 和 quiz。"
         "输入有 previous 时，它是被用户退回的图解：按 request.instruction 修改，交回完整的新版本，key 不变。"
         + _LETTER,
         ("learning.graph", "learning.explain_from_known", "learning.visual.write"),
@@ -370,6 +396,10 @@ def validate_input(duty: str, subject: JsonObject, data: JsonObject) -> Request:
         "learning.questions",
     ):
         raise InvalidLearning("previous_id")
+    if request.chapter_id is not None and duty != "learning.visual":
+        raise InvalidLearning("chapter_id")
+    if request.section_id is not None and duty != "learning.write":
+        raise InvalidLearning("section_id")
     if "letter" in data and (
         duty not in ("learning.rewrite", "learning.visual", "learning.questions")
         or request.block_idx is not None
@@ -446,6 +476,20 @@ def _fits(block: JsonObject, text: str) -> bool:
     return len(text) <= {"sum": 120, "note": 200, "ans30": 300}.get(kind, 0)
 
 
+def _shape(section: _Write, data: JsonObject) -> None:
+    """More than plain paragraphs. The words go back to the writer, so it knows what to change."""
+    asked = data.get("section")
+    if not isinstance(asked, dict):
+        return  # Asked for before sections followed the outline.
+    kinds = {block.get("t") for block in section.blocks}
+    if not kinds & {"cmp", "flow", "list"}:
+        raise InvalidLearning("blocks 缺少对比（cmp）、流程（flow）或列表（list）")
+    if "sum" not in kinds:
+        raise InvalidLearning("blocks 缺少小结（sum）")
+    if asked.get("last") is True and data.get("goal") == "interview" and "ans30" not in kinds:
+        raise InvalidLearning("blocks 缺少面试回答（ans30）")
+
+
 def validate_output(duty: str, subject: JsonObject, data: JsonObject, output: JsonObject) -> None:
     """Validate against the server-prepared snapshot, never another user-selected source."""
     validate_input(duty, subject, {})
@@ -502,12 +546,13 @@ def validate_output(duty: str, subject: JsonObject, data: JsonObject, output: Js
                 raise InvalidLearning("labels")
         elif isinstance(draft, _Write):
             _citations(draft, data, nodes, sources)
+            _shape(draft, data)
         elif isinstance(draft, _Question):
             if draft.node_id and draft.node_id not in nodes:
                 raise InvalidLearning("node_id")
             check_question(draft.type, draft.body, draft.answer)
         elif isinstance(draft, _Visual):
-            if not set(draft.node_ids) <= nodes:
+            if not set(draft.node_ids) <= nodes or ("chapter" in data and not draft.node_ids):
                 raise InvalidLearning("node_ids")
             check_visual(draft.spec, draft.explanation)
         elif isinstance(draft, _Check):

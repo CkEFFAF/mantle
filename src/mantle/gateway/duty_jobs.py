@@ -54,7 +54,9 @@ from mantle.substrate.tasks_protocol import CONTINUES, TaskDraft, TaskNotFound
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from .learning_duties import LearningDuties
+from .learning_pipeline import Pipeline
 from .model_router import RouterCaller, process_router
+from .routes.duties import Duties
 from .routes.learning_exam_plans import build_plans
 from .skills import duty_guidance
 
@@ -85,6 +87,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
     conversations = PostgresConversationStore(database, events)
     tasks = PostgresTaskStore(database, events)
     reminder_bots = PostgresBotStore(database, events)
+    pipeline = Pipeline(Duties(database, clock, ids))
 
     @worker.job_handler(EXAM_DUE)
     async def exam_due(job: Job) -> None:
@@ -228,6 +231,8 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
             if task.status in ("cancelled", "done", "failed"):
                 if task.status != "done":
                     await interview_fallback(task)
+                else:
+                    await pipeline.advance(ctx, task)  # Stopped right after the last section.
                 return
             if task.status == "running":
                 # Recovery after an interrupted job. A domain write may already
@@ -329,6 +334,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                 if result.status == "failed":
                     await interview_fallback(result)
                 if result.status != "waiting":
+                    await pipeline.advance(ctx, result)
                     return
                 await interview_fallback(result)
                 after = clock.now() + timedelta(seconds=30)

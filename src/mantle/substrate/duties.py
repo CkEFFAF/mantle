@@ -1,6 +1,7 @@
 """Tenant-owned bot assignments and lease-fenced conversation-free tasks (0072)."""
 
 import json
+from collections.abc import Collection
 from datetime import datetime
 from typing import cast
 from uuid import UUID
@@ -63,13 +64,30 @@ _CREATE = """
 """
 _ROWS = """
     SELECT id,bot_id,duty,subject,input,created_at,scope_id,status,output,duty_lease_id,
-           duty_lease_until,duty_feedback,duty_attempt,description, progress->'duty_executor' AS executor
+           duty_lease_until,duty_feedback,duty_attempt,description, progress->'duty_executor' AS executor,
+           updated_at
     FROM public.tasks WHERE owner_id=$1 AND kind='duty'
 """
 _GET = _ROWS + " AND id=$2"
 _LOCK = _GET + " FOR NO KEY UPDATE"
 _LATEST = _ROWS + " AND duty=$2 AND subject=$3::jsonb ORDER BY created_at DESC, id DESC LIMIT 1"
 _MADE = _ROWS + " AND duty=$2 AND output->>'draft_id'=$3 ORDER BY created_at DESC, id DESC LIMIT 1"
+_ABOUT = (
+    _ROWS
+    + """
+    AND duty LIKE 'learning.%'
+    AND (subject->>'section_id'=ANY($2::text[]) OR subject->>'chapter_id'=ANY($2::text[])
+        OR subject->>'space_id'=ANY($2::text[]) OR input->'request'->>'chapter_id'=ANY($2::text[]))
+    ORDER BY created_at DESC, id DESC LIMIT $3
+"""
+)
+_STOP = """
+    UPDATE public.tasks SET status='cancelled',duty_lease_id=NULL,duty_lease_until=NULL,
+        waiting_on=NULL,waiting_reason=NULL,version=version+1,transition_version=version+1,
+        updated_at=$3
+    WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND kind='duty'
+      AND status IN ('queued','running','waiting') RETURNING id
+"""
 _DIAGNOSES = (
     _ROWS
     + """
@@ -144,6 +162,7 @@ def _task(row: asyncpg.Record) -> DutyTask:
         attempt=row["duty_attempt"],
         description=row["description"],
         executor=_json(row["executor"]) if row["executor"] is not None else None,
+        changed_at=row["updated_at"],
     )
 
 
@@ -342,6 +361,21 @@ class PostgresDutyStore(ResearchChanges):
         async with self._db.tenant_transaction(ctx) as conn:
             row = await conn.fetchrow(_LATEST, ctx.user_id, duty, subject)
         return None if row is None else _task(row)
+
+    @tenant_query
+    async def about(
+        self, ctx: TenantContext, targets: Collection[UUID], *, limit: int = 200
+    ) -> list[DutyTask]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(
+                _ABOUT, ctx.user_id, [str(t) for t in targets], max(1, min(limit, 500))
+            )
+        return [_task(row) for row in rows]
+
+    @tenant_query
+    async def cancel(self, ctx: TenantContext, task_ids: Collection[UUID], now: datetime) -> int:
+        async with self._db.tenant_transaction(ctx) as conn:
+            return len(await conn.fetch(_STOP, ctx.user_id, [*task_ids], now))
 
     @tenant_query
     async def claim(

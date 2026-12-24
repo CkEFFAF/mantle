@@ -96,7 +96,7 @@ async function openLiveChapter(i,editing=null) {
       r.edit = editing;
     initReaderMarks(r);
     void initReaderEdits(r);
-    if (r.sections.some(s=>s.blocks.some(b=>b.t==='fig'))) {
+    if (r.sections.length) {
       // A large gallery or a stalled response must never block the chapter.
       // showApprovedFigures hydrates just the matching placeholders when ready.
       void loadLearningVisuals(r.book.space_id).catch(()=>{});
@@ -225,6 +225,12 @@ function readerBlock(b,r,k,j) {
     default: return '<p class="small muted">暂不支持显示此内容</p>';
   }
 }
+// Diagrams the owner approved for this chapter's points, unless a section already shows them.
+function chapterFigures(r) {
+  const own = new Set(r.chapter?.node_ids || []), shown = new Set((r.sections||[]).flatMap(s=>s.blocks.filter(b=>b.t==='fig').map(b=>b.visual_id)));
+  const rows = r.sections?.length ? getLearningVisuals(r.book.space_id).filter(v=>v.status==='approved' && !shown.has(v.id) && !shown.has(v.key) && v.node_ids?.some(n=>own.has(n))) : [];
+  return rows.length ? `<section class="bsec"><div class="bsh"><h2>本章图解</h2></div>${rows.slice(0,3).map(v=>visualCard(v,{})).join('')}</section>` : '';
+}
 function showReaderCite(r,button) {
   const cite = r.cites[button.dataset.i];
   if (!cite) return;
@@ -282,7 +288,7 @@ function liveReaderHtml() {
           ${draft ? '' : ({ok:'已采纳',wrong:'有误',pending:'未审核'})[s.review]}</span>
           ${readerSectionMarks(r,k)}${readerEditStatus(r,k)}<label class="chk small" style="margin-left:auto"><input type="checkbox" data-act="secRead" data-i="${k}" ${s.read_at?'checked disabled':r.saving?'disabled':''}> ${r.marking===s.id?'保存中…':'读完了'}</label></div>
         ${draft ? reviewControls(r,s,k) : ''}</section>`).join('') ||
-        `<div class="genph">${sections ? '本章暂无正文 '+forge : uiState('loading','正在读取章节…',{lines:5})}</div>`}</div>
+        `<div class="genph">${sections ? '本章暂无正文 '+forge : uiState('loading','正在读取章节…',{lines:5})}</div>`}<div data-chapter-figures>${chapterFigures(r)}</div></div>
       ${draft ? reviewFooter(r) : ''}<section class="bend"><div class="qbox"><div class="qboxh"><h2>${ic('medal',18)} 本章考核</h2><button class="link small" data-reader-exam>考核中心 →</button></div>${parts.length?'<div data-chapter-quiz><button class="btn sm2" data-reader-quiz>查看本章考题与进度</button></div>':''}</div><div class="bnav">${move(i-1)}${nodes.length?'<button class="btn sm2" data-reader-review>进入复习</button>':''}${move(i+1)}</div></section></article>
     <aside class="bkrail">${readerMarkRail(r)}<div class="rcard"><b>本章知识点</b><ul class="rnodes">${nodes.map(n=>`<li>${esc(n.label)}</li>`).join('')||'<li>暂无知识点</li>'}</ul></div>
       <div class="rcard"><b>学习空间资料 ${sources.length}</b>${learningMaterials(b.space_id,sources,'rsrc')}</div>

@@ -4235,6 +4235,31 @@
         ],
         "type": "string"
       },
+      "CandidateLine": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "version"
+        ],
+        "title": "CandidateLine",
+        "type": "object"
+      },
       "CandidateStatus": {
         "enum": [
           "pending",
@@ -5249,6 +5274,70 @@
         "title": "ChapterDetail",
         "type": "object"
       },
+      "ChapterLine": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "idx": {
+            "title": "Idx",
+            "type": "integer"
+          },
+          "missing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/JsonObject-Output"
+            },
+            "title": "Parts",
+            "type": "array"
+          },
+          "planned": {
+            "title": "Planned",
+            "type": "integer"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/SectionLine"
+            },
+            "title": "Sections",
+            "type": "array"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "idx",
+          "title",
+          "status",
+          "version",
+          "parts",
+          "missing",
+          "planned",
+          "sections"
+        ],
+        "title": "ChapterLine",
+        "type": "object"
+      },
       "ChapterRef": {
         "description": "An owned, finalized chapter and the research revision its source captured.",
         "properties": {
@@ -5481,6 +5570,62 @@
           "unread"
         ],
         "title": "ChatWorkReply",
+        "type": "object"
+      },
+      "CheckLine": {
+        "additionalProperties": false,
+        "properties": {
+          "chapter_idx": {
+            "title": "Chapter Idx",
+            "type": "integer"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/JsonObject-Output"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "section_id": {
+            "format": "uuid",
+            "title": "Section Id",
+            "type": "string"
+          },
+          "section_idx": {
+            "title": "Section Idx",
+            "type": "integer"
+          },
+          "task_id": {
+            "format": "uuid",
+            "title": "Task Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "chapter_idx",
+          "section_id",
+          "section_idx",
+          "title",
+          "issues",
+          "decision"
+        ],
+        "title": "CheckLine",
         "type": "object"
       },
       "CheckReply": {
@@ -7607,6 +7752,20 @@
           "learning_question"
         ],
         "type": "string"
+      },
+      "CountReply": {
+        "additionalProperties": false,
+        "properties": {
+          "tasks": {
+            "title": "Tasks",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tasks"
+        ],
+        "title": "CountReply",
+        "type": "object"
       },
       "CreateAccount": {
         "additionalProperties": false,
@@ -19101,6 +19260,98 @@
         "title": "LogBody",
         "type": "object"
       },
+      "LogLine": {
+        "additionalProperties": false,
+        "properties": {
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "changed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changed At"
+          },
+          "chapter_idx": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Idx"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision"
+          },
+          "duty": {
+            "title": "Duty",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "section_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Id"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "duty",
+          "bot_id",
+          "status",
+          "text",
+          "created_at",
+          "changed_at",
+          "chapter_idx",
+          "section_id",
+          "decision"
+        ],
+        "title": "LogLine",
+        "type": "object"
+      },
       "LogReply": {
         "properties": {
           "accepted": {
@@ -28689,33 +28940,6 @@
         "title": "RevisionReply",
         "type": "object"
       },
-      "RewriteBody": {
-        "additionalProperties": false,
-        "properties": {
-          "chat": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Chat"
-          },
-          "writer": {
-            "format": "uuid",
-            "title": "Writer",
-            "type": "string"
-          }
-        },
-        "required": [
-          "writer"
-        ],
-        "title": "RewriteBody",
-        "type": "object"
-      },
       "Role-Input": {
         "enum": [
           "trunk",
@@ -29752,6 +29976,36 @@
         "title": "SectionChangesReply",
         "type": "object"
       },
+      "SectionLine": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "idx": {
+            "title": "Idx",
+            "type": "integer"
+          },
+          "rich": {
+            "title": "Rich",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "idx",
+          "title",
+          "rich"
+        ],
+        "title": "SectionLine",
+        "type": "object"
+      },
       "SectionReply": {
         "additionalProperties": false,
         "properties": {
@@ -30141,6 +30395,42 @@
           "usage_pct"
         ],
         "title": "SettingsSummary",
+        "type": "object"
+      },
+      "SettleBody": {
+        "additionalProperties": false,
+        "properties": {
+          "accept": {
+            "title": "Accept",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "accept"
+        ],
+        "title": "SettleBody",
+        "type": "object"
+      },
+      "SettleReply": {
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "title": "SettleReply",
         "type": "object"
       },
       "SharePreview": {
@@ -31036,28 +31326,17 @@
         "title": "StatusBody",
         "type": "object"
       },
-      "StepReply": {
-        "properties": {
-          "state": {
-            "enum": [
-              "todo",
-              "doing",
-              "done"
-            ],
-            "title": "State",
-            "type": "string"
-          },
-          "title": {
-            "title": "Title",
-            "type": "string"
-          }
-        },
-        "required": [
-          "title",
-          "state"
+      "StepState": {
+        "enum": [
+          "idle",
+          "queued",
+          "running",
+          "waiting",
+          "approve",
+          "failed",
+          "done"
         ],
-        "title": "StepReply",
-        "type": "object"
+        "type": "string"
       },
       "StepStatus": {
         "enum": [
@@ -36274,6 +36553,76 @@
         "title": "WorkflowStepReply",
         "type": "object"
       },
+      "WorkshopReply": {
+        "additionalProperties": false,
+        "properties": {
+          "book_id": {
+            "format": "uuid",
+            "title": "Book Id",
+            "type": "string"
+          },
+          "can_continue": {
+            "title": "Can Continue",
+            "type": "boolean"
+          },
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/ChapterLine"
+            },
+            "title": "Chapters",
+            "type": "array"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/CheckLine"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "log": {
+            "items": {
+              "$ref": "#/components/schemas/LogLine"
+            },
+            "title": "Log",
+            "type": "array"
+          },
+          "percent": {
+            "title": "Percent",
+            "type": "integer"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/mantle__gateway__routes__learning_workshop__StepReply"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "visuals": {
+            "items": {
+              "$ref": "#/components/schemas/CandidateLine"
+            },
+            "title": "Visuals",
+            "type": "array"
+          },
+          "working": {
+            "title": "Working",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "book_id",
+          "percent",
+          "working",
+          "can_continue",
+          "steps",
+          "chapters",
+          "visuals",
+          "checks",
+          "log"
+        ],
+        "title": "WorkshopReply",
+        "type": "object"
+      },
       "WorkspaceBot": {
         "additionalProperties": false,
         "properties": {
@@ -38263,6 +38612,33 @@
         "title": "NoteReply",
         "type": "object"
       },
+      "mantle__gateway__routes__learning_content__RewriteBody": {
+        "additionalProperties": false,
+        "properties": {
+          "chat": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chat"
+          },
+          "writer": {
+            "format": "uuid",
+            "title": "Writer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "writer"
+        ],
+        "title": "RewriteBody",
+        "type": "object"
+      },
       "mantle__gateway__routes__learning_content__TaskReply": {
         "additionalProperties": false,
         "properties": {
@@ -39237,6 +39613,75 @@
           "task_id"
         ],
         "title": "RedoReply",
+        "type": "object"
+      },
+      "mantle__gateway__routes__learning_workshop__RewriteBody": {
+        "additionalProperties": false,
+        "properties": {
+          "section_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Section Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "section_ids"
+        ],
+        "title": "RewriteBody",
+        "type": "object"
+      },
+      "mantle__gateway__routes__learning_workshop__StepReply": {
+        "additionalProperties": false,
+        "properties": {
+          "done": {
+            "title": "Done",
+            "type": "integer"
+          },
+          "now": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Now",
+            "type": "array"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "state": {
+            "$ref": "#/components/schemas/StepState"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "role",
+          "state",
+          "done",
+          "total",
+          "now",
+          "since"
+        ],
+        "title": "StepReply",
         "type": "object"
       },
       "mantle__gateway__routes__login__SessionReply": {
@@ -41518,7 +41963,7 @@
           },
           "steps": {
             "items": {
-              "$ref": "#/components/schemas/StepReply"
+              "$ref": "#/components/schemas/mantle__gateway__routes__tasks__StepReply"
             },
             "title": "Steps",
             "type": "array"
@@ -41636,6 +42081,29 @@
           "ended_at"
         ],
         "title": "RunReply",
+        "type": "object"
+      },
+      "mantle__gateway__routes__tasks__StepReply": {
+        "properties": {
+          "state": {
+            "enum": [
+              "todo",
+              "doing",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "state"
+        ],
+        "title": "StepReply",
         "type": "object"
       },
       "mantle__gateway__routes__tasks__TaskReply": {
@@ -69870,6 +70338,460 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/learning/books/{book_id}/workshop": {
+      "get": {
+        "operationId": "look_v1_learning_books__book_id__workshop_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkshopReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Look",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/learning/books/{book_id}/workshop/checks/{task_id}": {
+      "post": {
+        "description": "Have the writer make the changes a check asks for, or leave the section as it is.",
+        "operationId": "settle_v1_learning_books__book_id__workshop_checks__task_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Book Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettleBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettleReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Settle",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/learning/books/{book_id}/workshop/continue": {
+      "post": {
+        "description": "Make what is missing: outlines, the next section of each chapter, checks, diagrams, questions.",
+        "operationId": "carry_on_v1_learning_books__book_id__workshop_continue_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CountReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Carry On",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/learning/books/{book_id}/workshop/pause": {
+      "post": {
+        "description": "Stop what is queued or being made. Nothing that is already written is lost.",
+        "operationId": "pause_v1_learning_books__book_id__workshop_pause_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CountReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Pause",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/learning/books/{book_id}/workshop/rewrite": {
+      "post": {
+        "description": "Have sections written anew. Their present text stays in the history of the section.",
+        "operationId": "rewrite_v1_learning_books__book_id__workshop_rewrite_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/mantle__gateway__routes__learning_workshop__RewriteBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CountReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Rewrite",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/learning/chapters/{chapter_id}": {
       "get": {
         "operationId": "get_chapter_v1_learning_chapters__chapter_id__get",
@@ -75528,7 +76450,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RewriteBody"
+                "$ref": "#/components/schemas/mantle__gateway__routes__learning_content__RewriteBody"
               }
             }
           },

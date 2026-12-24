@@ -62,6 +62,8 @@ function showApprovedFigures(list) {
     if (block?.t==='fig' && list.rows.some(v=>v.status==='approved' && [v.id,v.key].includes(block.visual_id)))
       placeholder.outerHTML = readerBlock(block,r,k,j);
   }
+  const own = document.querySelector('[data-live-book] [data-chapter-figures]');
+  if (own && !own.childElementCount) own.innerHTML = chapterFigures(r);
 }
 function repaintVisuals(list) {
   if (S.ws!=='learning' || !currentVisualList(list) || S.lc!==list.space) return;

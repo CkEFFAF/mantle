@@ -3,6 +3,7 @@
 import json
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -159,13 +160,23 @@ class Duties:
         return bot
 
     async def submit(
-        self, ctx: TenantContext, duty: str, target: UUID, bot: Bot, data: JsonObject
+        self,
+        ctx: TenantContext,
+        duty: str,
+        target: UUID,
+        bot: Bot,
+        data: JsonObject,
+        *,
+        key: UUID | None = None,
     ) -> DutyTask:
+        """``key``: the id of the task, for callers that must not make the same one twice."""
         if duty in COACH_DUTIES and "learning" not in await bot_workspace_domains(
             PostgresWorkspaceStore(self.db), ctx, bot
         ):
             raise DutyNotFound
         task = await self._drafted(ctx, duty, target, bot, data)
+        if key is not None:
+            task = replace(task, id=key)
         if "bot_id" in data:
             # create() locks and verifies the existing assignment. Never restore
             # a binding the user removed between selecting and submitting.
