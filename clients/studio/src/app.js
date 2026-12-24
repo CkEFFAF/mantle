@@ -2800,7 +2800,6 @@ const OPS=[{id:'ledger',title:'每周台账（在线表格）',dev:'实验室工
   rows:[['12/14','整理 edge-pool-v2 实验记录','4 h'],['12/15','组会汇报长尾结果','2 h'],['12/16','消融实验设计与排队','3 h'],['12/17','论文 §3 修改','5 h']]},
  {id:'reimb',title:'报销单填写（财务系统）',dev:'我的笔记本 · Edge（已登录）',sched:'手动',st:'idle',steps:[['打开财务系统报销页','todo'],['上传发票（资料库 · 发票 3 张）','todo'],['填写事由与金额','todo'],['提交前停下等你确认','todo']]},
  {id:'grade',title:'查本学期成绩并存档',dev:'我的笔记本 · Chrome',sched:'1 月 10 日起每天',st:'idle',steps:[['登录教务系统（已保存会话）','todo'],['导出成绩单 PDF','todo'],['存到资料库并更新个人信息库','todo']]}];
-let opCursor=0;
 PANEL_EXTRA.ops=()=>{const o=OPS.find(x=>x.id===S.life.op);const mode=S.life.opMode;
   return `<div class="pad opsw"><div class="ops"><div class="opl">${OPS.map(x=>`<button class="opi" aria-pressed="${x.id===o.id}" data-act="opSel" data-id="${x.id}">${ic('monitor',15)}<span style="flex:1;min-width:0"><b>${x.title}</b><small class="muted">${x.dev} · ${x.sched}</small></span><span class="pill2 ${x.st==='wait'?'f-open':x.st==='run'?'queue':''}">${x.st==='wait'?'等你确认':x.st==='run'?'进行中':'未开始'}</span></button>`).join('')}<button class="opi add" data-act="toast" data-msg="原型：新建代办：用一句话描述，选设备和浏览器，办事员先给步骤计划，你确认后才执行">${ic('plus',15)}新建代办</button></div>
    <div class="opd"><div class="row"><b style="font-size:16px">${o.title}</b><span class="small muted">${ic('monitor',12)} ${o.dev}</span><span style="margin-left:auto" class="seg2">${[['auto','无人值守'],['watch','看着做'],['step','每步确认']].map(([k,n])=>`<button aria-pressed="${mode===k}" data-act="opMode" data-m="${k}">${n}</button>`).join('')}</span></div>

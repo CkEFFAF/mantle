@@ -37,6 +37,7 @@ try {
     const asset = fulfillLearningAsset(route); if (asset) return asset
     const file = path === '/' ? 'index.html' : path.slice(8)
     if (path === '/' || names.has(file)) return route.fulfill({ body: readFileSync(new URL('../dist/' + file, import.meta.url)), contentType: path === '/' ? 'text/html; charset=utf-8' : file.endsWith('.css') ? 'text/css' : 'application/javascript' })
+    if (route.request().method() === 'DELETE') return route.fulfill({ status: 204 })
     if (path.endsWith('/messages') || path.endsWith('/sent')) asked.push(path.split('/').pop() + url.search)
     if (path.endsWith('/messages')) return route.fulfill({ json: page_(all, url, 200) })
     if (path.endsWith('/sent')) return broken ? route.fulfill({ status: 503 }) : route.fulfill({ json: page_(all.filter(m => m.author_kind === 'user'), url, 200).map(m => ({ id: m.id, text: m.content[0].text, created_at: m.created_at })) })
@@ -117,6 +118,18 @@ try {
   await page.keyboard.press('Escape')
   assert.equal(await list.isVisible(), false)
   assert.ok(await rail.locator('.rlt').evaluate(e => e === document.activeElement))
+  // Withdrawing one from the older part shows at once, and earlier messages come in above without moving the reader.
+  page.on('dialog', d => d.accept())
+  await page.locator(`#abody [data-m="${id(1000 + 400)}"]`).hover()
+  await page.locator(`#abody [data-m="${id(1000 + 400)}"] [data-chat=redact]`).click()
+  await page.locator('#abody .cvgone').waitFor()
+  await page.evaluate(() => { document.getElementById('abody').scrollTop = 0 })
+  const count = () => page.locator('#abody [data-m]').count(), had = await count(), topOf = () => page.evaluate(m => document.querySelector(`#abody [data-m="${m}"]`).getBoundingClientRect().top, id(1000 + 360))
+  const place = await topOf()
+  await page.locator('[data-chat=older]').click()
+  await page.waitForFunction(n => document.querySelectorAll('#abody [data-m]').length === n, had + 40)
+  await page.waitForTimeout(100)
+  assert.ok(Math.abs(await topOf() - place) < 4, 'the reader stays')
   assert.deepEqual(errors, [])
   console.log('Chat links browser checks passed')
 } catch (e) {

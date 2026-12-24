@@ -3,8 +3,28 @@
 const TICKS = 24, PAGE = 200;
 const clock = at => { const d = new Date(at), now = new Date(), time = { hour: '2-digit', minute: '2-digit', hour12: false }; return d.toLocaleString('zh-CN', d.toDateString() === now.toDateString() ? time : d.getFullYear() === now.getFullYear() ? { month: 'numeric', day: 'numeric', ...time } : { year: 'numeric', month: 'numeric', day: 'numeric' }) };
 
-export function mountOwn({ LIVE, S, API, esc, toast, here, cidNow, rows, find, redraw, reload, older, amend }) {
+const STYLE = `
+:where(.asst){position:relative}
+#askRail{position:absolute;left:0;z-index:8;width:14px;pointer-events:none}#askRail[hidden]{display:none}#askRail>*{pointer-events:auto}
+.rlt{position:absolute;left:0;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;width:14px;max-height:100%;padding:6px 0;overflow:hidden}.rlt i{flex:0 1 9px;display:grid;align-items:center;padding-left:3px;cursor:pointer}.rlt i::before{content:'';width:6px;height:2px;border-radius:2px;background:var(--muted);opacity:.4;transition:width .12s,opacity .12s}.rlt i.on::before{width:10px;background:var(--accent);opacity:1}.rlt i:hover::before{width:10px;opacity:1}
+.rll{position:absolute;left:14px;top:50%;transform:translateY(-50%);width:min(290px,calc(var(--asst-w,384px) - 40px));max-height:min(460px,calc(100% - 16px));overflow:auto;overscroll-behavior:contain;padding:5px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 12px 32px var(--shadow)}.rll[hidden]{display:none}
+.rll>button{display:flex;align-items:baseline;gap:10px;width:100%;min-height:32px;padding:6px 8px;border-radius:8px;font-size:13px;text-align:left;content-visibility:auto;contain-intrinsic-size:auto 32px}.rll>button span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rll time{flex:none;font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}.rll>button:hover,.rll>button:focus-visible{background:var(--gray-soft)}.rll>[aria-current]{background:var(--accent-soft);color:var(--accent-ink)}.rll>[aria-busy]{opacity:.6;cursor:progress}.rll p{margin:0;padding:6px 8px;font-size:12px;color:var(--muted);text-align:center}.rll p button{color:var(--accent)}
+@media (pointer:coarse){#askRail,.rlt{width:20px}.rll{left:20px}.rll>button{min-height:42px}}
+.cvm.changing .mine{width:100%;max-width:100%;box-sizing:border-box}.cved{display:flex;flex-direction:column;gap:6px}.cved textarea{width:100%;box-sizing:border-box;height:auto;min-height:60px;max-height:40vh;padding:8px 10px;resize:vertical;line-height:1.6;field-sizing:content}.cved small{color:var(--muted);font-size:12px}.cved>div{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:6px}
+`;
+export function mountOwn({ LIVE, S, API, esc, toast, here, cidNow, rows, find, redraw, reload }) {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(STYLE);
+  document.adoptedStyleSheets.push(sheet);
   const host = document.getElementById('asst'), calm = matchMedia('(prefers-reduced-motion:reduce)');
+
+  // Earlier messages join the chat with the next loadMessages; what changed in them is put right here.
+  async function older(id, limit) {
+    const rows = await API.get(`/v1/conversations/${id}/messages?limit=${limit}&before=${LIVE.oldest[id]}`);
+    if (rows.length) { LIVE.older[id] = [...rows, ...(LIVE.older[id] || [])]; LIVE.oldest[id] = rows[0].id }
+    return rows.length;
+  }
+  function amend(id, row) { for (const kept of [LIVE.older[id], LIVE.latest[id]]) { const at = kept?.findIndex(o => o.id === row.id) ?? -1; if (at >= 0) kept[at] = { ...kept[at], ...row } } }
 
   // Links -----------------------------------------------------------------------------------
   // The chat holds its latest messages. Earlier ones come from a light list, asked for when the links are first looked at.
@@ -183,5 +203,5 @@ export function mountOwn({ LIVE, S, API, esc, toast, here, cidNow, rows, find, r
   }
   // Moving the form takes the focus away, so it is noted before the chat is drawn.
   function hold() { const a = edit?.area; return a && document.activeElement === a ? () => { if (a.isConnected) { const at = [a.selectionStart, a.selectionEnd, a.scrollTop]; a.focus({ preventScroll: true }); a.setSelectionRange(at[0], at[1]); a.scrollTop = at[2] } } : null }
-  return { draw() { mend(); draw() }, change, hold, editing: id => edit?.id === id && edit.chat === here() };
+  return { older, amend, draw() { mend(); draw() }, change, hold, editing: id => edit?.id === id && edit.chat === here() };
 }

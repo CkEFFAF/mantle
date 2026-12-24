@@ -9,7 +9,15 @@ const PICTURE = /\.(png|jpe?g|gif|webp|bmp|avif)$/i, PICTURE_BYTES = 15 * 2 ** 2
 const volume = n => n < 1024 ? n + ' B' : n < 2 ** 20 ? Math.round(n / 1024) + ' KB' : (n / 2 ** 20).toFixed(n < 10 * 2 ** 20 ? 1 : 0) + ' MB';
 
 /* The files of a message as cards: a click shows the file in a window, downloading has its own button. */
+const STYLE = `
+.cvfc{position:relative;display:flex;align-items:center;gap:6px;width:280px;max-width:100%;margin:4px 0;padding:8px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--fg);overflow:hidden}.cvfc>button{flex:1;min-width:0;display:flex;align-items:center;gap:10px;text-align:left}.cvfc:has(>button:hover){border-color:var(--accent-line,var(--accent))}.cvfc>a{flex:none;color:var(--muted)}.cvfc.off{color:var(--muted)}
+.cvfn{flex:1;min-width:0;display:grid;gap:1px}.cvfn b,.cvfn small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cvfn b{font-weight:500;font-size:13px}.cvfn small{font-size:12px;color:var(--muted)}
+.cvfc.pic>button{flex-wrap:wrap}.cvfc.pic img{width:calc(100% + 34px);max-width:none;flex:none;margin-right:-34px;height:150px;object-fit:cover;border-radius:7px;background:var(--gray-soft)}.cvfc.pic>a{align-self:flex-end}.cvfc.pic>button{overflow:visible}
+`;
 export function mountCards({ API, LIVE, esc, ic, fileMark, uuid, toast, redraw }) {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(STYLE);
+  document.adoptedStyleSheets.push(sheet);
   async function read(id) {
     known.set(id, {});
     try {

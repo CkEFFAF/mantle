@@ -1,6 +1,19 @@
 /* What waits for the owner in a chat: approvals and finished drafts, one at a time over the composer, and the
  * server's English notes in Chinese. Loaded by group-chat.js when a chat first has any of it. */
+const STYLE = `
+.cvap{display:flex;align-items:center;gap:6px;width:100%;min-width:0;height:26px;padding:0 8px;border-radius:8px;font-size:12px;color:var(--muted);text-align:left}
+.cvap svg{flex:none;color:var(--ok)}.cvap.no svg{color:var(--rose)}.cvap b{flex:none;font-weight:500}.cvap span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cvap.wait b{color:var(--warn)}.cvap.wait:hover{background:var(--gray-soft)}
+.cvth{display:flex;align-items:center;gap:4px;min-height:26px;margin-bottom:2px;font-size:12px}.cvth b{color:var(--accent-ink);margin-right:4px}.cvth span{color:var(--muted)}.cvth .iconbtn{width:26px;height:26px}.cvth .iconbtn:disabled{opacity:.3}.cvth .iconbtn+.iconbtn svg{transform:rotate(180deg)}.cvth .link{margin-left:auto}
+#askTray pre{padding:6px 8px;border-radius:8px;background:var(--gray-soft);color:var(--fg);font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;overflow:auto;max-height:68px;white-space:pre-wrap;overflow-wrap:anywhere}
+#askTray{margin:0 12px 6px;padding:4px 10px 8px;border:1px solid var(--accent-line,var(--accent));border-radius:14px;background:var(--surface)}#askTray[hidden]{display:none}#askTray .cvq{padding:0;border:0;gap:6px}#askTray p,#askTray pre{margin:0}#askTray p{font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}#askTray .cvq .btn{height:26px;font-size:12px}
+.cvdr{display:flex;gap:8px;align-items:flex-start;width:100%;min-width:0;padding:8px 10px;border-radius:10px;background:var(--gray-soft);text-align:left}.cvdr:hover{background:var(--accent-soft)}.cvdr svg{flex:none;margin-top:2px;color:var(--accent)}.cvdr span{min-width:0;display:grid;gap:2px}.cvdr b{font-weight:600;font-size:13px;overflow-wrap:anywhere}.cvdr small{color:var(--muted);font-size:12px;line-height:1.5;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.cvqa{display:flex;flex-direction:column;align-items:flex-start;gap:6px}.cvok{display:flex;align-items:baseline;gap:6px;margin:0;color:var(--ok);font-size:12.5px}.cvok span{overflow-wrap:anywhere}.cvok svg{flex:none;transform:translateY(2px)}
+#askTray .cvqp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;white-space:pre-line}#askTray .cvop{flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:4px;max-height:min(260px,36vh);overflow:auto}#askTray .cvop .btn{flex:none;height:auto;min-height:28px;padding:5px 10px;justify-content:flex-start;line-height:1.45;overflow-wrap:anywhere}#askTray .cvop .link{align-self:flex-start;margin:2px 0 0;padding:4px 0}
+`;
 export function mountAsks(host) {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(STYLE);
+  document.adoptedStyleSheets.push(sheet);
   const { LIVE, S, WS, BOT, API, esc, ic, form, uuid, cidNow, loadMessages, openDraft, toast, vModal, stepped, rich } = host;
   // The server words these for the bot, in English. People read them here in Chinese, old messages included.
   const NOTE = { 'Is this about one of my tasks, or something new?': '这条消息是接着哪个任务说，还是一件新的事？', 'Start a new task': '开始新任务', Approve: '批准', Deny: '拒绝', "Research project is outside the bot's access": '这个 Bot 还不是当前科研项目的成员，不能在这里工作。请在「科研 · 工作面 Bot」里把它加为成员。', 'Always allow': '以后都允许',

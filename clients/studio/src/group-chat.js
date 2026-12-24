@@ -124,14 +124,14 @@ export function mountChat(host) {
       if (what === 'redact') {
         if (!confirm('撤回这条消息？群里所有人都不再看到内容。')) return;
         await API.req('DELETE', '/v1/messages/' + button.dataset.id);
-        const gone = LIVE.older[id]?.find(o => o.id === button.dataset.id);
-        if (gone) amend(id, { ...gone, status: 'redacted', content: [] });
+        await needOwn(); mine?.amend(id, { id: button.dataset.id, status: 'redacted', content: [] });
         return void loadMessages(S.ws, cidNow());
       }
       if (what === 'older') {
         const ws = S.ws, cid = cidNow(), box = document.getElementById('abody'), first = box.querySelector('[data-m]'), top = first?.getBoundingClientRect().top;
         button.disabled = true;
-        if (!await older(id, 40)) { button.replaceWith(Object.assign(document.createElement('small'), { className: 'muted', textContent: '没有更早的消息了' })); return }
+        await needOwn();
+        if (!await mine.older(id, 40)) { button.replaceWith(Object.assign(document.createElement('small'), { className: 'muted', textContent: '没有更早的消息了' })); return }
         await loadMessages(ws, cid);
         // The message that was on top stays where it was.
         if (first?.isConnected) box.scrollTop += first.getBoundingClientRect().top - top;
@@ -316,15 +316,8 @@ export function mountChat(host) {
       return hit ? [hit.device_id, hit.path] : home && PATH.test(path) && path[0] !== '~' ? [home, path] : null;
     };
   }
-  // Earlier messages join the chat with the next loadMessages; what changed in them is put right here.
-  async function older(id, limit) {
-    const rows = await API.get(`/v1/conversations/${id}/messages?limit=${limit}&before=${LIVE.oldest[id]}`);
-    if (rows.length) { LIVE.older[id] = [...rows, ...(LIVE.older[id] || [])]; LIVE.oldest[id] = rows[0].id }
-    return rows.length;
-  }
-  function amend(id, row) { for (const kept of [LIVE.older[id], LIVE.latest[id]]) { const at = kept?.findIndex(o => o.id === row.id) ?? -1; if (at >= 0) kept[at] = row } }
   let mine = null;
-  const needOwn = () => mine || need('own', async () => { mine = (await import('/studio/chat-own.js?v=__OWN_TAG__')).mountOwn({ LIVE, S, API, esc, toast, here, cidNow, rows: () => S.msgs[S.ws]?.[cidNow()], find, redraw: () => renderAsst(), reload: loadMessages, older, amend }) });
+  const needOwn = () => mine || need('own', async () => { mine = (await import('/studio/chat-own.js?v=__OWN_TAG__')).mountOwn({ LIVE, S, API, esc, toast, here, cidNow, rows: () => S.msgs[S.ws]?.[cidNow()], find, redraw: () => renderAsst(), reload: loadMessages }) });
   const editing = id => mine?.editing(id);
   const linked = () => LIVE.oldest[here()] || S.msgs[S.ws]?.[cidNow()]?.filter(m => m.me).length > 1;
   // Two parts come when a chat first needs them: Markdown, and what waits for the owner (approvals, drafts, notes).
