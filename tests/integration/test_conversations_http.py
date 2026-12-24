@@ -284,6 +284,15 @@ async def test_conversation_http_journey(
             assert (await owner.get("/v1/search?q=vector&kinds=file")).status_code == 422
             assert (await owner.get("/v1/search?q=向量")).json()["items"] == []
 
+            sent = await owner.get(f"/v1/conversations/{chat['id']}/sent")
+            assert sent.status_code == 200 and sent.headers["cache-control"] == "no-store"
+            assert [row["id"] for row in sent.json()] == [message["id"]]
+            assert set(sent.json()[0]) == {"id", "text", "created_at"}
+            sent_path = f"/v1/conversations/{chat['id']}/sent"
+            assert (await stranger.get(sent_path)).status_code == 404
+            assert (await owner.get(sent_path, headers=root_token)).status_code == 404
+            assert (await owner.get(sent_path, params={"limit": 201})).status_code == 422
+
             edit_path = f"/v1/messages/{message['id']}"
             edited = await owner.patch(
                 edit_path, json={"content": [{"type": "text", "text": "Edited"}]}, headers=headers
@@ -300,6 +309,7 @@ async def test_conversation_http_journey(
             redacted = await owner.delete(edit_path, headers=headers)
             assert redacted.status_code == 204
             assert (await owner.get(path)).json()[0]["status"] == "redacted"
+            assert (await owner.get(sent_path)).json() == []
 
             archived = await owner.patch(
                 f"/v1/conversations/{chat['id']}",

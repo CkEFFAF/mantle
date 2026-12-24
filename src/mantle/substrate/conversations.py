@@ -24,6 +24,7 @@ from .conversations_protocol import (
     Message,
     MessageDraft,
     MessageNotFound,
+    SentMessage,
     Summary,
     SummaryBatch,
     SummaryTarget,
@@ -180,6 +181,12 @@ _PAGE = f"""
           SELECT FROM public.steering_messages AS s JOIN public.runs AS r ON r.id = s.run_id
           WHERE s.message_id = public.messages.id AND s.delivered_at IS NULL AND r.status = 'running'
       ))
+    ORDER BY id DESC LIMIT $3
+"""
+_SENT = """
+    SELECT id, pg_catalog.left(text, 160) AS text, created_at FROM public.messages
+    WHERE conversation_id = $1 AND ($2::uuid IS NULL OR id < $2)
+      AND author_kind = 'user' AND author_id = $4 AND status = 'complete'
     ORDER BY id DESC LIMIT $3
 """
 _GET_MESSAGE = f"SELECT {_MESSAGE} FROM public.messages WHERE id = $1"
@@ -606,6 +613,21 @@ class PostgresConversationStore:
                 list(also_tasks),
             )
         return [_message(row) for row in reversed(rows)]
+
+    @tenant_query
+    async def sent(
+        self,
+        ctx: TenantContext,
+        conversation_id: UUID,
+        *,
+        before: UUID | None = None,
+        limit: int = 200,
+    ) -> list[SentMessage]:
+        async with self._database.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(
+                _SENT, conversation_id, before, max(1, min(limit, 200)), ctx.user_id
+            )
+        return [SentMessage(**dict(row)) for row in reversed(rows)]
 
     @tenant_query
     async def summaries(

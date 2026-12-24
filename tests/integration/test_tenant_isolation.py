@@ -402,6 +402,7 @@ TENANT_CONVERSATION_QUERIES = {
         "update",
         "post",
         "messages",
+        "sent",
         "mirror",
         "get_message",
         "claim_routing",

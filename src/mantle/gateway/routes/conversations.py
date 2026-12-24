@@ -123,6 +123,14 @@ class MessageReply(BaseModel):
     """The account that person or bot belongs to."""
 
 
+class SentMessageReply(BaseModel):
+    """One of your own messages, cut short, to find it again in a long chat (0021 §8)."""
+
+    id: UUID
+    text: str
+    created_at: datetime
+
+
 class ActivityReply(BaseModel):
     """Work in the chat that the user did not ask for in a message (0015 §5)."""
 
@@ -479,6 +487,32 @@ async def list_messages(
                 if block.get("answered") is None:
                     block["options"] = []
     return replies
+
+
+@router.get(
+    "/v1/conversations/{conversation_id}/sent",
+    response_model=list[SentMessageReply],
+    openapi_extra=_READ,
+    responses=_ERRORS,
+)
+async def list_sent(
+    conversation_id: UUID,
+    response: Response,
+    principal: CurrentPrincipal,
+    stores: Stores,
+    before: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 200,
+) -> list[SentMessageReply]:
+    """Your own messages, oldest first. Browser sessions only, like the activity."""
+    response.headers["Cache-Control"] = "no-store"
+    tenant = principal.tenant()
+    if (
+        principal.kind is not PrincipalKind.SESSION
+        or await stores.store.get(tenant, conversation_id) is None
+    ):
+        _not_found()
+    rows = await stores.store.sent(tenant, conversation_id, before=before, limit=limit)
+    return [SentMessageReply(**asdict(row)) for row in rows]
 
 
 @router.get(

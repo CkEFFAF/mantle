@@ -117,22 +117,24 @@ export function mountChat(host) {
         const at = button.dataset.at, b = at === undefined ? files.get(room())?.[+button.dataset.i]?.block : find(button.closest('[data-m]').dataset.m)?.raw.content[+at];
         await needCards(); return void cards?.open(b);
       }
+      if (what === 'change') { await needOwn(); return mine?.change(button.dataset.id) }
       if (what === 'unfile') { files.get(room())?.splice(+button.dataset.i, 1); return extras() }
       if (what === 'reply') return reply(button.dataset.id);
       if (what === 'copy') { await navigator.clipboard.writeText(find(button.dataset.id)?.text || ''); return toast('已复制') }
       if (what === 'redact') {
         if (!confirm('撤回这条消息？群里所有人都不再看到内容。')) return;
         await API.req('DELETE', '/v1/messages/' + button.dataset.id);
+        const gone = LIVE.older[id]?.find(o => o.id === button.dataset.id);
+        if (gone) amend(id, { ...gone, status: 'redacted', content: [] });
         return void loadMessages(S.ws, cidNow());
       }
       if (what === 'older') {
-        const ws = S.ws, cid = cidNow(), box = document.getElementById('abody'), below = box.scrollHeight - box.scrollTop;
+        const ws = S.ws, cid = cidNow(), box = document.getElementById('abody'), first = box.querySelector('[data-m]'), top = first?.getBoundingClientRect().top;
         button.disabled = true;
-        const rows = await API.get(`/v1/conversations/${id}/messages?limit=40&before=${LIVE.oldest[id]}`);
-        if (!rows.length) { button.replaceWith(Object.assign(document.createElement('small'), { className: 'muted', textContent: '没有更早的消息了' })); return }
-        LIVE.older[id] = [...rows, ...(LIVE.older[id] || [])];
+        if (!await older(id, 40)) { button.replaceWith(Object.assign(document.createElement('small'), { className: 'muted', textContent: '没有更早的消息了' })); return }
         await loadMessages(ws, cid);
-        const now = document.getElementById('abody'); if (now) now.scrollTop = now.scrollHeight - below;
+        // The message that was on top stays where it was.
+        if (first?.isConnected) box.scrollTop += first.getBoundingClientRect().top - top;
         return;
       }
       // An option of a question kept as words: the answer is a reply.
@@ -314,6 +316,17 @@ export function mountChat(host) {
       return hit ? [hit.device_id, hit.path] : home && PATH.test(path) && path[0] !== '~' ? [home, path] : null;
     };
   }
+  // Earlier messages join the chat with the next loadMessages; what changed in them is put right here.
+  async function older(id, limit) {
+    const rows = await API.get(`/v1/conversations/${id}/messages?limit=${limit}&before=${LIVE.oldest[id]}`);
+    if (rows.length) { LIVE.older[id] = [...rows, ...(LIVE.older[id] || [])]; LIVE.oldest[id] = rows[0].id }
+    return rows.length;
+  }
+  function amend(id, row) { for (const kept of [LIVE.older[id], LIVE.latest[id]]) { const at = kept?.findIndex(o => o.id === row.id) ?? -1; if (at >= 0) kept[at] = row } }
+  let mine = null;
+  const needOwn = () => mine || need('own', async () => { mine = (await import('/studio/chat-own.js?v=__OWN_TAG__')).mountOwn({ LIVE, S, API, esc, toast, here, cidNow, rows: () => S.msgs[S.ws]?.[cidNow()], find, redraw: () => renderAsst(), reload: loadMessages, older, amend }) });
+  const editing = id => mine?.editing(id);
+  const linked = () => LIVE.oldest[here()] || S.msgs[S.ws]?.[cidNow()]?.filter(m => m.me).length > 1;
   // Two parts come when a chat first needs them: Markdown, and what waits for the owner (approvals, drafts, notes).
   let markdown = null, asks = null;
   const fetching = new Map();
@@ -380,19 +393,21 @@ export function mountChat(host) {
     // The line of the approval already tells how it was decided.
     if (asks?.asking(parent)?.answered && r.content?.length === 1 && r.content[0].type === 'notice' && /^(Approved|Denied)\b/.test(r.content[0].text)) return '';
     const quote = parent && parent.raw?.status !== 'redacted' ? `<div class="cvre">${esc((parent.me ? '你' : parent.name || BOT[parent.by]?.n || '') + '：' + parent.text.slice(0, 60))}</div>` : '';
-    const link = filesOf(m), body = (r.content || []).map(b => block(m, b, list, link)).join('') + (r.status === 'streaming' ? LIVE.acts?.busy(r) || '<span class="cvdots" role="status" aria-label="正在回复"></span>' : r.status === 'failed' ? '<p class="cvnote bad">回复中断了，可以再问一次。</p>' : '');
-    const tools = r.status === 'complete' && r.author_kind !== 'system' ? `<div class="cvt"><button type="button" data-chat="reply" data-id="${m.id}">回复</button><button type="button" data-chat="copy" data-id="${m.id}">复制</button>${mine ? `<button type="button" data-chat="redact" data-id="${m.id}">撤回</button>` : ''}</div>` : '';
-    if (mine) return `<div class="cvm" data-m="${m.id}"><div class="mine">${quote}${body}</div>${m.sent || ''}${tools}</div>`;
+    const changing = m.me && editing(m.id);
+    const link = filesOf(m), body = (changing ? `<div data-own-slot="${m.id}"></div>` : '') + (r.content || []).filter(b => !changing || b.type !== 'text').map(b => block(m, b, list, link)).join('') + (r.status === 'streaming' ? LIVE.acts?.busy(r) || '<span class="cvdots" role="status" aria-label="正在回复"></span>' : r.status === 'failed' ? '<p class="cvnote bad">回复中断了，可以再问一次。</p>' : '');
+    const tools = r.status === 'complete' && r.author_kind !== 'system' ? `<div class="cvt"><button type="button" data-chat="reply" data-id="${m.id}">回复</button><button type="button" data-chat="copy" data-id="${m.id}">复制</button>${mine && !changing && !r.provenance?.import_job_id ? `<button type="button" data-chat="change" data-id="${m.id}">修改</button>` : ''}${mine ? `<button type="button" data-chat="redact" data-id="${m.id}">撤回</button>` : ''}</div>` : '';
+    const changed = r.edited_at && r.author_kind === 'user' ? `<small class="cvch1" title="${esc(new Date(r.edited_at).toLocaleString('zh-CN'))}">已修改</small>` : '';
+    if (mine) return `<div class="cvm${changing ? ' changing' : ''}" data-m="${m.id}"><div class="mine">${quote}${body}</div>${m.sent || ''}${changed}${tools}</div>`;
     const badge = m.of && r.author_kind === 'bot' ? `<small class="muted">${esc(m.of)} 的 Bot</small>` : '';
     const face = own ? av(own) : r.author_kind === 'system' ? av('g') : r.author_kind === 'bot' ? `<span class="av gray">${LIVE.face()}</span>` : letter(who);
-    return `<div class="msg cvo" data-m="${m.id}">${face}<div class="b"><div class="h"><b>${esc(who)}</b>${badge} ${m.t || ''}</div>${m.why ? LIVE.acts.whyHtml(m.why) : ''}${quote}${body}${tools}</div></div>`;
+    return `<div class="msg cvo" data-m="${m.id}">${face}<div class="b"><div class="h"><b>${esc(who)}</b>${badge} ${m.t || ''} ${changed}</div>${m.why ? LIVE.acts.whyHtml(m.why) : ''}${quote}${body}${tools}</div></div>`;
   }
   function reply(id) { replies.set(here(), id); extras(); input.focus() }
 
   // Composer --------------------------------------------------------------------------------
   Object.assign(LIVE, { chatId: here, toast, reload: () => loadMessages(S.ws, cidNow()) });
   function extras() {
-    tray(); LIVE.acts?.strip();
+    tray(); LIVE.acts?.strip(); if (mine) mine.draw(); else if (linked()) void needOwn();
     let box = document.getElementById('askExtras');
     if (!box) { box = document.createElement('div'); box.id = 'askExtras'; form.prepend(box) }
     count();
@@ -627,5 +642,5 @@ export function mountChat(host) {
   if (code) { sessionStorage.removeItem('mantle.join'); join(code) }
   void tick();
   const quietly = run => (ws, cid) => run(convId(ws, cid)).catch(error => toast(say(error, { 404: '已经不在了，请刷新', 409: '内容刚刚变过，请再试一次' })));
-  return { act, take, needAsks, work: put, create: newRoom, invite, rename: quietly(rename), leave: quietly(leave), message, outgoing, quote, follow, extras, people: () => { paintPeople(); void refreshPeople(false) }, seen: () => { const list = S.msgs[S.ws]?.[cidNow()], last = list?.findLast(m => m.raw)?.raw; if (last && seen) mark(here(), last.created_at) } };
+  return { act, take, hold: () => mine?.hold(), needAsks, work: put, create: newRoom, invite, rename: quietly(rename), leave: quietly(leave), message, outgoing, quote, follow, extras, people: () => { paintPeople(); void refreshPeople(false) }, seen: () => { const list = S.msgs[S.ws]?.[cidNow()], last = list?.findLast(m => m.raw)?.raw; if (last && seen) mark(here(), last.created_at) } };
 }

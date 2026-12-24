@@ -190,12 +190,29 @@ function msgHtml(m){
   if(m.me) return `<div class="mine">${esc(m.text)}</div>`;
   return `<div class="msg">${av(m.by)}<div class="b"><div class="h"><b>${esc(m.name || BOT[m.by]?.n || '群聊')}</b>${m.t||''}</div>${m.why?LIVE.acts.whyHtml(m.why):''}<p>${esc(m.text)}</p>${m.card||''}</div></div>`;
 }
-function chatHtml(ws,cid){
+function chatParts(ws,cid){
   const rows=S.msgs[ws][cid];
-  if(rows?.length || !LIVE.uid)return (LIVE.chat && LIVE.oldest[convId(ws,cid)]?'<button class="link small" data-chat="older">更早的消息</button>':'')+(rows||[]).map(msgHtml).join('');
-  if(LIVE.failed[ws+':'+cid])return uiState('error','对话没有加载出来',{action:`<button class="btn sm2" data-act="conv" data-id="${esc(cid)}">重试</button>`});
-  if(!rows)return LIVE.on?uiState('loading','正在读取对话…',{lines:4}):'';
-  return chatBlank(ws,cid);
+  if(rows?.length || !LIVE.uid)return [LIVE.chat && LIVE.oldest[convId(ws,cid)]?'<button class="link small" data-chat="older">更早的消息</button>':'',...(rows||[]).map(msgHtml)];
+  if(LIVE.failed[ws+':'+cid])return [uiState('error','对话没有加载出来',{action:`<button class="btn sm2" data-act="conv" data-id="${esc(cid)}">重试</button>`})];
+  if(!rows)return [LIVE.on?uiState('loading','正在读取对话…',{lines:4}):''];
+  return [chatBlank(ws,cid)];
+}
+// Only what changed is drawn again. A message that reads the same keeps its elements, and with them its place, selection, pictures and icons.
+function chatFill(box,parts){
+  const was=box.parts||[], at=new Map(); let p=0;
+  was.forEach((w,i)=>at.has(w.html)?at.get(w.html).push(i):at.set(w.html,[i]));
+  const drop=to=>{for(;p<to;p++)was[p].nodes.forEach(n=>n.remove())};
+  // A button switched off by a click comes back with the drawing, so such a message is not kept.
+  const good=w=>w.nodes.every(n=>n.parentNode===box&&(w.html.includes('disabled')||!n.disabled&&!n.querySelector?.(':disabled')));
+  box.parts=parts.map(html=>{
+    const i=html&&at.get(html)?.find(i=>i>=p&&good(was[i]));
+    if(i!==undefined&&i!==''){drop(i);p++;return was[i]}
+    const t=document.createElement('template');t.innerHTML=html;
+    const nodes=[...t.content.childNodes], next=was.slice(p).find(w=>w.nodes[0]?.parentNode===box)?.nodes[0]||null;
+    box.insertBefore(t.content,next);
+    return {html,nodes};
+  });
+  drop(was.length);
 }
 // What each of the built-in bots does, and three first things to ask it.
 const SAY={'research-partner':['找方向、读文献、给依据','这个课题最近有哪些新做法？','帮我把现有结果整理成要点','下一步最值得做哪个实验？'],'paper-reader':['解析论文、翻译、标重点','这篇论文的核心创新是什么？','对比最近读的两篇论文','它的实验设置能复现吗？'],
@@ -225,7 +242,18 @@ function taskLanes(){
   const free=(WSB[S.ws]||[]).filter(k=>BOT[k]&&!S.tasks.some(t=>t.by===k));
   return `${running()?'':`<div class="abidle">${ghost('time')}<b>现在没有任务在跑</b></div>`}${free.length?`<div class="group-h">空闲的 Bot</div><ul class="ablanes">${free.map(k=>lane(k)).join('')}</ul>`:''}`;
 }
+// A reader at the end stays there while pictures, styles or the composer change heights. Only scrolling up leaves it.
+const chatSizes=new ResizeObserver(()=>{const b=document.getElementById('abody');if(b?.stick)b.scrollTop=b.scrollHeight});
+function chatStick(box){
+  if(box.stick===undefined){
+    let last=0; box.stick=true;
+    box.addEventListener('scroll',()=>{const y=box.scrollTop;if(box.scrollHeight-y-box.clientHeight<=80)box.stick=true;else if(y<last-1)box.stick=false;last=y},{passive:true});
+  }
+  chatSizes.disconnect(); [box,...[...box.children].slice(-20)].forEach(e=>chatSizes.observe(e));
+}
 function renderAsst(){
+  if (LIVE.composing?.isConnected) return;
+  const held=LIVE.chat?.hold();
   if (LIVE.on) syncDraftRoom();
   const a=document.getElementById('asst'); a.classList.toggle('closed',!S.asst);
   const inner=document.getElementById('asstInner'), comp=document.getElementById('composer'), sugs=document.getElementById('sugs');
@@ -242,26 +270,30 @@ function renderAsst(){
   const group=LIVE.on && (cid==='g' || !!LIVE.rooms[cid]);
   if(S.atab==='people' && !group) S.atab='chat';
   const old=document.getElementById('abody'), room=S.ws+cid;
-  const stay=old?.dataset.room===room && old.scrollHeight-old.scrollTop-old.clientHeight>80 ? old.scrollTop : null;
+  const stay=old?.dataset.room===room && old.stick===false ? old.scrollTop : null;
   let body='';
   if(S.atab==='people') body=`<div class="abody scroll" data-people>${uiState('loading','正在读取成员…',{lines:4})}</div>`;
   else if(S.atab==='chat'){
     body=`${LIVE.on?'':`<div class="ctx">助手能看到<span>${CTX[S.ws]}<button aria-label="不再共享这项内容" data-act="toast" data-msg="已停止共享当前内容">×</button></span></div>`}
-      <div class="abody scroll" id="abody">${chatHtml(S.ws,cid)}</div>`;
+      <div class="abody scroll" id="abody"></div>`;
   } else if(S.atab==='pending'){
     body=`<div class="abody scroll">${S.pending.length?LIVE.pendHtml(S.pending):pendBlank()}</div>`;
   } else {
     body=`<div class="abody scroll">${LIVE.taskItems?.()||''}${LIVE.on?taskLanes():''}</div>`;
   }
-  inner.innerHTML=`<div class="asst-head">${av(cid)}<div class="who"><b>${esc(c.name)}</b><span>${esc(c.st)}<i data-quota-of="${esc(cid)}">${resourceView?.badge(cid)||''}</i></span></div>
+  const head=`<div class="asst-head">${av(cid)}<div class="who"><b>${esc(c.name)}</b><span>${esc(c.st)}<i data-quota-of="${esc(cid)}">${resourceView?.badge(cid)||''}</i></span></div>
       <div class="atabs" role="tablist">${t('chat','对话','chat')}${group?t('people','成员','users','<span class="cnt" data-people-count></span>'):''}${t('pending','待处理','bell',pendCount()?`<span class="badge">${pendCount()}</span>`:'')}${t('tasks','进行中','clock',running()?`<span class="cnt">${running()}</span>`:'')}</div>
-      <button class="iconbtn sm" data-act="asst" aria-label="收起助手" title="收起">${ic('right',16)}</button></div>${body}`;
+      <button class="iconbtn sm" data-act="asst" aria-label="收起助手" title="收起">${ic('right',16)}</button></div>`;
+  const same=LIVE.on&&S.atab==='chat'&&old?.dataset.room===room&&old.parentNode===inner&&!inner.querySelector('.ctx');
+  if(same){const t=document.createElement('template');t.innerHTML=head;inner.querySelector('.asst-head').replaceWith(t.content)}
+  else inner.innerHTML=head+body;
+  if(S.atab==='chat') chatFill(document.getElementById('abody'),chatParts(S.ws,cid));
   comp.hidden = S.atab!=='chat'; sugs.hidden = S.atab!=='chat' || !!inner.querySelector('.ablank');
   sugs.innerHTML = (LIVE.starters?.[cid]?.map(esc) || SUGS[S.ws]).map(s=>`<button data-act="sug">${s}</button>`).join('');
   document.getElementById('ask').placeholder = cid==='g' || LIVE.rooms[cid] ? '@ 某个 Bot，或直接发言' : `问${c.name}`;
   const at=comp.querySelector('[data-icon=at]'); if(at) at.title=LIVE.on&&!group?'@ 设备':'@ Bot 或设备';
-  const ab=document.getElementById('abody'); if(ab) {ab.dataset.room=room;ab.scrollTop=stay ?? ab.scrollHeight}
-  if(LIVE.chat){LIVE.chat.follow();LIVE.chat.extras();if(S.atab==='people')LIVE.chat.people();else if(S.atab==='chat')LIVE.chat.seen()}
+  const ab=document.getElementById('abody'); if(ab) {ab.dataset.room=room;chatStick(ab);if(stay!==null)ab.stick=false;if(!same||stay===null) ab.scrollTop=stay ?? ab.scrollHeight}
+  if(LIVE.chat){LIVE.chat.follow();LIVE.chat.extras();held?.();if(S.atab==='people')LIVE.chat.people();else if(S.atab==='chat')LIVE.chat.seen()}
   else if(S.atab==='people') chatView().catch(()=>{const box=document.querySelector('[data-people]');if(box)box.innerHTML=uiState('error','成员没有加载出来',{action:'<button class="btn sm2" data-act="atab" data-t="people">重试</button>'})});
 }
 

@@ -4,7 +4,7 @@
  * 工作面名单来自 /v1/workspaces。项目授权另行判断，不在客户端从项目路径推断成员。
  * 群聊仅使用服务端为当前名单匹配的项目群。
  */
-const LIVE = { on: false, spaces: null, chat: null, rooms: {}, older: {}, oldest: {}, acts: null, invites: 0, hub: {}, uid: null, me: null, csrf: null, bots: [], keyOf: {}, idOf: {}, scope: {}, group: {}, direct: {}, loaded: {}, failed: {}, polling: null };
+const LIVE = { on: false, spaces: null, chat: null, rooms: {}, older: {}, latest: {}, oldest: {}, acts: null, invites: 0, hub: {}, uid: null, me: null, csrf: null, bots: [], keyOf: {}, idOf: {}, scope: {}, group: {}, direct: {}, loaded: {}, failed: {}, polling: null };
 S.pending = []; S.tasks = [];
 const API = {
   async session() {
@@ -157,6 +157,12 @@ async function loadMessages(ws, cid) {
   if (!id) { S.msgs[ws][cid] = S.msgs[ws][cid] || []; if (S.ws === ws) renderAsst(); return }
   let [rows, extra] = await Promise.all([API.get('/v1/conversations/' + id + '/messages?limit=40').catch(() => null),
     actsView().then(v => v?.load(id))]);
+  if (rows?.length && LIVE.older[id]) {
+    // Newer messages push the first of the latest page out of it: they join the older ones, or there would be a hole.
+    const last = LIVE.latest[id] || [];
+    if (last.length) LIVE.older[id] = [...LIVE.older[id].filter(o => o.id < last[0].id), ...last.filter(o => o.id < rows[0].id)];
+  }
+  if (rows) LIVE.latest[id] = rows;
   if (rows?.length && LIVE.older[id]) rows = [...LIVE.older[id].filter(o => o.id < rows[0].id), ...rows];
   if (!WS[ws]?.convs.some(c => c.id === cid) || workspaceRoom(ws,cid)!==room || id!==convId(ws,cid)) return;
   const key = ws + ':' + cid, was = JSON.stringify(S.msgs[ws][cid]) + !!LIVE.failed[key];
@@ -177,7 +183,7 @@ function poll(ws, cid, until) {
   LIVE.polling = setTimeout(tick, 1200);
 }
 const workspaceSending = new Set();
-async function send(ws, cid, text, given) {
+async function send(ws, cid, text, given, extra) {
   let id = convId(ws,cid);
   const room = workspaceRoom(ws,cid), row = LIVE.spaces?.[ws];
   const changed = () => Object.assign(new Error(),{code:'workspace_changed'});
@@ -202,13 +208,13 @@ async function send(ws, cid, text, given) {
     id = LIVE.direct[bot] = conv.id;
   }
   if (room!==workspaceRoom(ws,cid) || id!==convId(ws,cid)) throw changed();
-  const { content=[], done, ...more } = given ? { content:given } : LIVE.chat?.outgoing(id) || {};
+  const { content=[], done, ...more } = given ? { content:given, ...extra } : LIVE.chat?.outgoing(id) || {};
   await API.post('/v1/conversations/' + id + '/messages', { content: [...(text ? [{ type:'text', text }] : []), ...content], ...more });
   done?.();
   if (room===workspaceRoom(ws,cid)) poll(ws,cid,Date.now()+90000);
 }
 
-LIVE.say = async (text, content) => { const ws=S.ws, cid=S.conv[ws]; await send(ws,cid,text,content); void loadMessages(ws,cid) };
+LIVE.say = async (text, content, extra) => { const ws=S.ws, cid=S.conv[ws]; await send(ws,cid,text,content,extra); void loadMessages(ws,cid) };
 // 接管原型的发送与待处理操作（文档捕获阶段先于原型的监听器）。
 document.addEventListener('submit', e => {
   if (!LIVE.on || e.target.id !== 'composer') return;

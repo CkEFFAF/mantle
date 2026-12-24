@@ -24,7 +24,7 @@
 
 ## 3. 接口
 
-HTTP：`/v1/conversations`（列表、创建、修改、归档）、`GET /v1/conversations/{id}/messages?before=&limit=`、`POST /v1/conversations/{id}/messages`（幂等键必需）、`PATCH /v1/messages/{id}`（编辑自己的用户消息，生成新版本，已触发的运行不回滚）、`POST /v1/messages/{id}/pin`、`GET /v1/search?q=&kind=messages`。
+HTTP：`/v1/conversations`（列表、创建、修改、归档）、`GET /v1/conversations/{id}/messages?before=&limit=`、`GET /v1/conversations/{id}/sent?before=&limit=`（自己的消息摘要，0021 §8）、`POST /v1/conversations/{id}/messages`（幂等键必需）、`PATCH /v1/messages/{id}`（编辑自己的用户消息，生成新版本，已触发的运行不回滚）、`POST /v1/messages/{id}/pin`、`GET /v1/search?q=&kind=messages`。
 
 WebSocket 频道 `conversation:<id>` 使用和消息读取相同的权限检查。`message.created`、`message.delta`、`message.completed`、`message.updated` 使用可重放的事件游标。增量事件只存消息 ID 和字符区间，网关在授权后读取消息文本并填入 `data.delta`。`typing` 与 `presence` 随 M4 上线。
 

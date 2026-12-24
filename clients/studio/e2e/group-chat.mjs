@@ -93,6 +93,7 @@ try {
       draft.status = path.endsWith('/apply') ? 'accepted' : 'rejected'
       return reply(path.endsWith('/apply') ? { candidate: draft, applied: { doc_id: id(500), code: 'D-07' } } : draft)
     }
+    if (kind === 'messages' && verb === 'PATCH') { const m = messages[group].find(m => m.id === key); Object.assign(m, { content: body.content, edited_at: at(30) }); return reply(m) }
     if (kind === 'runs') { work[group] = []; return route.fulfill({ status: 202 }) }
     if (kind === 'messages' && part === 'choose') { const block = messages[group].find(m => m.id === key).content[0]; block.answered = body.option_id }
     if (kind === 'conversations' && part === 'messages') { const made = say(next++, 'user', me, body.content, { reply_to: body.reply_to ?? null }); (messages[key] ||= []).push(made); return reply(made, 201) }
@@ -379,6 +380,35 @@ try {
   await page.keyboard.press('Escape')
   await win.waitFor({ state: 'detached' })
   assert.deepEqual(writes.at(-1).body, { content: [{ type: 'code', language: '数据.csv', text: 'a,b\n1,2' }] })
+  // Changing one of my messages: the words wait through a redraw; saving changes it in place, sending again is a new message.
+  const first = asst.locator(`[data-m="${id(201)}"]`)
+  await first.hover()
+  await first.getByRole('button', { name: '修改' }).click()
+  const area = first.getByRole('textbox', { name: '修改消息' })
+  assert.equal(await area.inputValue(), '先看第三节')
+  assert.equal(await first.getByRole('button', { name: '保存' }).isDisabled(), true)
+  await area.pressSequentially('和第四节')
+  messages[group].push(say(14, 'user', bob, '又来一条', { author_name: 'bob', author_of: 'bob' }))
+  const arrive = () => page.evaluate(ch => sockets.at(-1).onmessage({ data: JSON.stringify({ ch, type: 'message.created' }) }), 'conversation:' + group)
+  await arrive()
+  await asst.getByText('又来一条').waitFor()
+  assert.equal(await area.inputValue(), '先看第三节和第四节')
+  assert.ok(await area.evaluate(a => a === document.activeElement && a.selectionStart === a.value.length), 'typing goes on after a redraw')
+  await shot('change')
+  await area.press('Escape')
+  await area.waitFor({ state: 'detached' })
+  assert.equal(await first.locator('.mine').innerText(), '先看第三节')
+  await first.getByRole('button', { name: '修改' }).click()
+  await area.fill('先看第四节')
+  await first.getByRole('button', { name: '保存' }).click()
+  await first.getByText('已修改').waitFor()
+  assert.deepEqual(writes.at(-1), { verb: 'PATCH', path: '/v1/messages/' + id(201), body: { content: [{ type: 'text', text: '先看第四节' }] } })
+  await first.getByRole('button', { name: '修改' }).click()
+  await area.fill('先看第五节')
+  await area.press('Control+Enter')
+  await asst.locator('.mine', { hasText: '先看第五节' }).waitFor()
+  assert.deepEqual(writes.at(-1), { verb: 'POST', path: `/v1/conversations/${group}/messages`, body: { content: [{ type: 'text', text: '先看第五节' }] } })
+  assert.equal(await first.locator('.mine').innerText(), '先看第四节')
   // Files of the library: name, type and size on the card, pictures drawn, and a plain word when it cannot be opened.
   const downloads = []
   page.on('download', d => downloads.push(d.suggestedFilename()))

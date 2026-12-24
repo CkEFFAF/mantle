@@ -24,6 +24,7 @@ from .conversations_protocol import (
     Message,
     MessageDraft,
     MessageNotFound,
+    SentMessage,
     Summary,
     SummaryBatch,
     SummaryTarget,
@@ -342,6 +343,31 @@ class InMemoryConversationStore:
             key=lambda m: m.id,
         )
         return found[-max(1, min(limit, 200)) :]
+
+    async def sent(
+        self,
+        ctx: TenantContext,
+        conversation_id: UUID,
+        *,
+        before: UUID | None = None,
+        limit: int = 200,
+    ) -> list[SentMessage]:
+        found = sorted(
+            (
+                m
+                for owner, m in self._messages.values()
+                if owner == ctx.user_id
+                and m.conversation_id == conversation_id
+                and (before is None or m.id < before)
+                and m.author_kind == "user"
+                and m.author_id == ctx.user_id
+                and m.status == "complete"
+            ),
+            key=lambda m: m.id,
+        )
+        return [
+            SentMessage(m.id, m.text[:160], m.created_at) for m in found[-max(1, min(limit, 200)) :]
+        ]
 
     def _conversation_messages(self, ctx: TenantContext, conversation_id: UUID) -> list[Message]:
         return [

@@ -242,6 +242,7 @@ def main() -> None:
                 ("chat-asks.js", "__ASKS_TAG__"),
                 ("chat-files.js", "__CHAT_FILES_TAG__"),
                 ("chat-markdown.js", "__CHAT_MD_TAG__"),
+                ("chat-own.js", "__OWN_TAG__"),
             ):
                 piece = (ROOT / "src" / part).read_text(encoding="utf-8")
                 piece = lean(piece.replace("/*@MARKDOWN@*/", markdown).replace("__KATEX__", KATEX))
