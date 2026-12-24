@@ -142,13 +142,13 @@ def _evaluate(bot: Bot, action: ActionRequest, now: datetime, mode: Policy) -> D
         if best is None or rank > best:
             winner, best = index, rank
     selected = mode.rules[winner] if winner is not None else None
-    if category == "device.admin" and selected is None:
-        # Administrator rights are the owner's to give, one bot and device at a time. No preset
-        # includes them, not even full trust (0011 §1.4).
-        return Decision("deny", "admin_off")
     reason = "preset"
     verdict: Verdict = "allow"
-    if selected:
+    if category == "device.admin" and selected is None:
+        # Administrator rights are the owner's to give, one bot and device at a time. No preset
+        # includes them, not even full trust: the owner is asked, as a phone does (0011 §1.4).
+        verdict, reason = "ask", "admin_unset"
+    elif selected:
         verdict, reason = selected.decision, "rule"
     elif mode.preset == "ask_every_time" or (
         mode.preset not in ("autopilot_within_limits", "full_trust") and category in ASK
@@ -191,7 +191,7 @@ def _evaluate(bot: Bot, action: ActionRequest, now: datetime, mode: Policy) -> D
     # Even a winning class-wide allow or an autopilot preset cannot release this lock.
     if action.action in LOCKED_ACTIONS:
         return Decision("ask", "locked_action", winner)
-    if mode.preset == "full_trust" and selected is None:
+    if mode.preset == "full_trust" and selected is None and verdict != "ask":
         # The owner chose not to be asked about anything (0011 §1.3). Their own rules, the
         # limits above and the locked research actions still hold.
         return Decision("allow", "full_trust")

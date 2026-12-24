@@ -165,3 +165,15 @@ async def test_full_trust_keeps_rules_and_the_version(stores: Stores) -> None:
     assert back.permission_mode == {"preset": "ask_for_risky", "rules": rules}
     changes = await stores.events.list(ALICE, types={"bot.updated"})
     assert len(changes) == 3
+    # "Always allow" on a request for administrator rights writes the same rule as Settings.
+    laptop, other = UUID(int=3031), UUID(int=3032)
+    right = {"class": "device.admin", "device": str(laptop), "decision": "allow"}
+    with pytest.raises(BotNotFound):
+        await stores.bots.allow_admin(BOB, made.id, laptop, now)
+    asks = [{**right, "decision": "ask"}, {**right, "device": str(other), "decision": "deny"}]
+    changed = BotChanges(permission_mode={"preset": "full_trust", "rules": [*rules, *asks]})
+    made = await stores.bots.update(ALICE, made.id, changed, None, now)
+    for _ in range(2):
+        given = await stores.bots.allow_admin(ALICE, made.id, laptop, now)
+        assert given.permission_mode == {"preset": "full_trust", "rules": [*rules, asks[1], right]}
+        assert given.version == made.version

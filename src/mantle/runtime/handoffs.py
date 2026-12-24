@@ -19,6 +19,7 @@ from mantle.substrate.handoff_documents_protocol import (
     HandoffDocumentStore,
 )
 from mantle.substrate.protocol import UnitOfWork
+from mantle.substrate.run_limits_protocol import RANGES, RunLimits, RunLimitStore
 from mantle.substrate.tasks_protocol import (
     CONTINUES,
     HANDOFF_REPLY_SOURCE,
@@ -47,8 +48,6 @@ from .tools import HANDOFF, HANDOFF_READ, Tool, ToolContext, ToolError, ToolResu
 
 type RunTransaction = Callable[[TenantContext], AbstractAsyncContextManager[UnitOfWork]]
 
-MAX_PER_CHAIN = 12
-"""Handoffs that may follow from one user message, trigger or reminder."""
 INLINE_CHARS = 1200
 """Longer text travels as a document. Short enough never to be condensed on its way (m13)."""
 _PREVIEW_CHARS = 500
@@ -114,6 +113,7 @@ def build_handoff_tool(
     clock: Clock,
     documents: HandoffDocumentStore,
     transaction: RunTransaction,
+    run_limits: RunLimitStore | None = None,
 ) -> Tool:
     async def hand_off(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         # The task and its documents are saved together or not at all.
@@ -175,7 +175,8 @@ def build_handoff_tool(
             for other in chain
         ):
             return ToolResult(f"{target.name} already has this request.")
-        if len(chain) >= MAX_PER_CHAIN:
+        limits = await run_limits.get(ctx, work=call.work) if run_limits else RunLimits()
+        if len(chain) >= limits.handoffs:
             raise ToolError(
                 "Too many handoffs came from one request. Tell the user where it stands."
             )
@@ -285,7 +286,7 @@ def build_handoff_reader(*, tasks: TaskStore, documents: HandoffDocumentStore) -
     async def reachable(call: ToolContext, task_id: UUID) -> bool:
         """This task's own documents, or those of the work it came from in the same chat."""
         current: Task | None = call.task
-        for _ in range(2 * MAX_PER_CHAIN + 1):
+        for _ in range(2 * RANGES["handoffs"].most + 1):
             if current is None or current.conversation_id != call.task.conversation_id:
                 return False
             if current.id == task_id:
@@ -476,6 +477,7 @@ class HandoffReplies:
         if (
             task.created_by.get("source") != HANDOFF_SOURCE
             or task.status not in ("done", "failed")
+            or task.background  # The task that goes on with it reports back.
             or task.conversation_id is None
         ):
             return False

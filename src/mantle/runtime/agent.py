@@ -26,6 +26,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel, derive, external_text, known_origin, origin
 from mantle.substrate.bots_protocol import Bot, with_style
 from mantle.substrate.context_protocol import RecallSelection
+from mantle.substrate.run_limits_protocol import RANGES, RunLimitStore
 from mantle.substrate.tasks_protocol import (
     Run,
     RunNotFound,
@@ -52,6 +53,7 @@ from .model import (
 )
 from .progress import REMINDER, reminder_due
 from .research_policy import is_research_tool
+from .run_room import shorten
 from .skill_tools import SkillRuntime
 from .tasks import TaskService
 from .tool_permissions import ToolPermissions
@@ -83,11 +85,12 @@ type RefitRunPrompt = Callable[
 
 @dataclass(frozen=True, slots=True)
 class Limits:
-    max_turns: int = 30
+    max_turns: int = RANGES["steps"].default
+    """The owner sets it, like ``same_tool_failures`` (``run_limits_protocol``)."""
     max_tool_calls: int = 8
     result_chars: int = 32_000
     """About 8,000 tokens."""
-    same_tool_failures: int = 3
+    same_tool_failures: int = RANGES["tool_failures"].default
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +131,10 @@ class RunPromptUnavailable(ValueError):
     """The requested run cannot be fitted to its model or its source is unavailable."""
 
 
+class RunTooLong(RunPromptUnavailable):
+    """The run's own steps no longer fit beside its context. Fewer of them would."""
+
+
 type PrepareRunPrompt = Callable[[RunHandle, str, tuple[ToolDef, ...]], Awaitable[RunPrompt]]
 
 
@@ -137,6 +144,10 @@ _GO_ON = (
     "stopped, mid-word if need be. Do not repeat anything or mention the interruption."
 )
 _ANSWER = "Your thinking used the whole output limit. Think briefly and write the answer now."
+_LAST_TURN = (
+    "This is your last step in this run and tools no longer work. Write the user, in their "
+    "language: what you did and its result, what is left, and that replying 「继续」 goes on."
+)
 _UNFINISHED = "\n\n（回答太长，先写到这里。回复「继续」我接着写。）"
 
 
@@ -253,6 +264,8 @@ _NOT_RUN = "Not run: the user said something first. Decide again with their mess
 _DID = {
     "device.write": "写文件",
     "device.run": "运行命令",
+    "device.job": "看后台命令",
+    "device.sdk": "检查实验 SDK",
     "device.read": "读文件",
     "device.ls": "查看文件夹",
     "device.copy": "复制文件",
@@ -297,6 +310,7 @@ class AgentRuntime:
         prepare_prompt: PrepareRunPrompt | None = None,
         check_recall: Callable[[ToolContext, RecallSelection], Awaitable[bool]] | None = None,
         limits: Limits | None = None,
+        run_limits: RunLimitStore | None = None,
         permissions: ToolPermissions | None = None,
         read_external: ReadExternal | None = None,
         skills: SkillRuntime | None = None,
@@ -317,6 +331,7 @@ class AgentRuntime:
         self._prepare_prompt = prepare_prompt
         self._check_recall = check_recall
         self._limits = limits or Limits()
+        self._run_limits = run_limits
         self._cancelled: set[UUID] = set()
 
     def cancel(self, run_id: UUID) -> None:
@@ -557,6 +572,11 @@ class AgentRuntime:
     async def _execute(self, handle: RunHandle) -> AsyncGenerator[RunEvent, None]:
         ctx, bot, task, run = handle.tenant, handle.bot, handle.task, handle.run
         limits = self._limits
+        if self._run_limits is not None:
+            chosen = await self._run_limits.get(ctx)
+            limits = replace(
+                limits, max_turns=chosen.steps, same_tool_failures=chosen.tool_failures
+            )
         if connector_in_progress(run) or "acp_connector" in run.checkpoint:
             raise _connector_stop()
         connectors: dict[str, NativeConnector] = {}
@@ -799,12 +819,23 @@ class AgentRuntime:
             if "tasks.update" in tools and reminder_due(progress, run.started_at, reminded, now):
                 reminded = now
                 messages.append(Message("user", REMINDER, trust="internal"))
+            last = 0 < turn == limits.max_turns - 1
+            if last:
+                messages.append(Message("user", _LAST_TURN, trust="internal"))
             turn_refs = tuple(sorted(tainted))
             trust: TrustLevel = "untrusted" if turn_refs else "internal"
             outgoing = tuple(messages)
             if refit is not None:
                 try:
-                    outgoing = await refit(previous_tools, tuple(messages[prefix_count:]))
+                    while True:
+                        try:
+                            outgoing = await refit(previous_tools, tuple(messages[prefix_count:]))
+                            break
+                        except RunTooLong:
+                            shorter = shorten(messages[prefix_count:])
+                            if shorter is None:
+                                raise
+                            messages[prefix_count:] = shorter
                 except RunPromptUnavailable:
                     yield RunEvent(
                         "error",
@@ -983,6 +1014,8 @@ class AgentRuntime:
                 await self._end(handle, Transition("done", summary=text[:4000] or None))
                 yield RunEvent("done", data={"status": "done"})
                 return
+            if last:
+                break
             for index, ref in enumerate(calls):
                 await _verify_connectors(used)
                 external = ref.name.startswith(CONNECTOR_PREFIX)

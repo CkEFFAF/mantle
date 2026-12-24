@@ -10,6 +10,12 @@ from pydantic import JsonValue
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.substrate.agents_protocol import AgentMissing, AgentStore
+from mantle.substrate.background_protocol import (
+    MAX_LABEL,
+    BackgroundCommand,
+    BackgroundMissing,
+    BackgroundStore,
+)
 from mantle.substrate.device_access_protocol import (
     OP_CLASSES,
     AccessNotFound,
@@ -23,6 +29,7 @@ from mantle.substrate.device_access_protocol import (
 from mantle.substrate.device_notes_protocol import DeviceNoteStore
 
 from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
+from .background import BACKGROUND, STARTED, build_job_tool
 from .device_notes import Facts, allowed, build_note_tools, find_device
 from .file_changes import changed_file, changed_files
 from .protocol import DeviceBridge as DeviceBridge
@@ -30,6 +37,7 @@ from .protocol import DeviceOffline as DeviceOffline
 from .protocol import DeviceView as DeviceView
 from .protocol import InvokeOutcome as InvokeOutcome
 from .protocol import LogSink as LogSink
+from .sdk_access import build_sdk_tool
 from .tool_permissions import ADMIN_OFF, Check, ToolPermissions
 from .tools import Tool, ToolContext, ToolError, ToolResult
 from .transfer import CheckedBridge, TransferFailed, copy_path
@@ -44,6 +52,8 @@ WHOLE_CHUNK, MAX_WHOLE = 512 * 1024, 4 * 1024 * 1024
 def describe(op: str, args: Mapping[str, JsonValue]) -> str:
     if op == "shell.exec":
         how = "run as administrator" if args.get("admin") is True else "run"
+        if args.get("background") is True:
+            how += " in the background"
         return f"{how} `{args.get('command')}` in {args.get('cwd')}"
     if op == "files.write":
         return f"write {args.get('path')}"
@@ -63,6 +73,7 @@ def build_device_tools(
     before_effect: Callable[[ToolContext, UUID, str], Awaitable[None]] | None = None,
     notes: DeviceNoteStore | None = None,
     facts: Facts | None = None,
+    background: BackgroundStore | None = None,
 ) -> list[Tool]:
     async def find(call: ToolContext, raw: JsonValue) -> DeviceView:
         return await find_device(bridge, call, raw)
@@ -133,8 +144,10 @@ def build_device_tools(
         path_arg: str,
         args: dict[str, JsonValue],
         timeout_s: float,
+        prepare: Callable[[str], Awaitable[dict[str, JsonValue]]] | None = None,
     ) -> ToolResult | InvokeOutcome:
-        """Invoke when a grant covers the call; otherwise ask the owner to approve it."""
+        """Invoke when a grant covers the call; otherwise ask the owner to approve it.
+        ``prepare`` runs once nothing stands in the way and adds what only the device needs."""
         path = checked(args.get(path_arg))
         args = {**args, path_arg: path}
         op_class = OP_CLASSES[op]
@@ -191,6 +204,8 @@ def build_device_tools(
                     )
                 except AgentMissing:
                     raise ToolError("Agent session is no longer active") from None
+            if prepare is not None:
+                args = {**args, **await prepare(path)}
             if args.get("whole"):
                 return await whole(call, device, path, root, timeout_s)
             outcome = await bridge.invoke(
@@ -267,7 +282,7 @@ def build_device_tools(
             return ""
         return {
             "allow": "; administrator: allowed, pass admin=true to device.run",
-            "ask": "; administrator: the owner is asked each time, pass admin=true to device.run",
+            "ask": "; administrator: pass admin=true to device.run and the owner is asked",
             "deny": "; administrator: not allowed by the owner",
         }[permissions.admin(call, device.id)]
 
@@ -368,6 +383,8 @@ def build_device_tools(
                     "administrator there"
                 )
             request["admin"] = True
+        if args.get("background") is True:
+            return await leave_running(call, device, args, request)
         outcome = await gated(call, device, "shell.exec", "cwd", request, timeout + 30)
         if isinstance(outcome, ToolResult):
             return outcome
@@ -384,6 +401,64 @@ def build_device_tools(
             summary,
             ok=data.get("exit_code") == 0,
             trust="untrusted",
+            references=(f"device:{device.id}",),
+        )
+
+    async def leave_running(
+        call: ToolContext,
+        device: DeviceView,
+        args: Mapping[str, JsonValue],
+        request: dict[str, JsonValue],
+    ) -> ToolResult:
+        if background is None or call.task.conversation_id is None:
+            raise ToolError("A background command needs a chat to wake you in")
+        if BACKGROUND not in device.features:
+            raise ToolError(
+                f"The Mantle client on {device.name} must be updated before it can keep a command "
+                "running for you"
+            )
+        command = str(args["command"])
+        label = " ".join(str(args.get("label") or command).split())[:MAX_LABEL]
+        minutes = args.get("expected_minutes")
+        key = ids()
+
+        async def prepare(cwd: str) -> dict[str, JsonValue]:
+            # On record before the device starts it, so an answer that gets lost loses nothing.
+            try:
+                await background.start(
+                    call.tenant,
+                    BackgroundCommand(
+                        key,
+                        device.id,
+                        call.bot.id,
+                        call.task.id,
+                        call.task.conversation_id,
+                        call.task.scope_id,
+                        label,
+                        command,
+                        cwd,
+                        clock.now(),
+                        admin=request.get("admin") is True,
+                        expected_s=round(60 * minutes)
+                        if isinstance(minutes, int | float) and minutes > 0
+                        else None,
+                    ),
+                )
+            except BackgroundMissing:
+                raise ToolError("No such device") from None
+            return {"job_id": str(key)}
+
+        request = {k: v for k, v in request.items() if k != "timeout_s"}
+        request["background"] = True
+        outcome = await gated(call, device, "shell.exec", "cwd", request, 60, prepare)
+        if isinstance(outcome, ToolResult):
+            return outcome
+        if not outcome.ok:
+            if outcome.error_code != "timeout":
+                await background.abandon(call.tenant, key)
+            raise failed(outcome)
+        return ToolResult(
+            f"Started on {device.name} as {key}. {STARTED}",
             references=(f"device:{device.id}",),
         )
 
@@ -568,8 +643,12 @@ def build_device_tools(
         Tool(
             "device.run",
             "Run a shell command in a folder on a device and get its exit code and output tail. "
-            "With admin=true all of it runs as root, on devices where the owner allows you that; "
-            "use it only for what needs it. sudo inside an ordinary command does not work.",
+            "With admin=true all of it runs as root. The owner is asked unless they already decided, "
+            "so just try it when something needs it, and only then. sudo inside an ordinary command does not work. Whatever "
+            "may take more than a few minutes (training, inference, evaluation, big downloads or "
+            "builds) runs with background=true: the call returns at once, the command is not "
+            "bound by timeout_s, and you are woken here when it ends. Do not use nohup or & for "
+            "that, since nobody is told when such a command ends.",
             {
                 "type": "object",
                 "properties": {
@@ -578,6 +657,19 @@ def build_device_tools(
                     "cwd": path_arg,
                     "timeout_s": {"type": "number", "minimum": 1, "maximum": 86400},
                     "admin": {"type": "boolean"},
+                    "background": {"type": "boolean"},
+                    "label": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": MAX_LABEL,
+                        "description": "With background: what runs, in the user's language",
+                    },
+                    "expected_minutes": {
+                        "type": "number",
+                        "minimum": 0.5,
+                        "maximum": 43_200,
+                        "description": "With background: how long you expect it to take",
+                    },
                 },
                 "required": ["device", "command", "cwd"],
                 "additionalProperties": False,
@@ -627,6 +719,8 @@ def build_device_tools(
             resolves_device=permissions is not None,
             timeout_s=3_700,
         ),
+        *((build_sdk_tool(bridge=bridge, permissions=permissions),) if permissions else ()),
+        *((build_job_tool(bridge=bridge, store=background, clock=clock),) if background else ()),
         *(
             build_note_tools(bridge=bridge, notes=notes, facts=facts, clock=clock, ids=ids)
             if notes and facts

@@ -40,7 +40,9 @@ from mantle.substrate.conversations_protocol import (
     validate_content,
 )
 from mantle.substrate.device_access_protocol import (
+    ADMIN_ACCESS,
     AGENT_PERMISSION,
+    SDK_ACCESS,
     AccessNotFound,
     Approval,
     DeviceAccessStore,
@@ -76,6 +78,7 @@ from .model import ModelCall, ModelCaller
 from .research_context import is_research_project
 from .tasks import TaskService
 from .teamwork import team_note, wants_team
+from .tool_permissions import REFUSED
 
 CONFIDENT = 0.75
 CLASSIFY_TIMEOUT_S = 10.0
@@ -818,7 +821,11 @@ class Supervisor:
                 # An agent's own request is once-only: "always" would widen its folder grant.
                 if item is None or item.op != AGENT_PERMISSION:
                     options.append({"id": APPROVE_ALWAYS, "label": "Always allow in this folder"})
-            elif review.tainted_by:
+            elif review.elevate == ADMIN_ACCESS:
+                options.append({"id": APPROVE_ALWAYS, "label": "Always allow"})
+            elif review.elevate == SDK_ACCESS:
+                options = [{"id": APPROVE_ONCE, "label": "Turn on"}]
+            if review is not None and review.tainted_by:
                 prompt += "\nUntrusted sources: " + ", ".join(review.tainted_by)[:370]
             options.append({"id": DENY, "label": "Deny"})
             blocks = [
@@ -987,20 +994,24 @@ class Supervisor:
         """Record the owner's decision, tell the bot in the chat and resume its task."""
         if self._access is None or decision not in (APPROVE_ONCE, APPROVE_ALWAYS, DENY):
             return None
-        if message_id is not None:
-            original = await self._access.get(ctx, approval_id)
-            if (
-                original is None
-                or original.message_id != message_id
-                or (original.review and decision == APPROVE_ALWAYS)
-            ):
-                return None
+        original = await self._access.get(ctx, approval_id)
+        elevate = original.review.elevate if original and original.review else None
+        # "Always" for administrator rights is this one time and a rule for the times after it.
+        standing = decision == APPROVE_ALWAYS and elevate == ADMIN_ACCESS
+        if elevate == SDK_ACCESS and decision == APPROVE_ALWAYS:
+            return None
+        if message_id is not None and (
+            original is None
+            or original.message_id != message_id
+            or (original.review and decision == APPROVE_ALWAYS and not standing)
+        ):
+            return None
         try:
             decided = await self._access.decide(
                 ctx,
                 approval_id,
                 decision != DENY,
-                decision == APPROVE_ALWAYS,
+                decision == APPROVE_ALWAYS and not standing,
                 self._ids(),
                 self._clock.now(),
                 via_reply=via_reply,
@@ -1008,15 +1019,22 @@ class Supervisor:
             )
         except AccessNotFound:
             return None
-        await self._apply_approval(ctx, decided)
+        if standing:
+            device = UUID(str(decided.review.action["device"])) if decided.review else None
+            if device is not None:
+                await self._bots.allow_admin(ctx, decided.bot_id, device, self._clock.now())
+        await self._apply_approval(ctx, decided, standing=standing)
         return decided
 
-    async def _apply_approval(self, ctx: TenantContext, decided: Approval) -> None:
+    async def _apply_approval(
+        self, ctx: TenantContext, decided: Approval, *, standing: bool = False
+    ) -> None:
+        elevate = decided.review.elevate if decided.review else None
         decision = (
             DENY
             if decided.status != "approved"
             else APPROVE_ALWAYS
-            if decided.remember
+            if decided.remember or standing
             else APPROVE_ONCE
         )
         if decided.message_id is not None and await self._conversations.mark_answered(
@@ -1031,8 +1049,10 @@ class Supervisor:
                 }[decision]
                 if decided.review and decision == APPROVE_ONCE:
                     outcome = "Approved once. Resuming the requested operation."
-                if decided.review and decided.remember:
+                if decided.review and decision == APPROVE_ALWAYS:
                     outcome = "Approved. A rule for this action was saved."
+                if elevate and decision == DENY:
+                    outcome = "Not allowed. The bot goes on without it."
                 if decided.op == AGENT_PERMISSION:
                     outcome = (
                         "Approved once. The agent continues."
@@ -1078,6 +1098,9 @@ class Supervisor:
                     ):
                         return
                 with suppress(TaskConflict, TaskNotFound, RunNotFound):
+                    if elevate and decision == DENY:
+                        await self._go_without(ctx, task)
+                        return
                     if decided.review is not None and decision == DENY:
                         await self._service.move(
                             ctx,
@@ -1098,6 +1121,30 @@ class Supervisor:
                             return
                     await self._service.move(ctx, task.id, Transition("running"), task.version)
                     await self.start_after_route(ctx, RouteDecision("answer", task.bot_id, task.id))
+
+    async def _go_without(self, ctx: TenantContext, task: Task) -> None:
+        """A permission was not given: the bot hears it and does what it can without it."""
+        runs = await self._tasks.runs(ctx, task.id)
+        run = next((run for run in reversed(runs) if run.status == "waiting"), None)
+        if run is None:
+            return
+        done = run.checkpoint.get("completed_tools")
+        await self._tasks.checkpoint(
+            ctx,
+            run.id,
+            {
+                **run.checkpoint,
+                # A local agent reads the first, a built-in bot the second.
+                "mcp_completed": REFUSED,
+                "completed_tools": [
+                    *(done if isinstance(done, list) else [])[-7:],
+                    f"Permission request: {REFUSED}",
+                ],
+            },
+            None,
+        )
+        await self._service.move(ctx, task.id, Transition("running", set_aside=True), task.version)
+        await self.start_after_route(ctx, RouteDecision("answer", task.bot_id, task.id))
 
     # Routing ---------------------------------------------------------------------------
 

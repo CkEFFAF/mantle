@@ -11,7 +11,7 @@ const PRESETS = { view: '只看状态', use: '可以运行任务', full: '完全
 const GRANTS = { pending_confirmation: '等你确认', active: '有效', rejected: '已拒绝', revoking: '正在收回', revoked: '已收回', expired: '已到期' };
 const PERMISSIONS = { 'device.view': '查看', 'files.read': '读文件', 'files.write': '写文件', exec: '运行命令', relay: '中继', 'device.manage': '管理' };
 const NOTES = { software: '软件位置', environment: '环境用法', storage: '数据与磁盘', network: '网络', issue: '已知问题', other: '其他' };
-const ADMIN = [['', '不允许'], ['ask', '每次先问我'], ['allow', '允许']];
+const ADMIN = [['', '需要时问我'], ['allow', '以后都允许'], ['deny', '不允许']];
 const SUDO = 'echo "$(id -un) ALL=(ALL:ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/mantle && sudo chmod 440 /etc/sudoers.d/mantle';
 const TABS = [['info', '概览'], ['files', '文件'], ['able', '能力'], ['notes', '档案'], ['folders', '目录'], ['admin', '管理员'], ['share', '共享'], ['work', '活动']];
 
@@ -283,10 +283,10 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
           API.get(path + '/inventory').catch(() => null)]);
         const held = info?.data?.admin || seen?.data?.system?.admin;
         const say = { root: ['客户端以 root 身份运行', '所有 Bot 在这台设备上的命令都已经是管理员权限，这里关不掉。想由你来控制，请改用普通账号运行客户端。'],
-          sudo: ['可以使用管理员权限', '只有下面允许的 Bot 能用。其他 Bot 的命令里写了 sudo 也不会生效。'],
+          sudo: ['可以使用管理员权限', '选「需要时问我」的 Bot 用到时会弹出请求，你点了才执行。命令里自己写 sudo 不会生效。'],
           none: ['这台设备还没有开通', '在设备上用运行客户端的账号执行一次下面的命令，再回来点「重新检查」。它让这个账号不输密码就能用 sudo。'],
           unsupported: ['这种系统暂不支持', '目前只支持 Linux 设备。'] }[held] || ['还不知道能不能用', row.status === 'online' ? '请先在「概览」里更新客户端。' : '设备不在线，连上后再看。'];
-        const right = b => (b.permission_mode?.rules || []).find(r => r.class === 'device.admin' && r.device === row.id && r.scope == null)?.decision || '';
+        const right = b => (b.permission_mode?.rules || []).find(r => r.class === 'device.admin' && r.device === row.id && r.scope == null)?.decision.replace('ask', '') || '';
         const usable = rows.filter(b => right(b) || !(b.allowed_devices || []).length || b.allowed_devices.includes(row.id) || b.home_device === row.id)
           .sort((a, b) => !!right(b) - !!right(a) || a.name.localeCompare(b.name, 'zh-CN'));
         return `<h4>${say[0]}</h4>${none(say[1])}` +
@@ -323,7 +323,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
           if (decision) rules.push({ class: 'device.admin', device: row.id, decision });
           return API.patch(bot, { version: now.version, permission_mode: { ...mode, rules } });
         }, { 409: '这个 Bot 刚被改过，请再选一次。' });
-        if (done) toast(decision === 'allow' ? '已允许' : decision ? '以后每次先问你' : '已收回');
+        if (done) toast(decision === 'allow' ? '已允许' : decision ? '不再允许' : '用到时会先问你');
         if (ui.alive() && ui.tab === 'admin') void ui.load();
         return;
       }

@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
+from mantle.substrate.background_protocol import BACKGROUND_SOURCE
 from mantle.substrate.tasks_protocol import (
     HANDOFF_REPLY_SOURCE,
     HANDOFF_SOURCE,
@@ -20,6 +21,7 @@ type ActivityKind = Literal[
 _SOURCES: dict[str, ActivityKind] = {
     "research.reminder": "reminder",
     "research.run.report": "event",
+    BACKGROUND_SOURCE: "event",
     HANDOFF_SOURCE: "handoff",
     HANDOFF_REPLY_SOURCE: "handoff_reply",
 }

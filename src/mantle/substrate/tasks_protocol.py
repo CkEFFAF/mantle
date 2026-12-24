@@ -86,7 +86,7 @@ TEAM_STOPPED = "team_stopped"
 """``created_by`` key of a team's first task: the user stopped the whole team."""
 CONTINUES = "continues"
 """``created_by`` key: the finished task a new one follows up, or null for a new topic."""
-MACHINE_PROMPTS = ("research.reminder", "research.run.report")
+MACHINE_PROMPTS = ("research.reminder", "research.run.report", "device.background")
 """Task sources whose chat message the system wrote in the user's name (0016 §2)."""
 HANDOFF_FINISHED = "handoff.finished"
 """Job: wake the bot that handed work over (0015 §4)."""
@@ -120,6 +120,8 @@ class Task:
     has_device_job: bool = False
     trigger_id: UUID | None = None
     workflow_run_id: UUID | None = None
+    background: bool = False
+    """Commands it left running will wake its bot to go on (0011 §4.6)."""
 
     @property
     def untrusted_handoff(self) -> bool:

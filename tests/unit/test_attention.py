@@ -215,6 +215,7 @@ async def test_a_team_is_announced_once_when_the_lead_is_done(whose, status, oth
             created_at=clock.now() + timedelta(seconds=key),
             updated_at=clock.now(),
             created_by=team | made,
+            background=False,
         )
 
     rows = [task(7, lead, status if whose == "lead" else "done", kind="user")]

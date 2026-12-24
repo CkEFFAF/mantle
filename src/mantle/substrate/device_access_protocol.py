@@ -31,6 +31,10 @@ EXPIRE_APPROVAL = "approval.expire"
 APPLY_APPROVAL = "approval.apply"
 # A local agent's own permission request during a run (M6-01): decided once, never a grant.
 AGENT_PERMISSION = "agent.permission"
+# What a request for a permission is about, as a phone asks for one (0011 §1.4). It is kept in the
+# review's ``elevate``. A refusal does not end the task: the bot goes on without it.
+ADMIN_ACCESS = "device.admin"
+SDK_ACCESS = "client.sdk"
 OP_CLASSES: dict[str, OpClass] = {
     "files.list": "files.read",
     "files.read": "files.read",
@@ -117,6 +121,11 @@ class Review:
     expires_at: datetime
     tainted_by: tuple[str, ...] = ()
     estimate: JsonObject | None = None
+
+    @property
+    def elevate(self) -> str | None:
+        found = self.action.get("elevate")
+        return found if found in (ADMIN_ACCESS, SDK_ACCESS) else None
 
     def remember(self, mode: JsonObject) -> JsonObject:
         """Add an explicit, narrow rule without replacing a limit or denial."""

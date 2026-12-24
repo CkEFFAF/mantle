@@ -64,7 +64,10 @@ from .wake_protocol import WakeFacts, WakePacket
 
 _TASK = """id, bot_id, scope_id, conversation_id, title, description, status, waiting_on,
       waiting_reason, progress, priority, parent_id, created_by, version, created_at,
-      updated_at, (device_job IS NOT NULL) AS has_device_job, trigger_id, workflow_run_id"""
+      updated_at, (device_job IS NOT NULL) AS has_device_job, trigger_id, workflow_run_id,
+      EXISTS (SELECT 1 FROM public.background_commands AS c
+              WHERE c.owner_id = tasks.owner_id AND c.task_id = tasks.id
+                AND c.told_at IS NULL) AS background"""
 _RUN = """id, task_id, bot_id, attempt, status, lease_epoch, checkpoint, summary, error_code,
       started_at, ended_at, lease_expires_at, tainted_by, device_id"""
 _INSERT = f"""
@@ -236,6 +239,7 @@ def _task(row: asyncpg.Record) -> Task:
         has_device_job=row["has_device_job"],
         trigger_id=row["trigger_id"],
         workflow_run_id=row["workflow_run_id"],
+        background=row["background"],
     )
 
 

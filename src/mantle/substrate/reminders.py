@@ -16,7 +16,6 @@ from .protocol import UnitOfWork
 from .registry import tenant_query
 from .reminders_protocol import (
     REMINDER_TOKENS,
-    WAKE_LIMIT,
     Deliver,
     Reminder,
     ReminderDecision,
@@ -29,6 +28,7 @@ from .research_audit import audit_change
 from .research_candidates import require_research_run
 from .research_candidates_protocol import CandidateNotFound
 from .research_changes import ResearchChanges
+from .run_limits import PostgresRunLimitStore
 from .workspaces import PostgresWorkspaceStore
 
 _BOT = """
@@ -340,7 +340,8 @@ class PostgresReminderStore(ResearchChanges):
                 recent = await conn.fetchval(
                     _WAKES, ctx.user_id, row.scope_id, now - timedelta(hours=24)
                 )
-                if recent >= WAKE_LIMIT or not await PostgresWorkspaceStore(
+                limits = await PostgresRunLimitStore(self._db).get(ctx, work=unit)
+                if recent >= limits.wakes or not await PostgresWorkspaceStore(
                     self._db
                 ).automation_allowed(ctx, row.bot_id, now, work=unit):
                     result = replace(result, status="budget_exceeded")

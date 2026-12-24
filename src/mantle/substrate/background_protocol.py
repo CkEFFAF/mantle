@@ -1,0 +1,133 @@
+"""Commands a bot left running on a device, and what became of them (0011 §4.6)."""
+
+from collections.abc import Collection
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Literal, Protocol
+from uuid import UUID
+
+from mantle.core.tenancy import TenantContext
+
+from .protocol import UnitOfWork
+
+type BackgroundStatus = Literal["running", "done", "failed", "stopped", "lost"]
+type StoppedBy = Literal["user", "bot"]
+BACKGROUND_SOURCE = "device.background"
+"""``created_by`` source of the task that goes on once the commands are over."""
+MAX_LABEL = 120
+MAX_TAIL = 4000
+RECENT = 20
+
+
+class BackgroundMissing(LookupError):
+    """No such command, device or task of this owner."""
+
+
+@dataclass(frozen=True, slots=True)
+class BackgroundCommand:
+    id: UUID
+    device_id: UUID
+    bot_id: UUID
+    task_id: UUID
+    conversation_id: UUID | None
+    scope_id: str | None
+    label: str
+    command: str = field(repr=False)
+    cwd: str = field(repr=False)
+    started_at: datetime
+    admin: bool = False
+    expected_s: int | None = None
+    status: BackgroundStatus = "running"
+    exit_code: int | None = None
+    stopped_by: StoppedBy | None = None
+    log_tail: str | None = field(default=None, repr=False)
+    ended_at: datetime | None = None
+    checked_at: datetime | None = None
+    """When the bot was asked to look because this took much longer than it said."""
+    told_at: datetime | None = None
+    """When the bot heard, or nobody was left to tell."""
+    wake_task_id: UUID | None = None
+
+    @property
+    def due_at(self) -> datetime | None:
+        return None if self.expected_s is None else self.started_at + self.expected
+
+    @property
+    def expected(self) -> timedelta:
+        return timedelta(seconds=self.expected_s or 0)
+
+    def overdue(self, now: datetime) -> bool:
+        """Far beyond what the bot expected, and it has not been asked to look yet."""
+        if self.status != "running" or self.expected_s is None or self.checked_at is not None:
+            return False
+        late = max(2 * self.expected, self.expected + timedelta(minutes=15))
+        return now - self.started_at > late
+
+
+@dataclass(frozen=True, slots=True)
+class Ending:
+    status: BackgroundStatus
+    exit_code: int | None = None
+    log_tail: str | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.status == "running":
+            raise ValueError("A command that runs has not ended")
+
+
+class BackgroundStore(Protocol):
+    async def start(self, ctx: TenantContext, command: BackgroundCommand) -> None:
+        """Written before the device is asked. Raises ``BackgroundMissing``."""
+        ...
+
+    async def abandon(self, ctx: TenantContext, command_id: UUID) -> None:
+        """The device did not start it."""
+        ...
+
+    async def get(self, ctx: TenantContext, command_id: UUID) -> BackgroundCommand | None: ...
+
+    async def of_bot(self, ctx: TenantContext, bot_id: UUID) -> list[BackgroundCommand]:
+        """What runs, then the latest ``RECENT`` that ended."""
+        ...
+
+    async def of_chat(self, ctx: TenantContext, conversation_id: UUID) -> list[BackgroundCommand]:
+        """What runs or has not been told yet, oldest first."""
+        ...
+
+    async def of_project(self, ctx: TenantContext, scope_id: str) -> list[BackgroundCommand]:
+        """What runs, then the latest ``RECENT`` that ended."""
+        ...
+
+    async def open(self, ctx: TenantContext) -> list[BackgroundCommand]:
+        """What runs, and what ended without the bot having heard. Oldest first."""
+        ...
+
+    async def stopping(self, ctx: TenantContext, command_id: UUID, by: StoppedBy) -> None:
+        """Remember who asked, if it still runs. The end itself comes from the device."""
+        ...
+
+    async def finish(
+        self, ctx: TenantContext, command_id: UUID, ending: Ending, now: datetime
+    ) -> BackgroundCommand | None:
+        """The first report counts; ``None`` for a repeated or unknown one."""
+        ...
+
+    async def tell(
+        self,
+        ctx: TenantContext,
+        ids: Collection[UUID],
+        now: datetime,
+        *,
+        wake: UUID | None = None,
+        work: UnitOfWork | None = None,
+    ) -> list[UUID]:
+        """Claim ended commands for one wake-up. Returns those nobody had claimed."""
+        ...
+
+    async def checked(
+        self, ctx: TenantContext, command_id: UUID, now: datetime, *, work: UnitOfWork | None = None
+    ) -> bool:
+        """Claim the one reminder that this takes too long."""
+        ...
+
+    async def wakes(self, ctx: TenantContext, bot_id: UUID, since: datetime) -> int: ...

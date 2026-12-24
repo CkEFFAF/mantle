@@ -1,0 +1,156 @@
+/* ---------- 后台命令与权限请求（0011 §1.4、§4.6） ----------
+ * Bot 放在设备上跑的命令：对话的「正在做」里一行、实验队列里一行，点开是自己的小窗口，有日志和停止。
+ * Bot 缺管理员权限或实验 SDK 时，像手机一样弹出请求；当前对话的输入框上方已经有同一张卡时不重复弹。
+ * 构建时并进 chat-activity.js。数据来自 /v1/background，由服务端记录，关掉页面不影响命令。
+ */
+const JOBS_CSS = `
+#askWork .bgj{flex:none;display:inline-flex;color:var(--accent)} #askWork [data-job] p{cursor:pointer}
+#mjob{position:fixed;z-index:93;display:flex;flex-direction:column;width:min(640px,calc(100vw - 24px));height:min(480px,calc(100vh - 24px));min-width:320px;min-height:240px;border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:0 24px 70px var(--shadow);overflow:hidden;resize:both}
+#mjob.moving{opacity:.94} #mjob>header{flex:none;display:flex;align-items:center;gap:8px;padding:8px 8px 8px 16px;border-bottom:1px solid var(--line2);cursor:move;user-select:none}
+#mjob>header>div{flex:1;min-width:0;line-height:1.35} #mjob>header b,#mjob>header span{display:block;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #mjob>header span{font-size:12px;color:var(--muted)}
+#mjob .jst{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;padding:10px 16px;font-size:12.5px;color:var(--muted)} #mjob .jst b{color:var(--fg);font-weight:600} #mjob .jst b.ok{color:var(--ok)} #mjob .jst b.no{color:var(--rose)} #mjob .jst .btn{margin-left:auto}
+#mjob pre{margin:0;font:12px/1.6 var(--mono,ui-monospace,monospace);white-space:pre-wrap;overflow-wrap:anywhere} #mjob .jcmd{flex:none;margin:0 16px 10px;padding:8px 12px;max-height:84px;overflow:auto;border-radius:8px;background:var(--gray-soft)}
+#mjob .jlog{flex:1;min-height:0;overflow:auto;padding:12px 16px;border-top:1px solid var(--line2)} #mjob .jlog:empty::before{content:attr(data-none);color:var(--muted);font-family:inherit}
+@media (max-width:760px){#mjob{inset:0!important;width:100%!important;height:100%!important;border:0;border-radius:0;resize:none}#mjob>header{cursor:auto}}
+#mperm{position:fixed;z-index:120;top:64px;left:50%;transform:translateX(-50%);box-sizing:border-box;width:min(400px,calc(100vw - 24px));padding:14px 16px;border:1px solid var(--line);border-radius:16px;background:var(--surface);box-shadow:0 18px 60px var(--shadow);animation:mpermin .22s ease-out} @keyframes mpermin{from{opacity:0;transform:translate(-50%,-14px)}}
+@media (prefers-reduced-motion:reduce){#mperm{animation:none}} #mperm .cvpm{padding:0;border:0;background:none;box-shadow:none} #mperm .later{display:block;margin:8px auto 0;color:var(--muted);font-size:12px}
+`;
+const JOB_END = { done: ['成功', 'ok'], failed: ['失败', 'no'], stopped: ['已停止', ''], lost: ['失去联系', 'no'] };
+function mountJobs({ LIVE, S, API, esc, ic, nameOf, spent, since, far, dueText, tick, chatNow, redraw, stepped }) {
+  let queue = () => {};
+  const CHAT = new Map(), LANES = new Map(), STOPS = new Set(), KNOWN = new Map(), LATER = new Set();
+  const keep = rows => { for (const j of rows) KNOWN.set(j.id, j); return rows };
+  const stateText = j => j.status === 'running' ? '运行中' : JOB_END[j.status][0] + (j.exit_code ? `，退出码 ${j.exit_code}` : '') + (j.stopped_by === 'user' ? '（你停的）' : '');
+  const read = async id => { const rows = await API.get('/v1/background?conversation_id=' + id).catch(() => null); if (Array.isArray(rows)) CHAT.set(id, keep(rows)); return rows };
+  const of = id => (CHAT.get(id) || []).filter(j => LIVE.keyOf[j.bot_id]);
+  const stopper = j => j.status !== 'running' ? '' : `<button type="button" class="btn sm2" data-job-stop="${esc(j.id)}"${STOPS.has(j.id) ? ' disabled' : ''}>${STOPS.has(j.id) ? '正在停…' : '停止'}</button>`;
+  const due = j => j.due_at && j.status === 'running' ? `<time data-due="${esc(j.due_at)}">${esc(dueText(j.due_at))}</time>` : '';
+
+  // 「正在做」里的一行。Bot 这时不占用，照常可以说话。
+  function strip(id, busy) {
+    const rows = of(id);
+    return rows.slice(0, 3).map(j => `<div data-job="${esc(j.id)}"><span class="bgj">${ic('monitor', 15)}</span><p title="${esc(j.label)}" data-job-open="${esc(j.id)}">${esc(j.label)} <small>${j.status === 'running' ? `${esc(j.device)} 后台` : `${esc(stateText(j))}，正在叫醒 ${esc(nameOf(j.bot_id))}`}</small></p>${j.status === 'running' ? since(j.started_at) : ''}<button type="button" class="btn sm2" data-job-open="${esc(j.id)}">日志</button>${stopper(j)}</div>${
+      due(j) || j.report && !busy.has(j.task_id) ? `<div class="farw">${j.report && !busy.has(j.task_id) ? far({ ...j.report, due: j.due_at }, null) : `<span class="far"><span class="fart"><span></span>${due(j)}</span></span>`}</div>` : ''}`).join('')
+      + (rows.length > 3 ? `<div><p><small>还有 ${rows.length - 3} 个后台命令</small></p></div>` : '');
+  }
+
+  // 实验队列里的行。训练走 GPU 队列，其余由 Bot 直接在设备上跑的在这里。
+  async function project(scope, paint) {
+    queue = paint;
+    const rows = await API.get('/v1/background?scope=' + encodeURIComponent(scope)).catch(() => null);
+    if (!Array.isArray(rows)) return;
+    const was = JSON.stringify(LANES.get(scope) || []);
+    LANES.set(scope, keep(rows));
+    if (was !== JSON.stringify(rows)) paint();
+  }
+  function lanes(scope) {
+    const rows = LANES.get(scope) || [], on = rows.filter(j => j.status === 'running'), over = rows.filter(j => j.status !== 'running');
+    setTimeout(tick, 0);
+    const part = j => { const all = Date.parse(j.due_at) - Date.parse(j.started_at); return all > 0 ? Math.min(95, Math.max(0, Math.round(100 * (Date.now() - Date.parse(j.started_at)) / all))) : 0 };
+    return { n: on.length, m: over.length,
+      run: on.map(j => `<div class="qrow" role="listitem" data-job="${esc(j.id)}"><button class="qmain" data-job-open="${esc(j.id)}"><span class="qring" aria-hidden="true" style="--p:${part(j)}"></span><span class="qt"><b>${esc(j.label)}</b><span class="small muted">${esc(nameOf(j.bot_id))} · ${esc(j.device)}</span></span><span class="qw"><span>${since(j.started_at)}</span><span class="small muted">${due(j)}</span></span></button><span class="qact qkeep">${stopper(j)}</span></div>`).join(''),
+      done: over.map(j => `<button class="lk lk-var" data-job="${esc(j.id)}" data-job-open="${esc(j.id)}">${ic('monitor', 14)}<span class="lsub">${esc(j.label)} · ${esc(stateText(j))}</span></button>`).join('') };
+  }
+
+  // 日志窗口：自己的窗口，可以拖动和改大小；运行时每 5 秒读一次末尾。
+  let view = null, timer = 0;
+  function draw() {
+    const box = document.getElementById('mjob'), j = view && KNOWN.get(view.id);
+    if (!box || !j) return;
+    const [text, tone] = j.status === 'running' ? ['运行中', ''] : [stateText(j), JOB_END[j.status][1]];
+    const html = `<b class="${tone}">${esc(text)}</b><span>${j.status === 'running' ? '已运行 ' + since(j.started_at) : '用时 ' + esc(spent(j.started_at, Date.parse(j.ended_at)))}</span>${due(j)}${j.admin ? '<span>管理员身份</span>' : ''}<span>${esc(view.note || '')}</span>${stopper(j)}`;
+    const line = box.querySelector('.jst'), log = box.querySelector('.jlog'), end = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    if (line.dataset.html !== html) line.innerHTML = line.dataset.html = html;
+    log.dataset.none = view.log == null ? '正在读取日志…' : '还没有输出';
+    if (log.textContent !== (view.log || '')) { log.textContent = view.log || ''; if (end) log.scrollTop = log.scrollHeight }
+    tick();
+  }
+  async function follow() {
+    clearTimeout(timer);
+    const now = view;
+    if (!now) return;
+    if (document.visibilityState === 'visible') {
+      const found = await API.get(`/v1/background/${now.id}/log`).catch(() => null), j = KNOWN.get(now.id);
+      if (view !== now) return;
+      if (found) {
+        now.log = found.text; now.note = !found.live && j.status === 'running' ? '设备暂时连不上，日志可能不是最新的' : '';
+        if (found.status !== j.status) { if (j.conversation_id) await read(j.conversation_id); if (KNOWN.get(now.id).status === j.status) KNOWN.set(now.id, { ...j, status: found.status, ended_at: j.ended_at || new Date().toISOString() }) }
+      } else { now.log ??= ''; now.note = '日志没有读到，正在重试' }
+      if (view !== now) return;
+      draw();
+    }
+    if (KNOWN.get(now.id).status === 'running') timer = setTimeout(follow, 5000);
+  }
+  function open(id, from) {
+    const j = KNOWN.get(id);
+    if (!j) return;
+    document.getElementById('mjob')?.remove();
+    const box = Object.assign(document.createElement('section'), { id: 'mjob' });
+    box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', j.label);
+    box.innerHTML = `<header tabindex="0" title="按住拖动">${ic('monitor', 16)}<div><b>${esc(j.label)}</b><span>${esc(nameOf(j.bot_id))} · ${esc(j.device)}</span></div><button type="button" class="iconbtn" data-job-close aria-label="关闭">${ic('x', 16)}</button></header><div class="jst"></div><pre class="jcmd">${esc(j.command)}</pre><pre class="jlog" tabindex="0" aria-label="日志"></pre>`;
+    document.body.append(box);
+    view = { id, log: null, from };
+    draw();
+    const put = movable(box, 'header', () => {}), r = from?.getBoundingClientRect();
+    if (innerWidth > 760) put(r ? Math.min(r.left, innerWidth - box.offsetWidth - 12) : (innerWidth - box.offsetWidth) / 2, r && r.top > innerHeight / 2 ? r.top - box.offsetHeight - 10 : r ? r.bottom + 10 : 80);
+    box.querySelector('[data-job-close]').focus();
+    void follow();
+  }
+  function close() { const from = view?.from; view = null; clearTimeout(timer); document.getElementById('mjob')?.remove(); if (from?.isConnected) from.focus?.() }
+  async function stop(id) {
+    if (STOPS.has(id) || !confirm('停止这个命令？它启动的进程会一起结束，已写出的文件保留。')) return;
+    const paint = () => { redraw(); draw(); queue() };
+    STOPS.add(id); paint();
+    try {
+      const now = await API.post(`/v1/background/${id}/stop`);
+      KNOWN.set(id, now);
+      for (const map of [CHAT, LANES]) for (const [k, rows] of map) map.set(k, rows.map(j => j.id === id ? now : j));
+    } catch (error) { LIVE.toast?.(error.status === 409 ? '它已经结束了' : error.status === 503 ? '设备没有回应，可能还在运行。连上后再试一次' : '没有停下，请重试') }
+    STOPS.delete(id); paint();
+  }
+
+  // 权限请求。S.pending 由页面自己的轮询更新，这里不另外取。
+  const wants = p => p.type === 'approval' && /run as administrator|use the experiment SDK/.test(p.title);
+  function ask() {
+    const box = document.getElementById('mperm'), inTray = document.querySelector('#askTray:not([hidden]) .cvpm');
+    const p = inTray || !LIVE.on || document.visibilityState !== 'visible' ? null : (S.pending || []).find(x => wants(x) && !LATER.has(x.id));
+    if (!p) return void box?.remove();
+    if (!LIVE.permCard) return void LIVE.chat?.needAsks?.();
+    if (box?.dataset.id === p.id) return;
+    box?.remove();
+    const el = Object.assign(document.createElement('section'), { id: 'mperm' });
+    el.dataset.id = p.id; el.dataset.real = p.real;
+    el.setAttribute('role', 'alertdialog'); el.setAttribute('aria-label', '权限请求');
+    el.innerHTML = LIVE.permCard(/^May /.test(p.title) ? p.title : `May ${nameOf(LIVE.idOf[p.by])} ${p.title}?`, 'data-perm') + '<button type="button" class="later" data-perm-later>稍后再说</button>';
+    document.body.append(el);
+  }
+  async function decide(button) {
+    const box = button.closest('#mperm'), pick = button.dataset.option, all = box.querySelectorAll('button');
+    for (const b of all) b.disabled = true;
+    try {
+      await stepped(() => API.post(`/v1/approvals/${box.dataset.real}/decide`, { decision: pick }));
+      LATER.add(box.dataset.id); box.remove();
+      LIVE.toast?.(pick === 'deny' ? '没有允许，Bot 会先做不需要它的部分' : '已允许，Bot 接着做'); void LIVE.reload?.();
+    } catch (error) {
+      for (const b of all) b.disabled = false;
+      if (error.code === 'cancelled') return;
+      if (error.status === 409 && !error.details?.reason) { LATER.add(box.dataset.id); box.remove() }
+      LIVE.toast?.(LIVE.permTrouble(error));
+    }
+  }
+  setInterval(ask, 2000);
+  document.addEventListener('click', e => {
+    const halt = e.target.closest('[data-job-stop]'), show = e.target.closest('[data-job-open]'), perm = e.target.closest('[data-perm]');
+    if (halt) return void stop(halt.dataset.jobStop);
+    if (show) return open(show.dataset.jobOpen, show);
+    if (e.target.closest('[data-job-close]')) return close();
+    if (perm) return void decide(perm);
+    if (e.target.closest('[data-perm-later]')) { const box = document.getElementById('mperm'); LATER.add(box.dataset.id); box.remove() }
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || !view || !e.target.closest('#mjob')) return;
+    e.preventDefault(); e.stopPropagation(); close();
+  }, true);
+  LIVE.jobs = { project, lanes };
+  return { read, of, strip };
+}

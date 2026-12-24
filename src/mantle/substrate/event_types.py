@@ -193,6 +193,7 @@ class _PermissionPayload(_DevicePayload):
         "unknown_cost",
         "changed",
         "admin_off",
+        "admin_unset",
     ]
     bot_id: UUID | None = None
     rule_index: int | None = Field(default=None, ge=0, lt=100)

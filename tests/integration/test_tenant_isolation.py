@@ -161,6 +161,15 @@ TENANT_DEVICE_QUERIES = {
             *("stop", "adopt", "history", "lenses", "keep", "forget", "answered", "handed"),
         )
     ),
+    "PostgresRunLimitStore.get",  # test_run_limits.py
+    "PostgresRunLimitStore.save",
+    *(
+        f"PostgresBackgroundStore.{name}"  # test_background_store.py
+        for name in (
+            *("start", "abandon", "get", "of_bot", "of_chat", "of_project", "open"),
+            *("stopping", "finish", "tell", "checked", "wakes"),
+        )
+    ),
     *(
         f"PostgresDeviceNoteStore.{name}"  # test_device_note_store.py
         for name in ("of_device", "counts", "confirmed", "observe", "add", "edit", "remove")
@@ -481,7 +490,7 @@ TENANT_TASK_QUERIES = {
 # The fake/PostgreSQL cases for these methods live in test_bot_store.py.
 TENANT_BOT_QUERIES = {
     f"PostgresBotStore.{name}"
-    for name in ("create", "list_bots", "get", "update", "set_full_trust")
+    for name in ("create", "list_bots", "get", "update", "set_full_trust", "allow_admin")
 }
 # The fake/PostgreSQL cases for these methods live in test_routing_store.py.
 # The fake/PostgreSQL cases for these methods live in test_device_access_store.py.

@@ -14,7 +14,6 @@ from mantle.runtime.agent import AgentRuntime
 from mantle.runtime.fakes import ScriptedModel
 from mantle.runtime.group_chat import BACKGROUND_MESSAGES, chat_background, find_mentions
 from mantle.runtime.handoffs import (
-    MAX_PER_CHAIN,
     HandoffReplies,
     build_handoff_reader,
     build_handoff_tool,
@@ -35,6 +34,8 @@ from mantle.substrate.conversations_protocol import (
 )
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.handoff_documents_fakes import InMemoryHandoffDocumentStore
+from mantle.substrate.run_limits_fakes import InMemoryRunLimitStore
+from mantle.substrate.run_limits_protocol import RANGES, RunLimits
 from mantle.substrate.tasks_fakes import InMemoryTaskStore
 from mantle.substrate.tasks_protocol import Task, TaskDraft, TaskFilter, Transition
 
@@ -140,7 +141,7 @@ class Room:
         assert live is not None
         return ToolContext(ME, await self.member(bot), live, run)
 
-    def tool(self):  # noqa: ANN201
+    def tool(self, run_limits=None):  # noqa: ANN001, ANN201
         return build_handoff_tool(
             tasks=self.tasks,
             bots=self.bots,
@@ -149,6 +150,7 @@ class Room:
             clock=self.clock,
             documents=self.documents,
             transaction=self.events.unit_of_work,
+            run_limits=run_limits,
         )
 
     def replies(self) -> HandoffReplies:
@@ -406,7 +408,7 @@ async def test_handoff_refuses_strangers_itself_and_endless_chains(room: Room) -
     for name in ("审稿人", "研究伙伴", "所有人"):
         with pytest.raises(ToolError, match="Choose one of"):
             await tool.handler(call, {"to": name, "request": "x"})
-    for n in range(MAX_PER_CHAIN):
+    for n in range(RANGES["handoffs"].default):
         await tool.handler(call, {"to": "runner", "request": f"第 {n} 步"})
     with pytest.raises(ToolError, match="Too many"):
         await tool.handler(call, {"to": "coder", "request": "再来"})
@@ -418,6 +420,17 @@ async def test_handoff_refuses_strangers_itself_and_endless_chains(room: Room) -
     alone = replace(call, task=replace(call.task, conversation_id=None))
     with pytest.raises(ToolError, match="group chat"):
         await tool.handler(alone, {"to": "runner", "request": "x"})
+
+
+async def test_the_owner_sets_how_often_work_is_passed_on(room: Room) -> None:
+    call, limits = await room.running(PARTNER), InMemoryRunLimitStore()
+    await limits.save(ME, RunLimits(handoffs=1), room.clock.now())
+    tool = room.tool(limits)
+    await tool.handler(call, {"to": "runner", "request": "先跑"})
+    with pytest.raises(ToolError, match="Too many"):
+        await tool.handler(call, {"to": "coder", "request": "再来"})
+    await limits.save(ME, RunLimits(handoffs=2, version=1), room.clock.now())
+    await tool.handler(call, {"to": "coder", "request": "再来"})
 
 
 async def test_outside_text_stays_untrusted_across_a_handoff(room: Room) -> None:

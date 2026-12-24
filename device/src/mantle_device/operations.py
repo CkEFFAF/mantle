@@ -28,6 +28,7 @@ from . import admin, direct, files, guest, jobs, proxy, proxy_socket, relay, rem
 from .acp import AgentError, agent_settings, available_agents, run_agent
 from .agent_models import read_models
 from .agents import catalog, patch, sandbox
+from .background import Background
 from .brief import BriefUnavailable
 from .connector_stdio import StdioServers
 from .errors import OperationError as OperationError
@@ -103,6 +104,7 @@ class Operations:
     sockets: proxy_socket.Sockets = field(init=False)
     _proxy: proxy.LocalProxy = field(init=False)
     remotes: remote.Remotes = field(init=False)
+    background: Background = field(init=False)
 
     def __post_init__(self) -> None:
         self._files = files.DeviceFiles(self.directory)
@@ -111,6 +113,7 @@ class Operations:
         self.sockets = proxy_socket.Sockets(self.directory)
         self._proxy = proxy.LocalProxy(self.directory)
         self.remotes = remote.Remotes(self.directory)
+        self.background = Background(self.directory)
 
     def features(self) -> tuple[str, ...]:
         return advertised_features(self.local_model)
@@ -197,6 +200,8 @@ class Operations:
             return await self._direct.run(op, args, emit)
         if op.startswith("guest."):
             return await self._guests.run(op, args)
+        if op.startswith("background."):
+            return await self.background.run(op, args)
         if op.startswith("relay."):
             return await self.relays.run(op, args)
         if op.startswith("remote."):
@@ -466,20 +471,22 @@ class Operations:
             argv = admin.as_root(argv)
         elif argv:
             argv = admin.without(argv)
+        elif not (isinstance(command, str) and command.strip()):
+            raise OperationError("validation_failed", "Give argv (a list) or a command")
+        if args.get("background") is True:
+            return await self.background.start(args.get("job_id"), argv or str(command), cwd, env)
         if argv:
             process = await asyncio.create_subprocess_exec(
                 *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 start_new_session=sys.platform != "win32", creationflags=NO_WINDOW,
             )  # fmt: skip
-        elif isinstance(command, str) and command.strip():
+        else:
             process = await asyncio.create_subprocess_shell(
-                command, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
+                str(command), cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 start_new_session=sys.platform != "win32", creationflags=NO_WINDOW,
             )  # fmt: skip
-        else:
-            raise OperationError("validation_failed", "Give argv (a list) or a command")
         return await stream_process(process, emit, timeout)
 
 

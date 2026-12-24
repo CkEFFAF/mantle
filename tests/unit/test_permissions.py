@@ -178,8 +178,8 @@ def test_full_trust_asks_nothing_but_keeps_the_owners_rules_and_locks(
     trusted = replace(bot, permission_mode={"preset": "full_trust", "rules": []})
     action = replace(REQUEST, action_class=category, tainted_by=("web:1",), irreversible=True)
     forbidden = category == "device.share"
-    # Full trust does not include administrator rights: only a rule of the owner's does.
-    unasked = "deny" if forbidden or category == "device.admin" else "allow"
+    # Full trust does not include administrator rights: the owner is asked, unless a rule says.
+    unasked = "deny" if forbidden else "ask" if category == "device.admin" else "allow"
     assert evaluate(trusted, action, NOW).result == unasked
     assert evaluate(trusted, replace(action, within_quota=False), NOW).result == "deny"
     assert evaluate(replace(trusted, status="paused"), action, NOW).result == "deny"
@@ -213,12 +213,12 @@ def test_administrator_rights_come_only_from_a_rule_for_that_device(bot: Bot, pr
         mode["limits"] = limits
     action = replace(REQUEST, action_class="device.admin", device_id=here, tainted_by=("web:1",))
     off = evaluate(replace(bot, permission_mode=mode), action, NOW)
-    assert (off.result, off.reason) == ("deny", "admin_off")
+    assert (off.result, off.reason) == ("ask", "admin_unset")
     for decision in ("allow", "ask", "deny"):
         rule = {"class": "device.admin", "device": str(here), "decision": decision}
         given = replace(bot, permission_mode={**mode, "rules": [rule]})
         assert evaluate(given, action, NOW).result == decision
-        assert evaluate(given, replace(action, device_id=there), NOW).result == "deny"
+        assert evaluate(given, replace(action, device_id=there), NOW).result == "ask"
 
 
 async def test_live_mode_and_minimal_events() -> None:

@@ -13,7 +13,7 @@ LIVE.quote=(block,note)=>chatView().then(v=>v.quote(block,note));
 // Wake lines and private talk between bots (0015). On failure the chat shows without them and the next read tries again.
 let actsLoading=null;
 const actsView=()=>actsLoading ??= import('/studio/chat-activity.js?v=__ACTS_TAG__')
-  .then(m=>LIVE.acts=m.mount({LIVE,S,API,BOT,av,esc,ic,hhmm,textOf,msgHtml})).catch(()=>{actsLoading=null});
+  .then(m=>LIVE.acts=m.mount({LIVE,S,API,BOT,av,esc,ic,hhmm,textOf,msgHtml,stepped})).catch(()=>{actsLoading=null});
 // Until the module runs its own checks, look for an invitation now and then.
 async function chatWatch() {
   if (LIVE.chat) return;

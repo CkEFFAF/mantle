@@ -169,8 +169,8 @@ const flipHour = (time, sign) => { // The server keeps quiet hours in UTC.
   const [h, m] = time.split(':').map(Number), at = (h * 60 + m + sign * new Date().getTimezoneOffset() + 2880) % 1440;
   return String(Math.floor(at / 60)).padStart(2,'0') + ':' + String(at % 60).padStart(2,'0');
 };
-// Administrator rights: off unless the owner allows this bot on that device. Kept as rules for one device.
-const adminNames = {'':'不允许',ask:'每次先问我',allow:'允许'};
+// Administrator rights: the owner is asked where they are needed, unless a rule for that device decides.
+const adminNames = {'':'需要时问我',allow:'以后都允许',deny:'不允许'};
 const adminWhy = {root:'客户端本身就以 root 运行，Bot 在这台上的命令都是管理员权限，这里关不掉',none:'这台设备的账号还不能免密提权，到「账号与设备」打开这台设备的「管理员」页看怎么开通',unsupported:'这种系统暂不支持',null:'客户端更新后才能使用'};
 const isAdminRule = r => r.class === 'device.admin' && r.device && r.scope == null;
 
@@ -185,7 +185,7 @@ function policyPicker(target, bot, {labels, esc, changed, allowed}) {
     <div class="v5row2" data-limits><label class="v5f"><span>每天最多花费（美元）</span><input class="field" name="usd" type="number" min="0" step="any" value="${esc(String(limits.usd_per_day))}"></label>
       <label class="v5f"><span>每天最多 GPU 小时</span><input class="field" name="gpu" type="number" min="0" step="any" value="${esc(String(limits.gpu_hours_per_day))}"></label>
       <label class="v5f"><span>安静时段从</span><input class="field" name="from" type="time" value="${from}"></label><label class="v5f"><span>到</span><input class="field" name="to" type="time" value="${to}"></label></div>
-    <div class="v5f" data-admin hidden><span>管理员权限</span><div data-admin-rows></div><small class="muted">允许后，它能在那台设备上以 root 身份运行命令，包括删除系统文件和重启服务。操作放权不包含这一项。</small></div>
+    <div class="v5f" data-admin hidden><span>管理员权限</span><div data-admin-rows></div><small class="muted">选「需要时问我」，它用到时会弹出请求。允许后，它能在那台设备上以 root 身份运行命令，包括删除系统文件和重启服务。操作放权不包含这一项。</small></div>
     <details class="v5f" data-classes><summary>逐项设置</summary>${policyClasses.map(k => `<label class="v5perm small"><span>${esc(labels[k] || k)}</span><select class="field" data-class="${k}"><option value=""></option><option value="allow">允许</option><option value="ask">先问我</option><option value="deny">禁止</option></select></label>`).join('')}
       ${special.length ? `<small class="muted">另有 ${special.length} 条针对项目、设备或科研动作的规则，照常保留。</small>` : ''}</details>`;
   const q = s => target.querySelector(s), select = q('[name=mode]'), rows = [...target.querySelectorAll('[data-class]')];

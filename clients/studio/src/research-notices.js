@@ -145,7 +145,7 @@ async function liveNoticesResolve(p,i) {
       await API.post('/v1/notifications/read',{ids:[p.real]});
       liveInbox.items = liveInbox.items.filter(n=>n.real!==p.real);
     } else if (p.type==='approval') {
-      await API.post('/v1/approvals/'+p.real+(i===0?'/approve':'/deny'),i===0?{remember:false}:{});
+      await stepped(()=>API.post('/v1/approvals/'+p.real+(i===0?'/approve':'/deny'),i===0?{remember:false}:{}));
       liveInbox.approvals = liveInbox.approvals.filter(a=>a.real!==p.real);
     } else return;
     // A poll begun before this acknowledgement must not restore the old row.

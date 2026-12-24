@@ -150,7 +150,9 @@ export function mountChat(host) {
         try { await stepped(() => API.post('/v1/messages/' + button.dataset.id + '/choose', { option_id: button.dataset.option })) }
         catch (error) {
           box.querySelectorAll('button').forEach(b => { b.disabled = false });
-          if (error.status === 409) asks?.close(button.dataset.id);
+          const perm = button.closest('.cvpm'), away = perm && error.details?.reason;
+          if (error.status === 409 && !away) asks?.close(button.dataset.id);
+          if (perm && error.code !== 'cancelled') { toast(LIVE.permTrouble(error)); return void loadMessages(S.ws, cidNow()) }
           if (error.code !== 'cancelled') toast(say(error, { 409: '这个问题已经处理过了', 404: '这个问题已经失效' }));
         }
         return void loadMessages(S.ws, cidNow());

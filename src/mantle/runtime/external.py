@@ -40,6 +40,7 @@ from mantle.substrate.device_access_protocol import (
     normal_path,
     operation_fingerprint,
 )
+from mantle.substrate.run_limits_protocol import RunLimits, RunLimitStore
 from mantle.substrate.tasks_protocol import (
     Run,
     RunNotFound,
@@ -83,7 +84,6 @@ from .tools import NOTE_DELIVERY, ToolContext, ToolError, ToolResult, switched_o
 if TYPE_CHECKING:
     from .agent_tools import AgentToolCalls
 
-AGENT_TIMEOUT_S = 3600.0
 _SESSION = "acp_session"
 _PENDING_SESSION = "acp_pending_session"
 _DONE = object()
@@ -111,7 +111,6 @@ _STEERED = "acp_steered"
 _PLACE = "acp_place"
 """Device and folder of a session the user moved with ``@``; absent for the bot's own."""
 _MAX_SENT = 1024
-MAX_PERMISSION_REQUESTS = 50
 MAX_TRUSTED_REQUESTS = 2000
 """With full trust nobody is asked, so a long task may make many more requests."""
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -243,7 +242,9 @@ class ExternalRuntime:
         confirm_absence: Callable[[TenantContext, UUID, str, bool], Awaitable[bool]] | None = None,
         used_up: Callable[[TenantContext, UUID, str, str], Awaitable[bool]] | None = None,
         resume_mcp: Callable[[TenantContext, UUID, Run, UUID], Awaitable[ToolResult]] | None = None,
+        run_limits: RunLimitStore | None = None,
     ) -> None:
+        self._run_limits = run_limits
         self._questions = questions
         self._agent_tools = agent_tools
         self._confirm_absence = confirm_absence
@@ -1018,12 +1019,13 @@ class ExternalRuntime:
             prompt = f"{_STEER_NOTE}\n\n{prompt}"
         # The work this follows up. Its session, when there is one, already holds these turns.
         before = await history(handle.task, self._followed) if self._followed else []
+        limits = await self._run_limits.get(ctx) if self._run_limits else RunLimits()
         args: dict[str, JsonValue] = {
             "agent": agent,
             "cwd": cwd,
             "allowed_root": root,
             "prompt": prompt,
-            "timeout_s": AGENT_TIMEOUT_S,
+            "timeout_s": 60.0 * limits.agent_minutes,
             **agent_choice(spec),
             **scope,
         }
@@ -1246,7 +1248,7 @@ class ExternalRuntime:
                     handle.run,
                     self._clock,
                     self._ids,
-                    timeout_s=AGENT_TIMEOUT_S + 60,
+                    timeout_s=60.0 * limits.agent_minutes + 60,
                     on_log=relay,
                 )
             except AgentMissing:
@@ -1335,7 +1337,7 @@ class ExternalRuntime:
                 if isinstance(event, _Permission):
                     # Agent output is untrusted, so every request it makes goes to the owner.
                     asked += 1
-                    if asked - unasked > MAX_PERMISSION_REQUESTS or event.request in requests:
+                    if asked - unasked > limits.agent_requests or event.request in requests:
                         yield RunEvent("error", "Invalid agent request", {"code": "forbidden"})
                         await self._end(handle, Transition("failed", error_code="agent_forbidden"))
                         return

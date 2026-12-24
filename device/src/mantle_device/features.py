@@ -19,6 +19,7 @@ CLIENT_SDK = "client.sdk.v1"
 REMOTE = "remote.v1"
 DUTY_WEB = "duty.web.v1"
 ADMIN = "admin.v1"
+BACKGROUND = "background.v1"
 GUEST_IMAGE_ENV = "MANTLE_GUEST_IMAGE"
 
 FEATURES = (
@@ -50,6 +51,7 @@ FEATURES = (
     REMOTE,
     DUTY_WEB,
     ADMIN,
+    BACKGROUND,
 )
 
 

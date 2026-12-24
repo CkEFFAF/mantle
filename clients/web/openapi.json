@@ -2336,52 +2336,37 @@
         "title": "AutopilotLimits",
         "type": "object"
       },
-      "BackgroundReply": {
+      "BackgroundLog": {
         "properties": {
-          "problem": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Problem"
+          "live": {
+            "title": "Live",
+            "type": "boolean"
           },
-          "profile": {
-            "title": "Profile",
+          "status": {
+            "$ref": "#/components/schemas/BackgroundStatus"
+          },
+          "text": {
+            "title": "Text",
             "type": "string"
-          },
-          "source": {
-            "enum": [
-              "chosen",
-              "device",
-              "hosted",
-              "none"
-            ],
-            "title": "Source",
-            "type": "string"
-          },
-          "waiting": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Waiting"
           }
         },
         "required": [
-          "profile",
-          "source",
-          "problem"
+          "text",
+          "live",
+          "status"
         ],
-        "title": "BackgroundReply",
+        "title": "BackgroundLog",
         "type": "object"
+      },
+      "BackgroundStatus": {
+        "enum": [
+          "running",
+          "done",
+          "failed",
+          "stopped",
+          "lost"
+        ],
+        "type": "string"
       },
       "BacklinksReply": {
         "additionalProperties": false,
@@ -29138,6 +29123,80 @@
         "title": "RuleMatchBody",
         "type": "object"
       },
+      "RunLimitReply": {
+        "properties": {
+          "default": {
+            "title": "Default",
+            "type": "integer"
+          },
+          "least": {
+            "title": "Least",
+            "type": "integer"
+          },
+          "most": {
+            "title": "Most",
+            "type": "integer"
+          },
+          "value": {
+            "title": "Value",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "value",
+          "default",
+          "least",
+          "most"
+        ],
+        "title": "RunLimitReply",
+        "type": "object"
+      },
+      "RunLimitsBody": {
+        "additionalProperties": false,
+        "description": "Every limit left out goes back to its default.",
+        "properties": {
+          "values": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "maxProperties": 6,
+            "title": "Values",
+            "type": "object"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "values"
+        ],
+        "title": "RunLimitsBody",
+        "type": "object"
+      },
+      "RunLimitsReply": {
+        "properties": {
+          "limits": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RunLimitReply"
+            },
+            "title": "Limits",
+            "type": "object"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "limits"
+        ],
+        "title": "RunLimitsReply",
+        "type": "object"
+      },
       "SampleTitle": {
         "additionalProperties": false,
         "properties": {
@@ -31202,6 +31261,13 @@
         },
         "title": "StopRules",
         "type": "object"
+      },
+      "StoppedBy": {
+        "enum": [
+          "user",
+          "bot"
+        ],
+        "type": "string"
       },
       "SubjectKind": {
         "enum": [
@@ -37113,6 +37179,150 @@
         "title": "ApproveBody",
         "type": "object"
       },
+      "mantle__gateway__routes__background__BackgroundReply": {
+        "properties": {
+          "admin": {
+            "title": "Admin",
+            "type": "boolean"
+          },
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          },
+          "device": {
+            "title": "Device",
+            "type": "string"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/mantle__gateway__routes__tasks__ProgressReply"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BackgroundStatus"
+          },
+          "stopped_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StoppedBy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "task_id": {
+            "format": "uuid",
+            "title": "Task Id",
+            "type": "string"
+          },
+          "waking": {
+            "title": "Waking",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "device_id",
+          "device",
+          "bot_id",
+          "task_id",
+          "conversation_id",
+          "label",
+          "command",
+          "cwd",
+          "admin",
+          "status",
+          "exit_code",
+          "stopped_by",
+          "started_at",
+          "due_at",
+          "ended_at",
+          "waking"
+        ],
+        "title": "BackgroundReply",
+        "type": "object"
+      },
       "mantle__gateway__routes__bots__Preview": {
         "properties": {
           "reason": {
@@ -41197,6 +41407,53 @@
           "changes"
         ],
         "title": "RedoReply",
+        "type": "object"
+      },
+      "mantle__gateway__routes__routing__BackgroundReply": {
+        "properties": {
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          },
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "chosen",
+              "device",
+              "hosted",
+              "none"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "waiting": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waiting"
+          }
+        },
+        "required": [
+          "profile",
+          "source",
+          "problem"
+        ],
+        "title": "BackgroundReply",
         "type": "object"
       },
       "mantle__gateway__routes__tasks__ProgressReply": {
@@ -46394,6 +46651,247 @@
         "summary": "Automation Overview",
         "tags": [
           "workspaces"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/background": {
+      "get": {
+        "description": "Of one chat, what runs now. Of one project, also what ended lately. Yours only.",
+        "operationId": "list_background_v1_background_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "conversation_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Conversation Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scope"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/mantle__gateway__routes__background__BackgroundReply"
+                  },
+                  "title": "Response List Background V1 Background Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Command unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Background",
+        "tags": [
+          "background"
+        ]
+      }
+    },
+    "/v1/background/{command_id}/log": {
+      "get": {
+        "description": "The end of the log, from the device when it answers.",
+        "operationId": "background_log_v1_background__command_id__log_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "command_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Command Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackgroundLog"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Command unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Background Log",
+        "tags": [
+          "background"
+        ]
+      }
+    },
+    "/v1/background/{command_id}/stop": {
+      "post": {
+        "description": "Ends it with everything it started. Its bot is told that you stopped it.",
+        "operationId": "stop_background_v1_background__command_id__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "command_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Command Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/mantle__gateway__routes__background__BackgroundReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Command unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The command is over"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The device did not answer"
+          }
+        },
+        "summary": "Stop Background",
+        "tags": [
+          "background"
         ],
         "x-mantle-idempotent": false
       }
@@ -103082,7 +103580,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/BackgroundReply"
+                    "$ref": "#/components/schemas/mantle__gateway__routes__routing__BackgroundReply"
                   },
                   "title": "Response Background Status V1 Routing Background Status Get",
                   "type": "array"
@@ -103346,6 +103844,96 @@
           "routing"
         ],
         "x-mantle-idempotent": false
+      }
+    },
+    "/v1/run-limits": {
+      "get": {
+        "operationId": "read_run_limits_v1_run_limits_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunLimitsReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          }
+        },
+        "summary": "Read Run Limits",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "operationId": "save_run_limits_v1_run_limits_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunLimitsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunLimitsReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed since they were read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Outside the range"
+          }
+        },
+        "summary": "Save Run Limits",
+        "tags": [
+          "settings"
+        ]
       }
     },
     "/v1/runs/{run_id}": {

@@ -12,6 +12,8 @@ from pydantic import JsonValue
 from mantle.core.permissions import ActionClass, Verdict
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.substrate.device_access_protocol import (
+    ADMIN_ACCESS,
+    SDK_ACCESS,
     ApprovalDraft,
     ApprovalUse,
     DeviceAccessStore,
@@ -51,9 +53,13 @@ _DEVICE: dict[str, ActionClass] = {
 
 
 ADMIN_OFF = (
-    "The owner has not given you administrator rights on this device. Do not look for a way "
+    "The owner does not allow you administrator rights on this device. Do not look for a way "
     "around it. If the work needs them, say so and tell the owner where to turn them on: "
     "设置 › Bot › 能力与权限 › 管理员权限."
+)
+REFUSED = (
+    "The owner was asked for this during the task and did not allow it. Do not ask again and do "
+    "not look for a way around it. Do what is possible without it, and say what is left."
 )
 
 
@@ -337,10 +343,64 @@ class ToolPermissions:
             if decision.result == "deny":
                 raise ToolError(ADMIN_OFF)
             if decision.result == "ask":
-                return replace(check, use=replace(check.use, explicit=True), trusted=False)
+                await self._not_refused(call, device, ADMIN_ACCESS)
+                action = {**check.review.action, "elevate": ADMIN_ACCESS}
+                return Check(
+                    replace(check.use, explicit=True), replace(check.review, action=action)
+                )
         if op == "agent.run" and args.get("expected_tier") in ("cli", "terminal"):
             return replace(check, use=replace(check.use, explicit=True))
         return check
+
+    async def _not_refused(self, call: ToolContext, device: UUID, what: str) -> None:
+        """One refusal holds for the rest of the task, as on a phone."""
+        for status in ("denied", "expired"):
+            for item in await self._access.approvals(call.tenant, status=status, limit=200):
+                if (
+                    item.task_id == call.task.id
+                    and item.review is not None
+                    and item.review.elevate == what
+                    and item.review.action.get("device") == str(device)
+                ):
+                    raise ToolError(REFUSED)
+
+    async def request_sdk(self, call: ToolContext, device: UUID, name: str) -> ToolResult:
+        """Ask the owner to turn on the experiment SDK there. Their yes turns it on (m32 §4.18)."""
+        await self._not_refused(call, device, SDK_ACCESS)
+        now, scope = self._clock.now(), call.task.scope_id or call.bot.scope_id
+        question = f"May {call.bot.name} use the experiment SDK on {name}?"
+        approval = await self._access.request(
+            call.tenant,
+            ApprovalDraft(
+                self._ids(),
+                None,
+                call.bot.id,
+                "tool.execute",
+                scope,
+                call.task.id,
+                call.run.id,
+                {"lease_epoch": call.run.lease_epoch},
+                Review(
+                    {
+                        "scope": scope,
+                        "device": str(device),
+                        "operation": SDK_ACCESS,
+                        "elevate": SDK_ACCESS,
+                        "bot_version": call.bot.version,
+                    },
+                    question,
+                    now + timedelta(seconds=self._lifetime),
+                ),
+                call.invocation,
+            ),
+            now,
+        )
+        return ToolResult(
+            "Waiting for the owner's approval.",
+            question=question,
+            wait_on="approval",
+            approval_id=approval.id,
+        )
 
     async def before(
         self,

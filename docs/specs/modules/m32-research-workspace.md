@@ -815,6 +815,7 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
   - `DELETE` 立即吊销，设备离线也有效；解除配对时一并吊销。
   - `GET` 返回是否启用、有效期、最近使用时间，以及设备用自带 SDK 实际访问服务器的结果（`refused`、`unreachable`、`missing`）。只能经跳板机上网的设备会显示连不上，SDK 在那里不可用。
   - 设备把令牌存在配置目录的 `sdk.key`：Windows 用 DPAPI 加密，其他系统仅本人可读。职能执行拿不到它。
+- **Bot 来要（2026-12-24）**：工具 `device.sdk` 检查这台设备的 SDK 能不能用；没启用时向所有者弹出请求，点「允许」就启用（同样需要近期验证，0011 §1.4）。缺 `MANTLE_TOKEN` 时 Bot 调用它，不再让所有者自己去设置里找。
 - **上下文**：本地 Agent 在科研项目会话中运行时，服务端在 `agent.run` 参数里附 `research {scope, conversation_id, bot_id, task_id}`。设备校验后设成 Agent 进程的环境变量 `MANTLE_SCOPE`、`MANTLE_CONVERSATION_ID`、`MANTLE_BOT_ID`、`MANTLE_TASK_ID`，格式不对就忽略。新会话的提示词前附科研流程说明：先读项目手册（`docs onboarding`），读记录和代码库卡片、实现并推送、派生变体、写依据与预期、关联代码、提交队列、给自己设提醒；多种子、扫参与下一步按手册的规矩做（§0.4）。2026-12-21 曾被改为「只读 + 待确认草稿」，与 §0.4 冲突，已恢复：Bot 自己执行这些 SDK 操作，每一步都有审计、可撤销，所有者随时可在会话中叫停。继续中的会话不再重复。职能任务不带这部分。
 - **登记**：`python -m mantle_sdk variant code-refs <变体> --repo <名称|UUID> --commit HEAD --path … [--lines a-b] [--role impl|config|data]`，同一文件加提交号的引用会被替换。对应 SDK `variant_code_ref`。
 - **提交**：`queue submit` 从环境变量读取会话和 Bot，作为 `reply_to` 发送，也可以显式传入。服务端把它存进队列项的 `submitted_by`。多卡任务用 `--gpus N`，可以用 `--device` 指定设备。不指定设备时，由服务端在允许的设备里挑空闲 GPU，并设置 `CUDA_VISIBLE_DEVICES`。

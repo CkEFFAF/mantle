@@ -44,6 +44,7 @@ from .routes import (
     actions,
     admin,
     agents,
+    background,
     bot_connectors,
     bots,
     channels,
@@ -97,6 +98,7 @@ from .routes import (
     reviews,
     rooms,
     routing,
+    run_limits,
     scopes,
     search,
     settings_summary,
@@ -382,6 +384,8 @@ def create_app(
         app.include_router(device_overview.router)
         app.include_router(device_client.router)
         app.include_router(device_sdk.router)
+        app.include_router(background.router)
+        app.include_router(run_limits.router)
         app.include_router(device_notes.router)
         devices.install(app, config, clock, next_id)
         sharing.install(app)

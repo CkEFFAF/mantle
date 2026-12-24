@@ -1078,6 +1078,70 @@ async def test_the_outcome_of_an_approved_command_reaches_the_next_launch_unsave
     assert "/work/out.txt" in str(files)
 
 
+@pytest.mark.parametrize("decision", [APPROVE_ONCE, APPROVE_ALWAYS, DENY])
+@pytest.mark.parametrize("what", ["device.admin", "client.sdk"])
+async def test_a_permission_is_given_or_the_work_goes_on_without_it(
+    what: str, decision: str
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from mantle.runtime.agent_questions import AgentQuestions
+    from mantle.runtime.tools import Tool, ToolResult
+
+    calls = 0
+
+    async def ask(call, args):  # noqa: ANN001, ANN202
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            return ToolResult("It is on now")
+        ids = iter(range(777, 779))
+        gate = ToolPermissions(
+            world.supervisor._bots, world.access, world.clock, lambda: UUID(int=next(ids)), 600
+        )  # type: ignore[arg-type]
+        result = await gate.request_sdk(call, LAPTOP, "Laptop")
+        owner, item = world.access._approvals[result.approval_id]
+        review = replace(item.review, action={**item.review.action, "elevate": what})
+        world.access._approvals[item.id] = (owner, replace(item, review=review))
+        return result
+
+    tool = Tool("device.run", "run", {"type": "object"}, "read", ask, resolves_device=True)
+    world = await _world(
+        m5=True,
+        full_trust=True,
+        questions=AgentQuestions(),
+        records=AsyncMock(),
+        tool=tool,
+        approval_wait_s=0.0,
+    )
+    await world.say("Run the evaluation")
+    (review,) = await world.access.approvals(ALICE)
+    before = await world.supervisor._bots.get(ALICE, BOT)
+    card = next(b for m in await world.bot_messages() for b in m.content if b["type"] == "choice")
+    names = [option["id"] for option in card["options"]]
+    assert names == ([*["once", "always"], "deny"] if what == "device.admin" else ["once", "deny"])
+    decided = await world.supervisor.decide_approval(
+        ALICE, review.id, decision, message_id=review.message_id
+    )
+    if what == "client.sdk" and decision == APPROVE_ALWAYS:
+        assert decided is None and await world.access.approvals(ALICE) == [review]
+        return
+    assert decided is not None
+    await world.supervisor.wait_idle()
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert task.status == "done" and len(world.device.prompts) == 2
+    prompt = str(world.device.prompts[-1]["prompt"])
+    after = await world.supervisor._bots.get(ALICE, BOT)
+    rule = {"class": "device.admin", "device": str(LAPTOP), "decision": "allow"}
+    assert after.version == before.version
+    assert (rule in after.permission_mode["rules"]) is (decision == APPROVE_ALWAYS)
+    assert calls == (1 if decision == DENY else 2)
+    if decision == DENY:
+        assert "did not allow it" in prompt
+    else:
+        assert "completed the approved device.run" in prompt
+
+
 @pytest.mark.parametrize("answer", ["in time", "late"])
 async def test_one_card_whether_the_turn_goes_on_or_pauses(
     monkeypatch: pytest.MonkeyPatch, answer: str

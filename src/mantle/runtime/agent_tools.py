@@ -45,6 +45,7 @@ from .supervisor import RunTransaction
 from .tool_permissions import ToolPermissions
 from .tools import (
     ALWAYS_AVAILABLE,
+    DEVICE_SDK,
     EXPERIMENT_ANALYSIS,
     HANDOFF,
     NOTE_DELIVERY,
@@ -140,8 +141,9 @@ def _for_agent(tool: Tool) -> Tool:
         about += " Another of the owner's devices; on the device you run on, use your own tools."
     if tool.name == "device.run":
         about += (
-            f" At most {AGENT_RUN_S} seconds: start longer work in the background there and "
-            "look at its log later."
+            f" At most {AGENT_RUN_S} seconds, during which nothing else you do gets through: give "
+            "longer work background=true. That also works on the device you run on, and unlike "
+            "your own background shells it wakes you after your turn has ended."
         )
         props = schema.get("properties")
         if isinstance(props, dict):
@@ -794,7 +796,9 @@ class AgentToolCalls:
         """Run the call. A short wait for the owner happens here, so the agent's turn goes on."""
         loop = asyncio.get_running_loop()
         # Another agent may need longer than a device waits for a call. Always pause for it.
-        hold = 0.0 if resumed or name == "device.agent" else self._approval_wait
+        # The SDK's access reaches a local agent when its next turn starts, so that pauses too.
+        pauses = resumed or name in ("device.agent", DEVICE_SDK)
+        hold = 0.0 if pauses else self._approval_wait
         deadline = loop.time() + hold
         key = operation_fingerprint({"tool": name, "args": dict(args)})
         if channel and key in channel.denied:

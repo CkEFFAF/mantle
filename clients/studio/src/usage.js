@@ -95,6 +95,69 @@ function limitTable(limits,esc) {
       <td class="small" data-l="到上限时">${actions[l.action]}</td></tr>`).join('')}</tbody></table></div>`;
 }
 
+// How far one task may go (0011 §4.7). The server gives each range; an empty field is the default.
+const runNames={steps:['内置 Bot 步数','步','一次任务里最多想多少轮。到了会先汇报做了什么、还剩什么'],
+  tool_failures:['同一工具连续失败','次','连续失败这么多次就停下，不再重试'],
+  agent_minutes:['本地 Agent 单次时长','分钟','Codex、Claude Code 等一次任务最多运行多久。后台命令不受限制'],
+  agent_requests:['本地 Agent 请求批准','次','一次任务里最多向你请求几次。已放权的操作不计'],
+  handoffs:['Bot 之间转交','次','由你的一个请求引出的转交总数'],
+  wakes:['自动叫醒','次 / 24 小时','后台命令按每个 Bot 计，提醒按每个项目计']};
+const runValid=d=>d && count(d.version) && d.limits && Object.values(d.limits).every(l=>[l.value,l.default,l.least,l.most].every(count));
+function mountRuns(root,{API,esc,current}) {
+  let data=null;
+  const say=text=>{const at=root.querySelector('[role=status]');if(at)at.textContent=text};
+  const paint=()=>{
+    root.innerHTML=`<h3 class="mg3">单次任务上限</h3><p class="small muted">防止任务停不下来。改动从下一次任务开始生效，花费另由限额控制。</p>
+      <form class="sgbox runlim" novalidate>${Object.keys(runNames).filter(k=>data.limits[k]).map(k=>{
+        const l=data.limits[k],[name,unit,help]=runNames[k];
+        return `<label class="srow"><span><b>${name}</b><small class="muted">${help}</small></span>
+          <span class="runin"><input class="field num" type="number" inputmode="numeric" step="1" name="${k}" min="${l.least}" max="${l.most}" value="${l.value}" aria-describedby="run-${k}"><em>${unit}</em>
+          <small class="muted" id="run-${k}">${format(l.least)}–${format(l.most)}，默认 ${format(l.default)}</small></span></label>`;
+      }).join('')}<div class="runact"><span class="small muted" role="status"></span><button type="button" class="btn sm2" data-run-reset>恢复默认</button><button class="btn primary sm2" data-run-save>保存</button></div></form>`;
+  };
+  const save=async values=>{
+    const buttons=root.querySelectorAll('.runact button');
+    buttons.forEach(b=>{b.disabled=true});
+    say('正在保存…');
+    try {
+      data=await API.req('PUT','/v1/run-limits',{version:data.version,values});
+      if (current()) {paint();say('已保存')}
+    } catch (error) {
+      if (!current()) return;
+      if (error.status===409) {await load();say('别处刚改过，已显示最新的值，请再改一次');return}
+      buttons.forEach(b=>{b.disabled=false});
+      say(error.status===422?'有数值超出范围':'没有保存，请重试');
+    }
+  };
+  const load=async()=>{
+    try {
+      const found=await API.get('/v1/run-limits');
+      if (!runValid(found)) throw Error();
+      data=found;
+      if (current()) paint();
+    } catch {
+      if (current()) {root.innerHTML='<h3 class="mg3">单次任务上限</h3><p role="alert">没有读到。<button type="button" class="btn sm2">重试</button></p>';root.querySelector('button').onclick=load}
+    }
+  };
+  root.addEventListener('submit',e=>{
+    e.preventDefault();
+    const fields=[...e.target.querySelectorAll('input')],bad=fields.find(f=>!f.checkValidity());
+    if (bad) {
+      const l=data.limits[bad.name];
+      say(`${runNames[bad.name][0]}要填 ${format(l.least)}–${format(l.most)} 的整数`);
+      bad.focus();return;
+    }
+    void save(Object.fromEntries(fields.filter(f=>f.value!=='').map(f=>[f.name,Number(f.value)])));
+  });
+  root.addEventListener('click',e=>{if(e.target.closest('[data-run-reset]')) void save({})});
+  return load();
+}
+const RUN_CSS=`.runlim .srow{display:flex;align-items:center;justify-content:space-between;gap:12px 20px;padding:12px 16px;border-top:1px solid var(--line2)}.runlim .srow:first-child{border-top:0}
+.runlim .srow>span:first-child{flex:1;min-width:0}.runlim .srow b,.runlim .srow small{display:block}.runlim .srow b{font-weight:600;font-size:13.5px}.runlim .srow small{font-size:12px;line-height:1.5}
+.runin{flex:none;display:grid;grid-template-columns:110px 90px;align-items:center;gap:2px 8px}.runin .field{width:110px;height:34px;text-align:right}.runin em{font-style:normal;font-size:12.5px;color:var(--muted)}.runin small{grid-column:1/-1}
+.runact{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--line2)}.runact [role=status]{margin-right:auto}
+@media (max-width:760px){.runlim .srow{flex-direction:column;align-items:stretch}.runin{grid-template-columns:110px 1fr}}`;
+
 export function mount(root,{cache,active,uid,workspace,API,esc,mgH,spaces,bots}) {
   let serial=0,expired=false;
   const current=()=>!expired && active() && root.isConnected;
@@ -107,7 +170,8 @@ export function mount(root,{cache,active,uid,workspace,API,esc,mgH,spaces,bots})
   root.innerHTML=mgH('用量',(workspace?esc(workspace.title)+' · ':'')+'模型网关估算 · 按 UTC 自然日统计',
     `<select class="field" style="width:auto;height:32px" aria-label="时间范围">
       <option value="14d">最近 14 天</option><option value="month">本月</option></select>`)+
-    '<div data-figures></div>';
+    '<div data-figures></div>'+(workspace?'':`<style>${RUN_CSS}</style><div data-runs></div>`);
+  if (!workspace) void mountRuns(root.querySelector('[data-runs]'),{API,esc,current});
   const select=root.querySelector('select'),panel=root.querySelector('[data-figures]');
   async function read(force=false) {
     const seq=++serial,period=select.value;

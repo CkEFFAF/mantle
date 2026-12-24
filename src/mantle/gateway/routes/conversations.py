@@ -40,6 +40,7 @@ from mantle.substrate.conversations_protocol import (
     validate_content,
 )
 from mantle.substrate.database import Database
+from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.evaluations import capture_repeat
 from mantle.substrate.evaluations_protocol import repeated_statement
@@ -72,6 +73,7 @@ from mantle.substrate.triggers import PostgresTriggerStore
 from mantle.substrate.usage import PostgresUsageStore
 from mantle.substrate.usage_protocol import UsageTotal
 
+from ..access_grants import grant_access
 from ..authentication import (
     BrowserPrincipal,
     CurrentPrincipal,
@@ -988,6 +990,9 @@ async def choose_message(
             _not_found()
         if body.option_id == "always":
             await require_step_up(request, principal)
+        shown = await PostgresDeviceAccessStore(stores.database).get(tenant, approval_id)
+        if shown is not None and shown.message_id == message_id:
+            await grant_access(request, principal, approval_id, body.option_id)
         if (
             await found.decide_approval(tenant, approval_id, body.option_id, message_id=message_id)
             is None

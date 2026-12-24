@@ -33,6 +33,8 @@ from mantle.substrate.protocol import Owner
 from mantle.substrate.records_fakes import InMemoryRecordStore
 from mantle.substrate.records_protocol import RecordDraft
 from mantle.substrate.refs_fakes import InMemoryRefStore
+from mantle.substrate.run_limits_fakes import InMemoryRunLimitStore
+from mantle.substrate.run_limits_protocol import RunLimits
 from mantle.substrate.scopes_fakes import InMemoryScopeStore
 from mantle.substrate.scopes_protocol import Scope
 from mantle.substrate.tasks_fakes import InMemoryTaskStore
@@ -345,6 +347,24 @@ async def test_cancel_and_limits_and_model_failure() -> None:
     events = await _run(limited)
     assert events[-1].data["code"] == "turn_limit"
     assert await _status(limited) == ("failed", "failed")
+
+    # The last step is for telling the user, so long work does not end without a word.
+    long = await _world(
+        [_reply("", loop), _reply("Two done, one left.")], limits=Limits(max_turns=2)
+    )
+    events = await _run(long)
+    assert "last step" not in str(long.model.calls[0].messages)
+    assert "last step" in long.model.calls[1].messages[-1].content
+    assert await _status(long) == ("done", "done")
+    assert any(event.text == "Two done, one left." for event in events)
+
+    # What the owner chose in Settings is read when the run starts.
+    chosen = InMemoryRunLimitStore()
+    await chosen.save(ALICE, RunLimits(steps=10), START)
+    short = await _world([_reply("", loop)] * 10)
+    short.runtime._run_limits = chosen
+    events = await _run(short)
+    assert events[-1].data["code"] == "turn_limit" and len(short.model.calls) == 10
 
     broken = await _world([None])
     events = await _run(broken)

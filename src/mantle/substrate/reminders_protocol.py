@@ -19,11 +19,13 @@ from .duties_protocol import REMIND as REMIND
 from .duties_protocol import DutyConflict, DutyTask, check_project
 from .jobs_protocol import JobDraft
 from .protocol import UnitOfWork
+from .run_limits_protocol import RANGES
 
 REMINDER_WAKE = "bot.reminder.wake"
 REMINDER_TOKENS = 5000
 # Wake-ups per project in a rolling 24 hours. Beyond it the reminder is marked budget_exceeded.
-WAKE_LIMIT = 48
+# This is the default; the owner may set another (run_limits).
+WAKE_LIMIT = RANGES["wakes"].default
 type ReminderOrigin = Literal["tool", "sdk"]
 type ReminderStatus = Literal[
     "pending", "scheduled", "cancelled", "dispatched", "budget_exceeded", "failed"

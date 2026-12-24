@@ -6,6 +6,7 @@ const STYLE = `
 .cvth{display:flex;align-items:center;gap:4px;min-height:26px;margin-bottom:2px;font-size:12px}.cvth b{color:var(--accent-ink);margin-right:4px}.cvth span{color:var(--muted)}.cvth .iconbtn{width:26px;height:26px}.cvth .iconbtn:disabled{opacity:.3}.cvth .iconbtn+.iconbtn svg{transform:rotate(180deg)}.cvth .link{margin-left:auto}
 #askTray pre{padding:6px 8px;border-radius:8px;background:var(--gray-soft);color:var(--fg);font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;overflow:auto;max-height:68px;white-space:pre-wrap;overflow-wrap:anywhere}
 #askTray{margin:0 12px 6px;padding:4px 10px 8px;border:1px solid var(--accent-line,var(--accent));border-radius:14px;background:var(--surface)}#askTray[hidden]{display:none}#askTray .cvq{padding:0;border:0;gap:6px}#askTray p,#askTray pre{margin:0}#askTray p{font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}#askTray .cvq .btn{height:26px;font-size:12px}
+.cvpm{position:relative;display:flex;flex-direction:column;align-items:center;text-align:center} .cvpm>i{display:grid;place-items:center;width:36px;height:36px;border-radius:11px;background:var(--accent-soft);color:var(--accent-ink)} .cvpm>b{margin-top:8px;font-size:14px;line-height:1.45;overflow-wrap:anywhere} .cvpm>p{margin:6px 0 0;font-size:12.5px;line-height:1.55;color:var(--muted)} .cvpm>pre{box-sizing:border-box;width:100%;margin:8px 0 0;padding:8px 10px;max-height:110px;overflow:auto;border-radius:8px;background:var(--gray-soft);font:12px/1.55 ui-monospace,Menlo,Consolas,monospace;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere} .cvpm>small{margin-top:6px;font-size:12px} .cvpm>div{display:flex;flex-direction:column;gap:6px;width:100%;margin-top:12px} .cvpm>div .btn,#askTray .cvpm>div .btn{justify-content:center;width:100%;height:auto;min-height:36px;font-size:13px}
 .cvdr{display:flex;gap:8px;align-items:flex-start;width:100%;min-width:0;padding:8px 10px;border-radius:10px;background:var(--gray-soft);text-align:left}.cvdr:hover{background:var(--accent-soft)}.cvdr svg{flex:none;margin-top:2px;color:var(--accent)}.cvdr span{min-width:0;display:grid;gap:2px}.cvdr b{font-weight:600;font-size:13px;overflow-wrap:anywhere}.cvdr small{color:var(--muted);font-size:12px;line-height:1.5;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .cvqa{display:flex;flex-direction:column;align-items:flex-start;gap:6px}.cvok{display:flex;align-items:baseline;gap:6px;margin:0;color:var(--ok);font-size:12.5px}.cvok span{overflow-wrap:anywhere}.cvok svg{flex:none;transform:translateY(2px)}
 #askTray .cvqp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;white-space:pre-line}#askTray .cvop{flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:4px;max-height:min(260px,36vh);overflow:auto}#askTray .cvop .btn{flex:none;height:auto;min-height:28px;padding:5px 10px;justify-content:flex-start;line-height:1.45;overflow-wrap:anywhere}#askTray .cvop .link{align-self:flex-start;margin:2px 0 0;padding:4px 0}
@@ -17,7 +18,7 @@ export function mountAsks(host) {
   const { LIVE, S, WS, BOT, API, esc, ic, form, uuid, cidNow, loadMessages, openDraft, toast, vModal, stepped, rich } = host;
   // The server words these for the bot, in English. People read them here in Chinese, old messages included.
   const NOTE = { 'Is this about one of my tasks, or something new?': '这条消息是接着哪个任务说，还是一件新的事？', 'Start a new task': '开始新任务', Approve: '批准', Deny: '拒绝', "Research project is outside the bot's access": '这个 Bot 还不是当前科研项目的成员，不能在这里工作。请在「科研 · 工作面 Bot」里把它加为成员。', 'Always allow': '以后都允许',
-    'Allow once': '只允许这次', 'Always allow in this folder': '这个文件夹以后都允许', 'May I go ahead?': '可以继续吗？', Waiting: '正在等待',
+    'Allow once': '只允许这次', 'Turn on': '允许', 'Not allowed. The bot goes on without it.': '没有允许。Bot 会先做不需要它的部分。', 'Always allow in this folder': '这个文件夹以后都允许', 'May I go ahead?': '可以继续吗？', Waiting: '正在等待',
     'Approved once. Call the tool again to go ahead.': '已允许这一次。', 'Approved for this folder. Call the tool again to go ahead.': '已允许，这个文件夹以后不再询问。',
     'Denied. Do not try this again; find another way or ask the user.': '已拒绝，这一步没有执行。Bot 会换个办法，或者来问你。', 'Approved once. Resuming the requested operation.': '已允许这一次，继续执行。',
     'Approved. A rule for this action was saved.': '已允许，并记住了这类操作。', 'Approved once. The agent continues.': '已允许这一次，Agent 继续。', 'Denied. The agent was told no.': '已拒绝，并告诉了 Agent。',
@@ -27,7 +28,7 @@ export function mountAsks(host) {
     'Agent device is outside the bot placement': '这台设备不在 Bot 允许使用的范围内', 'Agent launch denied by bot policy': 'Bot 的权限设置不允许启动 Agent', 'Agent request denied by policy': 'Bot 的权限设置不允许这一步',
     'The agent folder is no longer authorized': '工作文件夹的授权已失效', 'The executor changed. Start a new task.': '执行方式变了，请重新发一次', 'Refresh agent inventory and check the policy settings': '请刷新设备上的 Agent 列表，并检查权限设置',
     'Could not resume the approved agent operation': '没能接着做已批准的操作，请重新发一次', 'The approved operation is no longer available.': '已批准的操作已失效，请重新发一次', 'No model could answer': '没有可用的模型，请检查模型设置',
-    'A usage limit was reached': '用量到上限了', 'The model stream ended early': '模型的回复中断了，请再试一次', 'The run reached its turn limit': '这次任务的步数到上限了，可以让它继续' };
+    'A usage limit was reached': '用量到上限了', 'The model stream ended early': '模型的回复中断了，请再试一次', 'The run reached its turn limit': '做了很多步还没做完，先停下了。回复「继续」接着做' };
   const agentOf = id => ({ claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', opencode: 'OpenCode' })[id.split('-')[0]] || id;
   // "tool · scope · key=value · 5110 chars · fingerprint": what it does, where and how much. The content is not in it.
   const DOES = { 'research.doc.draft': '往研究库提交一份文档草稿', 'records.put': '写一条记录', 'memory.remember': '记住一条内容', 'files.share': '分享文件', 'device.copy': '在设备之间复制文件', 'device.note': '写设备档案',
@@ -43,8 +44,8 @@ export function mountAsks(host) {
     return `想${DOES[tool] || '使用工具 ' + tool}${notes.length ? `（${notes.join('，')}）` : ''}`;
   }
   const SAID = [
-    [/^May (.+?) run `([\s\S]*)` in (.+) on (.+)\?$/, (_, who, code, at, on) => ({ text: `${who} 想在「${on}」的 ${at} 执行命令：`, code })],
-    [/^May (.+?) run as administrator `([\s\S]*)` in (.+) on (.+)\?$/, (_, who, code, at, on) => ({ text: `${who} 想以管理员（root）身份在「${on}」的 ${at} 执行命令：`, code })],
+    [/^May (.+?) run( as administrator)?( in the background)? `([\s\S]*)` in (.+) on (.+)\?$/, (_, who, root, back, code, at, on) => ({ text: `${who} 想${root ? '以管理员（root）身份' : ''}在「${on}」的 ${at} ${back ? '后台' : ''}执行命令：`, code, ...(root ? { perm: 'admin', who, on } : {}) })],
+    [/^May (.+?) use the experiment SDK on (.+)\?$/, (_, who, on) => ({ text: `${who} 想在「${on}」使用实验 SDK`, perm: 'sdk', who, on })],
     [/^May (.+?) run the (\S+) agent in (.+) on (.+?)( \(.*\))?\?$/, (_, who, agent, at, on, only) => ({ text: `${who} 想在「${on}」启动 ${agentOf(agent)}，工作文件夹 ${at}${only ? '。只限这次任务，只能读取和回复，不能联网' : ''}` })],
     [/^May (.+?) (write|read) (.+) on (.+)\?$/, (_, who, op, path, on) => ({ text: `${who} 想${op === 'write' ? '写入' : '读取'}「${on}」上的 ${path}` })],
     [/^The (\S+) agent on (.+?) asks to: ([\s\S]*)$/, (_, agent, on, what) => ({ text: `「${on}」上的 ${agentOf(agent)} 请求：`, code: what.replace(/^Kind: /gm, '类型：').replace(/^Path: /gm, '文件：') })],
@@ -99,6 +100,15 @@ export function mountAsks(host) {
     const no = b.answered === 'deny';
     return `<div class="cvap${no ? ' no' : ''}" data-m="${m.id}">${ic(no ? 'x' : 'check', 13)}<b>${no ? '未允许' : '已允许'}</b><span>${line}</span></div>`;
   }
+  // Like a phone: what is asked for, what it means, and the answers one under another.
+  LIVE.permCard = (prompt, attrs, options = ['once', ...(/run as administrator/.test(prompt) ? ['always'] : []), 'deny']) => {
+    const { perm, who, on, code, from } = said(prompt), admin = perm === 'admin';
+    const words = { once: admin ? '只允许这次' : '允许', always: '以后都允许', deny: '不允许' };
+    return `<div class="cvq cvpm"><i>${ic(admin ? 'key' : 'flask', 18)}</i><b>允许「${esc(who)}」${admin ? `在「${esc(on)}」使用管理员权限？` : `在「${esc(on)}」使用实验 SDK？`}</b>
+      <p>${admin ? '它能以 root 身份改动系统文件、重启服务。这次要执行：' : '开启后，这台设备上的 Bot 能读写你的实验记录、提交 GPU 队列。不包括文件和其他数据，随时可以在设备页关掉。'}</p>${code ? `<pre>${esc(code)}</pre>` : ''}${from ? `<small class="muted">${esc(from)}</small>` : ''}
+      <div>${options.map(o => `<button type="button" class="btn ${o === 'once' ? 'primary' : ''}" ${attrs} data-option="${o}">${words[o]}</button>`).join('')}</div></div>`;
+  };
+  LIVE.permTrouble = error => error.status === 409 ? error.details?.reason === 'offline' ? '设备不在线，连上后再允许' : error.details?.reason === 'old' ? '请先更新这台设备的 Mantle 客户端' : '这个请求已经处理过了' : error.status === 503 ? '设备没有回应，请再试一次' : error.status === 404 ? '这个请求已经失效' : '没有成功，请重试';
   const mine = id => LIVE.bots.find(b => b.id === id);
   LIVE.askButtons = m => `<div>${asking(m).options.map(o => `<button type="button" class="btn sm2 ${o.id === 'once' ? 'primary' : ''}" data-chat="choose" data-id="${m.id}" data-option="${esc(o.id)}">${esc(zh(o.label))}</button>`).join('')}${
     mine(m.raw.author_id) ? `<button type="button" class="link small" data-chat="trust" data-bot="${m.raw.author_id}">操作放权…</button>` : ''}</div>`;
@@ -148,7 +158,7 @@ export function mountAsks(host) {
     const step = (to, label, icon) => `<button type="button" class="iconbtn sm" data-chat="toask" data-id="${list[to]?.id || ''}" aria-label="${label}" ${list[to] ? '' : 'disabled'}>${ic(icon, 14)}</button>`;
     const head = !one ? '' : `<div class="cvth"><b>${c ? '等你审阅' : q ? esc(whoAsks(m)) + ' 问你' : '等你批准'}</b>${list.length > 1 ? `<span>${at + 1} / ${list.length}</span>${step(at - 1, '上一项', 'chevL')}${step(at + 1, '下一项', 'chevL')}` : ''}${m ? `<button type="button" class="link small" data-chat="${q ? 'look' : 'show'}" data-id="${m.id}">${q ? '看原文' : '详情'}</button>` : ''}</div>`;
     const draft = (what, label, extra = '') => `<button type="button" class="btn sm2 ${extra}" data-chat="draft" data-id="${c.id}" data-what="${what}">${label}</button>`;
-    const b = m && asking(m), html = !one ? '' : head + (q ? questionTray(m) : m
+    const b = m && asking(m), perm = b && said(b.prompt).perm, html = !one ? '' : head + (q ? questionTray(m) : perm ? LIVE.permCard(b.prompt, `data-chat="choose" data-id="${m.id}"`, b.options.map(o => o.id)) : m
       ? `<div class="cvq">${question(b.prompt, whoAsks(m))}${LIVE.askButtons(m)}</div>`
       : `<div class="cvq"><p>${esc(BOT[LIVE.keyOf[c.bot_id]]?.n || 'Bot')} 写好了一份${c.kind === 'manual' ? '实验手册' : '领域文档'}草稿</p><button type="button" class="cvdr" data-chat="draft" data-id="${c.id}" data-what="open">${ic('file', 15)}<span><b>${esc(c.name || '文档草稿')}</b><small>${esc(c.summary || '')}</small></span></button><div>${draft('open', '看全文', 'primary')}${draft('back', '退回修改')}${draft('keep', c.code ? `更新 ${esc(c.code)}…` : '存进研究库')}</div></div>`);
     if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html }

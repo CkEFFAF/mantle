@@ -186,6 +186,31 @@ def trust_mode(mode: JsonObject, on: bool) -> JsonObject:
     return {"preset": "full_trust" if on else "ask_for_risky", "rules": mode.get("rules") or []}
 
 
+MAX_RULES = 100
+"""As ``core.permissions.Policy`` allows."""
+
+
+def admin_mode(mode: JsonObject, device_id: UUID) -> JsonObject:
+    """``mode`` with administrator rights on one device allowed from now on."""
+    raw = mode.get("rules")
+    rules = [
+        rule
+        for rule in (raw if isinstance(raw, list) else [])
+        if not isinstance(rule, dict)
+        or rule.get("class") != "device.admin"
+        or rule.get("device") != str(device_id)
+        or rule.get("scope") is not None
+    ]
+    if len(rules) >= MAX_RULES:
+        return mode
+    allowed: JsonObject = {
+        "class": "device.admin",
+        "device": str(device_id),
+        "decision": "allow",
+    }
+    return {**mode, "preset": mode.get("preset") or "ask_for_risky", "rules": [*rules, allowed]}
+
+
 class BotStore(Protocol):
     async def create(
         self, ctx: TenantContext, draft: BotDraft, now: datetime, *, work: UnitOfWork | None = None
@@ -220,4 +245,10 @@ class BotStore(Protocol):
         The version stays: every decision reads the live mode, so work in progress goes on under
         the new mode instead of stopping because its bot changed.
         """
+        ...
+
+    async def allow_admin(
+        self, ctx: TenantContext, bot_id: UUID, device_id: UUID, now: datetime
+    ) -> Bot:
+        """Keep "always allow" for administrator rights on a device. The version stays, as above."""
         ...

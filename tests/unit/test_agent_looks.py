@@ -390,12 +390,64 @@ async def _admin(look: Look, decision: str | None) -> None:
 async def test_administrator_rights_are_used_only_where_the_owner_gave_them(look: Look) -> None:
     asked: dict[str, JsonValue] = {"device": str(SERVER), "command": "rm /var/x", "cwd": "/"}
     look.bridge.more = {"admin.v1"}
-    await _admin(look, None)
+    await _admin(look, "deny")
     refused = await look("device.run", **asked, admin=True)
     assert not refused.ok and "管理员权限" in refused.error and look.bridge.calls == []
     assert "administrator: not allowed" in (await look("devices.list")).content
     # Everything else stays with full trust, and says nothing about rights.
     assert (await look("device.run", **asked)).ok and "admin" not in look.bridge.args
+
+
+async def test_an_undecided_right_is_asked_for_once_in_a_task(look: Look) -> None:
+    """Like a phone: the question comes up where it is needed, and no is no until the task ends."""
+    asked: dict[str, JsonValue] = {"device": str(SERVER), "command": "rm /var/x", "cwd": "/"}
+    look.bridge.more = {"admin.v1"}
+    await _admin(look, None)
+    assert "and the owner is asked" in (await look("devices.list")).content
+    waiting = await look("device.run", **asked, admin=True)
+    assert "Waiting for the owner" in waiting.content and look.bridge.calls == []
+    (review,) = await look.access.approvals(ALICE)
+    assert review.review and review.review.elevate == "device.admin"
+    await look.access.decide(ALICE, review.id, False, False, UUID(int=6102), START)
+    look.questions.close(ALICE, look.run, look.events)
+    look.questions.open(ALICE, look.run, look.events)
+    again = await look("device.run", **{**asked, "command": "rm /var/y"}, admin=True)
+    assert not again.ok and "did not allow it" in again.error
+    assert await look.access.approvals(ALICE) == [] and look.bridge.calls == []
+    assert (await look("device.run", **asked)).ok
+
+
+@pytest.mark.parametrize(
+    ("found", "told"),
+    [
+        ({"own": False, "stored": True, "problem": None}, "is on there"),
+        ({"own": False, "stored": False, "problem": None}, "Waiting for the owner"),
+        ({"own": False, "stored": True, "problem": "refused"}, "Waiting for the owner"),
+        ({"own": False, "stored": True, "problem": "missing"}, "not installed"),
+        ({"own": False, "stored": True, "problem": "unreachable"}, "cannot reach"),
+        ({"own": True, "stored": False, "problem": "refused"}, "set by hand"),
+        (None, "did not answer"),
+    ],
+)
+async def test_the_sdk_is_asked_for_only_when_a_yes_would_help(
+    look: Look, monkeypatch: pytest.MonkeyPatch, found: dict[str, JsonValue] | None, told: str
+) -> None:
+    asked = await look("device.sdk", device=str(SERVER))
+    assert not asked.ok and "must be updated" in asked.error
+    look.bridge.more = {"client.sdk.v1"}
+
+    async def invoke(ctx: object, device: UUID, op: str, args: object, **_: Any) -> InvokeOutcome:
+        assert (device, op, args) == (SERVER, "client.sdk", {})
+        return InvokeOutcome(found is not None, found)
+
+    monkeypatch.setattr(look.bridge, "invoke", invoke)
+    answer = await look("device.sdk", device=str(SERVER))
+    assert told in (answer.content if answer.ok else answer.error)
+    pending = await look.access.approvals(ALICE)
+    assert len(pending) == ("Waiting" in told)
+    if pending:
+        assert pending[0].review and pending[0].review.elevate == "client.sdk"
+        assert "May Coder use the experiment SDK on GPU server?" == pending[0].review.summary
 
 
 async def test_an_allowed_command_runs_as_administrator_without_a_question(look: Look) -> None:

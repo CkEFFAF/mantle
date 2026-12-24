@@ -74,7 +74,12 @@ class Team:
 
     @property
     def active(self) -> tuple[Task, ...]:
-        return tuple(task for task in self.rows if task.status not in TERMINAL)
+        """At work, or about to go on once a command it left running is over."""
+        return tuple(
+            task
+            for task in self.rows
+            if task.status not in TERMINAL or (task.background and task.status != "cancelled")
+        )
 
     @property
     def leading(self) -> tuple[Task, ...]:

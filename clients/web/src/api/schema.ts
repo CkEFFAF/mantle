@@ -681,6 +681,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/background": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Background
+         * @description Of one chat, what runs now. Of one project, also what ended lately. Yours only.
+         */
+        get: operations["list_background_v1_background_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/background/{command_id}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Background Log
+         * @description The end of the log, from the device when it answers.
+         */
+        get: operations["background_log_v1_background__command_id__log_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/background/{command_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop Background
+         * @description Ends it with everything it started. Its bot is told that you stopped it.
+         */
+        post: operations["stop_background_v1_background__command_id__stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/bots": {
         parameters: {
             query?: never;
@@ -9128,6 +9188,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/run-limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Run Limits */
+        get: operations["read_run_limits_v1_run_limits_get"];
+        /** Save Run Limits */
+        put: operations["save_run_limits_v1_run_limits_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/runs/{run_id}": {
         parameters: {
             query?: never;
@@ -11056,20 +11134,16 @@ export interface components {
             ];
             usd_per_day: components["schemas"]["Quantity"];
         };
-        /** BackgroundReply */
-        BackgroundReply: {
-            /** Problem */
-            problem: string | null;
-            /** Profile */
-            profile: string;
-            /**
-             * Source
-             * @enum {string}
-             */
-            source: "chosen" | "device" | "hosted" | "none";
-            /** Waiting */
-            waiting?: number | null;
+        /** BackgroundLog */
+        BackgroundLog: {
+            /** Live */
+            live: boolean;
+            status: components["schemas"]["BackgroundStatus"];
+            /** Text */
+            text: string;
         };
+        /** @enum {string} */
+        BackgroundStatus: "running" | "done" | "failed" | "stopped" | "lost";
         /** BacklinksReply */
         BacklinksReply: {
             /** Groups */
@@ -20372,6 +20446,38 @@ export interface components {
             kind?: components["schemas"]["CaptureKind"] | null;
             source_kind?: components["schemas"]["mantle__substrate__captures_protocol__SourceKind"] | null;
         };
+        /** RunLimitReply */
+        RunLimitReply: {
+            /** Default */
+            default: number;
+            /** Least */
+            least: number;
+            /** Most */
+            most: number;
+            /** Value */
+            value: number;
+        };
+        /**
+         * RunLimitsBody
+         * @description Every limit left out goes back to its default.
+         */
+        RunLimitsBody: {
+            /** Values */
+            values: {
+                [key: string]: number;
+            };
+            /** Version */
+            version: number;
+        };
+        /** RunLimitsReply */
+        RunLimitsReply: {
+            /** Limits */
+            limits: {
+                [key: string]: components["schemas"]["RunLimitReply"];
+            };
+            /** Version */
+            version: number;
+        };
         /** SampleTitle */
         SampleTitle: {
             /**
@@ -21109,6 +21215,8 @@ export interface components {
             max_tokens?: number | null;
             metric?: components["schemas"]["Metric"] | null;
         };
+        /** @enum {string} */
+        StoppedBy: "user" | "bot";
         /** @enum {string} */
         SubjectKind: "research_draft" | "learning_section" | "learning_visual" | "learning_question";
         /** Submission */
@@ -23072,6 +23180,57 @@ export interface components {
              */
             remember: boolean;
         };
+        /** BackgroundReply */
+        mantle__gateway__routes__background__BackgroundReply: {
+            /** Admin */
+            admin: boolean;
+            /**
+             * Bot Id
+             * Format: uuid
+             */
+            bot_id: string;
+            /** Command */
+            command: string;
+            /** Conversation Id */
+            conversation_id: string | null;
+            /** Cwd */
+            cwd: string;
+            /** Device */
+            device: string;
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
+            /** Due At */
+            due_at: string | null;
+            /** Ended At */
+            ended_at: string | null;
+            /** Exit Code */
+            exit_code: number | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Label */
+            label: string;
+            report?: components["schemas"]["mantle__gateway__routes__tasks__ProgressReply"] | null;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            status: components["schemas"]["BackgroundStatus"];
+            stopped_by: components["schemas"]["StoppedBy"] | null;
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Waking */
+            waking: boolean;
+        };
         /** Preview */
         mantle__gateway__routes__bots__Preview: {
             /** Reason */
@@ -24447,6 +24606,20 @@ export interface components {
             others: components["schemas"]["ChangeReply"][];
             /** Suggested */
             suggested: boolean;
+        };
+        /** BackgroundReply */
+        mantle__gateway__routes__routing__BackgroundReply: {
+            /** Problem */
+            problem: string | null;
+            /** Profile */
+            profile: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "chosen" | "device" | "hosted" | "none";
+            /** Waiting */
+            waiting?: number | null;
         };
         /**
          * ProgressReply
@@ -28002,6 +28175,172 @@ export interface operations {
                 };
             };
             /** @description Storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_background_v1_background_get: {
+        parameters: {
+            query?: {
+                conversation_id?: string | null;
+                scope?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["mantle__gateway__routes__background__BackgroundReply"][];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Command unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    background_log_v1_background__command_id__log_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                command_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundLog"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Command unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_background_v1_background__command_id__stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                command_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["mantle__gateway__routes__background__BackgroundReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Command unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The command is over */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The device did not answer */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -71173,7 +71512,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BackgroundReply"][];
+                    "application/json": components["schemas"]["mantle__gateway__routes__routing__BackgroundReply"][];
                 };
             };
             /** @description Authentication required */
@@ -71377,6 +71716,86 @@ export interface operations {
             };
             /** @description Routing storage unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    read_run_limits_v1_run_limits_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunLimitsReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    save_run_limits_v1_run_limits_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunLimitsBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunLimitsReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Changed since they were read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Outside the range */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
