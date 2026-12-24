@@ -197,7 +197,7 @@ async def test_a_visual_is_reviewed_and_dropped_only_together_with_its_redo(
             conn.execute("DELETE FROM public.learn_spaces WHERE owner_id=%s", me)
             conn.execute(
                 "DELETE FROM admin.jobs WHERE owner_id=%s AND (kind LIKE 'review.%%'"
-                " OR payload->>'source'='redone')",
+                " OR kind='notification.deliver')",
                 me,
             )
 
