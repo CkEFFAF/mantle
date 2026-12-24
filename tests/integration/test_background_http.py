@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+import psycopg
 import pytest
-from conftest import DatabaseUrls
+from conftest import DatabaseUrls, psycopg_url
 from fastapi import FastAPI
 from httpx2 import ASGITransport, AsyncClient
 from mantle_protocol import ResultPayload
@@ -147,9 +148,15 @@ async def site(
             app, db, links, owner, guest, nobody, mine, theirs,
             UUID(bot["id"]), chat, bot["scope_id"], bot["version"],
         )  # fmt: skip
-        yield found
-        for task in await found.tasks.list_tasks(OWNER, TaskFilter(active_only=True)):
-            await found.tasks.transition(OWNER, task.id, Transition("cancelled"), None, CLOCK.now())
+        try:
+            yield found
+            for task in await found.tasks.list_tasks(OWNER, TaskFilter(active_only=True)):
+                await found.tasks.transition(
+                    OWNER, task.id, Transition("cancelled"), None, CLOCK.now()
+                )
+        finally:
+            with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+                conn.execute("DELETE FROM admin.jobs WHERE owner_id=%s", (OWNER.user_id,))
 
 
 async def _task(site: Site) -> UUID:
