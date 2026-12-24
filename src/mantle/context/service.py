@@ -38,6 +38,9 @@ class _Fragment:
     taint: RefId | None = None
 
 
+_LEAST_OUTPUT, _MOST_OUTPUT, _WIDEST_OUTPUT = 1024, 8192, 32_768
+
+
 @dataclass(frozen=True, slots=True)
 class TokenEstimator:
     bytes_per_token: float = 3.0
@@ -49,6 +52,16 @@ class TokenEstimator:
 
     def count(self, text: str) -> int:
         return ceil(len(text.encode()) / self.bytes_per_token) + self.message_overhead
+
+
+def output_room(window_tokens: int) -> int:
+    """How much one answer may write, thinking included: a quarter of a small window."""
+    return max(_LEAST_OUTPUT, min(_MOST_OUTPUT, window_tokens // 4))
+
+
+def most_output_room(window_tokens: int) -> int:
+    """Also use the tenth of the window that ``compile`` leaves free."""
+    return min(_WIDEST_OUTPUT, output_room(window_tokens) + window_tokens // 10)
 
 
 class ContextCompiler:
@@ -68,7 +81,7 @@ class ContextCompiler:
     def compile(self, request: CompileRequest) -> CompiledContext:
         budget = (
             request.window_tokens
-            - request.output_tokens
+            - min(request.output_tokens, output_room(request.window_tokens))
             - request.tool_tokens
             - ceil(request.window_tokens * 0.1)
         )

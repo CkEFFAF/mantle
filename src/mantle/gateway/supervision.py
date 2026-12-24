@@ -17,7 +17,12 @@ from pydantic import JsonValue
 from mantle.auth.principal import background_principal
 from mantle.context.protocol import CompileRequest, ContextBudgetExceeded, KnowledgeBoundary
 from mantle.context.scoring import referenced_pieces
-from mantle.context.service import ContextCompiler, TokenEstimator
+from mantle.context.service import (
+    ContextCompiler,
+    TokenEstimator,
+    most_output_room,
+    output_room,
+)
 from mantle.convo.rooms import RoomRelay
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
@@ -126,7 +131,6 @@ from .authentication import identity_database
 from .comment_jobs import follow_comments
 from .connector_calls import ConnectorCalls, usage_budget
 from .context_compilation import (
-    CONTEXT_OUTPUT_TOKENS,
     ContextCompilation,
     bot_instructions,
     tool_token_cost,
@@ -681,7 +685,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 query=query,
                 instructions=bot_instructions(bot, handle.instructions),
                 window_tokens=windows[-1],
-                output_tokens=CONTEXT_OUTPUT_TOKENS,
+                output_tokens=output_room(windows[-1]),
                 tool_tokens=tool_tokens,
                 conversation=conversation,
                 scope_id=task.scope_id,
@@ -922,11 +926,12 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         return RunPrompt(
             initial,
             result.tainted_by,
-            CONTEXT_OUTPUT_TOKENS,
+            output_room(window),
             report,
             refit,
             window,
             routing_profile=routing_profile,
+            most_output_tokens=most_output_room(window),
         )
 
     runtime = AgentRuntime(

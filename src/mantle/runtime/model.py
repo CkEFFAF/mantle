@@ -67,6 +67,8 @@ class ModelReply:
     model: str
     reasoning: str = ""
     trust: TrustLevel = "internal"
+    cut_short: bool = False
+    """The model ran out of output room, thinking included, before it was finished."""
 
 
 @dataclass(frozen=True, slots=True)

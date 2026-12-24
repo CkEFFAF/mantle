@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import cast
 from uuid import UUID
 
 import pytest
@@ -14,6 +15,7 @@ from mantle_protocol.model_completion import LocalCompletionResult, model_id_fea
 
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
+from mantle.gateway.model_router import RouterCaller
 from mantle.models.adapters import OpenAICompatibleAdapter, adapter_for
 from mantle.models.gateway import (
     Adapter,
@@ -24,6 +26,8 @@ from mantle.models.gateway import (
     LocalBackgroundUnavailable,
     ModelRouter,
     NoRouteAvailable,
+    RouteDelta,
+    RoutedResponse,
     RouteRequest,
 )
 from mantle.models.health import HealthBoard
@@ -37,6 +41,7 @@ from mantle.models.protocol import (
     RateLimits,
     ToolSpec,
 )
+from mantle.runtime.model import Message, ModelCall
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.routing_fakes import InMemoryRoutingStore
 from mantle.substrate.usage_fakes import InMemoryUsageStore
@@ -732,3 +737,20 @@ async def test_layers_override_the_users_profile(world: World) -> None:
     bot_layer = {"chat": [Binding(DEEPSEEK, "sim-chat")]}
     routed = await world.router.complete(ALICE, _route(layers=(bot_layer,)))
     assert routed.account_id == DEEPSEEK
+
+
+@pytest.mark.parametrize(
+    ("finish", "cut"), [("stop", False), ("length", True), ("max_tokens", True)]
+)
+async def test_the_runtime_learns_that_an_answer_was_cut_short(finish: str, cut: bool) -> None:
+    class Router:
+        async def stream(
+            self, ctx: TenantContext, route: RouteRequest
+        ) -> AsyncIterator[RouteDelta]:
+            answer = ModelResponse("Half", 1, 1, finish_reason=finish)
+            yield RouteDelta("done", routed=RoutedResponse(answer, UUID(int=1), "sim", ()))
+
+    caller = RouterCaller(cast(ModelRouter, Router()))
+    call = ModelCall("chat", (Message("user", "Hi"),))
+    (piece,) = [p async for p in caller.stream(TenantContext(UUID(int=9)), call)]
+    assert piece.reply is not None and piece.reply.cut_short is cut

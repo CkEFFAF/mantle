@@ -120,6 +120,8 @@ class RunPrompt:
     refit: RefitRunPrompt | None = None
     minimum_context_tokens: int | None = None
     routing_profile: str | None = None
+    most_output_tokens: int | None = None
+    """What the run may use once an answer did not fit in ``max_output_tokens``."""
 
 
 class RunPromptUnavailable(ValueError):
@@ -127,6 +129,15 @@ class RunPromptUnavailable(ValueError):
 
 
 type PrepareRunPrompt = Callable[[RunHandle, str, tuple[ToolDef, ...]], Awaitable[RunPrompt]]
+
+
+_GO_ONS = 4
+_GO_ON = (
+    "Your answer was cut off because it reached the output limit. Go on from exactly where it "
+    "stopped, mid-word if need be. Do not repeat anything or mention the interruption."
+)
+_ANSWER = "Your thinking used the whole output limit. Think briefly and write the answer now."
+_UNFINISHED = "\n\n（回答太长，先写到这里。回复「继续」我接着写。）"
 
 
 class _Stopped(Exception):
@@ -642,6 +653,7 @@ class AgentRuntime:
         task_ref = f"task:{task.id}"
         output_tokens = None
         minimum_context_tokens = None
+        most_output_tokens = None
         report_use = None
         routing_profile = native_profile(bot)
         refit = None
@@ -719,6 +731,7 @@ class AgentRuntime:
             tainted.update(prompt.tainted_by)
             output_tokens = prompt.max_output_tokens
             minimum_context_tokens = prompt.minimum_context_tokens
+            most_output_tokens = prompt.most_output_tokens
             report_use = prompt.report_use
             refit = prompt.refit
         # Routing copies the first user turn into the task, which outlives the chat page.
@@ -773,6 +786,8 @@ class AgentRuntime:
             checkpoint.update({"approval_id": resume, "native_pending": True})
         failures: dict[str, int] = {}
         reminded: datetime | None = None
+        written: list[str] = []  # One answer, so far, that the model's output room cut into parts.
+        go_ons = 0
         for turn in range(limits.max_turns):
             checkpoint["turn"] = turn
             checkpoint["messages"] = len(messages)
@@ -898,14 +913,18 @@ class AgentRuntime:
                 return
             if reply is None and await self._tasks.owner_waits(ctx, run.id):
                 # Think again with what the owner just said. The part already shown stays.
-                if text := "".join(partial).strip():
-                    said = text
+                if text := "".join((*written, *partial)).strip():
+                    said = "".join(partial)
                     if self._prepare_prompt is not None:
                         said = external_text(said, trust, turn_refs[0] if turn_refs else run_ref)
-                    messages.append(Message("assistant", said, trust=trust, references=turn_refs))
+                    if partial:
+                        messages.append(
+                            Message("assistant", said, trust=trust, references=turn_refs)
+                        )
                     yield RunEvent(
                         "message", text, {"turn": turn, "cut_short": True}, trust, provenance
                     )
+                written, go_ons = [], 0
                 continue
             if reply is None:
                 yield RunEvent(
@@ -925,12 +944,33 @@ class AgentRuntime:
                 replace(ref, arguments="{}") if ref.name.startswith(CONNECTOR_PREFIX) else ref
                 for ref in calls
             )
-            messages.append(
-                Message("assistant", replayed, replay_calls, trust=trust, references=turn_refs)
-            )
+            if reply.content or calls:
+                messages.append(
+                    Message("assistant", replayed, replay_calls, trust=trust, references=turn_refs)
+                )
+            written.append(reply.content)
+            text = "".join(written)
+            if reply.cut_short:
+                output_tokens = most_output_tokens or output_tokens
+                if not calls and not steering and go_ons < _GO_ONS:
+                    # The same answer goes on in the same message, so nothing is published yet.
+                    go_ons += 1
+                    messages.append(Message("user", _GO_ON if text else _ANSWER, trust="internal"))
+                    continue
+                if not calls and not text.strip():
+                    yield RunEvent(
+                        "error",
+                        "The model used all its room thinking and wrote no answer",
+                        {"code": "model_unavailable"},
+                    )
+                    await self._end(handle, Transition("failed", error_code="model_unavailable"))
+                    return
+                if not calls and not steering:
+                    text += _UNFINISHED
+            written, go_ons = [], 0
             yield RunEvent(
                 "message",
-                reply.content,
+                text,
                 {"model": reply.model, "turn": turn, **({} if calls else {"final": True})},
                 trust,
                 provenance,
@@ -940,7 +980,7 @@ class AgentRuntime:
                 if steering:
                     messages.extend(steering)
                     continue
-                await self._end(handle, Transition("done", summary=reply.content[:4000] or None))
+                await self._end(handle, Transition("done", summary=text[:4000] or None))
                 yield RunEvent("done", data={"status": "done"})
                 return
             for index, ref in enumerate(calls):

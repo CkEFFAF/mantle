@@ -32,7 +32,6 @@ from .learning_context import learning_known
 from .research_context import ResearchSources, research_pieces
 
 _RECENT_MESSAGES = 32
-CONTEXT_OUTPUT_TOKENS = 1024
 
 
 def bot_instructions(bot: Bot, role_instructions: str) -> str:

@@ -14,11 +14,11 @@ from pydantic import JsonValue
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import origin
-from mantle.runtime.agent import AgentRuntime, Limits, RunEvent, RunHandle
+from mantle.runtime.agent import AgentRuntime, Limits, RunEvent, RunHandle, RunPrompt
 from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.external import ExternalRuntime
 from mantle.runtime.fakes import ScriptedModel
-from mantle.runtime.model import CallRef, ModelReply
+from mantle.runtime.model import CallRef, Message, ModelReply, ToolDef
 from mantle.runtime.permissions import PermissionEngine
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tool_permissions import ToolPermissions
@@ -493,3 +493,62 @@ async def test_unscoped_retrieval_checks_all_project_rules(
     events = await _run(world)
     assert any("bot policy does not allow" in event.text for event in events)
     assert not await world.access.approvals(ALICE)
+
+
+def _cut(content: str, *calls: tuple[str, Mapping[str, JsonValue]]) -> ModelReply:
+    return replace(_reply(content, *calls), cut_short=True)
+
+
+def _with_room(world: World) -> None:
+    async def prepare(handle: RunHandle, query: str, tools: tuple[ToolDef, ...]) -> RunPrompt:
+        return RunPrompt((Message("user", query),), max_output_tokens=100, most_output_tokens=300)
+
+    world.runtime._prepare_prompt = prepare
+
+
+async def test_an_answer_cut_by_the_output_limit_goes_on_in_the_same_message() -> None:
+    world = await _world([_cut("First cla"), _cut("rify two "), _reply("things.")])
+    _with_room(world)
+    events = await _run(world)
+    (said,) = [event for event in events if event.kind == "message"]
+    assert said.text == "First clarify two things." and said.data["final"] is True
+    assert await _status(world) == ("done", "done")
+    (run,) = await world.tasks.runs(ALICE, world.handle.task.id)
+    assert run.summary == said.text
+    assert [call.max_output_tokens for call in world.model.calls] == [100, 300, 300]
+    shown, go_on = world.model.calls[1].messages[-2:]
+    assert (shown.role, go_on.role) == ("assistant", "user")
+    assert "First cla" in shown.content and "cut off" in go_on.content
+
+
+async def test_thinking_that_used_all_the_room_is_asked_for_the_answer() -> None:
+    world = await _world([_cut(""), _reply("Short answer.")])
+    _with_room(world)
+    events = await _run(world)
+    assert [e.text for e in events if e.kind == "message"] == ["Short answer."]
+    again = world.model.calls[1]
+    assert again.max_output_tokens == 300
+    assert [m.role for m in again.messages] == ["user", "user"]
+
+
+async def test_an_answer_that_never_ends_says_it_is_unfinished() -> None:
+    world = await _world([_cut("more ")] * 5)
+    events = await _run(world)
+    (said,) = [event for event in events if event.kind == "message"]
+    assert said.text.startswith("more " * 5) and "继续" in said.text
+    assert await _status(world) == ("done", "done")
+
+
+async def test_only_thinking_and_never_an_answer_is_a_failure() -> None:
+    world = await _world([_cut("")] * 5)
+    events = await _run(world)
+    assert events[-1].kind == "error" and not [e for e in events if e.kind == "message"]
+    assert (await _status(world))[1] == "failed"
+
+
+async def test_a_cut_reply_with_tool_calls_still_runs_them() -> None:
+    call = ("records.query", {"type": "note"})
+    world = await _world([_cut("Look"), _cut("ing.", call), _reply("Nothing there.")])
+    events = await _run(world)
+    assert [e.text for e in events if e.kind == "message"] == ["Looking.", "Nothing there."]
+    assert [e.kind for e in events].count("tool_call") == 1

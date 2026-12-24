@@ -69,7 +69,7 @@ _DEFAULT_OUTPUT = 1024
 _ROOMS = (8192, 32_768)
 CHOSEN_SECONDS = 330
 """Enough for one answer that was cut short and the longer one asked for after it."""
-_CUT_SHORT = frozenset({"length", "max_tokens"})
+CUT_SHORT = frozenset({"length", "max_tokens"})
 _DEFAULT_CONTEXT_WINDOW = (
     16_384  # What a model without a stated window is taken to hold; the tools alone need 3,000.
 )
@@ -674,7 +674,7 @@ class ModelRouter:
                 raise LocalBackgroundUnavailable(error.attempts) from None
             assert final is not None
             answer = final.response
-            if answer.content.strip() and answer.finish_reason not in _CUT_SHORT:
+            if answer.content.strip() and answer.finish_reason not in CUT_SHORT:
                 break
             self._roomy.add(key)
         else:

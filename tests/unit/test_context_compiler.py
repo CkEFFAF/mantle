@@ -11,7 +11,7 @@ from mantle.context.protocol import (
     KnowledgeBoundary,
 )
 from mantle.context.scoring import referenced_pieces
-from mantle.context.service import ContextCompiler, TokenEstimator
+from mantle.context.service import ContextCompiler, TokenEstimator, most_output_room, output_room
 from mantle.core.trust import external_text
 
 NOW = datetime(2026, 6, 1, tzinfo=UTC)
@@ -229,3 +229,11 @@ def test_long_wake_summary_cannot_displace_task_or_break_external_envelope():
     assert "中文内容" not in str(wake.checkpoint(1))
     tiny = replace(request, output_tokens=1024 - 103 - normal.tokens)
     assert COMPILER.compile(replace(tiny, wake=wake)).messages == normal.messages
+
+
+def test_the_room_for_an_answer_follows_the_window() -> None:
+    assert [output_room(w) for w in (2048, 8192, 16_384, 1_000_000)] == [1024, 2048, 4096, 8192]
+    # The extra room never exceeds the tenth of the window that compiling leaves free.
+    for window in (8192, 131_072, 1_000_000):
+        assert output_room(window) < most_output_room(window) <= output_room(window) + window // 10
+    assert most_output_room(1_000_000) == 32_768
