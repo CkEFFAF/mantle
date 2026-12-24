@@ -248,6 +248,10 @@ class DutyStore(Protocol):
         """The newest task of this duty for exactly this subject."""
         ...
 
+    async def recent(self, ctx: TenantContext, duty: str, *, limit: int = 50) -> list[DutyTask]:
+        """The tasks of this duty, newest first."""
+        ...
+
     async def made(self, ctx: TenantContext, duty: str, draft_id: UUID) -> DutyTask | None:
         """The newest task of this duty that handed in this draft: who wrote it, and what was asked."""
         ...
@@ -260,6 +264,10 @@ class DutyStore(Protocol):
 
     async def cancel(self, ctx: TenantContext, task_ids: Collection[UUID], now: datetime) -> int:
         """Stop those that are not over. What was already handed in stays."""
+        ...
+
+    async def dismiss(self, ctx: TenantContext, task_id: UUID, now: datetime) -> DutyTask:
+        """The owner does not want it: work stops, a result nobody decided on counts as refused."""
         ...
 
     async def claim(

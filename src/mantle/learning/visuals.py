@@ -56,6 +56,22 @@ _FORBIDDEN = re.compile(
 _KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 
 
+HINTS = {
+    "svg": "手画 svg 只能用形状、文字、渐变和 animate 类标签；引用只能指向图里自己的 id；不能有 style 里的网址、脚本、外部链接",
+    "spec": "文字里不能有网址、脚本或事件属性，字段值要是普通数据",
+    "components": "1–20 个组件，type 和颜色名要用说明里列出的，label 的 size 是数字",
+    "image": "图片只能写 prompt，不能写 src",
+    "steps": "1–12 步，每步都有 say，不超过 200 字",
+    "legend": "spec.legend 可以不写；写就只列颜色名。图例的说明写在 explanation.legend",
+    "explanation.steps": "数量与 spec.steps 相同",
+    "explanation.myths": "至少 2 条",
+    "explanation.quiz": "写成 {q, a}",
+    "node_ids": "至少一个，只能用 nodes 里的 id",
+    "output": "字段不全或类型不对：space_id、key（小写字母、数字、-）、title、kind、spec、explanation、node_ids",
+}
+"""What to do about a refused draft, by the place it names."""
+
+
 def _no_escape(value: Any) -> None:
     if _FORBIDDEN.search(str(value)):
         raise InvalidLearning("spec")

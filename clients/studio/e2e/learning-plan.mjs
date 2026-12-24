@@ -50,10 +50,12 @@ try {
     if (path === '/v1/learning/graph') return reply({ nodes: [], memberships: [], links: [], suggestions: [], pending: 0, unverified: 0 })
     if (path === '/v1/learning/plans' && verb === 'POST') {
       if (refuse) { const r = refuse; refuse = null; return reply({ error: { code: 'state_conflict', message: 'x', details: { reason: r } } }, 409) }
-      const { previous_id, ...rest } = body, task = { id: id(serial++), status: 'queued', web: bots.find(b => b.id === body.bot_id).runtime.kind === 'acp', plan: null, decision: null, ...rest }
+      const { previous_id, ...rest } = body, task = { id: id(serial++), status: 'queued', web: bots.find(b => b.id === body.bot_id).runtime.kind === 'acp', plan: null, decision: null, created_at: new Date(Date.now() - 200000).toISOString(), ...rest }
       if (previous_id) tasks.get(previous_id).decision = 'modify'
       tasks.set(task.id, task); return reply(task, 201)
     }
+    if (path === '/v1/learning/plans/open') return reply([...tasks.values()].reverse().filter(t => ['queued', 'running', 'waiting', 'failed'].includes(t.status) || t.status === 'done' && !t.decision).map(({ plan, ...t }) => t))
+    if (path.startsWith('/v1/learning/plans/') && verb === 'DELETE') { const t = tasks.get(path.split('/').at(-1)); if (t.status === 'done') t.decision ??= 'reject'; else t.status = 'cancelled'; return route.fulfill({ status: 204 }) }
     if (path === '/v1/learning/plans') return reply([...tasks.values()].at(-1) ?? null)
     const [, , , , key, part] = path.split('/')
     if (path.startsWith('/v1/learning/plans/') && !part) return tasks.has(key) ? reply(tasks.get(key)) : reply({}, 404)
@@ -89,7 +91,24 @@ try {
   const first = [...tasks.values()][0]
   first.status = 'running'
   await win.getByText('正在搜索、阅读和拟大纲').waitFor()
+  assert.match(await win.innerText(), /已用 3 分/)
   await shot('wait')
+  // Sent to the background it goes on, stays in sight on the shelf and in the side bar, and opens again.
+  assert.ok((await win.boundingBox()).height < 300)
+  await win.getByRole('button', { name: '转到后台' }).click()
+  await win.waitFor({ state: 'detached' })
+  assert.match(await page.locator('#toast').innerText(), /在后台继续/)
+  assert.equal(writes.filter(w => w.verb === 'DELETE').length, 0)
+  const card = page.locator('.shplans li')
+  assert.match(await card.innerText(), /WAL 为什么快[\s\S]*Claude · 在搜索、阅读、拟大纲 · 已用 3 分/)
+  assert.equal(await page.locator('.nbplan').count(), 1)
+  await shot('background')
+  await card.getByRole('button', { name: '查看' }).click()
+  await win.getByText('正在搜索、阅读和拟大纲').waitFor()
+  await win.getByRole('button', { name: '关闭' }).click()
+  await win.waitFor({ state: 'detached' })
+  await card.getByRole('button', { name: '查看' }).click()
+  await win.waitFor()
   Object.assign(first, { status: 'done', plan })
   await win.getByRole('heading', { name: '来源' }).waitFor()
   // Text from the web stays text; only an http address becomes a link, and it is not called checked.
@@ -136,6 +155,24 @@ try {
   await win.waitFor({ state: 'detached' })
   assert.equal(assigned['learning.write'], bots[1].id)
   assert.deepEqual(writes.find(w => w.path.endsWith('/apply')), { verb: 'POST', path: `/v1/learning/plans/${second.id}/apply`, body: { drop_sources: ['w2'], drop_chapters: [1], writer: bots[1].id } })
+  await page.locator('[data-act="bkBack"]:visible').first().click()
+  await page.locator('.shelf').waitFor()
+  // Stopped for good: the task ends on the server and the card goes away.
+  await page.locator('[data-act="lNew"]:visible').first().click()
+  await page.locator('#nwT').fill('LSM 树')
+  await page.getByRole('button', { name: '让 Agent 找资料、拟大纲' }).click()
+  await win.getByRole('button', { name: '开始找资料、拟大纲' }).click()
+  await win.getByRole('button', { name: '停止' }).click()
+  await win.getByText('已停止').waitFor()
+  const third = [...tasks.values()].at(-1)
+  assert.equal(third.status, 'cancelled')
+  assert.equal(await card.count(), 0)
+  await win.getByRole('button', { name: '重试' }).click()
+  await win.getByText(/排队中/).waitFor()
+  await win.getByRole('button', { name: '关闭' }).click()
+  await card.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '停止' }).click()
+  await card.waitFor({ state: 'detached' })
   assert.deepEqual(errors, [])
   console.log('learning plan ok')
 } finally { await browser.close() }

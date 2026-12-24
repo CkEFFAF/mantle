@@ -1,4 +1,4 @@
-"""Carry a book on by itself: after one section the next, then checks, a diagram and a question.
+"""Carry a book on by itself: after one section the next and its diagrams, then checks and a question.
 
 The owner approves outlines and starts, pauses or continues; nothing here publishes anything.
 """
@@ -19,6 +19,7 @@ from mantle.learning.workshop import (
     Next,
     Progress,
     anew,
+    figure_of,
     for_chapter,
     issues_of,
     next_of,
@@ -112,9 +113,12 @@ class Pipeline:
             data: JsonObject = {}
             if step.chapter_id is not None:
                 data = {"chapter_id": str(step.chapter_id)}
-            mark = str(step.chapter_id or step.target)
+            if step.section_id is not None:
+                data |= {"section_id": str(step.section_id), "figure": step.figure}
+            mark = step.figure or str(step.chapter_id or step.target)
             tries = sum(
-                t.duty == step.duty and mark in (for_chapter(t), t.subject.get("section_id"))
+                t.duty == step.duty
+                and mark in (figure_of(t) or for_chapter(t), t.subject.get("section_id"))
                 for t in tasks
             )
             try:

@@ -39,6 +39,19 @@ def _block(block: Any) -> str:
         )
     if kind in ("sum", "note", "ans30"):
         return "<p>" + escape(block["text"]) + "</p>"
+    if kind == "step":
+        return "<h4>" + escape(block["text"]) + "</h4>"
+    if kind == "table":
+        head = "".join(f"<th>{escape(cell)}</th>" for cell in block["head"])
+        rows = "".join(
+            "<tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in row) + "</tr>"
+            for row in block["rows"]
+        )
+        title = f"<b>{escape(block['title'])}</b>" if block["title"] else ""
+        return f"{title}<table><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table>"
+    if kind == "code":
+        title = f"<b>{escape(block['title'])}</b>" if block["title"] else ""
+        return f"{title}<pre>{escape(block['text'])}</pre>"
     if kind == "list":
         return "<ul>" + "".join(f"<li>{escape(i)}</li>" for i in block["items"]) + "</ul>"
     if kind == "flow":

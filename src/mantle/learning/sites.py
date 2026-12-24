@@ -55,6 +55,17 @@ def _public_block(raw: JsonObject) -> JsonObject | None:
         return {"t": "p", "s": sentences} if sentences else None
     if kind in ("sum", "note", "ans30"):
         return {"t": kind, "text": _plain(block["text"])}
+    if kind == "step":
+        return {"t": "step", "text": _plain(block["text"])}
+    if kind == "table":
+        return {
+            "t": "table",
+            "title": _plain(block["title"]),
+            "head": [_plain(cell) for cell in block["head"]],
+            "rows": [[_plain(cell) for cell in row] for row in block["rows"]],
+        }
+    if kind == "code":
+        return {"t": "code", "title": _plain(block["title"]), "text": block["text"]}
     if kind == "list":
         return {"t": "list", "items": [_plain(i) for i in block["items"]]}
     if kind == "flow":

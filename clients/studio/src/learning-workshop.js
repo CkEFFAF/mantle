@@ -62,7 +62,7 @@ function shopHead(b, shop) {
   return `<div class="fghead">${coverSvg(b, 70)}<div class="wshm"><b class="fgt">${esc(b.title)}</b>
     ${shop ? `<div class="wsbar"><div class="bar" role="progressbar" aria-label="总进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${shop.percent}"><i style="width:${shop.percent}%"></i></div><b>${shop.percent}%</b></div>${shopLine(b, shop)}
     ` : ''}<div class="wsact">${!shop ? '' : shop.working ? `<button class="btn sm2" data-act="wsPause">${ic('pause2', 13)}暂停</button>` : shop.can_continue ? `<button class="btn primary sm2" data-act="wsGo">${ic('play', 13)}继续</button>` : ''}
-      ${read ? `<button class="btn ${shop && (shop.working || !shop.can_continue) ? 'primary ' : ''}sm2" data-act="bkOpen" data-id="${esc(b.id)}" data-read>${ic('book', 13)}去读</button>` : ''}</div></div></div>`;
+      ${read ? `<button class="btn ${shop && (shop.working || !shop.can_continue) ? 'primary ' : ''}sm2" data-act="bkOpen" data-id="${esc(b.id)}" data-read>${ic('book', 13)}去读</button>` : ''}<button class="iconbtn sm" data-act="shMore" data-book="${esc(b.id)}" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作" title="更多操作">⋯</button></div></div></div>`;
 }
 function shopChapters(shop) {
   const writing = new Set(shop.log.filter(t => t.status === 'running' && t.duty === 'learning.write').map(t => t.chapter_idx));
@@ -96,7 +96,7 @@ function shopLane(shop, [role, name, about]) {
   const voice = role === 'voice' && s.state === 'idle';
   const none = !who && s.state === 'idle' && !voice;
   const [label, tone] = none ? ['还没安排', 'f-open'] : voice ? ['按需', ''] : s.state === 'idle' && s.done ? ['做了一部分', ''] : SHOP_STATE[s.state];
-  const count = { collect: s.total ? `${s.done} 份资料` : '还没有资料', outline: `${s.done}/${s.total} 章已批准`, write: `${s.done}/${s.total} 节写好`, visual: `${s.done}/${s.total} 章有图解`,
+  const count = { collect: s.total ? `${s.done} 份资料` : '还没有资料', outline: `${s.done}/${s.total} 章已批准`, write: `${s.done}/${s.total} 节写好`, visual: `${s.done}/${s.total} 张图解画好`,
     voice: s.done ? `${s.done} 节有讲解，其余在阅读时点「讲解」生成` : '在阅读时点「讲解」就会生成', check: `${s.done}/${s.total} 节核对过`, questions: `${s.done}/${s.total} 章出了题` }[role];
   const plain = role === 'write' ? shop.chapters.filter(c => c.status !== 'final').flatMap(c => c.sections.filter(x => !x.rich)) : [];
   const again = new Set(shop.log.filter(t => t.duty === 'learning.write' && ['queued', 'running', 'waiting'].includes(t.status)).map(t => t.section_id));
@@ -107,8 +107,9 @@ function shopLane(shop, [role, name, about]) {
       ${s.now.map(line => `<p class="wsn small">${esc(line)}</p>`).slice(0, 3).join('')}
       ${s.state === 'running' && s.total > 1 ? `<div class="bar sm"><i style="width:${Math.round(100 * s.done / s.total)}%"></i></div>` : ''}
       ${role === 'outline' ? shopOutlines(shop) : ''}
-      ${role === 'write' && flat.length && who ? `<div class="wsask"><p class="small">有 ${flat.length} 节只有文字，没有对比、流程或列表。</p><div class="wsact"><button class="btn sm2" data-act="wsRich">重写成图文</button></div></div>` : ''}
+      ${role === 'write' && flat.length && who ? `<div class="wsask"><p class="small">有 ${flat.length} 节是旧写法：没有一步一步推着讲，也没有配图。</p><div class="wsact"><button class="btn sm2" data-act="wsRich">重写成分步讲解</button></div></div>` : ''}
       ${role === 'visual' && shop.visuals.length ? `<div class="wsask">${shop.visuals.map(v => `<div class="wsact" style="align-items:center"><span style="flex:1;min-width:150px;overflow-wrap:anywhere">「${esc(v.title)}」画好了</span><button class="btn primary sm2" data-act="wsSeen" data-id="${esc(v.id)}">看图并决定</button></div>`).join('')}</div>` : ''}
+      ${role === 'check' && who && who === DUTY.assigned['learning.write'] && s.state !== 'done' ? '<p class="wsn small muted">和写作是同一个 Bot。换一个来审，更容易发现它自己看不出的错。</p>' : ''}
       ${role === 'check' ? shopChecks(shop) : ''}</div></li>`;
 }
 function shopEntry(t) {
@@ -133,6 +134,7 @@ function dutyForge() {
   if (!shop) return `<div class="forge ws2">${tabs}${shopHead(b)}${DUTY.shopFailed === b.id ? uiState('error', '进度没有读到', { action: '<button class="btn sm2" data-act="wsRetry">重试</button>' }) : uiState('loading', '正在读取进度', { lines: 5 })}</div>`;
   const first = shop.log.slice(0, 12), rest = shop.log.slice(12);
   return `<div class="forge ws2">${tabs}${shopHead(b, shop)}${shopChapters(shop)}
+    <p class="small muted" style="margin:0">每一节、每一次审校都是全新的会话，只带这一步要用的大纲、资料和前面各节的小结。同一个 Bot 做几个角色也不会串。</p>
     <ol class="lanes">${SHOP_LANES.map(lane => shopLane(shop, lane)).join('')}</ol>
     <div class="rcard"><b>${ic('history', 14)} 协作记录</b><ul class="fglog">${first.map(shopEntry).join('') || '<li class="small muted">还没有记录</li>'}</ul>
     ${rest.length ? `<details data-k="more" ${shopOpen.has('more') ? 'open' : ''}><summary class="small" style="cursor:pointer;padding:8px 0">更早的 ${rest.length} 条</summary><ul class="fglog">${rest.map(shopEntry).join('')}</ul></details>` : ''}</div></div>`;
@@ -193,7 +195,7 @@ document.addEventListener('click', e => {
   }, 'shop-note');
   if (act === 'wsRich') {
     const flat = shop.chapters.filter(c => c.status !== 'final').flatMap(c => c.sections.filter(s => !s.rich)).map(s => s.id).slice(0, 20);
-    return void vModal(`把 ${flat.length} 节重写成图文？`, '<p style="margin:0">写作 Bot 会按大纲重新写这些节，加上对比、流程、列表和小结。现在的文字会留在每一节的历史版本里。</p>', '重写', async () => {
+    return void vModal(`把 ${flat.length} 节重写成分步讲解？`, '<p style="margin:0">写作 Bot 会重新写这些节：从一个具体问题讲起，一步推出下一步，需要的地方配图。现在的文字会留在每一节的历史版本里。</p>', '重写', async () => {
       try { await API.post(shopPath(b.id) + '/rewrite', { section_ids: flat }) } catch { throw Error('没有开始，请刷新后重试') }
       toast('已交给写作 Bot'); void loadShop(b.id).then(paintForge);
     }, 'shop-rich');

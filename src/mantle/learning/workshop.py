@@ -1,10 +1,12 @@
 """How far a book is on its way from materials to checked chapters (0009 §4, m31 §4.3).
 
-One chapter is written section by section, one section per part of its outline. Once the last one
-is there, its sections are checked and it gets one diagram and one question. Voice lessons are
+One chapter is written section by section, one section per part of its outline. The writer marks
+where a diagram helps, and each one is drawn as soon as its section is there. Once the last section
+is written, they are checked and the chapter gets a question, and a diagram if it has none. Voice lessons are
 made when the reader asks for them, so they never count as missing.
 """
 
+import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -52,11 +54,62 @@ def section_of(chapter: Chapter, before: Sequence[Section], idx: int) -> JsonObj
             {
                 "title": s.title,
                 "sum": next((str(b["text"]) for b in s.blocks if b.get("t") == "sum"), ""),
+                "steps": [b["text"] for b in s.blocks if b.get("t") == "step"],
+                # Only the one right before, so the example and the thread go on.
+                **({"text": words_of(s)[:4000]} if s.idx == idx - 1 else {}),
             }
             for s in sorted(before, key=lambda s: s.idx)
             if s.idx < idx
         ],
     }
+
+
+def _plain(block: JsonObject) -> str:
+    """The words of a block, for the bot that writes or draws what comes after it."""
+    kind = block.get("t")
+    if kind == "p":
+        rows = block.get("s")
+        return (
+            "".join(str(s.get("text", "")) for s in rows if isinstance(s, dict))
+            if (isinstance(rows, list))
+            else ""
+        )
+    if kind == "step":
+        return f"【{block.get('text')}】"
+    if kind == "fig":
+        return f"〔图：{block.get('caption')}〕"
+    if kind in ("sum", "note", "ans30"):
+        return str(block.get("text", ""))
+    return json.dumps({k: v for k, v in block.items() if k != "t"}, ensure_ascii=False)
+
+
+def words_of(section: Section) -> str:
+    return "\n".join(_plain(block) for block in section.blocks)
+
+
+def figures_of(section: Section) -> list[str]:
+    """The keys of the diagrams its text has a place for."""
+    return [str(b["visual_id"]) for b in section.blocks if b.get("t") == "fig" and b.get("idea")]
+
+
+def place_of(section: Section, key: str) -> JsonObject | None:
+    """What whoever draws the diagram is told about where it goes."""
+    for block in section.blocks:
+        if block.get("t") == "fig" and block.get("visual_id") == key and block.get("idea"):
+            return {
+                "key": key,
+                "caption": block.get("caption", ""),
+                "idea": block["idea"],
+                "section": section.title,
+                "text": words_of(section)[:6000],
+            }
+    return None
+
+
+def figure_of(task: DutyTask) -> str | None:
+    asked = task.input.get("request")
+    key = asked.get("figure") if isinstance(asked, dict) else None
+    return str(key) if key else None
 
 
 def for_chapter(task: DutyTask) -> str | None:
@@ -93,10 +146,13 @@ class Next:
     target: UUID
     chapter_id: UUID | None = None
     """For a diagram, whose target is the space."""
+    section_id: UUID | None = None
+    figure: str | None = None
+    """The place in that section it fills."""
 
 
 def next_of(
-    chapter: Chapter, sections: Sequence[Section], tasks: Iterable[DutyTask], space_id: UUID
+    chapter: Chapter, sections: Sequence[Section], tasks: Sequence[DutyTask], space_id: UUID
 ) -> list[Next]:
     """What can start now for this chapter. Asking again while it runs gives nothing."""
     if chapter.status == "final":
@@ -109,11 +165,21 @@ def next_of(
         return [] if started else [Next(OUTLINE, chapter.id)]
     if any(t.duty == WRITE and t.status in OPEN for t in mine):
         return []
+    drawn = {figure_of(t) for t in mine if t.duty == VISUAL}
+    figures = [
+        Next(VISUAL, space_id, chapter.id, s.id, key)
+        for s in sections
+        for key in figures_of(s)
+        if key not in drawn
+    ]
     if len(sections) < planned(chapter, sections):
-        return [Next(WRITE, chapter.id)]
+        # One that failed waits until the writing is done, so it is not tried after every section.
+        tried = {figure_of(t) for t in tasks if t.duty == VISUAL}
+        return [Next(WRITE, chapter.id), *(f for f in figures if f.figure not in tried)]
     checked = checks_of(kept)
     steps = [Next(CHECK, s.id) for s in sections if str(s.id) not in checked]
-    if not any(t.duty == VISUAL for t in mine):
+    steps += figures
+    if not any(figures_of(s) for s in sections) and not drawn:
         steps.append(Next(VISUAL, space_id, chapter.id))
     if not any(t.duty == QUESTIONS for t in mine):
         steps.append(Next(QUESTIONS, chapter.id))
@@ -168,6 +234,8 @@ _KINDS = (
     ("cmp", "对比"),
     ("flow", "流程"),
     ("list", "列表"),
+    ("table", "表格"),
+    ("code", "代码"),
     ("fig", "图解"),
     ("ans30", "面试回答"),
 )
@@ -175,7 +243,8 @@ _KINDS = (
 
 def _wrote(section: Section) -> str:
     kinds = [str(b.get("t")) for b in section.blocks]
-    parts = [f"{kinds.count('p')} 段"] if "p" in kinds else []
+    steps = [f"分 {kinds.count('step')} 步讲"] if "step" in kinds else []
+    parts = steps + [f"{kinds.count('p')} 段"] if "p" in kinds else []
     return "、".join([*parts, *(f"{kinds.count(k)} 个{name}" for k, name in _KINDS if k in kinds)])
 
 
@@ -218,7 +287,7 @@ def _state(tasks: Sequence[DutyTask], done: int, total: int) -> StepState:
         return "done"
     newest: dict[tuple[str, str | None], DutyTask] = {}
     for task in tasks:  # Newest first: a second try that worked hides the first.
-        newest.setdefault((str(task.subject), for_chapter(task)), task)
+        newest.setdefault((str(task.subject), figure_of(task) or for_chapter(task)), task)
     return "failed" if any(t.status == "failed" for t in newest.values()) else "idle"
 
 
@@ -236,7 +305,8 @@ def progress_of(
 
     def about(task: DutyTask) -> tuple[Chapter | None, Section | None]:
         draft = (task.output or {}).get("draft_id") if task.duty == WRITE else None
-        found = section.get(str(task.subject.get("section_id") or draft))
+        place = anew(task) if task.duty == VISUAL else None
+        found = section.get(str(task.subject.get("section_id") or draft or place))
         return found or (chapter.get(str(for_chapter(task))), None)
 
     mine = [(t, *about(t)) for t in tasks]
@@ -281,6 +351,11 @@ def progress_of(
         if t.status == "done"
     }
     final = {str(c.id) for c in chapters if c.status == "final"}
+    drawn = {figure_of(t) or for_chapter(t) for t in of.get(VISUAL, []) if t.status == "done"}
+    places = {
+        str(c.id): [key for s in sections.get(c.id, ()) for key in figures_of(s)] or [str(c.id)]
+        for c in chapters
+    }
     over = {key for key, (c, _) in section.items() if c.status == "final"}
     planning = [c for c in chapters if c.status == "outline"]
     total = sum(planned(c, sections.get(c.id, ())) for c in chapters)
@@ -299,8 +374,8 @@ def progress_of(
         step(
             "visual",
             VISUAL,
-            len((finished(VISUAL) & chapter.keys()) | final),
-            len(chapters),
+            sum(key in drawn or c in final for c, keys in places.items() for key in keys),
+            sum(map(len, places.values())),
             asks=waiting > 0,
         ),
         step("voice", VOICE, len(finished(VOICE) & section.keys()), 0),

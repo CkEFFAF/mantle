@@ -3923,10 +3923,17 @@ export interface paths {
         get: operations["get_book_v1_learning_books__book_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Book
+         * @description For good, with its chapters, marks and exams. Only a book that was put away first.
+         */
+        delete: operations["delete_book_v1_learning_books__book_id__delete"];
         options?: never;
         head?: never;
-        /** Update Book */
+        /**
+         * Update Book
+         * @description Rename, put away or bring back. Putting a book away stops its work and its public page.
+         */
         patch: operations["update_book_v1_learning_books__book_id__patch"];
         trace?: never;
     };
@@ -4712,6 +4719,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/learning/plans/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Open Plans
+         * @description Plans being made, waiting for the owner's decision, or failed and not tried again.
+         */
+        get: operations["open_plans_v1_learning_plans_open_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/learning/plans/{task_id}": {
         parameters: {
             query?: never;
@@ -4723,7 +4750,11 @@ export interface paths {
         get: operations["read_plan_v1_learning_plans__task_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Drop Plan
+         * @description Stop a plan that is being made, or put away one that is not wanted. Safe to repeat.
+         */
+        delete: operations["drop_plan_v1_learning_plans__task_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -19214,6 +19245,38 @@ export interface components {
         };
         /** @enum {string} */
         PlanKind: "quiz" | "monthly" | "sprint";
+        /**
+         * PlanLine
+         * @description A plan the owner has not settled, without its contents.
+         */
+        PlanLine: {
+            /**
+             * Bot Id
+             * Format: uuid
+             */
+            bot_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Space Id
+             * Format: uuid
+             */
+            space_id: string;
+            /** Status */
+            status: string;
+            /** Topic */
+            topic: string;
+            /** Web */
+            web: boolean;
+        };
         /** PointBody */
         PointBody: {
             /** At */
@@ -24047,6 +24110,11 @@ export interface components {
              * Format: uuid
              */
             bot_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
             /** Decision */
             decision: string | null;
             depth: components["schemas"]["Depth"];
@@ -45467,6 +45535,71 @@ export interface operations {
             };
         };
     };
+    delete_book_v1_learning_books__book_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                book_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The item changed or is not in that state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     update_book_v1_learning_books__book_id__patch: {
         parameters: {
             query?: never;
@@ -49257,6 +49390,71 @@ export interface operations {
             };
         };
     };
+    open_plans_v1_learning_plans_open_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanLine"][];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The item changed since it was read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     read_plan_v1_learning_plans__task_id__get: {
         parameters: {
             query?: never;
@@ -49276,6 +49474,71 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["mantle__gateway__routes__learning_plans__PlanReply"];
                 };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The item changed since it was read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    drop_plan_v1_learning_plans__task_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Authentication required */
             401: {

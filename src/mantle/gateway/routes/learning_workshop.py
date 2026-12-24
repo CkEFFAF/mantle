@@ -43,7 +43,7 @@ class SectionLine(_Body):
     idx: int
     title: str
     rich: bool
-    """It has more than plain paragraphs."""
+    """It is told step by step, with more than plain paragraphs."""
 
 
 class ChapterLine(_Body):
@@ -180,7 +180,11 @@ async def look(
                         id=s.id,
                         idx=s.idx,
                         title=s.title,
-                        rich=any(b.get("t") in ("cmp", "flow", "list", "fig") for b in s.blocks),
+                        rich=any(b.get("t") == "step" for b in s.blocks)
+                        and any(
+                            b.get("t") in ("cmp", "flow", "list", "table", "code", "fig")
+                            for b in s.blocks
+                        ),
                     )
                     for s in found.sections[c.id]
                 ],

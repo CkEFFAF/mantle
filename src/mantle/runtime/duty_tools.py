@@ -18,6 +18,7 @@ from .tools import Handler, Tool, ToolError, ToolResult, check_arguments
 
 SUBMIT_PLAN = "learning.plan.submit"
 SUBMIT_SECTION = "learning.section.submit"
+VISUAL_TRIES = 6
 
 
 class DutyTools:
@@ -31,7 +32,7 @@ class DutyTools:
         allowed: tuple[str, ...],
         validate: Callable[[JsonObject], None],
         *,
-        inspect_visual: Callable[[JsonObject], Awaitable[None]],
+        inspect_visual: Callable[[JsonObject], Awaitable[Sequence[Mapping[str, JsonValue]]]],
         library: Sequence[Tool] = (),
         submit: tuple[str, Callable[[JsonObject], Awaitable[None]]] | None = None,
     ) -> None:
@@ -42,6 +43,7 @@ class DutyTools:
         self._validate = validate
         self._inspect_visual = inspect_visual
         self._visual_attempts = 0
+        self._advised = False
         self.draft: JsonObject | None = None
         self._handlers: dict[str, LearningHandler] = {}
         tools = build_learning_tools(
@@ -99,14 +101,24 @@ class DutyTools:
         if tool is None or check_arguments(tool.parameters, args):
             raise ToolError("Unavailable duty tool or arguments")
         if tool.name == "learning.visual.write":
-            if self.draft is not None or self._visual_attempts >= 3:
+            if self.draft is not None or self._visual_attempts >= VISUAL_TRIES:
                 raise ToolError("Visual submission unavailable")
             self._visual_attempts += 1
             # Validate the snapshot binding before doing any expensive work.
             # The normal staging guard also resolves concurrent valid submissions.
             args = deepcopy(args)
             self._validate(args)
-            await self._inspect_visual(args)
+            advice = await self._inspect_visual(args)
+            if advice and not self._advised and self.draft is None:
+                # Once, while it is cheap to change. The same diagram handed in again is taken.
+                self._advised = True
+                return json.dumps(
+                    {
+                        "status": "还没有收下：画得出来，但这些地方会影响看懂。改好再交一次；确认不用改就原样再交。",
+                        "advice": list(advice),
+                    },
+                    ensure_ascii=False,
+                )
         result = await self._handlers[tool.name](self._context, args)
         return result.content
 

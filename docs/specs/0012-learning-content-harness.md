@@ -198,7 +198,7 @@
 
 ## 6. 内置 skill：`learning.visual`
 
-`learning.visual` 是领域标识。内置技能名称按 0011 的 slug 约束序列化为 `mantle-learning-visual`。wheel 原样收录 `packages/mantle-visuals/skill/SKILL.md`，仅 `learning.visual` 和 `learning.write` 两个职能默认在通用学习指导后附上这份技能，仍按不可信资料处理，不增加工具权限。
+`learning.visual` 是领域标识。内置技能名称按 0011 的 slug 约束序列化为 `mantle-learning-visual`。wheel 原样收录 `packages/mantle-visuals/skill/SKILL.md`，供能运行命令行的本地作者使用。职能任务里的画图 Bot 没有命令行，改用 `packages/mantle-visuals/skill/BOT.md`（`mantle-learning-drawing`），只附给 `learning.visual`，写作职能不附（2026-12-24，0020 §9）。两者都按不可信资料处理，不增加工具权限。
 
 按 0011 §2 的 skill 形式发布（`mantle.learning.skills`），图解师 / 教材编写默认挂载：
 

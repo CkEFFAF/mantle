@@ -3,6 +3,7 @@
 import json
 from dataclasses import replace
 from datetime import timedelta
+from typing import cast
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
@@ -329,7 +330,13 @@ async def test_visual_mcp_submit_rechecks_and_only_stages_corrected_candidate(mo
         assert not (await submit({**_illustration(), "space_id": str(SOURCE)})).ok
         failed = await submit(_illustration(bad=True))
         assert not failed.ok and failed.error and "hidden-target" not in failed.error
-        assert "missing_id" in {i["code"] for i in json.loads(failed.error)["issues"]}
+        told = json.loads(failed.error)
+        assert "missing_id" in {i["code"] for i in told["issues"]}
+        # What it could have pointed to, and which part of a malformed draft is wrong.
+        assert told["ids"] == ["box"]
+        shapeless = {**_illustration(), "spec": {"components": [{"type": "box"}], "steps": []}}
+        refused = await submit(shapeless)
+        assert not refused.ok and refused.error and "steps" in refused.error
         assert (await submit(_illustration())).ok
         assert not (await submit(_illustration())).ok
         return {"override": "forbidden"}
@@ -337,6 +344,30 @@ async def test_visual_mcp_submit_rechecks_and_only_stages_corrected_candidate(mo
     s.app.state.device_links = DutyAgent(script)
     assert await s.run(task) == _illustration()
     assert not s.app.state.duty_turns
+
+
+async def test_a_diagram_that_is_hard_to_read_is_handed_back_once(monkeypatch):
+    s = Scenario(monkeypatch)
+    await s.grant()
+    task = await s.create("learning.visual")
+    crowded = _illustration()
+    label: JsonObject = {"type": "label", "id": "a", "text": "same place", "at": [40, 40]}
+    cast(JsonObject, crowded["spec"])["components"] = [label, {**label, "id": "box"}]
+
+    async def script(run: UUID, epoch: int) -> JsonObject:
+        replies = []
+        for _ in range(2):
+            result = await duty_acp.dispatch_duty_call(
+                s.app, OWNER, DEVICE, run, epoch, "mantle.learning.visual.write", crowded
+            )
+            assert result is not None and result.ok
+            replies.append(result.content)
+        assert "overlap" in {i["code"] for i in json.loads(replies[0])["advice"]}
+        assert "Draft received" in replies[1]
+        return {}
+
+    s.app.state.device_links = DutyAgent(script)
+    assert await s.run(task) == crowded
 
 
 @pytest.mark.parametrize("revoked", [True, False])
@@ -367,7 +398,7 @@ async def test_visual_submit_fences_late_results_and_never_falls_back_to_text(mo
     s.app.state.device_links = DutyAgent(script)
     with pytest.raises(PermissionError if revoked else ValueError):
         await s.run(task)
-    assert checks == (1 if revoked else 3)
+    assert checks == (1 if revoked else 4)
     assert not s.app.state.duty_turns
 
 

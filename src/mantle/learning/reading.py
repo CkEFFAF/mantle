@@ -53,6 +53,8 @@ def _basis(cite: object, sources: Mapping[str, str]) -> str:
     if not isinstance(cite, dict) or cite.get("kind") == "unsourced":
         return "没有出处"
     kind = cite.get("kind")
+    if kind == "reason":
+        return "推理或示例，不是引用"
     if kind == "edited":
         before = cite.get("orig_cite")
         return f"用户改过，原来的出处：{_basis(before, sources)}" if before else "用户改过"
@@ -96,6 +98,18 @@ def _block(block: JsonObject, sources: Mapping[str, str]) -> str:
                 ),
             ]
         )
+    if kind == "step":
+        return f"### {_words(block.get('text'))}"
+    if kind == "table":
+        table: list[JsonValue] = [block.get("head"), *_many(block.get("rows"))]
+        cells = [[_words(c).replace("|", "\\|") for c in _many(line)] for line in table]
+        drawn = ["| " + " | ".join(row) + " |" for row in cells]
+        drawn.insert(1, "|" + " --- |" * len(cells[0]))
+        title = _words(block.get("title"))
+        return (f"**{title}**\n\n" if title else "") + "\n".join(drawn)
+    if kind == "code":
+        title = _words(block.get("title"))
+        return (f"**{title}**\n\n" if title else "") + f"```\n{block.get('text')}\n```"
     if kind == "fig":
         return f"**图解**：{_words(block.get('caption')) or '未命名'}"
     return _raw(block)

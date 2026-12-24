@@ -71,6 +71,7 @@ _ROWS = """
 _GET = _ROWS + " AND id=$2"
 _LOCK = _GET + " FOR NO KEY UPDATE"
 _LATEST = _ROWS + " AND duty=$2 AND subject=$3::jsonb ORDER BY created_at DESC, id DESC LIMIT 1"
+_RECENT = _ROWS + " AND duty=$2 ORDER BY created_at DESC, id DESC LIMIT $3"
 _MADE = _ROWS + " AND duty=$2 AND output->>'draft_id'=$3 ORDER BY created_at DESC, id DESC LIMIT 1"
 _ABOUT = (
     _ROWS
@@ -87,6 +88,15 @@ _STOP = """
         updated_at=$3
     WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND kind='duty'
       AND status IN ('queued','running','waiting') RETURNING id
+"""
+_DISMISS = """
+    UPDATE public.tasks SET status=CASE WHEN status='done' THEN status ELSE 'cancelled' END,
+        duty_lease_id=NULL,duty_lease_until=NULL,waiting_on=NULL,waiting_reason=NULL,
+        duty_feedback=CASE WHEN status='done' THEN coalesce(duty_feedback,$3::jsonb) END,
+        version=version+1,transition_version=version+1,updated_at=$4
+    WHERE owner_id=$1 AND id=$2 AND kind='duty'
+      AND (status IN ('queued','running','waiting','failed')
+        OR status='done' AND duty_feedback IS NULL)
 """
 _DIAGNOSES = (
     _ROWS
@@ -351,6 +361,12 @@ class PostgresDutyStore(ResearchChanges):
             return await _read(conn, ctx, task_id)
 
     @tenant_query
+    async def recent(self, ctx: TenantContext, duty: str, *, limit: int = 50) -> list[DutyTask]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_RECENT, ctx.user_id, duty, max(1, min(limit, 200)))
+        return [_task(row) for row in rows]
+
+    @tenant_query
     async def made(self, ctx: TenantContext, duty: str, draft_id: UUID) -> DutyTask | None:
         async with self._db.tenant_transaction(ctx) as conn:
             row = await conn.fetchrow(_MADE, ctx.user_id, duty, str(draft_id))
@@ -376,6 +392,12 @@ class PostgresDutyStore(ResearchChanges):
     async def cancel(self, ctx: TenantContext, task_ids: Collection[UUID], now: datetime) -> int:
         async with self._db.tenant_transaction(ctx) as conn:
             return len(await conn.fetch(_STOP, ctx.user_id, [*task_ids], now))
+
+    @tenant_query
+    async def dismiss(self, ctx: TenantContext, task_id: UUID, now: datetime) -> DutyTask:
+        async with self._db.tenant_transaction(ctx) as conn:
+            await conn.execute(_DISMISS, ctx.user_id, task_id, {"decision": "reject"}, now)
+            return await _read(conn, ctx, task_id)
 
     @tenant_query
     async def claim(

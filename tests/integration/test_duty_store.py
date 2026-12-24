@@ -162,6 +162,40 @@ async def test_tasks_about_a_chapter_are_listed_and_stopped(store: DutyStore) ->
     assert await store.cancel(ALICE, keys[:3], NOW) == 0
 
 
+async def test_unwanted_work_stops_and_an_undecided_result_counts_as_refused(
+    store: DutyStore,
+) -> None:
+    keys = [UUID(int=0x5EB0 + n) for n in range(5)]
+    queued, running, failed, done, adopted = keys
+    await store.assign(ALICE, DUTY, BOT, NOW)
+    for n, key in enumerate(keys):
+        await store.create(ALICE, replace(DRAFT, id=key, created_at=NOW + timedelta(seconds=n)))
+    for key, end in ((running, None), (failed, "failed"), (done, "done"), (adopted, "done")):
+        await store.claim(ALICE, key, LEASE, NOW)
+        if end == "done":
+            await store.finish(ALICE, key, LEASE, "done", {"n": 1}, NOW)
+        elif end:
+            await store.finish(ALICE, key, LEASE, "failed", None, NOW)
+    await store.feedback(ALICE, adopted, {"decision": "adopt"}, NOW)
+    assert [t.id for t in await store.recent(ALICE, DUTY)] == keys[::-1]
+    assert [t.id for t in await store.recent(ALICE, DUTY, limit=2)] == [adopted, done]
+    assert await store.recent(BOB, DUTY) == [] == await store.recent(ALICE, "learning.check")
+    for key in keys:
+        with pytest.raises(DutyNotFound):
+            await store.dismiss(BOB, key, NOW)
+        first = await store.dismiss(ALICE, key, NOW)
+        assert await store.dismiss(ALICE, key, NOW) == first
+    assert [(t.status, t.feedback) for t in (await store.recent(ALICE, DUTY))[::-1]] == [
+        ("cancelled", None),
+        ("cancelled", None),
+        ("cancelled", None),
+        ("done", {"decision": "reject"}),
+        ("done", {"decision": "adopt"}),
+    ]
+    with pytest.raises(DutyConflict):
+        await store.finish(ALICE, running, LEASE, "done", {}, NOW)
+
+
 async def test_first_assignment_and_claim_have_single_winners(store: DutyStore) -> None:
     results = await asyncio.gather(
         *(store.assign(ALICE, DUTY, bot, NOW, only_if_empty=True) for bot in (BOT, OTHER)),

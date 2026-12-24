@@ -277,7 +277,8 @@ def build_learning_tools(
                     "learning.section.write",
                     "Write (or rewrite) one section of an approved chapter. Every sentence needs a"
                     " cite: {kind:'source', source_id, quote} | {kind:'link', link_id, quote} |"
-                    " {kind:'calc', expr} | {kind:'unsourced'}.",
+                    " {kind:'calc', expr} | {kind:'reason'} (a question, a step of the reasoning or an example) |"
+                    " {kind:'unsourced'}.",
                     {
                         "type": "object",
                         "properties": {

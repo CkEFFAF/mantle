@@ -25,7 +25,7 @@ from mantle.learning.plans import (
 from mantle.learning.practice import Practice
 from mantle.learning.sources import BRIEF_TEXT
 from mantle.learning.visuals import Visuals
-from mantle.learning.workshop import section_of
+from mantle.learning.workshop import place_of, section_of
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_protocol import BotStore
 from mantle.substrate.database import Database
@@ -58,11 +58,13 @@ def _cited(blocks: list[JsonObject]) -> set[str]:
 
 
 def _asked(data: JsonObject) -> JsonObject:
-    """The input without what earlier sections say: their text may change while the bot writes."""
-    part = data.get("section")
-    if not isinstance(part, dict):
-        return data
-    return {**data, "section": {k: v for k, v in part.items() if k != "before"}}
+    """The input without the text around the work: it may change while the bot writes or draws."""
+    out = dict(data)
+    for name, around in (("section", ("before",)), ("place", ("section", "text"))):
+        part = data.get(name)
+        if isinstance(part, dict):
+            out[name] = {k: v for k, v in part.items() if k not in around}
+    return out
 
 
 def _rings(chain: tuple[JsonObject, ...]) -> list[JsonValue]:
@@ -210,8 +212,12 @@ class LearningDrafts:
     async def _keep_found(
         self, ctx: TenantContext, space_id: UUID, output: JsonObject
     ) -> list[JsonObject]:
-        """Save the sources the section really cites and point its sentences at them."""
+        """Save the sources the section really cites and point its sentences at them. Every diagram
+        it asks for gets the key it will be drawn under."""
         blocks = cast(list[JsonObject], deepcopy(output["blocks"]))
+        for block in blocks:
+            if block.get("t") == "fig" and "visual_id" not in block:
+                block["visual_id"] = f"fig-{self.library.new_id().hex[-16:]}"
         cites = [
             cite
             for block in blocks
@@ -395,6 +401,12 @@ class LearningDrafts:
                 "title": chapter.title,
                 "outline": deepcopy(chapter.outline),
             }
+            if request.section_id is not None and request.figure is not None:
+                section = await content.get_section(ctx, UUID(request.section_id))
+                place = place_of(section, request.figure)
+                if section.chapter_id != chapter.id or place is None:
+                    raise LearningNotFound  # The text was written anew without it.
+                snapshot["place"] = place
         if not any(space.id == space_id for space in await web.spaces(ctx)):
             raise LearningNotFound
         snapshot["space_id"] = str(space_id)
@@ -598,7 +610,11 @@ class LearningDrafts:
             visual = await self.visuals.propose(
                 ctx,
                 key,
-                str(output["key"]),
+                str(
+                    place["key"]
+                    if isinstance(place := current.get("place"), dict)
+                    else output["key"]
+                ),
                 str(output["title"]),
                 cast(VisualKind, output["kind"]),
                 cast(JsonObject, output["spec"]),

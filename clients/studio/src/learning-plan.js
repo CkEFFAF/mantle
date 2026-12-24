@@ -15,7 +15,7 @@ const css = `
 .lpc>div{display:grid;gap:4px;min-width:0}.lpc p{margin:0}.lpc small{color:var(--muted);font-size:12.5px}.lpc a{color:var(--accent-ink)}.lpc blockquote{margin:4px 0 0;padding-left:10px;border-left:2px solid var(--line);white-space:pre-wrap;font-size:13px;max-height:220px;overflow:auto}
 .lpc ul{margin:2px 0 0;padding-left:18px}.lpc summary{cursor:pointer;font-size:12.5px;color:var(--accent-ink)}
 .lpb h3{font-size:14.5px}.lplist{display:grid;gap:8px}.lptell{padding:10px 12px;border-radius:10px;background:var(--gray-soft)}.lptell.bad{background:var(--rose-soft);color:var(--rose)}
-.lpwait{display:flex;gap:12px;align-items:flex-start;padding:16px;border:1px solid var(--line);border-radius:12px}.lpwait i{flex:none;width:14px;height:14px;margin-top:4px;box-sizing:border-box;border:2.5px solid color-mix(in srgb,var(--accent) 25%,transparent);border-top-color:var(--accent);border-radius:50%;animation:lpspin .8s linear infinite}@keyframes lpspin{to{transform:rotate(1turn)}}
+.lpw.small{width:min(520px,calc(100vw - 24px));height:auto;min-height:0;resize:none}.lpwait{display:flex;gap:12px;align-items:flex-start;padding:16px;border:1px solid var(--line);border-radius:12px}.lpwait i{flex:none;width:14px;height:14px;margin-top:4px;box-sizing:border-box;border:2.5px solid color-mix(in srgb,var(--accent) 25%,transparent);border-top-color:var(--accent);border-radius:50%;animation:lpspin .8s linear infinite}@keyframes lpspin{to{transform:rotate(1turn)}}
 @media (prefers-reduced-motion:reduce){.lpwait i{animation:none}}
 @media (max-width:760px){.lpw{inset:0!important;width:100%;height:100%;border:0;border-radius:0;resize:none}.lpw>header{cursor:auto}.lpf{padding:10px 14px}.lpb{padding:14px}.lpf select{max-width:100%}.lpf>.primary{flex:1 0 100%}}
 `;
@@ -35,17 +35,33 @@ function build({ LIVE, API, esc, ic, toast }) {
   const choices = () => (LIVE.bots || []).filter(b => b.status === 'active').sort((a, b) => local(b) - local(a));
   // Only an address a browser may open: the text came from an agent.
   const address = raw => { try { const u = new URL(raw); return /^https?:$/.test(u.protocol) ? u : null } catch { return null } };
-  let el = null, state = null, timer = 0;
+  let el = null, state = null, timer = 0, put = null, moved = false;
+  const live = () => state?.view === 'plan' && LIVE_STATE.has(state.plan?.status);
+  const spent = at => { const m = Math.floor((Date.now() - Date.parse(at)) / 6e4); return m >= 1 ? `已用 ${m} 分` : '刚开始' };
+  const changed = () => void LIVE.plansChanged?.();
 
-  function close() { clearTimeout(timer); el?.remove(); el = state = null }
+  // Closing never stops the work; it says where to find it again.
+  function close() {
+    if (live()) toast('在后台继续，进度在「学习收纳」顶部，做好会通知你');
+    clearTimeout(timer); el?.remove(); el = state = put = null;
+  }
+  const center = () => { if (innerWidth > 760) put((innerWidth - el.offsetWidth) / 2, (innerHeight - el.offsetHeight) / 2) };
+  // Waiting needs little room, a plan needs a lot.
+  function fit() {
+    if (el.classList.contains('small') === live()) return;
+    el.style.width = el.style.height = '';
+    el.classList.toggle('small', live());
+    moved && innerWidth > 760 ? put(el.offsetLeft, el.offsetTop) : center();
+  }
   function frame() {
     if (el) return el.focus();
     el = Object.assign(document.createElement('section'), { className: 'lpw', tabIndex: -1 });
     el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', '学习方案');
     el.innerHTML = `<header tabindex="0" aria-label="学习方案，拖动或用方向键移动"><b>学习方案</b><button class="iconbtn" data-lp="close" aria-label="关闭">${ic('x', 16) || '×'}</button></header><div class="lpb"></div><footer class="lpf"></footer>`;
     document.body.append(el);
-    const put = movable(el, 'header', () => {});
-    if (innerWidth > 760) put((innerWidth - el.offsetWidth) / 2, (innerHeight - el.offsetHeight) / 2);
+    moved = false;
+    put = movable(el, 'header', () => { moved = true });
+    center();
     el.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); close() } });
     el.addEventListener('click', act);
     el.addEventListener('input', typed); el.addEventListener('change', typed);
@@ -53,7 +69,7 @@ function build({ LIVE, API, esc, ic, toast }) {
   }
   const parts = (main, foot) => {
     const box = el.querySelector('.lpb'), top = box.scrollTop, inside = el.contains(document.activeElement), on = inside && document.activeElement.id, at = on && document.activeElement.selectionStart;
-    box.innerHTML = main; el.querySelector('.lpf').innerHTML = foot; el.querySelector('.lpf').hidden = !foot; box.scrollTop = top;
+    box.innerHTML = main; el.querySelector('.lpf').innerHTML = foot; el.querySelector('.lpf').hidden = !foot; box.scrollTop = top; fit();
     const again = on && document.getElementById(on);
     if (again) { again.focus({ preventScroll: true }); if (at != null && again.setSelectionRange) try { again.setSelectionRange(at, at) } catch { /* a select */ } }
     // The button that was pressed may be gone. The keyboard stays in the window.
@@ -100,7 +116,7 @@ function build({ LIVE, API, esc, ic, toast }) {
       }
       const plan = await API.post('/v1/learning/plans', { space_id: space, bot_id: f.bot_id, topic: f.topic.trim(), goal: f.goal, depth: f.depth, instruction: f.instruction.trim(), ...extra });
       if (state !== mine) return;
-      follow(plan);
+      follow(plan); changed();
     } catch (x) { if (state === mine) Object.assign(state, { busy: false, error: why(x) }) }
     if (state === mine) draw();
   }
@@ -120,7 +136,8 @@ function build({ LIVE, API, esc, ic, toast }) {
       if (!document.hidden) {
         const next = await API.get('/v1/learning/plans/' + id).catch(() => null);
         if (state !== mine || state.plan?.id !== id) return;
-        if (next && next.status !== state.plan.status) { state.plan = next; draw() }
+        if (next && next.status !== state.plan.status) { state.plan = next; draw(); changed() }
+        else { const t = el.querySelector('[data-spent]'); if (t) t.textContent = spent(state.plan.created_at) }
       }
       poll();
     }, 4000);
@@ -140,18 +157,33 @@ function build({ LIVE, API, esc, ic, toast }) {
   function plan() {
     const p = state.plan, who = esc(name(p.bot_id));
     if (LIVE_STATE.has(p.status)) return parts(`<h3>${esc(p.topic)}</h3><div class="lpwait" role="status"><i></i><div>${p.status === 'waiting' ? `等 ${who} 的设备上线，或等它的客户端更新` : p.status === 'queued' ? `已交给 ${who}，排队中` : p.web ? `${who} 正在搜索、阅读和拟大纲` : `${who} 正在按已有资料拟大纲`}<br>
-      <small class="muted">通常要几分钟，最长 20 分钟。可以关掉窗口，做好会通知你。</small></div></div>${wrong()}`, '');
-    if (!p.plan) return parts(`<h3>${esc(p.topic)}</h3><p class="lptell bad">${p.status === 'cancelled' ? '这次已取消。' : `${who} 没有交出可用的方案。`}可以重试，或换一个 Bot。</p>${wrong()}`,
-      `<span></span><button class="btn sm2" data-lp="edit">改要求或换 Bot</button><button class="btn primary sm2" data-lp="retry" ${state.busy ? 'disabled' : ''}>重试</button>`);
+      <small class="muted"><span data-spent>${spent(p.created_at)}</span>，通常要几分钟，最长 20 分钟</small></div></div>${wrong()}`,
+      `<span></span><button class="btn sm2" data-lp="stop" ${state.busy ? 'disabled' : ''}>${state.busy ? '正在停止…' : '停止'}</button><button class="btn primary sm2" data-lp="close">转到后台</button>`);
+    if (!p.plan) return parts(`<h3>${esc(p.topic)}</h3><p class="lptell bad">${p.status === 'cancelled' ? '已停止。' : `${who} 没有交出可用的方案。`}可以重试，或换一个 Bot。</p>${wrong()}`,
+      `<span></span>${p.status === 'failed' ? `<button class="btn sm2" data-lp="drop" ${state.busy ? 'disabled' : ''}>不要了</button>` : ''}<button class="btn sm2" data-lp="edit">改要求或换 Bot</button><button class="btn primary sm2" data-lp="retry" ${state.busy ? 'disabled' : ''}>重试</button>`);
     const { title, summary, sources, nodes, chapters } = p.plan, titles = new Map(sources.map(s => [s.key, s.title]));
     const writers = choices(), left = chapters.length - state.dropC.size;
     parts(`<div><h3 style="margin:0">${esc(title)}</h3>${summary ? `<p style="margin:4px 0 0">${esc(summary)}</p>` : ''}<p class="small muted" style="margin:4px 0 0">${who} 拟的 · ${sources.length} 个来源 · ${nodes.length} 个知识点 · ${chapters.length} 章</p></div>
-      ${p.decision ? `<p class="lptell">${p.decision === 'adopt' ? '这份方案已经采用。' : '这份方案已退回修改。'}</p>` : ''}
+      ${p.decision ? `<p class="lptell">${p.decision === 'adopt' ? '这份方案已经采用。' : p.decision === 'reject' ? '这份方案没有采用。' : '这份方案已退回修改。'}</p>` : ''}
       <h3>大纲</h3><div class="lplist">${chapters.map((c, i) => chapter(c, i, titles)).join('')}</div>
       <h3>来源</h3>${sources.length ? `<div class="lplist">${sources.map(source).join('')}</div>` : `<p class="lptell">没有来源${p.web ? '' : '：这个 Bot 不能上网，空间里也没有可用资料'}。写作时没有依据的句子会标为无出处。</p>`}
       ${p.decision ? '' : `<div class="lpr"><label for="lp-change">要它改什么</label><textarea id="lp-change" class="field" data-change maxlength="500" rows="2" placeholder="例如：第 2 章太浅，补上源码；来源多用官方文档">${esc(state.note)}</textarea><div><button class="btn sm2" data-lp="change" ${state.busy || !state.note.trim() ? 'disabled' : ''}>退回，让它重做</button></div></div>`}${wrong()}`,
-    p.decision ? '' : `<span>采用后来源存进学习资料，大纲不用再逐章批准。本地 Agent 写作时还会上网补依据。</span><label class="small" for="lp-writer">谁来写</label><select id="lp-writer" class="field" data-writer><option value="">先不写</option>${writers.map(b => `<option value="${esc(b.id)}" ${chosen() === b.id ? 'selected' : ''} ${ready(b) ? '' : 'disabled'}>${esc(b.name)}${ready(b) ? '' : ' · 先在生成工坊的分工里允许它自动启动'}</option>`).join('')}</select>
+    p.decision ? '' : `<span>采用后来源存进学习资料，大纲不用再逐章批准。本地 Agent 写作时还会上网补依据。</span><label class="small" for="lp-writer">谁来写</label><select id="lp-writer" class="field" data-writer><option value="">先不写</option>${writers.map(b => `<option value="${esc(b.id)}" ${chosen() === b.id ? 'selected' : ''} ${ready(b) ? '' : 'disabled'}>${esc(b.name)}${ready(b) ? '' : ' · 先在生成工坊的分工里允许它自动启动'}</option>`).join('')}</select><button class="btn sm2" data-lp="drop" ${state.busy ? 'disabled' : ''}>不要了</button>
       <button class="btn primary sm2" data-lp="use" ${state.busy || !left ? 'disabled' : ''}>${state.busy === 'use' ? '正在采用…' : `采用 ${left} 章`}</button>`);
+  }
+  // Stops it, or puts away a result that is not wanted.
+  async function drop(stop) {
+    const mine = state, id = state.plan.id;
+    Object.assign(state, { busy: true, error: '' }); draw();
+    try { await API.req('DELETE', '/v1/learning/plans/' + id) }
+    catch { if (state === mine) { Object.assign(state, { busy: false, error: '没有成功，请重试。' }); draw() } return }
+    changed();
+    if (state !== mine) return;
+    if (!stop) { toast('已放到一边'); return close() }
+    const now = await API.get('/v1/learning/plans/' + id).catch(() => null);
+    if (state !== mine) return;
+    // It may have finished just before it was stopped: then the result counts as not wanted.
+    Object.assign(state, { busy: false, plan: now || { ...state.plan, status: 'cancelled' } }); draw();
   }
   async function use() {
     const mine = state, p = state.plan;
@@ -162,6 +194,7 @@ function build({ LIVE, API, esc, ic, toast }) {
       const made = await API.post(`/v1/learning/plans/${p.id}/apply`, { drop_sources: [...state.dropS], drop_chapters: [...state.dropC], writer: pen || null });
       toast(pen ? `已采用，${name(pen)} 开始写了` : '已采用，大纲在生成工坊里');
       if (state === mine) close();
+      changed();
       if (LIVE.planUsed) LIVE.planUsed(made.book.id, p.space_id); else location.hash = 'learning/forge';
     } catch (x) {
       if (state !== mine) return;
@@ -215,6 +248,7 @@ function build({ LIVE, API, esc, ic, toast }) {
     else if (what === 'edit') { state.view = 'ask'; state.error = ''; draw() }
     else if (what === 'change') { state.form.instruction = state.note.trim(); void submit({ previous_id: state.plan.id }) }
     else if (what === 'use') void use();
+    else if (what === 'stop' || what === 'drop') void drop(what === 'stop');
   }
   async function writer() {
     const mine = state, now = (await API.get('/v1/duties').catch(() => ({})))['learning.write'];

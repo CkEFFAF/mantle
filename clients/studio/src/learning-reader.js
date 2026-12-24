@@ -203,6 +203,7 @@ function readerBlock(b,r,k,j) {
   switch (b.t) {
     case 'p': return `<p>${b.s.map(({text,cite},n) => {
       const label = readerSentence(r,k,j,n,text);
+      if (cite?.kind === 'reason') return label;
       if (!cite || cite.kind === 'unsourced') return `${label}<span class="nocite-tag">无出处</span>`;
       const i = r.cites.push(cite);
       return `${label}<sup class="cite"><button data-act="readerCite" data-i="${i-1}" aria-label="出处 ${i}">${i}</button></sup>`;
@@ -216,12 +217,10 @@ function readerBlock(b,r,k,j) {
       const side = s => ({h:esc(s.h),steps:s.steps.map(esc),end:esc(s.end)});
       return blockHtml(['cmp',{t:esc(b.title),start:esc(b.start),a:side(b.a),b:side(b.b)}]);
     }
-    case 'fig': {
-      const rows = getLearningVisuals(r.book.space_id);
-      const v = rows.find(x=>x.id===b.visual_id) || rows.find(x=>x.key===b.visual_id);
-      if (!v || v.status!=='approved') return `<figure class="bfig" data-pending-figure="${k}-${j}"><figcaption>${esc(b.caption || '图解')} · 暂无可用图解</figcaption></figure>`;
-      return visualCard(v,{section:r.sections[k], block:j, caption:b.caption});
-    }
+    case 'step': return stepHtml(b,r,k,j);
+    case 'table': return tableHtml(b);
+    case 'code': return codeHtml(b);
+    case 'fig': return figureHtml(b,r,k,j);
     default: return '<p class="small muted">暂不支持显示此内容</p>';
   }
 }

@@ -18,13 +18,15 @@ from mantle.core.secrets import KeyRing
 from mantle.core.tenancy import TenantContext
 from mantle.gateway.learning_duties import LearningDrafts
 from mantle.gateway.routes import duties as routes
-from mantle.learning.content import Library
+from mantle.learning.content import Library, validate_blocks
 from mantle.learning.duties import DUTIES, validate_input, validate_output
 from mantle.learning.exams import Exams
 from mantle.learning.marks import Marks
 from mantle.learning.practice import Practice
+from mantle.learning.reading import section_text
 from mantle.learning.sources import Sources
 from mantle.learning.visuals import Visuals
+from mantle.learning.workshop import figures_of, next_of
 from mantle.substrate.auth_fakes import InMemoryAuthStore
 from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
 from mantle.substrate.bots_protocol import BotChanges, BotDraft
@@ -125,7 +127,10 @@ def _section(source: UUID, **extra: object) -> JsonObject:
                     }
                 ],
             },
+            {"t": "step", "text": "How does one pass go?"},
             {"t": "flow", "title": "One pass", "steps": [["Compare", "two"], ["Swap", "them"]]},
+            {"t": "step", "text": "So when is it sorted?"},
+            {"t": "note", "text": "One pass is not enough."},
             {"t": "sum", "text": "Neighbors are compared."},
         ],
     }
@@ -386,7 +391,15 @@ async def test_a_section_follows_its_part_and_is_more_than_paragraphs() -> None:
     assert (asked["part"], asked["number"], asked["of"], asked["last"]) == (parts[0], 1, 2, False)
     draft = _section(source)
     blocks = cast(list[JsonObject], draft["blocks"])
-    for kept, missing in ((blocks[:1], "cmp"), (blocks[:2], "sum")):
+    opening, step, flow, second, note, end = blocks
+    for kept, missing in (
+        ([opening], "流程"),
+        ([step, flow, second, note, end], "先用一段话"),
+        ([opening, step, flow, end], "2 个步骤"),
+        ([opening, step, second, flow, end], "后面要有"),
+        ([opening, step, flow, second], "后面要有"),
+        ([opening, step, flow, second, note], "sum"),
+    ):
         with pytest.raises(InvalidLearning, match=missing):
             validate_output(duty, CHAPTER_TARGET, data, {**draft, "blocks": [*kept]})
     # A task from before sections followed the outline is judged by the old rule.
@@ -397,12 +410,94 @@ async def test_a_section_follows_its_part_and_is_more_than_paragraphs() -> None:
     data = await service.prepare(ME, duty, CHAPTER_TARGET, {})
     asked = cast(JsonObject, data["section"])
     assert (asked["part"], asked["last"]) == (parts[1], True)
-    assert asked["before"] == [{"title": "Adjacent pairs", "sum": "Neighbors are compared."}]
+    (before,) = cast(list[JsonObject], asked["before"])
+    assert (before["title"], before["sum"]) == ("Adjacent pairs", "Neighbors are compared.")
+    # The next section goes on from the last step, with the same example.
+    assert before["steps"] == ["How does one pass go?", "So when is it sorted?"]
+    assert str(before["text"]).startswith("Compare neighbors.\n【How does one pass go?】")
     draft = {**draft, "idx": 1}
     with pytest.raises(InvalidLearning, match="ans30"):
         validate_output(duty, CHAPTER_TARGET, data, draft)
     answer: JsonObject = {"t": "ans30", "text": "Compare and swap."}
     validate_output(duty, CHAPTER_TARGET, data, {**draft, "blocks": [*blocks, answer]})
+
+
+def _with_figure(source: UUID, **fig: object) -> JsonObject:
+    draft = _section(source)
+    blocks = cast(list[JsonValue], draft["blocks"])
+    return {**draft, "blocks": [*blocks[:2], cast(JsonObject, {"t": "fig", **fig}), *blocks[2:]]}
+
+
+async def test_the_writer_asks_for_a_diagram_and_it_is_drawn_for_that_place() -> None:
+    service, source, _ = await _setup()
+    content = service.library.content
+    data = await service.prepare(ME, WRITE, CHAPTER_TARGET, {})
+    for fig in ({"caption": "One pass"}, {"idea": "Draw it"}, {"visual_id": "somebody-elses"}):
+        with pytest.raises(InvalidLearning, match="fig"):
+            validate_output(WRITE, CHAPTER_TARGET, data, _with_figure(source, **fig))
+    many = _with_figure(source, caption="One pass", idea="Two cards swap")
+    figures = [b for b in cast(list[JsonObject], many["blocks"]) if b["t"] == "fig"] * 4
+    with pytest.raises(InvalidLearning, match="图解超过"):
+        validate_output(WRITE, CHAPTER_TARGET, data, {**many, "blocks": [*figures]})
+    draft = _with_figure(source, caption="One pass", idea="Cards 5 3 8: 5 and 3 swap")
+    made = await service.write(ME, WRITE, CHAPTER_TARGET, data, draft, "Writer")
+    section = await content.get_section(ME, UUID(str(made["draft_id"])))
+    (key,) = figures_of(section)
+    assert key.startswith("fig-")
+
+    chapter = await content.get_chapter(ME, CHAPTER)
+    step = next(s for s in next_of(chapter, [section], [], SPACE) if s.duty == "learning.visual")
+    assert (step.section_id, step.figure) == (section.id, key)
+    asked: JsonObject = {
+        "chapter_id": str(CHAPTER),
+        "section_id": str(section.id),
+        "figure": key,
+    }
+    for wrong in ({"figure": "fig-other"}, {"section_id": str(UUID(int=404))}):
+        with pytest.raises(LearningNotFound):
+            await service.prepare(ME, "learning.visual", SPACE_TARGET, {**asked, **wrong})
+    with pytest.raises(LearningNotFound):
+        await service.prepare(OTHER, "learning.visual", SPACE_TARGET, asked)
+    for bad in ({"figure": key}, {"section_id": str(section.id)}):
+        with pytest.raises(InvalidLearning):
+            validate_input("learning.visual", SPACE_TARGET, cast(JsonObject, bad))
+    todo = await service.prepare(ME, "learning.visual", SPACE_TARGET, asked)
+    place = cast(JsonObject, todo["place"])
+    assert (place["key"], place["idea"]) == (key, "Cards 5 3 8: 5 and 3 swap")
+    assert "〔图：One pass〕" in str(place["text"])
+    # Whatever key the bot gives it, it lands where the text has its place.
+    nodes = [str(n["id"]) for n in cast(list[JsonObject], todo["nodes"])][:1]
+    drawing: JsonObject = {**VISUAL, "key": "mine", "node_ids": [*nodes]}
+    drawn = await service.write(ME, "learning.visual", SPACE_TARGET, todo, drawing, "Artist")
+    visual = await service.visuals.store.get_visual(ME, UUID(str(drawn["draft_id"])))
+    assert (visual.key, visual.status) == (key, "candidate")
+
+    # Written anew, the section may keep its diagram but not borrow one.
+    again = await service.prepare(ME, WRITE, CHAPTER_TARGET, {"section_id": str(section.id)})
+    kept = _with_figure(source, visual_id=key, caption="One pass", idea="Cards")
+    validate_output(WRITE, CHAPTER_TARGET, again, kept)
+
+
+async def test_tables_and_code_are_blocks_of_their_own() -> None:
+    table: JsonObject = {"t": "table", "title": "orders", "head": ["id", "user"]}
+    good: list[JsonValue] = [["1", "7"], ["2", ""]]
+    code: JsonObject = {"t": "code", "lang": "sql", "text": "SELECT 1;\nSELECT 2;"}
+    clean = validate_blocks([{**table, "rows": good}, code, {"t": "step", "text": "Why?"}], set())
+    assert clean[0]["rows"] == good and clean[1]["title"] == ""
+    text = section_text(Section(UUID(int=1), CHAPTER, 0, "T", clean), {})
+    assert "| id | user |\n| --- | --- |\n| 1 | 7 |" in text
+    assert "```\nSELECT 1;\nSELECT 2;\n```" in text and "### Why?" in text
+    for bad in (
+        {**table, "rows": [["1"]]},
+        {**table, "rows": []},
+        {**table, "rows": [["1", "x" * 81]]},
+        {**table, "rows": [["1", f"[[{OUTSIDE}|x]]"]]},
+        {**table, "head": ["id"], "rows": [["1"]]},
+        {**code, "text": "x\n" * 41},
+        {"t": "step", "text": "x" * 41},
+    ):
+        with pytest.raises(InvalidLearning):
+            validate_blocks([bad], set())
 
 
 async def test_a_diagram_for_a_chapter_shows_its_points() -> None:
@@ -434,7 +529,10 @@ async def test_selected_material_and_node_scope_are_not_expandable_by_a_draft() 
             "title": "Example",
             "blocks": [
                 {"t": "p", "s": [{"sid": "s_12", "text": text, "cite": cite}]},
+                {"t": "step", "text": "first"},
                 {"t": "list", "items": ["one", "two"]},
+                {"t": "step", "text": "then"},
+                {"t": "note", "text": "careful"},
                 {"t": "sum", "text": "both"},
             ],
         }

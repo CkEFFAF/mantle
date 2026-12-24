@@ -225,7 +225,13 @@ async def test_same_validation_drafts_and_review_boundary(
                 ],
             }
 
-        more = [{"t": "list", "items": ["compare", "swap"]}, {"t": "sum", "text": "One pass."}]
+        more = [
+            {"t": "step", "text": "How does it start?"},
+            {"t": "list", "items": ["compare", "swap"]},
+            {"t": "step", "text": "When does it end?"},
+            {"t": "note", "text": "One pass is not enough."},
+            {"t": "sum", "text": "One pass."},
+        ]
         section = {
             **target,
             "title": "Pairs",

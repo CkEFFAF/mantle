@@ -1,5 +1,6 @@
 """Learning plans led by a bot: ask for one, read it, use it (0020)."""
 
+from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -12,6 +13,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.learning.duties import PLAN
 from mantle.learning.plans import MAX_CHAPTERS, MAX_SOURCES, Plans
+from mantle.learning.workshop import OPEN
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.duties_protocol import DutyConflict, DutyTask
 from mantle.substrate.learning_content_protocol import Depth, Goal
@@ -49,7 +51,20 @@ class PlanReply(_Body):
     instruction: str
     plan: JsonObject | None
     decision: str | None
-    """What the owner did with it: ``adopt`` or ``modify``."""
+    """What the owner did with it: ``adopt``, ``modify`` or ``reject``."""
+    created_at: datetime
+
+
+class PlanLine(_Body):
+    """A plan the owner has not settled, without its contents."""
+
+    id: UUID
+    space_id: UUID
+    bot_id: UUID
+    status: str
+    topic: str
+    web: bool
+    created_at: datetime
 
 
 class ApplyBody(_Body):
@@ -80,6 +95,7 @@ def _reply(task: DutyTask) -> PlanReply:
             "instruction": request.get("instruction", ""),
             "plan": task.output,
             "decision": decision,
+            "created_at": task.created_at,
         }
     )
 
@@ -158,6 +174,41 @@ async def latest_plan(
     api = await services(request)
     task = await api.tasks.latest(principal.tenant(), PLAN, {"space_id": str(space_id)})
     return None if task is None else _reply(task)
+
+
+@router.get("/open", openapi_extra=_READ, responses=_ERRORS)
+async def open_plans(
+    request: Request, response: Response, principal: BrowserPrincipal
+) -> list[PlanLine]:
+    """Plans being made, waiting for the owner's decision, or failed and not tried again."""
+    response.headers["Cache-Control"] = "no-store"
+    api = await services(request)
+    found: list[PlanLine] = []
+    spaces: set[UUID] = set()
+    for task in await api.tasks.recent(principal.tenant(), PLAN):
+        plan = _reply(task)
+        newer = plan.space_id in spaces
+        spaces.add(plan.space_id)
+        if (
+            task.status in OPEN
+            or (task.status == "done" and plan.decision is None)
+            or (task.status == "failed" and not newer)
+        ):
+            found.append(
+                PlanLine.model_validate(plan.model_dump(include=set(PlanLine.model_fields)))
+            )
+    return found
+
+
+@router.delete("/{task_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
+async def drop_plan(task_id: UUID, request: Request, principal: BrowserPrincipal) -> Response:
+    """Stop a plan that is being made, or put away one that is not wanted. Safe to repeat."""
+    ctx = principal.tenant()
+    api = await services(request)
+    with _errors():
+        await _plan(api, ctx, task_id)
+        await api.tasks.dismiss(ctx, task_id, api.clock.now())
+    return Response(status_code=204)
 
 
 @router.get("/{task_id}", openapi_extra=_READ, responses=_ERRORS)

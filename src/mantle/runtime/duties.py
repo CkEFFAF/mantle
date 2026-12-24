@@ -11,6 +11,7 @@ from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.bots_protocol import Bot, BotStore
 from mantle.substrate.duties_protocol import DutyConflict, DutyNotFound, DutyStore, DutyTask
+from mantle.substrate.learning_protocol import InvalidLearning
 from mantle.substrate.memory_protocol import MemoryStore
 from mantle.substrate.reminders_protocol import REMIND
 from mantle.substrate.skills_protocol import Skill
@@ -234,10 +235,13 @@ class DutyRunner:
                     plan.validate(raw)
                 except DutyConflict:
                     raise
-                except ValueError:
+                except ValueError as error:
                     if attempt + 1 >= plan.attempts:
                         break
                     instruction += "\n上次草稿未通过校验。请核对目标、格式和原文出处。"
+                    if isinstance(error, InvalidLearning):
+                        # It names the place, never the text.
+                        instruction += f"不合格的地方：{str(error)[:80]}。"
                     continue
                 if await verify() != bot:
                     raise PermissionError

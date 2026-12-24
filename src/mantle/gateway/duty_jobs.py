@@ -1,8 +1,11 @@
 """Dispatch private duty jobs separately from low-latency chat routing."""
 
 import asyncio
+import logging
+from collections.abc import Coroutine
 from contextlib import suppress
 from datetime import timedelta
+from typing import Any
 from uuid import UUID
 
 from fastapi import FastAPI
@@ -29,6 +32,7 @@ from mantle.substrate.duties_protocol import (
     DUTY_RUN,
     DutyConflict,
     DutyNotFound,
+    DutyStore,
     DutyTask,
     check_project,
     diagnosis_request,
@@ -60,6 +64,9 @@ from .routes.duties import Duties
 from .routes.learning_exam_plans import build_plans
 from .skills import duty_guidance
 
+_log = logging.getLogger(__name__)
+STOP_CHECK_S = 3.0
+"""How soon running work notices that the owner stopped it."""
 WEB_SECONDS = 1200
 """Searching, reading several pages and planning takes an agent longer than one draft."""
 
@@ -69,6 +76,29 @@ def _seconds(task: DutyTask) -> int:
         return 120
     searches = task.input.get("web") is True or (task.duty in DUTIES and DUTIES[task.duty].web)
     return WEB_SECONDS if searches else 600
+
+
+async def _unless_stopped[T](
+    store: DutyStore, ctx: TenantContext, task_id: UUID, work: Coroutine[Any, Any, T]
+) -> T:
+    """Run ``work`` until the owner stops the task. An agent on a device is then stopped as well."""
+    running = asyncio.ensure_future(work)
+    try:
+        while not (await asyncio.wait({running}, timeout=STOP_CHECK_S))[0]:
+            try:
+                stopped = (await store.get(ctx, task_id)).status == "cancelled"
+            except DutyNotFound:
+                stopped = True
+            except Exception:  # noqa: BLE001 - one failed look must not end long work.
+                _log.warning("Could not see whether a duty was stopped")
+                continue
+            if stopped:
+                raise DutyConflict
+        return running.result()
+    finally:
+        if not running.done():
+            running.cancel()
+            await asyncio.wait({running})
 
 
 def duty_worker(app: FastAPI, database: Database) -> Worker:
@@ -327,7 +357,9 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                 )
                 try:
                     async with asyncio.timeout(_seconds(task)):
-                        result = await runner.execute(ctx, task, plan)
+                        result = await _unless_stopped(
+                            store, ctx, task_id, runner.execute(ctx, task, plan)
+                        )
                 except TimeoutError:
                     await interview_fallback(task)
                     raise

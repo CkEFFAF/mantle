@@ -1,5 +1,6 @@
 """A book carries itself on: section after section, then checks, a diagram and a question."""
 
+import asyncio
 import json
 from datetime import timedelta
 from typing import Any, cast
@@ -16,9 +17,12 @@ from mantle.core.ids import UUID7Source
 from mantle.gateway import duty_jobs
 from mantle.gateway.learning_pipeline import Pipeline
 from mantle.gateway.routes.duties import Duties
+from mantle.learning.workshop import figures_of
 from mantle.runtime.model import ModelCall, ModelPiece, ModelReply
 from mantle.substrate.learning_content_protocol import Book, Chapter
 from mantle.substrate.learning_protocol import Membership, Node
+from mantle.substrate.learning_sites import PostgresSiteStore, public_site
+from mantle.substrate.learning_sites_protocol import Site
 
 ALL = ("write", "check", "visual", "questions")
 
@@ -33,6 +37,7 @@ class Script:
     def __init__(self) -> None:
         self.asked: list[tuple[str, dict[str, Any]]] = []
         self.plain = False
+        self.figures = False
 
     async def stream(self, ctx: object, call: ModelCall):
         content = call.messages[-1].content
@@ -54,9 +59,15 @@ class Script:
             blocks = [_text("s_ab", words)]
             if not self.plain:
                 blocks += [
+                    {"t": "step", "text": "断电时靠什么找回来"},
                     {"t": "flow", "title": "步骤", "steps": [["记日志", "先写"], ["刷盘", "再写"]]},
+                    {"t": "step", "text": "所以顺序不能反"},
+                    {"t": "note", "text": "提交时落盘的是日志。"},
                     {"t": "sum", "text": "先写日志。"},
                 ]
+                if self.figures:
+                    figure = {"t": "fig", "caption": "日志先行", "idea": "一行余额从 100 改成 80"}
+                    blocks.insert(2, figure)
                 if data["section"]["last"]:
                     blocks.append({"t": "ans30", "text": "先写日志，再改数据页。"})
             return {
@@ -154,7 +165,8 @@ async def test_a_chapter_is_written_part_by_part_and_then_finished(
     writes = [data for name, data in script.asked if name == "write"]
     assert [d["section"]["number"] for d in writes] == [1, 2]
     assert [d["section"]["last"] for d in writes] == [False, True]
-    assert writes[1]["section"]["before"] == [{"title": "起因", "sum": "先写日志。"}]
+    (before,) = writes[1]["section"]["before"]
+    assert (before["title"], before["sum"]) == ("起因", "先写日志。")
     assert sorted(name for name, _ in script.asked if name != "write") == [
         "check",
         "check",
@@ -169,7 +181,7 @@ async def test_a_chapter_is_written_part_by_part_and_then_finished(
     assert states["visual"] == ("approve", 1, 1)
     assert states["questions"] == ("done", 1, 1)
     assert [v["title"] for v in done["visuals"]] == ["日志怎么落盘"]
-    assert "写好「起因」：1 段、1 个流程" in [e["text"] for e in done["log"]]
+    assert "写好「起因」：分 2 步讲、1 段、1 个流程" in [e["text"] for e in done["log"]]
     assert all(s["rich"] for s in done["chapters"][0]["sections"])
 
     # What the check found goes back to the writer once, or is left alone.
@@ -218,6 +230,32 @@ async def test_a_chapter_is_written_part_by_part_and_then_finished(
 
 
 @pytest.mark.integration
+async def test_every_diagram_the_text_asks_for_is_drawn_for_its_place(
+    web: Web, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    duties, script, worker = _worker(web, monkeypatch)
+    script.figures = True
+    book, chapter = await _book(web, duties, *ALL)
+    path = f"/v1/learning/books/{book}/workshop"
+    await web.owner.post(path + "/continue", headers=web.mine)
+    for _ in range(14):
+        if not await worker.run_once():
+            break
+    drawn = [data for name, data in script.asked if name == "visual"]
+    sections = await duties.learning.library.content.sections(ME, chapter)
+    keys = [key for s in sections for key in figures_of(s)]
+    assert len(keys) == len(set(keys)) == 2
+    assert sorted(d["place"]["key"] for d in drawn) == sorted(keys)
+    assert {d["place"]["section"] for d in drawn} == {"起因", "过程"}
+    visuals = await duties.learning.visuals.store.visuals(ME, web.space)
+    assert sorted(v.key for v in visuals) == sorted(keys)
+    done = (await web.owner.get(path)).json()
+    states = {s["role"]: (s["state"], s["done"], s["total"]) for s in done["steps"]}
+    assert states["visual"] == ("approve", 2, 2)
+    assert (done["percent"], done["working"], done["can_continue"]) == (100, False, False)
+
+
+@pytest.mark.integration
 async def test_pause_stops_the_work_and_continue_takes_it_up(
     web: Web, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -252,3 +290,68 @@ async def test_pause_stops_the_work_and_continue_takes_it_up(
     assert {s["role"]: s["done"] for s in done["steps"]}["write"] == 2
     assert not done["working"] and not done["can_continue"]
     assert (await web.owner.post(path + "/continue", headers=web.mine)).json() == {"tasks": 0}
+
+
+@pytest.mark.integration
+async def test_a_book_put_away_stops_goes_offline_and_can_come_back_or_go_for_good(
+    web: Web, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    duties, script, worker = _worker(web, monkeypatch)
+    book, chapter = await _book(web, duties, "write")
+    path, sites = f"/v1/learning/books/{book}", PostgresSiteStore(web.db)
+    await web.owner.post(path + "/workshop/continue", headers=web.mine)
+    await sites.publish(ME, Site(uuid4(), book, "waljournal123", {"title": "日志"}, NOW, None))
+    assert await public_site(web.db, "waljournal123") is not None
+    assert (await web.owner.delete(path, headers=web.mine)).status_code == 409
+    version = (await web.owner.get(path)).json()["book"]["version"]
+    away = {"version": version, "archived": True}
+    gone = await web.owner.patch(path, json=away, headers=web.mine)
+    assert gone.status_code == 200 and gone.json()["status"] == "archived"
+    assert await public_site(web.db, "waljournal123") is None
+    (task,) = await duties.tasks.recent(ME, "learning.write")
+    assert task.status == "cancelled"
+    await worker.run_once()
+    assert not script.asked
+    back = {"version": gone.json()["version"], "archived": False}
+    again = await web.owner.patch(path, json=back, headers=web.mine)
+    assert again.json()["status"] == "generating"
+    assert (await web.owner.get(path + "/workshop")).json()["can_continue"]
+
+    away = {"version": again.json()["version"], "archived": True}
+    await web.owner.patch(path, json=away, headers=web.mine)
+    assert (await web.owner.delete(path)).status_code == 403
+    assert (await web.stranger.delete(path, headers=web.theirs)).status_code == 404
+    assert (await web.owner.delete(path, headers=web.mine)).status_code == 204
+    assert (await web.owner.delete(path, headers=web.mine)).status_code == 404
+    assert (await web.owner.get(f"/v1/learning/chapters/{chapter}")).status_code == 404
+    assert (await web.owner.get("/v1/learning/shelf")).json() == []
+
+
+@pytest.mark.integration
+async def test_work_under_way_ends_when_the_owner_stops_it(
+    web: Web, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    duties, script, worker = _worker(web, monkeypatch)
+    book, _ = await _book(web, duties, "write")
+    begun, ended = asyncio.Event(), asyncio.Event()
+
+    async def endless(ctx: object, call: ModelCall):
+        begun.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.set()
+        yield ModelPiece("done", reply=ModelReply("{}", (), "scripted"))
+
+    monkeypatch.setattr(script, "stream", endless)
+    monkeypatch.setattr(duty_jobs, "STOP_CHECK_S", 0.05)
+    path = f"/v1/learning/books/{book}/workshop"
+    await web.owner.post(path + "/continue", headers=web.mine)
+    async with asyncio.timeout(20):
+        run = asyncio.ensure_future(worker.run_once())
+        await begun.wait()
+        assert (await web.owner.post(path + "/pause", headers=web.mine)).json() == {"tasks": 1}
+        await run
+    assert ended.is_set()
+    (task,) = await duties.tasks.recent(ME, "learning.write")
+    assert (task.status, task.output) == ("cancelled", None)

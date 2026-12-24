@@ -34,6 +34,17 @@ function siteBlock(b) {
         siteFields(s,'text','note');
         return siteText(s.text)+('note' in s?`<small class="muted">（${siteText(s.note)}）</small>`:'');
       }).join('')+'</p>';
+    case 'step':
+      siteFields(b,'t','text');
+      return `<h4>${siteText(b.text)}</h4>`;
+    case 'table':{
+      siteFields(b,'t','title','head','rows');
+      const cells=(row,tag)=>'<tr>'+row.map(c=>`<${tag}>${siteText(c)}</${tag}>`).join('')+'</tr>';
+      return `<figure class="btable">${b.title?`<figcaption>${siteText(b.title)}</figcaption>`:''}<div><table><thead>${cells(b.head,'th')}</thead><tbody>${b.rows.map(row=>cells(row,'td')).join('')}</tbody></table></div></figure>`;
+    }
+    case 'code':
+      siteFields(b,'t','title','text');
+      return `<figure class="bcode">${b.title?`<figcaption>${siteText(b.title)}</figcaption>`:''}<pre><code>${siteText(b.text)}</code></pre></figure>`;
     case 'list':
       siteFields(b,'t','items');
       return '<ol>'+b.items.map(item=>`<li>${siteText(item)}</li>`).join('')+'</ol>';

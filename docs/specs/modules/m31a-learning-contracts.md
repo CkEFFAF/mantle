@@ -11,12 +11,15 @@
 | `t` | 字段 | 说明 |
 | --- | --- | --- |
 | `p` | `s: Sentence[]`（1–8 句） | 段落 |
-| `fig` | `visual_id`、`caption`（≤80） | 图解卡（§3） |
+| `fig` | `visual_id`、`caption`（≤80）、`idea?`（要画什么） | 图解卡（§3） |
 | `cmp` | `title`、`start`、`a: {h, steps[1–4], end}`、`b: {h, steps[1–4], end}` | 对比图：同一起点、两条路径 |
 | `flow` | `title`、`steps: [[标题 ≤20, 说明 ≤60], …]`（2–6） | 流程图 |
 | `list` | `items: string[]`（2–8，每项可含 `[[ ]]`） | 编号列表（规则、参数档位） |
 | `sum` | `text`（≤120） | 小结 |
 | `note` | `text`（≤200） | 易错 |
+| `step` | `text`（≤40） | 讲解的一步，标题写这一步得出什么（0020 §9） |
+| `table` | `title?`、`head`（2–6 列）、`rows`（1–12 行，每格 ≤80） | 对照表 |
+| `code` | `title?`、`lang?`、`text`（≤2000 字、≤40 行） | 代码或命令 |
 | `ans30` | `text`（≤300） | 面试怎么答（30 秒） |
 | `board` | `lesson_id` | 板书（§4） |
 | `rel` | `refs: [{kind, id}]` | 相关研究链接芯片 |
@@ -48,6 +51,7 @@
 | `research` | `ref: {kind, id, revision}`、`quote` |
 | `paper` | `paper_id`、`block_id`、`quote` |
 | `calc` | `expr`（如 `16384 / 14 ≈ 1170`），界面固定加「示意数值」 |
+| `reason` | 无 | 提问、推理或举例，本身不是外部事实（0020 §9） |
 | `edited` | `edit_id`、`orig_cite`（被修改句保留的原出处） |
 
 ## 2. 锚点（标注、修改、问答）

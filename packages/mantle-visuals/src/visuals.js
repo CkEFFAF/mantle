@@ -410,7 +410,7 @@ const COMPONENTS = {
     for (let r = 0; r < rows; r++) for (let q = 0; q < cols; q++) {
       const v = vals[r] ? vals[r][q] : "";
       const box = [x0 + q * cw, y0 + r * ch, cw, ch];
-      const label = heat || c.show_values === false ? "" : String(v ?? "");
+      const label = heat || c.show_values === false ? "" : typeof v === "string" ? interpolate(v, scope) : String(v ?? "");
       if (board) {
         out.push(el(`${c.id}.r${r}c${q}`, "shape", box, (st) => {
           const share = Math.abs(Number(v) || 0) / max;
@@ -550,14 +550,17 @@ const COMPONENTS = {
     const n = lanes.length || 1;
     const lh = b[3] / n;
     const tmax = Math.max(1, ...(c.events || []).map((e) => Number(e.t) || 0));
+    // The lane's name comes first; events start and end half a pill inside the line.
+    const name = Math.min(b[2] / 3, Math.max(60, ...lanes.map((n) => textWidth(n, 13))) + 10);
+    const half = Math.max(15, ...(c.events || []).map((e) => textWidth(e.label || "", 12) / 2 + 6)) + 4;
     const out = [];
-    lanes.forEach((name, i) => {
+    lanes.forEach((lane, i) => {
       const y = b[1] + i * lh + lh / 2;
-      out.push(el(`${c.id}.${name}`, "line", [b[0] + 70, y - 1, b[2] - 70, 2], (st) => `<text x="${r1(b[0])}" y="${r1(y)}" style="font-size:13px">${esc(name)}</text>` + lineSvg(`${c.id}.${name}`, [[b[0] + 70, y], [b[0] + b[2], y]], st, ctx).svg, { len: b[2] - 70, text: name }));
+      out.push(el(`${c.id}.${lane}`, "line", [b[0] + name, y - 1, b[2] - name, 2], (st) => `<text x="${r1(b[0])}" y="${r1(y)}" style="font-size:13px">${esc(lane)}</text>` + lineSvg(`${c.id}.${lane}`, [[b[0] + name, y], [b[0] + b[2], y]], st, ctx).svg, { len: b[2] - name, text: lane }));
     });
     (c.events || []).forEach((ev, j) => {
       const i = Math.max(0, lanes.indexOf(ev.lane));
-      const x = b[0] + 70 + (b[2] - 90) * (Number(ev.t) || 0) / tmax;
+      const x = b[0] + name + half + (b[2] - name - 2 * half) * (Number(ev.t) || 0) / tmax;
       const y = b[1] + i * lh + lh / 2;
       const w = Math.max(30, textWidth(ev.label || "", 12) + 12);
       out.push(el(`${c.id}.${ev.lane}.e${j}`, "shape", [x - w / 2, y - 12, w, 24], (st, e) => boxSvg(e, st, ev.label || "", ctx, { rx: 12, size: 12 }), { text: ev.label || "" }));
@@ -908,7 +911,7 @@ export function render(spec, opts = {}) {
     let role = roles.get(e.id) || null;
     if (hiSet.has(e.id)) role = "hi";
     const dim = dims.has(e.id) && !hiSet.has(e.id);
-    ctx.partStates.set(e.id, { visible: first <= step && !pending.has(e.id), opacity: dim ? 0.18 : fresh ? clamp(local / FADE_S) : 1, role: th.marks === "teacher" && e.sized ? (["hi", "o", "x"].includes(role) ? null : role) : role });
+    ctx.partStates.set(e.id, { visible: first <= step && !pending.has(e.id), opacity: dim ? 0.18 : fresh ? clamp(local / FADE_S) : 1, role: (th.marks === "teacher" || th.badge) && e.sized ? (["hi", "o", "x"].includes(role) ? null : role) : role });
   }
 
   const parts = [];

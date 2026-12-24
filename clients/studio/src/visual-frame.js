@@ -39,6 +39,7 @@ if (parent !== window) {
         main.appendChild(panel)
       }
       port.port1.canAsk = data.canAsk === true
+      port.port1.canZoom = data.canZoom === true
       startPlayer(spec,explanation,port.port1)
       sizes.observe(main)
     } catch { fail() }

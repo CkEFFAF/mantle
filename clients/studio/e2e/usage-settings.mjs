@@ -76,24 +76,50 @@ assert.ok(has('<script>unsafe</script>') && has('<img src=x>') && !q('script,img
 assert.ok(!q('.rbar span i'));
 assert.equal(all('tbody tr').length,2);
 
-// How far one task may go: every limit with its range, saved together, nothing outside a range is sent.
-const run=name=>q(`.runlim [name=${name}]`),submit=async()=>{q('.runlim').dispatchEvent(new win.Event('submit',{bubbles:true,cancelable:true}));await settle()};
-assert.equal(all('.runlim input').length,6);
-assert.ok(has('10–100,000，默认 10,000') && has('5–1,440，默认 60'));
-run('steps').value='100001';
+// How far one task may go: a slider and a number for each limit, saved together, nothing outside a range is sent.
+const run=name=>q(`.runlim [name=${name}]`),slide=name=>q(`[data-run=${name}] [type=range]`),bar=()=>q('.rlact');
+const submit=async()=>{q('.runlim').dispatchEvent(new win.Event('submit',{bubbles:true,cancelable:true}));await settle()};
+const type=(name,value,done=true)=>{run(name).value=value;for (const kind of ['input',...(done?['change']:[])]) run(name).dispatchEvent(new win.Event(kind,{bubbles:true}))};
+const said=()=>q('.rlsay').textContent;
+assert.equal(all('.runlim [type=range]').length,6);
+assert.equal(q('[data-run=steps] .rle').textContent,'10到100,000');
+assert.equal(run('steps').value,'10,000');
+assert.ok(bar().hidden && q('[data-run-reset]').hidden && q('[data-run=steps] [data-run-default]').disabled);
 await submit();
 assert.equal(saves.length,0);
-assert.match(q('.runlim [role=status]').textContent,/内置 Bot 步数要填 10–100,000 的整数/);
-run('steps').value='50000';run('wakes').value='';
+type('steps','100001');
+assert.ok(q('[data-run=steps]').classList.contains('bad') && q('[data-run-save]').disabled);
 await submit();
-assert.deepEqual(saves[0],{version:0,values:{steps:50000,tool_failures:3,agent_minutes:60,agent_requests:50,handoffs:12}});
-assert.equal(run('steps').value,'50000');assert.equal(run('wakes').value,'48');
-assert.equal(q('.runlim [role=status]').textContent,'已保存');
-refuse=409;run('steps').value='20';
+assert.equal(saves.length,0);
+assert.match(said(),/内置 Bot 步数要填 10–100,000 的整数/);
+// No number: the saved one comes back. Commas and a keyboard step work.
+type('steps','abc',false);assert.ok(q('[data-run-save]').disabled);
+type('steps','abc');assert.equal(run('steps').value,'10,000');assert.ok(bar().hidden);
+type('wakes','1，000');assert.equal(run('wakes').value,'1,000');
+run('wakes').dispatchEvent(new win.KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));assert.equal(run('wakes').value,'1,000');
+run('wakes').dispatchEvent(new win.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));assert.equal(run('wakes').value,'999');
+// The slider covers the whole range on round numbers.
+slide('steps').value=slide('steps').max;slide('steps').dispatchEvent(new win.Event('input',{bubbles:true}));
+assert.equal(run('steps').value,'100,000');
+slide('steps').value=slide('steps').max-1;slide('steps').dispatchEvent(new win.Event('input',{bubbles:true}));
+assert.equal(run('steps').value,'80,000');assert.equal(slide('steps').getAttribute('aria-valuetext'),'80,000 步');
+assert.ok(!bar().hidden);assert.equal(q('[data-run-count]').textContent,'2 项改动还没保存');
+q('[data-run-undo]').click();
+assert.ok(bar().hidden);assert.equal(run('steps').value,'10,000');
+type('steps','50000');
+await submit();
+// What stays at its default is not pinned.
+assert.deepEqual(saves[0],{version:0,values:{steps:50000}});
+assert.equal(run('steps').value,'50,000');assert.ok(bar().hidden);assert.match(said(),/已保存/);
+refuse=409;type('steps','20');
 await submit();await settle();
-assert.equal(run('steps').value,'50000');assert.match(q('.runlim [role=status]').textContent,/别处刚改过/);
-refuse=0;q('[data-run-reset]').click();await settle();
-assert.deepEqual(saves.at(-1),{version:1,values:{}});assert.equal(run('steps').value,'10000');
+assert.equal(run('steps').value,'50,000');assert.match(said(),/别处刚改过/);
+refuse=0;q('[data-run=steps] [data-run-default]').click();
+assert.equal(run('steps').value,'10,000');
+type('wakes','5');q('[data-run-reset]').click();
+assert.equal(run('wakes').value,'48');
+await submit();
+assert.deepEqual(saves.at(-1),{version:1,values:{}});assert.equal(run('steps').value,'10,000');
 hold=true;
 await change('month');
 const release=hold;

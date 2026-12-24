@@ -231,7 +231,10 @@ async def test_a_plan_is_asked_for_read_and_applied_once(web: Web) -> None:
         "title": "先写日志",
         "blocks": [
             {"t": "p", "s": [sentence]},
+            {"t": "step", "text": "先写哪一个"},
             {"t": "list", "items": ["先写日志", "再写数据页"]},
+            {"t": "step", "text": "那么断电后怎么办"},
+            {"t": "note", "text": "靠日志重做。"},
             {"t": "sum", "text": "日志先落盘。"},
         ],
         "found": [
@@ -290,3 +293,44 @@ async def test_a_plan_goes_back_with_words_and_an_old_client_is_named(web: Web) 
     links.features = frozenset({"duty.v1", "duty.web.v1"})
     new = await owner.post(BASE, json=_body(web), headers=mine)
     assert new.status_code == 201 and new.json()["web"] is True
+
+
+@pytest.mark.integration
+async def test_plans_not_settled_are_listed_until_they_are_put_away(web: Web) -> None:
+    owner, mine, listed = web.owner, web.mine, f"{BASE}/open"
+
+    async def left() -> list[tuple[str, str]]:
+        return [(p["id"], p["status"]) for p in (await owner.get(listed)).json()]
+
+    first = (await owner.post(BASE, json=_body(web), headers=mine)).json()["id"]
+    await _finish(web, first)
+    second = (await owner.post(BASE, json=_body(web), headers=mine)).json()["id"]
+    assert await left() == [(second, "queued"), (first, "done")]
+    line = (await owner.get(listed)).json()[0]
+    assert line["topic"] == "WAL 为什么快" and line["created_at"] and "plan" not in line
+    web.owner.cookies, kept = type(web.owner.cookies)(), web.owner.cookies
+    assert (await owner.get(listed)).status_code == 401
+    web.owner.cookies = kept
+    assert (await web.stranger.get(listed)).json() == []
+
+    path = f"{BASE}/{second}"
+    assert (await owner.delete(path)).status_code == 403
+    assert (await web.stranger.delete(path, headers=web.theirs)).status_code == 404
+    assert (await owner.delete(f"{BASE}/{uuid4()}", headers=mine)).status_code == 404
+    for _ in range(2):
+        assert (await owner.delete(path, headers=mine)).status_code == 204
+    assert (await owner.get(path)).json()["status"] == "cancelled"
+    assert await left() == [(first, "done")]
+    assert (await owner.delete(f"{BASE}/{first}", headers=mine)).status_code == 204
+    assert (await owner.get(f"{BASE}/{first}")).json()["decision"] == "reject"
+    assert (await owner.post(f"{BASE}/{first}/apply", json={}, headers=mine)).status_code == 409
+    assert await left() == []
+
+    # One that failed is shown until it is tried again.
+    failed = (await owner.post(BASE, json=_body(web), headers=mine)).json()["id"]
+    duties, now, lease = PostgresDutyStore(web.db), SystemClock().now(), uuid4()
+    await duties.claim(ME, UUID(failed), lease, now)
+    await duties.finish(ME, UUID(failed), lease, "failed", None, now)
+    assert await left() == [(failed, "failed")]
+    retry = (await owner.post(BASE, json=_body(web), headers=mine)).json()["id"]
+    assert await left() == [(retry, "queued")]

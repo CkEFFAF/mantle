@@ -25409,6 +25409,55 @@
         ],
         "type": "string"
       },
+      "PlanLine": {
+        "additionalProperties": false,
+        "description": "A plan the owner has not settled, without its contents.",
+        "properties": {
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "space_id": {
+            "format": "uuid",
+            "title": "Space Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "topic": {
+            "title": "Topic",
+            "type": "string"
+          },
+          "web": {
+            "title": "Web",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "space_id",
+          "bot_id",
+          "status",
+          "topic",
+          "web",
+          "created_at"
+        ],
+        "title": "PlanLine",
+        "type": "object"
+      },
       "PointBody": {
         "additionalProperties": false,
         "properties": {
@@ -39399,6 +39448,11 @@
             "title": "Bot Id",
             "type": "string"
           },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
           "decision": {
             "anyOf": [
               {
@@ -39464,7 +39518,8 @@
           "web",
           "instruction",
           "plan",
-          "decision"
+          "decision",
+          "created_at"
         ],
         "title": "PlanReply",
         "type": "object"
@@ -69321,6 +69376,82 @@
       }
     },
     "/v1/learning/books/{book_id}": {
+      "delete": {
+        "description": "For good, with its chapters, marks and exams. Only a book that was put away first.",
+        "operationId": "delete_book_v1_learning_books__book_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The item changed or is not in that state"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Delete Book",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      },
       "get": {
         "operationId": "get_book_v1_learning_books__book_id__get",
         "parameters": [
@@ -69404,6 +69535,7 @@
         "x-mantle-idempotent": false
       },
       "patch": {
+        "description": "Rename, put away or bring back. Putting a book away stops its work and its public page.",
         "operationId": "update_book_v1_learning_books__book_id__patch",
         "parameters": [
           {
@@ -74302,7 +74434,160 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/learning/plans/open": {
+      "get": {
+        "description": "Plans being made, waiting for the owner's decision, or failed and not tried again.",
+        "operationId": "open_plans_v1_learning_plans_open_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PlanLine"
+                  },
+                  "title": "Response Open Plans V1 Learning Plans Open Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The item changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Open Plans",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/learning/plans/{task_id}": {
+      "delete": {
+        "description": "Stop a plan that is being made, or put away one that is not wanted. Safe to repeat.",
+        "operationId": "drop_plan_v1_learning_plans__task_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The item changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Drop Plan",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      },
       "get": {
         "operationId": "read_plan_v1_learning_plans__task_id__get",
         "parameters": [

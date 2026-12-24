@@ -16,7 +16,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.learning.duties import DUTIES, validate_output
 from mantle.learning.visual_checker import CheckerUnavailable, InvalidVisual, check_frames
-from mantle.learning.visuals import check_visual
+from mantle.learning.visuals import HINTS, check_visual
 from mantle.review.opinions import check as check_opinions
 from mantle.runtime.duties import FallbackReason, UnavailableBeforeDispatch
 from mantle.runtime.duty_tools import SUBMIT_PLAN, SUBMIT_SECTION, DutyTools
@@ -63,6 +63,10 @@ def _active(app: FastAPI) -> dict[UUID, _Turn]:
     return turns
 
 
+_MINOR = frozenset({"needs_generation", "unknown_field", "myths", "ask_explain", "emoji"})
+"""Not worth another round."""
+
+
 async def dispatch_duty_call(
     app: FastAPI, owner: UUID, device: UUID, run_id: UUID, epoch: int, tool: str, args: JsonObject
 ) -> CallResultPayload | None:
@@ -85,11 +89,21 @@ async def dispatch_duty_call(
         return CallResultPayload(
             ok=False,
             error=json.dumps(
-                {"issues": [asdict(issue) for issue in error.issues[:8]]}, ensure_ascii=False
+                {
+                    "issues": [asdict(issue) for issue in error.issues[:12]],
+                    # Its own ids, so a wrong reference is put right in one go.
+                    "ids": list(error.ids),
+                },
+                ensure_ascii=False,
             ),
         )
     except CheckerUnavailable:
         return CallResultPayload(ok=False, error="Visual checker unavailable")
+    except InvalidLearning as error:
+        # Only the place, never the text: the agent knows what it wrote there.
+        where = str(error)[:80]
+        hint = HINTS.get(where, "") if tool == "mantle.learning.visual.write" else ""
+        return CallResultPayload(ok=False, error=f"没有收下，请改好再交：{where}。{hint}")
     except (PermissionError, ValueError, LookupError, ToolError, OverflowError, RecursionError):
         return denied
 
@@ -268,7 +282,7 @@ async def run_acp(
                 raise DeviceOffline
             raise UnavailableBeforeDispatch(reason)
 
-    async def inspect_visual(draft: JsonObject) -> None:
+    async def inspect_visual(draft: JsonObject) -> list[JsonObject]:
         spec_data, about = draft.get("spec"), draft.get("explanation")
         if (
             task.duty != "learning.visual"
@@ -277,10 +291,11 @@ async def run_acp(
         ):
             raise PermissionError
         # This is the submit boundary. Device previews never call this checker.
-        await check_frames(*check_visual(spec_data, about))
+        issues = await check_frames(*check_visual(spec_data, about))
         await verify()
         if _active(app).get(run_id) is not turn:
             raise PermissionError
+        return [asdict(issue) for issue in issues if issue.code not in _MINOR]
 
     async def accept(draft: JsonObject) -> None:
         learning = LearningDuties(database, clock, ids)

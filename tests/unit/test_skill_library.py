@@ -79,9 +79,14 @@ def test_shipped_skills_are_versioned_text_for_known_duties():
         "mantle-learning-visual",
     }
     assert set(DUTY_SKILLS) == set(DUTIES) | {DIAGNOSE}
-    assert all(set(names) <= catalog.keys() and names for names in DUTY_SKILLS.values())
+    given = [skill for skills in DUTY_SKILLS.values() for skill in skills]
+    assert all(DUTY_SKILLS.values())
+    # The drawing guide is for one duty only, so it is not in the library.
+    assert {row.name for row in given} - catalog.keys() == {"mantle-learning-drawing"}
+    assert check_catalog({row.name: row for row in given})
     assert all(
-        row.id is None and not row.files and row.source == "builtin" for row in catalog.values()
+        row.id is None and not row.files and row.source == "builtin"
+        for row in (*catalog.values(), *given)
     )
 
 

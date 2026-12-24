@@ -1060,7 +1060,7 @@ const DUTY_ROLES = { collect: 'learning.extract', outline: 'learning.outline', w
 const DUTY_GOALS = { interview: '面试', research: '科研入门', work: '工作上手', hobby: '兴趣' };
 const DUTY_STATE = { queued: '排队', running: '进行中', waiting: '等待', paused: '已暂停',
   failed: '失败', cancelled: '已取消', done: '已完成', awaiting_approval: '等你批准', generating: '生成中' };
-const DUTY = { assigned: null, books: [], shop: null, busy: false, refresh: 0, failed: false };
+const DUTY = { assigned: null, books: [], gone: [], plans: [], shop: null, busy: false, refresh: 0, failed: false };
 LIVE.bookTitle = () => DUTY.books.find(b => b.id === S.bk.id)?.title;
 // Any bot of the owner can hold a duty; only a member of the workspace has a chat in it.
 const dutyBot = id => LIVE.bots.find(b => b.id === id);
@@ -1122,16 +1122,17 @@ const dutyBook = b => ({ ...b, date: b.created_at?.slice(5,10) || '', kind: DUTY
 async function liveDuties() {
   const version = ++DUTY.refresh, owner = LIVE.uid;
   try {
-    const [assigned, books] = await Promise.all([API.get('/v1/duties'), API.get('/v1/learning/shelf')]);
+    const [assigned, shelf, plans] = await Promise.all([API.get('/v1/duties'), API.get('/v1/learning/shelf'), readPlans()]);
     await learningOwner(owner);
     if (version !== DUTY.refresh || owner !== LIVE.uid) return;
-    Object.assign(DUTY, { assigned, books: books.filter(b => b.status !== 'archived' && readerId(b.id)).map(dutyBook), failed: false });
+    const all = shelf.filter(b => readerId(b.id)).map(dutyBook);
+    Object.assign(DUTY, { assigned, plans, books: all.filter(b => b.status !== 'archived'), gone: all.filter(b => b.status === 'archived'), failed: false });
     if (reader && !DUTY.books.some(b => b.id === reader.book.id && b.space_id === reader.book.space_id)) closeReader();
     if (!DUTY.books.some(b => b.id === S.bk.job)) S.bk.job = DUTY.books[0]?.id || null;
     if (document.querySelector('.forge')) await loadShop(S.bk.job);
   } catch (_) {
     if (version !== DUTY.refresh || owner !== LIVE.uid) return;
-    Object.assign(DUTY, { failed: true, books: [], shop: null });
+    Object.assign(DUTY, { failed: true, books: [], gone: [], plans: [], shop: null });
     closeReader();
   }
 }
@@ -1208,13 +1209,6 @@ async function startDutyBook(form) {
       await API.post('/v1/duties/tasks', { duty: 'learning.outline', target_id: chapter.id });
   }
   toast('已创建章节，大纲需要你逐章批准');
-}
-
-function dutyShelfItem(b) {
-  return `<li class="tli"><span class="tld">${esc(b.date)}</span><button class="tlc" data-act="bkOpen" data-id="${b.id}">
-    ${coverSvg(b,128)}<span class="tlt"><span class="tlk"><b class="kind">${b.kind}</b><span class="sbadge">${DUTY_STATE[b.status] || '—'}</span></span>
-    <span class="tlh">${esc(b.title)}</span>${b.desc?`<span class="tlx">${esc(b.desc)}</span>`:''}
-    <span class="tlf"><span class="small muted">当前分工</span><span class="agrow">${dutyChips(dutyTeam()) || '未分配'}</span></span></span></button></li>`;
 }
 /*@END_LEARNING@*/
 // The prototype shares one composer. Keep unsent text isolated across rooms and workspaces.

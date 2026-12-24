@@ -17,6 +17,7 @@ async function run() {
   const checks = new SourceTextModule(checker, {context});
   const main = new SourceTextModule(String.raw`
     import {check} from "./check.js";
+    import {render} from "./visuals.js";
     if (["process", "require", "fetch", "WebSocket", "XMLHttpRequest", "Deno", "Bun"]
         .some(name => name in globalThis)) throw Error();
     const [spec, explanation] = JSON.parse(payload);
@@ -29,16 +30,24 @@ async function run() {
     // Never return interpolated messages, arbitrary object keys, raw SVG or exception data.
     for (const issue of issues) if (issue.code === "sanitized") issue.level = "error";
     const path = /^(?:(?:components|steps|params|cues|show|hi|o|x|dim|grow|path|answer)\[\d+\]|spec|components|params|steps|ask|explanation)(?:\.(?:id|type|at|role|src|name|markup|q|prompt|legend|steps|options|what|myths|remember|quiz|ask|answer|word|explain|narrate|(?:show|hi|o|x|dim|grow|path|cues|answer)\[\d+\]))*$/;
-    export const report = JSON.stringify(
+    // What steps may point to, so a wrong reference can be put right. Plain ids only.
+    let ids = [];
+    try {
+      const plain = /^[\p{L}\p{N}_.\[\] -]{1,60}$/u;
+      ids = render(spec, {step: 0}).ids.filter(id => plain.test(id));
+      if (ids.length > 120) ids = ids.filter((id, i) => i < 100 || i >= ids.length - 20);
+    } catch {}
+    export const report = JSON.stringify([
       issues.sort((a,b) => Number(b.level === "error") - Number(a.level === "error"))
         .slice(0, 32).map(({level,code,path:p}) => [
-          level, code, p.length <= 80 && path.test(p) ? p : "spec"
-        ])
-    );
+          level, code, p.length <= 80 && path.test(p) ? p : ids.includes(p) ? p : "spec"
+        ]),
+      ids
+    ]);
   `, {context});
   await main.link((name, from) => {
     if (from === main && name === "./check.js") return checks;
-    if (from === checks && name === "./visuals.js") return visuals;
+    if ((from === checks || from === main) && name === "./visuals.js") return visuals;
     throw Error();
   });
   await main.evaluate({timeout: 1800});

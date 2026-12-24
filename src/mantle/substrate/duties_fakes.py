@@ -168,6 +168,11 @@ class InMemoryDutyStore:
         ]
         return deepcopy(max(rows, key=lambda t: (t.created_at, t.id), default=None))
 
+    async def recent(self, ctx: TenantContext, duty: str, *, limit: int = 50) -> list[DutyTask]:
+        rows = [t for owner, t in self._tasks.values() if owner == ctx.user_id and t.duty == duty]
+        rows.sort(key=lambda t: (t.created_at, t.id), reverse=True)
+        return deepcopy(rows[: max(1, min(limit, 200))])
+
     async def made(self, ctx: TenantContext, duty: str, draft_id: UUID) -> DutyTask | None:
         rows = [
             task
@@ -208,6 +213,12 @@ class InMemoryDutyStore:
                 self._save(ctx, replace(task, status="cancelled", lease_id=None, lease_until=None))
                 stopped += 1
         return stopped
+
+    async def dismiss(self, ctx: TenantContext, task_id: UUID, now: datetime) -> DutyTask:
+        task = await self.get(ctx, task_id)
+        if task.status == "done":
+            return self._save(ctx, replace(task, feedback=task.feedback or {"decision": "reject"}))
+        return self._save(ctx, replace(task, status="cancelled", lease_id=None, lease_until=None))
 
     async def claim(
         self, ctx: TenantContext, task_id: UUID, lease_id: UUID, now: datetime

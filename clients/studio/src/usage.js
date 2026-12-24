@@ -95,37 +95,77 @@ function limitTable(limits,esc) {
       <td class="small" data-l="到上限时">${actions[l.action]}</td></tr>`).join('')}</tbody></table></div>`;
 }
 
-// How far one task may go (0011 §4.7). The server gives each range; an empty field is the default.
+// How far one task may go (0011 §4.7). The server gives each range; a value left at its default is not sent.
 const runNames={steps:['内置 Bot 步数','步','一次任务里最多想多少轮。到了会先汇报做了什么、还剩什么'],
   tool_failures:['同一工具连续失败','次','连续失败这么多次就停下，不再重试'],
   agent_minutes:['本地 Agent 单次时长','分钟','Codex、Claude Code 等一次任务最多运行多久。后台命令不受限制'],
   agent_requests:['本地 Agent 请求批准','次','一次任务里最多向你请求几次。已放权的操作不计'],
   handoffs:['Bot 之间转交','次','由你的一个请求引出的转交总数'],
-  wakes:['自动叫醒','次 / 24 小时','后台命令按每个 Bot 计，提醒按每个项目计']};
+  wakes:['自动叫醒','次 / 天','24 小时内最多几次。后台命令按每个 Bot 计，提醒按每个项目计']};
 const runValid=d=>d && count(d.version) && d.limits && Object.values(d.limits).every(l=>[l.value,l.default,l.least,l.most].every(count));
+// The ranges span up to four orders of magnitude, so the slider moves over round numbers.
+function runStops({least,most,default:usual}) {
+  const all=new Set([least,usual,most]);
+  for (let p=1;p<=most;p*=10) for (const n of [1,1.5,2,3,4,5,6,8]) if (Number.isInteger(n*p) && n*p>least && n*p<most) all.add(n*p);
+  return [...all].sort((a,b)=>a-b);
+}
+const runRead=text=>/^\d{1,9}$/.test(text=text.replace(/[\s,，]/g,'')) ? Number(text) : NaN;
 function mountRuns(root,{API,esc,current}) {
-  let data=null;
+  let data=null,draft={},stops={},busy=false;
+  const keys=()=>Object.keys(runNames).filter(k=>data.limits[k]);
+  const good=k=>draft[k]>=data.limits[k].least && draft[k]<=data.limits[k].most;
+  const edited=()=>keys().filter(k=>draft[k]!==data.limits[k].value);
   const say=text=>{const at=root.querySelector('[role=status]');if(at)at.textContent=text};
-  const paint=()=>{
-    root.innerHTML=`<h3 class="mg3">单次任务上限</h3><p class="small muted">防止任务停不下来。改动从下一次任务开始生效，花费另由限额控制。</p>
-      <form class="sgbox runlim" novalidate>${Object.keys(runNames).filter(k=>data.limits[k]).map(k=>{
-        const l=data.limits[k],[name,unit,help]=runNames[k];
-        return `<label class="srow"><span><b>${name}</b><small class="muted">${help}</small></span>
-          <span class="runin"><input class="field num" type="number" inputmode="numeric" step="1" name="${k}" min="${l.least}" max="${l.most}" value="${l.value}" aria-describedby="run-${k}"><em>${unit}</em>
-          <small class="muted" id="run-${k}">${format(l.least)}–${format(l.most)}，默认 ${format(l.default)}</small></span></label>`;
-      }).join('')}<div class="runact"><span class="small muted" role="status"></span><button type="button" class="btn sm2" data-run-reset>恢复默认</button><button class="btn primary sm2" data-run-save>保存</button></div></form>`;
+  // Everything that depends on the numbers, without touching what is being typed or dragged.
+  const show=(except)=>{
+    for (const k of keys()) {
+      const l=data.limits[k],row=root.querySelector(`[data-run="${k}"]`),range=row.querySelector('[type=range]'),field=row.querySelector('.rlnum input'),ok=good(k);
+      const near=ok ? stops[k].reduce((best,n,i)=>Math.abs(n-draft[k])<Math.abs(stops[k][best]-draft[k])?i:best,0) : Number(range.value);
+      if (range!==except) range.value=near;
+      range.style.setProperty('--at',near/(stops[k].length-1)*100+'%');
+      range.setAttribute('aria-valuetext',ok ? format(draft[k])+' '+runNames[k][1] : '超出范围');
+      if (field!==except) field.value=Number.isNaN(draft[k]) ? field.value : format(draft[k]);
+      row.classList.toggle('bad',!ok);
+      field.setAttribute('aria-invalid',String(!ok));
+      const usual=row.querySelector('[data-run-default]');
+      usual.disabled=draft[k]===l.default;
+      usual.textContent=usual.disabled ? '默认值' : '恢复默认 '+format(l.default);
+    }
+    const n=edited().length;
+    root.querySelector('.rlact').hidden=!n && !busy;
+    root.querySelector('[data-run-count]').textContent=`${n} 项改动还没保存`;
+    root.querySelector('[data-run-save]').disabled=busy || !keys().every(good);
+    root.querySelector('[data-run-undo]').disabled=busy;
+    root.querySelector('[data-run-reset]').hidden=keys().every(k=>draft[k]===data.limits[k].default);
   };
-  const save=async values=>{
-    const buttons=root.querySelectorAll('.runact button');
-    buttons.forEach(b=>{b.disabled=true});
-    say('正在保存…');
+  const fill=()=>{draft=Object.fromEntries(keys().map(k=>[k,data.limits[k].value]));stops=Object.fromEntries(keys().map(k=>[k,runStops(data.limits[k])]))};
+  const paint=()=>{
+    fill();
+    root.innerHTML=`<div class="rlh"><div><h3 class="mg3">单次任务上限</h3><p class="small muted">防止任务停不下来，从下一次任务开始生效。花费另由限额控制。</p></div>
+      <button type="button" class="link small" data-run-reset>全部恢复默认</button></div>
+      <form class="sgbox runlim" novalidate>${keys().map(k=>{
+        const l=data.limits[k],[name,unit,help]=runNames[k];
+        return `<div class="rl" data-run="${k}"><div class="rlt"><b id="run-${k}">${name}</b><small>${help}</small></div>
+          <div class="rls"><input type="range" min="0" max="${stops[k].length-1}" step="1" aria-labelledby="run-${k}"><span class="rle" id="run-${k}-range"><span>${format(l.least)}</span><span class="sr-only">到</span><span>${format(l.most)}</span></span></div>
+          <div class="rlv"><label class="rlnum"><input name="${k}" type="text" inputmode="numeric" autocomplete="off" maxlength="11" aria-labelledby="run-${k}" aria-describedby="run-${k}-range"><em>${unit}</em></label>
+          <button type="button" class="link" data-run-default></button></div></div>`;
+      }).join('')}<div class="rlact" hidden><span class="small" data-run-count></span><button type="button" class="btn sm2" data-run-undo>放弃</button><button class="btn primary sm2" data-run-save>保存</button></div></form>
+      <p class="small muted rlsay" role="status"></p>`;
+    show();
+  };
+  const save=async()=>{
+    // One left at its default follows the default if that changes later.
+    const values=Object.fromEntries(keys().filter(k=>draft[k]!==data.limits[k].default).map(k=>[k,draft[k]]));
+    busy=true;show();say('正在保存…');
     try {
       data=await API.req('PUT','/v1/run-limits',{version:data.version,values});
-      if (current()) {paint();say('已保存')}
+      busy=false;
+      if (current()) {paint();say('已保存，下一次任务开始生效')}
     } catch (error) {
+      busy=false;
       if (!current()) return;
       if (error.status===409) {await load();say('别处刚改过，已显示最新的值，请再改一次');return}
-      buttons.forEach(b=>{b.disabled=false});
+      show();
       say(error.status===422?'有数值超出范围':'没有保存，请重试');
     }
   };
@@ -139,24 +179,60 @@ function mountRuns(root,{API,esc,current}) {
       if (current()) {root.innerHTML='<h3 class="mg3">单次任务上限</h3><p role="alert">没有读到。<button type="button" class="btn sm2">重试</button></p>';root.querySelector('button').onclick=load}
     }
   };
+  const rowOf=el=>el.closest('[data-run]')?.dataset.run;
+  root.addEventListener('input',e=>{
+    const k=rowOf(e.target);
+    if (!k) return;
+    draft[k]=e.target.type==='range' ? stops[k][Number(e.target.value)] : runRead(e.target.value);
+    say('');show(e.target);
+  });
+  // Leaving a field that holds no number puts the last saved one back.
+  root.addEventListener('change',e=>{
+    const k=rowOf(e.target);
+    if (!k || e.target.type==='range') return;
+    if (Number.isNaN(draft[k])) draft[k]=data.limits[k].value;
+    show();
+  });
+  root.addEventListener('keydown',e=>{
+    const k=e.target.closest?.('.rlnum') && rowOf(e.target),way={ArrowUp:1,ArrowDown:-1}[e.key];
+    if (!k || !way || !good(k)) return;
+    e.preventDefault();
+    draft[k]=Math.max(data.limits[k].least,Math.min(data.limits[k].most,draft[k]+way));show();
+  });
   root.addEventListener('submit',e=>{
     e.preventDefault();
-    const fields=[...e.target.querySelectorAll('input')],bad=fields.find(f=>!f.checkValidity());
+    if (busy || !edited().length) return;
+    const bad=keys().find(k=>!good(k));
     if (bad) {
-      const l=data.limits[bad.name];
-      say(`${runNames[bad.name][0]}要填 ${format(l.least)}–${format(l.most)} 的整数`);
-      bad.focus();return;
+      const l=data.limits[bad];
+      say(`${runNames[bad][0]}要填 ${format(l.least)}–${format(l.most)} 的整数`);
+      root.querySelector(`[name=${bad}]`).focus();return;
     }
-    void save(Object.fromEntries(fields.filter(f=>f.value!=='').map(f=>[f.name,Number(f.value)])));
+    void save();
   });
-  root.addEventListener('click',e=>{if(e.target.closest('[data-run-reset]')) void save({})});
+  root.addEventListener('click',e=>{
+    const b=e.target.closest('button');
+    if (!b || busy || !data) return;
+    if (b.matches('[data-run-default]')) {const k=rowOf(b);draft[k]=data.limits[k].default;show();root.querySelector(`[name=${k}]`).focus()}
+    else if (b.matches('[data-run-reset]')) {for (const k of keys()) draft[k]=data.limits[k].default;show()}
+    else if (b.matches('[data-run-undo]')) {fill();say('');show()}
+  });
   return load();
 }
-const RUN_CSS=`.runlim .srow{display:flex;align-items:center;justify-content:space-between;gap:12px 20px;padding:12px 16px;border-top:1px solid var(--line2)}.runlim .srow:first-child{border-top:0}
-.runlim .srow>span:first-child{flex:1;min-width:0}.runlim .srow b,.runlim .srow small{display:block}.runlim .srow b{font-weight:600;font-size:13.5px}.runlim .srow small{font-size:12px;line-height:1.5}
-.runin{flex:none;display:grid;grid-template-columns:110px 90px;align-items:center;gap:2px 8px}.runin .field{width:110px;height:34px;text-align:right}.runin em{font-style:normal;font-size:12.5px;color:var(--muted)}.runin small{grid-column:1/-1}
-.runact{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--line2)}.runact [role=status]{margin-right:auto}
-@media (max-width:760px){.runlim .srow{flex-direction:column;align-items:stretch}.runin{grid-template-columns:110px 1fr}}`;
+const RUN_CSS=`.rlh{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin:8px 0 10px}.rlh p{margin:2px 0 0}.rlh .link{flex:none}
+.rl{display:grid;grid-template-columns:minmax(0,1fr) minmax(140px,220px) 148px;align-items:center;gap:6px 28px;padding:14px 18px;border-top:1px solid var(--line2)}.rl:first-child{border-top:0}
+.rlt b,.rlt small{display:block}.rlt b{font-size:14px;font-weight:600}.rlt small{margin-top:2px;font-size:12.5px;line-height:1.5;color:var(--muted)}
+.rls{display:grid;gap:4px}.rle{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.rls input{-webkit-appearance:none;appearance:none;width:100%;height:18px;margin:0;background:none;cursor:pointer}
+.rls input::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(90deg,var(--accent) var(--at,0%),var(--line) var(--at,0%))}.rls input::-moz-range-track{height:4px;border-radius:2px;background:var(--line)}.rls input::-moz-range-progress{height:4px;border-radius:2px;background:var(--accent)}
+.rls input::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;margin-top:-6px;border:2px solid var(--accent);border-radius:50%;background:var(--surface);box-shadow:0 1px 3px var(--shadow)}.rls input::-moz-range-thumb{box-sizing:border-box;width:16px;height:16px;border:2px solid var(--accent);border-radius:50%;background:var(--surface)}
+.rls input:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:9px}
+.rlv{display:grid;gap:3px}.rlnum{display:flex;align-items:center;gap:6px;height:34px;padding:0 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);cursor:text}.rlnum:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.rlnum input{flex:1;width:0;min-width:0;padding:0;border:0;outline:0;background:none;color:inherit;font:inherit;font-size:14px;font-weight:600;text-align:right;font-variant-numeric:tabular-nums}.rlnum em{flex:none;font-style:normal;font-size:12.5px;color:var(--muted)}
+.rlv .link{justify-self:end;font-size:11.5px;line-height:16px}.rlv .link:disabled{color:var(--muted);opacity:1;cursor:default;text-decoration:none}
+.rl.bad .rlnum{border-color:var(--rose)}.rl.bad .rle{color:var(--rose);font-weight:600}
+.rlact{position:sticky;bottom:0;display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:10px 18px;border-top:1px solid var(--line);background:var(--surface)}.rlact>span{margin-right:auto}.runlim.sgbox{overflow:clip}.rlsay{min-height:18px;margin:8px 0 0}
+@media (max-width:900px){.rl{grid-template-columns:minmax(0,1fr) 148px;gap:10px 16px}.rlt{grid-column:1/-1}}`;
 
 export function mount(root,{cache,active,uid,workspace,API,esc,mgH,spaces,bots}) {
   let serial=0,expired=false;

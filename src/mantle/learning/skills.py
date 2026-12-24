@@ -20,15 +20,15 @@ SKILL = Skill(
 )
 
 
-def _visual_body() -> str:
+def _visual_body(name: str, source: str) -> str:
     """Read the wheel resource or the same source file in a checkout, never from cwd."""
-    resource = files("mantle.learning").joinpath("visual_skill.md")
+    resource = files("mantle.learning").joinpath(name)
     if resource.is_file():
         return resource.read_text(encoding="utf-8")
     src = Path(__file__).resolve().parents[2]
     if src.name != "src" or not (src.parent / "pyproject.toml").is_file():
         raise FileNotFoundError("Missing built-in visual skill")
-    return (src.parent / "packages/mantle-visuals/skill/SKILL.md").read_text(encoding="utf-8")
+    return (src.parent / "packages/mantle-visuals/skill" / source).read_text(encoding="utf-8")
 
 
 VISUAL = Skill(
@@ -36,5 +36,14 @@ VISUAL = Skill(
     name="mantle-learning-visual",
     source="builtin",
     description="为学习章节或概念制作图解、动图与板书草稿，编排分镜并检查讲解和画面。",
-    body=_visual_body(),
+    body=_visual_body("visual_skill.md", "SKILL.md"),
 )
+
+DRAWING = Skill(
+    id=None,
+    name="mantle-learning-drawing",
+    source="builtin",
+    description="图解任务里能用的组件、字段、步骤写法和两份完整范例。",
+    body=_visual_body("visual_bot.md", "BOT.md"),
+)
+"""For a task that hands in data only. The guide above is for agents that have the toolkit."""

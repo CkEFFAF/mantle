@@ -44,6 +44,18 @@ function overlap(a, b) {
   const small = Math.min(a[2] * a[3], b[2] * b[3]);
   return small > 0 ? (x * y) / small : 0;
 }
+const shown = (text) => String(text ?? "").replace(/\{[^{}]*\}/g, "00");
+function textWidth(text, size) { let w = 0; for (const ch of shown(text)) w += /[⺀-￿]/.test(ch) ? size : size * 0.56; return w; }
+// The words of a hand-drawn SVG with their boxes. Transformed ones are left out: their place is unknown.
+function drawnTexts(markup) {
+  if (/transform\s*=/.test(markup)) return [];
+  const attr = (tag, name) => (tag.match(new RegExp(`\\s${name}\\s*=\\s*"([^"]*)"`)) || [])[1];
+  return [...markup.matchAll(/<text\b([^>]*)>([^<]+)<\/text>/g)].map(([, tag, text]) => {
+    const size = parseFloat(attr(tag, "font-size")) || 16, w = textWidth(text.trim(), size), x = parseFloat(attr(tag, "x")) || 0;
+    const anchor = attr(tag, "text-anchor");
+    return [anchor === "middle" ? x - w / 2 : anchor === "end" ? x - w : x, (parseFloat(attr(tag, "y")) || 0) - size * 0.85, w, size];
+  });
+}
 const root = (sel) => String(sel).split(/[.[]/)[0];
 
 export function check(spec, explanation = null) {
@@ -149,6 +161,13 @@ export function check(spec, explanation = null) {
       if (clean.replace(/\s+/g, "") !== String(c.markup || "").replace(/\s+/g, "")) out.push(issue("warn", `components[${i}].markup`, "sanitized", "SVG 里有脚本 / 事件 / 外部链接，显示时会被去掉", "动画用 <animate>/<animateTransform>/<animateMotion>；图片先存为资产再用 asset:"));
       if (String(c.markup || "").length > 200000) out.push(issue("error", `components[${i}].markup`, "too_big", "SVG 超过 200 KB", "简化路径或改用 image"));
     }
+    if (c.type === "svg") {
+      const words = drawnTexts(String(c.markup || ""));
+      const view = (String(c.markup || "").match(/viewBox\s*=\s*"([^"]+)"/i) || [])[1];
+      const [vx, vy, vw, vh] = view ? view.trim().split(/[\s,]+/).map(Number) : [];
+      if (vw && words.some(([x, y, w, h]) => x < vx - 2 || y < vy - 2 || x + w > vx + vw + 2 || y + h > vy + vh + 2)) out.push(issue("warn", `components[${i}].markup`, "svg_text_out", "SVG 里有文字超出 viewBox", "移进画面或缩短"));
+      if (words.some((a, m) => words.slice(m + 1).some((b) => overlap(a, b) > 0.25))) out.push(issue("warn", `components[${i}].markup`, "svg_text_overlap", "SVG 里有文字互相重叠", "核对每段文字的 x、y 和宽度"));
+    }
     if (c.type === "image") {
       if (c.src !== undefined && !String(c.src).startsWith("asset:")) out.push(issue("error", `components[${i}].src`, "image_src", "图片只能引用资产 asset:<id>", "先用 asset.put 上传生成的图片"));
       if (c.src === undefined && !c.prompt) out.push(issue("error", `components[${i}]`, "image_empty", "图片需要 src 或 prompt", "已有图片给 src；要生成就写 prompt（和 style）"));
@@ -165,6 +184,7 @@ export function check(spec, explanation = null) {
       const [x, y, w, h] = e.box;
       if (x < -1 || y < -1 || x + w > W + 1 || y + h > H + 1) out.push(issue("warn", e.id, "out_of_frame", `「${e.id}」超出 640×360 画面`, "缩小、换行或调整布局"));
     }
+    for (const e of els) if (e.kind === "shape" && e.text && e.box[2] < 400 && !/^(bars|numberline|bitmap|image|pictogram|svg)$/.test((comps.find((c) => c.id === root(e.id)) || {}).type) && textWidth(e.text, 9) > e.box[2] - 2) out.push(issue("warn", e.id, "text_too_long", `「${e.id}」里的文字比框长`, "缩短文字，或把框加宽"));
     const texts = els.filter((e) => e.kind === "text" || (e.text && e.kind === "shape"));
     for (let i = 0; i < texts.length; i++) for (let j = i + 1; j < texts.length; j++) {
       const a = texts[i], b = texts[j];
@@ -179,7 +199,7 @@ export function check(spec, explanation = null) {
 
   // 4. teaching
   comps.forEach((c, i) => {
-    if (c.type === "label" && !c.caption && [...String(c.text || "")].length > 16) out.push(issue("warn", `components[${i}].text`, "board_prose", "板上文字超过 16 字", "板上只放名字、数字、一行状态；结论写进讲解的「一句话记住」"));
+    if (c.type === "label" && !c.caption && [...shown(c.text)].length > 16) out.push(issue("warn", `components[${i}].text`, "board_prose", "板上文字超过 16 字", "板上只放名字、数字、一行状态；结论写进讲解的「一句话记住」"));
   });
   const emoji = strings(spec, "", []).flatMap(([, t]) => t.match(EMOJI) || []);
   if (emoji.length > 2) out.push(issue("warn", "", "emoji", `表情符号 ${emoji.length} 个，上限 2`, "人群和数量用计数、条形或图标画出来"));

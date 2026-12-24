@@ -28,9 +28,11 @@ class Issue:
 
 
 class InvalidVisual(InvalidLearning):
-    def __init__(self, issues: tuple[Issue, ...]) -> None:
+    def __init__(self, issues: tuple[Issue, ...], ids: tuple[str, ...] = ()) -> None:
         super().__init__("visual")
         self.issues = issues
+        self.ids = ids
+        """What the steps of this diagram may point to."""
 
 
 class CheckerUnavailable(InvalidLearning):
@@ -87,25 +89,80 @@ async def _run(payload: str) -> bytes:
             except ProcessLookupError:
                 pass
             await process.wait()
-    if process.returncode or len(output) > 8192:
+    if process.returncode or len(output) > 32768:
         raise CheckerUnavailable
     return output
 
 
 _MESSAGES = {
-    "missing_id": ("引用的图元不存在", "用 ids 检查步骤里的目标"),
+    "missing_id": ("引用的图元不存在", "只能引用画面里有的元素 id"),
     "dup_id": ("组件标识重复", "为每个组件指定独立标识"),
+    "id": ("组件标识不合法", "字母开头，只用字母、数字、_ 和 -，不超过 32 个"),
+    "type": ("没有这种组件", "换成说明里列出的组件，或用 svg 手画"),
+    "required": ("组件缺少必填字段", "补上说明里这个组件的主要字段"),
+    "unknown_field": ("组件不认识这个字段", "删掉它，或换成说明里的字段"),
+    "step_field": (
+        "步骤不认识这个字段",
+        "只用 say narrate show hi path o x dim grow scan ask cues",
+    ),
+    "at": ("at 的格式不对", "写成 [x,y] 或 [x,y,宽,高]，或用 layout 自动排版"),
+    "role": ("颜色名不存在", "用 q k v o x hi teal mut fg"),
+    "pictogram": ("没有这个图标", "换成说明里列出的图标，或用 svg 手画"),
+    "expr": ("表达式无法计算", "检查 {} 里的参数名和函数名"),
+    "param_id": ("参数标识不合法", "字母开头，只用字母、数字、_ 和 -"),
+    "param_choice": ("选择参数需要 2–6 个选项", "补齐 options"),
+    "param_range": ("数值参数的范围不对", "写 min 和 max，且 min 不大于 max"),
+    "params": ("可调参数太多", "只留一两个"),
+    "too_many": ("组件太多", "最多 24 个；一张图只讲一件事"),
+    "too_many_steps": ("步数太多", "最多 12 步，建议 4–6 步"),
+    "many_steps": ("超过 8 步", "合并或删掉次要的步骤，建议 4–6 步"),
+    "steps": ("没有步骤", "至少写一步，建议 4–6 步"),
+    "out_of_frame": ("有元素超出 640×360 的画面", "缩小或移动它"),
+    "overlap": ("两处文字重叠", "移开其中一个，或改用 layout"),
+    "text_too_long": ("文字比框长", "缩短文字，或把框加宽"),
+    "svg_text_out": ("手画图里有文字超出画面", "移进 viewBox，或缩短"),
+    "svg_text_overlap": ("手画图里有文字互相重叠", "重新核对每段文字的 x、y 和宽度"),
+    "long_caption": ("字幕太长", "say 不超过 60 字，细节写进讲解"),
+    "long_narration": ("这一步的配音太长", "narrate 不超过 140 字"),
+    "board_prose": ("图里的文字太长", "不超过 16 字，只写名字、数字或短状态"),
+    "many_new": ("这一步同时出现几组新东西", "拆开，每步只加一组"),
+    "many_focus": ("这一步有几个焦点", "hi 只留一组"),
+    "final_dim": ("最后一步有淡化的元素", "最后一步要单独能讲清全部内容，去掉 dim"),
+    "panels": ("并排的面板太多", "最多两个"),
+    "emoji": ("表情符号太多", "数量用图形或数字表示"),
+    "emoji_repeat": ("表情符号重复", "重复的东西画出来"),
+    "repeated_icon": ("同一个图标重复太多", "数量用柱状或数字表示"),
+    "ask_q": ("图中提问缺少问题", "补上 q"),
+    "ask_answer": ("图中提问缺少答案", "answer 写可以点选的元素 id"),
+    "ask_explain": ("图中提问没有解释", "补一句为什么"),
+    "tip_missing": ("提示指向的元素不存在", "只能引用画面里有的元素 id"),
+    "explanation": ("讲解缺少一部分", "六部分都要写：what legend steps myths remember quiz"),
+    "steps_mismatch": ("讲解的步数和图不一致", "explanation.steps 与 steps 一一对应"),
+    "myths": ("常见误区建议 2 条", "补齐或删减到 2 条"),
+    "explain_ref": ("讲解引用的元素不在图里", "只能引用画面里有的元素 id"),
     "cue_word": ("提示词不在配音里", "使用这一步配音原文中的词"),
     "needs_generation": ("图片待生成", "当前只显示占位图"),
     "render": ("无法渲染图解", "检查字段类型和参数表达式"),
-    "render_warning": ("步骤无法准确渲染", "核对引用与参数范围"),
+    "render_warning": ("步骤无法准确渲染", "核对引用、scan 的目标与参数范围"),
     "sanitized": ("SVG 含不安全的内容", "移除脚本、事件属性与外部链接"),
 }
 
 
-def _report(raw: bytes) -> tuple[Issue, ...]:
-    rows = json.loads(raw)
-    if not isinstance(rows, list) or len(rows) > 32:
+_NAME = re.compile(r"[\w.\[\] -]{1,60}")
+
+
+def _report(raw: bytes) -> tuple[tuple[Issue, ...], tuple[str, ...]]:
+    report = json.loads(raw)
+    if not isinstance(report, list) or len(report) != 2:
+        raise CheckerUnavailable
+    rows, ids = report
+    if (
+        not isinstance(rows, list)
+        or len(rows) > 32
+        or not isinstance(ids, list)
+        or len(ids) > 120
+        or any(not isinstance(name, str) or not _NAME.fullmatch(name) for name in ids)
+    ):
         raise CheckerUnavailable
     result = []
     for row in rows:
@@ -114,17 +171,17 @@ def _report(raw: bytes) -> tuple[Issue, ...]:
         level, code, path = row
         if level not in ("error", "warn") or not re.fullmatch("[a-z_]{1,40}", code):
             raise CheckerUnavailable
-        if not re.fullmatch(r"[a-z0-9_.\[\]]{1,80}", path):
+        if path not in ids and not re.fullmatch(r"[a-z0-9_.\[\]]{1,80}", path):
             raise CheckerUnavailable
         # Never persist active markup even when the renderer can strip it at display time.
         if code == "sanitized":
             level = "error"
         message, hint = _MESSAGES.get(
             code,
-            ("图解校验未通过" if level == "error" else "图解改进建议", "用 check 查看对应规则"),
+            ("图解校验未通过" if level == "error" else "图解改进建议", "对照说明里的字段和规则"),
         )
         result.append(Issue(level, path, code, message, hint))
-    return tuple(result)
+    return tuple(result), tuple(ids)
 
 
 async def check_frames(spec: JsonObject, explanation: JsonObject) -> tuple[Issue, ...]:
@@ -132,9 +189,9 @@ async def check_frames(spec: JsonObject, explanation: JsonObject) -> tuple[Issue
     try:
         async with asyncio.timeout(_DEADLINE), _SLOTS:
             payload = json.dumps([spec, explanation], ensure_ascii=False, allow_nan=False)
-            issues = _report(await _run(payload))
+            issues, ids = _report(await _run(payload))
     except (TimeoutError, OSError, TypeError, ValueError, RecursionError):
         raise CheckerUnavailable from None
     if any(issue.level == "error" for issue in issues):
-        raise InvalidVisual(issues)
+        raise InvalidVisual(issues, ids)
     return issues

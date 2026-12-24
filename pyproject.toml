@@ -76,6 +76,7 @@ packages = ["src/mantle"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "packages/mantle-visuals/skill/SKILL.md" = "mantle/learning/visual_skill.md"
+"packages/mantle-visuals/skill/BOT.md" = "mantle/learning/visual_bot.md"
 "packages/mantle-visuals/src/check.js" = "mantle/learning/check.js"
 "packages/mantle-visuals/src/visuals.js" = "mantle/learning/visuals.js"
 
