@@ -28,7 +28,7 @@ from mantle.runtime.bot_builder import BotPlan, Choice, PlanUnusable, plan_bot
 from mantle.runtime.bot_capabilities import BotCapabilities, CapabilityService
 from mantle.runtime.model import ModelUnavailable, UsageLimitHit
 from mantle.runtime.permissions import ActionRequest, Amount, evaluate
-from mantle.runtime.research_policy import RESEARCH_READS, RESEARCH_WRITES
+from mantle.runtime.research_policy import CITE, RESEARCH_READS, RESEARCH_WRITES
 from mantle.runtime.tools import SWITCHED_OFF
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.bots_protocol import (
@@ -253,7 +253,7 @@ class UpdateBot(BaseModel):
     skills: list[Mount] | None = Field(default=None, max_length=MAX_SKILLS)
     propose_shared: bool | None = Field(default=None, strict=True)
     research_tools: list[str] | None = Field(
-        default=None, max_length=len(RESEARCH_READS) + len(RESEARCH_WRITES)
+        default=None, max_length=len(RESEARCH_READS) + len(RESEARCH_WRITES) + 1
     )
     placement: Placement | None = None
     permission_mode: Policy | None = None
@@ -686,7 +686,7 @@ async def update_bot(
         await require_step_up(request, principal)
     if body.research_tools is not None:
         grants = set(body.research_tools)
-        known = RESEARCH_READS | RESEARCH_WRITES.keys()
+        known = RESEARCH_READS | RESEARCH_WRITES.keys() | {CITE}
         if not grants <= known or len(grants) != len(body.research_tools):
             _invalid("Unknown or duplicate research tool")
         # This surface can never grant arbitrary tools or revoke unrelated capabilities.

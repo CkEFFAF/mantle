@@ -30,6 +30,7 @@ async function readDrafts(state) {
   } catch { /* The proposals page reads them too. */ }
 }
 const author = c => LIVE.bots?.find(b => b.id===c.bot_id)?.name || 'Bot';
+const deviceOf = c => { const b = LIVE.bots?.find(x => x.id===c.bot_id); return b?.runtime?.device_id || b?.home_device || '' };
 const draftOf = state => state?.drafts?.find(c => 'draft:' + c.id===state.selected);
 const when = at => new Date(at).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 const draftRows = state => state.drafts?.length ? `<div class="kbh">${ic('bell',13)}待你确认<span class="num">${state.drafts.length}</span></div>` + state.drafts.map(c =>
@@ -71,7 +72,7 @@ function draftView(state,c) {
       <textarea class="cmta" id="kb-back-${c.id}" rows="4" maxlength="4000" required placeholder="例如：第 2 节的路径说明不要写进去；谓词表补上每类的样本数">${esc(c.words || '')}</textarea>
       <div><button class="btn primary sm2" ${off}>${c.busy==='back'?'正在退回…':`退回给 ${esc(name)}`}</button><button type="button" class="btn sm2" data-kb="back" data-id="${c.id}" ${off}>取消</button><span class="small muted">意见会发到原来的对话，改好后重新交给你看。</span></div></form>`:''}
     ${c.note?`<div class="xcta" role="alert">${esc(c.note)}</div>`:''}
-    ${p?`<div class="small muted">${esc(p.summary)}</div><div class="xbody kbmd">${markdown(p.text,byCode(state))}</div>`:
+    ${p?`<div class="small muted">${esc(p.summary)}</div><div class="xbody kbmd" data-device="${esc(deviceOf(c))}">${markdown(p.text,byCode(state))}</div>`:
       c.failed?uiState('error','草稿没有读到',{action:`<button class="btn sm2" data-kb="draft" data-id="${c.id}">重试</button>`}):uiState('loading',c.wait?'暂时连不上，正在重新连接…':'正在读取草稿…',{lines:4})}</div>`;
 }
 const didDraft = {keep:'已存进研究库',drop:'已删掉草稿',back:'已退回，改好后会重新交给你看'};

@@ -13,6 +13,9 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.research.citations import Citations, State
+from mantle.substrate.research_citations import PostgresCitationStore
+from mantle.substrate.research_citations_protocol import MAX_MARKS
 from mantle.substrate.research_protocol import InvalidResearch, ResearchNotFound
 from mantle.substrate.research_refs import PostgresResearchRefs
 from mantle.substrate.research_refs_protocol import (
@@ -91,11 +94,42 @@ class ObjectCard(BaseModel):
     into: list[ObjectRelation]
 
 
+class CitationLookup(_Body):
+    scope: Scope
+    numbers: list[Annotated[int, Field(ge=1, le=999_999_999)]] = Field(
+        min_length=1, max_length=MAX_MARKS
+    )
+
+
+class CitationReply(BaseModel):
+    number: int
+    state: State
+    """``checked``: the source still says it. For a file, that it did at ``checked_at``."""
+    quote: str
+    ref: str
+    object: ObjectReply | None
+    device_id: UUID | None
+    device_name: str
+    path: str
+    line: int | None
+    bot_id: UUID | None
+    checked_at: datetime
+
+
+async def citations(request: Request) -> Citations:
+    return Citations(
+        PostgresCitationStore(await identity_database(request)),
+        request.app.state.research_clock,
+        request.app.state.research_ids,
+    )
+
+
 async def refs(request: Request) -> ResearchRefs:
     return PostgresResearchRefs(await identity_database(request))
 
 
 Service = Annotated[ResearchRefs, Depends(refs)]
+Quotes = Annotated[Citations, Depends(citations)]
 
 
 @contextmanager
@@ -162,6 +196,35 @@ async def resolve_objects(
             )
         )
     return replies
+
+
+@router.post("/citations", openapi_extra=_META)
+async def cited_sources(
+    body: CitationLookup, principal: BrowserPrincipal, service: Quotes, response: Response
+) -> list[CitationReply]:
+    """What the marks ``[^s3]`` stand for, compared with the source again. Unknown ones are left out.
+
+    A file on a device is not read for this, so no device is woken by opening a document.
+    """
+    check_scope_owner(principal, body.scope)
+    with _errors(response):
+        rows = await service.show(principal.tenant(), body.scope, body.numbers)
+    return [
+        CitationReply(
+            number=row.citation.number,
+            state=row.state,
+            quote=row.citation.quote,
+            ref=row.citation.ref,
+            object=None if row.entry is None else _object(row.entry),
+            device_id=row.citation.device_id,
+            device_name=row.citation.device_name,
+            path=row.citation.path,
+            line=row.citation.line,
+            bot_id=row.citation.bot_id,
+            checked_at=row.citation.checked_at,
+        )
+        for row in rows
+    ]
 
 
 @router.get("/{kind}/{object_id}")

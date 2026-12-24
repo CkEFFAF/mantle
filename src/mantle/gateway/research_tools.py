@@ -5,13 +5,17 @@ from uuid import UUID
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.research.boards import Definition, Spec
+from mantle.research.citations import Citations, NoSource, NotQuoted
 from mantle.research.records import card_lines
 from mantle.research.reminders import Reminders
-from mantle.runtime.research_policy import RESEARCH_WRITES, offered_research_tools
+from mantle.runtime.device_notes import find_device
+from mantle.runtime.protocol import DeviceBridge
+from mantle.runtime.research_policy import DOC_DRAFT, RESEARCH_WRITES, offered_research_tools
 from mantle.runtime.research_tools import build_research_tools
-from mantle.runtime.tools import Tool, ToolContext, ToolError
+from mantle.runtime.tools import Handler, Tool, ToolContext, ToolError, ToolResult
 from mantle.substrate.bots_protocol import BotStore
 from mantle.substrate.database import Database, DatabaseUnitOfWork
+from mantle.substrate.device_access_protocol import InvalidPath, normal_path
 from mantle.substrate.duties_protocol import DutyNotFound
 from mantle.substrate.events_protocol import EventLog
 from mantle.substrate.reminders import PostgresReminderStore
@@ -20,12 +24,14 @@ from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_audit import research_actor
 from mantle.substrate.research_candidates import PostgresCandidateStore, require_research_run
 from mantle.substrate.research_candidates_protocol import Candidate, CandidateNotFound
+from mantle.substrate.research_citations import PostgresCitationStore
+from mantle.substrate.research_citations_protocol import Citation
 from mantle.substrate.research_code import PostgresCodeCardStore
 from mantle.substrate.research_code_protocol import CodeCardNotFound
 from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_lookup_protocol import ResearchEntry
 from mantle.substrate.research_proposals import validate_proposal
-from mantle.substrate.research_protocol import ResearchNotFound
+from mantle.substrate.research_protocol import InvalidResearch, ResearchNotFound
 from mantle.substrate.tasks_protocol import TaskStore
 
 
@@ -44,6 +50,14 @@ def _inspection(rows: list[ResearchEntry]) -> str:
     return "\n".join(lines) or "No matching research entries."
 
 
+def _cited(saved: Citation) -> ToolResult:
+    where = f", line {saved.line}" if saved.line else ""
+    return ToolResult(
+        f"[^s{saved.number}] stands for this quote{where}. Put it right after the statement it "
+        "supports; use the same mark again for the same source."
+    )
+
+
 def project_tools(
     database: Database,
     clock: Clock,
@@ -53,7 +67,10 @@ def project_tools(
     tasks: TaskStore,
     *,
     proposals: bool,
+    devices: DeviceBridge,
+    read_file: Handler,
 ) -> list[Tool]:
+    """``read_file`` is ``device.read``: quoting a file passes the same grants as reading it."""
     lookup = PostgresResearchLookup(database)
     candidates = PostgresCandidateStore(database, events)
     reminders = Reminders(PostgresReminderStore(database, events), clock, ids)
@@ -69,6 +86,8 @@ def project_tools(
             except CodeCardNotFound:
                 continue
         return "\n".join(lines).strip() or "No codebase card in this project yet."
+
+    citations = Citations(PostgresCitationStore(database), clock, ids)
 
     async def check_live(call: ToolContext, scope: str, unit: DatabaseUnitOfWork) -> None:
         ctx = call.tenant
@@ -132,6 +151,10 @@ def project_tools(
                         f"{reminder.due_at.isoformat()}. You will be woken in this chat then."
                     )
                 elif name in RESEARCH_WRITES:
+                    if name == DOC_DRAFT and (
+                        problem := await citations.problem(ctx, scope, str(args["text"]), unit)
+                    ):
+                        raise ToolError(problem)
                     await validate_proposal(
                         unit.connection_for(database, ctx), ctx, scope, name, args
                     )
@@ -174,4 +197,57 @@ def project_tools(
         ):
             raise ToolError("Research tool unavailable.") from None
 
-    return build_research_tools(dispatch, dispatch if proposals else None)
+    async def cite(call: ToolContext, scope: str, args: JsonObject) -> ToolResult:
+        ctx, quote = call.tenant, str(args["quote"])
+        try:
+            if not call.permission_checked:
+                raise CandidateNotFound
+            async with database.unit_of_work(ctx, call.work) as unit:
+                await check_live(call, scope, unit)
+                if "ref" in args:
+                    saved = await citations.quote_object(
+                        ctx, scope, call.bot.id, str(args["ref"]), quote, unit
+                    )
+                    return _cited(saved)
+            named = args.get("device") or call.bot.runtime.get("device_id") or call.bot.home_device
+            if named is None:
+                raise ToolError("Say which device the file is on.")
+            device = await find_device(devices, call, str(named))
+            path = normal_path(str(args["path"]))
+            found = await read_file(call, {"device": str(device.id), "path": path, "whole": True})
+            if found.question is not None or not found.ok:
+                return found
+            async with database.unit_of_work(ctx, call.work) as unit:
+                await check_live(call, scope, unit)
+                saved = await citations.quote_file(
+                    ctx,
+                    scope,
+                    call.bot.id,
+                    (device.id, device.name),
+                    path,
+                    found.content,
+                    quote,
+                    unit,
+                )
+            return _cited(saved)
+        except NoSource:
+            raise ToolError(
+                "This project has nothing with that ref. Use research.search or paper.search."
+            ) from None
+        except NotQuoted as error:
+            near = f" The closest there is:\n{error.near}" if error.near else ""
+            return ToolResult(
+                "The source does not contain this quote word for word, so there is no mark. Copy "
+                f"the words exactly as they stand, or cite another source.{near}",
+                ok=False,
+                trust="untrusted" if near else "internal",
+                references=(f"task:{call.task.id}",),
+            )
+        except InvalidPath as error:
+            raise ToolError(str(error)) from None
+        except (CandidateNotFound, ResearchNotFound, InvalidResearch):
+            raise ToolError("Research tool unavailable.") from None
+
+    return build_research_tools(
+        dispatch, dispatch if proposals else None, cite if proposals else None
+    )

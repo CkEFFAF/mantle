@@ -59,6 +59,7 @@ async def research_db(
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             for stmt in (
+                "DELETE FROM public.research_citations WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.research_baselines WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.research_findings WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.research_claims WHERE owner_id=ANY(%s::uuid[])",

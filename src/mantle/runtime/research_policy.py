@@ -13,6 +13,8 @@ from mantle.substrate.reminders_protocol import REMIND
 from .permissions import ActionRequest, evaluate
 
 DOC_DRAFT = "research.doc.draft"
+CITE = "research.cite"
+"""Reads the source and keeps the checked quote. Nothing the owner sees changes (0019 §4)."""
 RESEARCH_READS = frozenset(
     {
         "research.ideas",
@@ -49,7 +51,7 @@ def is_research_tool(name: str) -> bool:
 
 
 def research_category(name: str) -> ActionClass | None:
-    if name in RESEARCH_READS:
+    if name in RESEARCH_READS or name == CITE:
         return "read"
     action = RESEARCH_WRITES.get(name)
     return RESEARCH_ACTIONS[action] if action is not None else None
@@ -93,8 +95,9 @@ def research_project(bot: Bot, scope: str | None, owner: UUID, *, acp: bool = Fa
 
 def research_granted(bot: Bot, project: str, name: str) -> bool:
     # Explicit grants for the other proposals and legacy projects. Dedicated research
-    # projects automatically get the inspection tools (0011 §2), bot.remind and document drafts.
-    if name in RESEARCH_READS or name in (REMIND, DOC_DRAFT):
+    # projects automatically get the inspection tools (0011 §2), bot.remind, document drafts
+    # and the quotes that go into them.
+    if name in RESEARCH_READS or name in (REMIND, DOC_DRAFT, CITE):
         # Self-reminders drive the bot-led loop (m32 §0.4), so they come with the project.
         return "/domain:research/" in project or name in bot.tools
     return name in RESEARCH_WRITES and name in bot.tools
@@ -107,7 +110,7 @@ def offered_research_tools(
     if not project:
         return set()
     allowed = set[str]()
-    for name in RESEARCH_READS | RESEARCH_WRITES.keys():
+    for name in RESEARCH_READS | RESEARCH_WRITES.keys() | {CITE}:
         category = research_category(name)
         if category is None or not research_granted(bot, project, name):
             continue
@@ -122,7 +125,7 @@ def offered_research_tools(
         decision = evaluate(bot, request, now)
         if decision.result == "deny":
             continue
-        if not permissions and (category != "read" or decision.result != "allow"):
+        if not permissions and (name == CITE or category != "read" or decision.result != "allow"):
             continue
         allowed.add(name)
     return allowed

@@ -18,6 +18,7 @@ from pydantic import JsonValue
 from mantle.core.protocol import JsonObject
 from mantle.substrate.reminders_protocol import REMIND
 from mantle.substrate.research_boards_protocol import SnapshotKind
+from mantle.substrate.research_citations_protocol import MAX_QUOTE
 from mantle.substrate.research_findings_protocol import (
     BaselineSource,
     ClaimStatus,
@@ -26,12 +27,19 @@ from mantle.substrate.research_findings_protocol import (
 )
 from mantle.substrate.research_protocol import IDEA_SLUG, VARIANT_SLUG
 
+from .research_policy import (
+    CITE,
+    from_own_device,
+    research_category,
+    research_granted,
+    research_project,
+)
 from .research_policy import RESEARCH_READS as RESEARCH_READS
 from .research_policy import RESEARCH_WRITES as RESEARCH_WRITES
-from .research_policy import from_own_device, research_category, research_granted, research_project
 from .tools import ActionClass, Tool, ToolContext, ToolError, ToolResult, check_arguments
 
 type ResearchCall = Callable[[ToolContext, str, str, JsonObject], Awaitable[str]]
+type ResearchCite = Callable[[ToolContext, str, JsonObject], Awaitable[ToolResult]]
 
 
 def _text(limit: int) -> JsonObject:
@@ -91,6 +99,24 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
         "losses (names and structure; read code excerpts with the SDK on a device).",
         _object(),
     ),
+    CITE: (
+        "Cite a source. The server looks the quote up in the source, word for word, and returns a "
+        "mark such as [^s3] to put right after the statement it supports; the reader sees a small "
+        "number that opens the source. Give either ref or path. ref is what goes between double "
+        "brackets: F-01, D-01, B-01, idea/variant, run:ID or paper:ID#anchor. path is a text file "
+        "on a device, with device as its name or id (your own device when left out): cite the "
+        "script that computed a number and the file it wrote, not only the conclusion. quote is "
+        "copied exactly from the source, short but enough to find; for a measured value give its "
+        "name, such as val/mR, or val/mR = 0.412. Write your own inference as [^推论:s3,s5] with "
+        "the marks it rests on. For a web page use an ordinary Markdown link instead.",
+        _object(
+            optional=("ref", "device", "path"),
+            ref=_text(160),
+            device=_text(100),
+            path=_text(1024),
+            quote=_text(MAX_QUOTE),
+        ),
+    ),
     "research.idea.create": (
         "Suggest an idea.",
         _object(
@@ -122,11 +148,11 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
     "research.doc.draft": (
         "Draft a project document in Markdown for the research library: kind domain explains the "
         "field, a dataset or a method; kind manual describes how to do something here. Formulas "
-        "go between dollar signs. State only what you have read, and say where it comes from "
-        "with a reference the reader can open: [[F-01]] for a finding, claim, document, baseline "
-        "or figure by code, [[idea/variant]] for an experiment, [[run:ID]] for a run, and "
-        "[[paper:ID#anchor]] for a paragraph of a paper. Never invent marks such as 〔引〕 or 【引】; "
-        "say plainly when something is your own inference. At most 18000 characters.",
+        "go between dollar signs. State only what you have read. Cite each fact with research.cite "
+        "and put the mark it returns, such as [^s3], after the statement; [^推论:s3,s5] marks your "
+        "own inference and what it rests on. To mention an object without citing it write "
+        "[[F-01]], [[idea/variant]], [[run:ID]] or [[paper:ID#anchor]]. A draft with other marks, "
+        "such as 〔引〕, 【引】 or [^1], is refused. At most 18000 characters.",
         _object(
             kind=_enum("domain", "manual"),
             name=_text(200),
@@ -227,6 +253,9 @@ def _valid(name: str, args: JsonObject) -> bool:
                 return False
         if key in {"definition", "spec", "item_ids", "evidence", "metrics"} and not value:
             return False
+    if name == CITE:
+        # One source: an object by reference, or a file by its place.
+        return ("ref" in args) != ("path" in args) and not ("ref" in args and "device" in args)
     if name == REMIND:
         if ("at" in args) == ("after" in args):
             return False
@@ -317,8 +346,21 @@ def _tool(name: str, callback: ResearchCall) -> Tool:
     return Tool(name, description, deepcopy(schema), cast(ActionClass, category), handle)
 
 
-def build_research_tools(read: ResearchCall, propose: ResearchCall | None = None) -> list[Tool]:
+def _cite_tool(callback: ResearchCite) -> Tool:
+    description, schema = _SCHEMAS[CITE]
+
+    async def handle(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        return await callback(call, validate_research(call, CITE, args), dict(args))
+
+    return Tool(CITE, description, deepcopy(schema), "read", handle, timeout_s=90)
+
+
+def build_research_tools(
+    read: ResearchCall, propose: ResearchCall | None = None, cite: ResearchCite | None = None
+) -> list[Tool]:
     tools = [_tool(name, read) for name in sorted(RESEARCH_READS)]
     if propose is not None:
         tools.extend(_tool(name, propose) for name in RESEARCH_WRITES)
+    if cite is not None:
+        tools.append(_cite_tool(cite))
     return tools

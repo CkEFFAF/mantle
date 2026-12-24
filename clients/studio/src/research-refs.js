@@ -99,7 +99,20 @@ export function mountRefs(h) {
     return `<${plain ? 'span' : 'button type="button"'} class="lk lk-${o.kind === 'doc' && o.status === 'manual' ? 'man' : tone}${plain ? ' refx' : ''}" ${plain ? '' : `data-ref="${esc(raw)}" data-kind="${o.kind}" data-id="${o.id}" data-ref-scope="${esc(scope)}" aria-label="${esc(`${name} ${label} ${rest}`)}"`}>${icon(o.kind)}<span>${esc(label)}</span>${rest ? `<span class="lsub">${esc(rest)}</span>` : ''}</${plain ? 'span' : 'button'}>`;
   }
   const node = html => { const t = document.createElement('template'); t.innerHTML = html; return t.content.firstChild };
+  // Checked sources and file names (research-cites.js), once a text has some.
+  let cites = null, citesWait = null;
+  const cited = root => root.textContent.includes('[^') || [...(root.closest('.kbmd') ? [root] : root.querySelectorAll('.kbmd'))].some(d => [...d.querySelectorAll('code')].some(c => /^(?:\/[^/]+\/|[A-Za-z]:\\)/.test(c.textContent) && !c.closest('pre')));
+  function withCites(root) {
+    if (!cited(root)) return;
+    if (cites) return cites.scan(root);
+    citesWait ??= import('/studio/research-cites.js?v=__CITES_TAG__').then(m => {
+      cites = m.mountCites({ API, LIVE, esc, ic, toast, fileMark: h.fileMark, node, scopeOf, chipIcon: icon, kindName: k => KINDS[k][0], openRef: open, openPaper: h.openPaper, places: PLACES, raw: RAW + ',button',
+        movable: async () => movable ??= (await import('/studio/desk-windows.js?v=__WINDOWS_TAG__')).movable });
+      document.querySelectorAll(PLACES).forEach(cites.scan);
+    }).catch(() => { citesWait = null });
+  }
   function scan(root) {
+    withCites(root);
     if (!root.textContent.includes('[[')) return;
     const texts = [], walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     while (walk.nextNode()) { const n = walk.currentNode; if (n.data.includes('[[') && n.parentElement.closest(PLACES) && !n.parentElement.closest(RAW)) texts.push(n) }
@@ -339,9 +352,9 @@ export function mountRefs(h) {
     const paper = root.matches('[data-cites]') ? root : root.querySelector('[data-cites]') || root.closest('[data-cites]');
     if (paper && !root.closest('.refcite')) { clearTimeout(citing); citing = setTimeout(() => cite(paper), 60) }
   }
-  new MutationObserver(all => { for (const m of all) for (const n of m.addedNodes) if (n.nodeType === 1) look(n); else if (n.nodeType === 3 && n.data.includes('[[') && n.parentElement?.closest(PLACES)) scan(n.parentElement) })
+  new MutationObserver(all => { for (const m of all) for (const n of m.addedNodes) if (n.nodeType === 1) look(n); else if (n.nodeType === 3 && /\[[[^]/.test(n.data) && n.parentElement?.closest(PLACES)) scan(n.parentElement) })
     .observe(document.body, { childList: true, subtree: true });
   look(document.body);
   // What was just written shows its connections at once.
-  LIVE.refsChanged = () => { cards.clear(); known.clear(); document.querySelectorAll('[data-refs-of]').forEach(fill); document.querySelectorAll('[data-cites]').forEach(cite) };
+  LIVE.refsChanged = () => { cards.clear(); known.clear(); cites?.clear(); document.querySelectorAll('[data-refs-of]').forEach(fill); document.querySelectorAll('[data-cites]').forEach(cite) };
 }

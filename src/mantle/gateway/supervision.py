@@ -308,6 +308,19 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
 
         core = [replace(tool, handler=recall) if tool is legacy else tool for tool in core]
 
+    device_tools = build_device_tools(
+        bridge=devices,
+        access=access,
+        clock=clock,
+        ids=ids,
+        before_effect=record_effect,
+        ledger=PostgresAgentStore(database)
+        if getattr(app.state, "agent_inventory", False)
+        else None,
+        permissions=permissions,
+        notes=device_notes,
+        facts=partial(device_facts, PostgresDeviceRegistry(database, events)),
+    )
     registry = ToolRegistry(
         [
             *(
@@ -326,19 +339,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 else []
             ),
             *core,
-            *build_device_tools(
-                bridge=devices,
-                access=access,
-                clock=clock,
-                ids=ids,
-                before_effect=record_effect,
-                ledger=PostgresAgentStore(database)
-                if getattr(app.state, "agent_inventory", False)
-                else None,
-                permissions=permissions,
-                notes=device_notes,
-                facts=partial(device_facts, PostgresDeviceRegistry(database, events)),
-            ),
+            *device_tools,
             *build_daily_tools(
                 submit=submit_capture,
                 ids=ids,
@@ -371,7 +372,15 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 untranslated=paper_service.untranslated,
             ),
             *project_tools(
-                database, clock, ids, events, bot_store, tasks, proposals=permissions is not None
+                database,
+                clock,
+                ids,
+                events,
+                bot_store,
+                tasks,
+                proposals=permissions is not None,
+                devices=devices,
+                read_file=next(t.handler for t in device_tools if t.name == "device.read"),
             ),
             *build_experiment_tools(
                 PostgresExperimentStore(database),

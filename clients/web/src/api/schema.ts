@@ -7798,6 +7798,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/research/refs/citations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cited Sources
+         * @description What the marks ``[^s3]`` stand for, compared with the source again. Unknown ones are left out.
+         *
+         *     A file on a device is not read for this, so no device is woken by opening a document.
+         */
+        post: operations["cited_sources_v1_research_refs_citations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/research/refs/resolve": {
         parameters: {
             query?: never;
@@ -11860,6 +11882,39 @@ export interface components {
         ChooseMessage: {
             /** Option Id */
             option_id: string;
+        };
+        /** CitationLookup */
+        CitationLookup: {
+            /** Numbers */
+            numbers: number[];
+            /** Scope */
+            scope: string;
+        };
+        /** CitationReply */
+        CitationReply: {
+            /** Bot Id */
+            bot_id: string | null;
+            /**
+             * Checked At
+             * Format: date-time
+             */
+            checked_at: string;
+            /** Device Id */
+            device_id: string | null;
+            /** Device Name */
+            device_name: string;
+            /** Line */
+            line: number | null;
+            /** Number */
+            number: number;
+            object: components["schemas"]["ObjectReply"] | null;
+            /** Path */
+            path: string;
+            /** Quote */
+            quote: string;
+            /** Ref */
+            ref: string;
+            state: components["schemas"]["mantle__research__citations__State"];
         };
         /** ClaimPatch */
         ClaimPatch: {
@@ -24034,6 +24089,8 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** @enum {string} */
+        mantle__research__citations__State: "checked" | "changed" | "gone";
         /** Detail */
         mantle__research__reminders__Detail: {
             /** Advice */
@@ -64910,6 +64967,66 @@ export interface operations {
                 };
             };
             /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cited_sources_v1_research_refs_citations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CitationLookup"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CitationReply"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
             422: {
                 headers: {
                     [name: string]: unknown;

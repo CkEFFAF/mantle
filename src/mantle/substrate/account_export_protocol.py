@@ -29,7 +29,7 @@ EXPORTED: Mapping[str, str] = MappingProxyType(
         ),
         "research": (
             "research_records research_events research_results research_findings research_claims "
-            "research_ideas research_links research_docs research_reports research_runs "
+            "research_ideas research_links research_citations research_docs research_reports research_runs "
             "research_queues research_queue_items research_baselines research_boards "
             "research_bot_reads research_candidates research_code_cards research_repos "
             "research_error_classes research_snapshots research_stale_snapshots "

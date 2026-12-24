@@ -5499,6 +5499,126 @@
         "title": "ChooseMessage",
         "type": "object"
       },
+      "CitationLookup": {
+        "additionalProperties": false,
+        "properties": {
+          "numbers": {
+            "items": {
+              "maximum": 999999999.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Numbers",
+            "type": "array"
+          },
+          "scope": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "numbers"
+        ],
+        "title": "CitationLookup",
+        "type": "object"
+      },
+      "CitationReply": {
+        "properties": {
+          "bot_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot Id"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "title": "Checked At",
+            "type": "string"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id"
+          },
+          "device_name": {
+            "title": "Device Name",
+            "type": "string"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "object": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObjectReply"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "quote": {
+            "title": "Quote",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/mantle__research__citations__State"
+          }
+        },
+        "required": [
+          "number",
+          "state",
+          "quote",
+          "ref",
+          "object",
+          "device_id",
+          "device_name",
+          "path",
+          "line",
+          "bot_id",
+          "checked_at"
+        ],
+        "title": "CitationReply",
+        "type": "object"
+      },
       "ClaimPatch": {
         "additionalProperties": false,
         "properties": {
@@ -33046,7 +33166,7 @@
                 "items": {
                   "type": "string"
                 },
-                "maxItems": 20,
+                "maxItems": 21,
                 "type": "array"
               },
               {
@@ -40621,6 +40741,14 @@
         ],
         "title": "Summary",
         "type": "object"
+      },
+      "mantle__research__citations__State": {
+        "enum": [
+          "checked",
+          "changed",
+          "gone"
+        ],
+        "type": "string"
       },
       "mantle__research__reminders__Detail": {
         "properties": {
@@ -94421,6 +94549,83 @@
           }
         },
         "summary": "Set Template",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/research/refs/citations": {
+      "post": {
+        "description": "What the marks ``[^s3]`` stand for, compared with the source again. Unknown ones are left out.\n\nA file on a device is not read for this, so no device is woken by opening a document.",
+        "operationId": "cited_sources_v1_research_refs_citations_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CitationLookup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CitationReply"
+                  },
+                  "title": "Response Cited Sources V1 Research Refs Citations Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Cited Sources",
         "tags": [
           "research"
         ],

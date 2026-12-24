@@ -131,12 +131,25 @@ RELATIONS = (
       ON v.owner_id=i.owner_id AND v.item_id=i.id AND v.id=i.current_version_id
     JOIN public.blobs b ON b.owner_id=v.owner_id AND b.sha256=v.blob_sha256
     WHERE d.owner_id=$1 AND d.scope_id=$2 AND i.deleted_at IS NULL AND b.encrypted IS FALSE
-), mentions(kind,id,raw) AS MATERIALIZED (
+), cited(ref,mark) AS MATERIALIZED (
+    SELECT ref,'s'||number FROM public.research_citations
+    WHERE owner_id=$1 AND scope_id=$2 AND ref<>''
+), aimed(mark) AS MATERIALIZED (
+    SELECT mark FROM cited
+    WHERE split_part(ref,'#',1)=(SELECT ref FROM objects WHERE kind=$3 AND id=$4)
+), near(kind,id,body) AS MATERIALIZED (
     -- Only its own text and the texts that name it are taken apart; a library can be long.
-    SELECT DISTINCT t.kind,t.id,btrim(m[1]) FROM texts t
-    CROSS JOIN LATERAL regexp_matches(t.body,'\[\[([^\[\]\n]{1,160})\]\]','g') AS m
-    WHERE (t.kind=$3 AND t.id=$4)
+    SELECT t.kind,t.id,t.body FROM texts t WHERE (t.kind=$3 AND t.id=$4)
        OR strpos(t.body,(SELECT ref FROM objects WHERE kind=$3 AND id=$4))>0
+       OR EXISTS (SELECT FROM aimed a WHERE strpos(t.body,a.mark)>0)
+), mentions(kind,id,raw) AS MATERIALIZED (
+    SELECT DISTINCT t.kind,t.id,btrim(m[1]) FROM near t
+    CROSS JOIN LATERAL regexp_matches(t.body,'\[\[([^\[\]\n]{1,160})\]\]','g') AS m
+    -- A checked quote (0019 §4) names its source by number.
+    UNION SELECT n.kind,n.id,c.ref FROM (
+        SELECT DISTINCT t.kind,t.id,unnest(regexp_split_to_array(m[1],'[^s0-9]+')) AS mark
+        FROM near t CROSS JOIN LATERAL regexp_matches(t.body,'\[\^([^\]\n]{1,200})\]','g') AS m
+    ) n JOIN cited c ON c.mark=n.mark
 ), edges(src_kind,src_id,dst_kind,dst_id,rel,anchor) AS (
     SELECT m.kind,m.id,o.kind,o.id,'mentions',
         CASE WHEN o.kind='paper' THEN split_part(m.raw,'#',2) ELSE '' END
@@ -174,7 +187,7 @@ SELECT outward,"""
 """
 )
 # What the small window shows of each kind, and the few facts beside it.
-_BODIES: dict[str, str] = {
+BODIES: dict[str, str] = {
     "idea": """SELECT origin AS a,conclusion AS b,
         jsonb_build_object('tags',to_jsonb(tags)) AS facts
         FROM public.research_ideas WHERE owner_id=$1 AND id=$2""",
@@ -288,7 +301,7 @@ class PostgresResearchRefs:
             raise ResearchNotFound
         async with self._db.tenant_transaction(ctx) as conn:
             row = await conn.fetchrow(_CARD, ctx.user_id, scope, kind, key)
-            more = None if row is None else await conn.fetchrow(_BODIES[kind], ctx.user_id, key)
+            more = None if row is None else await conn.fetchrow(BODIES[kind], ctx.user_id, key)
             if row is None or more is None:
                 raise ResearchNotFound
             shown = entry(row)

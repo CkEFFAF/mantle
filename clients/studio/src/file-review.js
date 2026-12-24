@@ -38,7 +38,8 @@ export function mountReview({ LIVE, S, BOT, API, esc, ic, fileMark, uiState, toa
       $('.fpview').innerHTML = `<header>${fileMark(base(at.path))}<div class="fpn"><b title="${esc(at.path)}">${esc(base(at.path))}</b></div><button type="button" class="iconbtn sm" data-fp="close" aria-label="关闭">${ic('x', 15)}</button></header><div class="fpbody">${uiState(at.problem === '文件已经删除' ? 'empty' : 'error', at.problem, { icon: 'file' })}</div>`;
       at.rows = []; return side();
     }
-    await Promise.all([viewer.open({ path: at.path, size: stat.size, mtime: stat.mtime }), notes(now)]);
+    await Promise.all([viewer.open({ path: at.path, size: stat.size, mtime: stat.mtime, ...(at.find ? { mode: 'source' } : {}) }), notes(now)]);
+    if (now === turn && box && at.find) cited();
   }
   function close() {
     const field = $('.fredit');
@@ -385,6 +386,14 @@ export function mountReview({ LIVE, S, BOT, API, esc, ic, fileMark, uiState, toa
     if (spot instanceof Range) { const body = $('.fpbody'), r = spot.getBoundingClientRect(), b = body.getBoundingClientRect(); body.scrollBy({ top: r.top - b.top - b.height / 3, left: r.left < b.left || r.right > b.right ? r.left - b.left - 60 : 0 }) }
     else node.scrollIntoView({ block: 'center', inline: 'nearest' });
     if (globalThis.Highlight && spot instanceof Range) { CSS.highlights.set('fr-now', new Highlight(spot)); setTimeout(() => { if (!at?.sel) CSS.highlights.delete('fr-now') }, 1600) }
+  }
+  // The words a document quotes from this file (0019): shown at once and left marked for a while.
+  function cited() {
+    const body = $('.fpbody'), code = shownCode(), words = strings(code || body), hit = locate(words.text, at.find.quote), range = hit && rangeOf(words, hit[0], hit[1]);
+    if (!range) return toast(viewer.file?.cut ? `这句在第 ${at.find.line} 行，超出了预览范围` : '文件改过了，现在找不到引用的那句');
+    const r = range.getBoundingClientRect(), b = body.getBoundingClientRect();
+    body.scrollBy({ top: r.top - b.top - b.height / 3 });
+    if (globalThis.Highlight && CSS.highlights) { CSS.highlights.set('fr-now', new Highlight(range)); setTimeout(() => { if (!at?.sel) CSS.highlights.delete('fr-now') }, 8000) }
   }
   const asSel = r => ({ label: ['image', 'pdf'].includes(r.anchor.kind) ? region(r.anchor, r.anchor.page) : placeOf(r), quote: r.anchor.quote || '' });
 

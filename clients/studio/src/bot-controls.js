@@ -222,6 +222,7 @@ const toolGroups = [
   ['实验',{'experiments.list':'列出实验','experiments.get':'看实验详情','experiments.compare':'对比实验','experiments.best':'找最好结果','experiments.curve':'看曲线'}],
   ['Bot 与群聊',{'bots.list':'查看 Bot','bots.create':'新建 Bot','bots.update':'修改 Bot','bots.handoff':'交接给其他 Bot','handoff.read':'读取交接附件','chats.list':'查看群聊','chats.create':'新建群聊','chats.update':'修改群聊'}],
   ['论文',{'paper.search':'找论文','paper.read':'读论文','paper.key_points':'读重点和批注','paper.mark':'标重点','paper.translate':'存译文'}],
+  ['研究库',{'research.ideas':'列出想法','research.idea':'看想法','research.variant':'看变体','research.search':'搜研究库','research.backlinks':'查谁引用了它','research.codebase':'看代码库卡片','research.cite':'核对原句并引用','research.doc.draft':'起草文档','research.idea.create':'提议新想法','research.variant.derive':'提议新变体','research.finding.add':'提议新发现','research.finding.update':'提议更新发现','research.claim.update':'提议更新核验','research.queue.submit':'提议排队','research.queue.reorder':'提议调整队列','research.run.stop':'提议停止运行','research.baseline.register':'提议登记基线','research.test_eval.request':'申请测试集评测','research.board.design':'提议看板设计','research.snapshot.create':'提议图表快照','bot.remind':'给自己设提醒'}],
   ['学习',{'learning.graph':'看知识图谱','learning.suggest':'提图谱建议','learning.chapter':'读章节','learning.section.write':'写小节','learning.question.write':'出题','learning.edit.suggest':'提修改建议','learning.visual.write':'做图解','learning.explain_from_known':'从已知讲解'}],
   ['日常',{'daily.capture':'记到收件箱','daily.inbox.list':'看收件箱','daily.calendar.list':'看日历','daily.todos.list':'看待办','daily.collection.query':'查表格'}],
 ];

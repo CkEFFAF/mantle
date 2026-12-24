@@ -2,6 +2,7 @@
 
 import base64
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from typing import cast
 from uuid import UUID
 
@@ -34,6 +35,8 @@ from .tools import Tool, ToolContext, ToolError, ToolResult
 from .transfer import CheckedBridge, TransferFailed, copy_path
 
 MAX_TEXT = 32_000
+WHOLE_CHUNK, MAX_WHOLE = 512 * 1024, 4 * 1024 * 1024
+"""How much one request gets from a device, and how long a file may be to be read in one go."""
 
 
 def describe(op: str, args: Mapping[str, JsonValue]) -> str:
@@ -159,6 +162,8 @@ def build_device_tools(
             call.bot.id,
             check.use if check else ApprovalUse(call.task.id, op, operation_fingerprint(args)),
         )
+        if root is None and op == "files.read" and not (check and check.use.explicit):
+            root = await under_agent(call, device, path)
         if root is None:
             return await ask(call, device, op, path, args, context=suffix, check=check)
         if before_effect and op in ("shell.exec", "files.write"):
@@ -181,6 +186,8 @@ def build_device_tools(
                     )
                 except AgentMissing:
                     raise ToolError("Agent session is no longer active") from None
+            if args.get("whole"):
+                return await whole(call, device, path, root, timeout_s)
             outcome = await bridge.invoke(
                 call.tenant,
                 device.id,
@@ -195,6 +202,55 @@ def build_device_tools(
         except DeviceOffline:
             raise offline(device) from None
         return outcome
+
+    async def under_agent(call: ToolContext, device: DeviceView, path: str) -> str | None:
+        """A local agent already reads this folder of its own device, so Mantle may for it too."""
+        runtime = call.bot.runtime
+        if runtime.get("kind") not in ("acp", "local_agent") or runtime.get("device_id") != str(
+            device.id
+        ):
+            return None
+        return await access.use(call.tenant, device.id, "agent", path, call.bot.id, consume=False)
+
+    async def whole(
+        call: ToolContext, device: DeviceView, path: str, root: str, timeout_s: float
+    ) -> InvokeOutcome:
+        """A file in several requests under one permission. It must not change in between."""
+        data, version = b"", None
+        while True:
+            request: dict[str, JsonValue] = {
+                "path": path,
+                "offset": len(data),
+                "length": WHOLE_CHUNK,
+                "allowed_root": root,
+                **({"version": version} if version is not None else {}),
+            }
+            outcome = await bridge.invoke(
+                call.tenant,
+                device.id,
+                "files.read",
+                request,
+                run_id=call.run.id,
+                lease_epoch=call.run.lease_epoch
+                if permissions and call.run.lease_expires_at
+                else None,
+                timeout_s=timeout_s,
+            )
+            if not outcome.ok:
+                return outcome
+            part = cast(dict[str, JsonValue], outcome.data)
+            piece = base64.b64decode(str(part.get("data", "")))
+            data, version = data + piece, part.get("version")
+            if part.get("eof") or not piece:
+                return replace(
+                    outcome,
+                    data={"data": base64.b64encode(data).decode("ascii"), "eof": True, "offset": 0},
+                )
+            if len(data) >= MAX_WHOLE:
+                raise ToolError(
+                    f"The file is longer than {MAX_WHOLE // 1024**2} MB. Cite a smaller one, such "
+                    "as the summary computed from it."
+                )
 
     def failed(outcome: InvokeOutcome) -> ToolError:
         return ToolError(
@@ -240,6 +296,9 @@ def build_device_tools(
             "offset": args.get("offset", 0),
             "length": MAX_TEXT,
         }
+        if args.get("whole"):
+            # Asked for by ``research.cite`` only: the schema below does not have it.
+            request = {"path": args["path"], "whole": True}
         outcome = await gated(call, device, "files.read", "path", request, 60)
         if isinstance(outcome, ToolResult):
             return outcome

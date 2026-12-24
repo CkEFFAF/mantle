@@ -1,6 +1,6 @@
 /* Project membership determines whose tools can be inspected here.
  * Research grants are Bot-wide. Policy previews never authorize an operation. */
-const researchReadTools = ['ideas','idea','variant','search','backlinks'].map(n=>'research.'+n);
+const researchReadTools = ['ideas','idea','variant','search','backlinks','codebase','cite'].map(n=>'research.'+n);
 const researchProposals = new Map([
   ['idea.create','创建想法','archive.write'],['variant.derive','派生变体','archive.write'],
   ['finding.add','添加发现','finding.write'],['finding.update','修改发现','finding.write'],
