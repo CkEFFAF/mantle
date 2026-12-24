@@ -4,12 +4,15 @@
 .cvm .mine{max-width:88%;min-width:0}.mine p,.cvo .b p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}.mine p+p,.cvo .b p+p{margin-top:6px}
 .cvo .b{gap:4px}.cvo pre,.cvm pre{margin:4px 0;padding:8px 10px;border-radius:8px;background:var(--gray-soft);color:var(--fg);font:12px/1.55 ui-monospace,Menlo,Consolas,monospace;overflow:auto;max-height:320px;white-space:pre}
 .cvo code,.cvm code{padding:1px 4px;border-radius:4px;background:var(--gray-soft);font-size:12.5px}
-.cvat{color:var(--accent);font-weight:600}
+.cvat{color:var(--accent);font-weight:600}.cvat .av.av{width:18px;height:18px;margin-right:3px;border-radius:5px;vertical-align:-4px;outline:0;box-shadow:none}.cvat .av svg{width:13px;height:13px}.cvat .agm{display:none}
 .cvre{padding:2px 8px;border-left:2px solid var(--accent-line,var(--accent));color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cvt{display:flex;gap:10px;height:18px;opacity:0;transition:opacity .12s}.cvt button{font-size:12px;color:var(--muted)}.cvt button:hover{color:var(--accent)}
 .cvm:hover .cvt,.cvo:hover .cvt,.cvt:focus-within{opacity:1}@media (hover:none){.cvt{opacity:1}}
 .cvgone,.cvnote{font-size:12px;color:var(--muted)}.cvgone{text-align:center}.cvnote.bad{color:var(--rose)}
-.cvf summary{cursor:pointer;font-size:12.5px;color:var(--muted)}.cvf summary svg,.cvf1 svg{vertical-align:-2px}.cvf1{font-size:13px;color:var(--accent)}
+.cvf summary{cursor:pointer;font-size:12.5px;color:var(--muted)}.cvf summary svg{vertical-align:-2px}
+.cvfc{position:relative;display:flex;align-items:center;gap:6px;width:280px;max-width:100%;margin:4px 0;padding:8px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--fg);overflow:hidden}.cvfc>button{flex:1;min-width:0;display:flex;align-items:center;gap:10px;text-align:left}.cvfc:has(>button:hover){border-color:var(--accent-line,var(--accent))}.cvfc>a{flex:none;color:var(--muted)}.cvfc.off{color:var(--muted)}
+.cvfn{flex:1;min-width:0;display:grid;gap:1px}.cvfn b,.cvfn small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cvfn b{font-weight:500;font-size:13px}.cvfn small{font-size:12px;color:var(--muted)}
+.cvfc.pic>button{flex-wrap:wrap}.cvfc.pic img{width:calc(100% + 34px);max-width:none;flex:none;margin-right:-34px;height:150px;object-fit:cover;border-radius:7px;background:var(--gray-soft)}.cvfc.pic>a{align-self:flex-end}.cvfc.pic>button{overflow:visible}
 .cvq{padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface);display:flex;flex-direction:column;gap:8px}.cvq>div{display:flex;flex-wrap:wrap;gap:6px}.cvo .cvq pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px}.cvq .btn{white-space:normal;text-align:left;height:auto;min-height:30px}
 .cvdots::after{content:'···';letter-spacing:2px;color:var(--muted);animation:cvdots 1.2s infinite}@keyframes cvdots{50%{opacity:.25}}@media (prefers-reduced-motion:reduce){.cvdots::after{animation:none}}
 #askExtras{display:flex;flex-wrap:wrap;gap:6px}#askExtras[hidden]{display:none}.cvx{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:2px 4px 2px 8px;border-radius:8px;background:var(--gray-soft);font-size:12px;overflow:hidden}.cvx button{padding:3px;display:inline-flex}

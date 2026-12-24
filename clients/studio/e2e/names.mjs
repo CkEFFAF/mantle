@@ -55,6 +55,13 @@ try {
   assert.match(said,/存在的（\s*实验员\s*），设备\s*GPU/)             // "id" before a name says nothing
   assert.ok(said.includes(unknown) && said.includes('mantle run '+bots[1].id) && said.includes('curl /v1/bots/'+bots[1].id) && said.includes('词 mine'))
   assert.equal(await msg.locator('b',{hasText:/^服务器$/}).count(),0)
+  // @name has the face of the bot in titles too; an address or a longer word does not.
+  const at=await page.evaluate(async()=>{
+    const p=Object.assign(document.createElement('p'),{textContent:'@实验员 跑一下，a@实验员，@实验员x'}); p.dataset.work=p.textContent
+    document.body.append(p); await new Promise(done=>setTimeout(done,50))
+    const got=[p.querySelectorAll('.atn>.av svg').length,p.textContent]; p.remove(); return got
+  })
+  assert.deepEqual(at,[1,'@实验员 跑一下，a@实验员，@实验员x'])
   // Drawing the chat again gives the same chips, once each.
   await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
   await page.waitForTimeout(300)

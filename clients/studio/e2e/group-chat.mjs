@@ -36,14 +36,16 @@ const messages = { [group]: [
 ] }
 const draft = (n, name) => ({ id: id(n), scope_id: spaces[0].hub_id, bot_id: bots[1].id, run_id: id(400), tool: 'research.doc.draft', created_at: at(20), status: 'pending', version: 1, decided_at: null,
   proposal: { kind: 'domain', name, summary: '类别、谓词与划分的统计 <img src=x>', text: '# ' + name + '\n\n设备上没有 /SSG。\n\n<img src=x onerror=alert(1)>\n\n' + '每类样本数见下表。\n\n'.repeat(40) } })
-const drafts = [], work = {}
+const drafts = [], work = {}, reads = []
+const library = { [id(801)]: { name: '方案 <v2>.md', type: 'text/plain', body: Buffer.from('# 方案\n\n**正文**') },
+  [id(802)]: { name: '截图.png', type: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64') } }
 let away = 0, lost = false, ending = 'cancelled'
 let invites = [{ id: id(90), title: '周末读书', host_name: 'carol', invitee_name: 'alice', created_at: at(0), expires_at: '2027-01-01T00:00:00Z', max_uses: 1, uses: 0, code: null }]
 const fixtures = { '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '/v1/me': { username: 'alice' }, '/v1/bots': bots, '/v1/notifications': { items: [] },
   '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/scopes': { items: [], next_cursor: null }, '/v1/conversations': chats,
   '/v1/role-templates': [{ id: 'research', name: '研究员', instructions: '' }] }
 const origin = 'https://mantle.invalid'
-const files = new Map([['/', 'index.html'], ['/studio/boot.js', 'boot.js'], ['/studio/app.js', 'app.js'], ['/studio/app.css', 'app.css'], ['/studio/library-view.js', 'library-view.js'], ['/studio/library-view.css', 'library-view.css'], ['/studio/chat-activity.js', 'chat-activity.js'], ['/studio/desk-windows.js', 'desk-windows.js'], ['/studio/papers.js', 'papers.js'], ['/studio/papers.css', 'papers.css']])
+const files = new Map([['/', 'index.html'], ['/studio/boot.js', 'boot.js'], ['/studio/app.js', 'app.js'], ['/studio/app.css', 'app.css'], ['/studio/library-view.js', 'library-view.js'], ['/studio/library-view.css', 'library-view.css'], ['/studio/chat-activity.js', 'chat-activity.js'], ['/studio/desk-windows.js', 'desk-windows.js'], ['/studio/chat-files.js', 'chat-files.js'], ['/studio/files-panel.js', 'files-panel.js'], ['/studio/files-panel.css', 'files-panel.css'], ['/studio/papers.js', 'papers.js'], ['/studio/papers.css', 'papers.css']])
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
 const shots = process.env.SHOTS
 if (shots) mkdirSync(shots, { recursive: true })
@@ -75,6 +77,13 @@ try {
     if (path === '/v1/research/candidates') return reply(drafts.filter(d => d.scope_id === url.searchParams.get('scope') && d.status === 'pending').map(({ proposal, ...d }) => d))
     if (path.endsWith(id(401)) && verb === 'GET' && away && away--) return route.fulfill({ status: 502 })
     if (path.startsWith('/v1/research/candidates/') && verb === 'GET') return reply(drafts.find(d => path.endsWith(d.id)))
+    if (kind === 'library' && verb === 'GET') {
+      const f = library[key]
+      if (!f) return reply({ error: { code: 'not_found' } }, 404)
+      if (part === 'versions') return reply({ items: [{ id: id(900), size: f.body.length, created_at: at(1) }], next_cursor: null })
+      if (part === 'content') { reads.push(path + url.search); return route.fulfill({ body: f.body, contentType: f.type }) }
+      return reply({ id: key, name: f.name, current_version_id: id(900), updated_at: at(1) })
+    }
     if (verb === 'GET') return reply(fixtures[path] ?? [])
     const body = request.postDataJSON()
     writes.push({ verb, path, body })
@@ -361,8 +370,38 @@ try {
   await (await chooser).setFiles({ name: '数据.csv', mimeType: 'text/csv', buffer: Buffer.from('a,b\n1,2') })
   await page.locator('#askExtras').getByText('数据.csv').waitFor()
   await ask.press('Enter')
-  await asst.locator('.mine details').waitFor()
+  // A file is a card. It opens in a window here, with nothing fetched or downloaded; downloading is a button of its own.
+  const sentCard = asst.locator('.mine .cvfc', { hasText: '数据.csv' })
+  await sentCard.locator('.cvfn small', { hasText: 'CSV · 7 B' }).waitFor()
+  await sentCard.locator('button').click()
+  const win = page.locator('.libwin')
+  await win.locator('.fpgrid td', { hasText: '2' }).waitFor()
+  await page.keyboard.press('Escape')
+  await win.waitFor({ state: 'detached' })
   assert.deepEqual(writes.at(-1).body, { content: [{ type: 'code', language: '数据.csv', text: 'a,b\n1,2' }] })
+  // Files of the library: name, type and size on the card, pictures drawn, and a plain word when it cannot be opened.
+  const downloads = []
+  page.on('download', d => downloads.push(d.suggestedFilename()))
+  messages[group].push(say(15, 'user', me, [{ type: 'text', text: '@研究伙伴 核验资料' }, ...[id(801), id(802), id(803)].map(library_item_id => ({ type: 'attachment', library_item_id }))]))
+  await page.evaluate(ch => sockets.at(-1).onmessage({ data: JSON.stringify({ ch, type: 'message.created' }) }), 'conversation:' + group)
+  const sent = asst.locator(`[data-m="${id(215)}"]`), note = sent.locator('.cvfc', { hasText: '方案 <v2>.md' }), picture = sent.locator('.cvfc.pic')
+  await note.locator('small', { hasText: 'MD · ' }).waitFor()
+  await sent.locator('.cvfc.off', { hasText: '文件打不开' }).waitFor()
+  assert.ok(await picture.locator('img').evaluate(async i => { i.scrollIntoView(); await i.decode(); return i.naturalWidth > 0 }))
+  assert.equal(await sent.locator('.cvat .av svg').count(), 1, 'a mention carries the face of the bot')
+  await shot('attachments')
+  await note.locator('button').click()
+  await win.locator('.fpdoc b').getByText('正文').waitFor()
+  await shot('attachment-open')
+  await page.keyboard.press('Escape')
+  await picture.locator('button').click()
+  await win.locator('.fpmedia img').waitFor()
+  await page.keyboard.press('Escape')
+  await win.waitFor({ state: 'detached' })
+  assert.deepEqual(downloads, [])
+  const saved = page.waitForEvent('download')
+  await note.getByRole('link', { name: '下载' }).click()
+  assert.equal((await saved).suggestedFilename().slice(0, 2), '方案')
   // Files dropped on the chat, or pasted, go in the same way. A folder does not, and a miss never leaves the page.
   const drag = (css, on, names, folder = false) => page.evaluate(([css, on, names, folder]) => {
     const d = new DataTransfer(); for (const n of names) d.items.add(new File(['内容 ' + n], n))

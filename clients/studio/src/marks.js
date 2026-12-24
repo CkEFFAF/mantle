@@ -8,6 +8,7 @@ const CSS = `
 .wki.bare{width:auto;height:auto;margin-right:4px;background:none;color:inherit;vertical-align:-2px}
 .idn{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:0 6px 0 3px;border-radius:6px;background:var(--gray-soft);font-size:.93em;font-weight:500;line-height:1.55;vertical-align:-3px;overflow-wrap:anywhere}
 .idn>svg{flex:none;color:var(--muted)} .idn>.av.av{width:18px;height:18px;border-radius:5px;outline:0;box-shadow:none;flex:none} .idn>.av svg{width:13px;height:13px} .idn[data-studio-bot]{cursor:pointer}
+.atn>.av.av{width:16px;height:16px;margin-right:3px;border-radius:5px;vertical-align:-3px;outline:0;box-shadow:none} .atn>.av svg{width:12px;height:12px} .atn .agm{display:none}
 .btn>svg.wkb{flex:none;opacity:.85}
 select.fsel.fsel{padding-left:34px!important;background-image:var(--face),linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(-45deg,transparent 50%,var(--muted) 50%)!important;background-size:20px 20px,5px 5px,5px 5px!important;background-position:left 8px center,right 14px center,right 9px center!important}
 #botpick{position:fixed;z-index:400;margin:0;padding:6px;overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--fg);box-shadow:0 14px 44px var(--shadow);outline:0;font-size:14px}
@@ -70,7 +71,7 @@ const PRESS = [
 const TOOL_ICON = ['chat', 'brain', 'monitor', 'flask', 'users', 'book', 'cap', 'cal'];
 const TOOL = new Map(toolGroups.flatMap(([, names], i) => Object.entries(names).map(([key, name]) => [key, [name, TOOL_ICON[i]]])));
 // Ids are read only where people read what bots say, never in commands, code, links or fields.
-const TALK = '#abody,#askTray,#mdet,.fwin,#xmWin', RAW = 'pre,a,textarea,input,select,svg,.idn,.dvt,[contenteditable],[data-chat=file]';
+const TALK = '#abody,#askTray,#mdet,.fwin,#xmWin', RAW = 'pre,a,textarea,input,select,svg,.idn,.dvt,.cvat,.atn,[contenteditable],[data-chat=file]';
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const CODE = new RegExp(`user:${UUID}/domain:[\\w-]+(?:/project:[\\w-]+)?|(?:(?:device|bot|user|conversation|chat):)?${UUID}|\\b[a-z]+(?:\\.[a-z_]+)+\\b|\\bask_user\\b`, 'g');
 export function mountMarks({ LIVE, WS, BOT, API, P, ic, esc, av }) {
@@ -162,6 +163,30 @@ export function mountMarks({ LIVE, WS, BOT, API, P, ic, esc, av }) {
         const before = n.data.slice(at, m.index);
         parts.push(TOOL.has(m[0]) ? before : before.replace(BEFORE, ''), chip);
         at = m.index + m[0].length;
+      }
+      if (parts.length) n.replaceWith(...parts, n.data.slice(at));
+    }
+  }
+
+  /* ---- @name with the face of the bot, in titles and wherever bots talk ---- */
+  let atWords = null, atFor = '';
+  function mentions(root) {
+    if (!/[@＠]/.test(root.textContent)) return;
+    const list = LIVE.bots.map(b => b.name).filter(Boolean).sort((a, b) => b.length - a.length), key = list.join('\n');
+    if (!list.length) return;
+    // Not inside an e-mail address, and not the start of a longer word.
+    if (key !== atFor) { atFor = key; atWords = new RegExp(`(?<![A-Za-z0-9._%+@＠-])[@＠](${list.map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\w/])`, 'gi') }
+    const texts = [], walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) { const n = walk.currentNode; if (/[@＠]/.test(n.data) && !n.parentElement.closest(RAW + ',code')) texts.push(n) }
+    for (const n of texts) {
+      const parts = []; let at = 0;
+      for (const m of n.data.matchAll(atWords)) {
+        const bot = LIVE.keyOf[LIVE.bots.find(b => b.name.toLowerCase() === m[1].toLowerCase())?.id];
+        if (!bot || !BOT[bot]) continue;
+        const span = document.createElement('span');
+        span.className = 'atn'; span.innerHTML = av(bot, 1); span.append(m[0]);
+        if (n.parentElement.closest('button')) span.firstChild.removeAttribute('data-studio-bot');
+        parts.push(n.data.slice(at, m.index), span); at = m.index + m[0].length;
       }
       if (parts.length) n.replaceWith(...parts, n.data.slice(at));
     }
@@ -289,7 +314,9 @@ export function mountMarks({ LIVE, WS, BOT, API, P, ic, esc, av }) {
       if (d) mark(el, d[0], 'gray', d[1]);
     });
     each(root, 'button.btn,a.btn', press);
-    if (root.closest(TALK)) names(root); else root.querySelectorAll(TALK).forEach(names);
+    const read = el => { names(el); mentions(el) };
+    if (root.closest(TALK)) read(root); else root.querySelectorAll(TALK).forEach(read);
+    each(root, '[data-work]', mentions);
   }
   new MutationObserver(all => {
     const seen = new Set();
