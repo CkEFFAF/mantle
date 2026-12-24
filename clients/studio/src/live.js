@@ -1194,6 +1194,14 @@ const planWindow = () => import('/studio/learning-plan.js?v=__PLAN_TAG__').then(
 const councilWindow = (kind, id, after) => import('/studio/learning-council.js?v=__LEARN_COUNCIL_TAG__')
   .then(m => m.mountLearningCouncil({ LIVE, API, av, esc, ic, uiState, toast }).open({ kind, id, after }), () => toast('审议院没有打开，请重试'));
 const councilButton = attrs => `<button class="btn sm2" ${attrs} title="请几个 Bot 从不同视角提意见">${ic('users',14)}审议院</button>`;
+LIVE.readSection = async (place, section) => {
+  await openLiveBook({ id: place.book_id, space_id: place.space_id }, place.chapter);
+  for (let n = 0; n < 40; n++) {
+    const at = document.querySelector(`[data-reader-council="${reader?.sections?.findIndex(s => s.id === section)}"]`);
+    if (at) return at.scrollIntoView({ block: 'center' });
+    await new Promise(next => setTimeout(next, 100));
+  }
+};
 LIVE.planUsed = async (book, space) => {
   await liveLearning();
   S.ws = 'learning'; S.bk.job = book; if (COURSES[space]) S.lc = space;

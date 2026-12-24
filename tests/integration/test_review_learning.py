@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import timedelta
 from itertools import count
 from types import SimpleNamespace
 from typing import Any
@@ -51,6 +52,7 @@ async def test_a_visual_is_reviewed_and_dropped_only_together_with_its_redo(
     raced: bool,
 ) -> None:
     db, clock, serial = task_db, FakeClock(NOW), count(1200)
+    monkeypatch.setattr(db, "inbox_enabled", True)
     ids = lambda: uid(next(serial))  # noqa: E731
     owner = _issue_principal(kind=PrincipalKind.SESSION, user_id=ALICE.user_id, session_id=uid(960))
     other = _issue_principal(kind=PrincipalKind.SESSION, user_id=BOB.user_id, session_id=uid(959))
@@ -132,13 +134,72 @@ async def test_a_visual_is_reviewed_and_dropped_only_together_with_its_redo(
         asked = redo.input["request"]
         assert isinstance(asked, dict) and "改法：写明脚本" in str(asked["letter"])
         assert asked["previous_id"] == str(visual.id)
+        assert sent.redo == "making"
+
+        # The bot fails: the owner is told and asks once more in the same words.
+        await pg_duties.claim(ALICE, redo.id, uid(990), NOW)
+        await pg_duties.finish(ALICE, redo.id, uid(990), "failed", None, NOW)
+        assert (await reviews.get_review(made.id, owner, room, Response())).redo == "failed"
+        with pytest.raises(MantleError) as hidden:
+            await reviews.resend_review(request, made.id, other, room, Response())  # type: ignore[arg-type]
+        assert hidden.value.status_code == 404
+        clock.advance(timedelta(seconds=1))
+        again = await reviews.resend_review(request, made.id, owner, room, Response())  # type: ignore[arg-type]
+        assert again.redo == "making"
+        with pytest.raises(MantleError) as twice:
+            await reviews.resend_review(request, made.id, owner, room, Response())  # type: ignore[arg-type]
+        assert twice.value.status_code == 409
+        second = await pg_duties.latest(ALICE, "learning.visual", {"space_id": str(space)})
+        assert second is not None and second.id != redo.id and second.input == redo.input
+
+        # It hands in the next version, which knows whose opinions it answers.
+        better = await learning.visuals.propose(
+            ALICE,
+            space,
+            "bubble",
+            "冒泡",
+            "flow",
+            spec,
+            about | {"remember": "大的换到后面"},
+            executor="画图",
+            previous=await store.get_visual(ALICE, visual.id),
+        )
+        await pg_duties.claim(ALICE, second.id, uid(990), NOW)
+        output: JsonObject = {"draft_id": str(better.id)}
+        await pg_duties.finish(ALICE, second.id, uid(990), "done", output, NOW)
+        page = await reviews.latest_review(
+            "learning_visual", scope, better.id, owner, room, Response()
+        )
+        # A redrawn visual keeps its place, so its latest council is the one it answers.
+        assert page.council is not None and page.council.id == made.id
+        assert page.redo is not None and page.redo.council_id == made.id
+        (row,) = page.redo.adopted
+        assert (row.state, row.before, row.after) == ("changed", "大的往后走", "大的换到后面")
+        where["subject_id"] = better.id
+        follow = where | {"version": better.version, "changes_only": True}
+        ready = await reviews.convene_review(
+            reviews.CouncilConvene.model_validate(follow), owner, room, Response()
+        )
+        assert (ready.status, ready.changes_only) == ("ready", True)
+        assert [(s.lens, s.bot_id) for s in ready.seats] == [("记忆点", OTHER)]
+        with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            told = conn.execute(
+                "SELECT payload->>'status' FROM admin.jobs WHERE owner_id=%s"
+                " AND payload->>'source'='redone' ORDER BY id",
+                (ALICE.user_id,),
+            ).fetchall()
+        assert sorted(row[0] for row in told) == ["done", "failed"]
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             me = (ALICE.user_id,)
             conn.execute("DELETE FROM public.review_councils WHERE owner_id=%s", me)
             conn.execute("DELETE FROM public.learn_visuals WHERE owner_id=%s", me)
             conn.execute("DELETE FROM public.learn_spaces WHERE owner_id=%s", me)
-            conn.execute("DELETE FROM admin.jobs WHERE owner_id=%s AND kind LIKE 'review.%%'", me)
+            conn.execute(
+                "DELETE FROM admin.jobs WHERE owner_id=%s AND (kind LIKE 'review.%%'"
+                " OR payload->>'source'='redone')",
+                me,
+            )
 
 
 async def _unlimited(request: object, ctx: object) -> None:

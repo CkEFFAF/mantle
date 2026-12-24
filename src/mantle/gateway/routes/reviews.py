@@ -15,7 +15,17 @@ from mantle.core.principal import Principal
 from mantle.core.protocol import JsonObject
 from mantle.research.candidates import Detail
 from mantle.research.candidates import Review as Drafts
-from mantle.review.service import Pick, Reviews, Subject, letter, places, said
+from mantle.review.changes import MAX_SHOWN, State, compared, outcome, unasked
+from mantle.review.service import (
+    Pick,
+    Reviews,
+    Subject,
+    adopted,
+    letter,
+    places,
+    said,
+    span_of,
+)
 from mantle.substrate.database import DatabaseUnitOfWork
 from mantle.substrate.duties_protocol import DutyConflict, DutyNotFound, DutyStatus
 from mantle.substrate.events import PostgresEventLog
@@ -55,7 +65,8 @@ _META = {"x-mantle-idempotent": False}
 type CouncilSubject = Literal[
     "research_draft", "learning_section", "learning_visual", "learning_question"
 ]
-type Send = Callable[[DatabaseUnitOfWork], Awaitable[object]]
+type Send = Callable[[DatabaseUnitOfWork], Awaitable[UUID]]
+"""Sends it within a transaction and names the task that makes the change."""
 
 
 class _Body(BaseModel):
@@ -68,6 +79,8 @@ class CouncilConvene(_Body):
     subject_id: UUID
     version: int = Field(strict=True, ge=1, le=2147483647)
     note: str = Field(default="", max_length=1000)
+    changes_only: bool = False
+    """Read only what changed since the opinions this version answers."""
 
 
 class CouncilChange(_Body):
@@ -155,6 +168,19 @@ class CouncilReply(BaseModel):
     """How many opinions went back to the author."""
     writer: UUID | None
     """Who changes it."""
+    changes_only: bool
+    redone: UUID | None
+    """The content that came back."""
+    redo: Literal["making", "failed", "done"] | None
+    """What became of the change the owner asked for."""
+
+
+class PlaceReply(BaseModel):
+    """Where a section stands in its book."""
+
+    book_id: UUID
+    space_id: UUID
+    chapter: int
 
 
 class ContentReply(BaseModel):
@@ -165,10 +191,41 @@ class ContentReply(BaseModel):
     text: str
     author: UUID | None
     figure: JsonObject | None
+    place: PlaceReply | None
+
+
+class AdoptedReply(BaseModel):
+    """One thing the owner asked for, and the words that stood and now stand there."""
+
+    bot_id: UUID | None
+    lens: str
+    asked: str
+    state: State
+    before: str
+    after: str
+
+
+class ChangeReply(BaseModel):
+    before: str
+    after: str
+
+
+class RedoReply(BaseModel):
+    """This version against the one the adopted opinions were about. It compares words, no more."""
+
+    council_id: UUID
+    suggested: bool
+    """The changes are still suggestions in the text; the owner has kept none of them yet."""
+    adopted: list[AdoptedReply]
+    others: list[ChangeReply]
+    """Changes nobody asked for by naming the place."""
+    more: int
+    changes: int
 
 
 class CouncilPage(BaseModel):
     council: CouncilReply | None
+    redo: RedoReply | None
     lenses: list[LensReply]
 
 
@@ -220,8 +277,13 @@ class Room:
             now = await self.current(principal, council)
             if now is None:
                 raise ReviewConflict
-            return await self.learning.send_back(principal.tenant(), now, note)
-        return await draft_return(
+            change = await self.learning.send_back(principal.tenant(), now, note)
+
+            async def learn(work: DatabaseUnitOfWork) -> UUID:
+                return (await change(work)).id
+
+            return learn
+        draft = await draft_return(
             self.stores,
             self.drafts,
             principal,
@@ -231,10 +293,59 @@ class Room:
             note,
         )
 
+        async def tell(work: DatabaseUnitOfWork) -> UUID:
+            return (await draft(work))[1]
+
+        return tell
+
+    async def redo(
+        self, principal: Principal, kind: SubjectKind, scope: str, subject_id: UUID
+    ) -> RedoReply | None:
+        tenant = principal.tenant()
+        session = await self.reviews.store.answered(tenant, kind, subject_id)
+        if session is None or session.council.scope_id != scope:
+            return None
+        try:
+            now = await self.subject(principal, kind, scope, subject_id)
+        except (LookupError, ValueError):
+            return None  # Decided on already: nothing left to compare it for.
+        council, text, waiting = session.council, now.content, None
+        if kind == "learning_section":
+            waiting = await self.learning.suggested(tenant, subject_id, council.updated_at)
+        old, new = council.content, waiting or text
+        changes, rows = compared(old, new), adopted(session)
+        spans = [span for _, row in rows if (span := span_of(row)) is not None]
+        others = unasked(changes, spans, old)
+        items = []
+        for seat, row in rows:
+            span = span_of(row)
+            found = None if span is None else outcome(old, new, changes, *span)
+            items.append(
+                AdoptedReply(
+                    bot_id=seat.bot_id if seat else None,
+                    lens=seat.lens if seat else "",
+                    asked=str(row.get("text") or row["suggestion"]),
+                    state=found.state if found else "own",
+                    before=found.before if found else "",
+                    after=found.after if found else "",
+                )
+            )
+        return RedoReply(
+            council_id=council.id,
+            suggested=waiting is not None,
+            adopted=items,
+            others=[
+                ChangeReply(before=c.before[:1200], after=c.after[:1200])
+                for c in others[:MAX_SHOWN]
+            ],
+            more=max(0, len(others) - MAX_SHOWN),
+            changes=len(changes),
+        )
+
     async def reply(self, principal: Principal, session: Session) -> CouncilReply:
         c, numbers = session.council, places(session)
-        adopted = c.adopted or {}
-        parts = [adopted.get(key) for key in ("picks", "own")]
+        record = c.adopted or {}
+        parts = [record.get(key) for key in ("picks", "own")]
         now = await self.current(principal, c)
         return CouncilReply(
             id=c.id,
@@ -253,6 +364,15 @@ class Room:
             seats=[_seat(seat, numbers) for seat in session.seats],
             adopted=sum(len(part) for part in parts if isinstance(part, list)),
             writer=now.writer_bot_id if now is not None else c.author_bot_id,
+            changes_only=c.previous_id is not None,
+            redone=c.redone_id,
+            redo="done"
+            if c.redone_id
+            else "failed"
+            if c.redo_failed
+            else "making"
+            if c.redo_id
+            else None,
         )
 
 
@@ -316,6 +436,7 @@ async def latest_review(
             raise ReviewNotFound
         return CouncilPage(
             council=None if session is None else await rooms.reply(principal, session),
+            redo=await rooms.redo(principal, kind, scope, subject_id),
             lenses=[
                 LensReply(id=x.id, lens=x.lens, looks_at=x.looks_at)
                 for x in await store.lenses(tenant)
@@ -332,7 +453,8 @@ async def convene_review(
         subject = await rooms.subject(principal, body.kind, body.scope, body.subject_id)
         if subject.version != body.version:
             raise ReviewConflict
-        session = await rooms.reviews.convene(principal.tenant(), subject, body.note)
+        call = rooms.reviews.follow if body.changes_only else rooms.reviews.convene
+        session = await call(principal.tenant(), subject, body.note)
         return await rooms.reply(principal, session)
 
 
@@ -348,12 +470,14 @@ async def review_content(
     """The content as it is now, in the words a council reads. A question comes with its answer."""
     with _errors(response):
         now = await rooms.subject(principal, kind, scope, subject_id)
+        place = await rooms.learning.place(principal.tenant(), kind, subject_id)
         return ContentReply(
             title=now.title,
             version=now.version,
             text=now.content,
             author=now.author_bot_id,
             figure=await rooms.learning.figure(principal.tenant(), kind, subject_id),
+            place=PlaceReply.model_validate(place) if place else None,
         )
 
 
@@ -458,10 +582,32 @@ async def adopt_review(
             await check_returns(request, tenant)
         send = await rooms.send_back(principal, session.council, note)
         async with rooms.stores.database.unit_of_work(tenant) as work:
-            done = await rooms.reviews.adopt(tenant, session, body.version, record, work=work)
-            await send(work)
+            await rooms.reviews.adopt(tenant, session, body.version, record, work=work)
+            await rooms.reviews.store.handed(tenant, council_id, await send(work), work=work)
         request.app.state.supervision_wake.set()
-        return await rooms.reply(principal, done)
+        return await rooms.reply(principal, await rooms.reviews.store.get(tenant, council_id))
+
+
+@router.post("/{council_id}/resend", openapi_extra=_META, responses={429: {"model": ErrorEnvelope}})
+async def resend_review(
+    request: Request,
+    council_id: UUID,
+    principal: BrowserPrincipal,
+    rooms: Councils,
+    response: Response,
+) -> CouncilReply:
+    """The bot failed to make the change: ask for it once more, in the same words."""
+    with _errors(response):
+        tenant, store = principal.tenant(), rooms.reviews.store
+        council = (await store.get(tenant, council_id)).council
+        if council.kind not in KINDS or not council.redo_failed or council.redo_id is None:
+            raise ReviewConflict
+        await check_returns(request, tenant)
+        send = await rooms.learning.duties.again(tenant, council.redo_id)
+        async with rooms.stores.database.unit_of_work(tenant) as work:
+            task = await send(work)
+            await store.handed(tenant, council_id, task.id, after=council.redo_id, work=work)
+        return await rooms.reply(principal, await store.get(tenant, council_id))
 
 
 @router.post("/lenses", status_code=204, openapi_extra=_META)

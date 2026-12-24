@@ -158,7 +158,7 @@ TENANT_DEVICE_QUERIES = {
         f"PostgresReviewStore.{name}"  # test_review_store.py
         for name in (
             *("open", "get", "latest", "planned", "replan", "start", "retry", "settle"),
-            *("stop", "adopt", "history", "lenses", "keep", "forget"),
+            *("stop", "adopt", "history", "lenses", "keep", "forget", "answered", "handed"),
         )
     ),
     *(

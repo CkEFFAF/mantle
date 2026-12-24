@@ -38,7 +38,7 @@ from mantle.substrate.research_candidates import PostgresCandidateStore
 from mantle.substrate.research_candidates_protocol import Candidate
 from mantle.substrate.reviews import PostgresReviewStore
 from mantle.substrate.tasks import PostgresTaskStore
-from mantle.substrate.tasks_protocol import TaskDraft
+from mantle.substrate.tasks_protocol import CONTINUES, TaskDraft, Transition
 
 pytestmark = pytest.mark.integration
 CHAT, TASK, RUN, DRAFT, REVIEWER = (uid(n) for n in (961, 962, 963, 964, 965))
@@ -167,6 +167,41 @@ async def test_a_draft_is_reviewed_and_goes_back_with_what_was_ticked(
         assert "问题：没有出处\n改法：写明脚本" in message.text
         row = await drafts.get(ALICE, NESTED, DRAFT)
         assert row.status == "rejected"
+        assert sent.redo == "making"
+
+        # The answer comes from a task that continues the finished one, under a new name.
+        await tasks.transition(ALICE, TASK, Transition("done"), None, NOW)
+        later = TaskDraft(
+            uid(966),
+            BOT,
+            "改",
+            {"kind": "user", CONTINUES: str(TASK)},
+            "改",
+            scope_id=NESTED,
+            conversation_id=CHAT,
+        )
+        await tasks.create(ALICE, later, NOW)
+        assert await tasks.start_next(ALICE, BOT, uid(967), NOW, user_limit=9)
+        assert await tasks.claim_run(ALICE, uid(967), NOW, epoch=0)
+        fixed = {**proposal, "name": "先验（改）", "text": TEXT.replace("个场景", "个场景（脚本）")}
+        for n, words in ((968, fixed), (969, {**fixed, "name": "另一份"})):
+            await drafts.propose(
+                ALICE,
+                Candidate(uid(n), NESTED, BOT, uid(967), "research.doc.draft", words, NOW),
+                lease_epoch=0,
+                bot_version=1,
+            )
+        page = await reviews.latest_review(
+            "research_draft", NESTED, uid(968), owner, room, Response()
+        )
+        assert page.council is None and page.redo is not None
+        (answered,) = page.redo.adopted
+        assert (answered.state, answered.after) == ("near", "共 **1,335** 个场景（脚本）。")
+        # Only the first draft after that is the answer.
+        other = await reviews.latest_review(
+            "research_draft", NESTED, uid(969), owner, room, Response()
+        )
+        assert other.redo is None
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             me: tuple[UUID] = (ALICE.user_id,)

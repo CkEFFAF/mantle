@@ -99,11 +99,16 @@ class InMemoryReviewStore:
             if seat.task_id is not None and self.tasks[seat.task_id][0].status not in ENDED:
                 self.finish(seat.task_id, "cancelled", now)
 
-    async def open(self, ctx: TenantContext, council: Council) -> None:
+    async def open(self, ctx: TenantContext, council: Council, seats: Sequence[Seat] = ()) -> None:
         if council.id in self._councils:
             raise ReviewConflict
-        self._save(ctx, council)
-        self.plans.append((council.id, council.version))
+        if council.status == "planning":
+            self._save(ctx, council)
+            self.plans.append((council.id, council.version))
+        else:
+            self._check(ctx, seats)
+            self._save(ctx, council)
+            self._seats[council.id] = tuple(seats)
 
     async def get(self, ctx: TenantContext, council_id: UUID) -> Session:
         return self._session(self._council(ctx, council_id))
@@ -117,6 +122,24 @@ class InMemoryReviewStore:
             if owner == ctx.user_id and (council.kind, council.subject_id) == (kind, subject_id)
         ]
         return self._session(max(rows, key=lambda c: (c.created_at, c.id))) if rows else None
+
+    async def answered(
+        self, ctx: TenantContext, kind: SubjectKind, subject_id: UUID
+    ) -> Session | None:
+        rows = [
+            council
+            for owner, council in self._councils.values()
+            if owner == ctx.user_id and (council.kind, council.redone_id) == (kind, subject_id)
+        ]
+        return self._session(max(rows, key=lambda c: (c.created_at, c.id))) if rows else None
+
+    def arrive(self, ctx: TenantContext, task_id: UUID, subject_id: UUID | None) -> None:
+        """What ``review_returns.arrived`` does for one task."""
+        for owner, council in list(self._councils.values()):
+            if owner == ctx.user_id and council.redo_id == task_id and council.redone_id is None:
+                self._save(
+                    ctx, replace(council, redone_id=subject_id, redo_failed=subject_id is None)
+                )
 
     async def planned(
         self,
@@ -229,6 +252,25 @@ class InMemoryReviewStore:
         self._save(ctx, council)
         self._cancel(council_id, now)
         return self._session(council)
+
+    async def handed(
+        self,
+        ctx: TenantContext,
+        council_id: UUID,
+        task_id: UUID,
+        *,
+        after: UUID | None = None,
+        work: UnitOfWork | None = None,
+    ) -> None:
+        council = self._council(ctx, council_id)
+        if (
+            council.status != "adopted"
+            or council.redone_id is not None
+            or council.redo_id != after
+            or council.redo_failed != (after is not None)
+        ):
+            raise ReviewConflict
+        self._save(ctx, replace(council, redo_id=task_id, redo_failed=False))
 
     async def history(self, ctx: TenantContext, kind: SubjectKind) -> list[JsonObject]:
         rows = [

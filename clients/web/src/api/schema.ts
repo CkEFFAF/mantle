@@ -8860,6 +8860,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/reviews/{council_id}/resend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resend Review
+         * @description The bot failed to make the change: ask for it once more, in the same words.
+         */
+        post: operations["resend_review_v1_reviews__council_id__resend_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/reviews/{council_id}/seats/{seat_id}/retry": {
         parameters: {
             query?: never;
@@ -10507,6 +10527,23 @@ export interface components {
             /** Text */
             text: string;
         };
+        /**
+         * AdoptedReply
+         * @description One thing the owner asked for, and the words that stood and now stand there.
+         */
+        AdoptedReply: {
+            /** After */
+            after: string;
+            /** Asked */
+            asked: string;
+            /** Before */
+            before: string;
+            /** Bot Id */
+            bot_id: string | null;
+            /** Lens */
+            lens: string;
+            state: components["schemas"]["mantle__review__changes__State"];
+        };
         /** AgentInventory */
         AgentInventory: {
             /** Items */
@@ -11748,6 +11785,13 @@ export interface components {
              */
             new: string;
         };
+        /** ChangeReply */
+        ChangeReply: {
+            /** After */
+            after: string;
+            /** Before */
+            before: string;
+        };
         /** Channel */
         Channel: {
             /** Enabled */
@@ -12398,6 +12442,7 @@ export interface components {
             /** Author */
             author: string | null;
             figure: components["schemas"]["JsonObject-Output"] | null;
+            place: components["schemas"]["PlaceReply"] | null;
             /** Text */
             text: string;
             /** Title */
@@ -12516,6 +12561,11 @@ export interface components {
         };
         /** CouncilConvene */
         CouncilConvene: {
+            /**
+             * Changes Only
+             * @default false
+             */
+            changes_only: boolean;
             kind: components["schemas"]["CouncilSubject"];
             /**
              * Note
@@ -12537,6 +12587,7 @@ export interface components {
             council: components["schemas"]["CouncilReply"] | null;
             /** Lenses */
             lenses: components["schemas"]["LensReply"][];
+            redo: components["schemas"]["mantle__gateway__routes__reviews__RedoReply"] | null;
         };
         /** CouncilReplan */
         CouncilReplan: {
@@ -12552,6 +12603,8 @@ export interface components {
         CouncilReply: {
             /** Adopted */
             adopted: number;
+            /** Changes Only */
+            changes_only: boolean;
             /**
              * Created At
              * Format: date-time
@@ -12569,6 +12622,10 @@ export interface components {
             note: string;
             /** Plan Failed */
             plan_failed: boolean;
+            /** Redo */
+            redo: ("making" | "failed" | "done") | null;
+            /** Redone */
+            redone: string | null;
             /** Scope */
             scope: string;
             /** Seats */
@@ -17869,7 +17926,7 @@ export interface components {
             updated_at: string;
         };
         /** @enum {string} */
-        NoticeKind: "task.waiting" | "task.failed" | "task.done" | "message.question" | "approval.requested" | "memory.question" | "trigger.disabled" | "workflow.notice" | "research.notice" | "connector.tools_changed" | "learning.exam.due" | "review.done" | "learning.plan.ready" | "digest.ready";
+        NoticeKind: "task.waiting" | "task.failed" | "task.done" | "message.question" | "approval.requested" | "memory.question" | "trigger.disabled" | "workflow.notice" | "research.notice" | "connector.tools_changed" | "learning.exam.due" | "review.done" | "review.redone" | "review.redo_failed" | "learning.plan.ready" | "digest.ready";
         /** NoticeReply */
         NoticeReply: {
             /**
@@ -18668,6 +18725,24 @@ export interface components {
             ref: components["schemas"]["RefReply"];
         };
         /**
+         * PlaceReply
+         * @description Where a section stands in its book.
+         */
+        PlaceReply: {
+            /**
+             * Book Id
+             * Format: uuid
+             */
+            book_id: string;
+            /** Chapter */
+            chapter: number;
+            /**
+             * Space Id
+             * Format: uuid
+             */
+            space_id: string;
+        };
+        /**
          * Placement
          * @description Where a bot works: the preferred device, and the only devices it may use (none: all).
          */
@@ -19386,14 +19461,6 @@ export interface components {
         Redo: {
             /** Note */
             note: string;
-        };
-        /** RedoReply */
-        RedoReply: {
-            /**
-             * Task Id
-             * Format: uuid
-             */
-            task_id: string;
         };
         RefId: string;
         /** RefReply */
@@ -23124,6 +23191,14 @@ export interface components {
              */
             sub_idx: number;
         };
+        /** RedoReply */
+        mantle__gateway__routes__learning_exams__RedoReply: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+        };
         /** SessionReply */
         mantle__gateway__routes__learning_exams__SessionReply: {
             /** Book Id */
@@ -23348,6 +23423,14 @@ export interface components {
             reason: string;
             /** Version */
             version: number;
+        };
+        /** RedoReply */
+        mantle__gateway__routes__learning_visuals__RedoReply: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
         };
         /** SessionReply */
         mantle__gateway__routes__login__SessionReply: {
@@ -24036,6 +24119,27 @@ export interface components {
             /** Variant Id */
             variant_id: string | null;
         };
+        /**
+         * RedoReply
+         * @description This version against the one the adopted opinions were about. It compares words, no more.
+         */
+        mantle__gateway__routes__reviews__RedoReply: {
+            /** Adopted */
+            adopted: components["schemas"]["AdoptedReply"][];
+            /** Changes */
+            changes: number;
+            /**
+             * Council Id
+             * Format: uuid
+             */
+            council_id: string;
+            /** More */
+            more: number;
+            /** Others */
+            others: components["schemas"]["ChangeReply"][];
+            /** Suggested */
+            suggested: boolean;
+        };
         /** RunReply */
         mantle__gateway__routes__tasks__RunReply: {
             /** Attempt */
@@ -24330,6 +24434,8 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** @enum {string} */
+        mantle__review__changes__State: "changed" | "removed" | "near" | "same" | "own";
         /** @enum {string} */
         mantle__substrate__actions_protocol__ActorKind: "user" | "bot" | "writer" | "sdk" | "rule" | "system";
         /** @enum {string} */
@@ -48018,7 +48124,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RedoReply"];
+                    "application/json": components["schemas"]["mantle__gateway__routes__learning_exams__RedoReply"];
                 };
             };
             /** @description Authentication required */
@@ -50523,7 +50629,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RedoReply"];
+                    "application/json": components["schemas"]["mantle__gateway__routes__learning_visuals__RedoReply"];
                 };
             };
             /** @description Authentication required */
@@ -69784,6 +69890,82 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    resend_review_v1_reviews__council_id__resend_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                council_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CouncilReply"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

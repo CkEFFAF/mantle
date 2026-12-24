@@ -186,3 +186,25 @@ async def test_a_part_done_for_another_bot_is_not_announced(made, status, announ
     )
     assert found is announced
     assert bool(store.items) is announced
+
+
+@pytest.mark.parametrize(
+    ("status", "kind", "priority"),
+    [("done", "review.redone", "normal"), ("failed", "review.redo_failed", "high")],
+)
+async def test_what_became_of_returned_work_leads_to_its_council(status, kind, priority):
+    clock, council = FakeClock(), UUID(int=8)
+    store = InMemoryInboxStore(InMemoryEventLog(clock))
+    payload = {"source": "redone", "target": str(UUID(int=7)), "status": status}
+    job = SimpleNamespace(
+        id=1,
+        kind=DELIVER,
+        owner_id=USER.user_id,
+        payload=payload | {"review": str(council)},
+    )
+    nothing = SimpleNamespace()
+    assert await Attention(store, clock, UUID7Source(clock)).consume(
+        USER, job, tasks=nothing, bots=nothing, conversations=nothing, access=nothing
+    )
+    (notice,) = store.items.values()
+    assert (notice.kind, notice.priority, notice.source.review_id) == (kind, priority, council)

@@ -65,6 +65,25 @@ class World:
         await duties.claim(ALICE, uid(n), uid(900), now)
         await duties.finish(ALICE, uid(n), uid(900), status, output, now)
 
+    async def redone(self, n: int, subject: UUID | None) -> None:
+        """The duty that makes the change ends, with a new version or without one."""
+        if self.db is None:
+            assert isinstance(self.store, InMemoryReviewStore)
+            return self.store.arrive(ALICE, uid(n), subject)
+        await self.finish(
+            n,
+            "done" if subject else "failed",
+            {"draft_id": str(subject)} if subject else None,
+            NOW,
+        )
+
+    async def change(self, n: int) -> None:
+        if self.db is not None:
+            again = DutyTask(uid(n), BOT, "learning.visual", {"space_id": str(uid(80))}, {}, NOW)
+            duties = PostgresDutyStore(self.db)
+            await duties.assign(ALICE, "learning.visual", BOT, NOW)
+            await duties.create(ALICE, again)
+
     async def claim(self, n: int) -> None:
         if self.db is None:
             assert isinstance(self.store, InMemoryReviewStore)
@@ -259,3 +278,40 @@ async def test_kept_viewpoints(world: World) -> None:
     await store.forget(ALICE, uid(100))
     with pytest.raises(ReviewNotFound):
         await store.forget(ALICE, uid(100))
+
+
+async def test_the_new_version_finds_the_opinions_it_answers(world: World) -> None:
+    version, store = await reviewing(world), world.store
+    kind, new = "research_draft", uid(70)
+    with pytest.raises(ReviewConflict):  # Nothing was adopted.
+        await store.handed(ALICE, uid(1), uid(31))
+    await store.adopt(ALICE, uid(1), version, {"picks": [], "own": ["改"]}, NOW)
+    for n in (31, 32, 33):
+        await world.change(n)
+    await store.handed(ALICE, uid(1), uid(31))
+    with pytest.raises(ReviewConflict):  # Being made already.
+        await store.handed(ALICE, uid(1), uid(32))
+    with pytest.raises((ReviewConflict, ReviewNotFound)):
+        await store.handed(BOB, uid(1), uid(32), after=uid(31))
+    await world.redone(31, None)
+    failed = (await store.get(ALICE, uid(1))).council
+    assert (failed.redo_failed, failed.redone_id) == (True, None)
+    with pytest.raises(ReviewConflict):
+        await store.handed(ALICE, uid(1), uid(32), after=uid(33))
+    await store.handed(ALICE, uid(1), uid(32), after=uid(31))
+    with pytest.raises(ReviewConflict):  # A second click.
+        await store.handed(ALICE, uid(1), uid(33), after=uid(31))
+    assert await store.answered(ALICE, kind, new) is None
+    await world.redone(32, new)
+    found = await store.answered(ALICE, kind, new)
+    assert found is not None and found.council.id == uid(1) and not found.council.redo_failed
+    assert await store.answered(BOB, kind, new) is None
+    assert await store.answered(ALICE, "learning_visual", new) is None
+    # The next council brings its viewpoints along, so none are proposed.
+    after = replace(council(5), subject_id=new, status="ready", previous_id=uid(1))
+    await store.open(ALICE, after, [seat(41), seat(42, OTHER)])
+    opened = await store.latest(ALICE, kind, new)
+    assert opened is not None and opened.council == after
+    assert [(s.id, s.task_id) for s in opened.seats] == [(uid(41), None), (uid(42), None)]
+    with pytest.raises(ReviewNotFound):
+        await store.open(ALICE, replace(after, id=uid(6), subject_id=uid(71)), [seat(43, FOREIGN)])

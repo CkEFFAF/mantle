@@ -17,7 +17,9 @@ from .duties_protocol import (
     DIAGNOSIS_WINDOW,
     DUTY_RUN,
     PLAN,
+    REDOES,
     REMIND,
+    REWRITE,
     DutyConflict,
     DutyNotFound,
     DutyResult,
@@ -40,6 +42,7 @@ from .jobs_protocol import JobDraft, Lane
 from .protocol import UnitOfWork
 from .registry import tenant_query
 from .research_changes import ResearchChanges
+from .review_returns import arrived
 
 _INSERT = """
     INSERT INTO public.bot_duties(owner_kind,owner_id,duty,bot_id,updated_at)
@@ -105,6 +108,14 @@ _SAVE = """
 
 def _json(value: object) -> JsonObject:
     return cast(JsonObject, json.loads(value) if isinstance(value, str) else value)
+
+
+def made_of(task: DutyTask) -> UUID | None:
+    """The content a finished duty changed or made. A rewrite only suggests, for the same section."""
+    if task.status != "done" or task.output is None:
+        return None
+    key = task.subject.get("section_id") if task.duty == REWRITE else task.output.get("draft_id")
+    return UUID(str(key)) if key else None
 
 
 async def _read(
@@ -391,6 +402,8 @@ class PostgresDutyStore(ResearchChanges):
                     "research.reminder.changed",
                     UUID(str(task.subject["reminder_id"])),
                 )
+            if task.duty in REDOES and status in ("done", "failed"):
+                await arrived(self._db, unit, task_id, made_of(saved), now)
             if task.duty == PLAN and status in ("done", "failed"):
                 await schedule_notice(self._db, unit, now, "plan", task_id)
             return saved

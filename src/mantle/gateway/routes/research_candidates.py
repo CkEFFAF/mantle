@@ -136,12 +136,12 @@ async def return_candidate(
             stores, service, principal, body.scope, candidate_id, body.version, body.note
         )
         async with stores.database.unit_of_work(tenant) as work:
-            summary = await send(work)
+            summary, _ = await send(work)
         request.app.state.supervision_wake.set()
         return summary
 
 
-type SendDraft = Callable[[DatabaseUnitOfWork], Awaitable[Summary]]
+type SendDraft = Callable[[DatabaseUnitOfWork], Awaitable[tuple[Summary, UUID]]]
 
 
 async def draft_return(
@@ -154,7 +154,7 @@ async def draft_return(
     note: str,
 ) -> SendDraft:
     """Everything is read and checked first. The result sends it within the caller's transaction,
-    and the caller wakes the supervisor once that has committed."""
+    names the task it belongs to, and the caller wakes the supervisor once that has committed."""
     detail = await service.get(principal, scope, candidate_id)
     if not isinstance(detail, Detail) or detail.status != "pending" or detail.version != version:
         raise CandidateConflict
@@ -183,7 +183,7 @@ async def draft_return(
     content, text = validate_content(blocks, allowed=USER_BLOCKS)
     trust, provenance = principal.content_source()
 
-    async def send(work: DatabaseUnitOfWork) -> Summary:
+    async def send(work: DatabaseUnitOfWork) -> tuple[Summary, UUID]:
         now = stores.clock.now()
         summary = await service.decide(
             principal, scope, candidate_id, "rejected", version, work=work
@@ -209,7 +209,7 @@ async def draft_return(
         await stores.jobs.enqueue(
             route_job(tenant, conversation_id, message.id, now), now, work=work
         )
-        return summary
+        return summary, task_id
 
     return send
 

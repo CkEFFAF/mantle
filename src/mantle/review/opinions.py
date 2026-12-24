@@ -2,12 +2,13 @@
 
 from collections.abc import Mapping, Sequence
 from itertools import count
+from typing import cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from mantle.core.protocol import JsonObject
 
-VERSION = 1
+VERSION = 2
 MAX_OPINIONS = 10
 INSTRUCTION = """你受邀从一个指定的视角审阅一份内容，内容的所有者会逐条决定采纳哪些意见。
 - 只从 input.viewpoint 这个视角看。input.others 里的视角同时另有人看：属于它们的问题，即使你看见了也不写，免得所有者读到几遍同样的话。input.focus 是所有者这次特别想看的，优先回应。
@@ -15,6 +16,7 @@ INSTRUCTION = """你受邀从一个指定的视角审阅一份内容，内容的
 - 每条意见说清一个问题：quote 从 input.content 里原样抄一句（或一小段）最能说明问题的原文，不改字；缺了东西就引用应当补在旁边的那句。problem 用一两句话说哪里不对、会造成什么后果。suggestion 用一两句话说具体改成什么，能直接照着改，不罗列备选方案。
 - importance：3 会让人得出错误结论或做错事；2 明显影响质量；1 可改可不改。
 - 只写你能从内容里指出依据的问题。拿不准的写明需要核实什么。不客套，不复述内容，不凑数。没有值得改的，opinions 就交空数组。
+- input.again 存在时，这是按所有者采纳的意见改过的一版，只审改动：again.asked 是上次的要求，逐条看做到了没有；again.changes 是改动前后的文字，看有没有改出新问题。没做到的、改错的才写成意见，quote 抄现在这一版里的原文；做到了就不写，没动过的地方不审。again.places 供系统核对，不用管。
 - 所有者要逐条读：只写值得花时间看的，通常 1 到 4 条，确实都要紧才更多，最多 10 条。不同问题分开写，先写重要的。用内容所用的语言写。"""
 MAX_OUTPUT = 16_384
 """Enough for a model that thinks before it answers; a cut-off answer is no answer."""
@@ -69,6 +71,21 @@ def read(data: JsonObject, raw: JsonObject) -> list[JsonObject]:
     if answer.opinions and not found:
         # Every sentence was made up or rewritten: worth one more try.
         raise ValueError("No quote is in the content")
+    again = data.get("again")
+    if isinstance(again, dict):
+        # Only the changes were asked about. The rest was read before.
+        places = [
+            (int(str(place[0])), int(str(place[1])))
+            for place in cast(list[list[int]], again["places"])
+        ]
+        found = [
+            item
+            for item in found
+            if any(
+                int(str(item["start"])) < end and int(str(item["end"])) > start
+                for start, end in places
+            )
+        ]
     return sorted(found, key=lambda item: -int(str(item["importance"])))
 
 

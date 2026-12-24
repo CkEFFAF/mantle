@@ -1140,6 +1140,52 @@
         "title": "AdditionReply",
         "type": "object"
       },
+      "AdoptedReply": {
+        "description": "One thing the owner asked for, and the words that stood and now stand there.",
+        "properties": {
+          "after": {
+            "title": "After",
+            "type": "string"
+          },
+          "asked": {
+            "title": "Asked",
+            "type": "string"
+          },
+          "before": {
+            "title": "Before",
+            "type": "string"
+          },
+          "bot_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot Id"
+          },
+          "lens": {
+            "title": "Lens",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/mantle__review__changes__State"
+          }
+        },
+        "required": [
+          "bot_id",
+          "lens",
+          "asked",
+          "state",
+          "before",
+          "after"
+        ],
+        "title": "AdoptedReply",
+        "type": "object"
+      },
       "AgentInventory": {
         "properties": {
           "items": {
@@ -4851,6 +4897,24 @@
         "title": "ChangePassword",
         "type": "object"
       },
+      "ChangeReply": {
+        "properties": {
+          "after": {
+            "title": "After",
+            "type": "string"
+          },
+          "before": {
+            "title": "Before",
+            "type": "string"
+          }
+        },
+        "required": [
+          "before",
+          "after"
+        ],
+        "title": "ChangeReply",
+        "type": "object"
+      },
       "Channel": {
         "additionalProperties": false,
         "properties": {
@@ -6795,6 +6859,16 @@
               }
             ]
           },
+          "place": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlaceReply"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "text": {
             "title": "Text",
             "type": "string"
@@ -6813,7 +6887,8 @@
           "version",
           "text",
           "author",
-          "figure"
+          "figure",
+          "place"
         ],
         "title": "ContentReply",
         "type": "object"
@@ -7145,6 +7220,11 @@
       "CouncilConvene": {
         "additionalProperties": false,
         "properties": {
+          "changes_only": {
+            "default": false,
+            "title": "Changes Only",
+            "type": "boolean"
+          },
           "kind": {
             "$ref": "#/components/schemas/CouncilSubject"
           },
@@ -7199,10 +7279,21 @@
             },
             "title": "Lenses",
             "type": "array"
+          },
+          "redo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/mantle__gateway__routes__reviews__RedoReply"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "council",
+          "redo",
           "lenses"
         ],
         "title": "CouncilPage",
@@ -7236,6 +7327,10 @@
             "title": "Adopted",
             "type": "integer"
           },
+          "changes_only": {
+            "title": "Changes Only",
+            "type": "boolean"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -7260,6 +7355,34 @@
           "plan_failed": {
             "title": "Plan Failed",
             "type": "boolean"
+          },
+          "redo": {
+            "anyOf": [
+              {
+                "enum": [
+                  "making",
+                  "failed",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Redo"
+          },
+          "redone": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Redone"
           },
           "scope": {
             "title": "Scope",
@@ -7326,7 +7449,10 @@
           "updated_at",
           "seats",
           "adopted",
-          "writer"
+          "writer",
+          "changes_only",
+          "redone",
+          "redo"
         ],
         "title": "CouncilReply",
         "type": "object"
@@ -22227,6 +22353,8 @@
           "connector.tools_changed",
           "learning.exam.due",
           "review.done",
+          "review.redone",
+          "review.redo_failed",
           "learning.plan.ready",
           "digest.ready"
         ],
@@ -24743,6 +24871,32 @@
         "title": "PinReply",
         "type": "object"
       },
+      "PlaceReply": {
+        "description": "Where a section stands in its book.",
+        "properties": {
+          "book_id": {
+            "format": "uuid",
+            "title": "Book Id",
+            "type": "string"
+          },
+          "chapter": {
+            "title": "Chapter",
+            "type": "integer"
+          },
+          "space_id": {
+            "format": "uuid",
+            "title": "Space Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "book_id",
+          "space_id",
+          "chapter"
+        ],
+        "title": "PlaceReply",
+        "type": "object"
+      },
       "Placement": {
         "additionalProperties": false,
         "description": "Where a bot works: the preferred device, and the only devices it may use (none: all).",
@@ -26721,21 +26875,6 @@
           "note"
         ],
         "title": "Redo",
-        "type": "object"
-      },
-      "RedoReply": {
-        "additionalProperties": false,
-        "properties": {
-          "task_id": {
-            "format": "uuid",
-            "title": "Task Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "task_id"
-        ],
-        "title": "RedoReply",
         "type": "object"
       },
       "RefId": {
@@ -37712,6 +37851,21 @@
         "title": "AnswerBody",
         "type": "object"
       },
+      "mantle__gateway__routes__learning_exams__RedoReply": {
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "format": "uuid",
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "title": "RedoReply",
+        "type": "object"
+      },
       "mantle__gateway__routes__learning_exams__SessionReply": {
         "additionalProperties": false,
         "properties": {
@@ -38333,6 +38487,21 @@
           "action"
         ],
         "title": "DecideBody",
+        "type": "object"
+      },
+      "mantle__gateway__routes__learning_visuals__RedoReply": {
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "format": "uuid",
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "title": "RedoReply",
         "type": "object"
       },
       "mantle__gateway__routes__login__SessionReply": {
@@ -40459,6 +40628,52 @@
         "title": "RunReply",
         "type": "object"
       },
+      "mantle__gateway__routes__reviews__RedoReply": {
+        "description": "This version against the one the adopted opinions were about. It compares words, no more.",
+        "properties": {
+          "adopted": {
+            "items": {
+              "$ref": "#/components/schemas/AdoptedReply"
+            },
+            "title": "Adopted",
+            "type": "array"
+          },
+          "changes": {
+            "title": "Changes",
+            "type": "integer"
+          },
+          "council_id": {
+            "format": "uuid",
+            "title": "Council Id",
+            "type": "string"
+          },
+          "more": {
+            "title": "More",
+            "type": "integer"
+          },
+          "others": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeReply"
+            },
+            "title": "Others",
+            "type": "array"
+          },
+          "suggested": {
+            "title": "Suggested",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "council_id",
+          "suggested",
+          "adopted",
+          "others",
+          "more",
+          "changes"
+        ],
+        "title": "RedoReply",
+        "type": "object"
+      },
       "mantle__gateway__routes__tasks__RunReply": {
         "properties": {
           "attempt": {
@@ -41185,6 +41400,16 @@
         ],
         "title": "Summary",
         "type": "object"
+      },
+      "mantle__review__changes__State": {
+        "enum": [
+          "changed",
+          "removed",
+          "near",
+          "same",
+          "own"
+        ],
+        "type": "string"
       },
       "mantle__substrate__actions_protocol__ActorKind": {
         "enum": [
@@ -72196,7 +72421,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RedoReply"
+                  "$ref": "#/components/schemas/mantle__gateway__routes__learning_exams__RedoReply"
                 }
               }
             },
@@ -75481,7 +75706,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RedoReply"
+                  "$ref": "#/components/schemas/mantle__gateway__routes__learning_visuals__RedoReply"
                 }
               }
             },
@@ -101016,6 +101241,101 @@
           }
         },
         "summary": "Replan Review",
+        "tags": [
+          "reviews"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/reviews/{council_id}/resend": {
+      "post": {
+        "description": "The bot failed to make the change: ask for it once more, in the same words.",
+        "operationId": "resend_review_v1_reviews__council_id__resend_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "council_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Council Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CouncilReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          }
+        },
+        "summary": "Resend Review",
         "tags": [
           "reviews"
         ],

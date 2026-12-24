@@ -60,6 +60,13 @@ class Council:
     plan_failed: bool = False
     adopted: JsonObject | None = field(default=None, repr=False)
     version: int = 1
+    previous_id: UUID | None = None
+    """The council whose adopted opinions led to this version: only what changed is read."""
+    redo_id: UUID | None = None
+    """The task that got the adopted opinions."""
+    redone_id: UUID | None = None
+    """The content that came back."""
+    redo_failed: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -150,8 +157,9 @@ def check_seats(seats: Sequence[Seat], tasks: Sequence[DutyTask]) -> None:
 
 
 class ReviewStore(Protocol):
-    async def open(self, ctx: TenantContext, council: Council) -> None:
-        """Also queues the proposal of viewpoints. ``ReviewConflict``: one is already open."""
+    async def open(self, ctx: TenantContext, council: Council, seats: Sequence[Seat] = ()) -> None:
+        """Queues the proposal of viewpoints, unless it is ``ready`` and brings its seats.
+        ``ReviewConflict``: one is already open."""
         ...
 
     async def get(self, ctx: TenantContext, council_id: UUID) -> Session: ...
@@ -159,6 +167,12 @@ class ReviewStore(Protocol):
     async def latest(
         self, ctx: TenantContext, kind: SubjectKind, subject_id: UUID
     ) -> Session | None: ...
+
+    async def answered(
+        self, ctx: TenantContext, kind: SubjectKind, subject_id: UUID
+    ) -> Session | None:
+        """The latest council whose adopted opinions this content is the answer to."""
+        ...
 
     async def planned(
         self,
@@ -216,6 +230,18 @@ class ReviewStore(Protocol):
         work: UnitOfWork | None = None,
     ) -> Session:
         """Seats that are still reading are stopped."""
+        ...
+
+    async def handed(
+        self,
+        ctx: TenantContext,
+        council_id: UUID,
+        task_id: UUID,
+        *,
+        after: UUID | None = None,
+        work: UnitOfWork | None = None,
+    ) -> None:
+        """Who makes the change. ``after``: the failed task this one takes over from."""
         ...
 
     async def history(self, ctx: TenantContext, kind: SubjectKind) -> list[JsonObject]:

@@ -90,6 +90,12 @@ export function mountNotices({ LIVE, S, WS, BOT, API, esc, ic, av, uiState, toas
         // Seen already when the council is on the screen.
         items.push({...item,by:'g',ws:S.ws,title:'审议院审完了',body:'各个视角的意见都在，勾选你同意的，退回修改。',review:n.source?.review_id,
           done:[LIVE.council?.(),LIVE.learningCouncil?.()].includes(n.source?.review_id) && !document.hidden,acts:[['看意见','primary',''],['知道了','','已标为已读']]});
+      } else if (n.kind==='review.redone') {
+        items.push({...item,by:'g',ws:S.ws,title:'退回的内容改好了',body:'看看采纳的意见改了没有，也可以只让 Bot 审改动。',review:n.source?.review_id,
+          acts:[['看改动','primary',''],['知道了','','已标为已读']]});
+      } else if (n.kind==='review.redo_failed') {
+        items.push({...item,by:'g',ws:S.ws,title:'退回的内容没有改成',body:'负责修改的 Bot 没有完成。采纳的意见都还在，可以原样再退一次。',resend:n.source?.review_id,
+          acts:[['再退一次','primary',''],['知道了','','已标为已读']]});
       } else if (n.kind==='learning.plan.ready') {
         items.push({...item,by:'g',ws:'learning',title:'学习方案有结果了',body:'看看来源和大纲，去掉不要的，再决定是否采用。',plan:n.source?.task_id,
           acts:[['看方案','primary',''],['知道了','','已标为已读']]});
@@ -116,10 +122,14 @@ export function mountNotices({ LIVE, S, WS, BOT, API, esc, ic, av, uiState, toas
     return items.filter(n=>!read.includes(n.real));
   }
   async function reviewGo(id) {
-    try { const c = await API.get('/v1/reviews/'+id); c.kind==='research_draft' ? await openDraft(c.scope,c.subject_id,'council') : (await import('/studio/learning-council.js?v=__LEARN_COUNCIL_TAG__')).mountLearningCouncil({ LIVE, API, av, esc, ic, uiState, toast }).open({ kind: c.kind, id: c.subject_id }) } catch { toast('没有打开，请重试') }
+    try { const c = await API.get('/v1/reviews/'+id), at = c.redone || c.subject_id; c.kind==='research_draft' ? await openDraft(c.scope,at,'council') : (await import('/studio/learning-council.js?v=__LEARN_COUNCIL_TAG__')).mountLearningCouncil({ LIVE, API, av, esc, ic, uiState, toast }).open({ kind: c.kind, id: at }) } catch { toast('没有打开，请重试') }
+  }
+  async function resend(id) {
+    try { await API.post('/v1/reviews/'+id+'/resend'); toast('又退回去了，改好会通知你') }
+    catch (e) { toast(e.status===409 ? '这份内容后来变了，请重新审一次' : '没有成功，请稍后重试') }
   }
   async function planGo(id) {
     try { await (await import('/studio/learning-plan.js?v=__PLAN_TAG__')).mountPlan({ LIVE, API, esc, ic, toast }).show(id) } catch { toast('没有打开，请重试') }
   }
-  return { plan: planGo, html: pendHtml, items: noticeItems, go: noticeGo, task: taskGo, review: reviewGo };
+  return { resend, plan: planGo, html: pendHtml, items: noticeItems, go: noticeGo, task: taskGo, review: reviewGo };
 }

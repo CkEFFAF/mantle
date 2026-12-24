@@ -21,7 +21,7 @@ const contents = {
   learning_visual: { id: visual.id, title: visual.title, version: 3, text: '# 一趟冒泡\n\n## 要记住的\n\n大的往后走\n\n## 画面数据\n\n```json\n{"id": "x", "type": "box", "text": "box"}\n```', figure: { id: visual.id, title: visual.title, spec: visual.spec, explanation: visual.explanation } },
   learning_question: { id: question.id, title: question.body.q, version: 1, text: '# 单选题\n\n**单选** 比较哪两个？\n\n- A. 相邻的\n- B. 两头的\n\n## 标准答案\n\nA. 相邻的' },
 }
-let serial = 800, councils = {}, notices = [], writer = bots[0].id, gone = false
+let serial = 800, councils = {}, notices = [], writer = bots[0].id, gone = false, redo = null
 const convene = body => councils[body.kind] = { id: id(serial++), kind: body.kind, scope, subject_id: body.subject_id, subject_version: body.version, current: true, title: contents[body.kind].title, note: body.note, status: 'planning', plan_failed: false, version: 1, created_at: at(0), updated_at: at(1), seats: [], adopted: 0, writer }
 const opinion = (index, kind, quote, suggestion) => { const start = contents[kind].text.indexOf(quote); assert.ok(start >= 0); return { index, quote, start, end: start + quote.length, problem: '说得不准', suggestion, importance: 3, place: index } }
 const fixtures = { '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '/v1/me': { username: 'alice' }, '/v1/bots': bots, '/v1/scopes': { items: [], next_cursor: null }, '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': { 'learning.questions': bots[0].id },
@@ -53,15 +53,16 @@ try {
     if (path === '/v1/reviews/content') {
       const { id: key, ...content } = contents[q.get('kind')]
       assert.deepEqual([q.get('scope'), q.get('subject_id')], [scope, key])
-      return gone ? reply({ error: { code: 'state_conflict' } }, 409) : reply({ author: bots[0].id, figure: null, ...content })
+      return gone ? reply({ error: { code: 'state_conflict' } }, 409) : reply({ author: bots[0].id, figure: null, place: q.get('kind') === 'learning_section' ? { book_id: 'book', space_id: 'alpha', chapter: 0 } : null, ...content })
     }
     if (verb !== 'GET') writes.push({ verb, path, body })
     const [, , kind, key, part] = path.split('/')
     if (kind === 'reviews') {
-      if (!key) return verb === 'GET' ? reply({ council: councils[q.get('kind')] || null, lenses: [] }) : reply(convene(body), 201)
+      if (!key) return verb === 'GET' ? reply({ council: councils[q.get('kind')] || null, redo, lenses: [] }) : reply(Object.assign(convene(body), body.changes_only ? { status: 'ready', changes_only: true, seats: [{ id: id(860), lens: '说法准不准', looks_at: '结论', why: '', bot_id: bots[1].id, status: null, started_at: null, ended_at: null, opinions: [] }] } : {}), 201)
       const council = Object.values(councils).find(c => c.id === key)
       if (part === 'stop') Object.assign(council, { status: 'stopped', version: council.version + 1 })
       if (part === 'start') Object.assign(council, { status: 'reviewing', version: council.version + 1, seats: body.seats.map((s, i) => ({ ...s, id: id(900 + i), status: 'running', started_at: at(65), ended_at: null, opinions: [] })) })
+      if (part === 'resend') return reply({ ...council, redo: 'making' })
       if (part === 'adopt') Object.assign(council, { status: 'adopted', adopted: body.picks.length + body.own.length })
       return reply(council)
     }
@@ -99,7 +100,7 @@ try {
   assert.equal(await review('learning_section', '大的往后走', '写成“大的换到后面”'), '大的往后走')
   assert.equal(await win('讲义').locator('.kbmd img').count(), 0)
   await hall.locator('.rvo input').check()
-  assert.match(await hall.locator('.rvf').innerText(), /勾选的会发给讲解员，改好后在原文里逐段给你看，留不留由你定。/)
+  assert.match(await hall.locator('.rvf').innerText(), /勾选的会发给讲解员，改好后通知你，在原文里逐段看，留不留由你定。/)
   await shot('section')
   // The text changed while the window was closed: old opinions stay readable, the new version can be asked about.
   await win('讲义').getByRole('button', { name: '关闭' }).click()
@@ -173,6 +174,65 @@ try {
   gone = true
   await ask()
   await win('题目').getByText('这份题目已经处理过或不在了，不用再审。').waitFor()
+  gone = false
+  await page.keyboard.press('Escape')
+
+  // It came back changed: the notice leads to what became of each opinion, before anyone reads it again.
+  const notify = async (kind, button) => {
+    notices = [{ id: id(serial++), kind, title: 'x', body: '', priority: 'normal', source: { review_id: councils.learning_section.id }, read_at: null, delivered: { in_app: true }, created_at: at(1), updated_at: at(1) }]
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    if (!await page.locator('#xmWin').isVisible()) {
+      if (!await page.locator('#xm [data-w="note"]').isVisible()) await page.locator('.xm-face').click()
+      await page.locator('#xm [data-w="note"]').click()
+    }
+    await page.locator('#xmWin').getByRole('button', { name: button }).click()
+  }
+  Object.assign(convene({ kind: 'learning_section', subject_id: section.id, version: 4, note: '' }), { status: 'adopted', adopted: 3, current: false, redo: 'done', redone: section.id })
+  const row = (state, asked, before, after, lens = '说法准不准') => ({ bot_id: lens ? bots[1].id : null, lens, asked, state, before, after })
+  redo = { council_id: councils.learning_section.id, suggested: true, changes: 2, more: 0, others: [{ before: '原来的一句。', after: '' }],
+    adopted: [row('changed', '写成“大的换到后面”', '大的往后走', '大的换到后面 <img src=x onerror=alert(1)>'), row('same', '说明从哪一头开始', '相邻的两个比较。', ''), row('own', '举个例子', '', '', '')] }
+  await notify('review.redone', '看改动')
+  await hall.getByText('上次采纳的 3 条，改了没有').waitFor()
+  assert.deepEqual(await hall.locator('.rvl').allInnerTexts(), ['原句改了', '这里没动', '没有对应的原句'])
+  assert.match(await hall.locator('.rvtell').innerText(), /先按全部留下来比/)
+  await hall.getByText('没有点名却改了的 1 处').waitFor()
+  assert.equal(await hall.locator('img').count(), 0)
+  assert.equal(await hall.getByRole('button', { name: '只审改动' }).count(), 0)
+  assert.equal(writes.filter(w => w.path === '/v1/reviews' && w.body.version === 4 && !w.body.note).length, 0)
+  await hall.locator('[data-key="a1"]').click()
+  assert.equal(await page.evaluate(() => [...CSS.highlights.get('rv-on')].map(String).join()), '相邻的两个比较。')
+  await shot('versus')
+  // Undecided suggestions are decided in the text itself, from any workspace.
+  await hall.getByRole('button', { name: '去原文决定' }).click()
+  await page.locator('.bsh').getByRole('button', { name: '审议院' }).waitFor()
+  assert.equal(await win('讲义').count(), 0)
+
+  // Kept: only the changes are read, by the Bot that asked for them.
+  redo.suggested = false
+  await page.locator('.bsh').getByRole('button', { name: '审议院' }).click()
+  await hall.getByText('有 1 条指的地方完全没动。').waitFor()
+  await page.setViewportSize({ width: 390, height: 800 })
+  assert.deepEqual(await win('讲义').evaluate(el => ['.kbwb', '.rvb', '.rvf'].map(x => { const n = el.querySelector(x); return n.scrollWidth <= n.clientWidth && n.clientHeight > 40 })), [true, true, true])
+  await shot('versus-phone')
+  await page.setViewportSize({ width: 1500, height: 900 })
+  await hall.getByRole('button', { name: '只审改动', exact: true }).click()
+  await hall.getByRole('heading', { name: '只审改动' }).waitFor()
+  assert.deepEqual(writes.at(-1).body, { kind: 'learning_section', scope, subject_id: section.id, version: 4, note: '', changes_only: true })
+  assert.equal(await hall.getByLabel('视角', { exact: true }).inputValue(), '说法准不准')
+  await shot('changes')
+  await hall.getByRole('button', { name: '看上次的意见改了没有' }).click()
+  await hall.getByRole('button', { name: '看这次的意见' }).click()
+  await hall.getByRole('button', { name: '开始审议', exact: true }).click()
+  await hall.getByRole('button', { name: '停止' }).waitFor()
+  Object.assign(councils.learning_section.seats[0], { status: 'done', ended_at: at(0) })
+  Object.assign(councils.learning_section, { status: 'done', version: 9 })
+  await hall.getByText('审完了：要求都做到了，改动也没有带来新问题。').waitFor()
+  await page.keyboard.press('Escape')
+
+  // The Bot could not do it: one click asks again in the same words.
+  await notify('review.redo_failed', '再退一次')
+  await page.getByText('又退回去了，改好会通知你').first().waitFor()
+  assert.equal(writes.at(-1).path, `/v1/reviews/${councils.learning_section.id}/resend`)
   assert.deepEqual(errors, [])
   console.log('learning council: ok')
 } finally { await browser.close() }

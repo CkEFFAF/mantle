@@ -1,5 +1,6 @@
 """Only the owner's browser convenes a council, starts it and adopts from it (0018)."""
 
+from datetime import timedelta
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -16,7 +17,7 @@ from mantle.substrate.reviews_protocol import Council, ReviewConflict, ReviewNot
 from tests.unit.test_research_routes import api as api
 from tests.unit.test_research_services import ME, OTHER, SCOPE
 
-DRAFT, BOT, WRITER = (UUID(int=n) for n in (8001, 8002, 8003))
+DRAFT, BOT, WRITER, REDO = (UUID(int=n) for n in (8001, 8002, 8003, 8004))
 TEXT = "共 1,335 个场景。\n划分沿用官方的。"
 
 
@@ -25,6 +26,7 @@ class Desk(reviews.Room):
 
     status = "pending"
     sent: list[str] = []
+    text = TEXT
 
     async def subject(
         self, principal: Principal, kind: SubjectKind, scope: str, subject_id: UUID
@@ -33,14 +35,15 @@ class Desk(reviews.Room):
             raise ReviewNotFound
         if Desk.status != "pending":
             raise ReviewConflict
-        return Subject(kind, DRAFT, 1, SCOPE, "先验", TEXT, "整理先验", WRITER)
+        return Subject(kind, DRAFT, 1, SCOPE, "先验", Desk.text, "整理先验", WRITER)
 
     async def send_back(self, principal: Principal, council: Council, note: str):  # type: ignore[no-untyped-def]
         if Desk.status != "pending":
             raise ReviewConflict
 
-        async def send(work: object) -> None:
+        async def send(work: object) -> UUID:
             Desk.sent.append(note)
+            return REDO
 
         return send
 
@@ -48,6 +51,8 @@ class Desk(reviews.Room):
 class Player:
     async def figure(self, ctx: object, kind: str, key: UUID) -> None:
         return None
+
+    place = figure
 
 
 class Work:
@@ -60,7 +65,7 @@ class Work:
 
 @pytest.fixture
 async def desk(api):
-    Desk.status, Desk.sent = "pending", []
+    Desk.status, Desk.sent, Desk.text = "pending", [], TEXT
     bots = InMemoryBotStore(InMemoryEventLog(api.lab.clock))
     template = await InMemoryTemplateStore().template("general")
     for key, slug in ((BOT, "checker"), (WRITER, "writer")):
@@ -88,7 +93,7 @@ ROOT = "http://test/v1/reviews"
 async def test_tick_adopt_and_send_back(api, desk):
     api.browser()
     empty = await api.client.get(ROOT, params=WHERE)
-    assert empty.json() == {"council": None, "lenses": []}
+    assert empty.json() == {"council": None, "redo": None, "lenses": []}
     assert "no-store" in empty.headers["cache-control"]
     made = await api.client.post(ROOT, json=CONVENE | {"note": "看数字"})
     assert made.status_code == 201, made.text
@@ -141,6 +146,7 @@ async def test_the_owner_reads_what_the_bots_read(api, desk):
         "text": TEXT,
         "author": str(WRITER),
         "figure": None,
+        "place": None,
     }
     Desk.status = "accepted"
     assert (await api.client.get(ROOT + "/content", params=WHERE)).status_code == 409
@@ -224,6 +230,7 @@ async def test_who_may_not(api, desk):
         ("POST", f"{path}/seats/{BOT}/retry", None),
         ("POST", path + "/stop", {"version": 1}),
         ("POST", path + "/adopt", {"version": 1, "own": ["改"]}),
+        ("POST", path + "/resend", None),
         ("DELETE", f"{ROOT}/lenses/{BOT}", None),
     ]
     api.browser(OTHER)
@@ -245,3 +252,61 @@ async def test_who_may_not(api, desk):
     for method, url, body in calls:
         assert (await api.client.request(method, url, json=body)).status_code == 401
     assert (await desk.get(ME, UUID(council["id"]))).council.status == "planning"
+
+
+async def test_the_new_version_shows_what_became_of_each_opinion(api, desk):
+    api.browser()
+    path = f"{ROOT}/{(await api.client.post(ROOT, json=CONVENE)).json()['id']}"
+    begun = (await api.client.post(path + "/start", json={"version": 1, "seats": [SEAT]})).json()
+    (task_id,) = desk.tasks
+    rows = [
+        {"quote": q, "start": TEXT.index(q), "end": TEXT.index(q) + len(q)}
+        | {"problem": "问题", "suggestion": "改" + q, "importance": 2}
+        for q in ("共 1,335 个场景。", "划分沿用官方的。")
+    ]
+    desk.finish(task_id, "done", api.lab.clock.now(), {"opinions": rows})
+    await desk.settle(ME, task_id, api.lab.clock.now())
+    seat = begun["seats"][0]["id"]
+    body = {
+        "version": 3,
+        "picks": [{"seat_id": seat, "index": 0}, {"seat_id": seat, "index": 1, "text": "写清楚"}],
+        "own": ["补一张表"],
+    }
+    sent = (await api.client.post(path + "/adopt", json=body)).json()
+    assert (sent["redo"], sent["changes_only"]) == ("making", False)
+    assert (await api.client.get(ROOT, params=WHERE)).json()["redo"] is None
+    follow = CONVENE | {"changes_only": True}
+    assert (await api.client.post(ROOT, json=follow)).status_code == 404
+    desk.arrive(ME, REDO, DRAFT)
+    assert (await api.client.post(ROOT, json=follow)).status_code == 422  # Nothing changed.
+    Desk.text = "共 1,336 个场景。\n划分沿用官方的。\n\n\n中间。\n\n结尾。"
+    page = (await api.client.get(ROOT, params=WHERE)).json()
+    assert page["council"]["redo"] == "done"
+    redo = page["redo"]
+    assert (redo["council_id"], redo["suggested"], redo["changes"]) == (sent["id"], False, 2)
+    assert [(r["asked"], r["state"], r["before"], r["after"]) for r in redo["adopted"]] == [
+        ("改共 1,335 个场景。", "changed", "共 1,335 个场景。", "共 1,336 个场景。"),
+        ("写清楚", "near", "", "中间。\n\n结尾。"),
+        ("补一张表", "own", "", ""),
+    ]
+    assert redo["others"] == [] and redo["more"] == 0
+    api.lab.clock.advance(timedelta(seconds=1))
+    again = await api.client.post(ROOT, json=follow)
+    assert again.status_code == 201, again.text
+    council = again.json()
+    assert (council["status"], council["changes_only"]) == ("ready", True)
+    assert [(s["lens"], s["bot_id"]) for s in council["seats"]] == [("数字", str(BOT))]
+    Desk.status = "accepted"
+    assert (await api.client.get(ROOT, params=WHERE)).json()["redo"] is None
+
+
+async def test_only_a_failed_change_to_learning_content_is_asked_for_again(api, desk):
+    api.browser()
+    path = f"{ROOT}/{(await api.client.post(ROOT, json=CONVENE)).json()['id']}"
+    assert (await api.client.post(path + "/resend")).status_code == 409
+    await api.client.post(path + "/start", json={"version": 1, "seats": [SEAT]})
+    await api.client.post(path + "/adopt", json={"version": 2, "own": ["改"]})
+    desk.arrive(ME, REDO, None)
+    assert (await api.client.get(path)).json()["redo"] == "failed"
+    # A draft goes back through its chat, where the owner sees the task fail.
+    assert (await api.client.post(path + "/resend")).status_code == 409

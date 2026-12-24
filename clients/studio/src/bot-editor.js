@@ -133,7 +133,7 @@ async function writeGrant(API, path, botId, change) {
 // Bot notify rules map event kind -> priority -> channel types. The card edits the common
 // case, one set of channels for everything, and leaves hand-written rules alone.
 const contactKinds = ['task.done','task.failed','task.waiting','message.question','approval.requested',
-  'memory.question','workflow.notice','research.notice','learning.exam.due','review.done','learning.plan.ready','trigger.disabled'];
+  'memory.question','workflow.notice','research.notice','learning.exam.due','review.done','review.redone','review.redo_failed','learning.plan.ready','trigger.disabled'];
 const contactLevels = ['normal','high','urgent'];
 const transportNames = {email:'电子邮件',web_push:'浏览器推送',telegram:'Telegram',qq:'QQ',webhook:'Webhook'};
 function readContact(notify) {

@@ -41,11 +41,12 @@ from .reviews_protocol import (
 
 _COLUMNS = (
     "id,scope_id,kind,subject_id,subject_version,title,content,purpose,author_bot_id,"
-    "created_at,updated_at,note,status,plan_failed,adopted,version"
+    "created_at,updated_at,note,status,plan_failed,adopted,version,"
+    "previous_id,redo_id,redone_id,redo_failed"
 )
 _OPEN = (
     "INSERT INTO public.review_councils(owner_kind,owner_id," + _COLUMNS + ")"
-    " VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)"
+    " VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)"
     " ON CONFLICT DO NOTHING RETURNING id"
 )
 _GET = "SELECT " + _COLUMNS + " FROM public.review_councils WHERE owner_id=$1 AND id=$2"
@@ -54,6 +55,16 @@ _LATEST = (
     "SELECT id FROM public.review_councils WHERE owner_id=$1 AND kind=$2 AND subject_id=$3"
     " ORDER BY created_at DESC,id DESC LIMIT 1"
 )
+_ANSWERED = (
+    "SELECT id FROM public.review_councils WHERE owner_id=$1 AND kind=$2 AND redone_id=$3"
+    " ORDER BY created_at DESC,id DESC LIMIT 1"
+)
+_HANDED = """
+    UPDATE public.review_councils SET redo_id=$3,redo_failed=false
+    WHERE owner_id=$1 AND id=$2 AND status='adopted' AND redone_id IS NULL
+      AND redo_id IS NOT DISTINCT FROM $4 AND redo_failed=($4::uuid IS NOT NULL)
+    RETURNING id
+"""
 _SAVE = """
     UPDATE public.review_councils SET status=$3,version=$4,updated_at=$5,note=$6,plan_failed=$7,
         adopted=$8 WHERE owner_id=$1 AND id=$2
@@ -189,7 +200,7 @@ class PostgresReviewStore:
             raise ReviewNotFound from None
 
     @tenant_query
-    async def open(self, ctx: TenantContext, council: Council) -> None:
+    async def open(self, ctx: TenantContext, council: Council, seats: Sequence[Seat] = ()) -> None:
         c = council
         async with self._db.unit_of_work(ctx) as unit:
             conn = unit.connection_for(self._db, ctx)
@@ -212,10 +223,17 @@ class PostgresReviewStore:
                 c.plan_failed,
                 c.adopted,
                 c.version,
+                c.previous_id,
+                c.redo_id,
+                c.redone_id,
+                c.redo_failed,
             )
             if added is None:
                 raise ReviewConflict
-            await self._plan(ctx, unit, c, c.created_at)
+            if c.status == "planning":
+                await self._plan(ctx, unit, c, c.created_at)
+            else:
+                await self._seat(conn, ctx, c.id, seats)
 
     @tenant_query
     async def get(self, ctx: TenantContext, council_id: UUID) -> Session:
@@ -228,6 +246,16 @@ class PostgresReviewStore:
     ) -> Session | None:
         async with self._db.tenant_transaction(ctx) as conn:
             found = await conn.fetchval(_LATEST, ctx.user_id, kind, subject_id)
+            if found is None:
+                return None
+            return await self._session(conn, ctx, await self._council(conn, ctx, found))
+
+    @tenant_query
+    async def answered(
+        self, ctx: TenantContext, kind: SubjectKind, subject_id: UUID
+    ) -> Session | None:
+        async with self._db.tenant_transaction(ctx) as conn:
+            found = await conn.fetchval(_ANSWERED, ctx.user_id, kind, subject_id)
             if found is None:
                 return None
             return await self._session(conn, ctx, await self._council(conn, ctx, found))
@@ -394,6 +422,21 @@ class PostgresReviewStore:
             await self._save(conn, ctx, council)
             await conn.execute(_CANCEL, ctx.user_id, council_id, now)
             return await self._session(conn, ctx, council)
+
+    @tenant_query
+    async def handed(
+        self,
+        ctx: TenantContext,
+        council_id: UUID,
+        task_id: UUID,
+        *,
+        after: UUID | None = None,
+        work: UnitOfWork | None = None,
+    ) -> None:
+        async with self._db.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._db, ctx)
+            if not await conn.fetchval(_HANDED, ctx.user_id, council_id, task_id, after):
+                raise ReviewConflict
 
     @tenant_query
     async def history(self, ctx: TenantContext, kind: SubjectKind) -> list[JsonObject]:

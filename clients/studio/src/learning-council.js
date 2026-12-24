@@ -5,9 +5,9 @@ import { mountCouncil } from '/studio/review-council.js?v=__COUNCIL_TAG__';
 import { chatMarkdown } from '/studio/chat-markdown.js?v=__CHAT_MD_TAG__';
 
 const KINDS = {
-  learning_section: ['讲义', '改好后在原文里逐段给你看，留不留由你定'],
-  learning_visual: ['图解', '改好后作为候选图解交给你批准'],
-  learning_question: ['题目', '改好后作为新的草稿题交给你审'],
+  learning_section: ['讲义', '改好后通知你，在原文里逐段看，留不留由你定'],
+  learning_visual: ['图解', '改好后通知你，作为候选图解等你批准'],
+  learning_question: ['题目', '改好后通知你，作为新的草稿题等你审'],
 };
 let kit;
 
@@ -66,7 +66,14 @@ function build({ LIVE, API, av, esc, ic, uiState, toast }) {
       body.innerHTML = `<div class="xdoc">${me.content.figure ? `<iframe class="kbfig" title="${esc(me.content.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" src="/studio/visual-player.html?v=__VISUAL_TAG__"></iframe>` : ''}<div class="kbmd"></div></div>`;
       me.paint();
       me.room = hall.open({ box, text: () => box.querySelector('.kbmd'), kind, scope, id, version: me.content.version, author: me.content.author, then,
-        sent() { me.close(); after?.() } });
+        sent() { me.close(); after?.() },
+        go: me.content.place && (async () => {
+          const { place } = me.content;
+          me.close();
+          if (!LIVE.readSection) location.hash = 'learning/shelf';   // Loads what draws a book.
+          for (let n = 0; n < 40 && !LIVE.readSection; n++) await new Promise(next => setTimeout(next, 150));
+          LIVE.readSection ? LIVE.readSection(place, id) : toast('没有打开，请从学习收纳进入这一章');
+        }) });
     }
     void load();
   }

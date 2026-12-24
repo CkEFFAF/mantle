@@ -22,7 +22,7 @@ from mantle.substrate.reviews_protocol import (
     SubjectKind,
 )
 
-from . import opinions, viewpoints
+from . import changes, opinions, viewpoints
 
 MAX_LETTER = 40_000
 type Ask = Callable[[TenantContext, str, str, str], Awaitable[str]]
@@ -108,6 +108,29 @@ def letter(session: Session, picks: Sequence[Pick], own: Sequence[str]) -> tuple
     return text, record
 
 
+def adopted(session: Session) -> list[tuple[Seat | None, JsonObject]]:
+    """What went back, in the order it was sent: a bot's opinion, or only the owner's words."""
+    record, seats = session.council.adopted or {}, {str(seat.id): seat for seat in session.seats}
+    out: list[tuple[Seat | None, JsonObject]] = []
+    picks, own = record.get("picks"), record.get("own")
+    for pick in picks if isinstance(picks, list) else []:
+        seat = seats.get(str(pick["seat"])) if isinstance(pick, dict) else None
+        if seat is None or not isinstance(pick, dict):
+            continue
+        rows, n = said(seat), int(str(pick["index"]))
+        if n < len(rows):
+            row = {k: rows[n][k] for k in ("quote", "problem", "suggestion", "start", "end")}
+            out.append((seat, {**row, **({"text": pick["text"]} if pick.get("text") else {})}))
+    return out + [(None, {"text": text}) for text in (own if isinstance(own, list) else [])]
+
+
+def span_of(row: JsonObject) -> tuple[int, int] | None:
+    return (int(str(row["start"])), int(str(row["end"]))) if "start" in row else None
+
+
+AGAIN = "按上次采纳的意见改过的一版，只看改动对不对、上次的要求有没有做到。\n"
+
+
 class Reviews:
     def __init__(self, store: ReviewStore, bots: BotStore, clock: Clock, ids: IdSource) -> None:
         self.store, self.bots, self.clock, self.ids = store, bots, clock, ids
@@ -120,6 +143,44 @@ class Reviews:
             for bot in await self.bots.list_bots(ctx)
             if bot.status == "active" and (kind != "research_draft" or scope in bot.projects)
         ]
+
+    async def follow(self, ctx: TenantContext, subject: Subject, note: str = "") -> Session:
+        """A council on the changes alone, with the viewpoints whose opinions were adopted."""
+        previous = await self.store.answered(ctx, subject.kind, subject.id)
+        if previous is None or previous.council.scope_id != subject.scope_id:
+            raise ReviewNotFound
+        if not changes.compared(previous.council.content, subject.content):
+            raise InvalidReview("changes")
+        now, picked = self.clock.now(), {seat.id for seat, _ in adopted(previous) if seat}
+        council = Council(
+            self.ids(),
+            subject.scope_id,
+            subject.kind,
+            subject.id,
+            subject.version,
+            subject.title[:300],
+            subject.content,
+            (AGAIN + subject.purpose)[:4000],
+            subject.author_bot_id,
+            now,
+            now,
+            note.strip(),
+            status="ready",
+            previous_id=previous.council.id,
+        )
+        able = [b.id for b in await self.available(ctx, subject.scope_id, subject.kind)]
+        pool = [b for b in able if b != subject.author_bot_id] or able
+        load: Counter[UUID] = Counter()
+        seats: list[Seat] = []
+        for seat in previous.seats:
+            if not pool or (picked and seat.id not in picked):
+                continue
+            # Whoever asked for the change looks again, unless that bot is gone.
+            bot = seat.bot_id if seat.bot_id in able else min(pool, key=lambda b: load[b])
+            load[bot] += 1
+            seats.append(Seat(self.ids(), seat.lens, seat.looks_at, seat.why, bot))
+        await self.store.open(ctx, council, seats)
+        return Session(council, tuple(seats))
 
     async def convene(self, ctx: TenantContext, subject: Subject, note: str = "") -> Session:
         now = self.clock.now()
@@ -164,8 +225,26 @@ class Reviews:
         except ReviewConflict:
             return  # Stopped or started by hand meanwhile.
 
+    async def _again(self, ctx: TenantContext, council: Council) -> JsonObject | None:
+        if council.previous_id is None:
+            return None
+        previous = await self.store.get(ctx, council.previous_id)
+        rows = [row for _, row in adopted(previous)]
+        return changes.brief(
+            previous.council.content,
+            council.content,
+            [{k: v for k, v in row.items() if k not in ("start", "end")} for row in rows],
+            [span for row in rows if (span := span_of(row)) is not None],
+        )
+
     def _task(
-        self, council: Council, seat: Seat, bot: Bot, task_id: UUID, others: Sequence[str]
+        self,
+        council: Council,
+        seat: Seat,
+        bot: Bot,
+        task_id: UUID,
+        others: Sequence[str],
+        again: JsonObject | None,
     ) -> DutyTask:
         return DutyTask(
             task_id,
@@ -184,6 +263,7 @@ class Reviews:
                 "title": council.title,
                 "purpose": council.purpose,
                 "content": council.content,
+                **({} if again is None else {"again": again}),
             },
             self.clock.now(),
             scope_id=bot.scope_id,
@@ -202,7 +282,7 @@ class Reviews:
         bots = {bot.id: bot for bot in await self.available(ctx, council.scope_id, council.kind)}
         if not 1 <= len(wanted) <= MAX_SEATS:
             raise InvalidReview("seats")
-        seats, tasks = [], []
+        seats, tasks, again = [], [], await self._again(ctx, council)
         for lens, looks_at, why, bot_id in wanted:
             if bot_id not in bots:
                 raise ReviewNotFound
@@ -210,7 +290,7 @@ class Reviews:
             assert seat.task_id is not None
             others = [other[0].strip() for other in wanted if other[0].strip() != seat.lens]
             seats.append(seat)
-            tasks.append(self._task(council, seat, bots[bot_id], seat.task_id, others))
+            tasks.append(self._task(council, seat, bots[bot_id], seat.task_id, others, again))
         return await self.store.start(
             ctx, council_id, version, council.note, seats, tasks, self.clock.now()
         )
@@ -225,7 +305,8 @@ class Reviews:
         if seat.bot_id not in bots:
             raise ReviewConflict
         others = [other.lens for other in session.seats if other.id != seat_id]
-        task = self._task(council, seat, bots[seat.bot_id], self.ids(), others)
+        again = await self._again(ctx, council)
+        task = self._task(council, seat, bots[seat.bot_id], self.ids(), others, again)
         return await self.store.retry(ctx, council_id, seat_id, task, self.clock.now())
 
     async def adopt(

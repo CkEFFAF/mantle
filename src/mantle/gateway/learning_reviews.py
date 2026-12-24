@@ -1,6 +1,8 @@
 """What a review council reads of the learning workspace, and how it goes back (0018 §7)."""
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from datetime import datetime
 from uuid import UUID
 
 from mantle.core.errors import ErrorCode, MantleError
@@ -55,9 +57,7 @@ class LearningDesk:
             if chapter.status != "draft":
                 raise LearningConflict(chapter.version)
             book = await learning.library.content.get_book(ctx, chapter.book_id)
-            titles = {
-                str(s.id): s.title for s in await learning.library.web.sources(ctx, book.space_id)
-            }
+            titles = await self._titles(ctx, book.space_id)
             # A read mark or a review changes the version; only new words change the revision.
             version, title = section.revision, section.title
             text = section_text(section, titles)
@@ -94,6 +94,33 @@ class LearningDesk:
             writer,
         )
 
+    async def _titles(self, ctx: TenantContext, space_id: UUID) -> Mapping[str, str]:
+        sources = await self.duties.learning.library.web.sources(ctx, space_id)
+        return {str(s.id): s.title for s in sources}
+
+    async def suggested(self, ctx: TenantContext, key: UUID, since: datetime) -> str | None:
+        """A section with the bot's suggestions taken as they are, while none is decided on."""
+        learning = self.duties.learning
+        section = await learning.library.content.get_section(ctx, key)
+        blocks, seen = list(section.blocks), set[int]()
+        edits = [e for e in await learning.marks.store.edits(ctx, key) if e.created_at]
+        for edit in sorted(edits, key=lambda e: e.created_at or since):
+            if (
+                edit.state == "pending"
+                and edit.source != "user"
+                and edit.section_revision == section.revision
+                and (edit.created_at or since) >= since
+                and edit.block_idx not in seen  # Other wordings of the same block come later.
+            ):
+                seen.add(edit.block_idx)
+                blocks[edit.block_idx] = edit.replacement()
+        if not seen:
+            return None
+        chapter = await learning.library.content.get_chapter(ctx, section.chapter_id)
+        book = await learning.library.content.get_book(ctx, chapter.book_id)
+        shown = replace(section, blocks=tuple(blocks))
+        return section_text(shown, await self._titles(ctx, book.space_id))
+
     async def figure(self, ctx: TenantContext, kind: SubjectKind, key: UUID) -> JsonObject | None:
         """What the player needs to draw a visual."""
         if kind != "learning_visual":
@@ -105,6 +132,15 @@ class LearningDesk:
             "spec": visual.spec,
             "explanation": visual.explanation,
         }
+
+    async def place(self, ctx: TenantContext, kind: SubjectKind, key: UUID) -> JsonObject | None:
+        """The chapter a section is read in."""
+        if kind != "learning_section":
+            return None
+        content = self.duties.learning.library.content
+        chapter = await content.get_chapter(ctx, (await content.get_section(ctx, key)).chapter_id)
+        book = await content.get_book(ctx, chapter.book_id)
+        return {"book_id": str(book.id), "space_id": str(book.space_id), "chapter": chapter.idx}
 
     async def send_back(self, ctx: TenantContext, subject: Subject, letter: str) -> SendTask:
         if subject.writer_bot_id is None:

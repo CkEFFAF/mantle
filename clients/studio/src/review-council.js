@@ -29,13 +29,17 @@ const css = `
 .rvo p{margin:0;line-height:1.65}.rvo .fix{color:var(--fg)}.rvo .fix::before{content:'改法 ';color:var(--muted);font-size:12px}
 .rvo>div{display:grid;gap:6px;min-width:0}.rvo .by{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;color:var(--muted)}.rvo .by .link{margin-left:auto;font-size:12px}
 .rvo blockquote{margin:0;padding-left:8px;border-left:2px solid var(--line);font-size:12.5px;line-height:1.5;color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.rvl{padding:0 6px;border-radius:6px;line-height:19px;background:var(--gray-soft)}.rvl.l3{background:var(--rose-soft);color:var(--rose)}.rvl.l2{background:var(--amber-soft);color:var(--amber)}
+.rvd{display:grid;gap:4px;font-size:13px;line-height:1.6}.rvd>div{display:grid;grid-template-columns:18px minmax(0,1fr);white-space:pre-wrap}.rvd>div::before{content:'−';color:var(--rose)}.rvd>div:last-child::before{content:'+';color:var(--teal)}.rvd .was{color:var(--muted)}.rvd .gone{color:var(--muted);font-style:italic}
+.rvo.plain{grid-template-columns:minmax(0,1fr)}.rvo.plain .want{color:var(--muted);font-size:12.5px}
+.rvl.ok{background:var(--teal-soft);color:var(--teal)}.rvl{padding:0 6px;border-radius:6px;line-height:19px;background:var(--gray-soft)}.rvl.l3{background:var(--rose-soft);color:var(--rose)}.rvl.l2{background:var(--amber-soft);color:var(--amber)}
 .rv0 .cmta{margin:0;box-sizing:border-box}.rvtell{margin:0;padding:10px 12px;border-radius:10px;background:var(--gray-soft);line-height:1.6}.rvtell.bad{background:var(--rose-soft);color:var(--rose)}
 ::highlight(rv-all){background-color:rgb(250 204 21/.24)}
 ::highlight(rv-on){background-color:rgb(250 204 21/.6)}
 @media (max-width:760px){.kbwin.rv{grid-template:44px minmax(0,2fr) minmax(0,3fr)/minmax(0,1fr);width:100%;height:100%}.rv0{border-left:0;border-top:1px solid var(--line);box-shadow:0 -8px 24px var(--shadow)}.rvb{padding:12px 14px}.rvf{padding:8px 14px}.rvf .btn{flex:1}.rvf span{flex-basis:100%}.rvseat :is(input,textarea,select),.rvnote,.rv0 .cmta{font-size:16px}}
 `;
 const LEVEL = { 3: '必须改', 2: '建议改', 1: '可改可不改' };
+// Only the words are compared: whether it is right is for the owner, or another look, to say.
+const BECAME = { changed: ['ok', '原句改了'], removed: ['ok', '原句删了'], near: ['l2', '原句还在，旁边改了'], same: ['l3', '这里没动'], own: ['', '没有对应的原句'] };
 const ACTIVE = new Set(['queued', 'running', 'waiting']);
 const skip = /[\s*_`#>|~]/;
 // Bare text and where each character came from, so a quote is found across bold marks and lines.
@@ -52,12 +56,12 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
   const clock = from => `<time data-rv-from="${esc(from)}">${spent(from)}</time>`;
 
   /* `box` is the window, `text()` the element that shows the content; `sent()` runs once it went back. */
-  function open({ box, text, kind, scope, id, version, author, then = '改好后重新交给你看', sent }) {
+  function open({ box, text, kind, scope, id, version, author, then = '改好后通知你来看', sent, go }) {
     const el = Object.assign(document.createElement('aside'), { className: 'rv0' });
     el.setAttribute('aria-label', '审议院');
     el.innerHTML = '<div class="rvb"></div><footer class="rvf" hidden></footer>';
     const main = el.querySelector('.rvb'), foot = el.querySelector('.rvf');
-    let c = null, lenses = [], draft = null, on = null, busy = '', error = '', failed = false, timer = 0, shut = false, typing = false;
+    let c = null, redo = null, compare = false, lenses = [], draft = null, on = null, busy = '', error = '', failed = false, timer = 0, shut = false, typing = false;
     box.classList.add('rv'); box.append(el);
     const mine = () => { if (!kept.has(c.id)) kept.set(c.id, { ticks: new Set(), words: new Map(), edit: new Set(), own: [] }); return kept.get(c.id) };
     const able = () => (LIVE.bots || []).filter(b => b.status === 'active' && (kind !== 'research_draft' || b.projects?.includes(scope)));
@@ -84,12 +88,13 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
       }
       for (const s of left) { s.bot_id = ids.reduce((a, b) => (kept.get(b) || 0) < (kept.get(a) || 0) ? b : a); s.set = false; kept.set(s.bot_id, (kept.get(s.bot_id) || 0) + 1) }
     }
+    const back = () => redo && c.id !== redo.council_id ? '<div class="rvh"><button class="link" data-rv="compare">看上次的意见改了没有</button></div>' : '';
     function choose() {
       const bots = able(), wait = c.status === 'planning', left = lenses.filter(l => !draft.seats.some(s => s.lens === l.lens));
-      main.innerHTML = `<div class="rvh"><h3>请谁来看，看什么</h3>${c.status === 'ready' ? '<button class="link" data-rv="replan">重新提视角</button>' : ''}</div>
+      main.innerHTML = `${back()}<div class="rvh"><h3>${c.changes_only ? '只审改动' : '请谁来看，看什么'}</h3>${c.status === 'ready' ? '<button class="link" data-rv="replan">重新提视角</button>' : ''}</div>
         ${wait ? `<div class="rvwait" role="status"><i class="rvspin"></i><div>正在读这份内容，想该从哪些角度看 ${clock(c.updated_at)}<br><small class="muted">想好会自动加到下面。可以先选 Bot、写重点，也可以自己加视角直接开始。</small></div></div>` : ''}
         ${bots.length ? `<div class="small muted">请哪些 Bot 来看（不选就自动搭配）</div><div class="rvwho" role="group" aria-label="请哪些 Bot 来看">${bots.map(b => `<button id="rv-who-${b.id}" data-rv="who" data-id="${b.id}" aria-pressed="${draft.only.has(b.id)}">${face(b.id)}<span>${esc(b.name)} <small>${esc(runs(b))}${b.id === author ? '（起草者）' : ''}</small></span></button>`).join('')}</div>` : ''}
-        ${wait ? '' : c.plan_failed ? '<p class="rvtell">这次没能自动提出视角（模型没有回答）。可以自己写，或重新提一次。</p>' : draft.seats.length ? '<p class="small muted" style="margin:0">按这份内容现提的，可以改、删、加，也可以换 Bot。</p>' : ''}
+        ${wait ? '' : c.plan_failed ? '<p class="rvtell">这次没能自动提出视角（模型没有回答）。可以自己写，或重新提一次。</p>' : draft.seats.length ? `<p class="small muted" style="margin:0">${c.changes_only ? '只看上次的要求做到没有、改动对不对。沿用上次提了意见的视角，可以改、删、加，也可以换 Bot。' : '按这份内容现提的，可以改、删、加，也可以换 Bot。'}</p>` : ''}
         <input class="rvnote" id="rv-note" data-rv-note maxlength="1000" placeholder="这次重点看什么（可不填），例如：数字能不能复算" aria-label="这次重点看什么" value="${esc(draft.note)}">
         ${draft.seats.map((s, i) => `<section class="rvseat" data-seat="${i}"><div><input id="rv-lens-${i}" data-rv-field="lens" maxlength="40" aria-label="视角" placeholder="视角，例如：划分有没有泄漏" value="${esc(s.lens)}">
           <button class="link small" data-rv="keep" data-i="${i}" title="以后审别的内容时可以直接选">存下</button><button class="iconbtn" data-rv="drop" data-i="${i}" title="去掉" aria-label="去掉这个视角">${ic('x', 15)}</button></div>
@@ -126,11 +131,11 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
       const top = g => Math.max(...g.map(o => o.importance));
       const sorted = [...groups.values()].sort((a, b) => top(b) - top(a) || new Set(b.map(o => o.seat.id)).size - new Set(a.map(o => o.seat.id)).size || a[0].start - b[0].start);
       const urgent = all.filter(o => o.importance === 3), every = urgent.length && urgent.every(o => m.ticks.has(o.key));
-      const tell = c.status === 'adopted' ? `已采纳 ${c.adopted} 条，退给${name(to())}修改。` : !c.current ? '这些意见针对上一版，不能直接采纳。' : c.status === 'stopped' ? '审议已停止，已经提出的意见仍可采纳。' : '';
-      main.innerHTML = `<div class="rvh"><h3>${live ? '正在审议' : '审议结果'}</h3>${live && !stale() ? `<button class="link" data-rv="stop" ${busy ? 'disabled' : ''}>停止</button>` : c.current || stale() ? `<button class="link" data-rv="again" ${busy ? 'disabled' : ''}>${stale() ? '审现在这一版' : '重新审一次'}</button>` : ''}</div>
-        ${tell ? `<p class="rvtell">${esc(tell)}</p>` : ''}<div class="rvs">${c.seats.map(seatLine).join('')}</div>
+      const tell = c.status === 'adopted' ? c.redo === 'failed' ? `已采纳 ${c.adopted} 条，但${name(to())}没有改成。` : `已采纳 ${c.adopted} 条，退给${name(to())}修改${c.redo === 'making' ? '，改好会通知你' : ''}。` : !c.current ? '这些意见针对上一版，不能直接采纳。' : c.status === 'stopped' ? '审议已停止，已经提出的意见仍可采纳。' : '';
+      main.innerHTML = `${back()}<div class="rvh"><h3>${live ? '正在审议' : c.changes_only ? '改动的审议结果' : '审议结果'}</h3>${live && !stale() ? `<button class="link" data-rv="stop" ${busy ? 'disabled' : ''}>停止</button>` : c.current || stale() ? `<button class="link" data-rv="again" ${busy ? 'disabled' : ''}>${stale() ? '审现在这一版' : '重新审一次'}</button>` : ''}</div>
+        ${tell ? `<p class="rvtell">${esc(tell)}${c.redo === 'failed' && kind !== 'research_draft' ? ` <button class="link" data-rv="resend" ${busy ? 'disabled' : ''}>再退一次</button>` : ''}</p>` : ''}<div class="rvs">${c.seats.map(seatLine).join('')}</div>
         ${live ? '<p class="small muted" style="margin:0">可以先关掉窗口，审完会通知你。</p>' : ''}
-        ${all.length ? `<div class="rvh"><h3>${all.length} 条意见</h3>${off || !urgent.length ? '' : `<button class="link" data-rv="urgent">${every ? '取消' : '勾选'}「必须改」的 ${urgent.length} 条</button>`}</div>` : live ? '' : c.seats.some(s => s.status === 'done') ? '<p class="rvtell">审完了，没有提出要改的地方。</p>' : ''}
+        ${all.length ? `<div class="rvh"><h3>${all.length} 条意见</h3>${off || !urgent.length ? '' : `<button class="link" data-rv="urgent">${every ? '取消' : '勾选'}「必须改」的 ${urgent.length} 条</button>`}</div>` : live ? '' : c.seats.some(s => s.status === 'done') ? `<p class="rvtell">${c.changes_only ? '审完了：要求都做到了，改动也没有带来新问题。' : '审完了，没有提出要改的地方。'}</p>` : ''}
         ${sorted.map(g => { const who = new Set(g.map(o => o.seat.id)).size; return `<div class="rvg${g.length > 1 ? ' many' : ''}">${who > 1 ? `<em>${who} 个视角都提到这一处</em>` : ''}${g.sort((a, b) => b.importance - a.importance).map(o => card(o, m, off)).join('')}</div>` }).join('')}
         ${m.own.map((w, i) => `<section class="rvseat"><div><b style="flex:1">我的意见</b><button class="iconbtn" data-rv="unown" data-i="${i}" aria-label="去掉这条">${ic('x', 15)}</button></div><textarea class="cmta" id="rv-own-${i}" data-rv-own="${i}" rows="2" maxlength="4000" aria-label="我的意见" ${off ? 'disabled' : ''}>${esc(w)}</textarea></section>`).join('')}
         ${off || m.own.length > 19 ? '' : `<div class="rvh"><button class="btn sm2" data-rv="own">${ic('plus', 14)}加一条自己的</button></div>`}
@@ -139,30 +144,48 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
       const n = m.ticks.size + m.own.filter(w => w.trim()).length;
       footer(`<span>${n ? to() ? `勾选的会发给${esc(name(to()))}，${then}${live ? '；还在看的会停下' : ''}。` : '还没有负责修改的 Bot，先在生成工坊的分工里选一个。' : '勾选你同意的意见。'}</span><button class="btn primary sm2" data-rv="adopt" ${n && to() && !busy ? '' : 'disabled'}>${busy === 'adopt' ? '正在退回…' : n ? `采纳 ${n} 条，退回修改` : '采纳，退回修改'}</button>`);
     }
+    /* ---------- what became of the last opinions ---------- */
+    const diff = o => `<div class="rvd">${o.before ? `<div class="was">${esc(o.before)}</div>` : '<div class="gone">（原来没有）</div>'}<div${o.after ? '' : ' class="gone"'}>${o.after ? esc(o.after) : '（删掉了）'}</div></div>`;
+    function versus() {
+      const left = redo.adopted.filter(o => o.state === 'same').length, going = c && c.id !== redo.council_id && c.status !== 'stopped';
+      main.innerHTML = `<div class="rvh"><h3>上次采纳的 ${redo.adopted.length} 条，改了没有</h3>${going ? '<button class="link" data-rv="opinions">看这次的意见</button>' : ''}</div>
+        <p class="rvtell">${redo.suggested ? '改动还是原文里的建议，留不留由你在原文里逐段决定；这里先按全部留下来比。' : !redo.changes ? '交回的内容和上一版一样，没有改动。' : left ? `有 ${left} 条指的地方完全没动。` : '指到的地方都有改动。'}${redo.changes ? '这里只比对文字，改得对不对请看一眼，或让 Bot 再审。' : ''}</p>
+        ${redo.adopted.map((o, i) => `<article class="rvo plain${on === 'a' + i ? ' on' : ''}" data-key="a${i}"><div><div class="by"><span class="rvl ${BECAME[o.state][0]}">${BECAME[o.state][1]}</span>${o.bot_id ? `${face(o.bot_id)}${esc(name(o.bot_id))} · ${esc(o.lens)}` : '我的意见'}</div>
+          <p class="want">要求：${esc(o.asked)}</p>${o.state === 'same' ? `<blockquote>${esc(o.before)}</blockquote>` : o.state === 'own' ? '' : diff(o)}</div></article>`).join('')}
+        ${redo.others.length ? `<div class="rvh"><h3>没有点名却改了的 ${redo.others.length + redo.more} 处</h3></div>${redo.others.map((o, i) => `<article class="rvo plain${on === 'b' + i ? ' on' : ''}" data-key="b${i}"><div>${diff(o)}</div></article>`).join('')}${redo.more ? `<p class="small muted">还有 ${redo.more} 处没有列出。</p>` : ''}` : ''}
+        ${error ? `<p class="rvtell bad" role="alert">${esc(error)}</p>` : ''}`;
+      if (going) return footer('');
+      footer(redo.suggested ? `<span>先在原文里决定留下哪些改动，再审一次。</span>${go ? '<button class="btn primary sm2" data-rv="go">去原文决定</button>' : ''}`
+        : `<span>${redo.changes ? '只审改动：由上次提意见的 Bot 核对，不重读没动的地方。' : ''}</span><button class="btn sm2" data-rv="whole" ${busy ? 'disabled' : ''}>整份重新审</button>${redo.changes ? `<button class="btn primary sm2" data-rv="partly" ${busy ? 'disabled' : ''}>${busy === 'partly' ? '正在准备…' : '只审改动'}</button>` : ''}`);
+    }
     const footer = html => { foot.hidden = !html; foot.innerHTML = html };
 
     function paint() {
       if (shut) return;
-      const a = document.activeElement, id0 = main.contains(a) && a.id, sel = id0 && [a.selectionStart, a.selectionEnd], at = main.scrollTop;
+      const a = document.activeElement, held = box.contains(a), id0 = main.contains(a) && a.id, sel = id0 && [a.selectionStart, a.selectionEnd], at = main.scrollTop;
       if (failed) { main.innerHTML = uiState('error', '审议院没有打开', { action: '<button class="btn sm2" data-rv="load">重试</button>' }); footer('') }
+      else if (redo && compare) versus();
       else if (!c) { main.innerHTML = error ? `<p class="rvtell bad" role="alert">${esc(error)}</p>` : uiState('loading', '正在打开审议院…', { lines: 3 }); footer('') }
       else if (draft) choose();
       else review();
       main.scrollTop = at;
       const back = id0 && document.getElementById(id0);
       if (back) { back.focus({ preventScroll: true }); back.setSelectionRange?.(...sel) }
+      // The button just pressed may be gone: Escape has to go on closing this window.
+      else if (held && !box.contains(document.activeElement)) box.focus({ preventScroll: true });
       mark();
     }
 
     /* ---------- the sentences in the text ---------- */
     function ranges() {
       const root = text(), out = new Map();
-      if (!root || !c || draft) return out;
+      if (!root || !(redo && compare) && (!c || draft)) return out;
       const nodes = [], walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       let all = '';
       const at = [];
       for (let n = walk.nextNode(); n; n = walk.nextNode()) { nodes.push(n); const [t, where] = bare(n.data); all += t; for (const w of where) at.push([n, w]) }
-      for (const o of opinions()) {
+      const spoken = redo && compare ? [...redo.adopted.map((o, i) => ({ key: 'a' + i, quote: o.state === 'same' ? o.before : o.after })), ...redo.others.map((o, i) => ({ key: 'b' + i, quote: o.after }))].filter(o => o.quote) : opinions();
+      for (const o of spoken) {
         // Links and formulas look different once shown: then the longest piece that is there will do.
         const whole = bare(o.quote)[0], pieces = [whole, ...o.quote.split(/[\n|[\]()$]+/).map(p => bare(p)[0]).filter(p => p.length > 5).sort((a, b) => b.length - a.length)];
         const piece = pieces.find(p => p && all.includes(p));
@@ -174,7 +197,7 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
       return out;
     }
     function mark(go) {
-      const found = c && !draft && c.seats.length ? ranges() : new Map(), one = found.get(on);
+      const found = redo && compare || c && !draft && c.seats.length ? ranges() : new Map(), one = found.get(on);
       if (window.CSS?.highlights) {
         CSS.highlights.set('rv-all', new Highlight(...found.values()));
         CSS.highlights.set('rv-on', new Highlight(...(one ? [one] : [])));
@@ -208,16 +231,18 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
       try {
         const page = await API.get('/v1/reviews?' + new URLSearchParams({ kind, scope, subject_id: id }));
         if (shut) return;
-        lenses = page.lenses; take(page.council);
+        lenses = page.lenses; redo = page.redo; take(page.council);
         const old = page.council;
+        // It came back changed: first what became of the opinions, before anyone reads it again.
+        compare = !!redo && (!old || old.id === redo.council_id || old.status === 'stopped' && !opinions().length);
         // Not begun, and the content has changed since: those viewpoints were for other words.
         if (old && stale() && /^(planning|ready)$/.test(old.status)) take(await API.post(`/v1/reviews/${old.id}/stop`, { version: old.version }));
-        if (!old || c.status === 'stopped' && !opinions().length) await convene(old?.note);
+        if (!compare && (!old || c.status === 'stopped' && !opinions().length)) await convene(old?.note);
       } catch { failed = true }
       paint(); follow();
     }
-    async function convene(note = '') {
-      try { take(await API.post('/v1/reviews', { kind, scope, subject_id: id, version, note })) }
+    async function convene(note = '', changes_only = false) {
+      try { take(await API.post('/v1/reviews', { kind, scope, subject_id: id, version, note, ...(changes_only ? { changes_only } : {}) })) }
       catch (e) {
         if (e.status === 409) { c = null; error = '这份内容已经处理过，或刚刚改过。请关掉窗口再打开看看。' } else throw e;
       }
@@ -250,8 +275,20 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
     }
     const ticking = setInterval(() => { for (const t of el.querySelectorAll('[data-rv-from]')) t.textContent = spent(t.dataset.rvFrom) }, 1000);
 
+    async function anew(what, part) {
+      if (busy) return;
+      busy = what; error = ''; paint();
+      try { await convene('', part); compare = !c } catch { error = '没有成功，请重试。' } finally { busy = '' }
+      paint(); follow();
+    }
     const act = {
       load,
+      go: () => go(),
+      partly: () => anew('partly', true),
+      whole: () => anew('whole', false),
+      compare: () => { compare = true; on = null; paint() },
+      opinions: () => { compare = false; on = null; paint() },
+      async resend() { if (await call('resend', 'resend')) toast(`又退给${name(to())}了，改好会通知你`) },
       who: b => { const id = b.dataset.id; draft.only.delete(id) || draft.only.add(id); spread(); paint(); document.getElementById('rv-who-' + id)?.focus() },
       add: () => { draft.seats.push(fresh()); paint(); [...main.querySelectorAll('[data-rv-field=lens]')].at(-1)?.focus() },
       drop: b => { draft.seats.splice(b.dataset.i, 1); paint() },

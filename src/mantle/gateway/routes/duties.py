@@ -296,6 +296,23 @@ class Duties:
 
         return send
 
+    async def again(self, ctx: TenantContext, task_id: UUID) -> SendTask:
+        """The same request once more, after the bot failed. Nothing was changed by the first try."""
+        failed = await self.tasks.get(ctx, task_id)
+        request = failed.input.get("request")
+        if failed.status != "failed" or not isinstance(request, dict):
+            raise DutyConflict
+        assigned = (await self.tasks.assignments(ctx)).get(failed.duty)
+        bot = await self.bot(ctx, failed.duty, assigned or failed.bot_id)
+        target = UUID(str(next(iter(failed.subject.values()))))
+        data: JsonObject = {k: v for k, v in request.items() if k != "bot_id"}
+        task = await self._drafted(ctx, failed.duty, target, bot, data, returning=True)
+
+        async def send(work: UnitOfWork) -> DutyTask:
+            return await self.tasks.create(ctx, task, work=work)
+
+        return send
+
     async def chapter_of(self, ctx: TenantContext, question: Question) -> Chapter:
         chapters = await self.learning.library.content.chapters(ctx, question.book_id)
         chapter = next((c for c in chapters if c.idx == question.chapter_idx), None)

@@ -18,6 +18,9 @@ type ExecutionMode = Literal["local_agent", "device_offline", "agent_missing", "
 type DutyResult = Literal["done", "failed", "waiting"]
 LEASE_TTL = timedelta(hours=24)
 DUTY_RUN = "duty.run"
+REWRITE = "learning.rewrite"
+REDOES = frozenset((REWRITE, "learning.visual", "learning.questions"))
+"""Duties that change what the owner sent back."""
 
 
 class DutyNotFound(LookupError):

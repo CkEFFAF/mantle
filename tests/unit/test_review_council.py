@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import timedelta
 from uuid import UUID
 
@@ -291,3 +292,60 @@ async def test_only_a_failed_seat_runs_again(bench: Bench) -> None:
     for ctx, seat in ((OTHER, first.id), (ME, UUID(int=1))):
         with pytest.raises(ReviewNotFound):
             await bench.reviews.retry(ctx, council.id, seat)
+
+
+async def test_the_next_version_is_read_only_where_it_changed(bench: Bench) -> None:
+    session = await bench.started()
+    await bench.end(session, 0, ("共 1,335 个场景", 3))
+    await bench.end(session, 1, ("官方", 1))
+    session = await bench.store.get(ME, session.council.id)
+    _, record = letter(session, [Pick(session.seats[0].id, 0)], ["补一张表"])
+    sent = await bench.reviews.adopt(ME, session, session.council.version, record)
+    new, redo = UUID(int=951), UUID(int=952)
+    text = TEXT.replace("1,335", "1,336") + "\n新的一段。\n"
+    subject = Subject("research_draft", new, 1, SCOPE, "先验", text, "整理先验", AUTHOR)
+    with pytest.raises(ReviewNotFound):  # Nothing came back yet.
+        await bench.reviews.follow(ME, subject)
+    await bench.store.handed(ME, sent.council.id, redo)
+    bench.store.arrive(ME, redo, new)
+    for ctx, where in ((OTHER, SCOPE), (ME, SCOPE + "/other")):
+        with pytest.raises(ReviewNotFound):
+            await bench.reviews.follow(ctx, replace(subject, scope_id=where))
+    with pytest.raises(InvalidReview):  # Handed in again unchanged: nothing to read.
+        await bench.reviews.follow(ME, replace(subject, content=TEXT))
+    planned = len(bench.store.plans)
+    bench.clock.advance(timedelta(seconds=1))
+    again = await bench.reviews.follow(ME, subject)
+    # Whoever asked for the change looks again, at once and without asking a model.
+    assert again.council.status == "ready" and len(bench.store.plans) == planned
+    assert [(s.lens, s.bot_id, s.task_id) for s in again.seats] == [("数字", CHECKER, None)]
+    begun = await bench.reviews.start(
+        ME, again.council.id, 1, "", [("数字", "能否复算", "", CHECKER)]
+    )
+    assert begun.seats[0].task_id is not None
+    task = bench.store.tasks[begun.seats[0].task_id][0]
+    data = task.input["again"]
+    assert isinstance(data, dict)
+    assert data["asked"] == [
+        {"quote": "共 **1,335** 个场景", "problem": "问题", "suggestion": "改法"},
+        {"text": "补一张表"},
+    ]
+    assert len(data["changes"]) == 2 if isinstance(data["changes"], list) else False
+    await bench.end(begun, 0, ("1,336 个场景", 3), ("长尾谓词按频次重采样。", 2), ("# 先验", 1))
+    bench.store.finish(begun.seats[0].task_id, "failed", bench.clock.now())
+    retried = await bench.reviews.retry(ME, again.council.id, begun.seats[0].id)
+    assert retried.seats[0].task_id is not None
+    assert bench.store.tasks[retried.seats[0].task_id][0].input["again"] == data
+
+
+async def test_a_gone_bot_is_replaced_when_the_changes_are_read(bench: Bench) -> None:
+    session = await bench.started()
+    _, record = letter(session, [], ["补一张表"])
+    sent = await bench.reviews.adopt(ME, session, session.council.version, record)
+    await bench.store.handed(ME, sent.council.id, UUID(int=952))
+    bench.store.arrive(ME, UUID(int=952), UUID(int=951))
+    await bench.bots.update(ME, CHECKER, BotChanges(status="archived"), None, bench.clock.now())
+    subject = Subject("research_draft", UUID(int=951), 1, SCOPE, "先验", TEXT + "表。", "", AUTHOR)
+    seats = (await bench.reviews.follow(ME, subject)).seats
+    # Only the owner's words were adopted: every viewpoint looks again.
+    assert [(s.lens, s.bot_id) for s in seats] == [("数字", SKEPTIC), ("误用", SKEPTIC)]

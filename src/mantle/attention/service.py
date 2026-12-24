@@ -37,6 +37,8 @@ _LABELS: dict[NoticeKind, tuple[Priority, str]] = {
     "connector.tools_changed": ("normal", "Connector tools changed"),
     "learning.exam.due": ("normal", "A practice quiz is ready"),
     "review.done": ("normal", "Review finished"),
+    "review.redone": ("normal", "A new version is ready"),
+    "review.redo_failed": ("high", "The requested changes were not made"),
     "learning.plan.ready": ("normal", "A learning plan is ready"),
     "trigger.disabled": ("high", "Trigger disabled after five failures"),
 }
@@ -232,6 +234,10 @@ class Attention:
         elif entity == "review":
             kind = "review.done"
             source = NoticeSource(review_id=target)
+        elif entity == "redone":
+            failed = job.payload.get("status") == "failed"
+            kind = "review.redo_failed" if failed else "review.redone"
+            source = NoticeSource(review_id=UUID(job.payload["review"]))
         elif entity == "plan":
             kind = "learning.plan.ready"
             source = NoticeSource(task_id=target)

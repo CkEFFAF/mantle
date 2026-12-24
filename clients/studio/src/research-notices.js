@@ -153,6 +153,7 @@ async function liveNoticesResolve(p,i) {
     noticesPaint();
     if (p.open && i===0) location.hash = p.open;
     if (p.go && i===0) return noticeKit.go(p.go);
+    if (p.resend && i===0) return noticeKit.resend(p.resend);
     if (p.review && i===0) return noticeKit.review(p.review);
     if (p.plan && i===0) return noticeKit.plan(p.plan);
     if (!p.firing || project===noticeProject) toast(p.acts[i][2]);

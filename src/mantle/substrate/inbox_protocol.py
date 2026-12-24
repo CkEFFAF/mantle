@@ -30,6 +30,8 @@ type NoticeKind = Literal[
     "connector.tools_changed",
     "learning.exam.due",
     "review.done",
+    "review.redone",
+    "review.redo_failed",
     "learning.plan.ready",
     "digest.ready",
 ]

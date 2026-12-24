@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID
@@ -19,10 +20,11 @@ from mantle.review import opinions
 from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
 from mantle.substrate.bots_protocol import BotDraft
 from mantle.substrate.duties_fakes import InMemoryDutyStore
-from mantle.substrate.duties_protocol import DutyTask
+from mantle.substrate.duties_protocol import DutyConflict, DutyNotFound, DutyTask
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.learning_content_protocol import Section
 from mantle.substrate.learning_exam_protocol import Question
+from mantle.substrate.learning_marks_fakes import InMemoryMarkStore
 from mantle.substrate.learning_protocol import LearningConflict, LearningNotFound
 from mantle.substrate.learning_visuals_protocol import Visual
 from mantle.substrate.reviews_protocol import InvalidReview, SubjectKind
@@ -340,3 +342,34 @@ async def test_an_approved_visual_stays_in_use_while_it_is_redrawn(bench: Desk) 
 def test_the_words_of_one_note_stay_short() -> None:
     with pytest.raises(ValueError, match="note"):
         SendBack(note="x" * 501, version=1)
+
+
+async def test_suggestions_are_compared_before_the_owner_decides(bench: Desk) -> None:
+    key, marks = await section(bench), bench.learning.marks
+    marks.store = InMemoryMarkStore(content=bench.learning.library.content)
+    assert await bench.desk.suggested(ME, key, NOW) is None
+    before = await bench.desk.subject(ME, "learning_section", key)
+    edit = await marks.suggest(ME, key, 0, "Look at neighbors first.", source="agent:writer")
+    text = await bench.desk.suggested(ME, key, NOW)
+    assert text is not None and "Look at neighbors first." in text and text != before.content
+    # What the owner asked for by other ways before is not the answer to this council.
+    assert await bench.desk.suggested(ME, key, NOW + timedelta(days=1)) is None
+    await marks.decide(ME, edit.id, "keep", expected_revision=1)
+    assert await bench.desk.suggested(ME, key, NOW) is None
+    assert (await bench.desk.subject(ME, "learning_section", key)).content == text
+
+
+async def test_a_failed_change_is_asked_for_again_in_the_same_words(bench: Desk) -> None:
+    key = await visual(bench)
+    subject = await bench.desk.subject(ME, "learning_visual", key)
+    task = await (await bench.desk.send_back(ME, subject, "写清楚"))(WORK)
+    duties, now = bench.duties, bench.duties.clock.now()
+    with pytest.raises(DutyConflict):
+        await duties.again(ME, task.id)
+    lease = duties.ids()
+    await duties.tasks.claim(ME, task.id, lease, now)
+    await duties.tasks.finish(ME, task.id, lease, "failed", None, now)
+    with pytest.raises(DutyNotFound):
+        await duties.again(OTHER, task.id)
+    again = await (await duties.again(ME, task.id))(WORK)
+    assert again.id != task.id and (again.input, again.bot_id) == (task.input, task.bot_id)
