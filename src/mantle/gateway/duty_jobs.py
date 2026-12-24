@@ -58,6 +58,15 @@ from .model_router import RouterCaller, process_router
 from .routes.learning_exam_plans import build_plans
 from .skills import duty_guidance
 
+WEB_SECONDS = 1200
+"""Searching, reading several pages and planning takes an agent longer than one draft."""
+
+
+def _seconds(duty: str) -> int:
+    if duty == "learning.interview":
+        return 120
+    return WEB_SECONDS if duty in DUTIES and DUTIES[duty].web else 600
+
 
 def duty_worker(app: FastAPI, database: Database) -> Worker:
     clock: Clock = app.state.supervision_clock
@@ -65,7 +74,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
     events = PostgresEventLog(database, clock)
     jobs = PostgresJobQueue(database, kinds=(DUTY_RUN, REMINDER_WAKE, EXAM_DUE))
     store = PostgresDutyStore(database, events)
-    worker = Worker(jobs, clock, execution_seconds=630)
+    worker = Worker(jobs, clock, execution_seconds=WEB_SECONDS + 30)
 
     async def device(ctx: TenantContext, bot: Bot, task: DutyTask, prompt: str) -> JsonObject:
         from .duty_acp import run_acp
@@ -289,7 +298,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                     workspaces=PostgresWorkspaceStore(database),
                 )
                 try:
-                    async with asyncio.timeout(120 if task.duty == "learning.interview" else 600):
+                    async with asyncio.timeout(_seconds(task.duty)):
                         result = await runner.execute(ctx, task, plan)
                 except TimeoutError:
                     await interview_fallback(task)

@@ -14,7 +14,7 @@ from mantle.auth.throttle import AttemptLimits
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.learning.duties import COACH_DUTIES, DUTIES, validate_input
+from mantle.learning.duties import COACH_DUTIES, DUTIES, PLAN, validate_input
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_protocol import Bot
@@ -120,7 +120,7 @@ def _errors() -> Iterator[None]:
         ) from None
 
 
-REDOABLE = frozenset(DUTIES) - COACH_DUTIES
+REDOABLE = frozenset(DUTIES) - COACH_DUTIES - {PLAN}
 
 
 class Duties:

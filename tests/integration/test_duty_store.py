@@ -92,6 +92,13 @@ async def test_all_duty_methods_isolate_owner_and_hide_unassigned_bot(store: Dut
         await store.get(BOB, TASK)
     with pytest.raises(DutyNotFound):
         await store.claim(BOB, TASK, LEASE, NOW)
+    assert await store.latest(BOB, DUTY, DRAFT.subject) is None
+    assert await store.latest(ALICE, DUTY, {"source_id": "other"}) is None
+    assert await store.latest(ALICE, "learning.check", DRAFT.subject) is None
+    newer = replace(DRAFT, id=UUID(int=0x5E77), created_at=NOW + timedelta(seconds=1))
+    assert await store.latest(ALICE, DUTY, DRAFT.subject) == DRAFT
+    await store.create(ALICE, newer)
+    assert await store.latest(ALICE, DUTY, DRAFT.subject) == newer
     await store.claim(ALICE, TASK, LEASE, NOW)
     with pytest.raises(DutyNotFound):
         await store.check_lease(BOB, TASK, LEASE, NOW)

@@ -1186,6 +1186,15 @@ function dutyWizardStep() {
     <div class="agrow">${ROLES.map(([r,n]) => `<span class="small muted">${n}</span><span class="agc kb-bot sm">${dutyFace(nw.team[r])}${esc(dutyLabel(nw.team[r]))}</span>`).join('')}</div>
     <p class="small muted">${nw.canCreate ? '先创建章节大纲。若已指定大纲 Bot，将为每章提交草稿任务，写作须逐章批准。' : '先保存分工。导入资料并设置知识网主干后可生成章节。'}</p></div></div>`;
 }
+// A local agent finds the sources and proposes the outline (0020). Its window loads when it is wanted.
+const dutyLead = () => `<div class="kbox ok2" style="margin:0"><b>不用先准备资料</b><p class="small" style="margin:4px 0 8px">让本地 Agent 上网、查你的论文，自己找资料并拟大纲，你看过再采用。</p>
+  <button class="btn primary sm2" data-act="nwLead">${ic('search',14)}让 Agent 找资料、拟大纲</button></div>`;
+const planWindow = () => import('/studio/learning-plan.js?v=__PLAN_TAG__').then(m => m.mountPlan({ LIVE, API, esc, ic, toast }));
+LIVE.planUsed = async (book, space) => {
+  await liveLearning();
+  S.ws = 'learning'; S.bk.job = book; if (COURSES[space]) S.lc = space;
+  openPanel('forge'); render(); dutyAction();
+};
 function openDutyWizard() {
   if (!DUTY.assigned || DUTY.failed) return toast('无法加载专职分工，请稍后重试');
   const space = LEARN.spaces.find(s => s.id === S.lc);
@@ -1318,6 +1327,13 @@ document.addEventListener('click', e => {
   if (nw?.real && DUTY.busy && act.startsWith('nw')) { e.stopImmediatePropagation(); return }
   if (act === 'lNew') { e.stopImmediatePropagation(); openDutyWizard(); return }
   if (nw?.real && (act === 'nwGoal' || act === 'nwDepth')) nw.topic = document.getElementById('nwT').value;
+  if (nw?.real && act === 'nwLead') {
+    e.stopImmediatePropagation();
+    const form = { topic: document.getElementById('nwT').value.trim(), goal: Object.keys(DUTY_GOALS).find(key => DUTY_GOALS[key] === nw.goal),
+      depth: nw.depth === 'sys' ? 'system' : nw.depth, space_id: nw.spaceId || '' };
+    planWindow().then(w => { nw = null; nwModal(); void w.open(form) }, () => toast('没有打开，请重试'));
+    return;
+  }
   if (nw?.real && act === 'nwNext') {
     e.stopImmediatePropagation();
     if (nw.step === 1) {

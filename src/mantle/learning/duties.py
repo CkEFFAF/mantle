@@ -8,12 +8,19 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from mantle.core.protocol import JsonObject
-from mantle.substrate.learning_content_protocol import MAX_BLOCK_BYTES, MAX_BLOCKS
+from mantle.substrate.duties_protocol import PLAN as PLAN
+from mantle.substrate.learning_content_protocol import (
+    MAX_BLOCK_BYTES,
+    MAX_BLOCKS,
+    Depth,
+    Goal,
+)
 from mantle.substrate.learning_protocol import InvalidLearning, LinkType
 from mantle.substrate.learning_visuals_protocol import VisualKind
 
 from .content import validate_blocks
 from .grading import check_question
+from .plans import Plan, check_plan
 from .sources import MAX_LINKS, MAX_NODES
 from .visuals import check_beats, check_visual
 
@@ -36,7 +43,12 @@ class Request(_Shape):
     block_idx: int | None = Field(default=None, ge=0, lt=MAX_BLOCKS)
     bot_id: _Id | None = None
     previous_id: _Id | None = None
-    """The diagram or question the owner sent back; the duty hands in its next version."""
+    """The diagram, question or plan the owner sent back; the duty hands in its next version."""
+    topic: str = Field(default="", max_length=80)
+    goal: Goal | None = None
+    depth: Depth | None = None
+    web: bool = False
+    """Whether the bot that does this can search the web (0020 §3). Set by the server."""
 
 
 class _Node(_Shape):
@@ -172,10 +184,12 @@ class _Interview(_Shape):
 @dataclass(frozen=True, slots=True)
 class DutySpec:
     subject_key: str
-    model: type[_Shape]
+    model: type[BaseModel]
     instruction: str
     tools: tuple[str, ...]
     version: int = 1
+    web: bool = False
+    """May search the web, in a session that has no other access (0020 §3)."""
 
     @property
     def schema(self) -> JsonObject:
@@ -184,7 +198,23 @@ class DutySpec:
 
 COACH_DUTIES = frozenset({"learning.feynman.check", "learning.interview", "learning.grade"})
 
+_PLAN = (
+    "你来主持这个主题的学习内容：自己找资料、定知识点、拟大纲，用户没有给资料也要做。"
+    "主题和要求在 request 里（topic、goal、depth、instruction），用户已有的知识点在 nodes 和 known 里。"
+    "request.web 为 true 时先上网搜索，打开网页读原文，优先官方文档、论文、教材和源码，"
+    "不同来源互相印证；mantle.paper.search 和 mantle.paper.read 可以查用户自己的论文。"
+    "sources 每条只用一种来源：url 加 excerpt（从打开的网页逐字抄录与主题有关的段落，不得改写或凭记忆写），"
+    "或 paper_id 加 anchors（段落编号，原文由服务器取），或 source_id（用户已有的资料）。why 写为什么选它。"
+    "没有真正打开过的网页不要列。request.web 为 false 时不要写 url。"
+    "nodes 是大纲用到的全部知识点，已有的沿用原名。links 的 quote 必须逐字出现在它的 source 里。"
+    "chapters 按从易到难排，每章一个 trunk，从用户已懂的讲起；parts 的 labels 用 nodes 里的名称；"
+    "sources 写这一章写作要用的来源；还缺依据的写进 missing。depth 为 quick 时 2–3 章，system 时 4–7 章，deep 时 6–12 章。"
+    "输入有 previous 时，它是用户退回的上一版：按 request.instruction 修改，交回完整的新方案。"
+    "有 mantle.learning.plan.submit 工具时用它交稿，它会指出哪一处不合格，改好再交。"
+)
+
 DUTIES = {
+    PLAN: DutySpec("space_id", Plan, _PLAN, ("learning.graph",), web=True),
     "learning.extract": DutySpec(
         "source_id",
         _Extract,
@@ -308,8 +338,14 @@ def validate_input(duty: str, subject: JsonObject, data: JsonObject) -> Request:
         or "source_ids" in data
     ):
         raise InvalidLearning("input")
-    if request.previous_id is not None and duty not in ("learning.visual", "learning.questions"):
+    if request.previous_id is not None and duty not in (
+        PLAN,
+        "learning.visual",
+        "learning.questions",
+    ):
         raise InvalidLearning("previous_id")
+    if duty != PLAN and {"topic", "goal", "depth", "web"}.intersection(data):
+        raise InvalidLearning("input")
     _size(data)
     return request
 
@@ -370,6 +406,15 @@ def validate_output(duty: str, subject: JsonObject, data: JsonObject, output: Js
     validate_input(duty, subject, {})
     if _size(output) > 131072:
         raise InvalidLearning("output")
+    if duty == PLAN:
+        if output.get("space_id") != data.get("space_id") or subject != {
+            "space_id": data.get("space_id")
+        }:
+            raise InvalidLearning("space_id")
+        asked = data.get("request")
+        own = {str(item["id"]): str(item["text"]) for item in _records(data, "sources")}
+        check_plan(output, web=isinstance(asked, dict) and asked.get("web") is True, own=own)
+        return
     try:
         draft = DUTIES[duty].model.model_validate(output)
         for key, value in subject.items():

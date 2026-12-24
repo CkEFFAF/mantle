@@ -1945,7 +1945,7 @@ function nwModal(){document.getElementById('lnew')?.remove();if(!nw)return;const
   else if(nw.step===4){const e=nwEst();body=`<div class="nwsum">${coverSvg({...nwBook(),date:'12-18'},110)}<div><h3 style="margin:0 0 6px">${esc(nw.topic)}</h3><p class="small muted" style="margin:0 0 8px">${nw.goal} · ${{quick:'速览',sys:'系统学',deep:'深入'}[nw.depth]} · 资料 ${nw.src.filter(s=>!s.bot||s.ok).length} 份</p>
     <div class="agrow">${ROLES.map(([r,n])=>`<span class="small muted">${n}</span>${agentChip(nw.team[r],1)}`).join('')}</div><p class="small" style="margin:8px 0 0">预计 ${e.m} 分钟，费用约 ¥${e.c}（上限 ¥3，超出会暂停问你）。</p>
     <p class="small muted" style="margin:4px 0 0">会停下来等你：大纲${nw.ap.visual?'、动图':''}${nw.ap.check?'、审校问题':''}。生成过程可以在「生成工坊」看，随时暂停。</p></div></div>`}
-  if(nw.real && nw.step===1)body=body.split('<div class="kbox ok2"')[0];
+  if(nw.real && nw.step===1)body=body.split('<div class="kbox ok2"')[0]+dutyLead();
   d.innerHTML=`<div class="lmbox nwbox"><div class="lmh"><h3>学一个新东西</h3><button class="iconbtn sm" data-act="nwClose" aria-label="关闭">${ic('x',16)}</button></div>
     <ol class="impsteps">${st.map((t,i)=>`<li class="${nw.step===i+1?'on':nw.step>i+1?'done':''}">${i+1}. ${t}</li>`).join('')}</ol>${body}
     <div class="impbtns">${nw.step>1?`<button class="btn sm2" data-act="nwBack">上一步</button>`:''}${nw.step<4?`<button class="btn primary sm2" data-act="nwNext">下一步</button>`:`<button class="btn primary sm2" data-act="nwGo">${ic('wand',14)}${nw.real&&!nw.canCreate?'保存分工':'开始生成'}</button>`}</div></div>`;document.body.appendChild(d)}

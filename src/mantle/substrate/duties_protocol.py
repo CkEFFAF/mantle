@@ -40,6 +40,8 @@ DIAGNOSE = "research.diagnose"
 REMIND = "bot.remind"
 OPINION = "review.opinion"
 """One viewpoint of a review council (0018). The owner names the bot each time."""
+PLAN = "learning.plan"
+"""Sources, points and an outline a bot gathered for a learning space (0020)."""
 DIAGNOSIS_COOLDOWN = timedelta(hours=1)
 DIAGNOSIS_WINDOW = timedelta(days=1)
 
@@ -233,6 +235,10 @@ class DutyStore(Protocol):
         self, ctx: TenantContext, scope: str, run_id: UUID | None = None
     ) -> list[DutyTask]: ...
     async def get(self, ctx: TenantContext, task_id: UUID) -> DutyTask: ...
+    async def latest(self, ctx: TenantContext, duty: str, subject: JsonObject) -> DutyTask | None:
+        """The newest task of this duty for exactly this subject."""
+        ...
+
     async def claim(
         self, ctx: TenantContext, task_id: UUID, lease_id: UUID, now: datetime
     ) -> DutyTask: ...

@@ -386,7 +386,7 @@ class DeviceLinks:
                 if self.on_call is None or INVOKE_FEATURE not in features:
                     features = features.difference({CALL_FEATURE})
                 if CALL_FEATURE not in features or "acp" not in features:
-                    features = features.difference({BRIEF_FEATURE, "duty.v1"})
+                    features = features.difference({BRIEF_FEATURE, "duty.v1", "duty.web.v1"})
                 session = _Session(wire, store, link, identity, features=features)
                 previous = self._active.get(device_id)
                 self._active[device_id] = session
@@ -404,6 +404,7 @@ class DeviceLinks:
                                 INVOKE_FEATURE,
                                 CALL_FEATURE,
                                 "duty.v1",
+                                "duty.web.v1",
                                 BRIEF_FEATURE,
                                 "files.v2",
                                 "files.links.v1",

@@ -10,6 +10,7 @@ confidence and type meet the user's auto-accept settings, in which case they are
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Protocol
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from mantle.core.protocol import JsonObject
@@ -22,7 +23,7 @@ type MemberState = Literal["todo", "joined"]
 type LinkType = Literal["pre", "cause", "part", "ana", "con", "ex", "undecided"]
 type Origin = Literal["ai", "material", "user"]
 type LinkStatus = Literal["suggested", "accepted", "ignored"]
-type SourceKind = Literal["paste", "conversation", "library", "research", "paper"]
+type SourceKind = Literal["paste", "conversation", "library", "research", "paper", "web"]
 type SourceStatus = Literal["ready", "extracting", "removed"]
 
 SOURCE_TEXT_LIMIT = 200_000
@@ -139,6 +140,20 @@ class Source:
     added_nodes: tuple[UUID, ...] = ()
     added_links: tuple[UUID, ...] = ()
     created_at: datetime | None = None
+    url: str = ""
+    """Where a ``web`` source was read. Its text is what the agent copied, not a checked copy."""
+
+
+def web_url(value: str) -> str:
+    """A plain public address: http(s), a host, no account in it."""
+    try:
+        parts = urlsplit(value)
+        known = parts.scheme in ("http", "https") and parts.hostname and parts.username is None
+    except ValueError:
+        known = False
+    if not known or len(value) > 2000 or any(c.isspace() or not c.isprintable() for c in value):
+        raise InvalidLearning("url")
+    return value
 
 
 def _text(name: str, value: str, limit: int, *, required: bool = False) -> None:
@@ -193,6 +208,10 @@ def check_source(source: Source) -> None:
         raise InvalidLearning("text")
     if len(source.sha256) != 64:
         raise InvalidLearning("sha256")
+    if source.kind == "web":
+        web_url(source.url)
+    elif source.url:
+        raise InvalidLearning("url")
 
 
 class LearningStore(Protocol):

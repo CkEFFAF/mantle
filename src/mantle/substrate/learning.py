@@ -188,7 +188,7 @@ _SETTINGS_SET = (
 )
 _SETTINGS_VERSION = "SELECT version FROM public.learn_settings WHERE owner_id=$1"
 
-_SOURCE_META = "id,title,kind,sha256,space_id,status,added_nodes,added_links,created_at"
+_SOURCE_META = "id,title,kind,sha256,space_id,status,added_nodes,added_links,created_at,url"
 _SOURCES = (
     "SELECT " + _SOURCE_META + ",'' AS text FROM public.learn_sources WHERE owner_id=$1"
     " AND status <> 'removed' AND ($2::uuid IS NULL OR space_id=$2)"
@@ -200,7 +200,7 @@ _SOURCE_GET = (
 )
 _SOURCE_NEW = (
     "INSERT INTO public.learn_sources(owner_kind,owner_id,id,space_id,kind,title,text,sha256,"
-    "status,created_at,updated_at) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$9)"
+    "status,created_at,updated_at,url) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10)"
     " RETURNING " + _SOURCE_META + ",text"
 )
 _SOURCE_ADD = (
@@ -295,6 +295,7 @@ def _source(row: asyncpg.Record) -> Source:
         tuple(row["added_nodes"]),
         tuple(row["added_links"]),
         row["created_at"],
+        row["url"],
     )
 
 
@@ -608,6 +609,7 @@ class PostgresLearningStore:
                     source.sha256,
                     source.status,
                     now,
+                    source.url,
                 )
             except asyncpg.UniqueViolationError:
                 raise LearningConflict(1) from None

@@ -19,6 +19,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import UUID
 
@@ -292,6 +293,9 @@ class Operations:
                 "duty",
                 "expected_tier",
                 "timeout_s",
+                "web",
+                "model",
+                "effort",
             }:
                 raise OperationError("forbidden", "A duty must use a fresh session")
 
@@ -361,8 +365,13 @@ class Operations:
                 )
             result["delivery"] = await workspace.finish()
             return result
+        web = duty and args.get("web") is True
         try:
             async with AsyncExitStack() as stack:
+                if web:
+                    # What the agent reads on the web must not reach the owner's files (0020 §3).
+                    empty = TemporaryDirectory(prefix="mantle-web-", ignore_cleanup_errors=True)
+                    cwd = Path(stack.enter_context(empty))
                 servers: list[dict[str, object]] = []
                 if mcp and call is not None:
                     relay = await stack.enter_async_context(ToolRelay(call))
@@ -386,6 +395,7 @@ class Operations:
                     via_file=not mcp,
                     ask=None if duty else ask,
                     duty=duty,
+                    web=web,
                     model=_choice(args.get("model")),
                     effort=_choice(args.get("effort")),
                     # A patch run works in a throwaway copy and delivers its own diff.

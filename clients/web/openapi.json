@@ -1569,6 +1569,44 @@
         "title": "Apply",
         "type": "object"
       },
+      "ApplyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "drop_chapters": {
+            "items": {
+              "exclusiveMaximum": 12.0,
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "maxItems": 12,
+            "title": "Drop Chapters",
+            "type": "array"
+          },
+          "drop_sources": {
+            "items": {
+              "maxLength": 16,
+              "type": "string"
+            },
+            "maxItems": 12,
+            "title": "Drop Sources",
+            "type": "array"
+          },
+          "writer": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Writer"
+          }
+        },
+        "title": "ApplyBody",
+        "type": "object"
+      },
       "ApprovalClass": {
         "anyOf": [
           {
@@ -22122,6 +22160,7 @@
           "connector.tools_changed",
           "learning.exam.due",
           "review.done",
+          "learning.plan.ready",
           "digest.ready"
         ],
         "type": "string"
@@ -24708,95 +24747,6 @@
         "title": "PlacementSettings",
         "type": "object"
       },
-      "PlanBody": {
-        "additionalProperties": false,
-        "properties": {
-          "at_time": {
-            "maxLength": 5,
-            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
-            "title": "At Time",
-            "type": "string"
-          },
-          "book_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Book Id"
-          },
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
-          },
-          "minutes": {
-            "default": 10,
-            "enum": [
-              5,
-              10,
-              20
-            ],
-            "title": "Minutes",
-            "type": "integer"
-          },
-          "target_date": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target Date"
-          },
-          "time_zone": {
-            "maxLength": 80,
-            "minLength": 1,
-            "pattern": "^[a-zA-Z0-9_+/-]+$",
-            "title": "Time Zone",
-            "type": "string"
-          },
-          "version": {
-            "anyOf": [
-              {
-                "maximum": 2147483647.0,
-                "minimum": 1.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Version"
-          },
-          "weekday": {
-            "anyOf": [
-              {
-                "maximum": 6.0,
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Weekday"
-          }
-        },
-        "required": [
-          "enabled",
-          "at_time",
-          "time_zone"
-        ],
-        "title": "PlanBody",
-        "type": "object"
-      },
       "PlanKind": {
         "enum": [
           "quiz",
@@ -24804,119 +24754,6 @@
           "sprint"
         ],
         "type": "string"
-      },
-      "PlanReply": {
-        "additionalProperties": false,
-        "properties": {
-          "at_time": {
-            "title": "At Time",
-            "type": "string"
-          },
-          "book_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Book Id"
-          },
-          "due_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Due At"
-          },
-          "due_count": {
-            "title": "Due Count",
-            "type": "integer"
-          },
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/PlanKind"
-          },
-          "minutes": {
-            "title": "Minutes",
-            "type": "integer"
-          },
-          "next_due_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next Due At"
-          },
-          "target_date": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target Date"
-          },
-          "time_zone": {
-            "title": "Time Zone",
-            "type": "string"
-          },
-          "version": {
-            "title": "Version",
-            "type": "integer"
-          },
-          "weekday": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Weekday"
-          }
-        },
-        "required": [
-          "id",
-          "kind",
-          "enabled",
-          "at_time",
-          "time_zone",
-          "minutes",
-          "weekday",
-          "book_id",
-          "target_date",
-          "next_due_at",
-          "due_at",
-          "due_count",
-          "version"
-        ],
-        "title": "PlanReply",
-        "type": "object"
       },
       "PointBody": {
         "additionalProperties": false,
@@ -37418,6 +37255,11 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "url": {
+            "default": "",
+            "title": "Url",
+            "type": "string"
           }
         },
         "required": [
@@ -37543,6 +37385,208 @@
           "task_id"
         ],
         "title": "TaskReply",
+        "type": "object"
+      },
+      "mantle__gateway__routes__learning_exam_plans__PlanBody": {
+        "additionalProperties": false,
+        "properties": {
+          "at_time": {
+            "maxLength": 5,
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+            "title": "At Time",
+            "type": "string"
+          },
+          "book_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Id"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "minutes": {
+            "default": 10,
+            "enum": [
+              5,
+              10,
+              20
+            ],
+            "title": "Minutes",
+            "type": "integer"
+          },
+          "target_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Date"
+          },
+          "time_zone": {
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^[a-zA-Z0-9_+/-]+$",
+            "title": "Time Zone",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "weekday": {
+            "anyOf": [
+              {
+                "maximum": 6.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weekday"
+          }
+        },
+        "required": [
+          "enabled",
+          "at_time",
+          "time_zone"
+        ],
+        "title": "PlanBody",
+        "type": "object"
+      },
+      "mantle__gateway__routes__learning_exam_plans__PlanReply": {
+        "additionalProperties": false,
+        "properties": {
+          "at_time": {
+            "title": "At Time",
+            "type": "string"
+          },
+          "book_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Id"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "due_count": {
+            "title": "Due Count",
+            "type": "integer"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PlanKind"
+          },
+          "minutes": {
+            "title": "Minutes",
+            "type": "integer"
+          },
+          "next_due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Due At"
+          },
+          "target_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Date"
+          },
+          "time_zone": {
+            "title": "Time Zone",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "weekday": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weekday"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "enabled",
+          "at_time",
+          "time_zone",
+          "minutes",
+          "weekday",
+          "book_id",
+          "target_date",
+          "next_due_at",
+          "due_at",
+          "due_count",
+          "version"
+        ],
+        "title": "PlanReply",
         "type": "object"
       },
       "mantle__gateway__routes__learning_exams__AnswerBody": {
@@ -37958,6 +38002,139 @@
           "version"
         ],
         "title": "ReplyBody",
+        "type": "object"
+      },
+      "mantle__gateway__routes__learning_plans__PlanBody": {
+        "additionalProperties": false,
+        "properties": {
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "depth": {
+            "$ref": "#/components/schemas/Depth",
+            "default": "system"
+          },
+          "goal": {
+            "$ref": "#/components/schemas/Goal",
+            "default": "hobby"
+          },
+          "instruction": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Instruction",
+            "type": "string"
+          },
+          "previous_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Id"
+          },
+          "space_id": {
+            "format": "uuid",
+            "title": "Space Id",
+            "type": "string"
+          },
+          "topic": {
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Topic",
+            "type": "string"
+          }
+        },
+        "required": [
+          "space_id",
+          "bot_id",
+          "topic"
+        ],
+        "title": "PlanBody",
+        "type": "object"
+      },
+      "mantle__gateway__routes__learning_plans__PlanReply": {
+        "additionalProperties": false,
+        "properties": {
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision"
+          },
+          "depth": {
+            "$ref": "#/components/schemas/Depth"
+          },
+          "goal": {
+            "$ref": "#/components/schemas/Goal"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "instruction": {
+            "title": "Instruction",
+            "type": "string"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonObject-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "space_id": {
+            "format": "uuid",
+            "title": "Space Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "topic": {
+            "title": "Topic",
+            "type": "string"
+          },
+          "web": {
+            "title": "Web",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "space_id",
+          "bot_id",
+          "status",
+          "topic",
+          "goal",
+          "depth",
+          "web",
+          "instruction",
+          "plan",
+          "decision"
+        ],
+        "title": "PlanReply",
         "type": "object"
       },
       "mantle__gateway__routes__learning_practice__AnswerBody": {
@@ -41153,7 +41330,8 @@
           "conversation",
           "library",
           "research",
-          "paper"
+          "paper",
+          "web"
         ],
         "type": "string"
       },
@@ -68603,7 +68781,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/PlanReply"
+                    "$ref": "#/components/schemas/mantle__gateway__routes__learning_exam_plans__PlanReply"
                   },
                   "title": "Response List Plans V1 Learning Exam Plans Get",
                   "type": "array"
@@ -68693,7 +68871,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PlanBody"
+                "$ref": "#/components/schemas/mantle__gateway__routes__learning_exam_plans__PlanBody"
               }
             }
           },
@@ -68704,7 +68882,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PlanReply"
+                  "$ref": "#/components/schemas/mantle__gateway__routes__learning_exam_plans__PlanReply"
                 }
               }
             },
@@ -71370,6 +71548,367 @@
           }
         },
         "summary": "Overview",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/learning/plans": {
+      "get": {
+        "description": "The newest plan asked for in this space, so its window can be opened again.",
+        "operationId": "latest_plan_v1_learning_plans_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Space Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/mantle__gateway__routes__learning_plans__PlanReply"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Latest Plan V1 Learning Plans Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The item changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Latest Plan",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      },
+      "post": {
+        "operationId": "ask_for_plan_v1_learning_plans_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/mantle__gateway__routes__learning_plans__PlanBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/mantle__gateway__routes__learning_plans__PlanReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The item changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Plan limit reached"
+          }
+        },
+        "summary": "Ask For Plan",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/learning/plans/{task_id}": {
+      "get": {
+        "operationId": "read_plan_v1_learning_plans__task_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/mantle__gateway__routes__learning_plans__PlanReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The item changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Read Plan",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/learning/plans/{task_id}/apply": {
+      "post": {
+        "operationId": "apply_plan_v1_learning_plans__task_id__apply_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The item changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Apply Plan",
         "tags": [
           "learning"
         ],

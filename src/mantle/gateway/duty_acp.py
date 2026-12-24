@@ -20,6 +20,7 @@ from mantle.learning.visuals import check_visual
 from mantle.review.opinions import check as check_opinions
 from mantle.runtime.duties import FallbackReason, UnavailableBeforeDispatch
 from mantle.runtime.duty_tools import DutyTools
+from mantle.runtime.paper_tools import paper_reading
 from mantle.runtime.permissions import ActionRequest, PermissionEngine, evaluate
 from mantle.runtime.protocol import DeviceOffline
 from mantle.runtime.tools import ToolError
@@ -32,11 +33,17 @@ from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.duties_protocol import OPINION, DutyTask
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.papers import PostgresPaperStore
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 from mantle.substrate.workspaces_protocol import bot_workspace_domains
 
 from .agent_quotas import plan_used_up
+from .learning_duties import LearningDuties
 from .routes.agents import Discovery
+
+WEB_FEATURE = "duty.web.v1"
+WEB_RUN_S = 1150.0
+_FENCED = re.compile(r"\s*```(?:json)?\s*\n(.*)\n\s*```\s*", re.S)
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,7 +152,10 @@ async def run_acp(
     cwd = normal_path(path)
     if not may_launch(runtime, device, bot.home_device, bot.allowed_devices):
         raise PermissionError
-    fallback = runtime.get("fallback") == "native" and task.executor is None
+    spec = DUTIES.get(task.duty)
+    web = spec is not None and spec.web
+    # Nobody else can search the web for this one, so it waits for its device.
+    fallback = runtime.get("fallback") == "native" and task.executor is None and not web
     links: DeviceLinks | None = getattr(app.state, "device_links", None)
     if links is None:
         raise DeviceOffline
@@ -154,6 +164,9 @@ async def run_acp(
         if not fallback:
             raise DeviceOffline
     elif not {"acp", "invoke.v1", "call.v1", "duty.v1"}.issubset(features):
+        raise DeviceOffline
+    elif web and WEB_FEATURE not in features:
+        # An older client would run it in the agent's folder, with its files in reach.
         raise DeviceOffline
     ids: IdSource = app.state.device_ids
     run_id = ids()
@@ -167,7 +180,8 @@ async def run_acp(
     # The owner names the bots of a council one by one and starts it, which answers the question a
     # bot would otherwise have to ask (0018 §4). A refusal still holds.
     chosen = task.duty == OPINION
-    allowed = ("allow", "ask") if chosen else ("allow",)
+    # A learning plan is likewise started by hand for one named bot (0020 §3).
+    allowed = ("allow", "ask") if chosen or web else ("allow",)
     decision = await PermissionEngine(bots, events, clock).decide(ctx, action, version=bot.version)
     if decision.result not in allowed:
         raise PermissionError
@@ -216,7 +230,6 @@ async def run_acp(
             return check_opinions(task.input, draft)
         validate_output(task.duty, task.subject, task.input, draft)
 
-    spec = DUTIES.get(task.duty)
     if spec is None and not chosen:
         raise PermissionError
     if fallback:
@@ -258,10 +271,23 @@ async def run_acp(
         if _active(app).get(run_id) is not turn:
             raise PermissionError
 
+    async def accept_plan(draft: JsonObject) -> None:
+        await LearningDuties(database, clock, ids).resolve_plan(ctx, task.input, draft)
+        await verify()
+
     tools = DutyTools(
-        ctx, bot, task.input, spec.tools if spec else (), validate, inspect_visual=inspect_visual
+        ctx,
+        bot,
+        task.input,
+        spec.tools if spec else (),
+        validate,
+        inspect_visual=inspect_visual,
+        library=paper_reading(PostgresPaperStore(database, events)) if web else (),
+        accept_plan=accept_plan if web else None,
     )
-    timeout = min(3600.0, (task.lease_until - clock.now()).total_seconds())
+    timeout = min(
+        3600.0 if not web else WEB_RUN_S, (task.lease_until - clock.now()).total_seconds()
+    )
     if timeout <= 0:
         raise PermissionError
     turns = _active(app)
@@ -283,6 +309,7 @@ async def run_acp(
                 "allowed_root": root,
                 "prompt": prompt,
                 "timeout_s": timeout,
+                **({"web": True} if web else {}),
                 **agent_choice(bot.runtime),
             },
             run_id=run_id,
@@ -316,6 +343,8 @@ async def run_acp(
     raw = result.data.get("text")
     if not isinstance(raw, str) or len(raw) > 131072:
         raise ValueError("Invalid duty response")
+    if fenced := _FENCED.fullmatch(raw):
+        raw = fenced[1]
     try:
         output = json.loads(raw)
     except (RecursionError, ValueError):

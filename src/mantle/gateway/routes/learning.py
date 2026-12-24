@@ -560,6 +560,7 @@ class SourceReply(_Body):
     added_links: int
     created_at: datetime | None
     text: str | None = None
+    url: str = ""
 
 
 class SourceBody(_Body):
@@ -593,6 +594,7 @@ def _source(s: Source, *, text: bool = False) -> SourceReply:
         added_links=len(s.added_links),
         created_at=s.created_at,
         text=s.text if text else None,
+        url=s.url,
     )
 
 
@@ -757,6 +759,9 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     from .learning_content import router as content_router
 
     app.include_router(content_router)
+    from .learning_plans import router as plans_router
+
+    app.include_router(plans_router)
     from .learning_practice import router as practice_router
 
     app.include_router(practice_router)

@@ -1,8 +1,9 @@
 """Bind the standard learning tool handlers to a private task snapshot and one draft."""
 
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from copy import deepcopy
+from typing import cast
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -10,9 +11,12 @@ from pydantic import JsonValue
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.bots_protocol import Bot
+from mantle.substrate.learning_protocol import InvalidLearning
 
 from .learning_tools import LearningCall, LearningHandler, build_learning_tools
-from .tools import ToolError, check_arguments
+from .tools import Handler, Tool, ToolError, ToolResult, check_arguments
+
+SUBMIT_PLAN = "learning.plan.submit"
 
 
 class DutyTools:
@@ -27,7 +31,10 @@ class DutyTools:
         validate: Callable[[JsonObject], None],
         *,
         inspect_visual: Callable[[JsonObject], Awaitable[None]],
+        library: Sequence[Tool] = (),
+        accept_plan: Callable[[JsonObject], Awaitable[None]] | None = None,
     ) -> None:
+        """``library`` holds live read-only tools of this duty; ``accept_plan`` checks a plan."""
         self._context = LearningCall(ctx, bot)
         self._snapshot = snapshot
         self._validate = validate
@@ -47,6 +54,24 @@ class DutyTools:
             duty_handlers=self._handlers,
         )
         self._catalog = {"mantle." + tool.name: tool for tool in tools if tool.name in allowed}
+        for tool in library:
+            self._catalog["mantle." + tool.name] = tool
+            self._handlers[tool.name] = cast(LearningHandler, tool.handler)
+        if accept_plan is not None:
+            self._accept_plan = accept_plan
+            self._catalog["mantle." + SUBMIT_PLAN] = Tool(
+                SUBMIT_PLAN,
+                "Hand in the whole plan. The answer says which part is wrong, if any.",
+                {
+                    "type": "object",
+                    "properties": {"plan": {"type": "object"}},
+                    "required": ["plan"],
+                    "additionalProperties": False,
+                },
+                "record.write",
+                cast(Handler, self._plan),
+            )
+            self._handlers[SUBMIT_PLAN] = self._plan
 
     @property
     def visual_submitted(self) -> bool:
@@ -82,6 +107,19 @@ class DutyTools:
             await self._inspect_visual(args)
         result = await self._handlers[tool.name](self._context, args)
         return result.content
+
+    async def _plan(self, _call: object, args: Mapping[str, JsonValue]) -> ToolResult:
+        plan = deepcopy(args["plan"])
+        if self.draft is not None:
+            raise ToolError("The plan is already handed in")
+        assert isinstance(plan, dict)
+        try:
+            await self._accept_plan(plan)
+        except InvalidLearning as error:
+            # Only the place, never the text: the agent knows what it wrote there.
+            return ToolResult(f"没有收下，请改好再交：{error}", ok=False)
+        self.draft = plan
+        return ToolResult("已收下，等用户查看。最后回复“已提交”即可。")
 
     def _records(self, key: str) -> list[JsonObject]:
         rows = self._snapshot.get(key)

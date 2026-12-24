@@ -42,6 +42,17 @@ CANCEL_WAIT_S = 5.0
 UNKNOWN_LIMIT = 15
 """Polls without an approval on the server before the device declines on its own."""
 
+WEB_SESSION: dict[str, Any] = {
+    "claudeCode": {
+        "options": {
+            "tools": ["WebSearch", "WebFetch"],
+            "allowedTools": ["WebSearch", "WebFetch", "mcp__mantle"],
+        }
+    }
+}
+"""A duty that may use the web (0020 §3): Claude Code gets its web tools and this task's Mantle
+tools, and has none for files or commands. Other agents ignore this and use their own search."""
+
 type Emit = Callable[[str, str], Awaitable[None]]
 type Inside = Callable[[object], Path]
 type Ask = Callable[[str], Awaitable[str]]
@@ -390,6 +401,7 @@ async def run_agent(
     duty: bool = False,
     extra_env: dict[str, str] | None = None,
     sdk_env: dict[str, str] | None = None,
+    web: bool = False,
     track: bool = True,
     model: str | None = None,
     effort: str | None = None,
@@ -459,7 +471,12 @@ async def run_agent(
             resumed = session is not None
             if session is None:
                 opened = await client.request(
-                    "session/new", {"cwd": str(cwd), "mcpServers": servers}
+                    "session/new",
+                    {
+                        "cwd": str(cwd),
+                        "mcpServers": servers,
+                        **({"_meta": WEB_SESSION} if duty and web else {}),
+                    },
                 )
                 session = (opened or {}).get("sessionId")
                 if not isinstance(session, str) or not session:

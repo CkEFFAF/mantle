@@ -23,6 +23,7 @@ from mantle.substrate.device_access_protocol import FolderGrant
 from mantle.substrate.duties_fakes import InMemoryDutyStore
 from mantle.substrate.duties_protocol import OPINION, DutyConflict, DutyTask
 from mantle.substrate.events_fakes import InMemoryEventLog
+from mantle.substrate.learning_protocol import InvalidLearning
 from sim.duty_agent import DutyAgent
 
 OWNER, DEVICE, BOT, CHAPTER, BOOK, NODE, SECTION, SOURCE, GRANT = (
@@ -405,3 +406,86 @@ async def test_a_council_seat_runs_when_the_owner_named_the_bot_unless_it_is_ref
     assert not device.runs
     s.bot = replace(s.bot, permission_mode={"preset": "ask_for_risky"})
     assert await s.run(task) == {"opinions": [opinion]}
+
+
+async def test_a_plan_searches_the_web_alone_and_is_told_what_is_wrong(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = Scenario(monkeypatch)
+    # The owner started it by hand, so "ask" is answered. A refusal is not.
+    s.bot = replace(
+        s.bot,
+        permission_mode={"preset": "ask_every_time"},
+        home_device=DEVICE,
+        runtime={**s.bot.runtime, "fallback": "native", "model": "opus"},
+    )
+    await s.grant()
+    target: JsonObject = {"space_id": str(BOOK)}
+    snapshot: JsonObject = {**target, "sources": [], "nodes": [], "links": []}
+    task = replace(await s.create("learning.visual"), duty="learning.plan", input=snapshot)
+    s.tasks._tasks[task.id] = (OWNER, task)
+    await s.tasks.assign(ME, "learning.plan", BOT, s.clock.now())
+    seen: list[JsonObject] = []
+
+    class Learning:
+        def __init__(self, *_: object) -> None:
+            pass
+
+        async def resolve_plan(self, ctx: object, data: object, draft: JsonObject) -> JsonObject:
+            seen.append(draft)
+            if len(seen) == 1:
+                raise InvalidLearning("sources.0.url")
+            return draft
+
+    monkeypatch.setattr(duty_acp, "LearningDuties", Learning)
+
+    async def script(run: UUID, epoch: int) -> JsonObject:
+        async def call(tool: str, args: JsonObject) -> CallResultPayload:
+            result = await duty_acp.dispatch_duty_call(s.app, OWNER, DEVICE, run, epoch, tool, args)
+            assert result is not None
+            return result
+
+        names = {t["name"] for t in json.loads((await call("mantle.tools", {})).content)}
+        assert names == {
+            "mantle.learning.graph",
+            "mantle.paper.search",
+            "mantle.paper.read",
+            "mantle.learning.plan.submit",
+        }
+        assert not (await call("mantle.learning.plan.submit", {})).ok
+        refused = await call("mantle.learning.plan.submit", {"plan": {"n": 1}})
+        assert "sources.0.url" in refused.content
+        assert "已收下" in (await call("mantle.learning.plan.submit", {"plan": {"n": 2}})).content
+        assert not (await call("mantle.learning.plan.submit", {"plan": {"n": 3}})).ok
+        return {}
+
+    device = DutyAgent(script)
+    s.app.state.device_links = device
+    # A client that cannot keep the agent away from its files is never asked, nor replaced.
+    with pytest.raises(DeviceOffline):
+        await s.run(task)
+    assert not device.runs
+    device.features = device.features | {duty_acp.WEB_FEATURE}
+    assert await s.run(task) == {"n": 2}
+    assert device.args[-1]["web"] is True and device.args[-1]["model"] == "opus"
+    s.bot = replace(
+        s.bot,
+        permission_mode={
+            "preset": "custom",
+            "rules": [{"class": "agent.elevate", "decision": "deny"}],
+        },
+    )
+    with pytest.raises(PermissionError):
+        await s.run(task)
+    assert len(device.runs) == 1
+
+
+async def test_only_plans_reach_the_web(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = Scenario(monkeypatch)
+    await s.grant()
+    task = await s.create()
+    device = DutyAgent(AsyncMock(return_value=RESULTS["learning.outline"]))
+    device.features = device.features | {duty_acp.WEB_FEATURE}
+    s.app.state.device_links = device
+    await s.run(task)
+    assert "web" not in device.args[-1]

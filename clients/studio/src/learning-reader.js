@@ -236,7 +236,7 @@ function showReaderCite(r,button) {
   document.getElementById('citepop')?.remove();
   pop.id = 'citepop'; pop.className = 'ctxmenu';
   pop.style.cssText = `width:320px;padding:12px;left:${rect.left}px;top:${rect.bottom+6}px`;
-  pop.innerHTML = `<b>${esc(source?.title || kind || '出处')}</b>${cite.kind==='edited'?' · 经你确认，原出处仅供参考':''}<blockquote class="ansq">${esc(ref.quote || ref.expr || '未提供摘录')}</blockquote>`;
+  pop.innerHTML = `<b>${esc(source?.title || kind || '出处')}</b>${cite.kind==='edited'?' · 经你确认，原出处仅供参考':''}<blockquote class="ansq">${esc(ref.quote || ref.expr || '未提供摘录')}</blockquote>${source?webSource(source):''}`;
   if (source?.kind==='research' && readerId(source.id) && ['source','research'].includes(ref.kind))
     addResearchSnapshot(r,button,pop,source.id);
   document.body.appendChild(pop);

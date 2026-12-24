@@ -11,9 +11,10 @@ from pydantic import JsonValue
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.learning.content import Library
-from mantle.learning.duties import DUTIES, validate_input, validate_output
+from mantle.learning.duties import DUTIES, PLAN, validate_input, validate_output
 from mantle.learning.exams import Exams
 from mantle.learning.marks import Marks
+from mantle.learning.plans import EXCERPT, check_plan, with_paper_text
 from mantle.learning.practice import Practice
 from mantle.learning.sources import BRIEF_TEXT
 from mantle.learning.visuals import Visuals
@@ -21,7 +22,7 @@ from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_protocol import BotStore
 from mantle.substrate.database import Database
 from mantle.substrate.duties import PostgresDutyStore
-from mantle.substrate.duties_protocol import DutyStore
+from mantle.substrate.duties_protocol import DutyNotFound, DutyStore
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.learning_content import PostgresContentStore
@@ -31,6 +32,8 @@ from mantle.substrate.learning_practice import PostgresPracticeStore
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 from mantle.substrate.learning_visuals import PostgresVisualStore
 from mantle.substrate.learning_visuals_protocol import VisualKind
+from mantle.substrate.papers import PostgresPaperStore
+from mantle.substrate.papers_protocol import PaperStore
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 from mantle.substrate.workspaces_protocol import WorkspaceStore, bot_workspace_domains
 
@@ -51,6 +54,7 @@ class LearningDrafts:
     bots: BotStore | None = None
     assignments: DutyStore | None = None
     workspaces: WorkspaceStore | None = None
+    papers: PaperStore | None = None
 
     async def _rewrite_bot(self, ctx: TenantContext, bot_id: UUID) -> int:
         if not self.bots or not self.assignments:
@@ -95,6 +99,58 @@ class LearningDrafts:
             "explain": question.explain,
         }
 
+    async def _plan(
+        self, ctx: TenantContext, space_id: UUID, snapshot: JsonObject, previous: str | None
+    ) -> JsonObject:
+        """The learner's own points and this space's materials. No research project is included:
+        this session can reach the web (0020 §3)."""
+        web = self.library.web
+        space = next((s for s in await web.spaces(ctx) if s.id == space_id), None)
+        if space is None:
+            raise LearningNotFound
+        members = {m.node_id for m in await web.memberships(ctx, space_id)}
+        everything = await web.nodes(ctx)
+        inside = sorted((n for n in everything if n.id in members), key=lambda n: n.id)[:120]
+        known = [n.label for n in everything if n.known_state == "confirmed"][:200]
+        sources: list[JsonValue] = []
+        for meta in (await web.sources(ctx, space_id))[:6]:
+            full = await web.get_source(ctx, meta.id)
+            sources.append({"id": str(full.id), "title": full.title, "text": full.text[:EXCERPT]})
+        snapshot.update(
+            space_title=space.title,
+            nodes=[
+                {"id": str(n.id), "label": n.label, "gist": n.gist, "known_state": n.known_state}
+                for n in inside
+            ],
+            known=list[JsonValue](known),
+            links=[],
+            sources=sources,
+        )
+        if previous is not None:
+            if self.assignments is None:
+                raise LearningNotFound
+            try:
+                task = await self.assignments.get(ctx, UUID(previous))
+            except DutyNotFound:
+                raise LearningNotFound from None
+            if task.duty != PLAN or task.subject != {"space_id": str(space_id)}:
+                raise LearningNotFound
+            if task.output is None:
+                raise LearningConflict(1)
+            snapshot["previous"] = deepcopy(task.output)
+        return snapshot
+
+    async def resolve_plan(
+        self, ctx: TenantContext, data: JsonObject, output: JsonObject
+    ) -> JsonObject:
+        """Check a plan against what the bot was given, and fill in the passages of papers."""
+        validate_output(PLAN, {"space_id": data["space_id"]}, data, output)
+        request = data.get("request")
+        web = isinstance(request, dict) and request.get("web") is True
+        own = {str(s["id"]): str(s["text"]) for s in cast(list[JsonObject], data["sources"])}
+        plan = await with_paper_text(self.papers, ctx, check_plan(output, web=web, own=own))
+        return cast(JsonObject, plan.model_dump(mode="json"))
+
     async def prepare(
         self, ctx: TenantContext, duty: str, subject: JsonObject, data: JsonObject
     ) -> JsonObject:
@@ -106,6 +162,8 @@ class LearningDrafts:
         web = self.library.web
         content = self.library.content
         practice = self.exams.practice.store
+        if duty == PLAN:
+            return await self._plan(ctx, key, snapshot, request.previous_id)
         if duty == "learning.feynman.check":
             feynman = await practice.get_feynman(ctx, key)
             if not feynman.attempts:
@@ -244,7 +302,12 @@ class LearningDrafts:
         ]
         selected = [UUID(s) for s in request.source_ids]
         if "source_ids" not in data and duty in ("learning.write", "learning.check"):
-            selected = [s.id for s in (await web.sources(ctx, space_id))[:6]]
+            present = [s.id for s in await web.sources(ctx, space_id)]
+            outline = snapshot.get("outline")
+            chosen = outline.get("sources") if isinstance(outline, dict) else None
+            wanted = {str(s) for s in chosen} if isinstance(chosen, list) else set()
+            # The plan names what each chapter rests on (0020). Removed ones are left out.
+            selected = ([s for s in present if str(s) in wanted] or present)[:6]
         materials: list[JsonValue] = []
         for source_id in selected:
             material = await web.get_source(ctx, source_id)
@@ -269,6 +332,9 @@ class LearningDrafts:
         request = data.get("request")
         if not isinstance(request, dict):
             raise InvalidLearning("snapshot")
+        if duty == PLAN:
+            # Only a proposal: the points and materials may have changed while the bot read.
+            return await self.resolve_plan(ctx, data, output)
         current = await self.prepare(ctx, duty, subject, request)
         if current != data:
             raise LearningConflict(int(str(current.get("chapter_version", 1))))
@@ -279,6 +345,8 @@ class LearningDrafts:
         if duty == "learning.outline":
             chapter = await self.library.content.get_chapter(ctx, key)
             outline: JsonObject = {"parts": output["parts"], "missing": output.get("missing", [])}
+            if "sources" in chapter.outline:
+                outline["sources"] = deepcopy(chapter.outline["sources"])
             saved = await self.library.content.save_chapter(
                 ctx,
                 replace(chapter, outline=outline),
@@ -415,4 +483,5 @@ class LearningDuties(LearningDrafts):
             PostgresBotStore(database, PostgresEventLog(database, clock)),
             PostgresDutyStore(database),
             PostgresWorkspaceStore(database),
+            PostgresPaperStore(database, PostgresEventLog(database, clock)),
         )

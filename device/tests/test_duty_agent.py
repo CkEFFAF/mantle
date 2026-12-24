@@ -57,3 +57,45 @@ async def test_fresh_duty_turn_only_exposes_mcp_and_discards_agent_logs(tmp_path
     set_agent(config, "fake", command, mcp=False)
     with pytest.raises(OperationError):
         await ops.run("agent.run", args, emit, call)
+
+
+async def test_a_web_duty_runs_in_an_empty_folder_with_web_tools_only(tmp_path: Path) -> None:
+    config, work = tmp_path / "config", tmp_path / "work"
+    config.mkdir()
+    work.mkdir()
+    (work / "private.txt").write_text("private", encoding="utf-8")
+    set_allowed(config, [work])
+    ops = Operations(config)
+    assert "duty.web.v1" in ops.features()
+    set_agent(config, "fake", [sys.executable, str(Path(__file__).with_name("fake_acp_agent.py"))])
+    args = {
+        "agent": "fake",
+        "duty": True,
+        "cwd": str(work),
+        "allowed_root": str(work),
+        "prompt": f"duty|{work / 'private.txt'}|session",
+    }
+    emit, call = AsyncMock(), AsyncMock()
+
+    async def session(**extra: object) -> dict[str, object]:
+        result = await ops.run("agent.run", {**args, **extra}, emit, call)
+        assert isinstance(result, dict)
+        return json.loads(str(result["text"]))
+
+    # A chosen model is part of a duty too. This agent offers none, and says so.
+    with pytest.raises(OperationError, match="模型"):
+        await session(model="opus")
+    plain = await session()
+    assert plain["meta"] is None and plain["cwd"] == str(work)
+    web = await session(web=True)
+    assert web["files"] == [] and not Path(str(web["cwd"])).exists()
+    assert not str(web["cwd"]).startswith(str(work))
+    assert web["meta"] == {
+        "claudeCode": {
+            "options": {
+                "tools": ["WebSearch", "WebFetch"],
+                "allowedTools": ["WebSearch", "WebFetch", "mcp__mantle"],
+            }
+        }
+    }
+    assert (web["permission"], web["read_denied"], web["write_denied"]) == ("no", True, True)

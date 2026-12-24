@@ -16,6 +16,7 @@ from .duties_protocol import (
     DIAGNOSIS_COOLDOWN,
     DIAGNOSIS_WINDOW,
     DUTY_RUN,
+    PLAN,
     REMIND,
     DutyConflict,
     DutyNotFound,
@@ -33,6 +34,7 @@ from .duties_protocol import (
     reviewed,
     verify_lease,
 )
+from .inbox_delivery import schedule_notice
 from .jobs import PostgresJobQueue
 from .jobs_protocol import JobDraft, Lane
 from .protocol import UnitOfWork
@@ -63,6 +65,7 @@ _ROWS = """
 """
 _GET = _ROWS + " AND id=$2"
 _LOCK = _GET + " FOR NO KEY UPDATE"
+_LATEST = _ROWS + " AND duty=$2 AND subject=$3::jsonb ORDER BY created_at DESC, id DESC LIMIT 1"
 _DIAGNOSES = (
     _ROWS
     + """
@@ -313,6 +316,12 @@ class PostgresDutyStore(ResearchChanges):
             return await _read(conn, ctx, task_id)
 
     @tenant_query
+    async def latest(self, ctx: TenantContext, duty: str, subject: JsonObject) -> DutyTask | None:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_LATEST, ctx.user_id, duty, subject)
+        return None if row is None else _task(row)
+
+    @tenant_query
     async def claim(
         self, ctx: TenantContext, task_id: UUID, lease_id: UUID, now: datetime
     ) -> DutyTask:
@@ -371,6 +380,8 @@ class PostgresDutyStore(ResearchChanges):
                     "research.reminder.changed",
                     UUID(str(task.subject["reminder_id"])),
                 )
+            if task.duty == PLAN and status in ("done", "failed"):
+                await schedule_notice(self._db, unit, now, "plan", task_id)
             return saved
 
     @tenant_query

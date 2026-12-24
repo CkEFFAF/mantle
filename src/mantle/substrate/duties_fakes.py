@@ -156,6 +156,14 @@ class InMemoryDutyStore:
             raise DutyNotFound
         return deepcopy(found[1])
 
+    async def latest(self, ctx: TenantContext, duty: str, subject: JsonObject) -> DutyTask | None:
+        rows = [
+            task
+            for owner, task in self._tasks.values()
+            if owner == ctx.user_id and task.duty == duty and task.subject == subject
+        ]
+        return deepcopy(max(rows, key=lambda t: (t.created_at, t.id), default=None))
+
     async def claim(
         self, ctx: TenantContext, task_id: UUID, lease_id: UUID, now: datetime
     ) -> DutyTask:

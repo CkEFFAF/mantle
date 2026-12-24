@@ -4494,6 +4494,61 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/learning/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Latest Plan
+         * @description The newest plan asked for in this space, so its window can be opened again.
+         */
+        get: operations["latest_plan_v1_learning_plans_get"];
+        put?: never;
+        /** Ask For Plan */
+        post: operations["ask_for_plan_v1_learning_plans_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/learning/plans/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Plan */
+        get: operations["read_plan_v1_learning_plans__task_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/learning/plans/{task_id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply Plan */
+        post: operations["apply_plan_v1_learning_plans__task_id__apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/learning/questions": {
         parameters: {
             query?: never;
@@ -10606,6 +10661,15 @@ export interface components {
             scope: string;
             /** Version */
             version: number;
+        };
+        /** ApplyBody */
+        ApplyBody: {
+            /** Drop Chapters */
+            drop_chapters?: number[];
+            /** Drop Sources */
+            drop_sources?: string[];
+            /** Writer */
+            writer?: string | null;
         };
         ApprovalClass: components["schemas"]["OpClass"] | "permission";
         /** ApprovalDecision */
@@ -17768,7 +17832,7 @@ export interface components {
             updated_at: string;
         };
         /** @enum {string} */
-        NoticeKind: "task.waiting" | "task.failed" | "task.done" | "message.question" | "approval.requested" | "memory.question" | "trigger.disabled" | "workflow.notice" | "research.notice" | "connector.tools_changed" | "learning.exam.due" | "review.done" | "digest.ready";
+        NoticeKind: "task.waiting" | "task.failed" | "task.done" | "message.question" | "approval.requested" | "memory.question" | "trigger.disabled" | "workflow.notice" | "research.notice" | "connector.tools_changed" | "learning.exam.due" | "review.done" | "learning.plan.ready" | "digest.ready";
         /** NoticeReply */
         NoticeReply: {
             /**
@@ -18585,62 +18649,8 @@ export interface components {
             /** Version */
             version: number;
         };
-        /** PlanBody */
-        PlanBody: {
-            /** At Time */
-            at_time: string;
-            /** Book Id */
-            book_id?: string | null;
-            /** Enabled */
-            enabled: boolean;
-            /**
-             * Minutes
-             * @default 10
-             * @enum {integer}
-             */
-            minutes: 5 | 10 | 20;
-            /** Target Date */
-            target_date?: string | null;
-            /** Time Zone */
-            time_zone: string;
-            /** Version */
-            version?: number | null;
-            /** Weekday */
-            weekday?: number | null;
-        };
         /** @enum {string} */
         PlanKind: "quiz" | "monthly" | "sprint";
-        /** PlanReply */
-        PlanReply: {
-            /** At Time */
-            at_time: string;
-            /** Book Id */
-            book_id: string | null;
-            /** Due At */
-            due_at: string | null;
-            /** Due Count */
-            due_count: number;
-            /** Enabled */
-            enabled: boolean;
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            kind: components["schemas"]["PlanKind"];
-            /** Minutes */
-            minutes: number;
-            /** Next Due At */
-            next_due_at: string | null;
-            /** Target Date */
-            target_date: string | null;
-            /** Time Zone */
-            time_zone: string;
-            /** Version */
-            version: number;
-            /** Weekday */
-            weekday: number | null;
-        };
         /** PointBody */
         PointBody: {
             /** At */
@@ -22953,6 +22963,11 @@ export interface components {
             text?: string | null;
             /** Title */
             title: string;
+            /**
+             * Url
+             * @default
+             */
+            url: string;
         };
         /** ApproveBody */
         mantle__gateway__routes__learning_content__ApproveBody: {
@@ -22994,6 +23009,60 @@ export interface components {
              * Format: uuid
              */
             task_id: string;
+        };
+        /** PlanBody */
+        mantle__gateway__routes__learning_exam_plans__PlanBody: {
+            /** At Time */
+            at_time: string;
+            /** Book Id */
+            book_id?: string | null;
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Minutes
+             * @default 10
+             * @enum {integer}
+             */
+            minutes: 5 | 10 | 20;
+            /** Target Date */
+            target_date?: string | null;
+            /** Time Zone */
+            time_zone: string;
+            /** Version */
+            version?: number | null;
+            /** Weekday */
+            weekday?: number | null;
+        };
+        /** PlanReply */
+        mantle__gateway__routes__learning_exam_plans__PlanReply: {
+            /** At Time */
+            at_time: string;
+            /** Book Id */
+            book_id: string | null;
+            /** Due At */
+            due_at: string | null;
+            /** Due Count */
+            due_count: number;
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            kind: components["schemas"]["PlanKind"];
+            /** Minutes */
+            minutes: number;
+            /** Next Due At */
+            next_due_at: string | null;
+            /** Target Date */
+            target_date: string | null;
+            /** Time Zone */
+            time_zone: string;
+            /** Version */
+            version: number;
+            /** Weekday */
+            weekday: number | null;
         };
         /** AnswerBody */
         mantle__gateway__routes__learning_exams__AnswerBody: {
@@ -23132,6 +23201,63 @@ export interface components {
             text?: string | null;
             /** Version */
             version: number;
+        };
+        /** PlanBody */
+        mantle__gateway__routes__learning_plans__PlanBody: {
+            /**
+             * Bot Id
+             * Format: uuid
+             */
+            bot_id: string;
+            /** @default system */
+            depth: components["schemas"]["Depth"];
+            /** @default hobby */
+            goal: components["schemas"]["Goal"];
+            /**
+             * Instruction
+             * @default
+             */
+            instruction: string;
+            /** Previous Id */
+            previous_id?: string | null;
+            /**
+             * Space Id
+             * Format: uuid
+             */
+            space_id: string;
+            /** Topic */
+            topic: string;
+        };
+        /** PlanReply */
+        mantle__gateway__routes__learning_plans__PlanReply: {
+            /**
+             * Bot Id
+             * Format: uuid
+             */
+            bot_id: string;
+            /** Decision */
+            decision: string | null;
+            depth: components["schemas"]["Depth"];
+            goal: components["schemas"]["Goal"];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Instruction */
+            instruction: string;
+            plan: components["schemas"]["JsonObject-Output"] | null;
+            /**
+             * Space Id
+             * Format: uuid
+             */
+            space_id: string;
+            /** Status */
+            status: string;
+            /** Topic */
+            topic: string;
+            /** Web */
+            web: boolean;
         };
         /** AnswerBody */
         mantle__gateway__routes__learning_practice__AnswerBody: {
@@ -24234,7 +24360,7 @@ export interface components {
         /** @enum {string} */
         mantle__substrate__learning_protocol__Role: "trunk" | "detail" | "anchor";
         /** @enum {string} */
-        mantle__substrate__learning_protocol__SourceKind: "paste" | "conversation" | "library" | "research" | "paper";
+        mantle__substrate__learning_protocol__SourceKind: "paste" | "conversation" | "library" | "research" | "paper" | "web";
         /** @enum {string} */
         mantle__substrate__learning_research_protocol__Kind: "doc" | "finding";
         /** Origin */
@@ -45245,7 +45371,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PlanReply"][];
+                    "application/json": components["schemas"]["mantle__gateway__routes__learning_exam_plans__PlanReply"][];
                 };
             };
             /** @description Authentication required */
@@ -45306,7 +45432,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["PlanBody"];
+                "application/json": components["schemas"]["mantle__gateway__routes__learning_exam_plans__PlanBody"];
             };
         };
         responses: {
@@ -45316,7 +45442,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PlanReply"];
+                    "application/json": components["schemas"]["mantle__gateway__routes__learning_exam_plans__PlanReply"];
                 };
             };
             /** @description Authentication required */
@@ -47395,6 +47521,289 @@ export interface operations {
                 };
             };
             /** @description Already finished or changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    latest_plan_v1_learning_plans_get: {
+        parameters: {
+            query: {
+                space_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["mantle__gateway__routes__learning_plans__PlanReply"] | null;
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The item changed since it was read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    ask_for_plan_v1_learning_plans_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["mantle__gateway__routes__learning_plans__PlanBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["mantle__gateway__routes__learning_plans__PlanReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The item changed since it was read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Plan limit reached */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    read_plan_v1_learning_plans__task_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["mantle__gateway__routes__learning_plans__PlanReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The item changed since it was read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    apply_plan_v1_learning_plans__task_id__apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookDetail"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The item changed since it was read */
             409: {
                 headers: {
                     [name: string]: unknown;

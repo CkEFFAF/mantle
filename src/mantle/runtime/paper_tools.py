@@ -50,6 +50,19 @@ def _line(b: Block) -> str:
     return f"[{b.anchor}] {text}"
 
 
+def paper_reading(store: PaperStore) -> list[Tool]:
+    """Only finding and reading, for work that has no chat (0020)."""
+
+    async def nothing(*_: object) -> tuple[int, list[str]]:
+        raise ToolError("Unavailable")
+
+    async def no_blocks(*_: object) -> list[Block]:
+        raise ToolError("Unavailable")
+
+    tools = build_paper_tools(store, propose=nothing, translate=nothing, untranslated=no_blocks)
+    return [tool for tool in tools if tool.name in ("paper.search", "paper.read")]
+
+
 def build_paper_tools(
     store: PaperStore, *, propose: Propose, translate: Translate, untranslated: Untranslated
 ) -> list[Tool]:

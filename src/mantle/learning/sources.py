@@ -107,8 +107,11 @@ class Sources:
         *,
         kind: SourceKind = "paste",
         space_id: UUID | None = None,
+        url: str = "",
+        sha256: str | None = None,
     ) -> Source:
-        source = Source(self._ids(), title, kind, text, digest(text), space_id)
+        mark = sha256 or digest(text)
+        source = Source(self._ids(), title, kind, text, mark, space_id, url=url)
         return await self.store.add_source(ctx, source, self._now())
 
     async def brief(self, ctx: TenantContext, source: Source) -> str:
