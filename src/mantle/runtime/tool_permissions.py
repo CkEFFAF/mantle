@@ -425,11 +425,14 @@ class ToolPermissions:
         for key in ("id", "version", "type", "kind", *named):
             if args.get(key) is not None:
                 summary_parts.append(f"{key}={str(args[key])[:80]}")
-        if tool.name in (DEVICE_NOTE, DOC_DRAFT):
+        if tool.name in (DEVICE_NOTE, DOC_DRAFT) or (
+            tool.name == "tasks.update" and set(args) == {"progress"}
+        ):
             # Notes about a device always come from looking at it. They are kept as external
             # text whatever the bot says, so the source is not a reason to ask each time. A
             # document draft only waits for the owner, who reads all of it before it is kept;
-            # a question before that would show less. The owner's own rules still apply.
+            # a question before that would show less. How far the bot's own task is only tells the
+            # owner something. The owner's own rules still apply.
             call = replace(
                 call, trust="internal", tainted_by=(), run=replace(call.run, tainted_by=())
             )

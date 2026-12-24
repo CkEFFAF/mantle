@@ -76,7 +76,10 @@ async def test_a_returned_draft_becomes_the_owners_message_in_the_same_task(
     assert done.status == "rejected" and wake.is_set()
     (message,) = await stores.store.messages(ALICE, CHAT)
     assert (message.author_kind, message.task_id, message.trust) == ("user", TASK, "trusted")
-    assert "退回草稿「先验」" in message.text and message.text.count("路径别写进去") == 1
+    assert (
+        message.text.splitlines()[0] == "退回草稿「先验」"
+        and message.text.count("路径别写进去") == 1
+    )
     # A server model starts without its draft, so it gets the text again.
     assert message.content[1] == {"type": "code", "language": "markdown", "text": TEXT}
     with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:

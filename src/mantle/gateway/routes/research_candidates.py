@@ -172,7 +172,7 @@ async def draft_return(
     blocks: list[JsonValue] = [
         {
             "type": "text",
-            "text": f"退回草稿「{name}」，请按下面的意见修改，改好后重新提交整份草稿：\n\n{note.strip()}",
+            "text": f"退回草稿「{name}」\n\n请按下面的意见修改，改好后重新提交整份草稿：\n\n{note.strip()}",
         }
     ]
     if native:

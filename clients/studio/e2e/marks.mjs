@@ -22,7 +22,7 @@ const fixtures={'/v1/auth/session':{user_id:owner,csrf_token:'fixture'},'/v1/me'
   '/v1/duties':Object.fromEntries(['extract','outline','write','visual','check','voice'].map(n=>['learning.'+n,null])),
 '/v1/workspaces':spaces,'/v1/workspaces/bootstrap':spaces}
 const origin='https://mantle.invalid', writes=[], errors=[]
-const files=new Map([['/','index.html'],...['boot.js','app.js','app.css','marks.js','desk.js','desk.css','desk-windows.js'].map(f=>['/studio/'+f,f])])
+const files=new Map([['/','index.html'],...['boot.js','app.js','app.css','marks.js','notices.js','desk.js','desk.css','desk-windows.js'].map(f=>['/studio/'+f,f])])
 const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true})
 try {
   const page=await (await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:1500,height:920},hasTouch:true,colorScheme:process.env.DARK?'dark':'light'})).newPage()

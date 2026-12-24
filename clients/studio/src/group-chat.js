@@ -1,8 +1,6 @@
 /* Group chats (m20 §4.1): who is here, inviting people and bots, @ completion, replies, files
  * and live updates. Loaded after the first screen; app.js draws plain messages until then. */
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const TEXT_FILE = /\.(txt|md|markdown|csv|tsv|json|jsonl|ya?ml|toml|ini|xml|html?|css|jsx?|tsx?|mjs|py|ipynb|java|c|h|cc|cpp|hpp|rs|go|rb|php|sh|sql|tex|bib|log|diff|patch)$/i;
-const INLINE_BYTES = 60000, FILE_BYTES = 200 * 1024 * 1024;
 
 const asksScope = (LIVE, S, cid) => (cid === 'g' ? LIVE.spaces?.[S.ws]?.hub_id : LIVE.rooms[cid]?.scope_id)?.includes('/domain:research/project:');
 export function mountChat(host) {
@@ -397,39 +395,22 @@ export function mountChat(host) {
     return { content: [...list.map(f => f.block), ...(spot ? [spot] : [])], ...(answer ? { reply_to: answer } : {}), ...LIVE.acts?.apart(id), done() { LIVE.acts?.sentOff(id); files.delete(key); replies.delete(id); if (key === room()) extras() } };
   }
   function pick() {
-    const id = room();
     const chooser = Object.assign(document.createElement('input'), { type: 'file', multiple: true });
-    chooser.onchange = () => { for (const file of [...chooser.files].slice(0, 10)) void attach(id, file) };
+    const id = room();
+    chooser.onchange = () => add([...chooser.files], [], id);
     chooser.click();
   }
-  async function attach(id, file) {
-    const list = files.get(id) || files.set(id, []).get(id), item = { name: file.name, block: null, state: '读取中' };
-    if (!file.size) return toast('「' + file.name + '」是空文件');
-    if (file.size > FILE_BYTES) return toast('「' + file.name + '」超过 200 MB');
-    list.push(item); if (id === room()) extras();
-    try {
-      // Bots read text: put it in the message. Anything else goes to the library as a file.
-      if (TEXT_FILE.test(file.name) && file.size <= INLINE_BYTES) item.block = { type: 'code', language: file.name.slice(0, 32), text: (await file.text()).replaceAll('\0', '') };
-      else {
-        item.block = { type: 'attachment', library_item_id: await upload(file, part => { item.state = part; if (id === room()) extras() }) };
-        toast('「' + file.name + '」已存入资料库。Bot 还读不了这类文件的内容，群里其他人也打不开');
-      }
-    } catch { const at = list.indexOf(item); if (at >= 0) list.splice(at, 1); toast('「' + file.name + '」没有传上去，请重试') }
-    if (id === room()) extras();
+  // Chosen, dropped or pasted: the same way in (chat-files.js).
+  const inFiles = () => import('/studio/chat-files.js?v=__CHAT_FILES_TAG__').then(m => m.mountFiles({ LIVE, API, files, room, extras, toast, uuid, input }));
+  let given = null;
+  const add = (...a) => (given ??= inFiles()).then(f => f.add(...a), () => { given = null; toast('没有附上，请重试') });
+  function take(d, on, target) {
+    const box = document.getElementById('asst'), chat = S.asst && S.atab === 'chat' && box.contains(target);
+    if (on === 'dragover') d.dropEffect = chat ? 'copy' : 'none';
+    box.classList.toggle('dropping', chat && on === 'dragover');
+    if (chat && on !== 'dragover') void add([...d.files], [...d.items].map(i => !!i.webkitGetAsEntry?.()?.isDirectory), room());
   }
-  async function upload(file, progress) {
-    const made = await API.post('/v1/uploads', { scope_id: 'user:' + LIVE.uid, name: file.name, size: file.size });
-    const path = '/v1/uploads/' + made.id;
-    if (!uuid.test(made.id) || !(made.part_size > 0)) throw Error();
-    for (let offset = 0, n = 1; offset < file.size; offset += made.part_size, n++) {
-      const part = await fetch(path + '/parts/' + n, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream', 'X-CSRF-Token': await API.session() }, body: file.slice(offset, offset + made.part_size) });
-      if (!part.ok) throw Error();
-      progress(Math.floor(Math.min(1, (offset + made.part_size) / file.size) * 100) + '%');
-    }
-    const saved = await API.post(path + '/complete');
-    if (!uuid.test(saved?.id)) throw Error();
-    return saved.id;
-  }
+  document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.getElementById('asst').classList.remove('dropping') });
 
   // @ completion ----------------------------------------------------------------------------
   let options = [], chosen = 0, machines = null, machinesAt = 0;
@@ -633,5 +614,5 @@ export function mountChat(host) {
   if (code) { sessionStorage.removeItem('mantle.join'); join(code) }
   void tick();
   const quietly = run => (ws, cid) => run(convId(ws, cid)).catch(error => toast(say(error, { 404: '已经不在了，请刷新', 409: '内容刚刚变过，请再试一次' })));
-  return { act, needAsks, work: put, create: newRoom, invite, rename: quietly(rename), leave: quietly(leave), message, outgoing, quote, follow, extras, people: () => { paintPeople(); void refreshPeople(false) }, seen: () => { const list = S.msgs[S.ws]?.[cidNow()], last = list?.findLast(m => m.raw)?.raw; if (last && seen) mark(here(), last.created_at) } };
+  return { act, take, needAsks, work: put, create: newRoom, invite, rename: quietly(rename), leave: quietly(leave), message, outgoing, quote, follow, extras, people: () => { paintPeople(); void refreshPeople(false) }, seen: () => { const list = S.msgs[S.ws]?.[cidNow()], last = list?.findLast(m => m.raw)?.raw; if (last && seen) mark(here(), last.created_at) } };
 }

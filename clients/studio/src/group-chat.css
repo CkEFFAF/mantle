@@ -76,3 +76,6 @@
 .cvo blockquote{margin:4px 0;padding-left:10px;border-left:2px solid var(--line);color:var(--muted)}.cvo hr{width:100%;border:0;border-top:1px solid var(--line);margin:8px 0}.cvo .b a,.mine a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 .cvqa{display:flex;flex-direction:column;align-items:flex-start;gap:6px}.cvok{display:flex;align-items:baseline;gap:6px;margin:0;color:var(--ok);font-size:12.5px}.cvok span{overflow-wrap:anywhere}.cvok svg{flex:none;transform:translateY(2px)}
 #askTray .cvqp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;white-space:pre-line}#askTray .cvop{flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:4px;max-height:min(260px,36vh);overflow:auto}#askTray .cvop .btn{flex:none;height:auto;min-height:28px;padding:5px 10px;justify-content:flex-start;line-height:1.45;overflow-wrap:anywhere}#askTray .cvop .link{align-self:flex-start;margin:2px 0 0;padding:4px 0}
+/* A file held over the chat. */
+@media (min-width:761px){#asst.dropping{position:relative}}
+#asst.dropping::after{content:"松开就附到这条消息";position:absolute;inset:8px;z-index:30;display:grid;place-items:center;border:2px dashed var(--accent);border-radius:14px;background:color-mix(in srgb,var(--accent-soft) 88%,transparent);color:var(--accent-ink);font-size:15px;font-weight:500;pointer-events:none}

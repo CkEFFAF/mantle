@@ -44,6 +44,7 @@ from mantle.substrate.tasks_protocol import (
     Run,
     RunNotFound,
     Task,
+    TaskChanges,
     TaskConflict,
     TaskFilter,
     TaskNotFound,
@@ -71,11 +72,13 @@ from .devices import DeviceBridge, DeviceOffline, DeviceView, InvokeOutcome
 from .file_changes import changed_files
 from .followups import lineage, placed
 from .model import Message
+from .progress import NOTE as PROGRESS_NOTE
+from .progress import planned
 from .research_context import agent_research_context, is_research_project
 from .research_policy import research_project
 from .tasks import TaskService
 from .tool_permissions import ToolPermissions
-from .tools import NOTE_DELIVERY, ToolContext, ToolError, ToolResult
+from .tools import NOTE_DELIVERY, ToolContext, ToolError, ToolResult, switched_off
 
 if TYPE_CHECKING:
     from .agent_tools import AgentToolCalls
@@ -271,6 +274,20 @@ class ExternalRuntime:
         )
         stop = any(item.kind == "interrupt" for item in taken)
         return stop, [str(item.message_id) for item in taken if item.message_id is not None]
+
+    async def _planned(self, handle: RunHandle, plan: JsonObject) -> None:
+        """Show the agent's own plan as the task's steps. Losing one update is harmless."""
+        titles, states = plan.get("titles"), plan.get("states")
+        task = await self._tasks.get(handle.tenant, handle.task.id)
+        if task is None or not isinstance(titles, list) or not isinstance(states, list):
+            return
+        now = self._clock.now()
+        if (progress := planned(task.progress, titles, states, now)) is None:
+            return
+        with suppress(TaskConflict, TaskNotFound):
+            await self._tasks.update(
+                handle.tenant, task.id, TaskChanges(progress=progress), task.version, now
+            )
 
     async def _listen(self, handle: RunHandle, updates: "asyncio.Queue[Any]") -> None:
         while True:
@@ -1061,6 +1078,10 @@ class ExternalRuntime:
                     ),
                     device_id,
                 )
+                if reads and not switched_off(bot, "tasks.update"):
+                    for field in ("prompt", "fallback_prompt"):
+                        if field in args:
+                            args[field] = f"{PROGRESS_NOTE}\n\n{args[field]}"
                 if reads and reads.skills:
                     skill_note = await reads.skills.prompt()
                     sources.update(skill_note.references)
@@ -1397,6 +1418,8 @@ class ExternalRuntime:
                         provenance,
                     )
                     continue
+                if isinstance(plan := event.data.get("plan"), dict):
+                    await self._planned(handle, plan)
                 if event.kind == "question":
                     shown.add(event.data.get("approval_id"))
                 yield RunEvent(event.kind, event.text, event.data, "untrusted", provenance)
@@ -1512,7 +1535,13 @@ async def _events(
         elif kind == "permission" and (request := _Permission.parse(update)) is not None:
             yield request
         elif kind == "plan" and isinstance(update.get("entries"), list):
-            yield RunEvent("progress", "\n".join(str(e) for e in update["entries"]))
+            states = update.get("states")
+            plan: JsonObject = {"titles": update["entries"], "states": states}
+            yield RunEvent(
+                "progress",
+                "\n".join(str(e) for e in update["entries"]),
+                {"plan": plan} if isinstance(states, list) else {},
+            )
 
 
 class RuntimeSelector:

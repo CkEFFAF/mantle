@@ -37,6 +37,7 @@ from .agent_connectors import UNAVAILABLE, WIRE_PREFIX, AgentConnectors
 from .agent_questions import AgentQuestions, Channel
 from .connector_permissions import AgentConnectorCatalog, NativeConnector, resumed_approval
 from .permissions import ActionRequest, evaluate
+from .progress import REMINDER, reminder_due
 from .protocol import DeviceBridge
 from .research_policy import RESEARCH_READS, research_granted, research_project
 from .skill_tools import SkillRuntime, SkillSession
@@ -803,7 +804,7 @@ class AgentToolCalls:
                 context, tool, name, args, channel, native=native, resumed=resumed
             )
             if isinstance(result, CallOutcome):
-                return result
+                return await self._reminded(context, name, result)
             if channel is None or result.approval_id is None or loop.time() >= deadline:
                 break
             try:
@@ -819,6 +820,23 @@ class AgentToolCalls:
         if self.questions and channel and self.questions.post(context.tenant, context.run, result):
             return CallOutcome(True, "Waiting for the owner in Mantle. This turn is paused.")
         return refused("This tool needs the owner; ask in the chat instead")
+
+    async def _reminded(self, context: ToolContext, name: str, result: CallOutcome) -> CallOutcome:
+        """A tool result is the one moment a local agent hears Mantle without being cut short."""
+        channel = self.questions.active(context.tenant, context.run) if self.questions else None
+        if channel is None or not result.ok or name == "tasks.update":
+            return result
+        if result.content.startswith(("{", "[")):
+            return result  # A script of the agent may be reading this as JSON.
+        task, now = await self._tasks.get(context.tenant, context.task.id), self._clock.now()
+        if (
+            task is None
+            or not self._granted(context.bot, "tasks.update")
+            or not reminder_due(task.progress, context.run.started_at, channel.reminded, now)
+        ):
+            return result
+        channel.reminded = now
+        return replace(result, content=f"{result.content}\n\n{REMINDER}")
 
     async def _owner_decides(
         self, context: ToolContext, channel: Channel, asked: ToolResult, deadline: float

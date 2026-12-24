@@ -11950,6 +11950,7 @@ export interface components {
              * Format: uuid
              */
             bot_id: string;
+            report?: components["schemas"]["mantle__gateway__routes__tasks__ProgressReply"] | null;
             /** Run Id */
             run_id: string | null;
             /** Started At */
@@ -18910,25 +18911,6 @@ export interface components {
         };
         /** @enum {string} */
         ProgressMode: "manual" | "todos";
-        /** ProgressReply */
-        ProgressReply: {
-            /** Final */
-            final: boolean;
-            /** Hints Used */
-            hints_used: number;
-            /**
-             * Question Id
-             * Format: uuid
-             */
-            question_id: string;
-            review?: components["schemas"]["JsonObject-Output"] | null;
-            /** Score */
-            score: number;
-            /** Sub Idx */
-            sub_idx: number;
-            /** Tries */
-            tries: number;
-        };
         /** ProjectReply */
         ProjectReply: {
             /** Experiments */
@@ -20861,6 +20843,16 @@ export interface components {
             approved: boolean;
             /** Version */
             version: number;
+        };
+        /** StepReply */
+        StepReply: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "todo" | "doing" | "done";
+            /** Title */
+            title: string;
         };
         /** @enum {string} */
         StepStatus: "waiting" | "done" | "failed" | "cancelled";
@@ -23191,6 +23183,25 @@ export interface components {
              */
             sub_idx: number;
         };
+        /** ProgressReply */
+        mantle__gateway__routes__learning_exams__ProgressReply: {
+            /** Final */
+            final: boolean;
+            /** Hints Used */
+            hints_used: number;
+            /**
+             * Question Id
+             * Format: uuid
+             */
+            question_id: string;
+            review?: components["schemas"]["JsonObject-Output"] | null;
+            /** Score */
+            score: number;
+            /** Sub Idx */
+            sub_idx: number;
+            /** Tries */
+            tries: number;
+        };
         /** RedoReply */
         mantle__gateway__routes__learning_exams__RedoReply: {
             /**
@@ -23214,7 +23225,7 @@ export interface components {
             /** Kind */
             kind: string;
             /** Progress */
-            progress?: components["schemas"]["ProgressReply"][];
+            progress?: components["schemas"]["mantle__gateway__routes__learning_exams__ProgressReply"][];
             /** Question Count */
             question_count: number;
             /** Questions */
@@ -24140,6 +24151,24 @@ export interface components {
             /** Suggested */
             suggested: boolean;
         };
+        /**
+         * ProgressReply
+         * @description How far a task is, as its bot last reported it (0021).
+         */
+        mantle__gateway__routes__tasks__ProgressReply: {
+            /** At */
+            at: string | null;
+            /** Due */
+            due: string | null;
+            /** Next */
+            next: string | null;
+            /** Now */
+            now: string | null;
+            /** Percent */
+            percent: number | null;
+            /** Steps */
+            steps: components["schemas"]["StepReply"][];
+        };
         /** RunReply */
         mantle__gateway__routes__tasks__RunReply: {
             /** Attempt */
@@ -24218,6 +24247,7 @@ export interface components {
             progress: {
                 [key: string]: components["schemas"]["JsonValue"];
             };
+            report?: components["schemas"]["mantle__gateway__routes__tasks__ProgressReply"] | null;
             /** Scope Id */
             scope_id: string | null;
             status: components["schemas"]["TaskStatus"];

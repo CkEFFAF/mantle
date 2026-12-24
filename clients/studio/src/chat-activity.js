@@ -56,6 +56,10 @@ const CSS = `
 .spin{flex:none;width:14px;height:14px;box-sizing:border-box;border:2.5px solid color-mix(in srgb,var(--accent) 25%,transparent);border-top-color:var(--accent);border-radius:50%;animation:cvspin .8s linear infinite} @keyframes cvspin{to{transform:rotate(1turn)}}
 @media (prefers-reduced-motion:reduce){.spin{animation:cvwork 2s ease-in-out infinite}} @keyframes cvwork{50%{opacity:.35}}
 .cvbusy{display:flex;width:fit-content;align-items:center;gap:8px;margin-top:8px;padding:5px 12px 5px 9px;border-radius:999px;background:var(--accent-soft);color:var(--accent-ink);font-size:13px;font-weight:500}
+#askWork>.farw{display:block;min-height:0;padding:0 4px 4px 0} .farw>button{display:flex;align-items:flex-start;gap:6px;width:100%;text-align:left} .farw>button>svg{flex:none;margin-top:9px;color:var(--muted);transition:transform .15s} .farw>button[aria-expanded=true]>svg{transform:rotate(90deg)} .farw>button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+.far{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)} .farb{display:flex;gap:3px;height:5px} .farb i{flex:1;border-radius:3px;background:color-mix(in srgb,var(--muted) 24%,transparent)} .farb .s-done{background:var(--accent)} .farb .s-doing{background:var(--accent);animation:farp 1.6s ease-in-out infinite} .farb .part{background:linear-gradient(90deg,var(--accent) var(--p),color-mix(in srgb,var(--muted) 24%,transparent) var(--p))} @keyframes farp{50%{opacity:.35}}
+.fart{display:flex;gap:10px;justify-content:space-between} .fart>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .fart time{flex:none;color:var(--accent-ink);font-variant-numeric:tabular-nums}
+.fars{list-style:none;margin:6px 0 2px;padding:0;display:flex;flex-direction:column;gap:3px;max-height:180px;overflow:auto;font-size:12.5px} .fars li{display:flex;gap:7px;align-items:flex-start;color:var(--muted);line-height:1.5} .fars li>svg,.fars li>i{flex:none;width:12px;height:12px;margin-top:4px;color:var(--accent)} .fars li>i{border:1.5px solid var(--line);border-radius:50%} .fars .s-doing{color:var(--fg);font-weight:500} .fars .s-doing>i{border-color:var(--accent);background:radial-gradient(var(--accent) 42%,transparent 48%)} @media (prefers-reduced-motion:reduce){.farb .s-doing{animation:none;opacity:.6}}
 #askWork button{flex:none} #askWork .apart{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:8px;color:var(--muted)} #askWork .apart:hover{color:var(--fg)} #askWork .apart[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-ink)}
 .cnote{margin:0;text-align:center;font-size:12px;color:var(--muted)}
 `;
@@ -96,7 +100,28 @@ function took(id, rows) {
 // 跑了多久：每秒只改数字，不重画对话。
 const spent = from => { const s = Math.max(0, Math.round((Date.now() - Date.parse(from)) / 1000)), m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分` : m ? `${m} 分 ${s % 60} 秒` : `${s} 秒` };
 const since = from => from ? `<time data-since="${esc(from)}"></time>` : '';
-const tick = () => { for (const t of document.querySelectorAll('time[data-since]')) { const now = spent(t.dataset.since); if (t.textContent !== now) t.textContent = now } };
+// 做到哪了、大概什么时候好（0021）：分段是步骤，亮的是做完的，闪的是正在做的。
+const span = m => m >= 60 ? `${Math.floor(m / 60)} 小时${m % 60 ? ` ${m % 60} 分` : ''}` : `${m} 分钟`;
+const dueText = due => { const m = Math.ceil((Date.parse(due) - Date.now()) / 6e4); return m > 0 ? `约 ${span(m)}后完成` : m > -2 ? '快好了' : `比预计晚了 ${span(-m)}` };
+const clock = at => new Date(at).toTimeString().slice(0, 5);
+function far(r, from) {
+  const quiet = Math.floor((Date.now() - Math.max(Date.parse(r?.at) || 0, Date.parse(from) || 0)) / 6e4), steps = r?.steps || [], done = steps.filter(s => s.state === 'done').length;
+  if (!r) return from && quiet >= 5 ? '<span class="far"><span class="fart"><span>还没有汇报进度</span></span></span>' : '';
+  const bar = steps.length ? steps.map(s => `<i class="s-${s.state}"></i>`).join('') : r.percent != null ? `<i class="part" style="--p:${r.percent}%"></i>` : '';
+  const where = steps.length ? done === steps.length ? '收尾' : `第 ${Math.min(done + 1, steps.length)}/${steps.length} 步` : r.percent != null ? r.percent + '%' : '';
+  // 上一轮的预计不算数：它停下来等过你。
+  const due = r.due && (!from || Date.parse(r.at) >= Date.parse(from)) ? `<time data-due="${esc(r.due)}" title="预计 ${esc(clock(r.due))} 完成">${dueText(r.due)}</time>` : '';
+  return `<span class="far">${bar ? `<span class="farb" role="progressbar" aria-valuemin="0" aria-valuemax="100"${r.percent == null ? '' : ` aria-valuenow="${r.percent}"`} aria-label="进度">${bar}</span>` : ''}<span class="fart"><span title="${esc(r.now || '')}">${[where, esc(r.now || (r.next ? '接下来：' + r.next : ''))].filter(Boolean).join(' · ')}</span>${due}</span>${
+    from && quiet >= 10 ? `<span class="fart"><span>${span(quiet)}没有新的进度</span></span>` : ''}</span>`;
+}
+LIVE.far = far;
+const OPEN = new Set();
+const steps = w => `<ol class="fars">${w.report.steps.map(s => `<li class="s-${s.state}">${s.state === 'done' ? ic('check', 12, 2.5) : '<i></i>'}<span>${esc(s.title)}</span></li>`).join('')}</ol>`;
+const progress = w => {
+  const html = far(w.report, w.status === 'running' ? w.started_at : null), more = w.report?.steps.length > 0, open = OPEN.has(w.task_id);
+  return html && `<div class="farw">${more ? `<button type="button" data-work-steps="${esc(w.task_id)}" aria-expanded="${open}" aria-label="${open ? '收起步骤' : '看全部步骤'}">${html}${ic('caret', 13)}</button>` : html}${more && open ? steps(w) : ''}</div>`;
+};
+const tick = () => { for (const t of document.querySelectorAll('time[data-due]')) { const now = dueText(t.dataset.due); if (t.textContent !== now) t.textContent = now } for (const t of document.querySelectorAll('time[data-since]')) { const now = spent(t.dataset.since); if (t.textContent !== now) t.textContent = now } };
 setInterval(() => { if (document.visibilityState === 'visible') tick() }, 1000);
 // 做完、没做完、被停下，都留一行，直到你说下一句话或关掉它。
 const END = { done: ['check', '做完了'], failed: ['x', '没有完成'], cancelled: ['x', '已停止'] };
@@ -119,15 +144,15 @@ function strip() {
   let box = document.getElementById('askWork');
   if (!box) { if (!rows.length && !over.length || !form) return; box = Object.assign(document.createElement('div'), { id: 'askWork' }); box.setAttribute('role', 'region'); box.setAttribute('aria-label', '正在做'); form.before(box) }
   const html = rows.slice(0, 3).map(w => `<div><i class="${w.status === 'running' ? 'spin' : 'wait'}"></i><p title="${esc(w.title)}">${esc(nameOf(w.bot_id))} ${w.status === 'running' ? '正在做' : w.status === 'queued' ? '排队中' : '等设备上线'} <small data-work="${esc(w.title)}" data-by="${LIVE.keyOf[w.bot_id]}" data-bare>${esc(w.title)}</small></p>${w.status === 'running' ? since(w.started_at) : ''}${
-    w.status === 'running' && w.run_id ? `<button type="button" class="btn sm2" data-work-stop="${esc(w.run_id)}"${STOPPING.has(w.run_id) ? ' disabled' : ''}>${STOPPING.has(w.run_id) ? '正在停…' : '停止'}</button>` : ''}</div>`).join('')
+    w.status === 'running' && w.run_id ? `<button type="button" class="btn sm2" data-work-stop="${esc(w.run_id)}"${STOPPING.has(w.run_id) ? ' disabled' : ''}>${STOPPING.has(w.run_id) ? '正在停…' : '停止'}</button>` : ''}</div>${w.status === 'queued' ? '' : progress(w)}`).join('')
     + over.map(x => `<div><span class="end${x.status === 'done' ? '' : ' bad'}">${ic(END[x.status][0], 15, 2.5)}</span><p title="${esc(x.title)}">${esc(nameOf(x.bot_id))} ${END[x.status][1]}${x.took ? `，用时 ${x.took}` : ''} <small>${esc(x.title)}</small></p><button type="button" class="iconbtn sm" data-work-seen="${esc(x.task_id)}" aria-label="知道了">${ic('x', 13)}</button></div>`).join('')
     + (LOST.has(id) && rows.length ? '<div><p><small>暂时连不上，状态可能不是最新的，正在重试</small></p></div>' : '')
     + (rows.length ? `<div><p><small>${rows.length > 3 ? `还有 ${rows.length - 3} 件。` : ''}${APART.has(id) ? '下一条消息会单独开始，不影响正在做的事' : '直接说话，会加进正在做的事'}</small></p><button type="button" class="apart" data-work-apart aria-pressed="${APART.has(id)}">${ic('plus', 12)}另开一件事</button></div>` : '');
   box.hidden = !rows.length && !over.length; box.classList.toggle('rest', !rows.some(w => w.status === 'running')); box.classList.toggle('lost', LOST.has(id));
   if (box.dataset.html !== html) {
-    const held = box.contains(document.activeElement) && document.activeElement.matches('[data-work-apart]');
+    const at = box.contains(document.activeElement) && document.activeElement, held = at && (at.matches('[data-work-apart]') ? '[data-work-apart]' : at.dataset.workSteps && `[data-work-steps="${cssId(at.dataset.workSteps)}"]`);
     box.innerHTML = html; box.dataset.html = html;
-    if (held) box.querySelector('[data-work-apart]')?.focus();
+    if (held) box.querySelector(held)?.focus();
     tick();
   }
   clearTimeout(workTimer);
@@ -144,6 +169,8 @@ const sentOff = id => { APART.delete(id); ENDED.delete(id); strip() };
 document.addEventListener('click', async e => {
   const stop = e.target.closest('[data-work-stop]');
   if (e.target.closest('[data-work-apart]')) { const id = chatNow(); if (!APART.delete(id)) APART.add(id); strip(); if (APART.has(id)) document.getElementById('ask')?.focus() }
+  const list = e.target.closest('[data-work-steps]')?.dataset.workSteps;
+  if (list) { if (!OPEN.delete(list)) OPEN.add(list); return strip() }
   const seen = e.target.closest('[data-work-seen]');
   if (seen) { const id = chatNow(); ENDED.set(id, (ENDED.get(id) || []).filter(x => x.task_id !== seen.dataset.workSeen)); return strip() }
   if (!stop) return;

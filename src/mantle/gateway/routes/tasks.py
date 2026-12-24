@@ -1,5 +1,6 @@
 """Tasks and runs (M2-14, m22)."""
 
+from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
@@ -13,6 +14,7 @@ from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal, PrincipalKind
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.runtime.placement import DeviceJob
+from mantle.runtime.progress import report_of
 from mantle.runtime.tasks import TaskService
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.devices import PostgresDeviceRegistry
@@ -66,6 +68,27 @@ Description = Annotated[str, StringConstraints(max_length=20000)]
 ScopeId = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 
 
+class StepReply(BaseModel):
+    title: str
+    state: Literal["todo", "doing", "done"]
+
+
+class ProgressReply(BaseModel):
+    """How far a task is, as its bot last reported it (0021)."""
+
+    percent: int | None
+    now: str | None
+    next: str | None
+    steps: list[StepReply]
+    due: datetime | None
+    at: datetime | None
+
+
+def progress_reply(task: Task) -> ProgressReply | None:
+    found = report_of(task.progress)
+    return None if found is None else ProgressReply.model_validate(asdict(found))
+
+
 class TaskReply(BaseModel):
     id: UUID
     bot_id: UUID
@@ -77,6 +100,7 @@ class TaskReply(BaseModel):
     waiting_on: WaitingOn | None
     waiting_reason: str | None
     progress: dict[str, JsonValue]
+    report: ProgressReply | None = None
     priority: int
     parent_id: UUID | None
     version: int
@@ -136,6 +160,7 @@ def _task(task: Task) -> TaskReply:
         waiting_on=task.waiting_on,
         waiting_reason=task.waiting_reason,
         progress=task.progress,
+        report=progress_reply(task),
         priority=task.priority,
         parent_id=task.parent_id,
         version=task.version,

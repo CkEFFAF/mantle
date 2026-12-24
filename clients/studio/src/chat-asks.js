@@ -48,6 +48,7 @@ export function mountAsks(host) {
     return out;
   }
   const zh = text => said(text).text;
+  LIVE.said = said;
   LIVE.plain = text => { const { text: line, code } = said(text); return line + (code ? ' ' + code : '') };
   // An approval takes one line in the chat. The one to decide is in the tray over the composer.
   const approval = b => b.type === 'choice' && ['once', 'deny'].every(id => b.options?.some(o => o.id === id));

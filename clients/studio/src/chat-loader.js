@@ -29,3 +29,11 @@ document.addEventListener('click',e=>{
   if (!b.dataset.chat) b.dataset.chat=b.dataset.icon==='at'?'at':'attach';
   chatView().then(v=>v.act(b)).catch(()=>toast('群聊功能加载失败，请重试'));
 });
+// A file dropped on the page would open in its place. Over the chat it is attached instead (group-chat.js), as is a pasted one.
+for (const on of ['dragover','drop','paste']) document.addEventListener(on,e=>{
+  const d=e.dataTransfer||e.clipboardData;
+  if (e.defaultPrevented || e.target.type==='file' || !d?.types.includes('Files') || on==='paste' && (e.target.id!=='ask' || d.getData('text/plain'))) return;
+  e.preventDefault();
+  if (LIVE.chat) LIVE.chat.take(d,on,e.target);
+  else { const kept={files:[...d.files],items:[]}; if (LIVE.on) void chatView().then(v=>v.take(kept,on,e.target)).catch(()=>{}) }
+});

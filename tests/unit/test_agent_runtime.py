@@ -333,7 +333,12 @@ async def test_cancel_and_limits_and_model_failure() -> None:
             cancelled.runtime.cancel(cancelled.handle.run.id)
     assert await _status(cancelled) == ("cancelled", "cancelled")
     task = await cancelled.tasks.get(ALICE, cancelled.handle.task.id)
-    assert task is not None and task.progress == {"percent": 50}
+    # What the bot said is kept beside the loop's own keys, which change every turn.
+    assert task is not None and task.progress == {
+        "stage": "generating",
+        "turn": 0,
+        "report": {"percent": 50, "at": START.isoformat()},
+    }
 
     loop = ("memory.recall", {"query": "x"})
     limited = await _world([_reply("", loop), _reply("", loop)], limits=Limits(max_turns=2))

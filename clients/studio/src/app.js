@@ -219,14 +219,7 @@ const labAsk=()=>{const b=LIVE.bots?.find(b=>b.slug==='lab-runner'&&WSB[S.ws]?.i
 const pendBlank=()=>`<div class="abtiles">${[['审批','花钱、改数据、停实验之前','check2'],['审阅','Bot 写好的内容请你过目','pen'],['提问','Bot 拿不准的地方','ask'],['通知','跑完、出错、到期','bell']].map(([n,d,i])=>`<div>${ic(i,16)}<b class="num">0</b><span>${n}</span><small>${d}</small></div>`).join('')}</div>
   <div class="abghost" aria-hidden="true"><span class="av gray sm"></span><i></i><i></i><i></i><u></u><u></u></div><p class="abdone">${ic('check',14,2)}没有需要你处理的事</p>`;
 // Every bot of the workspace has a lane, at work or free.
-// What waits for the owner comes first and leads to the question; it does not count as running.
 const running=()=>S.tasks.filter(k=>!k.you).length;
-function taskItems(){
-  const card=k=>{const go=k.you&&k.conv;return `<${go?`button data-task-go="${k.id}"`:'div'} class="item"><div class="top2">${av(k.by,1).replace(/ data-studio-bot="[^"]*"/,go?'':'$&')}<b style="flex:1" data-work="${esc(k.title)}" data-by="${k.by}">${esc(k.title)}</b><span class="tag ${k.ws==='research'?'r':k.ws==='learning'?'l':'d'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
-      <span class="small" style="color:var(${k.wait?'--warn':'--muted'})">${esc(k.st)}</span>${go?'<span class="link small">去回答</span>':''}${k.p?`<div class="bar"><i style="width:${k.p}%"></i></div>`:''}</${go?'button':'div'}>`};
-  const you=S.tasks.filter(k=>k.you),rest=S.tasks.filter(k=>!k.you),part=(name,list)=>list.length?`<div class="group-h">${name}</div>`+list.map(card).join(''):'';
-  return part('等你处理',you)+part('进行中',rest);
-}
 function taskLanes(){
   const lane=(k,ws)=>`<li>${av(k,1)}<b>${esc(BOT[k].n)}</b><small>${esc(dutyOf(k)||'空闲')}</small><button data-act="conv" data-id="${k}">交给它</button></li>`;
   const free=(WSB[S.ws]||[]).filter(k=>BOT[k]&&!S.tasks.some(t=>t.by===k));
@@ -256,12 +249,9 @@ function renderAsst(){
     body=`${LIVE.on?'':`<div class="ctx">助手能看到<span>${CTX[S.ws]}<button aria-label="不再共享这项内容" data-act="toast" data-msg="已停止共享当前内容">×</button></span></div>`}
       <div class="abody scroll" id="abody">${chatHtml(S.ws,cid)}</div>`;
   } else if(S.atab==='pending'){
-    const order=[S.ws,...Object.keys(WS).filter(k=>k!==S.ws)];
-    body=`<div class="abody scroll">${S.pending.length?order.map(ws=>{const items=S.pending.filter(p=>p.ws===ws);if(!items.length)return '';
-      return `<div class="group-h">${esc(WS[ws].name)}${ws===S.ws?' · 当前':''}</div>`+LIVE.pendHtml(items)}).join('')
-      :pendBlank()}</div>`;
+    body=`<div class="abody scroll">${S.pending.length?LIVE.pendHtml(S.pending):pendBlank()}</div>`;
   } else {
-    body=`<div class="abody scroll">${taskItems()}${LIVE.on?taskLanes():''}</div>`;
+    body=`<div class="abody scroll">${LIVE.taskItems?.()||''}${LIVE.on?taskLanes():''}</div>`;
   }
   inner.innerHTML=`<div class="asst-head">${av(cid)}<div class="who"><b>${esc(c.name)}</b><span>${esc(c.st)}<i data-quota-of="${esc(cid)}">${resourceView?.badge(cid)||''}</i></span></div>
       <div class="atabs" role="tablist">${t('chat','对话','chat')}${group?t('people','成员','users','<span class="cnt" data-people-count></span>'):''}${t('pending','待处理','bell',pendCount()?`<span class="badge">${pendCount()}</span>`:'')}${t('tasks','进行中','clock',running()?`<span class="cnt">${running()}</span>`:'')}</div>

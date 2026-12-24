@@ -240,6 +240,7 @@ def main() -> None:
         if name == "group-chat.js":
             for part, spot in (
                 ("chat-asks.js", "__ASKS_TAG__"),
+                ("chat-files.js", "__CHAT_FILES_TAG__"),
                 ("chat-markdown.js", "__CHAT_MD_TAG__"),
             ):
                 piece = (ROOT / "src" / part).read_text(encoding="utf-8")

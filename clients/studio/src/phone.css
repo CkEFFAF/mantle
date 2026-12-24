@@ -30,7 +30,7 @@
   [data-ph=review]:not(.phover) .asst-head{display:none}
   [data-ph=review]:not(.phover) .asst .abody{padding-top:14px}
   [data-ph=review]:not(.phover) #asstInner::before{content:"审核";flex:none;padding:14px 16px 8px;font-size:22px;font-weight:700}
-  .item .acts .btn{height:40px;flex:1}
+  .item .acts .btn.btn{height:40px;flex:1}
   .composer{padding-bottom:calc(10px + env(safe-area-inset-bottom,0px))}.composer .bar2>.small{visibility:hidden}
   #ask,.fwin textarea,.fwin select{font-size:16px}
   .sugs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.sugs button{flex:none}
@@ -48,7 +48,7 @@
   :is([data-ph=watch],[data-ph=more]) #app>#phpage{display:block;grid-row:1/-1;box-sizing:border-box;padding:env(safe-area-inset-top,0px) 16px calc(var(--navh) + 20px)}
   .phhead{position:sticky;top:0;z-index:2;display:flex;align-items:center;margin:0 -16px;padding:12px 12px 8px 16px;background:var(--bg)}.phhead h1{flex:1;margin:0;font-size:22px}
   #phpage h2{margin:20px 0 8px;font-size:13px;font-weight:600;color:var(--muted)}#phpage h2 em{font-style:normal}#phpage .phhead+h2{margin-top:4px}
-  #phpage .item{margin-bottom:8px}#phpage .group-h{margin:8px 0 6px}#phpage .top2 b{flex:1;min-width:0}
+  #phpage .ngroup{margin-bottom:14px}
   .phnone,.phnote{display:flex;align-items:center;gap:6px;margin:0;color:var(--muted);font-size:13px}.phnote{margin-top:20px}
   .phnone{padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
   .phrows,#phpage .sdl{border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow:hidden}

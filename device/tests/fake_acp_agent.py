@@ -185,6 +185,17 @@ for line in sys.stdin:
             )
             send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
             continue
+        if prompt.startswith("w|"):
+            update(
+                session,
+                {
+                    "sessionUpdate": "plan",
+                    "entries": [
+                        {"content": "Read notes", "priority": "high", "status": "completed"},
+                        {"content": "Edit notes", "priority": "high", "status": "in_progress"},
+                    ],
+                },
+            )
         update(
             session,
             {

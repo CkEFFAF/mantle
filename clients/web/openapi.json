@@ -5385,6 +5385,16 @@
             "title": "Bot Id",
             "type": "string"
           },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/mantle__gateway__routes__tasks__ProgressReply"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "run_id": {
             "anyOf": [
               {
@@ -25383,56 +25393,6 @@
         ],
         "type": "string"
       },
-      "ProgressReply": {
-        "additionalProperties": false,
-        "properties": {
-          "final": {
-            "title": "Final",
-            "type": "boolean"
-          },
-          "hints_used": {
-            "title": "Hints Used",
-            "type": "integer"
-          },
-          "question_id": {
-            "format": "uuid",
-            "title": "Question Id",
-            "type": "string"
-          },
-          "review": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/JsonObject-Output"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "score": {
-            "title": "Score",
-            "type": "number"
-          },
-          "sub_idx": {
-            "title": "Sub Idx",
-            "type": "integer"
-          },
-          "tries": {
-            "title": "Tries",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "question_id",
-          "sub_idx",
-          "tries",
-          "hints_used",
-          "final",
-          "score"
-        ],
-        "title": "ProgressReply",
-        "type": "object"
-      },
       "ProjectReply": {
         "properties": {
           "experiments": {
@@ -30791,6 +30751,29 @@
           "approved"
         ],
         "title": "StatusBody",
+        "type": "object"
+      },
+      "StepReply": {
+        "properties": {
+          "state": {
+            "enum": [
+              "todo",
+              "doing",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "state"
+        ],
+        "title": "StepReply",
         "type": "object"
       },
       "StepStatus": {
@@ -37851,6 +37834,56 @@
         "title": "AnswerBody",
         "type": "object"
       },
+      "mantle__gateway__routes__learning_exams__ProgressReply": {
+        "additionalProperties": false,
+        "properties": {
+          "final": {
+            "title": "Final",
+            "type": "boolean"
+          },
+          "hints_used": {
+            "title": "Hints Used",
+            "type": "integer"
+          },
+          "question_id": {
+            "format": "uuid",
+            "title": "Question Id",
+            "type": "string"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonObject-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          },
+          "sub_idx": {
+            "title": "Sub Idx",
+            "type": "integer"
+          },
+          "tries": {
+            "title": "Tries",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "question_id",
+          "sub_idx",
+          "tries",
+          "hints_used",
+          "final",
+          "score"
+        ],
+        "title": "ProgressReply",
+        "type": "object"
+      },
       "mantle__gateway__routes__learning_exams__RedoReply": {
         "additionalProperties": false,
         "properties": {
@@ -37907,7 +37940,7 @@
           },
           "progress": {
             "items": {
-              "$ref": "#/components/schemas/ProgressReply"
+              "$ref": "#/components/schemas/mantle__gateway__routes__learning_exams__ProgressReply"
             },
             "title": "Progress",
             "type": "array"
@@ -40674,6 +40707,85 @@
         "title": "RedoReply",
         "type": "object"
       },
+      "mantle__gateway__routes__tasks__ProgressReply": {
+        "description": "How far a task is, as its bot last reported it (0021).",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "due": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next"
+          },
+          "now": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Now"
+          },
+          "percent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Percent"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/StepReply"
+            },
+            "title": "Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "percent",
+          "now",
+          "next",
+          "steps",
+          "due",
+          "at"
+        ],
+        "title": "ProgressReply",
+        "type": "object"
+      },
       "mantle__gateway__routes__tasks__RunReply": {
         "properties": {
           "attempt": {
@@ -40837,6 +40949,16 @@
             },
             "title": "Progress",
             "type": "object"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/mantle__gateway__routes__tasks__ProgressReply"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "scope_id": {
             "anyOf": [

@@ -63,6 +63,7 @@ from ..authentication import (
 from ..idempotency import IdempotentRequest, WriteResponse
 from ..memory_writes import memory_writer_store
 from ..supervision import route_job, supervisor, tenant_of
+from .tasks import ProgressReply, progress_reply
 
 router = APIRouter(tags=["conversations"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -149,6 +150,7 @@ class ChatWorkReply(BaseModel):
     run_id: UUID | None
     started_at: datetime | None
     unread: list[UUID]
+    report: ProgressReply | None = None
 
 
 class WrittenMemoryReply(BaseModel):
@@ -540,6 +542,7 @@ async def list_work(
             run_id=row.run_id,
             started_at=row.started_at,
             unread=list(row.unread),
+            report=progress_reply(row.task),
         )
         for row in rows
     ]

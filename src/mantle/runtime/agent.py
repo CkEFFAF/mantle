@@ -15,6 +15,7 @@ import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Iterable
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -49,6 +50,7 @@ from .model import (
     ToolDef,
     UsageLimitHit,
 )
+from .progress import REMINDER, reminder_due
 from .research_policy import is_research_tool
 from .skill_tools import SkillRuntime
 from .tasks import TaskService
@@ -770,6 +772,7 @@ class AgentRuntime:
         if isinstance(resume, str):
             checkpoint.update({"approval_id": resume, "native_pending": True})
         failures: dict[str, int] = {}
+        reminded: datetime | None = None
         for turn in range(limits.max_turns):
             checkpoint["turn"] = turn
             checkpoint["messages"] = len(messages)
@@ -777,6 +780,10 @@ class AgentRuntime:
             progress = {} if current is None else dict(current.progress)
             progress.update({"stage": "generating", "turn": turn})
             await self._safe_point(handle, messages, checkpoint, tainted, progress)
+            now = self._clock.now()
+            if "tasks.update" in tools and reminder_due(progress, run.started_at, reminded, now):
+                reminded = now
+                messages.append(Message("user", REMINDER, trust="internal"))
             turn_refs = tuple(sorted(tainted))
             trust: TrustLevel = "untrusted" if turn_refs else "internal"
             outgoing = tuple(messages)

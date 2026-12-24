@@ -12,7 +12,7 @@ const phRow=(attr,icon,name,note='')=>`<button ${attr}>${ic(icon,18)}<span><b>${
 const phPanels=(ws,list)=>WS[ws]&&!WS[ws].hidden?`<h2>${esc(WS[ws].name)}</h2><div class="phrows">${list.map(([p,note])=>phRow(`data-ph-open="${ws}:${p}"`,PN[p][1],PN[p][0],note)).join('')}</div>`:'';
 function phWatch(){
   return phHead('观察',`<button class="iconbtn" data-resource-refresh aria-label="刷新" title="刷新">${ic('refresh',17)}</button>`)+
-    `<h2>任务</h2>${taskItems()||`<p class="phnone">${ic('check',14,2)}现在没有任务在跑</p>`}
+    `<h2>任务</h2>${LIVE.taskItems()||`<p class="phnone">${ic('check',14,2)}现在没有任务在跑</p>`}
     <div data-side-devices>${LIVE.sideDevices||''}</div>
     <h2>额度</h2><div class="phquota" data-resource-list="acc">${resourceView?.accounts()||uiState('loading','正在读取…',{lines:2})}</div>`+
     phPanels('research',[['exp','指标和曲线'],['queue','排队和正在跑的实验'],['exprec','每次实验的结论'],['report','本周做了什么'],['gpu','显卡占用']]);

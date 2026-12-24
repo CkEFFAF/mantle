@@ -336,8 +336,12 @@ class _Client:
                 ),
             )
         elif kind == "plan":
-            entries = [str(e.get("content", ""))[:200] for e in update.get("entries") or []][:20]
-            await self.emit("info", json.dumps({"acp": "plan", "entries": entries}))
+            listed = [e for e in update.get("entries") or [] if isinstance(e, dict)][:20]
+            entries = [str(e.get("content", ""))[:200] for e in listed]
+            states = [str(e.get("status", ""))[:20] for e in listed]
+            await self.emit(
+                "info", json.dumps({"acp": "plan", "entries": entries, "states": states})
+            )
 
 
 _RESEARCH_CONTEXT = frozenset(

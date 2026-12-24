@@ -17,17 +17,20 @@ const reason='这里没有实验员，怎么办？\n- 去群聊里试\n- 先不�
 const say=(n,author,content,task)=>({id:id(n),author_kind:author?'bot':'user',author_id:author?.id??owner,content,status:'complete',task_id:task,created_at:at})
 const long=n=>say(n,null,[{type:'text',text:'旧消息 '+n+'\n\n'+'字'.repeat(300)}],null)
 const chat=[...Array.from({length:8},(_,i)=>long(400+i)),say(420,bots[1],[ask],id(204))]
-const task=(n,bot,title,extra)=>({id:id(n),bot_id:bot.id,scope_id:prefix+'research',conversation_id:null,title,progress:{},...extra})
+const report={percent:33,now:'改写正文',next:null,due:new Date(Date.now()+12*6e4-5e3).toISOString(),at:new Date().toISOString(),steps:[['核对数据','done'],['改写正文','doing'],['重新提交','todo']].map(([title,state])=>({title,state}))}
+const returned='退回草稿「3DSSG 数据集先验（实测版）」，请按下面的意见修改，改好后重新提交整份草稿：'
+const task=(n,bot,title,extra)=>({id:id(n),bot_id:bot.id,scope_id:prefix+'research',conversation_id:null,title,progress:{},created_at:new Date(Date.now()-754e3).toISOString(),...extra})
 const fixtures={'/v1/auth/session':{user_id:owner,csrf_token:'fixture'},'/v1/me':{username:'fixture'},'/v1/bots':bots,
   '/v1/daily/calendar':{events:[],marks:[]},'/v1/duties':{},'/v1/scopes':{items:[],next_cursor:null},
   '/v1/workspaces':spaces,'/v1/workspaces/bootstrap':spaces,'/v1/notifications':{items:[],next_cursor:null,unread_count:0},'/v1/notifications/tasks':[],
   '/v1/conversations':[{id:id(50),kind:'direct',bot_ids:[bots[1].id],scope_id:null,title:null,archived_at:null,updated_at:at,created_at:at}],
   '/v1/tasks':[task(210,bots[0],'读论文',{status:'running',conversation_id:id(30)}),
+    task(211,bots[0],returned,{status:'running',conversation_id:id(30),progress:{},report}),
     task(204,bots[1],'测试 <img src=x>',{status:'waiting',waiting_on:'user',waiting_reason:reason,conversation_id:id(50)}),
     task(205,bots[2],'已归档的事',{status:'waiting',waiting_on:'user',waiting_reason:'选哪个？',conversation_id:id(99)}),
     task(206,bots[2],'等设备',{status:'waiting',waiting_on:'device',waiting_reason:null})]}
 const origin='https://mantle.invalid'
-const files=new Map([['/','index.html'],...['boot.js','app.js','app.css','notices.js','desk.js','desk.css','chat-activity.js','desk-windows.js','chat-asks.js','chat-markdown.js','group-chat.js','group-chat.css'].map(f=>['/studio/'+f,f])])
+const files=new Map([['/','index.html'],...['boot.js','app.js','app.css','notices.js','desk.js','desk.css','chat-activity.js','marks.js','desk-windows.js','chat-asks.js','chat-markdown.js','group-chat.js','group-chat.css'].map(f=>['/studio/'+f,f])])
 const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true}), errors=[], posts=[]
 async function open(viewport) {
   const page=await (await browser.newContext({offline:true,serviceWorkers:'block',viewport})).newPage()
@@ -59,18 +62,28 @@ async function answer(page,sent=['/v1/messages/'+id(420)+'/choose',{option_id:'o
 }
 try {
   const page=await open({width:1500,height:920})
-  // Two wait for the owner; the one at work and the one waiting for a device count as running.
+  // Two wait for the owner; those at work and the one waiting for a device count as running.
   const chip=page.locator('#top [data-win="tasks"]')
-  assert.deepEqual((await chip.allInnerTexts()).map(t=>t.replace(/\s+/g,' ').trim()),['等你回答 2','进行中 2'])
+  assert.deepEqual((await chip.allInnerTexts()).map(t=>t.replace(/\s+/g,' ').trim()),['等你回答 2','进行中 3'])
   await chip.first().click()
   const win=page.locator('.dwin,[role=dialog]').filter({hasText:'等你处理'}).first()
   await win.waitFor()
   // It opens under the button that was clicked, also as the very first window.
   const [from,to]=await Promise.all([chip.first().boundingBox(),win.boundingBox()])
   assert.ok(Math.abs(to.x-from.x)<60&&to.y>from.y,JSON.stringify([from,to]))
-  if (process.env.SHOT) await page.screenshot({path:process.env.SHOT+'-window.png'})
-  assert.match(await win.innerText(),/等你处理[\s\S]*测试 <img src=x>[\s\S]*等你回答 · 这里没有实验员，怎么办？\s*去回答[\s\S]*进行中[\s\S]*读论文/)
-  assert.equal(await win.locator('[data-task-go]').count(),2)
+  if (process.env.SHOT) { await page.waitForTimeout(500); await win.screenshot({path:process.env.SHOT+'-window.png'}) }
+  assert.match(await win.innerText(),/等你处理\s*2[\s\S]*实验员 · 科研\s*等你回答\s*[\d:/]+\s*测试 <img src=x>\s*这里没有实验员，怎么办？\s*去回答[\s\S]*进行中\s*3[\s\S]*运行中\s*12 分[\s\S]*读论文/)
+  // Every task with a chat leads there; the one without stays plain. The state is beside the name, never squeezed by the title.
+  assert.equal(await win.locator('[data-task-go]').count(),4)
+  assert.equal(await win.locator('.item').count(),5)
+  const back=win.locator(`[data-task-go="${id(211)}"]`)
+  assert.equal(await back.locator('b').innerText(),'退回草稿「3DSSG 数据集先验（实测版）」')
+  assert.equal(await back.locator('b').getAttribute('title'),returned)
+  assert.match(await back.innerText(),/运行中[\s\S]*第 2\/3 步 · 改写正文\s*约 12 分钟后完成/)
+  for (const card of await win.locator('.item').all()) {
+    const [box,name,state]=await Promise.all([card.boundingBox(),card.locator('b').boundingBox(),card.locator('.npill').boundingBox()])
+    assert.ok(state.y+state.height<=name.y+1&&state.x+state.width<=box.x+box.width&&name.width>box.width*.7,JSON.stringify([box,name,state]))
+  }
   // An archived chat says so instead of doing nothing.
   await win.locator(`[data-task-go="${id(205)}"]`).click()
   await page.getByText('这个对话不在列表里，可能已归档').waitFor()

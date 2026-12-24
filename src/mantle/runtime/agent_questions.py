@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -22,6 +23,8 @@ class Channel:
     connectors: AgentConnectors | None = None
     denied: set[str] = field(default_factory=set)
     """Calls the owner turned down in this turn; asking again would only nag."""
+    reminded: datetime | None = None
+    """When the agent was last asked to report its progress."""
 
 
 class AgentQuestions:
