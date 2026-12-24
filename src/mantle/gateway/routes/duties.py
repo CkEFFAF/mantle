@@ -1,7 +1,7 @@
 """Browser-owned assignments and review. Duty leases and source copies stay server-side."""
 
 import json
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Literal
@@ -23,7 +23,8 @@ from mantle.substrate.database import Database
 from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.duties_protocol import DIAGNOSE, DutyConflict, DutyNotFound, DutyTask
 from mantle.substrate.events import PostgresEventLog
-from mantle.substrate.learning_content_protocol import MAX_BLOCKS
+from mantle.substrate.learning_content_protocol import MAX_BLOCKS, Chapter
+from mantle.substrate.learning_exam_protocol import Question
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import MemoryDraft
@@ -120,6 +121,14 @@ def _errors() -> Iterator[None]:
         ) from None
 
 
+type Returnable = Literal["section", "visual", "question"]
+type SendTask = Callable[[UnitOfWork], Awaitable[DutyTask]]
+RETURNS: dict[Returnable, str] = {
+    "section": "learning.rewrite",
+    "visual": "learning.visual",
+    "question": "learning.questions",
+}
+"""Who redoes what the owner sends back."""
 REDOABLE = frozenset(DUTIES) - COACH_DUTIES - {PLAN}
 
 
@@ -152,33 +161,42 @@ class Duties:
     async def submit(
         self, ctx: TenantContext, duty: str, target: UUID, bot: Bot, data: JsonObject
     ) -> DutyTask:
-        spec = DUTIES[duty]
         if duty in COACH_DUTIES and "learning" not in await bot_workspace_domains(
             PostgresWorkspaceStore(self.db), ctx, bot
         ):
             raise DutyNotFound
-        subject: JsonObject = {spec.subject_key: str(target)}
-        snapshot = await self.learning.prepare(ctx, duty, subject, data)
-        now = self.clock.now()
+        task = await self._drafted(ctx, duty, target, bot, data)
         if "bot_id" in data:
             # create() locks and verifies the existing assignment. Never restore
             # a binding the user removed between selecting and submitting.
             if data["bot_id"] != str(bot.id):
                 raise DutyConflict
         else:
-            await self.tasks.assign(ctx, duty, bot.id, now, only_if_empty=True)
-        return await self.tasks.create(
-            ctx,
-            DutyTask(
-                self.ids(),
-                bot.id,
-                duty,
-                subject,
-                snapshot,
-                now,
-                scope_id=bot.scope_id,
-                description=f"{duty} · {target} · {', '.join(spec.tools)}",
-            ),
+            await self.tasks.assign(ctx, duty, bot.id, task.created_at, only_if_empty=True)
+        return await self.tasks.create(ctx, task)
+
+    async def _drafted(
+        self,
+        ctx: TenantContext,
+        duty: str,
+        target: UUID,
+        bot: Bot,
+        data: JsonObject,
+        *,
+        returning: bool = False,
+    ) -> DutyTask:
+        spec = DUTIES[duty]
+        subject: JsonObject = {spec.subject_key: str(target)}
+        snapshot = await self.learning.prepare(ctx, duty, subject, data, returning=returning)
+        return DutyTask(
+            self.ids(),
+            bot.id,
+            duty,
+            subject,
+            snapshot,
+            self.clock.now(),
+            scope_id=bot.scope_id,
+            description=f"{duty} · {target} · {', '.join(spec.tools)}",
         )
 
     async def review(self, ctx: TenantContext, key: UUID, body: Feedback) -> DutyTask:
@@ -215,49 +233,87 @@ class Duties:
             ctx, memory, now, work=work
         )
 
-    async def send_back_visual(self, ctx: TenantContext, key: UUID, body: SendBack) -> DutyTask:
-        """A candidate is rejected and redone; an approved diagram stays until its new version is."""
-        visuals = self.learning.visuals
-        visual = await visuals.store.get_visual(ctx, key)
-        if visual.version != body.version:
-            raise LearningConflict(visual.version)
-        bot = await self.bot(ctx, "learning.visual", body.writer)
-        if visual.status == "candidate":
-            await visuals.decide(ctx, key, "reject", body.note.strip(), body.version)
-        return await self._again(ctx, "learning.visual", visual.space_id, bot, body.note, key)
+    async def returned(
+        self,
+        ctx: TenantContext,
+        kind: Returnable,
+        key: UUID,
+        version: int,
+        writer: UUID | None,
+        words: JsonObject,
+    ) -> SendTask:
+        """One piece of learning content goes back with the owner's words, to ``writer`` or whoever has the duty.
 
-    async def send_back_question(self, ctx: TenantContext, key: UUID, body: SendBack) -> DutyTask:
-        """A draft is dropped and redone; a question in use stays until its new version is approved."""
-        exams = self.learning.exams
-        question = await exams.store.get_question(ctx, key)
-        if question.version != body.version or question.status == "retired":
-            raise LearningConflict(question.version)
+        Everything is read and checked now; what changes, changes in the caller's transaction.
+        A candidate or draft is dropped and redone. What is in use stays until its new version is
+        approved, and a section gets suggestions the owner keeps one by one.
+        """
+        data: JsonObject = dict(words)
+        reason = str(words.get("instruction") or "审议院退回修改")
+
+        async def drop(work: UnitOfWork) -> None:
+            return None
+
+        if kind == "section":
+            section = await self.learning.library.content.get_section(ctx, key)
+            if section.revision != version:
+                raise LearningConflict(section.revision)
+            target = key
+        else:
+            data["previous_id"] = str(key)
+        if kind == "visual":
+            visuals = self.learning.visuals
+            visual = await visuals.store.get_visual(ctx, key)
+            if visual.version != version:
+                raise LearningConflict(visual.version)
+            target = visual.space_id
+            if visual.status == "candidate":
+
+                async def drop(work: UnitOfWork) -> None:
+                    await visuals.decide(ctx, key, "reject", reason, version, work=work)
+
+        elif kind == "question":
+            exams = self.learning.exams
+            question = await exams.store.get_question(ctx, key)
+            if question.version != version or question.status == "retired":
+                raise LearningConflict(question.version)
+            target = (await self.chapter_of(ctx, question)).id
+            if question.status == "draft":
+
+                async def drop(work: UnitOfWork) -> None:
+                    await exams.set_status(ctx, key, False, version, work=work)
+
+        duty = RETURNS[kind]
+        bot = await self.bot(ctx, duty, writer)
+        task = await self._drafted(ctx, duty, target, bot, data, returning=True)
+
+        async def send(work: UnitOfWork) -> DutyTask:
+            await drop(work)
+            await self.tasks.assign(
+                ctx, duty, bot.id, task.created_at, only_if_empty=True, work=work
+            )
+            return await self.tasks.create(ctx, task, work=work)
+
+        return send
+
+    async def chapter_of(self, ctx: TenantContext, question: Question) -> Chapter:
         chapters = await self.learning.library.content.chapters(ctx, question.book_id)
         chapter = next((c for c in chapters if c.idx == question.chapter_idx), None)
         if chapter is None:
             raise InvalidLearning("chapter_idx")
-        bot = await self.bot(ctx, "learning.questions", body.writer)
-        if question.status == "draft":
-            await exams.set_status(ctx, key, False, body.version)
-        return await self._again(ctx, "learning.questions", chapter.id, bot, body.note, key)
+        return chapter
 
-    async def _again(
-        self,
-        ctx: TenantContext,
-        duty: str,
-        target: UUID,
-        bot: Bot,
-        note: str,
-        previous: UUID | None = None,
-        *,
-        remember: bool = True,
+    async def send_back(
+        self, ctx: TenantContext, kind: Returnable, key: UUID, body: SendBack
     ) -> DutyTask:
-        data: JsonObject = {"instruction": note.strip(), "source_ids": []}
-        if previous is not None:
-            data["previous_id"] = str(previous)
-        task = await self.submit(ctx, duty, target, bot, data)
-        if remember:
-            await self._remember(ctx, bot, task, "modify", note, self.clock.now())
+        words: JsonObject = {"instruction": body.note.strip(), "source_ids": []}
+        send = await self.returned(ctx, kind, key, body.version, body.writer, words)
+        async with self.db.unit_of_work(ctx) as work:
+            task = await send(work)
+            bot = await self.bots.get(ctx, task.bot_id, work=work)
+            if bot is None:
+                raise DutyNotFound
+            await self._remember(ctx, bot, task, "modify", body.note, self.clock.now(), work)
         return task
 
     async def redo(self, ctx: TenantContext, key: UUID, note: str) -> DutyTask:
@@ -278,17 +334,16 @@ class Duties:
         assigned = (await self.tasks.assignments(ctx)).get(duty)
         writer = assigned or task.bot_id
         if previous is None:
-            made = await self._again(
-                ctx, duty, target, await self.bot(ctx, duty, writer), note, remember=False
-            )
+            again: JsonObject = {"instruction": note.strip(), "source_ids": []}
+            made = await self.submit(ctx, duty, target, await self.bot(ctx, duty, writer), again)
         elif duty == "learning.visual":
             visual = await self.learning.visuals.store.get_visual(ctx, previous)
             body = SendBack(note=note, version=visual.version, writer=writer)
-            made = await self.send_back_visual(ctx, previous, body)
+            made = await self.send_back(ctx, "visual", previous, body)
         else:
             question = await self.learning.exams.store.get_question(ctx, previous)
             body = SendBack(note=note, version=question.version, writer=writer)
-            made = await self.send_back_question(ctx, previous, body)
+            made = await self.send_back(ctx, "question", previous, body)
         await self.review(ctx, key, Feedback(decision="modify", note=note.strip()))
         return made
 
@@ -319,6 +374,11 @@ async def _rewrite_quota(request: Request, api: Duties, ctx: TenantContext, duty
         await limits.check("user", ctx.user_id.bytes, api.clock.now(), minutes=1, limit=20)
 
 
+async def check_returns(request: Request, ctx: TenantContext) -> None:
+    """Every way of sending learning content back counts towards one limit."""
+    await _rewrite_quota(request, await services(request), ctx, "learning.rewrite")
+
+
 async def submit_learning(
     request: Request, ctx: TenantContext, duty: str, target: UUID, bot: Bot
 ) -> UUID:
@@ -338,8 +398,7 @@ async def send_back_learning(
     with _errors():
         api = await services(request)
         await _rewrite_quota(request, api, ctx, "learning.rewrite")
-        send = api.send_back_visual if kind == "visual" else api.send_back_question
-        return (await send(ctx, key, body)).id
+        return (await api.send_back(ctx, kind, key, body)).id
 
 
 COACH = "study-coach"

@@ -111,7 +111,7 @@ function visualTile(list,v,skin,detail=false) {
     <span class="small muted">${esc(meta)}</span></span>
     ${detail?visualCard(v,{skin,sheet:candidate}):`<span class="small vdesc">${esc(v.explanation.what)}</span>`}
     <div style="display:flex;flex-wrap:wrap;gap:6px">
-    ${detail?visualControls(list,v):`<button class="btn sm2" data-vis="preview" ${list.saving?'disabled':''}>${candidate?'预览':'播放'}</button>`}</div></article>`;
+    ${detail?visualControls(list,v)+councilButton(`data-vis="council" ${list.saving?'disabled':''}`):`<button class="btn sm2" data-vis="preview" ${list.saving?'disabled':''}>${candidate?'预览':'播放'}</button>`}</div></article>`;
 }
 function liveVisualsPanel(list) {
   const dark = S.vtheme==='black', skin = dark?'chalk':'studio';
@@ -213,6 +213,7 @@ document.addEventListener('click',e=>{
   else if (vis==='back') list.preview = null;
   else if (!row || row.status==='rejected') return;
   else if (vis==='preview') list.preview = row.id;
+  else if (vis==='council') return void councilWindow('learning_visual',row.id,()=>{ list.preview = null; refreshVisuals(list) });
   else if (vis==='approve' || vis==='reject') return void decideLearningVisual(list,row,vis);
   else if (vis==='reason') { list.reject = row.id; list.reason = '' }
   else if (vis==='cancel') list.reject = list.reason = null;

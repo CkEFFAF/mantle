@@ -1190,6 +1190,10 @@ function dutyWizardStep() {
 const dutyLead = () => `<div class="kbox ok2" style="margin:0"><b>不用先准备资料</b><p class="small" style="margin:4px 0 8px">让本地 Agent 上网、查你的论文，自己找资料并拟大纲，你看过再采用。</p>
   <button class="btn primary sm2" data-act="nwLead">${ic('search',14)}让 Agent 找资料、拟大纲</button></div>`;
 const planWindow = () => import('/studio/learning-plan.js?v=__PLAN_TAG__').then(m => m.mountPlan({ LIVE, API, esc, ic, toast }));
+// Several Bots read a section, a visual or a question; what the owner ticks goes back (0018 §7).
+const councilWindow = (kind, id, after) => import('/studio/learning-council.js?v=__LEARN_COUNCIL_TAG__')
+  .then(m => m.mountLearningCouncil({ LIVE, API, av, esc, ic, uiState, toast }).open({ kind, id, after }), () => toast('审议院没有打开，请重试'));
+const councilButton = attrs => `<button class="btn sm2" ${attrs} title="请几个 Bot 从不同视角提意见">${ic('users',14)}审议院</button>`;
 LIVE.planUsed = async (book, space) => {
   await liveLearning();
   S.ws = 'learning'; S.bk.job = book; if (COURSES[space]) S.lc = space;

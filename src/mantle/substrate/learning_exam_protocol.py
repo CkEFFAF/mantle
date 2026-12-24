@@ -18,6 +18,7 @@ from mantle.core.tenancy import TenantContext
 
 from .learning_practice_protocol import Evidence, PracticeStore, ReviewState
 from .learning_protocol import InvalidLearning, LearningConflict
+from .protocol import UnitOfWork
 
 type QuestionStatus = Literal["draft", "approved", "retired"]
 type SessionKind = Literal["chapter", "comprehensive", "periodic", "retry"]
@@ -172,7 +173,13 @@ class ExamStore(Protocol):
     async def get_question(self, ctx: TenantContext, question_id: UUID) -> Question: ...
 
     async def save_question(
-        self, ctx: TenantContext, question: Question, now: datetime, *, expected: int | None = None
+        self,
+        ctx: TenantContext,
+        question: Question,
+        now: datetime,
+        *,
+        expected: int | None = None,
+        work: UnitOfWork | None = None,
     ) -> Question: ...
 
     async def get_session(self, ctx: TenantContext, session_id: UUID) -> ExamSession: ...

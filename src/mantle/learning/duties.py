@@ -32,6 +32,7 @@ class _Shape(BaseModel):
 
 
 type _Id = Annotated[str, Field(pattern=r"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$")]
+MAX_LETTER = 40_000
 type _Title = Annotated[str, Field(min_length=1, max_length=80, pattern=r"\S")]
 type _Label = Annotated[str, Field(min_length=1, max_length=60, pattern=r"\S")]
 
@@ -39,6 +40,8 @@ type _Label = Annotated[str, Field(min_length=1, max_length=60, pattern=r"\S")]
 class Request(_Shape):
     source_ids: list[_Id] = Field(default_factory=list, max_length=6)
     instruction: str = Field(default="", max_length=500)
+    letter: str = Field(default="", max_length=MAX_LETTER)
+    """What the owner took from a review council (0018 §7). Only the server fills it in."""
     expected_revision: int | None = Field(default=None, ge=1)
     block_idx: int | None = Field(default=None, ge=0, lt=MAX_BLOCKS)
     bot_id: _Id | None = None
@@ -226,6 +229,11 @@ _SEARCH = (
     "用 mantle.learning.section.submit 交稿，它会指出哪一处不合格，改好再交。"
 )
 
+_LETTER = (
+    "输入有 request.letter 时，它是用户从多个 Bot 的审阅意见里勾选的修改要求：逐条照改，"
+    "没有提到的地方保持原样；涉及多个块时每块各交一条，做不到的在理由里说明。"
+)
+
 DUTIES = {
     PLAN: DutySpec("space_id", Plan, _PLAN, ("learning.graph",), web=True),
     "learning.extract": DutySpec(
@@ -257,14 +265,16 @@ DUTIES = {
         "chapter_id",
         _Question,
         "为本章拟一题并附答案。例如 type=single，body={q,options}，answer={index}。"
-        "输入有 previous 时，它是被用户退回的题：按 request.instruction 修改，交回这道题完整的新版本。",
+        "输入有 previous 时，它是被用户退回的题：按 request.instruction 修改，交回这道题完整的新版本。"
+        + _LETTER,
         ("learning.chapter", "learning.question.write"),
     ),
     "learning.visual": DutySpec(
         "space_id",
         _Visual,
         "生成组件图解。spec 需 components 和 steps，explanation 需 what、legend、steps、myths、remember 和 quiz。"
-        "输入有 previous 时，它是被用户退回的图解：按 request.instruction 修改，交回完整的新版本，key 不变。",
+        "输入有 previous 时，它是被用户退回的图解：按 request.instruction 修改，交回完整的新版本，key 不变。"
+        + _LETTER,
         ("learning.graph", "learning.explain_from_known", "learning.visual.write"),
     ),
     "learning.check": DutySpec(
@@ -278,8 +288,10 @@ DUTIES = {
         _Rewrite,
         "根据反馈（feedback 和 request.instruction）提出针对本节一个块的改写建议。指定 block_idx 时只改所给块，原样返回其编号。"
         "没有指定 block_idx 而反馈涉及多处时，其余要改的块逐个放进 others，每块一条，不要改反馈没提到的块。"
-        "保留原意与出处，段落每句一行，列表每项一行。"
-        "有明显不同的写法时，把另外 1–2 个放进 alternatives，各写一句理由；没有就留空，不要凑数。",
+        "保留原意与出处，段落每句一行（最多 8 句，每句不超过 300 字），列表每项一行（2–8 项，每项不超过 200 字），"
+        "小结不超过 120 字，易错不超过 200 字，30 秒回答不超过 300 字。"
+        "有明显不同的写法时，把另外 1–2 个放进 alternatives，各写一句理由；没有就留空，不要凑数。"
+        + _LETTER,
         ("learning.chapter", "learning.edit.suggest"),
     ),
     # 0007 §2 / 0009 LS-3-3, LS-5-8, LS-5-9: the learning coach judges explanations and
@@ -358,6 +370,11 @@ def validate_input(duty: str, subject: JsonObject, data: JsonObject) -> Request:
         "learning.questions",
     ):
         raise InvalidLearning("previous_id")
+    if "letter" in data and (
+        duty not in ("learning.rewrite", "learning.visual", "learning.questions")
+        or request.block_idx is not None
+    ):
+        raise InvalidLearning("letter")
     if duty != PLAN and {"topic", "goal", "depth", "web"}.intersection(data):
         raise InvalidLearning("input")
     _size(data)
@@ -418,6 +435,15 @@ def _citations(section: _Write, data: JsonObject, nodes: set[str], given: dict[s
                     or text[span[0] : span[1]] != quote
                 ):
                     raise InvalidLearning("range")
+
+
+def _fits(block: JsonObject, text: str) -> bool:
+    """Whether the block can hold the new words. The same limits as when the owner keeps them."""
+    kind = str(block["t"])
+    if kind in ("p", "list"):
+        lines, limit = text.strip().split("\n"), 300 if kind == "p" else 200
+        return len(lines) <= 8 and all(line.strip() and len(line) <= limit for line in lines)
+    return len(text) <= {"sum": 120, "note": 200, "ans30": 300}.get(kind, 0)
 
 
 def validate_output(duty: str, subject: JsonObject, data: JsonObject, output: JsonObject) -> None:
@@ -507,9 +533,8 @@ def validate_output(duty: str, subject: JsonObject, data: JsonObject, output: Js
                     raise InvalidLearning("block_idx")
             else:
                 block = _records(data, "blocks")[draft.block_idx]
-            limits = {"p": 300, "sum": 120, "note": 200, "ans30": 300, "list": 4000}
             options = [draft.edited, *(o.edited for o in draft.alternatives)]
-            if any(len(text) > limits.get(str(block["t"]), 0) for text in options):
+            if any(not _fits(block, text) for text in options):
                 raise InvalidLearning("edited")
             if len({text.strip() for text in options}) != len(options):
                 raise InvalidLearning("alternatives")
@@ -518,9 +543,7 @@ def validate_output(duty: str, subject: JsonObject, data: JsonObject, output: Js
                 if request.block_idx is not None or len(set(changed)) != len(changed):
                     raise InvalidLearning("others")
                 rows = _records(data, "blocks")
-                if any(
-                    len(o.edited) > limits.get(str(rows[o.block_idx]["t"]), 0) for o in draft.others
-                ):
+                if any(not _fits(rows[o.block_idx], o.edited) for o in draft.others):
                     raise InvalidLearning("others")
         elif isinstance(draft, _FeynmanCheck | _Grade):
             text = str(data.get("text", ""))

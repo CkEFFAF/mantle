@@ -23,6 +23,7 @@ from mantle.substrate.learning_protocol import (
     LearningStore,
 )
 from mantle.substrate.learning_visuals_protocol import Lesson, Visual, VisualKind, VisualStore
+from mantle.substrate.protocol import UnitOfWork
 
 from .visual_checker import Issue, check_frames
 
@@ -402,6 +403,8 @@ class Visuals:
         action: Literal["approve", "reject"],
         reason: str,
         expected: int,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Visual:
         visual = await self.store.get_visual(ctx, visual_id)
         if visual.status != "candidate" or expected != visual.version:
@@ -423,6 +426,7 @@ class Visuals:
             ),
             self._now(),
             expected=expected,
+            work=work,
         )
 
     async def save_lesson(

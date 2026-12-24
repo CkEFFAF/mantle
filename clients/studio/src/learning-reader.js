@@ -276,7 +276,7 @@ function liveReaderHtml() {
       <div class="bkbody">${parts.map((s,k)=>`<section class="bsec${draft?' dsecx '+s.review:''}">
         <div class="bsh${draft?' dsech':''}"><h2>${esc(s.title)}</h2>${listenButton(k)}
         ${draft ? `<span class="pill2 ${s.review==='ok'?'run':s.review==='wrong'?'bad2':''}">${({ok:'已采纳',wrong:'有误',pending:'待审核'})[s.review]}</span>
-          ${s.rewrites?'<span class="pill2 f-open">已按反馈重写</span>':''}` : ''}</div>
+          ${s.rewrites?'<span class="pill2 f-open">已按反馈重写</span>':''}${councilButton(`data-reader-council="${k}" style="margin-left:auto"`)}` : ''}</div>
         ${s.blocks.map((block,j)=>readerEditBlock(r,k,j,readerBlock(block,r,k,j))).join('')}
         <div class="bprov"><span class="small muted">${(s.authors||[]).filter(a=>a.role==='write').map(a=>'写作 · '+esc(a.executor)).join('、')}
           ${draft ? '' : ({ok:'已采纳',wrong:'有误',pending:'未审核'})[s.review]}</span>
@@ -293,6 +293,8 @@ PANEL_EXTRA.book = () => LIVE.on ? liveReaderHtml() : sampleBook();
 document.addEventListener('click',e=>{
   if (LIVE.on && S.ws==='learning' && e.target.closest('[data-reader-site]') && activeReader(reader))
     openLiveSite(reader.book.id);
+  const hall = LIVE.on && e.target.closest('[data-reader-council]'), s = hall && activeReader(reader) && reader.sections?.[hall.dataset.readerCouncil];
+  if (s) void councilWindow('learning_section',s.id);
 });
 
 // These three were separate panels in an old layout. Say where the same thing lives now.

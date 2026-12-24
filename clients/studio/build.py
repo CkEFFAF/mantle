@@ -190,7 +190,25 @@ def main() -> None:
     plan = plan.replace("__WINDOWS_TAG__", tag(moving))
     (DIST / "learning-plan.js").write_text(plan, encoding="utf-8", newline="\n")
     live = live.replace("__PLAN_TAG__", tag(plan))
+    council = lean((ROOT / "src/review-council.js").read_text(encoding="utf-8"))
+    (DIST / "review-council.js").write_text(council, encoding="utf-8", newline="\n")
+    markdown = (ROOT / "src/markdown.js").read_text(encoding="utf-8")
+    kb_css = (ROOT / "src/library-view.css").read_text(encoding="utf-8")
+    chat_md = (ROOT / "src/chat-markdown.js").read_text(encoding="utf-8")
+    chat_md = lean(chat_md.replace("/*@MARKDOWN@*/", markdown).replace("__KATEX__", KATEX))
+    study = lean((ROOT / "src/learning-council.js").read_text(encoding="utf-8"))
+    for mark, text in (
+        ("__WINDOWS_TAG__", moving),
+        ("__COUNCIL_TAG__", council),
+        ("__CHAT_MD_TAG__", chat_md),
+        ("__KB_CSS__", kb_css),
+        ("__VISUAL_TAG__", frame),
+    ):
+        study = study.replace(mark, tag(text))
+    (DIST / "learning-council.js").write_text(study, encoding="utf-8", newline="\n")
+    live = live.replace("__LEARN_COUNCIL_TAG__", tag(study))
     notices = (ROOT / "src/notices.js").read_text(encoding="utf-8")
+    notices = notices.replace("__LEARN_COUNCIL_TAG__", tag(study))
     notices = notices.replace("__PLAN_TAG__", tag(plan))
     (DIST / "notices.js").write_text(notices, encoding="utf-8", newline="\n")
     live = live.replace("__NOTICES_TAG__", tag(notices))
@@ -217,7 +235,6 @@ def main() -> None:
     live = live.replace("__REFS_TAG__", tag(refs))
     chat_css = (ROOT / "src/group-chat.css").read_text(encoding="utf-8")
     chat_css = re.sub(r"/\*.*?\*/\n?", "", chat_css, flags=re.S)
-    markdown = (ROOT / "src/markdown.js").read_text(encoding="utf-8")
     for name, mark in (("group-chat.js", "__CHAT_TAG__"), ("bots-page.js", "__BOTS_TAG__")):
         text = (ROOT / "src" / name).read_text(encoding="utf-8")
         if name == "group-chat.js":
@@ -235,7 +252,6 @@ def main() -> None:
                 text += "\n" + (ROOT / "src" / part).read_text(encoding="utf-8")
         (DIST / name).write_text(text, encoding="utf-8", newline="\n")
         live = live.replace(mark, tag(text))
-    kb_css = (ROOT / "src/library-view.css").read_text(encoding="utf-8")
     kb = (ROOT / "src/library-view.js").read_text(encoding="utf-8")
     office = lean((ROOT / "src/office.js").read_text(encoding="utf-8"))
     (DIST / "office.js").write_text(office, encoding="utf-8", newline="\n")
@@ -288,8 +304,6 @@ def main() -> None:
     (DIST / "library-settings.js").write_text(library, encoding="utf-8", newline="\n")
     live = live.replace("__LIBRARY_TAG__", tag(library))
     kb = kb.replace("/*@MARKDOWN@*/", markdown)
-    council = lean((ROOT / "src/review-council.js").read_text(encoding="utf-8"))
-    (DIST / "review-council.js").write_text(council, encoding="utf-8", newline="\n")
     kb = lean(kb.replace("__KATEX__", KATEX).replace("__KB_CSS__", tag(kb_css)))
     kb = kb.replace("__COUNCIL_TAG__", tag(council))
     (DIST / "library-view.js").write_text(kb, encoding="utf-8", newline="\n")

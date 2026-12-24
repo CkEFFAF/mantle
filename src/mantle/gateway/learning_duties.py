@@ -86,14 +86,19 @@ class LearningDrafts:
         return bot.version
 
     async def _previous(
-        self, ctx: TenantContext, duty: str, snapshot: JsonObject, previous: str
+        self,
+        ctx: TenantContext,
+        duty: str,
+        snapshot: JsonObject,
+        previous: str,
+        returning: bool,
     ) -> JsonObject:
         """The version the owner sent back, only from the place this duty may write to."""
         if duty == "learning.visual":
             visual = await self.visuals.store.get_visual(ctx, UUID(previous))
             if str(visual.space_id) != snapshot["space_id"]:
                 raise LearningNotFound
-            if visual.status == "candidate":
+            if visual.status == "candidate" and not returning:
                 raise LearningConflict(visual.version)
             return {
                 "key": visual.key,
@@ -229,11 +234,13 @@ class LearningDrafts:
         data: JsonObject,
         *,
         asked_at: datetime | None = None,
+        returning: bool = False,
     ) -> JsonObject:
         """Only the requested material, one chapter or one section, never a chat history.
 
         ``asked_at`` is when a finished task was made: materials added since are left out, so what
-        another chapter's writer found does not undo this one.
+        another chapter's writer found does not undo this one. ``returning``: the caller sends the
+        previous version back in the same transaction that makes the task.
         """
         request = validate_input(duty, subject, data)
         spec = DUTIES[duty]
@@ -361,7 +368,9 @@ class LearningDrafts:
             raise LearningNotFound
         snapshot["space_id"] = str(space_id)
         if request.previous_id is not None:
-            snapshot["previous"] = await self._previous(ctx, duty, snapshot, request.previous_id)
+            snapshot["previous"] = await self._previous(
+                ctx, duty, snapshot, request.previous_id, returning
+            )
         members = {m.node_id for m in await web.memberships(ctx, space_id)}
         if chapter_nodes is not None:
             members.intersection_update(chapter_nodes)
@@ -385,7 +394,9 @@ class LearningDrafts:
             for link in sorted(internal, key=lambda link: link.id)[:60]
         ]
         selected = [UUID(s) for s in request.source_ids]
-        if "source_ids" not in data and duty in ("learning.write", "learning.check"):
+        if "source_ids" not in data and (
+            duty in ("learning.write", "learning.check") or request.letter
+        ):
             stored = [
                 s
                 for s in await web.sources(ctx, space_id)

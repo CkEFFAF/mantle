@@ -52,7 +52,7 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
   const clock = from => `<time data-rv-from="${esc(from)}">${spent(from)}</time>`;
 
   /* `box` is the window, `text()` the element that shows the content; `sent()` runs once it went back. */
-  function open({ box, text, kind, scope, id, version, author, sent }) {
+  function open({ box, text, kind, scope, id, version, author, then = '改好后重新交给你看', sent }) {
     const el = Object.assign(document.createElement('aside'), { className: 'rv0' });
     el.setAttribute('aria-label', '审议院');
     el.innerHTML = '<div class="rvb"></div><footer class="rvf" hidden></footer>';
@@ -60,7 +60,8 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
     let c = null, lenses = [], draft = null, on = null, busy = '', error = '', failed = false, timer = 0, shut = false, typing = false;
     box.classList.add('rv'); box.append(el);
     const mine = () => { if (!kept.has(c.id)) kept.set(c.id, { ticks: new Set(), words: new Map(), edit: new Set(), own: [] }); return kept.get(c.id) };
-    const able = () => (LIVE.bots || []).filter(b => b.status === 'active' && b.projects?.includes(scope));
+    const able = () => (LIVE.bots || []).filter(b => b.status === 'active' && (kind !== 'research_draft' || b.projects?.includes(scope)));
+    const to = () => c?.writer || author, stale = () => !c.current && c.subject_version !== version;
     const opinions = () => c.seats.flatMap(s => s.opinions.map(o => ({ ...o, key: s.id + ':' + o.index, seat: s })));
     const reading = () => c?.status === 'planning' || c?.status === 'reviewing';
 
@@ -100,7 +101,7 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
       const count = new Map();
       for (const s of draft.seats) count.set(s.bot_id, (count.get(s.bot_id) || 0) + 1);
       const idle = draft.seats.length ? bots.filter(b => draft.only.has(b.id) && !count.has(b.id)) : [];
-      footer(`<span>${bots.length ? draft.seats.length ? `各看各的，共 ${draft.seats.length} 次：${[...count].map(([b, n]) => esc(name(b)) + ' ' + n + ' 次').join('、')}${idle.length ? `。${idle.map(b => esc(b.name)).join('、')}还没分到视角，可以再加一个` : ''}` : wait ? '等视角提好，或自己加一个' : '先加一个视角' : '这个项目里没有可用的 Bot'}</span>
+      footer(`<span>${bots.length ? draft.seats.length ? `各看各的，共 ${draft.seats.length} 次：${[...count].map(([b, n]) => esc(name(b)) + ' ' + n + ' 次').join('、')}${idle.length ? `。${idle.map(b => esc(b.name)).join('、')}还没分到视角，可以再加一个` : ''}` : wait ? '等视角提好，或自己加一个' : '先加一个视角' : kind === 'research_draft' ? '这个项目里没有可用的 Bot' : '还没有可用的 Bot'}</span>
         <button class="btn primary sm2" data-rv="start" ${busy || !draft.seats.length || !bots.length ? 'disabled' : ''}>${busy === 'start' ? '正在开始…' : wait && draft.seats.length ? '不等了，开始审议' : '开始审议'}</button>`);
     }
 
@@ -125,8 +126,8 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
       const top = g => Math.max(...g.map(o => o.importance));
       const sorted = [...groups.values()].sort((a, b) => top(b) - top(a) || new Set(b.map(o => o.seat.id)).size - new Set(a.map(o => o.seat.id)).size || a[0].start - b[0].start);
       const urgent = all.filter(o => o.importance === 3), every = urgent.length && urgent.every(o => m.ticks.has(o.key));
-      const tell = c.status === 'adopted' ? `已采纳 ${c.adopted} 条，退给${name(author)}修改。` : !c.current ? '这些意见针对上一版，不能直接采纳。' : c.status === 'stopped' ? '审议已停止，已经提出的意见仍可采纳。' : '';
-      main.innerHTML = `<div class="rvh"><h3>${live ? '正在审议' : '审议结果'}</h3>${live ? `<button class="link" data-rv="stop" ${busy ? 'disabled' : ''}>停止</button>` : c.current ? `<button class="link" data-rv="again" ${busy ? 'disabled' : ''}>重新审一次</button>` : ''}</div>
+      const tell = c.status === 'adopted' ? `已采纳 ${c.adopted} 条，退给${name(to())}修改。` : !c.current ? '这些意见针对上一版，不能直接采纳。' : c.status === 'stopped' ? '审议已停止，已经提出的意见仍可采纳。' : '';
+      main.innerHTML = `<div class="rvh"><h3>${live ? '正在审议' : '审议结果'}</h3>${live && !stale() ? `<button class="link" data-rv="stop" ${busy ? 'disabled' : ''}>停止</button>` : c.current || stale() ? `<button class="link" data-rv="again" ${busy ? 'disabled' : ''}>${stale() ? '审现在这一版' : '重新审一次'}</button>` : ''}</div>
         ${tell ? `<p class="rvtell">${esc(tell)}</p>` : ''}<div class="rvs">${c.seats.map(seatLine).join('')}</div>
         ${live ? '<p class="small muted" style="margin:0">可以先关掉窗口，审完会通知你。</p>' : ''}
         ${all.length ? `<div class="rvh"><h3>${all.length} 条意见</h3>${off || !urgent.length ? '' : `<button class="link" data-rv="urgent">${every ? '取消' : '勾选'}「必须改」的 ${urgent.length} 条</button>`}</div>` : live ? '' : c.seats.some(s => s.status === 'done') ? '<p class="rvtell">审完了，没有提出要改的地方。</p>' : ''}
@@ -136,7 +137,7 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
         ${error ? `<p class="rvtell bad" role="alert">${esc(error)}</p>` : ''}`;
       if (off && busy !== 'adopt') return footer('');
       const n = m.ticks.size + m.own.filter(w => w.trim()).length;
-      footer(`<span>${n ? `勾选的会发给${esc(name(author))}，改好后重新交给你看${live ? '；还在看的会停下' : ''}。` : '勾选你同意的意见。'}</span><button class="btn primary sm2" data-rv="adopt" ${n && !busy ? '' : 'disabled'}>${busy === 'adopt' ? '正在退回…' : n ? `采纳 ${n} 条，退回修改` : '采纳，退回修改'}</button>`);
+      footer(`<span>${n ? to() ? `勾选的会发给${esc(name(to()))}，${then}${live ? '；还在看的会停下' : ''}。` : '还没有负责修改的 Bot，先在生成工坊的分工里选一个。' : '勾选你同意的意见。'}</span><button class="btn primary sm2" data-rv="adopt" ${n && to() && !busy ? '' : 'disabled'}>${busy === 'adopt' ? '正在退回…' : n ? `采纳 ${n} 条，退回修改` : '采纳，退回修改'}</button>`);
     }
     const footer = html => { foot.hidden = !html; foot.innerHTML = html };
 
@@ -208,14 +209,17 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
         const page = await API.get('/v1/reviews?' + new URLSearchParams({ kind, scope, subject_id: id }));
         if (shut) return;
         lenses = page.lenses; take(page.council);
-        if (!page.council || page.council.status === 'stopped' && !opinions().length) await convene();
+        const old = page.council;
+        // Not begun, and the content has changed since: those viewpoints were for other words.
+        if (old && stale() && /^(planning|ready)$/.test(old.status)) take(await API.post(`/v1/reviews/${old.id}/stop`, { version: old.version }));
+        if (!old || c.status === 'stopped' && !opinions().length) await convene(old?.note);
       } catch { failed = true }
       paint(); follow();
     }
     async function convene(note = '') {
       try { take(await API.post('/v1/reviews', { kind, scope, subject_id: id, version, note })) }
       catch (e) {
-        if (e.status === 409) { c = null; error = '这份内容已经处理过了，不能再审。' } else throw e;
+        if (e.status === 409) { c = null; error = '这份内容已经处理过，或刚刚改过。请关掉窗口再打开看看。' } else throw e;
       }
     }
     async function call(what, path, body) {
@@ -226,7 +230,7 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
         if (e.status === 409) {
           error = '审议的状态变了，已经刷新，请再看一下。';
           try { take(await API.get('/v1/reviews/' + c.id)) } catch { /* The next look will tell. */ }
-        } else error = e.status === 422 ? e.details?.reason || '内容不完整：每个视角都要有名字和检查内容。' : e.status === 404 ? '有 Bot 已停用或不在这个项目里，请换一个。' : '没有成功，请重试。';
+        } else error = e.status === 422 ? e.details?.reason || '内容不完整：每个视角都要有名字和检查内容。' : e.status === 404 ? '有 Bot 已停用或不能用了，请换一个。' : '没有成功，请重试。';
       } finally { busy = ''; paint(); follow() }
     }
     // Every few seconds, only while something is under way and the page is visible.
@@ -265,7 +269,7 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
       async again() {
         if (mine().ticks.size && !confirm('重新审一次？现在勾选的意见不会带过去。')) return;
         const old = c; busy = 'again'; error = ''; paint();
-        try { await convene(old.note) } catch { c = old; error = '没有成功，请重试。' } finally { busy = '' }
+        try { if (reading()) take(await API.post(`/v1/reviews/${old.id}/stop`, { version: old.version })); await convene(old.note) } catch { c = old; error = '没有成功，请重试。' } finally { busy = '' }
         paint(); follow();
       },
       urgent: () => { const t = mine().ticks, u = opinions().filter(o => o.importance === 3), every = u.every(o => t.has(o.key)); for (const o of u) every ? t.delete(o.key) : t.add(o.key); paint() },
@@ -278,7 +282,7 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
         const done = await call('adopt', 'adopt', { version: c.version, picks, own: m.own.filter(w => w.trim()) });
         if (!done) return;
         kept.delete(c.id);
-        toast(`已采纳 ${c.adopted} 条，退回给${name(author)}修改`);
+        toast(`已采纳 ${c.adopted} 条，退回给${name(to())}修改`);
         sent();
       },
     };

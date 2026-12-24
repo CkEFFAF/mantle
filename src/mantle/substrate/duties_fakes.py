@@ -52,6 +52,7 @@ class InMemoryDutyStore:
         now: datetime,
         *,
         only_if_empty: bool = False,
+        work: UnitOfWork | None = None,
     ) -> None:
         check_duty(duty)
         if bot_id is not None and bot_id not in self._bots.get(ctx.user_id, set()):
@@ -81,7 +82,9 @@ class InMemoryDutyStore:
     async def assignments(self, ctx: TenantContext) -> dict[str, UUID]:
         return {key: bot for (owner, key), bot in self._bindings.items() if owner == ctx.user_id}
 
-    async def create(self, ctx: TenantContext, task: DutyTask) -> DutyTask:
+    async def create(
+        self, ctx: TenantContext, task: DutyTask, *, work: UnitOfWork | None = None
+    ) -> DutyTask:
         check_new(task)
         if self._bindings.get((ctx.user_id, task.duty)) != task.bot_id:
             raise DutyNotFound
@@ -161,6 +164,17 @@ class InMemoryDutyStore:
             task
             for owner, task in self._tasks.values()
             if owner == ctx.user_id and task.duty == duty and task.subject == subject
+        ]
+        return deepcopy(max(rows, key=lambda t: (t.created_at, t.id), default=None))
+
+    async def made(self, ctx: TenantContext, duty: str, draft_id: UUID) -> DutyTask | None:
+        rows = [
+            task
+            for owner, task in self._tasks.values()
+            if owner == ctx.user_id
+            and task.duty == duty
+            and task.output is not None
+            and task.output.get("draft_id") == str(draft_id)
         ]
         return deepcopy(max(rows, key=lambda t: (t.created_at, t.id), default=None))
 

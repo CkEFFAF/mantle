@@ -66,6 +66,7 @@ _ROWS = """
 _GET = _ROWS + " AND id=$2"
 _LOCK = _GET + " FOR NO KEY UPDATE"
 _LATEST = _ROWS + " AND duty=$2 AND subject=$3::jsonb ORDER BY created_at DESC, id DESC LIMIT 1"
+_MADE = _ROWS + " AND duty=$2 AND output->>'draft_id'=$3 ORDER BY created_at DESC, id DESC LIMIT 1"
 _DIAGNOSES = (
     _ROWS
     + """
@@ -227,9 +228,11 @@ class PostgresDutyStore(ResearchChanges):
         now: datetime,
         *,
         only_if_empty: bool = False,
+        work: UnitOfWork | None = None,
     ) -> None:
         check_duty(duty)
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._db, ctx)
             if bot_id is not None:
                 found = await conn.fetchval(
                     "SELECT id FROM public.bots WHERE owner_id=$1 AND id=$2 FOR KEY SHARE",
@@ -269,9 +272,11 @@ class PostgresDutyStore(ResearchChanges):
         return {r["duty"]: r["bot_id"] for r in rows}
 
     @tenant_query
-    async def create(self, ctx: TenantContext, task: DutyTask) -> DutyTask:
+    async def create(
+        self, ctx: TenantContext, task: DutyTask, *, work: UnitOfWork | None = None
+    ) -> DutyTask:
         check_new(task)
-        async with self._db.unit_of_work(ctx) as unit:
+        async with self._db.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._db, ctx)
             if await conn.fetchval(_BINDING, ctx.user_id, task.duty) != task.bot_id:
                 raise DutyNotFound
@@ -314,6 +319,12 @@ class PostgresDutyStore(ResearchChanges):
     async def get(self, ctx: TenantContext, task_id: UUID) -> DutyTask:
         async with self._db.tenant_transaction(ctx) as conn:
             return await _read(conn, ctx, task_id)
+
+    @tenant_query
+    async def made(self, ctx: TenantContext, duty: str, draft_id: UUID) -> DutyTask | None:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_MADE, ctx.user_id, duty, str(draft_id))
+        return None if row is None else _task(row)
 
     @tenant_query
     async def latest(self, ctx: TenantContext, duty: str, subject: JsonObject) -> DutyTask | None:

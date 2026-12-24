@@ -8746,6 +8746,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/reviews/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Review Content
+         * @description The content as it is now, in the words a council reads. A question comes with its answer.
+         */
+        get: operations["review_content_v1_reviews_content_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/reviews/lenses": {
         parameters: {
             query?: never;
@@ -12370,6 +12390,21 @@ export interface components {
             removed: string[];
         };
         Content: string;
+        /**
+         * ContentReply
+         * @description The words the bots read, for the owner to read beside their opinions.
+         */
+        ContentReply: {
+            /** Author */
+            author: string | null;
+            figure: components["schemas"]["JsonObject-Output"] | null;
+            /** Text */
+            text: string;
+            /** Title */
+            title: string;
+            /** Version */
+            version: number;
+        };
         /** @enum {string} */
         ContextBlock: "stable" | "recalled" | "conversation";
         ContextKind: components["schemas"]["MemoryKind"] | ("episode" | "pin" | "plugin" | "message");
@@ -12555,6 +12590,8 @@ export interface components {
             updated_at: string;
             /** Version */
             version: number;
+            /** Writer */
+            writer: string | null;
         };
         /** CouncilStart */
         CouncilStart: {
@@ -12570,8 +12607,8 @@ export interface components {
         };
         /** @enum {string} */
         CouncilStatus: "planning" | "ready" | "reviewing" | "done" | "stopped" | "adopted";
-        /** @constant */
-        CouncilSubject: "research_draft";
+        /** @enum {string} */
+        CouncilSubject: "research_draft" | "learning_section" | "learning_visual" | "learning_question";
         /** CreateAccount */
         CreateAccount: {
             adapter: components["schemas"]["Adapter"];
@@ -69202,7 +69239,7 @@ export interface operations {
     latest_review_v1_reviews_get: {
         parameters: {
             query: {
-                kind: "research_draft";
+                kind: "research_draft" | "learning_section" | "learning_visual" | "learning_question";
                 scope: string;
                 subject_id: string;
             };
@@ -69288,6 +69325,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CouncilReply"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    review_content_v1_reviews_content_get: {
+        parameters: {
+            query: {
+                kind: "research_draft" | "learning_section" | "learning_visual" | "learning_question";
+                scope: string;
+                subject_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContentReply"];
                 };
             };
             /** @description Unauthorized */
@@ -69598,6 +69704,15 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

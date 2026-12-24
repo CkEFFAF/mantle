@@ -1102,6 +1102,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "diagnoses",
                 "get",
                 "latest",
+                "made",
                 "claim",
                 "check_lease",
                 "record_execution",

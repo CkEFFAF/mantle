@@ -1,6 +1,6 @@
 """Review councils (0018). Only the owner's browser session convenes one or adopts from it."""
 
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -12,11 +12,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.principal import Principal
+from mantle.core.protocol import JsonObject
 from mantle.research.candidates import Detail
 from mantle.research.candidates import Review as Drafts
 from mantle.review.service import Pick, Reviews, Subject, letter, places, said
-from mantle.substrate.duties_protocol import DutyStatus
+from mantle.substrate.database import DatabaseUnitOfWork
+from mantle.substrate.duties_protocol import DutyConflict, DutyNotFound, DutyStatus
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 from mantle.substrate.research_candidates import PostgresCandidateStore
 from mantle.substrate.research_candidates_protocol import (
     CandidateConflict,
@@ -38,8 +41,10 @@ from mantle.substrate.reviews_protocol import (
 )
 
 from ..authentication import BrowserPrincipal
+from ..learning_reviews import KINDS, LearningDesk, learning_scope
 from .conversations import Found, Stores
-from .research_candidates import SendDraft, draft_request, draft_return
+from .duties import Duties, check_returns
+from .research_candidates import draft_request, draft_return
 
 router = APIRouter(
     prefix="/v1/reviews",
@@ -47,7 +52,10 @@ router = APIRouter(
     responses={code: {"model": ErrorEnvelope} for code in (401, 403, 404, 409, 422)},
 )
 _META = {"x-mantle-idempotent": False}
-type CouncilSubject = Literal["research_draft"]
+type CouncilSubject = Literal[
+    "research_draft", "learning_section", "learning_visual", "learning_question"
+]
+type Send = Callable[[DatabaseUnitOfWork], Awaitable[object]]
 
 
 class _Body(BaseModel):
@@ -145,6 +153,18 @@ class CouncilReply(BaseModel):
     seats: list[SeatReply]
     adopted: int
     """How many opinions went back to the author."""
+    writer: UUID | None
+    """Who changes it."""
+
+
+class ContentReply(BaseModel):
+    """The words the bots read, for the owner to read beside their opinions."""
+
+    title: str
+    version: int
+    text: str
+    author: UUID | None
+    figure: JsonObject | None
 
 
 class CouncilPage(BaseModel):
@@ -159,13 +179,16 @@ class Room:
     reviews: Reviews
     drafts: Drafts
     stores: Found
+    learning: LearningDesk
 
     async def subject(
         self, principal: Principal, kind: SubjectKind, scope: str, subject_id: UUID
     ) -> Subject:
         """The content as it is now. ``ReviewConflict``: it was already decided on."""
-        if kind != "research_draft":
-            raise InvalidReview("kind")
+        if kind in KINDS:
+            if scope != learning_scope(principal.tenant()):
+                raise ReviewNotFound
+            return await self.learning.subject(principal.tenant(), kind, subject_id)
         detail = await self.drafts.get(principal, scope, subject_id)
         if not isinstance(detail, Detail) or detail.tool != "research.doc.draft":
             raise ReviewNotFound
@@ -180,19 +203,24 @@ class Room:
             str(detail.proposal["text"]),
             await draft_request(self.stores, principal.tenant(), detail),
             detail.bot_id,
+            detail.bot_id,
         )
 
-    async def current(self, principal: Principal, council: Council) -> bool:
+    async def current(self, principal: Principal, council: Council) -> Subject | None:
+        """The content, while it is still what the bots read."""
         try:
             now = await self.subject(principal, council.kind, council.scope_id, council.subject_id)
         except (LookupError, ValueError):
-            return False
-        return now.version == council.subject_version
+            return None
+        return now if now.version == council.subject_version else None
 
-    async def send_back(self, principal: Principal, council: Council, note: str) -> SendDraft:
+    async def send_back(self, principal: Principal, council: Council, note: str) -> Send:
         """Ready to go out; it happens in the transaction that records the adoption."""
-        if council.kind != "research_draft":
-            raise InvalidReview("kind")
+        if council.kind in KINDS:
+            now = await self.current(principal, council)
+            if now is None:
+                raise ReviewConflict
+            return await self.learning.send_back(principal.tenant(), now, note)
         return await draft_return(
             self.stores,
             self.drafts,
@@ -207,13 +235,14 @@ class Room:
         c, numbers = session.council, places(session)
         adopted = c.adopted or {}
         parts = [adopted.get(key) for key in ("picks", "own")]
+        now = await self.current(principal, c)
         return CouncilReply(
             id=c.id,
             kind=c.kind,
             scope=c.scope_id,
             subject_id=c.subject_id,
             subject_version=c.subject_version,
-            current=await self.current(principal, c),
+            current=now is not None,
             title=c.title,
             note=c.note,
             status=c.status,
@@ -223,6 +252,7 @@ class Room:
             updated_at=c.updated_at,
             seats=[_seat(seat, numbers) for seat in session.seats],
             adopted=sum(len(part) for part in parts if isinstance(part, list)),
+            writer=now.writer_bot_id if now is not None else c.author_bot_id,
         )
 
 
@@ -249,6 +279,7 @@ async def room(stores: Stores) -> Room:
         Reviews(PostgresReviewStore(db), stores.bots, clock, stores.ids),
         Drafts(PostgresCandidateStore(db, PostgresEventLog(db, clock)), clock),
         stores,
+        LearningDesk(Duties(db, clock, stores.ids)),
     )
 
 
@@ -260,11 +291,11 @@ def _errors(response: Response) -> Iterator[None]:
     response.headers["Cache-Control"] = "private, no-store"
     try:
         yield
-    except (ReviewNotFound, CandidateNotFound):
+    except (ReviewNotFound, CandidateNotFound, LearningNotFound, DutyNotFound):
         raise MantleError(ErrorCode.NOT_FOUND, "Review unavailable", status_code=404) from None
-    except (ReviewConflict, CandidateConflict):
+    except (ReviewConflict, CandidateConflict, LearningConflict, DutyConflict):
         raise MantleError(ErrorCode.STATE_CONFLICT, "Review changed", status_code=409) from None
-    except (InvalidReview, InvalidCandidate):
+    except (InvalidReview, InvalidCandidate, InvalidLearning):
         raise MantleError(ErrorCode.VALIDATION_FAILED, "Invalid review", status_code=422) from None
 
 
@@ -303,6 +334,27 @@ async def convene_review(
             raise ReviewConflict
         session = await rooms.reviews.convene(principal.tenant(), subject, body.note)
         return await rooms.reply(principal, session)
+
+
+@router.get("/content")
+async def review_content(
+    kind: CouncilSubject,
+    scope: str,
+    subject_id: UUID,
+    principal: BrowserPrincipal,
+    rooms: Councils,
+    response: Response,
+) -> ContentReply:
+    """The content as it is now, in the words a council reads. A question comes with its answer."""
+    with _errors(response):
+        now = await rooms.subject(principal, kind, scope, subject_id)
+        return ContentReply(
+            title=now.title,
+            version=now.version,
+            text=now.content,
+            author=now.author_bot_id,
+            figure=await rooms.learning.figure(principal.tenant(), kind, subject_id),
+        )
 
 
 @router.get("/{council_id}")
@@ -345,6 +397,9 @@ async def start_review(
 ) -> CouncilReply:
     """The owner's final list of viewpoints; each one becomes a separate, read-only task."""
     with _errors(response):
+        opened = await rooms.reviews.store.get(principal.tenant(), council_id)
+        if await rooms.current(principal, opened.council) is None:
+            raise ReviewConflict  # The bots would read an older version for nothing.
         session = await rooms.reviews.start(
             principal.tenant(),
             council_id,
@@ -384,7 +439,7 @@ async def stop_review(
         return await rooms.reply(principal, session)
 
 
-@router.post("/{council_id}/adopt", openapi_extra=_META)
+@router.post("/{council_id}/adopt", openapi_extra=_META, responses={429: {"model": ErrorEnvelope}})
 async def adopt_review(
     request: Request,
     council_id: UUID,
@@ -399,6 +454,8 @@ async def adopt_review(
         session = await rooms.reviews.store.get(tenant, council_id)
         picks = [Pick(p.seat_id, p.index, p.text) for p in body.picks]
         note, record = letter(session, picks, body.own)
+        if session.council.kind in KINDS:
+            await check_returns(request, tenant)
         send = await rooms.send_back(principal, session.council, note)
         async with rooms.stores.database.unit_of_work(tenant) as work:
             done = await rooms.reviews.adopt(tenant, session, body.version, record, work=work)

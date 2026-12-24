@@ -109,6 +109,25 @@ async def test_all_duty_methods_isolate_owner_and_hide_unassigned_bot(store: Dut
         await store.feedback(BOB, TASK, {}, NOW)
 
 
+async def test_the_newest_task_that_handed_in_a_draft_is_found(store: DutyStore) -> None:
+    draft = UUID(int=0xD4AF7)
+    await store.assign(ALICE, DUTY, BOT, NOW)
+    for n, output in enumerate(
+        ({"draft_id": str(draft)}, {"draft_id": str(draft)}, {"draft_id": None})
+    ):
+        key, lease = UUID(int=0x5E80 + n), UUID(int=0x5E90 + n)
+        at = NOW + timedelta(seconds=n)
+        await store.create(ALICE, replace(DRAFT, id=key, created_at=at))
+        assert await store.made(ALICE, DUTY, draft) is None or n
+        await store.claim(ALICE, key, lease, at)
+        await store.finish(ALICE, key, lease, "done", output, at)
+    found = await store.made(ALICE, DUTY, draft)
+    assert found is not None and found.id == UUID(int=0x5E81)
+    assert await store.made(BOB, DUTY, draft) is None
+    assert await store.made(ALICE, "learning.check", draft) is None
+    assert await store.made(ALICE, DUTY, TASK) is None
+
+
 async def test_first_assignment_and_claim_have_single_winners(store: DutyStore) -> None:
     results = await asyncio.gather(
         *(store.assign(ALICE, DUTY, bot, NOW, only_if_empty=True) for bot in (BOT, OTHER)),

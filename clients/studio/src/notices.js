@@ -1,5 +1,5 @@
 /* Notices that say what happened and lead there: what needs an answer as cards, finished work as a list of results (0015 §5.3). */
-export function mountNotices({ LIVE, S, WS, BOT, API, esc, ic, av, toast, hhmm, convId, sideGo, spaceOfScope, researchId, liveInbox, noticesPaint, closeXm, openDraft }) {
+export function mountNotices({ LIVE, S, WS, BOT, API, esc, ic, av, uiState, toast, hhmm, convId, sideGo, spaceOfScope, researchId, liveInbox, noticesPaint, closeXm, openDraft }) {
   // What needs an answer comes first, as cards. Finished work is a list of results: a row opens the message.
   function pendHtml(items){
     const done=items.filter(p=>p.done), card=p=>`<div class="item${p.kind==='info'?'':' needs'}"><div class="top2">${av(p.by,1)}<span class="kind ${p.kind}">${p.k}</span><span class="small muted">${esc(BOT[p.by]?.n || '群聊')}</span></div>
@@ -89,7 +89,7 @@ export function mountNotices({ LIVE, S, WS, BOT, API, esc, ic, av, toast, hhmm, 
       } else if (n.kind==='review.done') {
         // Seen already when the council is on the screen.
         items.push({...item,by:'g',ws:S.ws,title:'审议院审完了',body:'各个视角的意见都在，勾选你同意的，退回修改。',review:n.source?.review_id,
-          done:LIVE.council?.()===n.source?.review_id && !document.hidden,acts:[['看意见','primary',''],['知道了','','已标为已读']]});
+          done:[LIVE.council?.(),LIVE.learningCouncil?.()].includes(n.source?.review_id) && !document.hidden,acts:[['看意见','primary',''],['知道了','','已标为已读']]});
       } else if (n.kind==='learning.plan.ready') {
         items.push({...item,by:'g',ws:'learning',title:'学习方案有结果了',body:'看看来源和大纲，去掉不要的，再决定是否采用。',plan:n.source?.task_id,
           acts:[['看方案','primary',''],['知道了','','已标为已读']]});
@@ -116,7 +116,7 @@ export function mountNotices({ LIVE, S, WS, BOT, API, esc, ic, av, toast, hhmm, 
     return items.filter(n=>!read.includes(n.real));
   }
   async function reviewGo(id) {
-    try { const c = await API.get('/v1/reviews/'+id); await openDraft(c.scope,c.subject_id,'council') } catch { toast('没有打开，请重试') }
+    try { const c = await API.get('/v1/reviews/'+id); c.kind==='research_draft' ? await openDraft(c.scope,c.subject_id,'council') : (await import('/studio/learning-council.js?v=__LEARN_COUNCIL_TAG__')).mountLearningCouncil({ LIVE, API, av, esc, ic, uiState, toast }).open({ kind: c.kind, id: c.subject_id }) } catch { toast('没有打开，请重试') }
   }
   async function planGo(id) {
     try { await (await import('/studio/learning-plan.js?v=__PLAN_TAG__')).mountPlan({ LIVE, API, esc, ic, toast }).show(id) } catch { toast('没有打开，请重试') }

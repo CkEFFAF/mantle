@@ -45,6 +45,11 @@ class Desk(reviews.Room):
         return send
 
 
+class Player:
+    async def figure(self, ctx: object, kind: str, key: UUID) -> None:
+        return None
+
+
 class Work:
     async def __aenter__(self) -> None:
         return None
@@ -68,7 +73,7 @@ async def desk(api):
         database=SimpleNamespace(unit_of_work=lambda ctx: Work()),
     )
     api.app.include_router(reviews.router)
-    made = Desk(Reviews(store, bots, api.lab.clock, api.lab.next_id), None, stores)  # type: ignore[arg-type]
+    made = Desk(Reviews(store, bots, api.lab.clock, api.lab.next_id), None, stores, Player())  # type: ignore[arg-type]
     api.app.dependency_overrides[reviews.room] = lambda: made
     api.app.state.supervision_wake = SimpleNamespace(set=lambda: None)
     return store
@@ -124,6 +129,32 @@ async def test_tick_adopt_and_send_back(api, desk):
     assert (adopted.json()["status"], adopted.json()["adopted"]) == ("adopted", 2)
     assert Desk.sent == ["1. 原文「1,335」\n问题：没有出处\n改法：写明统计脚本\n\n2. 补一张表"]
     assert (await api.client.post(path + "/adopt", json=body)).status_code == 409
+
+
+async def test_the_owner_reads_what_the_bots_read(api, desk):
+    api.browser()
+    seen = await api.client.get(ROOT + "/content", params=WHERE)
+    assert seen.status_code == 200 and "no-store" in seen.headers["cache-control"]
+    assert seen.json() == {
+        "title": "先验",
+        "version": 1,
+        "text": TEXT,
+        "author": str(WRITER),
+        "figure": None,
+    }
+    Desk.status = "accepted"
+    assert (await api.client.get(ROOT + "/content", params=WHERE)).status_code == 409
+    wrong = await api.client.get(ROOT + "/content", params=WHERE | {"kind": "chapter"})
+    assert wrong.status_code == 422
+
+
+async def test_what_changed_meanwhile_is_not_read_for_nothing(api, desk):
+    api.browser()
+    council = (await api.client.post(ROOT, json=CONVENE)).json()
+    Desk.status = "accepted"
+    path = f"{ROOT}/{council['id']}/start"
+    assert (await api.client.post(path, json={"version": 1, "seats": [SEAT]})).status_code == 409
+    assert desk.tasks == {}
 
 
 async def test_opinions_on_an_older_version_cannot_be_sent(api, desk):
@@ -183,7 +214,9 @@ async def test_who_may_not(api, desk):
     stranger = {"version": 1, "seats": [SEAT | {"bot_id": str(DRAFT)}]}
     assert (await api.client.post(path + "/start", json=stranger)).status_code == 404
     assert (await api.client.post(ROOT, json=CONVENE | {"kind": "other"})).status_code == 422
+    where = f"kind=research_draft&scope={SCOPE}&subject_id={DRAFT}"
     calls = [
+        ("GET", f"{ROOT}/content?{where}", None),
         ("POST", ROOT, CONVENE),
         ("GET", path, None),
         ("POST", path + "/replan", {"version": 1}),

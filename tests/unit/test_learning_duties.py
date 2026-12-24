@@ -650,6 +650,43 @@ async def test_feedback_on_a_section_may_change_other_blocks_too() -> None:
 WRITE = "learning.write"
 
 
+async def test_a_long_paragraph_is_measured_sentence_by_sentence() -> None:
+    """The editor takes eight sentences of 300 characters; a bot's draft gets the same room."""
+    service, source, _ = await _setup()
+    made = await service.library.write_section(
+        ME, CHAPTER, 0, "T", cast(list[JsonObject], _section(source)["blocks"]), "Writer"
+    )
+    target: JsonObject = {"section_id": str(made.id)}
+    data = await service.prepare(ME, _REWRITE, target, {"instruction": "写细", "source_ids": []})
+    line = "长" * 300
+    for edited, good in (
+        ("\n".join([line] * 3), True),
+        (line + "长", False),
+        ("\n".join(["短"] * 9), False),
+        ("一\n\n二", False),
+    ):
+        draft: JsonObject = {**target, "block_idx": 0, "edited": edited}
+        if good:
+            validate_output(_REWRITE, target, data, draft)
+        else:
+            with pytest.raises(InvalidLearning):
+                validate_output(_REWRITE, target, data, draft)
+
+
+def test_only_a_change_the_owner_sent_back_carries_a_letter() -> None:
+    key = str(N1)
+    for duty in ("learning.rewrite", "learning.visual", "learning.questions"):
+        subject: JsonObject = {DUTIES[duty].subject_key: key}
+        assert validate_input(duty, subject, {"letter": "改" * 40_000}).letter
+        with pytest.raises(InvalidLearning):
+            validate_input(duty, subject, {"letter": "改" * 40_001})
+        assert "request.letter" in DUTIES[duty].instruction
+    with pytest.raises(InvalidLearning):
+        validate_input("learning.write", {"chapter_id": key}, {"letter": "改"})
+    with pytest.raises(InvalidLearning):
+        validate_input("learning.rewrite", {"section_id": key}, {"letter": "改", **_PIN})
+
+
 def _found(**change: object) -> dict[str, object]:
     return {
         "key": "w1",

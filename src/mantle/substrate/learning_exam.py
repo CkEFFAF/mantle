@@ -23,6 +23,7 @@ from .learning_exam_protocol import (
 )
 from .learning_practice import _save_review
 from .learning_protocol import LearningConflict, LearningNotFound
+from .protocol import UnitOfWork
 from .registry import tenant_query
 
 _Q = "id,book_id,chapter_idx,node_id,type,body,answer,hints,explain,status,source,version"
@@ -192,7 +193,13 @@ class PostgresExamStore:
 
     @tenant_query
     async def save_question(
-        self, ctx: TenantContext, question: Question, now: datetime, *, expected: int | None = None
+        self,
+        ctx: TenantContext,
+        question: Question,
+        now: datetime,
+        *,
+        expected: int | None = None,
+        work: UnitOfWork | None = None,
     ) -> Question:
         values = (
             question.chapter_idx,
@@ -205,7 +212,8 @@ class PostgresExamStore:
             question.status,
             dict(question.source),
         )
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._db, ctx)
             try:
                 if expected is None:
                     row = await conn.fetchrow(

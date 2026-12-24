@@ -41,6 +41,8 @@ class Subject:
     content: str
     purpose: str = ""
     author_bot_id: UUID | None = None
+    writer_bot_id: UUID | None = None
+    """Who gets it back. Not always the author: a duty may have been given to someone else."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,12 +112,13 @@ class Reviews:
     def __init__(self, store: ReviewStore, bots: BotStore, clock: Clock, ids: IdSource) -> None:
         self.store, self.bots, self.clock, self.ids = store, bots, clock, ids
 
-    async def available(self, ctx: TenantContext, scope: str) -> list[Bot]:
-        """Active bots of the project the content belongs to."""
+    async def available(self, ctx: TenantContext, scope: str, kind: SubjectKind) -> list[Bot]:
+        """Active bots of the project the content belongs to. Learning has no list of its own: any
+        active bot may take its duties, so any may be asked (0018 §7)."""
         return [
             bot
             for bot in await self.bots.list_bots(ctx)
-            if bot.status == "active" and scope in bot.projects
+            if bot.status == "active" and (kind != "research_draft" or scope in bot.projects)
         ]
 
     async def convene(self, ctx: TenantContext, subject: Subject, note: str = "") -> Session:
@@ -144,7 +147,7 @@ class Reviews:
             return
         request = viewpoints.Request(
             council,
-            await self.available(ctx, council.scope_id),
+            await self.available(ctx, council.scope_id, council.kind),
             await self.store.history(ctx, council.kind),
             await self.store.lenses(ctx),
         )
@@ -196,7 +199,7 @@ class Reviews:
         wanted: Sequence[tuple[str, str, str, UUID]],
     ) -> Session:
         council = replace((await self.store.get(ctx, council_id)).council, note=note.strip())
-        bots = {bot.id: bot for bot in await self.available(ctx, council.scope_id)}
+        bots = {bot.id: bot for bot in await self.available(ctx, council.scope_id, council.kind)}
         if not 1 <= len(wanted) <= MAX_SEATS:
             raise InvalidReview("seats")
         seats, tasks = [], []
@@ -217,11 +220,12 @@ class Reviews:
         seat = next((s for s in session.seats if s.id == seat_id), None)
         if seat is None:
             raise ReviewNotFound
-        bots = {bot.id: bot for bot in await self.available(ctx, session.council.scope_id)}
+        council = session.council
+        bots = {bot.id: bot for bot in await self.available(ctx, council.scope_id, council.kind)}
         if seat.bot_id not in bots:
             raise ReviewConflict
         others = [other.lens for other in session.seats if other.id != seat_id]
-        task = self._task(session.council, seat, bots[seat.bot_id], self.ids(), others)
+        task = self._task(council, seat, bots[seat.bot_id], self.ids(), others)
         return await self.store.retry(ctx, council_id, seat_id, task, self.clock.now())
 
     async def adopt(

@@ -12,6 +12,7 @@ from mantle.core.tenancy import TenantContext
 from .database import Database
 from .learning_protocol import LearningConflict, LearningNotFound
 from .learning_visuals_protocol import Lesson, Visual, VisualStatus
+from .protocol import UnitOfWork
 from .registry import tenant_query
 
 _V = "id,space_id,key,title,kind,spec,explanation,node_ids,origin,executor,status,reject_reason,version,created_at,replaces"
@@ -116,9 +117,16 @@ class PostgresVisualStore:
 
     @tenant_query
     async def save_visual(
-        self, ctx: TenantContext, visual: Visual, now: datetime, *, expected: int | None = None
+        self,
+        ctx: TenantContext,
+        visual: Visual,
+        now: datetime,
+        *,
+        expected: int | None = None,
+        work: UnitOfWork | None = None,
     ) -> Visual:
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._db, ctx)
             try:
                 if expected is None:
                     row = await conn.fetchrow(

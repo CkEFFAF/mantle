@@ -6770,6 +6770,54 @@
         "minLength": 1,
         "type": "string"
       },
+      "ContentReply": {
+        "description": "The words the bots read, for the owner to read beside their opinions.",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "figure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonObject-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "title",
+          "version",
+          "text",
+          "author",
+          "figure"
+        ],
+        "title": "ContentReply",
+        "type": "object"
+      },
       "ContextBlock": {
         "enum": [
           "stable",
@@ -7248,6 +7296,18 @@
           "version": {
             "title": "Version",
             "type": "integer"
+          },
+          "writer": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Writer"
           }
         },
         "required": [
@@ -7265,7 +7325,8 @@
           "created_at",
           "updated_at",
           "seats",
-          "adopted"
+          "adopted",
+          "writer"
         ],
         "title": "CouncilReply",
         "type": "object"
@@ -7314,7 +7375,12 @@
         "type": "string"
       },
       "CouncilSubject": {
-        "const": "research_draft",
+        "enum": [
+          "research_draft",
+          "learning_section",
+          "learning_visual",
+          "learning_question"
+        ],
         "type": "string"
       },
       "CreateAccount": {
@@ -100233,7 +100299,12 @@
             "name": "kind",
             "required": true,
             "schema": {
-              "const": "research_draft",
+              "enum": [
+                "research_draft",
+                "learning_section",
+                "learning_visual",
+                "learning_question"
+              ],
               "title": "Kind",
               "type": "string"
             }
@@ -100405,6 +100476,114 @@
           "reviews"
         ],
         "x-mantle-idempotent": false
+      }
+    },
+    "/v1/reviews/content": {
+      "get": {
+        "description": "The content as it is now, in the words a council reads. A question comes with its answer.",
+        "operationId": "review_content_v1_reviews_content_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "research_draft",
+                "learning_section",
+                "learning_visual",
+                "learning_question"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": true,
+            "schema": {
+              "title": "Scope",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "subject_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Subject Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContentReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Review Content",
+        "tags": [
+          "reviews"
+        ]
       }
     },
     "/v1/reviews/lenses": {
@@ -100729,6 +100908,16 @@
               }
             },
             "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too Many Requests"
           }
         },
         "summary": "Adopt Review",

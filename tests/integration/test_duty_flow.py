@@ -143,10 +143,11 @@ async def test_a_drawing_goes_back_and_forth_until_it_is_right(
         approved = await api.learning.visuals.decide(ALICE, key, "approve", "", redrawn.version)
         words = SendBack(note="再大一点", version=approved.version)
         with pytest.raises(LearningNotFound):
-            await api.send_back_visual(BOB, key, words)
+            await api.send_back(BOB, "visual", key, words)
         with pytest.raises(LearningConflict):
-            await api.send_back_visual(ALICE, key, SendBack(note="x", version=approved.version + 1))
-        await api.send_back_visual(ALICE, key, words)
+            newer = SendBack(note="x", version=approved.version + 1)
+            await api.send_back(ALICE, "visual", key, newer)
+        await api.send_back(ALICE, "visual", key, words)
         assert await worker.run_once() >= 1
         assert await store.get_visual(ALICE, key) == approved
         (new,) = await store.visuals(ALICE, space, status="candidate")
