@@ -146,8 +146,9 @@ try {
   const agent = page.locator('[data-act="fgAgent"][data-r="write"]')
   await agent.waitFor()
   await page.locator('.fglog summary').waitFor()
-  page.once('dialog', dialog => dialog.dismiss())
+  const refused = page.waitForEvent('dialog').then(dialog => dialog.dismiss())
   await agent.selectOption('device')
+  await refused // Or the next handler would meet this same question.
   await page.waitForFunction(() => document.querySelector('[data-act="fgAgent"][data-r="write"]').value === 'native')
   assert.equal(assigned['learning.write'],'native')
   page.once('dialog', dialog => dialog.accept())
