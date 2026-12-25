@@ -95,7 +95,7 @@ def main() -> None:
         "research-library.js",
         "research-draft.js",
         "research-code.js",
-        "research-record.js",
+        "research-record-fold.js",
         "research-edit.js",
         "research-evaluations.js",
         "research-board.js",
@@ -240,6 +240,15 @@ def main() -> None:
     refs = lean(refs.replace("__KATEX__", KATEX).replace("__WINDOWS_TAG__", tag(moving)))
     (DIST / "research-refs.js").write_text(refs, encoding="utf-8", newline="\n")
     live = live.replace("__REFS_TAG__", tag(refs))
+    record = (ROOT / "src/research-record.js").read_text(encoding="utf-8")
+    record = lean(
+        "export function mountRecord({API,esc,ic,toast,uiState,stepUp,researchId,boardColor,"
+        "boardCurve,boardNumber,loadRecord,grantBot}) {\n"
+        + record
+        + "\nreturn {recordDetail,recordAttachments,recordOpen,recordFile};\n}\n"
+    )
+    (DIST / "research-record.js").write_text(record, encoding="utf-8", newline="\n")
+    live = live.replace("__RECORD_TAG__", tag(record))
     chat_css = (ROOT / "src/group-chat.css").read_text(encoding="utf-8")
     chat_css = re.sub(r"/\*.*?\*/\n?", "", chat_css, flags=re.S)
     for name, mark in (("group-chat.js", "__CHAT_TAG__"), ("bots-page.js", "__BOTS_TAG__")):

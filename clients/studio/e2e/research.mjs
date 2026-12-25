@@ -81,7 +81,7 @@ let holdRepos = false, holdCard = false, holdExcerpt = false, holdDiscuss = fals
 let holdArchive = false
 const origin = 'https://mantle.invalid'
 const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css'],
-  ['/studio/board-view.js','board-view.js'],['/studio/board.css','board.css'],['/studio/desk-windows.js','desk-windows.js']])
+  ['/studio/board-view.js','board-view.js'],['/studio/board.css','board.css'],['/studio/desk-windows.js','desk-windows.js'],['/studio/research-record.js','research-record.js']])
 const browser = await chromium.launch({executablePath:process.env.CHROME,headless:true})
 try {
   const context = await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:1800,height:1100}})
