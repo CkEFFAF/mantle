@@ -119,7 +119,7 @@ LIVE.far = far;
 const OPEN = new Set();
 const steps = w => `<ol class="fars">${w.report.steps.map(s => `<li class="s-${s.state}">${s.state === 'done' ? ic('check', 12, 2.5) : '<i></i>'}<span>${esc(s.title)}</span></li>`).join('')}</ol>`;
 const progress = w => {
-  const html = far(w.report, w.status === 'running' ? w.started_at : null), more = w.report?.steps.length > 0, open = OPEN.has(w.task_id);
+  const html = far(w.report, w.status === 'running' ? w.resumed_at || w.started_at : null), more = w.report?.steps.length > 0, open = OPEN.has(w.task_id);
   return html && `<div class="farw">${more ? `<button type="button" data-work-steps="${esc(w.task_id)}" aria-expanded="${open}" aria-label="${open ? '收起步骤' : '看全部步骤'}">${html}${ic('caret', 13)}</button>` : html}${more && open ? steps(w) : ''}</div>`;
 };
 const tick = () => { for (const t of document.querySelectorAll('time[data-due]')) { const now = dueText(t.dataset.due); if (t.textContent !== now) t.textContent = now } for (const t of document.querySelectorAll('time[data-since]')) { const now = spent(t.dataset.since); if (t.textContent !== now) t.textContent = now } };

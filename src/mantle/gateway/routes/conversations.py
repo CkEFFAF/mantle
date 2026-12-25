@@ -178,6 +178,8 @@ class ChatWorkReply(BaseModel):
     waiting_on: WaitingOn | None
     run_id: UUID | None
     started_at: datetime | None
+    """Moved on by the time it waited: the time since then is the time it worked (0021)."""
+    resumed_at: datetime | None = None
     unread: list[UUID]
     report: ProgressReply | None = None
     team: UUID | None = None
@@ -702,6 +704,7 @@ async def list_work(
             waiting_on=row.task.waiting_on,
             run_id=row.run_id,
             started_at=row.started_at,
+            resumed_at=row.resumed_at,
             unread=list(row.unread),
             report=progress_reply(row.task),
             team=root_of(row.task) if team_members(row.task) else None,

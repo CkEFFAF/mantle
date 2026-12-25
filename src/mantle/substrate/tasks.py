@@ -116,6 +116,11 @@ _ACTIVE_RUN = f"""
 _END_RUN = f"""
     UPDATE public.runs SET status = $2, checkpoint = (checkpoint - $7::text[]) || $6::jsonb,
       ended_at = CASE WHEN $2 IN ('running', 'waiting') THEN NULL ELSE $3::timestamptz END,
+      worked = worked + CASE WHEN status = 'running' AND $2 = 'waiting'
+        THEN GREATEST($3::timestamptz - COALESCE(resumed_at, started_at), '0'::interval)
+        ELSE '0'::interval END,
+      resumed_at = CASE WHEN status = 'waiting' AND $2 = 'running' THEN $3::timestamptz
+                        ELSE resumed_at END,
       summary = COALESCE($4, summary), error_code = COALESCE($5, error_code),
       lease_expires_at = CASE WHEN $2 = 'waiting' THEN lease_expires_at ELSE NULL END,
       lease_epoch = CASE WHEN status = 'waiting' AND $2 = 'running'
@@ -204,13 +209,14 @@ _OWNER_WAITS = """
     )
 """
 _CHAT_WORK = """
-    SELECT r.task_id, r.id, r.started_at, COALESCE(
+    SELECT r.task_id, r.id, r.resumed_at,
+      COALESCE(r.resumed_at, r.started_at) - r.worked AS started_at, COALESCE(
         array_agg(s.message_id ORDER BY s.created_at, s.id)
           FILTER (WHERE s.message_id IS NOT NULL AND s.delivered_at IS NULL), '{}'
     ) AS unread
     FROM public.runs AS r LEFT JOIN public.steering_messages AS s ON s.run_id = r.id
     WHERE r.task_id = ANY($1::uuid[]) AND r.status IN ('running', 'waiting')
-    GROUP BY r.task_id, r.id, r.started_at
+    GROUP BY r.task_id, r.id, r.started_at, r.resumed_at, r.worked
 """
 
 
@@ -813,6 +819,7 @@ class PostgresTaskStore:
                 runs[task.id]["id"] if task.id in runs else None,
                 tuple(runs[task.id]["unread"]) if task.id in runs else (),
                 runs[task.id]["started_at"] if task.id in runs else None,
+                runs[task.id]["resumed_at"] if task.id in runs else None,
             )
             for task in sorted(tasks, key=lambda task: (task.created_at, task.id))
         ]

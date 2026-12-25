@@ -521,6 +521,19 @@ async def test_the_owner_is_heard_at_once_and_the_chat_shows_what_is_unread(worl
     assert work.unread == ()
     await world.tasks.steer(ALICE, world.id(), run.id, "interrupt", None, now())
     assert await world.tasks.owner_waits(ALICE, run.id)
+    # An hour spent waiting for the owner, twice, is not time the bot worked.
+    worked = now() - run.started_at
+    for _ in range(2):
+        world.clock.advance(timedelta(minutes=3))
+        worked += timedelta(minutes=3)
+        await world.tasks.transition(
+            ALICE, task.id, Transition("waiting", "user", "Which one?"), None, now()
+        )
+        world.clock.advance(timedelta(hours=1))
+        await world.tasks.transition(ALICE, task.id, Transition("running"), None, now())
+        (work,) = await world.tasks.work_in(ALICE, chat.id)
+        assert now() - work.started_at == worked
+        assert work.resumed_at == now()
     await world.tasks.transition(ALICE, task.id, Transition("done"), None, now())
     assert await world.tasks.work_in(ALICE, chat.id) == []
 

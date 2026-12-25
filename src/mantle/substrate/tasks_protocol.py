@@ -314,6 +314,9 @@ class ChatWork:
     run_id: UUID | None
     unread: tuple[UUID, ...] = ()
     started_at: datetime | None = None
+    """Moved on by the time the run waited, so that the time since then is the time it worked."""
+    resumed_at: datetime | None = None
+    """When it last went on after waiting; ``None`` if it never waited."""
 
 
 def task_event(ctx: TenantContext, task: Task, event_type: str) -> EventDraft:

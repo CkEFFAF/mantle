@@ -58,6 +58,8 @@ class InMemoryTaskStore:
         self._tasks: dict[UUID, tuple[UUID, Task]] = {}
         self._device_jobs: dict[UUID, JsonObject] = {}
         self._runs: dict[UUID, tuple[UUID, Run]] = {}
+        # When each run last went on after waiting, and how long it had worked before.
+        self._timing: dict[UUID, tuple[datetime | None, timedelta]] = {}
         self.wake_metadata: dict[UUID, WakeFacts] = {}
         self.conversations: InMemoryConversationStore | None = None
         self._steering: dict[UUID, tuple[UUID, Steering, bool]] = {}
@@ -257,6 +259,13 @@ class InMemoryTaskStore:
                     and active.lease_expires_at is not None
                 ),
             )
+            resumed, worked = timing = self._timing.get(run.id, (None, timedelta()))
+            if (active.status, run_status) == ("running", "waiting"):
+                worked += max(now - (resumed or active.started_at), timedelta())
+            elif (active.status, run_status) == ("waiting", "running"):
+                resumed = now
+            self._timing[run.id] = (resumed, worked)
+            unit.undo.append(lambda: self._timing.__setitem__(active.id, timing))
             self._runs[run.id] = (ctx.user_id, run)
             unit.undo.append(lambda: self._runs.__setitem__(active.id, (ctx.user_id, active)))
             if run.status not in ACTIVE_RUN:
@@ -636,8 +645,9 @@ class InMemoryTaskStore:
                     s.message_id for s in self._untaken(ctx, run.id) if s.message_id is not None
                 )
             )
+            resumed, worked = self._timing.get(run.id if run else task.id, (None, timedelta()))
             found.append(
-                ChatWork(task, run.id, unread, run.started_at)
+                ChatWork(task, run.id, unread, (resumed or run.started_at) - worked, resumed)
                 if run is not None
                 else ChatWork(task, None)
             )
