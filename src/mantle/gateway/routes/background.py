@@ -68,6 +68,9 @@ class BackgroundReply(BaseModel):
     variant_id: UUID | None = None
     """The experiment record it belongs to."""
     run_id: UUID | None = None
+    gpus: list[int] = []
+    """The GPUs of the device it works on; empty while unknown."""
+    gpu_name: str | None = None
 
 
 class BackgroundLog(BaseModel):
@@ -116,6 +119,8 @@ async def _replies(
             epochs=row.epochs,
             variant_id=row.variant_id,
             run_id=row.run_id,
+            gpus=list(row.gpus),
+            gpu_name=row.gpu_name,
         )
         for row in rows
     ]

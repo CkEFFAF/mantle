@@ -268,7 +268,7 @@ def check_arguments(schema: Mapping[str, JsonValue], value: object, path: str = 
         if isinstance(low, int) and len(value) < low:
             return f"{where} is too short"
         if isinstance(high, int) and len(value) > high:
-            return f"{where} is too long"
+            return f"{where} is too long: at most {high} characters"
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         low, high = schema.get("minimum"), schema.get("maximum")
         if isinstance(low, (int, float)) and value < low:

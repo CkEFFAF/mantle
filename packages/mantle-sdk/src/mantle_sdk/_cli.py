@@ -226,7 +226,11 @@ def _parser() -> argparse.ArgumentParser:
     ic = i.add_parser("create")
     ic.add_argument("slug")
     ic.add_argument("title")
-    ic.add_argument("--origin", default="")
+    ic.add_argument(
+        "--origin",
+        default="",
+        help="one or two sentences; cite what is on record, such as [[F-01]] or [[D-04]]",
+    )
     ic.add_argument("--tag", action="append", default=[])
 
     iu = i.add_parser("update", help="Change an idea's texts; files are Markdown in UTF-8")

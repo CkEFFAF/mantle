@@ -31,7 +31,7 @@ from mantle.substrate.device_notes_protocol import DeviceNoteStore
 from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
 from .background import BACKGROUND, STARTED, build_job_tool
 from .device_notes import Facts, allowed, build_note_tools, find_device
-from .epochs import epochs_of, log_of, place, workdir
+from .epochs import epochs_of, gpus_of, log_of, place, workdir
 from .experiment_record import (
     EXPERIMENT_SCHEMA,
     SAY_WHICH,
@@ -463,7 +463,10 @@ def build_device_tools(
 
                 code = await code_of(look, workdir(command, cwd))
                 made = await recorder.record(
-                    call, scope, plan, Started(label, command, cwd, device, now, code)
+                    call,
+                    scope,
+                    plan,
+                    Started(label, command, cwd, device, now, code, gpus_of(command)),
                 )
             # On record before the device starts it, so an answer that gets lost loses nothing.
             try:
@@ -490,6 +493,7 @@ def build_device_tools(
                         if plan and plan.log
                         else log_of(command, cwd),
                         epochs=(plan and plan.epochs) or epochs_of(command),
+                        gpus=gpus_of(command),
                     ),
                 )
             except BackgroundMissing:

@@ -187,9 +187,11 @@ function researchRuns(state,id) {
     const status = row.end_reason ? ends[row.end_reason] || '已结束' : '运行中';
     const tone = status === '运行中' ? 'run' : status === '完成' ? 'ok' : 'warn';
     const git = snap.git?.commit;
-    return `<details class="rrun" data-research-run="${key}"${state.opened.has(key) ? ' open' : ''}><summary><span class="rst ${tone}">${status}</span><code>${key.slice(0,8)}</code><span class="small muted">${row.updated_at ? esc(hhmm(row.updated_at)) : ''}</span></summary>
+    return `<details class="rrun" data-research-run="${key}"${state.opened.has(key) ? ' open' : ''}><summary><span class="rst ${tone}">${status}</span><code>${key.slice(0,8)}</code><span class="small muted">${row.updated_at ? esc(hhmm(row.updated_at)) : ''}</span>${researchPlace(snap) ? `<span class="small">${esc(researchPlace(snap))}</span>` : ''}</summary>
+      ${typeof snap.note === 'string' && snap.note ? `<div class="pad small" data-md>${esc(snap.note)}</div>` : ''}
       <p class="rreason" data-summary>${esc(researchSummaryText(state.summaries.get(key)))}</p>
       <dl class="xdl rsnap"><dt>运行编号</dt><dd><code>${key}</code></dd>
+      <dt>机器</dt><dd>${esc(researchPlace(snap)) || '—'}</dd>
       <dt>种子</dt><dd>${Number.isSafeInteger(snap.seed) ? snap.seed : '—'}</dd>
       <dt>代码</dt><dd>${typeof git === 'string' && /^[a-f0-9]{7,64}$/i.test(git) ? git : '—'}</dd>
       <dt>检查点</dt><dd>${Array.isArray(snap.checkpoints) ? snap.checkpoints.length : 0}</dd></dl></details>`;
@@ -238,9 +240,21 @@ const researchDelete = key => `<button type="button" class="btn sm2 xdel" data-d
 // Markdown (drawn by research-refs.js). A long text starts folded, so the variants below stay in reach.
 function researchProse(state,key,text,none) {
   if (!text?.trim()) return `<p class="muted">${none}</p>`;
-  const long = text.length > 700 || text.split('\n').length > 14, open = state.prose?.has(key);
+  const long = text.length > 320 || text.split('\n').length > 6, open = state.prose?.has(key);
   return `<div class="xmd${long && !open ? ' cut' : ''}" data-md>${esc(text)}</div>${long ? `<button type="button" class="link small" data-research-prose="${key}" aria-expanded="${!!open}">${open ? '收起' : '展开全文'}</button>` : ''}`;
 }
+// One chip per file, at the commit it ran; a click opens that file under 代码. Only files whose
+// repository belongs to the project are named, so the names come with the list of repositories.
+function researchCodeChips(v) {
+  const code = researchCurrent?.code, refs = v.code_refs, known = (code?.byVariant?.get(v.id) || []).map(key => code.files.get(key));
+  return known.slice(0,8).map(r => `<button class="lk lk-file" data-code-origin="${v.id}" data-code-key="${esc(r.key)}" title="${esc(r.path)} @ ${r.commit}">${ic('code',13)}<span>${esc(r.path.split('/').slice(-2).join('/'))}</span><span class="lsub">@${r.commit.slice(0,7)}</span></button>`).join('') +
+    (known.length > 8 || known.length < refs.length ? `<button class="lk" data-code-origin="${v.id}">全部 ${refs.length} 条</button>` : '');
+}
+// Where a run is: the device, its GPUs and their model.
+const researchPlace = snap => {
+  const gpus = Array.isArray(snap.gpus) ? snap.gpus.filter(Number.isSafeInteger) : [];
+  return [snap.host,gpus.length ? 'GPU ' + gpus.join('、') : '',snap.gpu_name].filter(x => typeof x === 'string' && x).join(' · ');
+};
 function researchArchive() {
   const state = researchCurrent, idea = state?.ideas.get(state.selected), v = state?.variants.get(state.variant);
   const refresh = `<button class="btn sm2" data-research-refresh title="刷新" aria-label="刷新">${ic('refresh',14)}${idea?'':'刷新'}</button>`;
@@ -261,8 +275,9 @@ function researchArchive() {
     ${v ? `<div class="xvd" id="xvd"><div class="xvdh"><span class="sd ${researchState(v.status)}"></span><b>${esc(idea.slug)} / ${esc(v.slug)}</b><span>${esc(v.title)}</span>${researchStatus(v.status)}${researchHand('variant:'+v.id)}${researchEditButton('variant','编辑')}${researchDelete('variant:'+v.id)}</div>
       <div data-asks-of="variant:${v.id}"></div>
       <dl class="xdl"><dt>上一版</dt><dd>${parent && parent.idea_id === idea.id ? `<button class="lk" data-research-variant="${parent.id}">${esc(parent.slug)}</button>` : '—'}</dd>
+      <dt>来源</dt><dd data-refs-of="variant:${v.id}" data-rel="source"><span class="muted">—</span></dd>
       <dt>改动</dt><dd>${researchProse(state,'change:'+v.id,v.change_summary,'—')}</dd><dt>结果</dt><dd>${researchProse(state,'result:'+v.id,v.result_summary,'还没有结果')}</dd>
-      ${v.code_refs?.length ? `<dt>代码</dt><dd><button class="lk" data-code-origin="${v.id}">${ic('code',13)}查看代码引用 · ${v.code_refs.length}</button></dd>` : ''}</dl></div>
+      ${v.code_refs?.length ? `<dt>代码</dt><dd data-code-chips="${v.id}">${researchCodeChips(v)}</dd>` : ''}</dl></div>
       ${recordFold(v)}
       <section class="rruns" data-live-runs>${researchRuns(state,v.id)}</section>` : ''}
     <section><h3>结论与下一步</h3>${researchProse(state,'conclusion:'+idea.id,idea.conclusion,'还没有结论。')}</section>

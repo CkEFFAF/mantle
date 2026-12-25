@@ -23,6 +23,7 @@ from typing import Any
 from . import admin
 from .errors import OperationError
 from .quiet import NO_WINDOW
+from .status import gpus_of
 
 LOG_TAIL = 16_000
 MAX_RUNNING = 32
@@ -143,7 +144,7 @@ class Background:
             return await self._wait(args)
         if op == "background.look":
             folder = self._folder(args.get("id"))
-            return await asyncio.to_thread(self._look, folder)
+            return await asyncio.to_thread(self._look, folder, args.get("gpus") is True)
         if op == "background.stop":
             return await asyncio.to_thread(self._stop, self._folder(args.get("id")))
         if op == "background.forget":
@@ -224,10 +225,15 @@ class Background:
                 }
             await asyncio.sleep(min(LOOK_S, max(0.0, deadline - time.monotonic())))
 
-    def _look(self, folder: Path) -> dict[str, Any]:
+    def _look(self, folder: Path, gpus: bool = False) -> dict[str, Any]:
         if not folder.is_dir():
             raise OperationError("not_found", "This background command is no longer known here")
-        return {**self._state(folder), "log_tail": _tail(folder / "log")}
+        found = {**self._state(folder), "log_tail": _tail(folder / "log")}
+        if gpus and found["state"] == "running":
+            # The lock is held, so the number still belongs to the parent of this command.
+            with suppress(OSError, ValueError):
+                found["gpus"] = gpus_of(int((folder / "pid").read_text()))
+        return found
 
     def _stop(self, folder: Path) -> dict[str, Any]:
         if not folder.is_dir():

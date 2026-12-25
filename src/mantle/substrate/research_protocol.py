@@ -85,6 +85,11 @@ class Idea:
     updated_at: datetime | None = None
 
 
+BRIEF = {"origin": 600, "conclusion": 1000, "change_summary": 400, "result_summary": 800}
+"""How long a bot or a token may write these. What a finding, document or paper already says is
+cited with ``[[F-01]]`` and not copied (0023 §2). The owner's own texts have the wider limits."""
+
+
 @dataclass(frozen=True, slots=True)
 class Variant:
     id: UUID

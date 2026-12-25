@@ -457,7 +457,7 @@ mark.xq{background:var(--hl);color:inherit;border-radius:2px}
 .xdoc h3{margin:0 0 8px;font-size:14px;display:flex;align-items:center;gap:6px}
 .xdoc section p{margin:0;line-height:1.7}
 .xorigin{padding:14px 16px;border-radius:12px;background:var(--accent-soft);display:flex;flex-direction:column;gap:6px}
-.xmd{line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}.xmd.kbmd{white-space:normal}.xmd.cut{max-height:260px;overflow:hidden;-webkit-mask:linear-gradient(#000 78%,transparent);mask:linear-gradient(#000 78%,transparent)}.xdl dd .xmd{flex-basis:100%}.xdl dd p{margin:0}
+.xmd{line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}.xmd.kbmd{white-space:normal}.xmd.cut{max-height:132px;overflow:hidden;-webkit-mask:linear-gradient(#000 78%,transparent);mask:linear-gradient(#000 78%,transparent)}.xdl dd .xmd{flex-basis:100%}.xdl dd p{margin:0}
 .xline{border:1px solid var(--line);border-radius:12px;overflow:hidden}
 .xlr{width:100%;display:grid;grid-template-columns:minmax(150px,1.1fr) minmax(0,1.6fr) auto 92px;gap:10px;align-items:center;padding:9px 12px 9px calc(12px + var(--d)*20px);text-align:left;font-size:13px;border-bottom:1px solid var(--line2);position:relative}
 .xlr:last-child{border-bottom:0}.xlr:hover{background:var(--gray-soft)}

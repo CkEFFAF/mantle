@@ -22,6 +22,7 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_audit import research_actor
 from mantle.substrate.research_protocol import (
+    BRIEF,
     IdeaStatus,
     InvalidResearch,
     Link,
@@ -68,6 +69,20 @@ def check_scope_owner(principal: Principal, scope: str | None) -> None:
         raise MantleError(ErrorCode.VALIDATION_FAILED, "Invalid scope", status_code=422) from None
     if owner != principal.user_id:
         raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404)
+
+
+def keep_brief(principal: Principal, body: BaseModel) -> None:
+    """What a token writes is short and cites what is on record elsewhere (0023 §2)."""
+    if principal.kind is PrincipalKind.SESSION:
+        return
+    for name, most in BRIEF.items():
+        if name in body.model_fields_set and len(getattr(body, name) or "") > most:
+            raise MantleError(
+                ErrorCode.VALIDATION_FAILED,
+                f"{name} is too long: at most {most} characters. Put the details in a finding or "
+                "document and refer to it, such as [[F-01]] or [[D-04]].",
+                status_code=422,
+            )
 
 
 async def authorize_research_project(
@@ -364,6 +379,7 @@ async def list_ideas(
 @router.post("/ideas", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def create_idea(body: IdeaBody, principal: SdkWriter, service: Service) -> IdeaReply:
     check_scope_owner(principal, body.scope)
+    keep_brief(principal, body)
     source = (body.source_kind, body.source_id) if body.source_kind and body.source_id else None
     try:
         idea = await service.create_idea(
@@ -407,6 +423,7 @@ async def get_idea(
 async def update_idea(
     idea_id: UUID, body: IdeaPatch, principal: SdkWriter, service: Service
 ) -> IdeaReply:
+    keep_brief(principal, body)
     ctx = principal.tenant()
     try:
         idea = await service.store.get_idea(ctx, idea_id)
@@ -437,6 +454,7 @@ async def delete_idea(
 
 @router.post("/variants", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def create_variant(body: VariantBody, principal: SdkWriter, service: Service) -> VariantReply:
+    keep_brief(principal, body)
     try:
         variant = await service.derive(
             principal.tenant(),
@@ -485,6 +503,7 @@ async def update_variant(
     principal: CurrentPrincipal,
     service: Service,
 ) -> VariantReply:
+    keep_brief(principal, body)
     ctx = principal.tenant()
     try:
         variant = await service.store.get_variant(ctx, variant_id)

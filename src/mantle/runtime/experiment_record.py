@@ -15,7 +15,7 @@ from uuid import UUID
 from pydantic import JsonValue
 
 from mantle.core.protocol import JsonObject
-from mantle.substrate.research_protocol import IDEA_SLUG, VARIANT_SLUG
+from mantle.substrate.research_protocol import BRIEF, IDEA_SLUG, VARIANT_SLUG
 
 from .protocol import DeviceView
 from .tools import ToolContext, ToolError
@@ -37,7 +37,9 @@ def _text(limit: int, about: str) -> JsonObject:
 EXPERIMENT_SCHEMA: JsonObject = {
     "type": "object",
     "description": "The experiment this starts. Mantle writes its record: idea, variant, sources, "
-    "code version and the run. A variant that exists gets another run and is not changed.",
+    "code version and the run. A variant that exists gets another run and is not changed. Keep "
+    "each text to a sentence or two: what a finding or document already says is named in `from`, "
+    "not written again.",
     "properties": {
         "idea": _text(
             48, "Slug of the idea it tests, such as edge-aware. New ones need idea_title"
@@ -48,8 +50,11 @@ EXPERIMENT_SCHEMA: JsonObject = {
         "variant": _text(48, "Slug of the variant, such as orient-only"),
         "title": _text(120, "What this variant is, in the user's language"),
         "parent": _text(48, "Slug of the variant it is compared with or derived from, same idea"),
-        "change": _text(2000, "What differs from the parent or baseline: options, modules, data"),
-        "why": _text(1500, "Which observation or question it answers and what result would decide"),
+        "change": _text(
+            BRIEF["change_summary"],
+            "What differs from the parent or baseline, such as lr 1e-3 → 1e-4",
+        ),
+        "why": _text(300, "In one or two sentences: the question, and what result would decide it"),
         "from": {
             "type": "array",
             "maxItems": 12,
@@ -104,6 +109,8 @@ class Started:
     device: DeviceView
     at: datetime
     code: Code | None = None
+    gpus: tuple[int, ...] = ()
+    gpu_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

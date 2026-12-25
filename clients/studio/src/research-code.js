@@ -32,10 +32,20 @@ function researchCodeIndex(state,repos) {
 }
 function liveCodePaint() {
   for (const host of document.querySelectorAll('[data-live-code]')) host.outerHTML = liveCodePanel();
+  for (const host of document.querySelectorAll('[data-code-chips]')) {
+    const v = researchCurrent?.variants.get(host.dataset.codeChips);
+    if (v) host.innerHTML = researchCodeChips(v);
+  }
+}
+// The file that was clicked, else the first one of that variant.
+function codeStart(state,code) {
+  const keys = code?.byVariant?.get(state.codeOrigin || state.variant) || [];
+  return keys.includes(state.codeKey) ? state.codeKey : keys[0];
 }
 async function liveCodeBind() {
   const state = researchCurrent;
-  if (!state || state.loading || state.error || state.code || !document.querySelector('[data-live-code]')) return;
+  if (!state || state.loading || state.error || !document.querySelector('[data-live-code],[data-code-chips]')) return;
+  if (state.code) return liveCodeCards(state);
   const code = state.code = {busy:true};
   const current = () => state === researchCurrent && state.code === code;
   const repos = new Map();
@@ -46,7 +56,7 @@ async function liveCodeBind() {
       if (row.scope_id === state.scope && researchId(row.id)) repos.set(row.id,row.name);
     }
     Object.assign(code,researchCodeIndex(state,repos));
-    const key = code.byVariant.get(state.codeOrigin || state.variant)?.[0];
+    const key = codeStart(state,code);
     code.index = key ? [...code.files.keys()].indexOf(key) : state.codeOrigin ? -1 : 0;
   } catch { code.error = true }
   finally {
@@ -54,7 +64,15 @@ async function liveCodeBind() {
     if (current()) liveCodePaint();
   }
   if (code.error || !current()) return;
-  const cards = await codeCards(repos,current);
+  code.repos = repos;
+  await liveCodeCards(state);
+}
+// The cards are only read once the panel is open.
+async function liveCodeCards(state) {
+  const code = state.code, current = () => state === researchCurrent && state.code === code;
+  if (!code.repos || code.reading || !document.querySelector('[data-live-code]')) return;
+  code.reading = true;
+  const cards = await codeCards(code.repos,current);
   if (!current()) return;
   code.cards = cards;
   liveCodePaint();
@@ -116,7 +134,8 @@ document.addEventListener('click',async event=>{
   if (b.dataset.codeOrigin) {
     if (!state.variants.has(b.dataset.codeOrigin)) return;
     state.codeOrigin = b.dataset.codeOrigin;
-    const key = code?.byVariant?.get(state.codeOrigin)?.[0];
+    state.codeKey = b.dataset.codeKey;
+    const key = codeStart(state,code);
     if (code?.files) code.index = [...code.files.keys()].indexOf(key);
     if (S.fs && S.fs !== 'code') { S.fsBack = S.fs; S.fs = 'code'; render(); return }
     openPanel('code');

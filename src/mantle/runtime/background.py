@@ -115,6 +115,8 @@ def lasted(span: timedelta) -> str:
 
 def _line(row: BackgroundCommand, devices: Mapping[UUID, str], now: datetime) -> str:
     device = devices.get(row.device_id, "设备")
+    if row.gpus:
+        device += f"，GPU {'、'.join(map(str, row.gpus))}"
     span = lasted((row.ended_at or now) - row.started_at)
     if row.status == "running":
         said = lasted(row.expected)
@@ -342,7 +344,15 @@ def build_job_tool(
                 call,
                 scope,
                 plan,
-                Started(row.label, row.command, row.cwd, device, row.started_at),
+                Started(
+                    row.label,
+                    row.command,
+                    row.cwd,
+                    device,
+                    row.started_at,
+                    gpus=row.gpus,
+                    gpu_name=row.gpu_name,
+                ),
             )
             ref = f"Recorded as {made.ref}, run {made.run_id}. "
             await store.track(

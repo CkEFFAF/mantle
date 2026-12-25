@@ -58,6 +58,9 @@ class BackgroundCommand:
     """When ``epoch`` was first seen."""
     first_epoch: int | None = None
     first_epoch_at: datetime | None = None
+    gpus: tuple[int, ...] = ()
+    """The GPUs it works on: named by the command at first, then as the device sees them."""
+    gpu_name: str | None = None
 
     @property
     def due_at(self) -> datetime | None:
@@ -153,6 +156,12 @@ class BackgroundStore(Protocol):
         self, ctx: TenantContext, command_id: UUID, epoch: int, epochs: int | None, now: datetime
     ) -> bool:
         """Note the epoch a running command is in. ``False`` when it was known or lies behind."""
+        ...
+
+    async def uses(
+        self, ctx: TenantContext, command_id: UUID, gpus: tuple[int, ...], name: str | None
+    ) -> bool:
+        """Note the GPUs a running command works on, in its run too. ``False`` if known."""
         ...
 
     async def tell(

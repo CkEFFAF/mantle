@@ -154,8 +154,9 @@ export function mountRefs(h) {
     const [kind, id] = el.dataset.refsOf.split(':'), scope = scopeOf(el);
     if (!scope || !KINDS[kind] || !id) return;
     const had = cached(scope, kind, id), show = html => { if (el.isConnected && el.refsHtml !== html) { el.refsHtml = html; el.innerHTML = html } };
-    show(had ? relHtml(had, scope) : uiState('loading', '正在读取关联…', { compact: true }));
-    card(scope, kind, id).then(c => show(relHtml(c, scope)), () => { if (!had) show('<p class="small muted" style="margin:0">关联没有读到，稍后再看。</p>') });
+    const draw = c => el.dataset.rel ? [...new Map(c.out.filter(r => r.rel === el.dataset.rel).map(r => [r.object.id, chipHtml(r.object.ref, r.object, null, scope)])).values()].join('') || '<span class="muted">—</span>' : relHtml(c, scope);
+    show(had ? draw(had) : uiState('loading', '正在读取关联…', { compact: true }));
+    card(scope, kind, id).then(c => show(draw(c)), () => { if (!had) show('<p class="small muted" style="margin:0">关联没有读到，稍后再看。</p>') });
   }
   // In the paper itself: which of my findings and documents lean on this paragraph.
   function cite(root) {

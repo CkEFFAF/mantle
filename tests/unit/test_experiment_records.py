@@ -23,7 +23,7 @@ from mantle.gateway.background_work import EpochWatch
 from mantle.gateway.experiment_records import ExperimentRecords
 from mantle.runtime.background import BACKGROUND
 from mantle.runtime.devices import DeviceView, build_device_tools
-from mantle.runtime.epochs import epoch_in, epochs_of, log_of, workdir
+from mantle.runtime.epochs import epoch_in, epochs_of, gpus_of, log_of, workdir
 from mantle.runtime.experiment_record import Code, Plan, Recorded, Started, code_of, plan_of
 from mantle.runtime.tools import ToolContext, ToolError
 from mantle.substrate.background_fakes import InMemoryBackgroundStore
@@ -68,6 +68,19 @@ def test_a_command_says_where_it_writes_and_how_long_it_runs() -> None:
     for own_output in ("python t.py", "python t.py 2>/dev/null", "python t.py > $LOG", "a 2>&1"):
         assert log_of(own_output, "/w") is None
     assert epochs_of("python infer.py --topk 5") is None
+
+
+def test_a_command_may_name_its_gpus() -> None:
+    assert gpus_of("CUDA_VISIBLE_DEVICES=1 python t.py --gpu 0") == (1,)
+    assert gpus_of("python t.py --gpu 1") == (1,) and gpus_of("t.py --gpu-ids=2,0") == (0, 2)
+    assert gpus_of("python t.py --device cuda:3") == (3,)
+    # A count, a script's own argument or nothing: the device will tell.
+    for unknown in (
+        "torchrun --gpus 2 t.py",
+        "bash run_arm.sh 0 orient",
+        "CUDA_VISIBLE_DEVICES= x",
+    ):
+        assert gpus_of(unknown) == ()
 
 
 # --- what the bot says -------------------------------------------------------------------------
@@ -155,7 +168,8 @@ async def test_idea_variant_sources_code_and_run_are_all_written(desk: Desk) -> 
     assert (made.ref, made.notes) == ("contact/lr1e4", ())
     assert idea.title == "显式接触几何" and idea.origin == SAID["why"]
     assert idea.created_by["id"] == str(BOT) and variant.created_by["via"] == "device.run"
-    assert "lr 1e-3 → 1e-4" in variant.change_summary and "后期震荡" in variant.change_summary
+    # The reason is said once, and what the sources say is linked, not copied.
+    assert variant.change_summary == "lr 1e-3 → 1e-4"
     # Only files of the repository, each at the commit that runs.
     assert [(c["path"], c["commit"], c["role"]) for c in variant.code_refs] == [
         ("tools/train.py", HEAD, "impl"),
@@ -168,6 +182,7 @@ async def test_idea_variant_sources_code_and_run_are_all_written(desk: Desk) -> 
         assert UUID(int=81) in {link.dst_id for link in links}
     (run,) = await desk.lab.run_store.for_variant(USER, variant.id)
     assert run.experiment_id == made.run_id
+    assert "note" not in run.snapshot and "gpus" not in run.snapshot
     assert run.snapshot["command"] == RESUME and run.snapshot["git"]["commit"] == HEAD
 
 
@@ -177,7 +192,10 @@ async def test_a_known_variant_gets_another_run_and_stays_as_it_is(desk: Desk) -
     assert second.variant_id == first.variant_id and second.run_id != first.run_id
     variant = await desk.lab.archive.store.get_variant(USER, first.variant_id)
     assert variant.title == "降低学习率"
-    assert len(await desk.lab.run_store.for_variant(USER, variant.id)) == 2
+    runs = await desk.lab.run_store.for_variant(USER, variant.id)
+    assert len(runs) == 2
+    [later] = [run for run in runs if run.experiment_id == second.run_id]
+    assert later.snapshot["note"] == SAID["why"]
     # What is missing is said, so the bot can add it.
     assert any("git" in note for note in first.notes)
     changed = await desk.record(plan_of(SAID), Code("/data/ssg", HEAD, "main", ("a.py",)))
@@ -325,6 +343,7 @@ class Device:
 
     def __init__(self) -> None:
         self.file: bytes | None = b"x" * 20_000 + b"\nEpoch 82/100 loss 0.1\n"
+        self.cards: JsonValue = None
         self.printed, self.gone, self.asked = "Epoch 3", False, list[tuple[str, dict[str, Any]]]()
 
     def online(self, owner: UUID, device: UUID) -> frozenset[str] | None:
@@ -337,7 +356,8 @@ class Device:
         if self.gone:
             raise DeviceUnavailable
         if op == "background.look":
-            return SimpleNamespace(ok=True, data={"log_tail": self.printed})
+            seen = {"gpus": self.cards} if args.get("gpus") and self.cards is not None else {}
+            return SimpleNamespace(ok=True, data={"log_tail": self.printed, **seen})
         if self.file is None:
             return SimpleNamespace(ok=False, data=None)
         at = int(args.get("offset", 0))
@@ -424,3 +444,19 @@ async def test_each_command_is_looked_at_once_a_minute_and_nobody_waits() -> Non
     await asyncio.sleep(0)
     assert len(device.asked) == asked
     await watch.close()
+
+
+async def test_the_gpus_are_what_the_device_sees() -> None:
+    device, lab = Device(), Lab()
+    store = InMemoryBackgroundStore(lambda ctx, _: ctx == USER)
+    row = _command(started_at=lab.clock.now(), gpus=(0,))
+    await store.start(USER, row)
+    watch = EpochWatch(device, store, await _reader(device), lab.clock)  # type: ignore[arg-type]
+    # An older client, no GPU yet, or nonsense: what the command named stays.
+    unknown: list[JsonValue] = [None, [], "x", [{"index": "1"}, 3, {"index": -1}]]
+    for device.cards in unknown:
+        assert not await watch.place(USER, row)
+    device.cards = [{"index": 3, "name": "RTX 3090"}, {"index": 1, "name": "RTX 3090"}]
+    assert await watch.place(USER, row) and not await watch.place(USER, row)
+    seen = await store.get(USER, row.id)
+    assert seen and (seen.gpus, seen.gpu_name) == ((1, 3), "RTX 3090")

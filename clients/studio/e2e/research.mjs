@@ -44,7 +44,7 @@ idea.variants[0].code_refs = [source, {...source,path:'../private-file'}, {...so
 idea.variants[1].code_refs = [changed,{...source,path:'config/sample.yml',role:'config'}]
 const run = {
   experiment_id:id(5), variant_id:id(3), queue_item_id:null, launched_by:creator,
-  snapshot:{seed:37,git:{commit:source.commit,branch:'feature/light',dirty:true},checkpoints:[{path:'private-checkpoint'}]}, end_reason:'finished',
+  snapshot:{seed:37,host:'SSG3090',gpus:[1],gpu_name:'RTX 3090',git:{commit:source.commit,branch:'feature/light',dirty:true},checkpoints:[{path:'private-checkpoint'}]}, end_reason:'finished',
   end_note:'private-end', outcome:null, outcome_note:'', stop_rule_id:null, updated_at:now,
 }
 const markdown = '# 光谱分析周报\n\n## 本周结果\n- 对照完成\n- &lt;img src=x&gt;\n'
@@ -358,7 +358,9 @@ try {
   assert.doesNotMatch(await code.innerHTML(),/gnn.py|edge-pool|private-/)
   await code.locator('[data-research-variant]').click()
   await archive.locator('.xlr[data-research-variant="'+id(4)+'"]').click()
-  await archive.locator('[data-code-origin]').click()
+  assert.deepEqual(await archive.locator('.xvd [data-code-origin]').allInnerTexts().then(a=>a.map(t=>t.replace(/\s+/g,''))),[`spectral/light.py@${changed.commit.slice(0,7)}`,`config/sample.yml@${source.commit.slice(0,7)}`])
+  if (process.env.SHOTS) { await archive.locator('.rrun[data-research-run] summary').first().click().catch(()=>{}); await page.screenshot({path:process.env.SHOTS+'/research-record.png'}) }
+  await archive.locator('.xvd [data-code-origin]').first().click()
   await code.getByText('13–21',{exact:true}).waitFor()
   assert.doesNotMatch(await code.innerText(),/feature\/light/)
   await code.locator('[data-code-copy]').click()

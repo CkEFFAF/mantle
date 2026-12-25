@@ -25,11 +25,16 @@ from mantle.substrate.background_protocol import (
 )
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.experiments import PostgresExperimentStore
+from mantle.substrate.experiments_protocol import ExperimentDraft
+from mantle.substrate.research_runs import PostgresRunInfoStore
+from mantle.substrate.research_runs_protocol import RunInfo
 from mantle.substrate.tasks import PostgresTaskStore
 
 LAB, THEIRS = UUID(int=1391), UUID(int=1392)
 TASK, THEIR_TASK = UUID(int=1393), UUID(int=1394)
 BOT, CHAT, WAKE = UUID(int=1395), UUID(int=1396), UUID(int=1397)
+RUN = UUID(int=1398)
 OWNS = {LAB: OWNER, TASK: OWNER, THEIRS: OTHER, THEIR_TASK: OTHER}
 HUB = f"user:{OWNER.user_id}/domain:research/project:hub"
 NOW = SystemClock().now().replace(microsecond=0)
@@ -50,6 +55,8 @@ def case(request: pytest.FixtureRequest) -> Case:
     with psycopg.connect(psycopg_url(urls.admin)) as conn:
         conn.execute("SET session_replication_role = replica")
         conn.execute("DELETE FROM public.background_commands")
+        conn.execute("DELETE FROM public.research_runs WHERE experiment_id = %s", (RUN,))
+        conn.execute("DELETE FROM public.experiments WHERE id = %s", (RUN,))
         conn.execute("DELETE FROM public.tasks WHERE id = ANY(%s)", ([TASK, THEIR_TASK],))
         for number, (device, task, owner) in enumerate(
             ((LAB, TASK, OWNER), (THEIRS, THEIR_TASK, OTHER))
@@ -139,6 +146,29 @@ async def test_epochs_only_go_forward_and_the_first_one_stays(case: Case) -> Non
     assert await store.track(OTHER, row.id, Tracking(epochs=1)) is None
     await store.finish(OWNER, row.id, Ending("done", 0), later)
     assert not await store.reached(OWNER, row.id, 99, 100, later)
+
+
+async def test_the_gpus_follow_what_the_device_sees(case: Case) -> None:
+    store, row = case.store, command(4, gpus=(0,))
+    if case.database is not None:
+        experiments = PostgresExperimentStore(case.database)
+        await experiments.create(OWNER, ExperimentDraft(RUN, "hub", "推理", {}, ()), NOW)
+        runs = PostgresRunInfoStore(case.database)
+        await runs.save(OWNER, RunInfo(RUN, snapshot={"host": "Lab"}), NOW)
+        row = replace(row, run_id=RUN)
+    await store.start(OWNER, row)
+    assert await store.get(OWNER, row.id) == row
+    assert not await store.uses(OTHER, row.id, (1,), "RTX 3090")
+    assert await store.uses(OWNER, row.id, (1, 2), "RTX 3090")
+    assert not await store.uses(OWNER, row.id, (1, 2), "RTX 3090")
+    seen = await store.get(OWNER, row.id)
+    assert seen and (seen.gpus, seen.gpu_name) == ((1, 2), "RTX 3090")
+    if case.database is not None:
+        assert (await runs.get(OWNER, RUN)).snapshot == {
+            "host": "Lab", "gpus": [1, 2], "gpu_name": "RTX 3090",
+        }  # fmt: skip
+    await store.finish(OWNER, row.id, Ending("done", 0), NOW)
+    assert not await store.uses(OWNER, row.id, (3,), None)
 
 
 async def test_what_runs_comes_first_and_old_ends_drop_out(case: Case) -> None:

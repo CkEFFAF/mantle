@@ -168,7 +168,7 @@ TENANT_DEVICE_QUERIES = {
         f"PostgresBackgroundStore.{name}"  # test_background_store.py
         for name in (
             *("start", "abandon", "get", "of_bot", "of_chat", "of_project", "open"),
-            *("stopping", "finish", "tell", "checked", "wakes", "track", "reached"),
+            *("stopping", "finish", "tell", "checked", "wakes", "track", "reached", "uses"),
         )
     ),
     *(

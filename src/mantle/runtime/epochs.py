@@ -14,6 +14,9 @@ _TOTAL = re.compile(
     r"|--to[ =]+(\d{1,6})\b",
     re.IGNORECASE,
 )
+_GPUS = re.compile(
+    r"(?:\bCUDA_VISIBLE_DEVICES=[\"']?|--gpu(?:[-_]ids?)?[ =]|\bcuda:)(\d{1,2}(?:,\d{1,2})*)(?![\d.])"
+)
 _CD = re.compile(r"""^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;)""")
 _FILE = r"""("[^"]+"|'[^']+'|[^\s;&|<>]+)"""
 _REDIRECT = re.compile(r"(?<![0-9&>])(?:1|&)?>{1,2}\s*(?![&>])" + _FILE)
@@ -35,6 +38,12 @@ def epochs_of(command: str) -> int | None:
     """How many epochs a command line asks for."""
     totals = [int(a or b) for a, b in _TOTAL.findall(command)]
     return totals[-1] if totals and totals[-1] > 0 else None
+
+
+def gpus_of(command: str) -> tuple[int, ...]:
+    """The GPUs a command line names. The device tells later which ones it really uses."""
+    names = _GPUS.search(command)
+    return tuple(sorted({int(n) for n in names[1].split(",")})) if names else ()
 
 
 def workdir(command: str, cwd: str) -> str:

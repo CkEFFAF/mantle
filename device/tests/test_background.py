@@ -46,6 +46,19 @@ async def _call(ops: Operations, op: str, **args: object) -> dict[str, Any]:
     return found
 
 
+async def test_a_look_names_the_gpus_only_when_asked(
+    ops: Operations, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked, card = list[int](), {"index": 1, "name": "RTX 3090"}
+    monkeypatch.setattr(background, "gpus_of", lambda pid: asked.append(pid) or [card])
+    key = await _start(ops, tmp_path, "sleep 30")
+    assert "gpus" not in await _call(ops, "look", id=key) and not asked
+    assert (await _call(ops, "look", id=key, gpus=True))["gpus"] == [card]
+    assert asked == [int((tmp_path / "config/background" / key / "pid").read_text())]
+    await _call(ops, "stop", id=key)
+    assert "gpus" not in await _call(ops, "look", id=key, gpus=True)
+
+
 async def test_the_call_returns_at_once_and_the_end_is_reported(
     ops: Operations, tmp_path: Path
 ) -> None:

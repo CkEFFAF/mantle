@@ -25,14 +25,14 @@ from .registry import tenant_query
 _COLUMNS = (
     "id,device_id,bot_id,task_id,conversation_id,scope_id,label,command,cwd,started_at,admin,"
     "expected_s,status,exit_code,stopped_by,log_tail,ended_at,checked_at,told_at,wake_task_id,"
-    "variant_id,run_id,log_path,epoch,epochs,epoch_at,first_epoch,first_epoch_at"
+    "variant_id,run_id,log_path,epoch,epochs,epoch_at,first_epoch,first_epoch_at,gpus,gpu_name"
 )
 _FROM = "SELECT " + _COLUMNS + " FROM public.background_commands WHERE owner_id=$1"
 _START = """
     INSERT INTO public.background_commands
         (owner_kind,owner_id,id,device_id,bot_id,task_id,conversation_id,scope_id,label,command,cwd,
-         started_at,admin,expected_s,variant_id,run_id,log_path,epochs)
-    VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+         started_at,admin,expected_s,variant_id,run_id,log_path,epochs,gpus)
+    VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
 """
 _ABANDON = "DELETE FROM public.background_commands WHERE owner_id=$1 AND id=$2 AND status='running'"
 _GET = _FROM + " AND id=$2"
@@ -64,6 +64,16 @@ _REACHED = """
         first_epoch=COALESCE(first_epoch,$3),first_epoch_at=COALESCE(first_epoch_at,$5)
     WHERE owner_id=$1 AND id=$2 AND status='running' AND (epoch IS NULL OR epoch<$3) RETURNING id
 """
+_USES = """
+    UPDATE public.background_commands SET gpus=$3,gpu_name=$4
+    WHERE owner_id=$1 AND id=$2 AND status='running' AND (gpus,gpu_name) IS DISTINCT FROM ($3,$4)
+    RETURNING run_id
+"""
+_RUN_USES = """
+    UPDATE public.research_runs SET snapshot=snapshot
+        || jsonb_build_object('gpus',to_jsonb($3::smallint[]),'gpu_name',$4::text)
+    WHERE owner_id=$1 AND experiment_id=$2 AND end_reason IS NULL
+"""
 _TELL = """
     UPDATE public.background_commands SET told_at=$3,wake_task_id=$4
     WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND ended_at IS NOT NULL AND told_at IS NULL
@@ -82,7 +92,7 @@ _RUN_STATUS = {"done": "finished", "failed": "failed", "stopped": "failed", "los
 
 
 def _row(record: asyncpg.Record) -> BackgroundCommand:
-    return BackgroundCommand(**dict(record))
+    return BackgroundCommand(**{**dict(record), "gpus": tuple(record["gpus"])})
 
 
 def _recent(rows: list[BackgroundCommand]) -> list[BackgroundCommand]:
@@ -130,6 +140,7 @@ class PostgresBackgroundStore:
                     c.run_id,
                     c.log_path,
                     c.epochs,
+                    [*c.gpus],
                 )
         except asyncpg.ForeignKeyViolationError:
             raise BackgroundMissing from None
@@ -206,6 +217,16 @@ class PostgresBackgroundStore:
         async with self._db.tenant_transaction(ctx) as conn:
             found = await conn.fetchval(_REACHED, ctx.user_id, command_id, epoch, epochs, now)
         return found is not None
+
+    @tenant_query
+    async def uses(
+        self, ctx: TenantContext, command_id: UUID, gpus: tuple[int, ...], name: str | None
+    ) -> bool:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_USES, ctx.user_id, command_id, [*gpus], name)
+            if row is not None and row["run_id"] is not None:
+                await conn.execute(_RUN_USES, ctx.user_id, row["run_id"], [*gpus], name)
+        return row is not None
 
     @tenant_query
     async def tell(

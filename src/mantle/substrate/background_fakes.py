@@ -121,6 +121,19 @@ class InMemoryBackgroundStore:
         )
         return True
 
+    async def uses(
+        self, ctx: TenantContext, command_id: UUID, gpus: tuple[int, ...], name: str | None
+    ) -> bool:
+        found = self.rows.get((ctx.user_id, command_id))
+        if (
+            found is None
+            or found.status != "running"
+            or (found.gpus, found.gpu_name) == (gpus, name)
+        ):
+            return False
+        self.rows[ctx.user_id, command_id] = replace(found, gpus=gpus, gpu_name=name)
+        return True
+
     async def tell(
         self,
         ctx: TenantContext,

@@ -475,3 +475,26 @@ async def test_knowledge_requires_project_membership_even_for_owned_bots() -> No
         gateway.browser(OTHER)
         response = await client.get(f"bots/{bot}/knowledge", params={"scope": SCOPE})
         assert response.status_code == 404
+
+
+async def test_what_a_token_writes_is_short_and_cites_the_rest(api: Gateway) -> None:
+    client, long = api.client, "很长" * 301
+    idea = {"scope": SCOPE, "slug": "cnn", "title": "New"}
+    api.token("experiments.write")
+    refused = await client.post("ideas", json={**idea, "origin": long})
+    assert refused.status_code == 422
+    assert "[[F-01]]" in refused.text and "很长" not in refused.text
+    made = await client.post("ideas", json={**idea, "origin": "见 [[F-01]]"})
+    assert made.status_code == 201
+    at = made.json()["id"]
+    refused = await client.patch(f"ideas/{at}", json={"version": 1, "conclusion": long * 2})
+    assert refused.status_code == 422
+    variant = {"idea_id": at, "slug": "v1", "title": "First"}
+    assert (
+        await client.post("variants", json={**variant, "change_summary": long})
+    ).status_code == 422
+    # The owner writes as much as they like.
+    api.browser()
+    assert (
+        await client.patch(f"ideas/{at}", json={"version": 1, "origin": long})
+    ).status_code == 200

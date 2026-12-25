@@ -130,8 +130,8 @@ class DeviceEnds:
 
 
 class EpochWatch:
-    """Reads how far each running command is from the end of its log, about once a minute.
-    Nothing from the log is kept but two numbers."""
+    """Reads how far each running command is from the end of its log, and which GPUs it is on,
+    about once a minute. Nothing from the log is kept but two numbers."""
 
     def __init__(
         self,
@@ -165,6 +165,7 @@ class EpochWatch:
     async def _follow(self, ctx: TenantContext, row: BackgroundCommand) -> None:
         try:
             await self.read(ctx, row)
+            await self.place(ctx, row)
         except (DeviceUnavailable, TimeoutError, *CONNECTION_ERRORS):
             return
         except Exception as error:  # noqa: BLE001 - only the display depends on it.
@@ -180,6 +181,11 @@ class EpochWatch:
         return await self._store.reached(
             ctx, row.id, at, total if total and total >= at else None, self._clock.now()
         )
+
+    async def place(self, ctx: TenantContext, row: BackgroundCommand) -> bool:
+        """Before a training has loaded its model no GPU is seen; what is known then stays."""
+        gpus, name = await self._logs.gpus(ctx, row)
+        return bool(gpus) and await self._store.uses(ctx, row.id, gpus, name)
 
     async def close(self) -> None:
         busy = [*self._busy.values()]

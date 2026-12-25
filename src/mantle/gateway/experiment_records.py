@@ -100,6 +100,8 @@ class ExperimentRecords:
         with research_actor(self.clock, "bot", call.bot.id):
             idea, variant, parent = await self._find(ctx, scope, plan)
             sources = await self._sources(ctx, scope, plan)
+            # Said once: a new idea starts with the reason, a later run carries its own.
+            why = "" if idea is None else plan.why
             try:
                 if idea is None:
                     idea = await self.archive.create_idea(
@@ -113,7 +115,7 @@ class ExperimentRecords:
                         plan.variant,
                         plan.title,
                         parent_id=parent.id if parent else None,
-                        change_summary=f"{plan.change}\n\n为什么做：{plan.why}"[:2000],
+                        change_summary=plan.change,
                         code_refs=await self._code(ctx, scope, plan, started),
                         created_by=by,
                     )
@@ -129,7 +131,7 @@ class ExperimentRecords:
                 notes.append(_NO_CODE)
             elif code.dirty:
                 notes.append(_DIRTY)
-            run_id = await self._run(ctx, scope, plan, started, variant.id, by)
+            run_id = await self._run(ctx, scope, plan, started, variant.id, by, why)
         return Recorded(run_id, variant.id, f"{idea.slug}/{variant.slug}", tuple(notes))
 
     async def _link(
@@ -183,6 +185,7 @@ class ExperimentRecords:
         started: Started,
         variant_id: UUID,
         by: JsonObject,
+        why: str,
     ) -> UUID:
         key, now, code = self.ids(), self.clock.now(), started.code
         config: JsonObject = {} if plan.epochs is None else {"epochs": plan.epochs}
@@ -204,6 +207,10 @@ class ExperimentRecords:
             "host": started.device.name,
             "config": config,
         }
+        if why:
+            snapshot["note"] = why
+        if started.gpus:
+            snapshot |= {"gpus": [*started.gpus], "gpu_name": started.gpu_name}
         if code is not None:
             snapshot["git"] = {
                 "commit": code.commit,

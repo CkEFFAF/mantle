@@ -80,8 +80,8 @@ try {
   assert.match(await paperChip.innerText(), /Gated Fusion\s*第 3 页/)
   assert.match(await record.innerText(), /\[\[1, 2\]\] 和 \[\[F-99\]\] 照原样显示/)
   assert.equal(asked.flat().includes('1, 2'), false)
-  await record.locator('[data-refs-of] .refrel').waitFor()
-  assert.match(await record.locator('[data-refs-of]').innerText(), /引用了[\s\S]*F-01[\s\S]*被引用[\s\S]*D-01[\s\S]*来源/)
+  await record.locator('.refrel').waitFor()
+  assert.match(await record.locator('[data-refs-of]:not([data-rel])').innerText(), /引用了[\s\S]*F-01[\s\S]*被引用[\s\S]*D-01[\s\S]*来源/)
   if (shots) await page.screenshot({ path: shots + '/refs-record.png' })
   // Pointing shows the summary; a click opens a window that goes on to what it refers to, and back.
   const found = record.locator('.xdl .lk-find')

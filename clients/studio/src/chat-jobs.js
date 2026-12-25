@@ -6,8 +6,8 @@
 const JOBS_CSS = `
 #askJobs{container-type:inline-size;margin:0 12px 6px;border:1px solid var(--line);border-radius:10px;font-size:12.5px;color:var(--muted)} #askJobs[hidden]{display:none}
 #askJobs .bgh,#askJobs [data-job]{box-sizing:border-box;display:flex;align-items:center;gap:8px;min-width:0;min-height:30px;width:100%;padding:2px 6px 2px 10px;text-align:left} #askJobs .bgh{color:inherit} #askJobs .bgh>svg:last-child{margin-left:auto;flex:none;transition:transform .15s} #askJobs .bgh[aria-expanded=true]>svg:last-child{transform:rotate(90deg)}
-#askJobs .bgj{flex:none;display:inline-flex} #askJobs p{flex:1;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);cursor:pointer} #askJobs p small{color:var(--muted);font-size:inherit} #askJobs button,#askJobs time{flex:none} #askJobs time{font-variant-numeric:tabular-nums}
-#askJobs .bge,.bge{flex:none;color:var(--fg);font-variant-numeric:tabular-nums} #askJobs .bgs{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #askJobs .bgl{max-height:180px;overflow:auto;border-top:1px solid var(--line2)} #askJobs [data-job] button{border:0;background:none;box-shadow:none;padding:4px;color:var(--muted)} #askJobs [data-job] button:hover{color:var(--fg);text-decoration:underline} @container (max-width:440px){#askJobs .bge~time{display:none}}
+#askJobs .bgj{flex:none;display:inline-flex} #askJobs p{flex:1;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);cursor:pointer} #askJobs p small{display:block;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:11.5px;line-height:1.35} .qt>.jwh{white-space:normal;overflow-wrap:anywhere} #askJobs button,#askJobs time{flex:none} #askJobs time{font-variant-numeric:tabular-nums}
+#askJobs .bge,.bge{flex:none;color:var(--fg);font-variant-numeric:tabular-nums} #askJobs .bgs{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #askJobs .bgl{max-height:220px;overflow:auto;border-top:1px solid var(--line2)} #askJobs [data-job] button{border:0;background:none;box-shadow:none;padding:4px;color:var(--muted)} #askJobs [data-job] button:hover{color:var(--fg);text-decoration:underline} @container (max-width:440px){#askJobs .bge~time{display:none}}
 @media (max-width:760px){#askJobs .bgh,#askJobs [data-job]{min-height:44px}#askJobs [data-job]>time{display:none}}
 #mjob{position:fixed;z-index:93;display:flex;flex-direction:column;width:min(640px,calc(100vw - 24px));height:min(480px,calc(100vh - 24px));min-width:320px;min-height:240px;border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:0 24px 70px var(--shadow);overflow:hidden;resize:both}
 #mjob.moving{opacity:.94} #mjob>header{flex:none;display:flex;align-items:center;gap:8px;padding:8px 8px 8px 16px;border-bottom:1px solid var(--line2);cursor:move;user-select:none}
@@ -34,6 +34,10 @@ function mountJobs({ LIVE, S, API, esc, ic, nameOf, spent, since, far, dueText, 
   const epoch = j => j.epoch == null ? '' : j.epochs ? `第 ${j.epoch}/${j.epochs} 轮` : `第 ${j.epoch} 轮`;
   const ran = j => j.epoch != null && j.epochs ? Math.min(100, Math.round(100 * j.epoch / j.epochs)) : null;
 
+  // 在哪台设备、哪块显卡。显卡先按命令里写的，之后以设备上看到的为准；还不知道时只写设备。
+  const cards = j => j.gpus?.length ? 'GPU ' + j.gpus.join('、') : '';
+  const where = j => esc([j.device, cards(j)].filter(Boolean).join(' · '));
+
   // 对话里单独的「后台」一栏，和「正在做」分开：Bot 这时不占用，说话也不会加进这些命令。
   const UNFOLD = new Set();
   function strip(id, busy) {
@@ -43,10 +47,10 @@ function mountJobs({ LIVE, S, API, esc, ic, nameOf, spent, since, far, dueText, 
     const work = document.getElementById('askWork');
     if (form && box.nextElementSibling !== (work || form)) (work || form).before(box);
     box.hidden = !rows.length;
-    const line = j => `<div data-job="${esc(j.id)}"><span class="bgj">${ic('monitor', 14)}</span><p title="${esc(j.label)}" data-job-open="${esc(j.id)}">${esc(j.label)} <small>${j.status === 'running' ? `${esc(j.device)} 后台` : `${esc(stateText(j))}，正在叫醒 ${esc(nameOf(j.bot_id))}`}</small></p>${j.status === 'running' ? `${epoch(j) ? `<span class="bge">${epoch(j)}</span>` : ''}${due(j) || since(j.started_at)}` : ''}<button type="button" class="btn sm2" data-job-open="${esc(j.id)}">日志</button>${stopper(j)}</div>${
+    const line = j => `<div data-job="${esc(j.id)}"><span class="bgj">${ic('monitor', 14)}</span><p title="${esc(j.label)}" data-job-open="${esc(j.id)}">${esc(j.label)} <small>${j.status === 'running' ? `${where(j)} 后台` : `${esc(stateText(j))}，正在叫醒 ${esc(nameOf(j.bot_id))}`}</small></p>${j.status === 'running' ? `${epoch(j) ? `<span class="bge">${epoch(j)}</span>` : ''}${due(j) || since(j.started_at)}` : ''}<button type="button" class="btn sm2" data-job-open="${esc(j.id)}">日志</button>${stopper(j)}</div>${
       j.report && !busy.has(j.task_id) && !epoch(j) ? `<div class="farw">${far({ ...j.report, due: j.due_at }, null)}</div>` : ''}`;
     const open = UNFOLD.has(id), on = rows.filter(j => j.status === 'running').length;
-    const html = rows.length < 2 ? rows.map(line).join('') : `<button type="button" class="bgh" data-jobs-fold="${esc(id)}" aria-expanded="${open}"><span class="bgj">${ic('monitor', 14)}</span><span class="bge">后台 ${on || rows.length} 个</span><span class="bgs">${[...rows].sort((a, b) => !epoch(a) - !epoch(b)).map(j => esc(j.label) + (epoch(j) ? ` ${j.epoch}${j.epochs ? '/' + j.epochs : ''}` : '')).join(' · ')}</span>${ic('caret', 13)}</button>${open ? `<div class="bgl">${rows.map(line).join('')}</div>` : ''}`;
+    const html = rows.length < 2 ? rows.map(line).join('') : `<button type="button" class="bgh" data-jobs-fold="${esc(id)}" aria-expanded="${open}"><span class="bgj">${ic('monitor', 14)}</span><span class="bge">后台 ${on || rows.length} 个</span><span class="bgs">${[...rows].sort((a, b) => !epoch(a) - !epoch(b)).map(j => esc(j.label) + (epoch(j) ? ` ${j.epoch}${j.epochs ? '/' + j.epochs : ''}` : '') + (cards(j) ? `（${cards(j)}）` : '')).join(' · ')}</span>${ic('caret', 13)}</button>${open ? `<div class="bgl">${rows.map(line).join('')}</div>` : ''}`;
     if (box.dataset.html === html) return;
     const held = box.contains(document.activeElement) && document.activeElement.matches('[data-jobs-fold]');
     box.innerHTML = box.dataset.html = html;
@@ -72,7 +76,7 @@ function mountJobs({ LIVE, S, API, esc, ic, nameOf, spent, since, far, dueText, 
     setTimeout(tick, 0);
     const part = j => { if (ran(j) != null) return ran(j); const all = Date.parse(j.due_at) - Date.parse(j.started_at); return all > 0 ? Math.min(95, Math.max(0, Math.round(100 * (Date.now() - Date.parse(j.started_at)) / all))) : 0 };
     return { n: on.length, m: over.length,
-      run: on.map(j => `<div class="qrow" role="listitem" data-job="${esc(j.id)}"><button class="qmain" data-job-open="${esc(j.id)}"><span class="qring" aria-hidden="true" style="--p:${part(j)}"></span><span class="qt"><b>${esc(j.label)}</b><span class="small muted">${esc(nameOf(j.bot_id))} · ${esc(j.device)}</span></span><span class="qw"><span class="bge">${epoch(j) || since(j.started_at)}</span><span class="small muted">${due(j) || (epoch(j) ? since(j.started_at) : '')}</span></span></button><span class="qact qkeep">${record(j)}${stopper(j)}</span></div>`).join(''),
+      run: on.map(j => `<div class="qrow" role="listitem" data-job="${esc(j.id)}"><button class="qmain" data-job-open="${esc(j.id)}"><span class="qring" aria-hidden="true" style="--p:${part(j)}"></span><span class="qt"><b>${esc(j.label)}</b><span class="small muted jwh">${where(j)} · ${esc(nameOf(j.bot_id))}</span></span><span class="qw"><span class="bge">${epoch(j) || since(j.started_at)}</span><span class="small muted">${due(j) || (epoch(j) ? since(j.started_at) : '')}</span></span></button><span class="qact qkeep">${record(j)}${stopper(j)}</span></div>`).join(''),
       done: over.map(j => `<button class="lk lk-var" data-job="${esc(j.id)}" data-job-open="${esc(j.id)}">${ic('monitor', 14)}<span class="lsub">${esc(j.label)} · ${esc(stateText(j))}</span></button>`).join('') };
   }
 
@@ -83,6 +87,7 @@ function mountJobs({ LIVE, S, API, esc, ic, nameOf, spent, since, far, dueText, 
     if (!box || !j) return;
     const [text, tone] = j.status === 'running' ? ['运行中', ''] : [stateText(j), JOB_END[j.status][1]];
     const html = `<b class="${tone}">${esc(text)}</b><span>${j.status === 'running' ? '已运行 ' + since(j.started_at) : '用时 ' + esc(spent(j.started_at, Date.parse(j.ended_at)))}</span>${epoch(j) ? `<b class="bge">${epoch(j)}</b>` : ''}${due(j)}${j.admin ? '<span>管理员身份</span>' : ''}<span>${esc(view.note || '')}</span>${stopper(j)}`;
+    box.querySelector('.jat').textContent = [nameOf(j.bot_id), j.device, cards(j), j.gpu_name].filter(Boolean).join(' · ');
     const line = box.querySelector('.jst'), log = box.querySelector('.jlog'), end = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
     if (line.dataset.html !== html) line.innerHTML = line.dataset.html = html;
     log.dataset.none = view.log == null ? '正在读取日志…' : '还没有输出';
@@ -111,7 +116,7 @@ function mountJobs({ LIVE, S, API, esc, ic, nameOf, spent, since, far, dueText, 
     document.getElementById('mjob')?.remove();
     const box = Object.assign(document.createElement('section'), { id: 'mjob' });
     box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', j.label);
-    box.innerHTML = `<header tabindex="0" title="按住拖动">${ic('monitor', 16)}<div><b>${esc(j.label)}</b><span>${esc(nameOf(j.bot_id))} · ${esc(j.device)}</span></div><button type="button" class="iconbtn" data-job-close aria-label="关闭">${ic('x', 16)}</button></header><div class="jst"></div><pre class="jcmd">${esc(j.command)}</pre><pre class="jlog" tabindex="0" aria-label="日志"></pre>`;
+    box.innerHTML = `<header tabindex="0" title="按住拖动">${ic('monitor', 16)}<div><b>${esc(j.label)}</b><span class="jat"></span></div><button type="button" class="iconbtn" data-job-close aria-label="关闭">${ic('x', 16)}</button></header><div class="jst"></div><pre class="jcmd">${esc(j.command)}</pre><pre class="jlog" tabindex="0" aria-label="日志"></pre>`;
     document.body.append(box);
     view = { id, log: null, from };
     draw();

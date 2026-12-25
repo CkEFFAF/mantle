@@ -25,7 +25,7 @@ from mantle.substrate.research_findings_protocol import (
     FindingKind,
     FindingStatus,
 )
-from mantle.substrate.research_protocol import IDEA_SLUG, VARIANT_SLUG, IdeaStatus
+from mantle.substrate.research_protocol import BRIEF, IDEA_SLUG, VARIANT_SLUG, IdeaStatus
 
 from .research_policy import (
     CITE,
@@ -125,27 +125,29 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
         ),
     ),
     "research.idea.create": (
-        "Suggest an idea.",
+        "Suggest an idea. origin says in a sentence or two what was observed and what is to be "
+        "tried, with [[F-01]] or [[D-04]] for the rest; do not copy what those already say.",
         _object(
             optional=("origin",),
             slug={**_text(48), "pattern": f"^{IDEA_SLUG.pattern}$"},
             title=_text(120),
-            origin=_text(8000),
+            origin=_text(BRIEF["origin"]),
         ),
     ),
     "research.idea.update": (
         "Suggest a new text for an idea: read it with research.read first, then give its id and "
-        "version and only the fields that change, each as the whole new Markdown. origin is where "
-        "it comes from: what was observed, the question, what would decide it, with [[F-01]] or "
-        "[[D-04]] for its sources. Use short sections, not one block. Progress and results belong "
-        "to the variants and to conclusion.",
+        "version and only the fields that change, each as the whole new Markdown. origin says "
+        "in a sentence or two what was observed and what is to be tried. Refer to what a finding, "
+        "document or paper already says with [[F-01]] or [[D-04]] instead of copying it; what is "
+        "nowhere else yet and needs room goes into a finding or document first. Progress and "
+        "results belong to the variants and to conclusion.",
         _object(
             optional=("title", "origin", "conclusion", "status", "tags"),
             idea_id=_ID,
             version=_VERSION,
             title=_text(120),
-            origin=_text(8000),
-            conclusion=_text(8000),
+            origin=_text(BRIEF["origin"]),
+            conclusion=_text(BRIEF["conclusion"]),
             status=_enum(*get_args(IdeaStatus.__value__)),
             tags={"type": "array", "maxItems": 16, "uniqueItems": True, "items": _text(40)},
         ),
@@ -153,26 +155,27 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
     "research.variant.update": (
         "Suggest a new text for a variant: read it with research.read first, then give its id and "
         "version and only the fields that change. change_summary says what differs from its "
-        "parent and why; result_summary says what came out, with numbers from its runs.",
+        "parent in one line; result_summary gives the main numbers of its runs in a sentence or "
+        "two. Refer to longer analysis with [[F-01]].",
         _object(
             optional=("title", "change_summary", "result_summary", "status"),
             variant_id=_ID,
             version=_VERSION,
             title=_text(120),
-            change_summary=_text(2000),
-            result_summary=_text(4000),
+            change_summary=_text(BRIEF["change_summary"]),
+            result_summary=_text(BRIEF["result_summary"]),
             status=_enum("idea", "ready", "done", "abandoned"),
         ),
     ),
     "research.variant.derive": (
-        "Suggest a variant and describe the change. Leave parent_id out for the first of an idea.",
+        "Suggest a variant and say in one line what changes. Leave parent_id out for the first of an idea.",
         _object(
             optional=("parent_id",),
             idea_id=_ID,
             parent_id=_ID,
             slug={**_text(48), "pattern": f"^{VARIANT_SLUG.pattern}$"},
             title=_text(120),
-            change_summary=_text(2000),
+            change_summary=_text(BRIEF["change_summary"]),
         ),
     ),
     "research.finding.add": (

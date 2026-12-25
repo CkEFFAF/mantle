@@ -397,7 +397,9 @@ def test_argument_checks_cover_the_supported_schema() -> None:
     assert check_arguments(schema, {"n": True}) == "arguments.n must be integer"
     assert check_arguments(schema, {"n": 9}) == "arguments.n is above 3"
     assert check_arguments(schema, {"n": 1, "x": 1}) == "arguments has unknown field x"
-    assert check_arguments(schema, {"n": 1, "tags": ["abcd"]}) == "arguments.tags[0] is too long"
+    assert check_arguments(schema, {"n": 1, "tags": ["abcd"]}) == (
+        "arguments.tags[0] is too long: at most 3 characters"
+    )
     assert check_arguments(schema, {"n": 1, "tags": ["a", "b", "c"]}) == (
         "arguments.tags has too many items"
     )

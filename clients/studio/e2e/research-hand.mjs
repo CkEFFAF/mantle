@@ -84,7 +84,7 @@ try {
   await win.getByRole('status').waitFor()
   const [, at, message] = sent.find(s => s[0] === 'message')
   assert.equal(at, `/v1/conversations/${id(30)}/messages`)
-  assert.match(JSON.stringify(message), /@实验员 请处理 \[\[contact\]\]「显式接触几何」：\\n重新整理成几节/)
+  assert.match(JSON.stringify(message), /@实验员 请处理 \[\[contact\]\]「显式接触几何」：\\n改短：只留一两句来由/)
   await win.getByRole('button', { name: '好', exact: true }).click(); await win.waitFor({ state: 'detached' })
 
   // What a Bot suggests waits next to the thing, with what changes; accepting it sends exactly that version.

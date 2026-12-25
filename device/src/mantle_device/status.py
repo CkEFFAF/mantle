@@ -1,8 +1,11 @@
 """How busy this device is right now: processor, memory, main disk and NVIDIA GPUs."""
 
 import csv
+import os
 import time
+from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 from pydantic import JsonValue
 
@@ -40,6 +43,48 @@ def gpus() -> list[JsonObject]:
             }
         )
     return found[:64]
+
+
+def gpus_of(pid: int) -> list[JsonObject]:
+    """The GPUs a process and everything it started work on."""
+    import psutil
+
+    try:
+        top = psutil.Process(pid)
+        family = [top, *top.children(recursive=True)]
+    except psutil.Error:
+        return []
+    cards: dict[str, JsonObject] = {}
+    report = _run("nvidia-smi", "--query-gpu=index,uuid,name", "--format=csv,noheader")
+    for row in csv.reader(report.splitlines(), skipinitialspace=True):
+        if len(row) == 3 and (index := _number(row[0])) is not None:
+            cards[row[1]] = {"index": index, "name": row[2][:120]}
+    if not cards:
+        return []
+    pids = {process.pid for process in family}
+    used = set[str]()
+    report = _run("nvidia-smi", "--query-compute-apps=gpu_uuid,pid", "--format=csv,noheader")
+    for row in csv.reader(report.splitlines(), skipinitialspace=True):
+        if len(row) == 2 and _number(row[1]) in pids:
+            used.add(row[0])
+    if not used:
+        used = _assigned(family, cards)
+    return [card for key, card in cards.items() if key in used]
+
+
+def _assigned(family: list[Any], cards: dict[str, JsonObject]) -> set[str]:
+    """In a container the driver names other process numbers; what was assigned is still known."""
+    import psutil
+
+    for process in reversed(family):
+        said = None
+        with suppress(psutil.Error, OSError):
+            said = process.environ().get("CUDA_VISIBLE_DEVICES")
+        if said is None or said == os.environ.get("CUDA_VISIBLE_DEVICES"):
+            continue
+        names = [name.strip() for name in said.split(",")]
+        return {key for key, card in cards.items() if key in names or str(card["index"]) in names}
+    return set()
 
 
 def read_status() -> JsonObject:
