@@ -17,7 +17,7 @@ async function start() {
   const main = new SourceTextModule(String.raw`
     import {render, sanitizeSvg} from "./visuals.js";
     import {check} from "./check.js";
-    import {sheetSvg} from "./sheet.js";
+    import {filmSvgs, sheetSvg} from "./sheet.js";
     import {RECIPES, fromRecipe} from "./recipes.js";
     import "./voice.js";
     if (["process","require","fetch","WebSocket","XMLHttpRequest","Deno","Bun"]
@@ -39,6 +39,7 @@ async function start() {
       for (const c of spec.components)
         if (c.type==="svg" && sanitizeSvg(c.markup)!==c.markup) throw Error();
       if (op === "sheet") return sheetSvg(spec,{params:args.params});
+      if (op === "snapshot") return JSON.stringify(filmSvgs(spec,{params:args.params}));
       const step = args.step ?? spec.steps.length-1;
       if (step>=spec.steps.length) throw Error();
       const frame = render(spec,{step,params:args.params});
@@ -56,7 +57,7 @@ async function start() {
   });
   await main.evaluate({timeout:1800});
   const output = main.namespace.report;
-  if (typeof output !== "string" || Buffer.byteLength(output)>512*1024) throw Error();
+  if (typeof output !== "string" || Buffer.byteLength(output)>6*1024*1024) throw Error();
   process.stdout.write(output);
 }
 start().catch(() => { process.exitCode = 1; });

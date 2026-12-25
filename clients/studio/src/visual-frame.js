@@ -30,6 +30,17 @@ if (parent !== window) {
         const frames = document.createElement('div')
         frames.innerHTML = contactSheet(spec,{skin:spec.skin||'studio'})
         panel.appendChild(frames)
+        // What the figure set out to show, so the pictures above can be held against it.
+        const story = spec.story || {}
+        const beats = Array.isArray(story.beats) ? story.beats.slice(0,12) : []
+        const lines = [['讲什么',story.idea],['例子',story.example]].filter(l => l[1]).map(l => l[0]+' · '+l[1])
+        lines.push(...beats.filter(Boolean).map((b,i) => '第 '+(i+1)+' 步 · '+[b.who,b.does].filter(Boolean).join(' ')+(b.change ? ' → '+b.change : '')))
+        for (const text of lines) {
+          const line = document.createElement('p')
+          line.className = 'beat'
+          line.textContent = text
+          panel.appendChild(line)
+        }
         const issues = inspectVisual(spec,explanation)
         for (const issue of issues.slice(0,12)) {
           const line = document.createElement('p')

@@ -123,7 +123,7 @@ try {
       return mid > b.left && mid < b.right
     }), id + ' in view')
   }
-  await inView(3, 'pic.disk'); await inView(0, 'pic.page'); await inView(3, 'pic.disk')
+  await inView(2, 'line'); await inView(0, 'page'); await inView(3, 'pic.crash'); await inView(4, 'file')
   if (shots) await page.screenshot({ path: shots + '/figure-phone.png' })
   assert.deepEqual(errors, [])
   console.log('learning figures ok')

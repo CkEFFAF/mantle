@@ -6,6 +6,7 @@
 //   mantle-visuals storyboard <board.json>              check a storyboard before drawing
 //   mantle-visuals render <spec.json> [--step N | --t S] [--skin chalk] [--chalk rough] [--out f.svg] [--png]
 //   mantle-visuals sheet <spec.json> [--out sheet.svg] [--png]   contact sheet of every step
+//   mantle-visuals film <spec.json> [--png]             every step mid-motion and at rest, phone size
 //   mantle-visuals player <spec.json> [--explain e.json] [--out f.html] [--loop]
 //   mantle-visuals recipe <name> <data.json> [--out spec.json]   expand a recipe into a spec
 //   mantle-visuals trace <image.png> [--size 32] [--threshold 128] [--invert]   picture → bitmap rows
@@ -24,7 +25,7 @@ import { fileURLToPath } from "node:url";
 
 import { FIELDS, check, checkStoryboard, summarize } from "../src/check.js";
 import { RECIPES, fromRecipe } from "../src/recipes.js";
-import { frameAt, playerHtml, sheetSvg } from "../src/sheet.js";
+import { filmSvgs, frameAt, playerHtml, sheetSvg } from "../src/sheet.js";
 import { render, timeline } from "../src/visuals.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -86,6 +87,15 @@ async function main() {
       const file = out || args[0].replace(/\.json$/, ".sheet.svg");
       write(file, svg);
       if (wantPng) { const m = svg.match(/width="(\d+(?:\.\d+)?)" height="(\d+(?:\.\d+)?)"/); png(file, Number(m[1]), Number(m[2])); }
+      return 0;
+    }
+    case "film": {
+      const wantPng = bool("png");
+      filmSvgs(readJson(args[0])).forEach((svg, i) => {
+        const file = args[0].replace(/\.json$/, `.film${i + 1}.svg`), m = svg.match(/width="(\d+)" height="(\d+)"/);
+        write(file, svg);
+        if (wantPng) png(file, Number(m[1]), Number(m[2]));
+      });
       return 0;
     }
     case "player": {

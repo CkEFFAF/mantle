@@ -296,6 +296,11 @@ def _illustration(*, bad: bool = False) -> JsonObject:
         "key": "example",
         "kind": "flow",
         "spec": {
+            "story": {
+                "idea": "One box",
+                "example": "A box",
+                "beats": [{"who": "Box", "does": "lights up", "change": "It is marked"}],
+            },
             "components": [{"type": "box", "id": "box"}],
             "steps": [{"say": "Start", "hi": ["hidden-target" if bad else "box"]}],
         },
@@ -368,6 +373,28 @@ async def test_a_diagram_that_is_hard_to_read_is_handed_back_once(monkeypatch):
 
     s.app.state.device_links = DutyAgent(script)
     assert await s.run(task) == crowded
+
+
+async def test_changed_diagrams_are_handed_back_twice_at_most(monkeypatch):
+    s = Scenario(monkeypatch)
+    await s.grant()
+    task = await s.create("learning.visual")
+
+    async def script(run: UUID, epoch: int) -> JsonObject:
+        taken = []
+        for title in ("One", "Two", "Three"):
+            draft = {**_illustration(), "title": title}
+            cast(JsonObject, draft["spec"]).pop("story")
+            result = await duty_acp.dispatch_duty_call(
+                s.app, OWNER, DEVICE, run, epoch, "mantle.learning.visual.write", draft
+            )
+            assert result is not None and result.ok
+            taken.append("Draft received" in result.content)
+        assert taken == [False, False, True]
+        return {}
+
+    s.app.state.device_links = DutyAgent(script)
+    assert (await s.run(task))["title"] == "Three"
 
 
 @pytest.mark.parametrize("revoked", [True, False])

@@ -43,7 +43,7 @@ class DutyTools:
         self._validate = validate
         self._inspect_visual = inspect_visual
         self._visual_attempts = 0
-        self._advised = False
+        self._advised: list[JsonObject] = []
         self.draft: JsonObject | None = None
         self._handlers: dict[str, LearningHandler] = {}
         tools = build_learning_tools(
@@ -109,9 +109,15 @@ class DutyTools:
             args = deepcopy(args)
             self._validate(args)
             advice = await self._inspect_visual(args)
-            if advice and not self._advised and self.draft is None:
-                # Once, while it is cheap to change. The same diagram handed in again is taken.
-                self._advised = True
+            if (
+                advice
+                and self.draft is None
+                and len(self._advised) < 2
+                and args not in self._advised
+                and self._visual_attempts < VISUAL_TRIES
+            ):
+                # Twice, while it is cheap to change. The same diagram handed in again is taken.
+                self._advised.append(deepcopy(args))
                 return json.dumps(
                     {
                         "status": "还没有收下：画得出来，但这些地方会影响看懂。改好再交一次；确认不用改就原样再交。",

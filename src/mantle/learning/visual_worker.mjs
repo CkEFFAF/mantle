@@ -37,7 +37,7 @@ async function run() {
     }
     // Never return interpolated messages, arbitrary object keys, raw SVG or exception data.
     for (const issue of issues) if (issue.code === "sanitized") issue.level = "error";
-    const path = /^(?:(?:components|steps|params|cues|show|hi|o|x|dim|grow|path|answer)\[\d+\]|spec|components|params|steps|ask|explanation)(?:\.(?:id|type|at|role|src|name|markup|q|prompt|legend|steps|options|what|myths|remember|quiz|ask|answer|word|explain|narrate|(?:show|hi|o|x|dim|grow|path|cues|answer)\[\d+\]))*$/;
+    const path = /^(?:(?:components|steps|params|cues|show|hi|o|x|dim|hide|grow|path|answer)\[\d+\]|spec|components|params|steps|ask|story|explanation)(?:\.(?:id|type|at|role|src|name|markup|q|prompt|legend|steps|options|what|myths|remember|quiz|ask|answer|word|explain|narrate|from|to|text|camera|say|(?:show|hi|o|x|dim|hide|grow|path|cues|answer|send|move|morph)(?:\[\d+\])?))*$/;
     // What steps may point to, so a wrong reference can be put right. Plain ids only.
     let ids = [];
     try {

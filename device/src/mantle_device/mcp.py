@@ -267,6 +267,11 @@ def handle(
                     raise ValueError
                 if name == visual_tools.SUBMIT:
                     ok, content = relay.call(visual_tools.WRITE, arguments)
+                elif name == visual_tools.SNAPSHOT:
+                    shown = visual_tools.snapshot(arguments)
+                    if name not in _catalog(relay):
+                        raise ValueError
+                    return _reply(message_id, {"content": shown, "isError": False})
                 else:
                     content = visual_tools.preview(name, arguments)
                     if name not in _catalog(relay):

@@ -330,9 +330,11 @@ DUTIES = {
         "space_id",
         _Visual,
         "画一张分步演示的图解。怎么画、有哪些组件、字段怎么写，都在 guidance 里，先读完再动手。"
+        "先在 spec.story 写分镜，每一拍写清谁做了什么、画面哪里变了，再照着画；至少有一步把动作真的演出来，不能只有出现和高亮。"
         "输入有 place 时，这张图放在正文的这个位置：照 place.idea 画，用 place.text 正文里的同一个例子和同样的数字，"
         "title 用 place.caption，key 用 place.key。没有 place 而有 chapter 时，挑这一章最难用文字讲清的一个机制来画。"
         "node_ids 填它讲到的知识点，至少一个。每一步的讲解都接着上一步说：因为上一步怎样，所以这一步怎样。"
+        "有 mantle.learning.visual.snapshot 工具时，交稿前先用它看每一步的真实画面，有问题就改，最多改两轮。"
         "有 mantle.learning.visual.write 工具时用它交稿，它会指出哪里要改，改好再交，收下后回复“已提交”；没有就直接回复 JSON。"
         "输入有 previous 时，它是被用户退回的图解：按 request.instruction 修改，交回完整的新版本，key 不变。"
         + _LETTER,

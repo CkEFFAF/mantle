@@ -112,6 +112,45 @@ async def test_step_and_cue_issues_are_structured_and_never_echo_values(service)
     assert not await service.store.visuals(ME)
 
 
+async def test_motions_are_checked_with_places_and_static_advice():
+    box = {"type": "box", "at": [40, 40, 90, 40]}
+    parts = [{**box, "id": "a"}, {**box, "id": "b", "at": [300, 40, 90, 40], "size": 16}]
+    wrong = {
+        "components": parts,
+        "steps": [{"say": "甲"}, {"say": "乙", "send": [{"from": "a", "to": "private"}]}],
+    }
+    with pytest.raises(checker.InvalidVisual) as err:
+        await checker.check_frames(*check_visual(wrong, explanation(2)))
+    found = {(i.code, i.path) for i in err.value.issues}
+    assert ("missing_id", "steps[1].send[0].to") in found
+    assert err.value.ids == ("a", "b") and "private" not in repr(err.value.issues)
+
+    unread = {"components": [{**box, "id": "a", "text": "{step < 2 ? '<60' : 'b'}"}]}
+    unread["steps"] = [{"say": "甲"}, {"say": "乙"}]
+    with pytest.raises(checker.InvalidVisual) as err:
+        await checker.check_frames(*check_visual(unread, explanation(2)))
+    assert [(i.code, i.path) for i in err.value.issues][0] == ("component", "components[0]")
+
+    flat = {"components": parts, "steps": [{"say": "甲"}, {"say": "把 1 改成 2", "hi": ["a"]}]}
+    advice = checker.worth_a_round(await checker.check_frames(*check_visual(flat, explanation(2))))
+    codes = {i["code"]: i for i in advice}
+    assert set(codes) == {"story", "told_not_shown"}
+    crowded = {**flat, "steps": [{"say": "甲", "show": ["a"], "hi": ["a", "b"]}, {"say": "乙"}]}
+    remarks = await checker.check_frames(*check_visual(crowded, explanation(2)))
+    assert ("many_focus", "steps[0].hi") in {(i.code, i.path) for i in remarks}
+    assert codes["story"]["path"] == "story" and "send" in str(codes["told_not_shown"]["hint"])
+
+
+async def test_every_remark_of_the_checker_has_an_answer_for_the_author():
+    source = (EXAMPLES.parent / "src/check.js").read_text(encoding="utf-8")
+    # The storyboard file has its own command and never reaches the server.
+    source = source[: source.index("export function checkStoryboard")]
+    codes = set(re.findall(r'"(?:error|warn)"\)?, [^;]*?, "([a-z_]+)", ', source))
+    assert len(codes) > 40
+    silent = {"image_src", "image_empty", "unsafe_text", "too_big", "hotspot", "components", "spec"}
+    assert codes - silent - set(checker._MESSAGES) == set()
+
+
 async def test_free_form_quality_issues_are_advisory_and_approval_still_required(service):
     spec = {
         "renderer": "1",

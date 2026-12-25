@@ -42,6 +42,7 @@ COMPONENTS = frozenset(
         "lanes",
         "numberline",
         "bars",
+        "plot",
         "flowbox",
         "box",
         "arrow",
@@ -59,7 +60,7 @@ _KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 HINTS = {
     "svg": "手画 svg 只能用形状、文字、渐变和 animate 类标签；引用只能指向图里自己的 id；不能有 style 里的网址、脚本、外部链接",
     "spec": "文字里不能有网址、脚本或事件属性，字段值要是普通数据",
-    "components": "1–20 个组件，type 和颜色名要用说明里列出的，label 的 size 是数字",
+    "components": "1–20 个组件，type 和颜色名要用说明里列出的，label 和 box 的 size 是数字",
     "image": "图片只能写 prompt，不能写 src",
     "steps": "1–12 步，每步都有 say，不超过 200 字",
     "legend": "spec.legend 可以不写；写就只列颜色名。图例的说明写在 explanation.legend",
@@ -177,12 +178,18 @@ def check_visual(spec: JsonObject, about: JsonObject) -> tuple[JsonObject, JsonO
         if legacy:
             component["id"] = f"part{i}"
         # These fields are used directly in paint and font-size attributes.
-        if kind == "label" and "size" in component and type(component["size"]) not in (int, float):
+        if (
+            kind in ("label", "box")
+            and "size" in component
+            and type(component["size"]) not in (int, float)
+        ):
             raise InvalidLearning("components")
         if kind == "box" and "fill" in component and str(component["fill"]) not in LEGEND:
             raise InvalidLearning("components")
-        if kind == "bars" and isinstance(items := component.get("items"), list):
-            if any(
+        for part in (
+            ("items",) if kind == "bars" else ("curves", "points") if kind == "plot" else ()
+        ):
+            if isinstance(items := component.get(part), list) and any(
                 isinstance(it, dict) and "role" in it and str(it["role"]) not in LEGEND
                 for it in items
             ):

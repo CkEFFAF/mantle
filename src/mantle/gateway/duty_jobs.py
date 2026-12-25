@@ -4,8 +4,9 @@ import asyncio
 import logging
 from collections.abc import Coroutine
 from contextlib import suppress
+from dataclasses import asdict
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from fastapi import FastAPI
@@ -15,10 +16,12 @@ from mantle.core.permissions import ResearchAction
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.learning.duties import COACH_DUTIES, DUTIES, validate_output
+from mantle.learning.visual_checker import InvalidVisual, check_frames, worth_a_round
+from mantle.learning.visuals import check_visual
 from mantle.ops.jobs import Worker
 from mantle.research import duties as diagnostic
 from mantle.research import reminders
-from mantle.runtime.duties import DutyRunner, Plan
+from mantle.runtime.duties import DutyRunner, Plan, Unfit
 from mantle.runtime.followups import topic_at
 from mantle.runtime.permissions import ActionRequest, evaluate
 from mantle.substrate.bots import PostgresBotStore
@@ -76,6 +79,21 @@ def _seconds(task: DutyTask) -> int:
         return 120
     searches = task.input.get("web") is True or (task.duty in DUTIES and DUTIES[task.duty].web)
     return WEB_SECONDS if searches else 600
+
+
+async def inspect_visual(draft: JsonObject) -> tuple[JsonObject, ...]:
+    """Draw every step of a diagram and say what is wrong with it. A bot without tools of its own
+    learns only this way what a draft looks like (0012 §5)."""
+    spec, about = cast(JsonObject, draft["spec"]), cast(JsonObject, draft["explanation"])
+    try:
+        return tuple(worth_a_round(await check_frames(*check_visual(spec, about))))
+    except InvalidVisual as error:
+        raise Unfit(
+            {
+                "issues": [cast(JsonObject, asdict(issue)) for issue in error.issues[:12]],
+                "ids": list(error.ids),
+            }
+        ) from None
 
 
 async def _unless_stopped[T](
@@ -327,12 +345,18 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                             raise InvalidLearning("found")
                         validate_output(task.duty, task.subject, task.input, raw)
 
+                    visual = task.duty == "learning.visual"
                     plan = Plan(
                         spec.version,
                         spec.instruction,
                         spec.schema,
                         validate,
                         write,
+                        # A diagram is drawn, checked and put right, so it gets more rounds and
+                        # room for the storyboard, the picture and the explanation.
+                        attempts=4 if visual else 2,
+                        max_output=16384 if visual else 8192,
+                        inspect=inspect_visual if visual else None,
                         guidance=duty_guidance(task.duty),
                         workspace="learning" if task.duty in COACH_DUTIES else None,
                     )

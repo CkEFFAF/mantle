@@ -5,11 +5,11 @@ import json
 import os
 import re
 import shutil
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import cache
 from importlib.resources import files
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from mantle.core.protocol import JsonObject
 from mantle.substrate.learning_protocol import InvalidLearning
@@ -104,11 +104,16 @@ _MESSAGES = {
     "unknown_field": ("组件不认识这个字段", "删掉它，或换成说明里的字段"),
     "step_field": (
         "步骤不认识这个字段",
-        "只用 say narrate show hi path o x dim grow scan ask cues",
+        "只用 say narrate show hi path o x dim hide grow scan send move morph camera ask cues",
     ),
     "at": ("at 的格式不对", "写成 [x,y] 或 [x,y,宽,高]，或用 layout 自动排版"),
     "role": ("颜色名不存在", "用 q k v o x hi teal mut fg"),
     "pictogram": ("没有这个图标", "换成说明里列出的图标，或用 svg 手画"),
+    "component": (
+        "这个组件画不出来",
+        "检查 {} 里的写法和字段类型：只能用参数名、step、数字、'文字'、?: 和四则运算；"
+        "引号里的字不能有 < > & 和引号",
+    ),
     "expr": ("表达式无法计算", "检查 {} 里的参数名和函数名"),
     "param_id": ("参数标识不合法", "字母开头，只用字母、数字、_ 和 -"),
     "param_choice": ("选择参数需要 2–6 个选项", "补齐 options"),
@@ -145,6 +150,29 @@ _MESSAGES = {
     "needs_generation": ("图片待生成", "当前只显示占位图"),
     "render": ("无法渲染图解", "检查字段类型和参数表达式"),
     "render_warning": ("步骤无法准确渲染", "核对引用、scan 的目标与参数范围"),
+    "motion": (
+        "动作写得不完整",
+        "send 写 [{from,to,text}]，move 写 [{id,to}] 或 [{id,by:[dx,dy]}]，morph 写 [{from,to}]，"
+        "camera 写元素 id、[x,y,宽,高] 或 all",
+    ),
+    "no_change": ("这一步画面没有任何变化", "让讲到的东西动起来，或并进上一步"),
+    "told_not_shown": (
+        "字幕说发生了变化，画面只换了高亮",
+        "用 send、move、morph、hide，或让数值随 {step} 改变，把这个动作演出来",
+    ),
+    "jump": ("有元素这一步突然换了位置", "用 move 让它走过去，或固定它的位置"),
+    "too_busy": ("这一步同时动的东西太多", "眼睛只跟得上一两处，分成两步"),
+    "final_camera": ("最后一步镜头还停在局部", '最后一步写 "camera":"all"'),
+    "slideshow": (
+        "全程只有出现和高亮，像幻灯片",
+        "挑最关键的一步真正演出来：谁把什么送到哪里、什么变成了什么",
+    ),
+    "story": (
+        "分镜没有写全",
+        "spec 最前面写 story：{idea, example, beats:[{who, does, change}]}",
+    ),
+    "story_steps": ("分镜的拍数和步数不一致", "一拍对应一步"),
+    "small_text": ("手画图里有太小的字", "手机上看不清，字号用 12–15"),
     "sanitized": ("SVG 含不安全的内容", "移除脚本、事件属性与外部链接"),
 }
 
@@ -196,6 +224,14 @@ async def check_frames(spec: JsonObject, explanation: JsonObject) -> tuple[Issue
     if any(issue.level == "error" for issue in issues):
         raise InvalidVisual(issues, ids)
     return issues
+
+
+_MINOR = frozenset({"needs_generation", "unknown_field", "myths", "ask_explain", "emoji"})
+
+
+def worth_a_round(issues: tuple[Issue, ...]) -> list[JsonObject]:
+    """What is worth another version of a diagram that already draws."""
+    return [cast(JsonObject, asdict(i)) for i in issues if i.code not in _MINOR][:12]
 
 
 async def draw_stills(specs: list[JsonObject]) -> list[list[str]]:

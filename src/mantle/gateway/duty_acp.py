@@ -15,7 +15,12 @@ from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.learning.duties import DUTIES, validate_output
-from mantle.learning.visual_checker import CheckerUnavailable, InvalidVisual, check_frames
+from mantle.learning.visual_checker import (
+    CheckerUnavailable,
+    InvalidVisual,
+    check_frames,
+    worth_a_round,
+)
 from mantle.learning.visuals import HINTS, check_visual
 from mantle.review.opinions import check as check_opinions
 from mantle.runtime.duties import FallbackReason, UnavailableBeforeDispatch
@@ -61,10 +66,6 @@ def _active(app: FastAPI) -> dict[UUID, _Turn]:
         app.state.duty_turns = {}
     turns: dict[UUID, _Turn] = app.state.duty_turns
     return turns
-
-
-_MINOR = frozenset({"needs_generation", "unknown_field", "myths", "ask_explain", "emoji"})
-"""Not worth another round."""
 
 
 async def dispatch_duty_call(
@@ -295,7 +296,7 @@ async def run_acp(
         await verify()
         if _active(app).get(run_id) is not turn:
             raise PermissionError
-        return [asdict(issue) for issue in issues if issue.code not in _MINOR]
+        return worth_a_round(issues)
 
     async def accept(draft: JsonObject) -> None:
         learning = LearningDuties(database, clock, ids)

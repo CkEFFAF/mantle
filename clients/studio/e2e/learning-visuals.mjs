@@ -32,7 +32,7 @@ try {
   function entry(id,space='alpha',status='candidate') {
     return {id,space_id:space,key:id,title:id+raw,kind:'flow',version:3,status,executor:raw,
       origin:'agent',reject_reason:'',node_ids:[],
-      spec:{renderer:'1',components:[{id:'x',type:'box',text:'box'}],steps:[{say:'step'}]},
+      spec:{story:{idea:'一件事'+raw,example:'一个框',beats:[{who:'框',does:'出现',change:'多了一个框'}]},renderer:'1',components:[{id:'x',type:'box',text:'box'}],steps:[{say:'step'}]},
       explanation:{what:'about'+raw,legend:[['q','q']],steps:['step'],myths:['a','b'],remember:'one',quiz:{q:'q',a:'a'}}}
   }
   const lists = {
@@ -146,6 +146,8 @@ try {
   await page.locator('[data-live-visuals].dark-board').waitFor()
   assert.equal(await action('approve').count(),0)
   await preview('one')
+  // The storyboard stands under the pictures as plain text, whatever a bot wrote in it.
+  assert.deepEqual(await sheet.locator('.beat').allInnerTexts(),['讲什么 · 一件事'+raw,'例子 · 一个框','第 1 步 · 框 出现 → 多了一个框'])
   await action('back').waitFor()
   await gallery.locator('iframe').first().waitFor({state:'attached'})
   const approve = hold('/one/decide')

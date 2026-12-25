@@ -21,9 +21,17 @@ if (bridge.canZoom) {
 function follow() {
   const box = document.querySelector('.bfsvg'), st = SPEC.steps[last.step];
   if (box.scrollWidth <= box.clientWidth) return;
-  const ids = [st.hi,st.x,st.o,st.show].map(x=>[x||[]].flat().filter(id=>last.boxes[id])).find(x=>x.length);
+  // Where things will be once the step is done. What moves comes first, seen with where it started
+  // if both fit.
+  const boxes = render(SPEC,{step:last.step,params,skin}).boxes;
+  const span = ids => { const at = ids.map(id=>boxes[id]); return [Math.min(...at.map(b=>b[0])),Math.max(...at.map(b=>b[0]+b[2]))]; };
+  const list = x => [x||[]].flat().filter(id=>boxes[id]);
+  const sent = (st.send||[]).slice(-1), wide = 640*box.clientWidth/$('wrap').offsetWidth;
+  const both = list(sent.flatMap(m=>[m.from,m.to]));
+  if (both.length===2) { const [a,b] = span(both); if (b-a>wide) both.shift(); }
+  const ids = [both,list((st.move||[]).map(m=>m.id)),list((st.morph||[]).map(m=>m.to)),...[st.hi,st.x,st.o,st.show].map(list)].find(x=>x.length);
   if (!ids) return;
-  const at = ids.map(id=>last.boxes[id]), from = Math.min(...at.map(b=>b[0])), to = Math.max(...at.map(b=>b[0]+b[2]));
+  const [from,to] = span(ids);
   box.scrollTo({left:(from+to)/2/640*$('wrap').offsetWidth+10-box.clientWidth/2,behavior:reduced?'auto':'smooth'});
 }
 function syncPins() {

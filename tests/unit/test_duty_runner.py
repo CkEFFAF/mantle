@@ -14,8 +14,8 @@ from mantle.core.fakes import FakeClock
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.gateway.skills import duty_guidance
-from mantle.runtime.duties import DutyRunner, Plan
-from mantle.runtime.model import ModelCall, ModelPiece, ModelReply
+from mantle.runtime.duties import DutyRunner, Plan, Unfit
+from mantle.runtime.model import ModelCall, ModelPiece, ModelReply, ModelUnavailable
 from mantle.runtime.protocol import DeviceOffline
 from mantle.substrate.bots_fakes import InMemoryBotStore, InMemoryTemplateStore
 from mantle.substrate.bots_protocol import Bot, BotChanges, BotDraft
@@ -262,3 +262,63 @@ async def test_selected_rewrite_checks_grant_before_dispatch(
         cast(AsyncMock, runner.memory.list_items).assert_not_awaited()
         device.assert_not_awaited()
         cast(AsyncMock, plan.write).assert_not_awaited()
+
+
+async def test_a_diagram_is_put_right_with_its_draft_and_the_remarks_at_hand(
+    duty: DutyFixture,
+) -> None:
+    runner, bot, pending, plan, model, _ = duty
+
+    async def inspect(raw: JsonObject) -> tuple[JsonObject, ...]:
+        if raw["n"] == 1:
+            raise Unfit({"issues": [{"code": "missing_id"}], "ids": ["box"]})
+        return ({"code": "slideshow"},) if raw["n"] == 2 else ()
+
+    model.outputs = ['{"n":1}', '{"n":2}', '{"n":3}']
+    plan = replace(plan, validate=lambda raw: None, attempts=4, inspect=inspect)
+    assert (await runner.execute(ME, pending, plan)).status == "done"
+    cast(AsyncMock, plan.write).assert_awaited_once_with({"n": 3}, bot.name)
+    first, second, third = (json.loads(c.messages[-1].content) for c in model.calls)
+    assert "draft" not in first
+    # What a model wrote stays data. It never becomes part of the instructions.
+    assert second["draft"] == {"n": 1} and second["review"]["ids"] == ["box"]
+    assert third["draft"] == {"n": 2} and third["review"]["advice"] == [{"code": "slideshow"}]
+    assert all("missing_id" not in c.messages[0].content for c in model.calls)
+
+
+@pytest.mark.parametrize("last", ['{"n":0}', "not-json", '{"worse":1}', None])
+async def test_advice_never_costs_the_draft_that_is_already_good(
+    duty: DutyFixture, last: str | None
+) -> None:
+    runner, bot, pending, plan, model, _ = duty
+
+    async def inspect(raw: JsonObject) -> tuple[JsonObject, ...]:
+        if raw.get("n") == 0:
+            raise Unfit({"issues": []})
+        return ({"code": "a"},) if raw.get("n") == 2 else ({"code": "a"}, {"code": "b"})
+
+    model.outputs = ['{"n":2}'] + ([last] * 3 if last else [])
+    if last is None:
+        runner.model = AsyncMock()
+        first = ModelPiece("done", reply=ModelReply('{"n":2}', (), "local"))
+        replies = iter([first])
+
+        async def stream(ctx: TenantContext, call: ModelCall) -> AsyncIterator[ModelPiece]:
+            if (piece := next(replies, None)) is None:
+                raise ModelUnavailable
+            yield piece
+
+        runner.model.stream = stream
+    plan = replace(plan, validate=lambda raw: None, attempts=4, inspect=inspect)
+    assert (await runner.execute(ME, pending, plan)).status == "done"
+    cast(AsyncMock, plan.write).assert_awaited_once_with({"n": 2}, bot.name)
+
+
+async def test_an_agent_on_a_device_is_not_started_again_for_advice(duty: DutyFixture) -> None:
+    runner, bot, pending, plan, _, device = duty
+    runner.bots = AsyncMock(get=AsyncMock(return_value=replace(bot, runtime={"kind": "acp"})))
+    device.return_value = {"n": 2}
+    inspect = AsyncMock(return_value=({"code": "a"},))
+    plan = replace(plan, validate=lambda raw: None, attempts=4, inspect=inspect)
+    assert (await runner.execute(ME, pending, plan)).status == "done"
+    device.assert_awaited_once()
