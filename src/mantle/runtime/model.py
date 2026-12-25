@@ -79,7 +79,11 @@ class ModelPiece:
 
 
 class ModelUnavailable(RuntimeError):
-    """No binding could answer."""
+    """No binding could answer; ``transient`` says the same call may work a little later."""
+
+    def __init__(self, *args: object, transient: bool = False) -> None:
+        super().__init__(*args)
+        self.transient = transient
 
 
 class LocalModelUnavailable(ModelUnavailable):

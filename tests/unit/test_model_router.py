@@ -19,6 +19,7 @@ from mantle.gateway.model_router import RouterCaller
 from mantle.models.adapters import OpenAICompatibleAdapter, adapter_for
 from mantle.models.gateway import (
     Adapter,
+    Attempt,
     Attribution,
     BackgroundState,
     CatalogEntry,
@@ -36,12 +37,13 @@ from mantle.models.protocol import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    ProviderAuthError,
     ProviderRequestError,
     ProviderUnavailable,
     RateLimits,
     ToolSpec,
 )
-from mantle.runtime.model import Message, ModelCall
+from mantle.runtime.model import Message, ModelCall, ModelUnavailable
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.routing_fakes import InMemoryRoutingStore
 from mantle.substrate.usage_fakes import InMemoryUsageStore
@@ -754,3 +756,32 @@ async def test_the_runtime_learns_that_an_answer_was_cut_short(finish: str, cut:
     call = ModelCall("chat", (Message("user", "Hi"),))
     (piece,) = [p async for p in caller.stream(TenantContext(UUID(int=9)), call)]
     assert piece.reply is not None and piece.reply.cut_short is cut
+
+
+@pytest.mark.parametrize(
+    ("error", "transient"),
+    [
+        (NoRouteAvailable([Attempt(OPENAI, "sim", "error")]), True),
+        (NoRouteAvailable([Attempt(OPENAI, "sim", "circuit_open")]), True),
+        (NoRouteAvailable([Attempt(OPENAI, "sim", "credential")]), False),
+        (NoRouteAvailable([Attempt(OPENAI, "sim", "disabled")]), False),
+        (NoRouteAvailable(()), False),
+        (ProviderUnavailable("interrupted"), True),
+        (ProviderAuthError("refused"), False),
+        (ProviderRequestError("rejected"), False),
+    ],
+)
+async def test_the_runtime_learns_whether_asking_again_may_help(
+    error: Exception, transient: bool
+) -> None:
+    class Router:
+        async def stream(
+            self, ctx: TenantContext, route: RouteRequest
+        ) -> AsyncIterator[RouteDelta]:
+            raise error
+            yield
+
+    caller = RouterCaller(cast(ModelRouter, Router()))
+    with pytest.raises(ModelUnavailable) as caught:
+        _ = [p async for p in caller.stream(ALICE, ModelCall("chat", (Message("user", "Hi"),)))]
+    assert caught.value.transient is transient

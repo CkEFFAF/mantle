@@ -40,6 +40,7 @@ from mantle.models.local_completion import LocalCandidate, LocalCompletion
 from mantle.models.protocol import (
     ModelMessage,
     ModelRequest,
+    ProviderAuthError,
     ProviderError,
     ProviderUnavailable,
     ToolCall,
@@ -295,6 +296,11 @@ class RouterCaller:
                 type(error).__name__,
                 ", ".join(f"{a.model} {a.outcome}" for a in tried),
             )
-            raise ModelUnavailable from None
+            passing = (
+                error.transient
+                if isinstance(error, NoRouteAvailable)
+                else error.retryable and not isinstance(error, ProviderAuthError)
+            )
+            raise ModelUnavailable(transient=passing) from None
         except LimitReached:
             raise UsageLimitHit from None

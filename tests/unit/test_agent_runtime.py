@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,11 +14,20 @@ from pydantic import JsonValue
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import origin
+from mantle.runtime import agent as agent_module
 from mantle.runtime.agent import AgentRuntime, Limits, RunEvent, RunHandle, RunPrompt
 from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.external import ExternalRuntime
 from mantle.runtime.fakes import ScriptedModel
-from mantle.runtime.model import CallRef, Message, ModelReply, ToolDef
+from mantle.runtime.model import (
+    CallRef,
+    Message,
+    ModelCall,
+    ModelPiece,
+    ModelReply,
+    ModelUnavailable,
+    ToolDef,
+)
 from mantle.runtime.permissions import PermissionEngine
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tool_permissions import ToolPermissions
@@ -549,6 +558,87 @@ async def test_thinking_that_used_all_the_room_is_asked_for_the_answer() -> None
     again = world.model.calls[1]
     assert again.max_output_tokens == 300
     assert [m.role for m in again.messages] == ["user", "user"]
+
+
+class _Flaky(ScriptedModel):
+    """A string in the script is what gets out before the provider breaks off."""
+
+    def __init__(self, script: list[ModelReply | str]) -> None:
+        super().__init__([item for item in script if isinstance(item, ModelReply)])
+        self._script = list(script)
+        self.asked: list[ModelCall] = []
+
+    async def stream(self, ctx: TenantContext, call: ModelCall) -> AsyncIterator[ModelPiece]:
+        self.asked.append(call)
+        item = self._script.pop(0)
+        if isinstance(item, str):
+            if item:
+                yield ModelPiece("token", item)
+            raise ModelUnavailable(transient=True)
+        async for piece in super().stream(ctx, call):
+            yield piece
+
+
+async def _flaky(
+    monkeypatch: pytest.MonkeyPatch, script: list[ModelReply | str], pause: float = 0.0
+) -> tuple[World, _Flaky]:
+    monkeypatch.setattr(agent_module, "RETRY_AFTER_S", (pause,) * 4)
+    world, model = await _world([]), _Flaky(script)
+    world.runtime._model = model
+    return world, model
+
+
+async def test_a_passing_provider_failure_does_not_end_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    look = ("memory.recall", {"query": "x"})
+    # Each success starts the count again: five failures in all, never more than four in a row.
+    world, model = await _flaky(
+        monkeypatch, ["", "", "", _reply("", look), "", "", _reply("Finished.")]
+    )
+    events = await _run(world)
+    assert not [event for event in events if event.kind == "error"]
+    assert [event.text for event in events if event.kind == "tool_call"] == ["memory.recall"]
+    assert [e.text for e in events if e.kind == "message" and e.text] == ["Finished."]
+    assert await _status(world) == ("done", "done")
+    assert model.asked[0].messages == model.asked[1].messages
+
+
+async def test_an_answer_broken_off_midway_goes_on_in_the_same_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world, model = await _flaky(monkeypatch, ["First cla", _reply("rify things.")])
+    events = await _run(world)
+    assert [e.text for e in events if e.kind == "message"] == ["First clarify things."]
+    shown, go_on = model.asked[1].messages[-2:]
+    assert (shown.role, shown.content, go_on.role) == ("assistant", "First cla", "user")
+    assert "connection broke" in go_on.content
+
+
+async def test_a_provider_that_stays_down_ends_the_run_with_its_own_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world, model = await _flaky(monkeypatch, [""] * 5)
+    events = await _run(world)
+    assert events[-1].text == "The model service is not answering"
+    assert events[-1].data["code"] == "model_unavailable"
+    assert len(model.asked) == 5 and await _status(world) == ("failed", "failed")
+
+
+async def test_the_owner_ends_the_pause_before_a_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    world, model = await _flaky(monkeypatch, ["", _reply("Yes.")], pause=60.0)
+    listens = 0
+
+    async def spoke(tasks: object, ctx: TenantContext, run_id: UUID) -> None:
+        nonlocal listens
+        listens += 1
+        if listens != 2:  # The first and last listen beside an answer, the second in the pause.
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(agent_module, "owner_spoke", spoke)
+    async with asyncio.timeout(10):
+        await _run(world)
+    assert len(model.asked) == 2 and await _status(world) == ("done", "done")
 
 
 async def test_an_answer_that_never_ends_says_it_is_unfinished() -> None:

@@ -27,7 +27,7 @@ export function mountAsks(host) {
     'The local agent inventory is unavailable': '暂时读不到设备上的 Agent 列表', "This bot's agent settings are incomplete": '这个 Bot 的执行方式没有设置完整', "The bot's device is no longer enrolled": '这个 Bot 的设备已经移除',
     'Agent device is outside the bot placement': '这台设备不在 Bot 允许使用的范围内', 'Agent launch denied by bot policy': 'Bot 的权限设置不允许启动 Agent', 'Agent request denied by policy': 'Bot 的权限设置不允许这一步',
     'The agent folder is no longer authorized': '工作文件夹的授权已失效', 'The executor changed. Start a new task.': '执行方式变了，请重新发一次', 'Refresh agent inventory and check the policy settings': '请刷新设备上的 Agent 列表，并检查权限设置',
-    'Could not resume the approved agent operation': '没能接着做已批准的操作，请重新发一次', 'The approved operation is no longer available.': '已批准的操作已失效，请重新发一次', 'No model could answer': '没有可用的模型，请检查模型设置',
+    'Could not resume the approved agent operation': '没能接着做已批准的操作，请重新发一次', 'The approved operation is no longer available.': '已批准的操作已失效，请重新发一次', 'No model could answer': '没有可用的模型，请检查模型设置', 'The model service is not answering': '模型服务暂时没有响应，自动重试了几次仍不行。之前的步骤都在，稍后回复「继续」接着做',
     'A usage limit was reached': '用量到上限了', 'The model stream ended early': '模型的回复中断了，请再试一次', 'The run reached its turn limit': '做了很多步还没做完，先停下了。回复「继续」接着做' };
   const agentOf = id => ({ claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', opencode: 'OpenCode' })[id.split('-')[0]] || id;
   // "tool · scope · key=value · 5110 chars · fingerprint": what it does, where and how much. The content is not in it.

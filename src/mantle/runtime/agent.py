@@ -13,7 +13,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Iterable
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Literal
@@ -143,6 +143,13 @@ _GO_ON = (
     "Your answer was cut off because it reached the output limit. Go on from exactly where it "
     "stopped, mid-word if need be. Do not repeat anything or mention the interruption."
 )
+_DROPPED = (
+    "The connection broke while you were answering. Go on from exactly where the text stopped, "
+    "mid-word if need be; any tool call in that answer was not received, so make it again. "
+    "Do not repeat text or mention the interruption."
+)
+RETRY_AFTER_S = (2.0, 8.0, 20.0, 40.0)
+"""Pauses before asking again when the provider fails. Together they outlast an open breaker."""
 _ANSWER = "Your thinking used the whole output limit. Think briefly and write the answer now."
 _LAST_TURN = (
     "This is your last step in this run and tools no longer work. Write the user, in their "
@@ -808,6 +815,7 @@ class AgentRuntime:
         reminded: datetime | None = None
         written: list[str] = []  # One answer, so far, that the model's output room cut into parts.
         go_ons = 0
+        drops = 0
         for turn in range(limits.max_turns):
             checkpoint["turn"] = turn
             checkpoint["messages"] = len(messages)
@@ -929,8 +937,32 @@ class AgentRuntime:
                             yield RunEvent(
                                 piece.kind, piece.text, trust=trust, provenance=provenance
                             )
-            except ModelUnavailable:
-                yield RunEvent("error", "No model could answer", {"code": "model_unavailable"})
+            except ModelUnavailable as error:
+                if error.transient and drops < len(RETRY_AFTER_S) and not last:
+                    # One failed call must not throw away the steps before it. No tool of this
+                    # answer has run, so asking again repeats no side effect.
+                    if said := "".join(partial):
+                        written.append(said)
+                        if self._prepare_prompt is not None:
+                            said = external_text(
+                                said, trust, turn_refs[0] if turn_refs else run_ref
+                            )
+                        messages.append(
+                            Message("assistant", said, trust=trust, references=turn_refs)
+                        )
+                        messages.append(Message("user", _DROPPED, trust="internal"))
+                    with suppress(TimeoutError):
+                        async with asyncio.timeout(RETRY_AFTER_S[drops]):
+                            await owner_spoke(self._tasks, ctx, run.id)
+                    drops += 1
+                    continue
+                yield RunEvent(
+                    "error",
+                    "The model service is not answering"
+                    if error.transient
+                    else "No model could answer",
+                    {"code": "model_unavailable"},
+                )
                 await self._end(
                     handle,
                     Transition(
@@ -963,6 +995,7 @@ class AgentRuntime:
                 )
                 await self._end(handle, Transition("failed", error_code="model_unavailable"))
                 return
+            drops = 0
             calls = reply.tool_calls
             steering: list[Message] = []
             await self._safe_point(handle, steering, checkpoint, tainted)

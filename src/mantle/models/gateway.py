@@ -47,6 +47,7 @@ from .protocol import (
     ChatApi,
     ModelRequest,
     ModelResponse,
+    ProviderAuthError,
     ProviderError,
     ProviderRateLimited,
     ProviderRequestError,
@@ -151,10 +152,18 @@ class RoutedResponse:
     trust: TrustLevel = "internal"
 
 
+_PASSING = frozenset({"error", "rate_limited", "circuit_open", "empty_stream"})
+"""Attempts that failed for a reason that usually goes away without a change in Settings."""
+
+
 class NoRouteAvailable(RuntimeError):
     def __init__(self, attempts: Sequence[Attempt]) -> None:
         super().__init__("No model binding could serve the request")
         self.attempts = tuple(attempts)
+
+    @property
+    def transient(self) -> bool:
+        return any(attempt.outcome in _PASSING for attempt in self.attempts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -902,7 +911,8 @@ class ModelRouter:
                 if isinstance(error, ProviderRateLimited):
                     bucket.observe(0, error.retry_after_s)
                 await self._record(ctx, route, entry, started, outcome, None, held=held)
-                attempts.append(Attempt(binding.account_id, binding.model, outcome))
+                reason = "credential" if isinstance(error, ProviderAuthError) else outcome
+                attempts.append(Attempt(binding.account_id, binding.model, reason))
                 if emitted or not error.retryable:
                     raise
                 continue
