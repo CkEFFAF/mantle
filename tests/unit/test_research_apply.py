@@ -1,6 +1,7 @@
 """Accepting a bot proposal runs it through the owner's services (m32 §4.21)."""
 
 from asyncio import Semaphore
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ from mantle.gateway.routes import (
     research_rules,
 )
 from mantle.gateway.routes.research_apply import NotApplied, apply_candidate, draft_target
+from mantle.research.candidates import target_of
 from mantle.substrate.library_fakes import FakeLibraryStore, FakeLibraryUnit
 from mantle.substrate.research_candidates_protocol import Candidate
 from tests.unit.test_research_services import ME, SCOPE, Lab
@@ -86,6 +88,101 @@ async def test_idea_variant_and_queue_proposals_take_effect(lab: Lab) -> None:
         2,
         "bot",
     )
+
+
+async def test_suggested_texts_replace_only_what_was_read(lab: Lab) -> None:
+    idea = await lab.archive.create_idea(ME, SCOPE, "edge", "Edge", origin="一大块")
+    first = await apply_candidate(
+        None,  # type: ignore[arg-type]
+        ME,
+        _row(
+            "research.variant.derive",
+            idea_id=str(idea.id),
+            slug="v1",
+            title="Base",
+            change_summary="第一版",
+        ),
+    )
+    variant = await lab.archive.store.get_variant(ME, UUID(first["variant_id"]))
+    assert variant.parent_id is None
+    change = _row(
+        "research.idea.update", idea_id=str(idea.id), version=1, origin="## 现象", tags=["ssg"]
+    )
+    await apply_candidate(None, ME, change)  # type: ignore[arg-type]
+    now = await lab.archive.store.get_idea(ME, idea.id)
+    assert (now.origin, now.title, now.tags, now.version) == ("## 现象", "Edge", ("ssg",), 2)
+    with pytest.raises(NotApplied):  # It was written against the version before.
+        await apply_candidate(None, ME, change)  # type: ignore[arg-type]
+    said = {"variant_id": str(variant.id), "version": 1}
+    await apply_candidate(
+        None,  # type: ignore[arg-type]
+        ME,
+        _row("research.variant.update", **said, result_summary="mR@50 24.1", status="done"),
+    )
+    saved = await lab.archive.store.get_variant(ME, variant.id)
+    assert (saved.result_summary, saved.status, saved.title) == ("mR@50 24.1", "done", "Base")
+    busy = await lab.archive.store.save_variant(
+        ME, replace(saved, status="queued"), lab.clock.now(), expected=saved.version
+    )
+    with pytest.raises(NotApplied, match="正在排队"):
+        await apply_candidate(
+            None,  # type: ignore[arg-type]
+            ME,
+            _row(
+                "research.variant.update",
+                variant_id=str(variant.id),
+                version=busy.version,
+                status="abandoned",
+            ),
+        )
+    for tool, key in (("idea", idea.id), ("variant", variant.id)):
+        elsewhere = replace(
+            _row(f"research.{tool}.update", **{f"{tool}_id": str(key), "version": 2, "title": "x"}),
+            scope_id=SCOPE + "2",
+        )
+        with pytest.raises(NotApplied, match="不在这个项目里"):
+            await apply_candidate(None, ME, elsewhere)  # type: ignore[arg-type]
+
+
+async def test_a_phenomenon_needs_a_source_and_a_finding_can_be_rewritten(lab: Lab) -> None:
+    seen = {"kind": "phenomenon", "title": "后期震荡", "evidence": []}
+    with pytest.raises(NotApplied):
+        await apply_candidate(None, ME, _row("research.finding.add", **seen, body="没写在哪看到"))  # type: ignore[arg-type]
+    made = await apply_candidate(
+        None,  # type: ignore[arg-type]
+        ME,
+        _row("research.finding.add", **seen, body="第 80 轮后 mR 上下跳 [^s1]"),
+    )
+    key = made["finding_id"]
+    await apply_candidate(
+        None,  # type: ignore[arg-type]
+        ME,
+        _row("research.finding.update", finding_id=key, version=1, title="第 80 轮后震荡"),
+    )
+    now = await lab.findings.store.get_finding(ME, UUID(key))
+    assert (now.title, now.status, now.version) == ("第 80 轮后震荡", "open", 2)
+    assert now.body.startswith("第 80 轮后 mR")
+
+
+@pytest.mark.parametrize(
+    ("tool", "proposal", "target"),
+    [
+        ("research.idea.create", {}, "idea:new"),
+        ("research.idea.update", {"idea_id": "7"}, "idea:7"),
+        ("research.variant.derive", {"idea_id": "7", "parent_id": "8"}, "idea:7"),
+        ("research.variant.update", {"variant_id": "8"}, "variant:8"),
+        ("research.finding.add", {}, "finding:new"),
+        ("research.board.design", {"board_id": "9"}, "board:9"),
+        ("research.board.design", {"name": "对比"}, "board:new"),
+        ("research.doc.draft", {"updates": "D-02"}, "doc:D-02"),
+        ("research.doc.draft", {}, "doc:new"),
+        ("research.queue.submit", {"variant_id": "8"}, "queue"),
+    ],
+)
+def test_a_suggestion_names_the_page_it_belongs_to(
+    tool: str, proposal: dict[str, object], target: str
+) -> None:
+    assert target_of(_row(tool, **proposal)) == target
 
 
 async def test_manual_missing_and_foreign_proposals_stay_pending(lab: Lab) -> None:

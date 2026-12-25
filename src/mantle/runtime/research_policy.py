@@ -23,13 +23,16 @@ RESEARCH_READS = frozenset(
         "research.search",
         "research.backlinks",
         "research.codebase",
+        "research.read",
     }
 )
 RESEARCH_WRITES: Mapping[str, ResearchAction] = MappingProxyType(
     {
         REMIND: ResearchAction.ARCHIVE_WRITE,
         "research.idea.create": ResearchAction.ARCHIVE_WRITE,
+        "research.idea.update": ResearchAction.ARCHIVE_WRITE,
         "research.variant.derive": ResearchAction.ARCHIVE_WRITE,
+        "research.variant.update": ResearchAction.ARCHIVE_WRITE,
         "research.finding.add": ResearchAction.FINDING_WRITE,
         "research.finding.update": ResearchAction.FINDING_WRITE,
         "research.claim.update": ResearchAction.FINDING_WRITE,
@@ -44,6 +47,24 @@ RESEARCH_WRITES: Mapping[str, ResearchAction] = MappingProxyType(
         DOC_DRAFT: ResearchAction.ARCHIVE_WRITE,
     }
 )
+
+REVIEWED = frozenset(
+    {
+        DOC_DRAFT,
+        "research.idea.create",
+        "research.idea.update",
+        "research.variant.derive",
+        "research.variant.update",
+        "research.finding.add",
+        "research.finding.update",
+        "research.claim.update",
+        "research.baseline.register",
+        "research.board.design",
+        "research.snapshot.create",
+    }
+)
+"""Suggestions about the archive and nothing else. The owner reads each before it is kept, so
+every bot of a research project may make them (0023 §4)."""
 
 
 def is_research_tool(name: str) -> bool:
@@ -94,10 +115,10 @@ def research_project(bot: Bot, scope: str | None, owner: UUID, *, acp: bool = Fa
 
 
 def research_granted(bot: Bot, project: str, name: str) -> bool:
-    # Explicit grants for the other proposals and legacy projects. Dedicated research
-    # projects automatically get the inspection tools (0011 §2), bot.remind, document drafts
-    # and the quotes that go into them.
-    if name in RESEARCH_READS or name in (REMIND, DOC_DRAFT, CITE):
+    # Explicit grants for the queue, runs, test evaluations and legacy projects. Dedicated
+    # research projects automatically get the inspection tools (0011 §2), bot.remind, what the
+    # owner reviews before it is kept (0023 §4) and the quotes that go into it.
+    if name in RESEARCH_READS or name in REVIEWED or name in (REMIND, CITE):
         # Self-reminders drive the bot-led loop (m32 §0.4), so they come with the project.
         return "/domain:research/" in project or name in bot.tools
     return name in RESEARCH_WRITES and name in bot.tools

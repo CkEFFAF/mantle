@@ -49,7 +49,7 @@ class Runs:
             await self.archive.get_variant(ctx, variant_id)
         kind = launched_by.get("kind", "user")
         via = launched_by.get("via", "sdk")
-        if kind not in ("user", "bot") or via not in ("sdk", "queue", "import"):
+        if kind not in ("user", "bot") or via not in ("sdk", "queue", "import", "background"):
             raise InvalidRun("launched_by")
         try:
             previous = await self.store.get(ctx, experiment_id)

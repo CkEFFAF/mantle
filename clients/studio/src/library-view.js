@@ -78,38 +78,12 @@ function draftView(state,c) {
     ${p && c.same && c.comparing?changes(c):p?`<div class="small muted">${esc(p.summary)}</div><div class="xbody kbmd" data-device="${esc(deviceOf(c))}">${markdown(p.text,byCode(state))}</div>`:
       c.failed?uiState('error','草稿没有读到',{action:`<button class="btn sm2" data-kb="draft" data-id="${c.id}">重试</button>`}):uiState('loading',c.wait?'暂时连不上，正在重新连接…':'正在读取草稿…',{lines:4})}</div>`;
 }
-// Which lines the draft takes out and puts in, with a little of what stays around them.
 function changes(c) {
   c.diff ??= lineDiff(c.same.text,c.proposal.text);
-  const rows = c.diff, near = rows.map((r,i) => r[0]!=='=' || rows.slice(Math.max(0,i - 2),i + 3).some(x => x[0]!=='='));
-  const count = k => rows.filter(r => r[0]===k && r[1].trim()).length;
-  let html = '';
-  for (let i = 0; i<rows.length; i++) {
-    if (!near[i]) { let n = i; while (n<rows.length && !near[n]) n++; html += `<i>${n - i} 行没有变</i>`; i = n - 1; continue }
-    const [k,line] = rows[i];
-    html += k==='=' ? `<p>${esc(line) || '&nbsp;'}</p>` : k==='-' ? `<del>${esc(line) || '&nbsp;'}</del>` : `<ins>${esc(line) || '&nbsp;'}</ins>`;
-  }
-  return `<div class="small muted">和 ${esc(c.same.code)} 相比：加了 ${count('+')} 行，去掉 ${count('-')} 行</div><div class="kbdiff">${count('+') + count('-')?html:'<p>两份内容一样。</p>'}</div>`;
+  const d = diffHtml(c.diff);
+  return `<div class="small muted">和 ${esc(c.same.code)} 相比：加了 ${d.more} 行，去掉 ${d.less} 行</div><div class="kbdiff">${d.more + d.less?d.html:'<p>两份内容一样。</p>'}</div>`;
 }
-function lineDiff(before,after) {
-  const a = before.replace(/\r\n/g,'\n').split('\n'), b = after.replace(/\r\n/g,'\n').split('\n');
-  let from = 0, end = 0;
-  while (from<a.length && from<b.length && a[from]===b[from]) from++;
-  while (end<a.length - from && end<b.length - from && a.at(-1 - end)===b.at(-1 - end)) end++;
-  const x = a.slice(from,a.length - end), y = b.slice(from,b.length - end), same = l => ['=',l], out = [];
-  if (x.length * y.length>4e6) out.push(...x.map(l => ['-',l]),...y.map(l => ['+',l]));
-  else {
-    const w = y.length + 1, t = new Uint16Array((x.length + 1) * w);
-    for (let i = x.length - 1; i>=0; i--) for (let j = y.length - 1; j>=0; j--) t[i * w + j] = x[i]===y[j] ? t[(i + 1) * w + j + 1] + 1 : Math.max(t[(i + 1) * w + j],t[i * w + j + 1]);
-    let i = 0, j = 0;
-    while (i<x.length || j<y.length) {
-      if (i<x.length && j<y.length && x[i]===y[j]) { out.push(same(x[i++])); j++ }
-      else if (j>=y.length || i<x.length && t[(i + 1) * w + j]>=t[i * w + j + 1]) out.push(['-',x[i++]]);
-      else out.push(['+',y[j++]]);
-    }
-  }
-  return [...a.slice(0,from).map(same),...out,...a.slice(a.length - end).map(same)];
-}
+/*@DIFF@*/
 const didDraft = {keep:'已存进研究库',copy:'已另存一份',update:'已更新，旧版在历史版本里',drop:'已删掉草稿',back:'已退回，改好后会重新交给你看'};
 async function decideDraft(state,id,what) {
   const c = state.drafts?.find(x => x.id===id), words = c?.words?.trim();
@@ -239,9 +213,10 @@ function list(state) {
   if (only!=='all' && !have.some(([key]) => key===only)) only = 'all';
   const chips = have.length > 1 ? `<div class="kbf" role="group" aria-label="筛选">${[['all','全部'],...have.map(g => [g[0],g[3]])].map(([key,label]) =>
     `<button data-kb="only" data-id="${key}" aria-pressed="${only===key}">${label}</button>`).join('')}</div>` : '';
-  return draftRows(state) + chips + (groups.map(([key,label,icon]) => {
+  return draftRows(state) + '<div class="kbasks" data-asks-of="finding:new claim:new"></div>' + chips + (groups.map(([key,label,icon]) => {
     const items = only==='all' || only===key ? rows.filter(row => row.group===key) : [];
-    return items.length ? `<div class="kbh">${ic(icon,13)}${label}<span class="num">${items.length}</span></div>` + items.map(row =>
+    // A kind without entries still offers to have its first one written.
+    return items.length || !q && only==='all' ? `<div class="kbh">${ic(icon,13)}${label}<span class="num">${items.length}</span><button type="button" class="iconbtn sm" data-hand="${key==='domain'?'doc':key}:new" title="叫 Bot 写一份" aria-label="叫 Bot 写${label}">${ic('chat',13)}</button></div>` + items.map(row =>
       `<button class="kbi${state.selected===libraryKey(row)?' on':''}" data-library-entry="${libraryKey(row)}"><span class="kbl">
        <span class="kbid">${hlq(row.code,q)}</span>${mark(row)}</span><span class="kbt">${hlq(titleOf(row),q)}</span></button>`).join('') : '';
   }).join('') || `<p class="small muted">没有找到${q?`「${esc(S.xq.kb.trim())}」`:'内容'}。</p>`);
@@ -347,7 +322,7 @@ function start(state,refresh,notice) {
   return `<div class="xdoc">${notice}<div class="kb0"><header><h2>当前项目尚无研究资料。</h2>
     <p>从下面任选一类开始。正文里写 [[D-01]]、[[F-01]] 这样的编号，就会互相链接。也可以在对话里让研究伙伴起草一份，写好后会出现在这里等你确认。</p></header>
     ${state.drafts?.length?`<div class="kbdraft">${draftRows(state)}</div>`:''}
-    <div class="kbcards">${groups.map(([key,label,icon,,about]) => `<button data-kb="new" data-id="${key}"><b>${ic(icon,17)}${label}</b><span>${about}</span><em>${ic('plus',13)}新建</em></button>`).join('')}</div>
+    <div class="kbcards">${groups.map(([key,label,icon,,about]) => `<div class="kbcard1"><button data-kb="new" data-id="${key}"><b>${ic(icon,17)}${label}</b><span>${about}</span><em>${ic('plus',13)}新建</em></button><button type="button" class="link small" data-hand="${key==='domain'?'doc':key}:new">叫 Bot 写</button></div>`).join('')}</div>
     <div>${refresh}</div></div></div>`;
 }
 function detail(state) {
@@ -377,8 +352,10 @@ function detail(state) {
   return `<div class="xdoc"><div class="xcrumb small muted">${groups.find(([key]) => key===row.group)[1]} · ${esc(row.code)}</div>
     <div class="xhead"><h2>${esc(title)}</h2>${row.onboarding?'<span class="pill2 bot">Bot 必读</span>':''}<span class="xhact">
     ${row.group==='manual' && row.code==='M-04' ? '<button class="btn sm2" data-open-rules="stop">止损规则</button><button class="btn sm2" data-open-rules="auto">自动处理</button>' : ''}
+    ${doc && row.text!==undefined && row.format!=='markdown' ? '' : `<button type="button" class="btn sm2" data-hand="${libraryKey(row)}">${ic('chat',14)}叫 Bot 做</button>`}
     ${editable && row.type!=='claim' ? `<button class="btn sm2" data-kb="edit" ${busy?'disabled':''}>${ic('pen',14)}编辑</button>` : row.type==='claim' ? `<button class="btn sm2" data-kb="edit" ${busy?'disabled':''}>${ic('pen',14)}写说明</button>` : ''}
-    <button class="btn sm2" data-kb="new" data-id="${row.group}">${ic('plus',14)}新建</button>${refresh}</span></div>${notice}
+    <button class="btn sm2" data-kb="new" data-id="${row.group}">${ic('plus',14)}新建</button>${refresh}<button type="button" class="btn sm2" data-del="${libraryKey(row)}" title="删除" aria-label="删除">${ic('x',14)}</button></span></div>${notice}
+    <div data-asks-of="${doc?'doc:' + row.code:libraryKey(row)}"></div>
     ${doc && row.verified && (row.stale || row.summary) ? `<div class="small muted">${[row.stale && '有更新尚未生成快照',row.summary && esc(row.summary)].filter(Boolean).join(' · ')}</div>` : ''}
     <div class="kbg"><div class="xbody kbmd">${body}</div>
     ${status || facts.length ? `<section class="kbst">${status}${facts.length?`<dl>${facts.map(([k,v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`:''}</section>` : ''}${links(state,row)}</div></div>`;

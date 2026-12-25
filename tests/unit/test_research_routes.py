@@ -1,7 +1,9 @@
 """Exercise all research routers in-process, including auth and error envelopes."""
 
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 from httpx2 import ASGITransport, AsyncClient
@@ -168,6 +170,53 @@ async def test_routes_resolve_validate_and_hide_tenant_resources(api: Gateway) -
     ]:
         hidden = await client.get(path)
         assert hidden.status_code == 404 and hidden.json()["error"]["code"] == "not_found"
+
+
+async def test_only_the_owner_in_a_browser_deletes_and_only_what_was_read(api: Gateway) -> None:
+    api.browser()
+    client = api.client
+    idea = (
+        await client.post("ideas", json={"scope": SCOPE, "title": "Network", "slug": "cnn"})
+    ).json()
+    body = {"idea_id": idea["id"], "slug": "v1", "title": "First"}
+    variant = (await client.post("variants", json=body)).json()
+    finding = (
+        await client.post("findings", json={"scope": SCOPE, "kind": "result", "title": "Notable"})
+    ).json()
+    paths = [
+        f"findings/{finding['id']}",
+        f"variants/{variant['id']}",
+        f"ideas/{idea['id']}",
+    ]
+    claim = f"claims/{RUN}"
+    api.token("experiments.write")
+    for path in (*paths, claim):
+        assert (await client.delete(path, params={"version": 1})).status_code in (401, 403)
+    api.browser(OTHER)
+    for path in (*paths, claim):
+        hidden = await client.delete(path, params={"version": 1})
+        assert hidden.status_code == 404 and hidden.json()["error"]["code"] == "not_found"
+    api.browser()
+    for path in paths:
+        assert (await client.delete(path)).status_code == 422
+        assert (await client.delete(path, params={"version": 0})).status_code == 422
+        assert (await client.delete(path, params={"version": 8})).status_code == 409
+    store = api.lab.archive.store
+    row = await store.get_variant(ME, UUID(variant["id"]))
+    busy = await store.save_variant(
+        ME, replace(row, status="running"), api.lab.clock.now(), expected=1
+    )
+    for path, version in ((paths[1], busy.version), (paths[2], 1)):
+        refused = await client.delete(path, params={"version": version})
+        assert refused.status_code == 409
+        assert refused.json()["error"]["details"] == {"reason": "running"}
+    await store.save_variant(
+        ME, replace(busy, status="done"), api.lab.clock.now(), expected=busy.version
+    )
+    assert (await client.delete(paths[0], params={"version": 1})).status_code == 204
+    assert (await client.delete(paths[2], params={"version": 1})).status_code == 204
+    for path in paths:  # The idea took its variant along.
+        assert (await client.get(path)).status_code == 404
 
 
 async def test_test_eval_decision_requires_recent_session_and_results_are_write_once(

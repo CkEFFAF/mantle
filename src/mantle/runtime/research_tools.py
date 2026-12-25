@@ -18,14 +18,14 @@ from pydantic import JsonValue
 from mantle.core.protocol import JsonObject
 from mantle.substrate.reminders_protocol import REMIND
 from mantle.substrate.research_boards_protocol import SnapshotKind
-from mantle.substrate.research_citations_protocol import MAX_QUOTE
+from mantle.substrate.research_citations_protocol import MAX_QUOTE, marks_in
 from mantle.substrate.research_findings_protocol import (
     BaselineSource,
     ClaimStatus,
     FindingKind,
     FindingStatus,
 )
-from mantle.substrate.research_protocol import IDEA_SLUG, VARIANT_SLUG
+from mantle.substrate.research_protocol import IDEA_SLUG, VARIANT_SLUG, IdeaStatus
 
 from .research_policy import (
     CITE,
@@ -99,6 +99,13 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
         "losses (names and structure; read code excerpts with the SDK on a device).",
         _object(),
     ),
+    "research.read": (
+        "Read one archive entry in full, with its id and version, by ref: D-01 or M-01 "
+        "(document), F-01 (finding), C-01 (paper claim), B-01, an idea or idea/variant, board:ID. "
+        "Read it before you suggest a change to it. The ref boards lists the boards, what is "
+        "logged to draw from, and how a board is written.",
+        _object(ref=_text(160)),
+    ),
     CITE: (
         "Cite a source. The server looks the quote up in the source, word for word, and returns a "
         "mark such as [^s3] to put right after the statement it supports; the reader sees a small "
@@ -126,9 +133,41 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
             origin=_text(8000),
         ),
     ),
-    "research.variant.derive": (
-        "Suggest a child variant and describe the change.",
+    "research.idea.update": (
+        "Suggest a new text for an idea: read it with research.read first, then give its id and "
+        "version and only the fields that change, each as the whole new Markdown. origin is where "
+        "it comes from: what was observed, the question, what would decide it, with [[F-01]] or "
+        "[[D-04]] for its sources. Use short sections, not one block. Progress and results belong "
+        "to the variants and to conclusion.",
         _object(
+            optional=("title", "origin", "conclusion", "status", "tags"),
+            idea_id=_ID,
+            version=_VERSION,
+            title=_text(120),
+            origin=_text(8000),
+            conclusion=_text(8000),
+            status=_enum(*get_args(IdeaStatus.__value__)),
+            tags={"type": "array", "maxItems": 16, "uniqueItems": True, "items": _text(40)},
+        ),
+    ),
+    "research.variant.update": (
+        "Suggest a new text for a variant: read it with research.read first, then give its id and "
+        "version and only the fields that change. change_summary says what differs from its "
+        "parent and why; result_summary says what came out, with numbers from its runs.",
+        _object(
+            optional=("title", "change_summary", "result_summary", "status"),
+            variant_id=_ID,
+            version=_VERSION,
+            title=_text(120),
+            change_summary=_text(2000),
+            result_summary=_text(4000),
+            status=_enum("idea", "ready", "done", "abandoned"),
+        ),
+    ),
+    "research.variant.derive": (
+        "Suggest a variant and describe the change. Leave parent_id out for the first of an idea.",
+        _object(
+            optional=("parent_id",),
             idea_id=_ID,
             parent_id=_ID,
             slug={**_text(48), "pattern": f"^{VARIANT_SLUG.pattern}$"},
@@ -137,8 +176,10 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
         ),
     ),
     "research.finding.add": (
-        "Suggest a finding with run or variant evidence.",
+        "Suggest a finding with run or variant evidence. A phenomenon or problem seen before any "
+        "experiment needs none, but its body cites where it was seen, with research.cite.",
         _object(
+            optional=("evidence",),
             kind=_enum(*get_args(FindingKind.__value__)),
             title=_text(200),
             body=_text(20000),
@@ -165,10 +206,15 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
         ),
     ),
     "research.finding.update": (
-        "Suggest an evidence-backed finding status.",
+        "Suggest a change to a finding: a status with the run or variant that supports it, or a "
+        "better title or body, given whole. Read it with research.read first.",
         _object(
+            optional=("status", "evidence", "kind", "title", "body"),
             finding_id=_ID,
             version=_VERSION,
+            kind=_enum(*get_args(FindingKind.__value__)),
+            title=_text(200),
+            body=_text(20000),
             status=_enum(*get_args(FindingStatus.__value__)),
             evidence=_EVIDENCE,
         ),
@@ -226,14 +272,29 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
         _object(variant_id=_ID, run_id=_ID, reason=_text(1000)),
     ),
     "research.board.design": (
-        "Suggest a board definition.",
-        _object(board_id=_ID, version=_VERSION, definition=_DATA),
+        "Suggest a board: a new one with name, or a change to one with its board_id and version. "
+        "research.read with the ref boards first: it shows how one is written and which metrics "
+        "there are. When a run has no metrics yet, load them from its log with the SDK first.",
+        _object(
+            optional=("board_id", "version", "name"),
+            board_id=_ID,
+            version=_VERSION,
+            name=_text(120),
+            definition=_DATA,
+        ),
     ),
     "research.snapshot.create": (
         "Suggest a snapshot specification.",
         _object(kind=_enum(*get_args(SnapshotKind.__value__)), spec=_DATA),
     ),
 }
+
+_CHANGES = {
+    "research.idea.update": {"title", "origin", "conclusion", "status", "tags"},
+    "research.variant.update": {"title", "change_summary", "result_summary", "status"},
+    "research.finding.update": {"status", "kind", "title", "body"},
+}
+"""What an update may change; it has to change something."""
 
 
 def _uuid(value: object) -> bool:
@@ -280,6 +341,16 @@ def _valid(name: str, args: JsonObject) -> bool:
             and all(_uuid(i) for i in refs)
             and len(set(refs)) == len(refs)
             and len(str(args["note"]).encode()) <= 1800
+        )
+    if name in _CHANGES and not _CHANGES[name] & args.keys():
+        return False
+    if name == "research.finding.update" and "status" in args and "evidence" not in args:
+        return False
+    if name == "research.finding.add" and "evidence" not in args:
+        return args["kind"] in ("phenomenon", "problem") and bool(marks_in(str(args["body"])))
+    if name == "research.board.design":
+        return ("board_id" in args) == ("version" in args) and (
+            "board_id" in args or "name" in args
         )
     evidence = args.get("evidence")
     if isinstance(evidence, list):

@@ -20,6 +20,7 @@ from mantle.substrate.background_protocol import (
     BackgroundCommand,
     BackgroundStore,
     Ending,
+    Tracking,
 )
 from mantle.substrate.bots_protocol import BotStore
 from mantle.substrate.conversations_protocol import (
@@ -41,9 +42,11 @@ from mantle.substrate.tasks_protocol import (
 from mantle.substrate.teams_protocol import LATE_ID, root_of
 
 from .device_notes import allowed
+from .epochs import place, workdir
+from .experiment_record import EXPERIMENT_SCHEMA, Recorder, Started, plan_of
 from .followups import latest_of_topic
 from .handoffs import RunTransaction
-from .protocol import DeviceBridge, DeviceOffline
+from .protocol import DeviceBridge, DeviceOffline, DeviceView
 from .tools import DEVICE_JOB, Tool, ToolContext, ToolError, ToolResult
 
 BACKGROUND = "background.v1"
@@ -311,7 +314,50 @@ class BackgroundWakes:
         return True
 
 
-def build_job_tool(*, bridge: DeviceBridge, store: BackgroundStore, clock: Clock) -> Tool:
+def build_job_tool(
+    *,
+    bridge: DeviceBridge,
+    store: BackgroundStore,
+    clock: Clock,
+    recorder: Recorder | None = None,
+) -> Tool:
+    async def record(
+        call: ToolContext, row: BackgroundCommand, device: DeviceView, raw: JsonValue
+    ) -> ToolResult:
+        """Write the record of an experiment that was started without one."""
+        scope = recorder.project(call) if recorder else None
+        if recorder is None or scope is None or scope != row.scope_id:
+            raise ToolError("Only the project it runs in keeps its experiment record")
+        if raw is None:
+            raise ToolError("Say which experiment this is, in experiment")
+        plan = plan_of(raw)
+        ref = ""
+        if row.run_id is None:
+            if row.status != "running":
+                raise ToolError("It is over. Register its results with the SDK instead")
+            await recorder.check(call, scope, plan)
+
+            # The code may have changed since the start, so it is not claimed to be what runs.
+            made = await recorder.record(
+                call,
+                scope,
+                plan,
+                Started(row.label, row.command, row.cwd, device, row.started_at),
+            )
+            ref = f"Recorded as {made.ref}, run {made.run_id}. "
+            await store.track(
+                call.tenant, row.id, Tracking(variant_id=made.variant_id, run_id=made.run_id)
+            )
+        await store.track(
+            call.tenant,
+            row.id,
+            Tracking(
+                log_path=place(workdir(row.command, row.cwd), plan.log) if plan.log else None,
+                epochs=plan.epochs,
+            ),
+        )
+        return ToolResult(ref + "Its epoch is read from its log every minute.")
+
     async def look(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         ctx, now = call.tenant, clock.now()
         devices = {d.id: d for d in allowed(call.bot, list(await bridge.devices(ctx)))}
@@ -330,6 +376,8 @@ def build_job_tool(*, bridge: DeviceBridge, store: BackgroundStore, clock: Clock
             raise ToolError("Give the id of the background command") from None
         if row is None or row.bot_id != call.bot.id or row.device_id not in devices:
             raise ToolError("No such background command of yours")
+        if args["action"] == "record":
+            return await record(call, row, devices[row.device_id], args.get("experiment"))
         stop = args["action"] == "stop"
         if stop and row.status != "running":
             raise ToolError("It is already over")
@@ -359,6 +407,8 @@ def build_job_tool(*, bridge: DeviceBridge, store: BackgroundStore, clock: Clock
         if row.status != "running":
             # It knows now, so nothing has to wake it.
             await store.tell(ctx, (row.id,), now)
+        if row.log_path:
+            text += f"\n--- it writes to {row.log_path}; read that with device.read"
         return ToolResult(
             f"{_line(row, names, now)}\n--- log (tail)\n{text}",
             trust="untrusted",
@@ -368,12 +418,22 @@ def build_job_tool(*, bridge: DeviceBridge, store: BackgroundStore, clock: Clock
     return Tool(
         DEVICE_JOB,
         "Your commands started with device.run and background=true: list them, read the end of "
-        "one's log, or stop it. You are woken when they end, so do not use this to wait.",
+        "one's log, or stop it. You are woken when they end, so do not use this to wait."
+        + (
+            " action=record with experiment writes the experiment record of a running training "
+            "that has none, or corrects where its log is and how many epochs it has."
+            if recorder
+            else ""
+        ),
         {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["list", "log", "stop"]},
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "log", "stop", *(["record"] if recorder else [])],
+                },
                 "id": {"type": "string", "minLength": 36, "maxLength": 36},
+                **({"experiment": EXPERIMENT_SCHEMA} if recorder else {}),
             },
             "required": ["action"],
             "additionalProperties": False,

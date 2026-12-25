@@ -101,6 +101,20 @@ class InMemoryFindingStore:
             },
         )
 
+    def _delete[T: Finding | Claim](
+        self, table: _Rows[T], ctx: TenantContext, key: UUID, expected: int
+    ) -> None:
+        row = self._get(table, ctx, key)
+        if row.version != expected:
+            raise FindingConflict(row.version)
+        del table[(ctx.user_id, key)]
+
+    async def delete_finding(self, ctx: TenantContext, finding_id: UUID, expected: int) -> None:
+        self._delete(self._findings, ctx, finding_id, expected)
+
+    async def delete_claim(self, ctx: TenantContext, claim_id: UUID, expected: int) -> None:
+        self._delete(self._claims, ctx, claim_id, expected)
+
     async def claims(self, ctx: TenantContext, scope_id: str | None = None) -> list[Claim]:
         return sorted(
             (

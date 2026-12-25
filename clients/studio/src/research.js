@@ -233,29 +233,39 @@ function researchLineage(idea,selected) {
   }
   return rows || '<p class="small muted">还没有变体</p>';
 }
+const researchHand = (key,label = '叫 Bot 做') => `<button type="button" class="btn sm2" data-hand="${key}">${ic('chat',14)}${label}</button>`;
+const researchDelete = key => `<button type="button" class="btn sm2 xdel" data-del="${key}" title="删除" aria-label="删除">${ic('x',14)}</button>`;
+// Markdown (drawn by research-refs.js). A long text starts folded, so the variants below stay in reach.
+function researchProse(state,key,text,none) {
+  if (!text?.trim()) return `<p class="muted">${none}</p>`;
+  const long = text.length > 700 || text.split('\n').length > 14, open = state.prose?.has(key);
+  return `<div class="xmd${long && !open ? ' cut' : ''}" data-md>${esc(text)}</div>${long ? `<button type="button" class="link small" data-research-prose="${key}" aria-expanded="${!!open}">${open ? '收起' : '展开全文'}</button>` : ''}`;
+}
 function researchArchive() {
   const state = researchCurrent, idea = state?.ideas.get(state.selected), v = state?.variants.get(state.variant);
-  const refresh = `<button class="btn sm2" data-research-refresh>${ic('refresh',14)}刷新</button>`;
+  const refresh = `<button class="btn sm2" data-research-refresh title="刷新" aria-label="刷新">${ic('refresh',14)}${idea?'':'刷新'}</button>`;
   if (!idea || state.loading || state.error) {
     const view = !LIVE.on || state?.loading ? uiState('loading','正在读取实验记录…',{lines:5}) :
       !state ? (researchIndexError ? uiState('error','科研项目加载失败') : uiState('pick','暂无可用科研项目',{icon:'flask'})) :
       state.error ? uiState('error','实验记录加载失败') :
-      uiState('empty','项目中还没有实验记录',{icon:'flask',hint:'先写下第一个想法；实验员用 SDK 登记的想法与变体也会出现在这里。',action:researchEditButton('idea-new','新建想法','plus')});
-    return `<div class="pad" data-live-archive><div class="row"><b>实验记录</b>${refresh}</div>${view}</div>`;
+      uiState('empty','项目中还没有实验记录',{icon:'flask',hint:'先写下第一个想法；Bot 起实验时也会把想法、变体和代码记在这里。',action:`<span class="wrap">${researchEditButton('idea-new','新建想法','plus')}</span>`});
+    return `<div class="pad" data-live-archive><div class="row"><b>实验记录</b>${refresh}</div><div data-asks-of="idea:new"></div>${view}</div>`;
   }
   const parent = state.variants.get(v?.parent_id);
   const doc = `<div class="xdoc" data-live-archive>
     <div class="xcrumb small muted">实验记录 / ${esc(idea.slug)}</div>
-    <div class="xhead"><h2>${esc(idea.title)}</h2>${researchStatus(idea.status)}${idea.tags.map(t=>`<span class="tag2">${esc(t)}</span>`).join('')}<span class="xhact">${researchEditButton('idea','编辑')}${researchEditButton('idea-new','新建想法','plus')}${refresh}</span></div>
-    <section class="xorigin"><div class="small muted">最初想法 · ${esc(idea.created_at?.slice(0,10) || '—')}</div><p>${esc(idea.origin || '尚无说明')}</p><div class="wrap" data-idea-sources="${idea.id}">${ideaSourcesHtml(state,idea)}</div></section>
+    <div class="xhead"><h2>${esc(idea.title)}</h2>${researchStatus(idea.status)}${idea.tags.map(t=>`<span class="tag2">${esc(t)}</span>`).join('')}<span class="xhact">${researchHand('idea:'+idea.id)}${researchEditButton('idea','编辑')}${researchEditButton('idea-new','新建想法','plus')}${refresh}${researchDelete('idea:'+idea.id)}</span></div>
+    <div data-asks-of="idea:${idea.id} idea:new"></div>
+    <section class="xorigin"><div class="small muted">最初想法 · ${esc(idea.created_at?.slice(0,10) || '—')}</div>${researchProse(state,'origin:'+idea.id,idea.origin,'尚无说明')}<div class="wrap" data-idea-sources="${idea.id}">${ideaSourcesHtml(state,idea)}</div></section>
     <section><h3>变体谱系 <span class="muted num small">${idea.variants.length}</span> ${researchEditButton('variant-new',v?'派生变体':'新建变体','plus')}</h3><div class="xline">${researchLineage(idea,v?.id)}</div></section>
-    ${v ? `<div class="xvd" id="xvd"><div class="xvdh"><span class="sd ${researchState(v.status)}"></span><b>${esc(idea.slug)} / ${esc(v.slug)}</b><span>${esc(v.title)}</span>${researchStatus(v.status)}${researchEditButton('variant','编辑')}</div>
+    ${v ? `<div class="xvd" id="xvd"><div class="xvdh"><span class="sd ${researchState(v.status)}"></span><b>${esc(idea.slug)} / ${esc(v.slug)}</b><span>${esc(v.title)}</span>${researchStatus(v.status)}${researchHand('variant:'+v.id)}${researchEditButton('variant','编辑')}${researchDelete('variant:'+v.id)}</div>
+      <div data-asks-of="variant:${v.id}"></div>
       <dl class="xdl"><dt>上一版</dt><dd>${parent && parent.idea_id === idea.id ? `<button class="lk" data-research-variant="${parent.id}">${esc(parent.slug)}</button>` : '—'}</dd>
-      <dt>改动</dt><dd>${esc(v.change_summary || '—')}</dd><dt>结果</dt><dd>${esc(v.result_summary || '还没有结果')}</dd>
+      <dt>改动</dt><dd>${researchProse(state,'change:'+v.id,v.change_summary,'—')}</dd><dt>结果</dt><dd>${researchProse(state,'result:'+v.id,v.result_summary,'还没有结果')}</dd>
       ${v.code_refs?.length ? `<dt>代码</dt><dd><button class="lk" data-code-origin="${v.id}">${ic('code',13)}查看代码引用 · ${v.code_refs.length}</button></dd>` : ''}</dl></div>
       ${recordFold(v)}
       <section class="rruns" data-live-runs>${researchRuns(state,v.id)}</section>` : ''}
-    <section><h3>结论与下一步</h3><p>${esc(idea.conclusion || '还没有结论。')}</p></section>
+    <section><h3>结论与下一步</h3>${researchProse(state,'conclusion:'+idea.id,idea.conclusion,'还没有结论。')}</section>
     <section class="xbl"><h4>${ic('backlink',14)}关联 · ${esc(v ? idea.slug + '/' + v.slug : idea.slug)}</h4><div data-refs-of="${v ? 'variant:' + v.id : 'idea:' + idea.id}"></div></section></div>`;
   return browseShell('exp',researchTree(),doc,'搜想法、变体、改动、结果');
 }
@@ -317,6 +327,8 @@ document.addEventListener('toggle',event => {
   void researchLoadSummary(event.target);
 },true);
 document.addEventListener('click',event => {
+  const prose = event.target.closest('[data-research-prose]')?.dataset.researchProse;
+  if (prose && researchCurrent) { const open = researchCurrent.prose ??= new Set(); if (!open.delete(prose)) open.add(prose); return renderMain() }
   const button = event.target.closest('[data-research-idea],[data-research-variant],[data-research-refresh]');
   if (!button || S.ws !== 'research') return;
   const state = researchCurrent;

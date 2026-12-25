@@ -16,6 +16,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.files.documents import Documents, document_text
 from mantle.substrate.library_protocol import Conflict, Duplicate, LibraryError, QuotaExceeded
+from mantle.substrate.research_boards_protocol import Board
 from mantle.substrate.research_candidates_protocol import Candidate
 
 type SaveDraft = Literal["new", "update", "copy"]
@@ -170,6 +171,28 @@ async def apply_candidate(
                 ctx, scope, p["slug"], p["title"], origin=p.get("origin", ""), created_by=by
             )
             return {"idea_id": str(idea.id)}
+        if row.tool == "research.idea.update":
+            archive = await build_archive(request)
+            idea = await archive.store.get_idea(ctx, _id(p["idea_id"]))
+            if idea.scope_id != scope:
+                raise NotApplied("想法不在这个项目里")
+            changes = {k: p[k] for k in ("title", "origin", "conclusion", "status") if k in p}
+            if "tags" in p:
+                changes["tags"] = tuple(p["tags"])
+            idea = await archive.update_idea(ctx, replace(idea, **changes), int(p["version"]))
+            return {"idea_id": str(idea.id), "version": idea.version}
+        if row.tool == "research.variant.update":
+            archive = await build_archive(request)
+            variant = await archive.store.get_variant(ctx, _id(p["variant_id"]))
+            if (await archive.store.get_idea(ctx, variant.idea_id)).scope_id != scope:
+                raise NotApplied("变体不在这个项目里")
+            if "status" in p and variant.status in ("queued", "running"):
+                raise NotApplied("这个变体正在排队或运行，状态会随实验更新")
+            fields = ("title", "change_summary", "result_summary", "status")
+            variant = await archive.update_variant(
+                ctx, replace(variant, **{k: p[k] for k in fields if k in p}), int(p["version"])
+            )
+            return {"variant_id": str(variant.id), "version": variant.version}
         if row.tool == "research.variant.derive":
             archive = await build_archive(request)
             idea = await archive.store.get_idea(ctx, _id(p["idea_id"]))
@@ -180,14 +203,14 @@ async def apply_candidate(
                 idea.id,
                 p["slug"],
                 p["title"],
-                parent_id=_id(p["parent_id"]),
+                parent_id=_id(p["parent_id"]) if "parent_id" in p else None,
                 change_summary=p["change_summary"],
                 created_by=by,
             )
             return {"variant_id": str(variant.id)}
         if row.tool == "research.finding.add":
             findings = await build_findings(request)
-            evidence = [(str(e["kind"]), _id(e["id"])) for e in p["evidence"]]
+            evidence = [(str(e["kind"]), _id(e["id"])) for e in p.get("evidence", ())]
             finding = await findings.add_finding(
                 ctx, scope, p["kind"], p["title"], p["body"], evidence=evidence, created_by=by
             )
@@ -197,12 +220,8 @@ async def apply_candidate(
             current = await findings.store.get_finding(ctx, _id(p["finding_id"]))
             if current.scope_id != scope:
                 raise NotApplied("发现不在这个项目里")
-            saved = await findings.store.save_finding(
-                ctx,
-                replace(current, status=p["status"]),
-                findings.now(),
-                expected=int(p["version"]),
-            )
+            texts = {k: p[k] for k in ("status", "kind", "title", "body") if k in p}
+            saved = await findings.update_finding(ctx, replace(current, **texts), int(p["version"]))
             return {"finding_id": str(saved.id), "version": saved.version}
         if row.tool == "research.claim.update":
             findings = await build_findings(request)
@@ -285,11 +304,16 @@ async def apply_candidate(
             return {"stop_id": str(stop.id)}
         if row.tool == "research.board.design":
             service = await build_boards(request)
+            if "board_id" not in p:
+                made = Board(service.ids(), scope, p["name"], p["definition"], designed_by=by)
+                return {"board_id": str((await service.save(ctx, made)).id)}
             board = await service.store.get_board(ctx, _id(p["board_id"]))
             if board.scope_id != scope:
                 raise NotApplied("看板不在这个项目里")
             saved_board = await service.save(
-                ctx, replace(board, definition=p["definition"]), int(p["version"])
+                ctx,
+                replace(board, name=p.get("name", board.name), definition=p["definition"]),
+                int(p["version"]),
             )
             return {"board_id": str(saved_board.id), "version": saved_board.version}
         if row.tool == "research.snapshot.create":

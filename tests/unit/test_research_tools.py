@@ -19,7 +19,7 @@ from mantle.runtime.agent_tools import AGENT_TOOLS, AgentToolCalls
 from mantle.runtime.fakes import ScriptedModel
 from mantle.runtime.model import CallRef, ModelReply
 from mantle.runtime.permissions import PermissionEngine
-from mantle.runtime.research_policy import DOC_DRAFT
+from mantle.runtime.research_policy import DOC_DRAFT, REVIEWED
 from mantle.runtime.research_tools import (
     RESEARCH_READS,
     RESEARCH_WRITES,
@@ -48,8 +48,11 @@ EXAMPLES: dict[str, JsonObject] = {
     "research.search": {"q": "sketch"},
     "research.backlinks": {"id": ID},
     "research.codebase": {},
+    "research.read": {"ref": "F-01"},
     "bot.remind": {"after": 60, "note": "核对实验进度", "context_refs": [ID]},
     "research.idea.create": {"slug": "a-1", "title": "sample"},
+    "research.idea.update": {"idea_id": ID, "version": 1, "origin": "## 现象\n尾部召回低"},
+    "research.variant.update": {"variant_id": ID, "version": 1, "result_summary": "mR@50 24.1"},
     "research.variant.derive": {
         "idea_id": ID,
         "parent_id": ID,
@@ -215,6 +218,10 @@ async def test_deny_in_prompt_and_live_policy(name: str) -> None:
         ("baseline.register", {"run_id": ID}),
         ("test_eval.request", {"approve": True}),
         ("board.design", {"definition": {}}),
+        ("read", {"ref": ""}),
+        ("idea.update", {"version": 0}),
+        ("idea.update", {"slug": "other"}),
+        ("variant.update", {"status": "running"}),
         ("snapshot.create", {"kind": "archive"}),
     ],
 )
@@ -259,8 +266,9 @@ async def test_fail_closed_when_ungranted_external_wrong_class_or_no_invocation(
     assert set(EXAMPLES).isdisjoint(AGENT_TOOLS)
     assert not ToolRegistry(list(world.tools.values())).for_bot(ctx.bot)
     unnamed = replace(ctx, bot=replace(ctx.bot, tools=[]))
-    # Dedicated research projects come with the reads and self-reminders (m32 §0.4).
-    assert world.offered(unnamed) == RESEARCH_READS | {"bot.remind", "research.doc.draft"}
+    # Dedicated research projects come with the reads, self-reminders (m32 §0.4) and what the
+    # owner reviews before it is kept (0023 §4); queueing and running stay explicit.
+    assert world.offered(unnamed) == RESEARCH_READS | REVIEWED | {"bot.remind"}
     legacy = f"{ROOT}/project:demo"
     old = replace(
         unnamed,
@@ -352,7 +360,11 @@ async def test_model_only_sees_project_grants_and_tool_events_omit_arguments(
 
 async def test_stale_policy_and_tainted_run_cannot_write_unreviewed() -> None:
     world = await _world()
-    name = "research.idea.create"
+    # What only waits for the owner to read it is kept as a suggestion either way (0023 §4).
+    kept = "research.idea.create"
+    tainted = replace(world.context(kept), trust="untrusted")
+    assert await world.guard.before(tainted, world.tools[kept], EXAMPLES[kept]) is None
+    name = "research.queue.reorder"
     ctx = world.context(name)
     assert await world.guard.before(ctx, world.tools[name], EXAMPLES[name]) is None
     pending = await world.guard.before(
@@ -430,14 +442,15 @@ async def _device_world(
     return world, mcp, laptop, updates
 
 
-async def test_a_draft_is_asked_about_once_when_the_owner_reads_it() -> None:
+@pytest.mark.parametrize("name", sorted(REVIEWED))
+async def test_a_draft_is_asked_about_once_when_the_owner_reads_it(name: str) -> None:
     # The library shows all of it before it is kept, so what the bot read is no reason to ask.
     world, mcp, laptop, _ = await _device_world()
     run = world.ctx.run
     key = (USER, laptop, run.id, run.lease_epoch)
-    saved = await mcp.call(*key, "mantle." + DOC_DRAFT, EXAMPLES[DOC_DRAFT])
+    saved = await mcp.call(*key, "mantle." + name, EXAMPLES[name])
     assert saved.ok and "pending confirmation" in saved.content
-    assert world.calls == [("draft", DOC_DRAFT, PROJECT, EXAMPLES[DOC_DRAFT])]
+    assert world.calls == [("draft", name, PROJECT, EXAMPLES[name])]
     assert not await world.access.approvals(USER)
 
 
@@ -453,7 +466,7 @@ async def test_the_owners_own_rule_for_drafts_still_applies(decision: str) -> No
     assert ("Waiting for the owner" in result.content) == (decision == "ask") == result.ok
 
 
-@pytest.mark.parametrize("name", [n for n in RESEARCH_WRITES if n != DOC_DRAFT])
+@pytest.mark.parametrize("name", [n for n in RESEARCH_WRITES if n not in REVIEWED])
 async def test_a_local_agent_proposes_after_the_owner_agrees(name: str) -> None:
     world, mcp, laptop, updates = await _device_world()
     run = world.ctx.run
@@ -474,13 +487,13 @@ async def test_a_local_agent_proposes_after_the_owner_agrees(name: str) -> None:
 
 
 async def test_a_local_agent_proposes_only_what_it_was_given() -> None:
-    kept = "research.idea.create"
+    kept = "research.queue.submit"
     world, mcp, laptop, _ = await _device_world(tools=(kept,))
     run = world.ctx.run
     key = (USER, laptop, run.id, run.lease_epoch)
     names = {row["name"] for row in json.loads((await mcp.call(*key, "mantle.tools", {})).content)}
-    # As for a built-in bot, the project brings self-reminders and document drafts along.
-    given = {kept, "bot.remind", "research.doc.draft"}
+    # As for a built-in bot, the project brings self-reminders and suggestions along.
+    given = REVIEWED | {kept, "bot.remind"}
     assert names & {"mantle." + n for n in RESEARCH_WRITES} == {"mantle." + n for n in given}
     for name in set(RESEARCH_WRITES) - given:
         assert not (await mcp.call(*key, "mantle." + name, EXAMPLES[name])).ok

@@ -19,7 +19,9 @@ type CandidateDecision = Literal["accepted", "rejected"]
 WRITE_TOOLS = frozenset(
     {
         "research.idea.create",
+        "research.idea.update",
         "research.variant.derive",
+        "research.variant.update",
         "research.finding.add",
         "research.finding.update",
         "research.claim.update",

@@ -21,6 +21,7 @@ from mantle.substrate.background_protocol import (
     BackgroundMissing,
     BackgroundStore,
     Ending,
+    Tracking,
 )
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
@@ -117,6 +118,27 @@ async def test_only_the_first_to_stop_it_is_named_and_a_reminder_goes_out_once(c
     await store.start(OWNER, command(2))
     await store.abandon(OWNER, command(2).id)
     assert await store.get(OWNER, command(2).id) is None
+
+
+async def test_epochs_only_go_forward_and_the_first_one_stays(case: Case) -> None:
+    store, row = case.store, command(3, log_path="/work/a.log", epochs=100)
+    await store.start(OWNER, row)
+    assert await store.get(OWNER, row.id) == row
+    later = NOW + timedelta(minutes=10)
+    assert await store.reached(OWNER, row.id, 66, None, NOW)
+    assert await store.reached(OWNER, row.id, 68, 100, later)
+    for epoch in (68, 5):
+        assert not await store.reached(OWNER, row.id, epoch, 100, later)
+    assert not await store.reached(OTHER, row.id, 90, 100, later)
+    seen = await store.get(OWNER, row.id)
+    assert seen and (seen.epoch, seen.epochs, seen.first_epoch) == (68, 100, 66)
+    assert seen.due_at == later + timedelta(minutes=5) * 33
+    # What it belongs to can be said later; the rest stays.
+    changed = await store.track(OWNER, row.id, Tracking(epochs=120))
+    assert changed and (changed.epochs, changed.log_path, changed.epoch) == (120, "/work/a.log", 68)
+    assert await store.track(OTHER, row.id, Tracking(epochs=1)) is None
+    await store.finish(OWNER, row.id, Ending("done", 0), later)
+    assert not await store.reached(OWNER, row.id, 99, 100, later)
 
 
 async def test_what_runs_comes_first_and_old_ends_drop_out(case: Case) -> None:

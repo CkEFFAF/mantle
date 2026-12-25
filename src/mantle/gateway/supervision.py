@@ -32,6 +32,8 @@ from mantle.fabric.bot_connectors import BotConnectorService
 from mantle.fabric.connector_stdio import DeviceConnectors
 from mantle.files.objects import LocalBlobs, object_key
 from mantle.ops.jobs import Worker
+from mantle.research.archive import Archive
+from mantle.research.runs import Runs
 from mantle.runtime.agent import (
     AgentRuntime,
     RunHandle,
@@ -110,8 +112,10 @@ from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_code import PostgresCodeCardStore
 from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_queue import PostgresQueueStore
+from mantle.substrate.research_refs import PostgresResearchRefs
 from mantle.substrate.research_rules import PostgresRuleStore
 from mantle.substrate.research_rules_protocol import BotRead, RuleNotFound
+from mantle.substrate.research_runs import PostgresRunInfoStore
 from mantle.substrate.rooms import PostgresRoomStore
 from mantle.substrate.run_limits import PostgresRunLimitStore
 from mantle.substrate.scopes import PostgresScopeStore
@@ -144,6 +148,7 @@ from .device_facts import device_facts
 from .device_work import LinkBridge
 from .duty_acp import missing_agent
 from .duty_jobs import duty_worker
+from .experiment_records import ExperimentRecords
 from .learning_context import scoped_explanation
 from .model_router import RouterCaller, process_router, query_embedding
 from .paper_jobs import follow_papers
@@ -331,6 +336,18 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         permissions=permissions,
         notes=device_notes,
         background=background_commands,
+        recorder=ExperimentRecords(
+            Archive(PostgresResearchStore(database, events), ids, clock.now),
+            Runs(
+                PostgresRunInfoStore(database, events),
+                PostgresResearchStore(database, events),
+                clock.now,
+            ),
+            PostgresExperimentStore(database),
+            PostgresResearchRefs(database),
+            clock,
+            ids,
+        ),
         facts=partial(device_facts, PostgresDeviceRegistry(database, events)),
     )
     registry = ToolRegistry(

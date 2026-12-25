@@ -1,4 +1,4 @@
-"""Tenant and object guards for all twelve research proposals; no operation is executed."""
+"""Tenant and object guards for all research proposals; no operation is executed."""
 
 from dataclasses import replace
 
@@ -43,6 +43,8 @@ EVAL = Evaluation(uid(956), VARIANT, RUN, {"rule": "last"})
 def _tools() -> dict[str, JsonObject]:
     return {
         "research.idea.create": {"slug": "tail-new", "title": "Extend tail metrics"},
+        "research.idea.update": {"idea_id": str(IDEA), "version": 1, "origin": "## 现象"},
+        "research.variant.update": {"variant_id": str(VARIANT), "version": 1, "title": "Base"},
         "research.variant.derive": {
             "idea_id": str(IDEA),
             "parent_id": str(VARIANT),
@@ -243,6 +245,8 @@ async def test_stale_versions_duplicate_slugs_and_ended_runs_cannot_be_proposed(
     for tool in (
         "claim.update",
         "finding.update",
+        "idea.update",
+        "variant.update",
         "board.design",
         "queue.reorder",
         "idea.create",
@@ -264,6 +268,21 @@ async def test_stale_versions_duplicate_slugs_and_ended_runs_cannot_be_proposed(
         )
     with pytest.raises(InvalidCandidate):
         await _validate(db, "run.stop", _tools()["research.run.stop"])
+
+
+async def test_first_variants_new_boards_and_texts_need_less(db: Database) -> None:
+    derive = {k: v for k, v in _tools()["research.variant.derive"].items() if k != "parent_id"}
+    await _validate(db, "variant.derive", derive)
+    with pytest.raises(CandidateNotFound):
+        await _validate(db, "variant.derive", {**derive, "idea_id": str(FOREIGN_IDEA.id)})
+    texts: JsonObject = {"finding_id": str(FIND.id), "version": 1, "body": "Rewritten"}
+    await _validate(db, "finding.update", texts)
+    with pytest.raises(InvalidCandidate):
+        await _validate(db, "finding.update", {**texts, "version": 2})
+    query: JsonObject = {"widgets": [{"type": "query", "title": "All", "metrics": ["m"]}]}
+    await _validate(db, "board.design", {"name": "对比", "definition": query})
+    with pytest.raises(InvalidCandidate):
+        await _validate(db, "board.design", {"name": " ", "definition": query})
 
 
 async def test_names_nested_references_and_metric_keys_are_checked(db: Database) -> None:

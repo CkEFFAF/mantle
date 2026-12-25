@@ -1,8 +1,9 @@
 /* Project membership determines whose tools can be inspected here.
  * Research grants are Bot-wide. Policy previews never authorize an operation. */
-const researchReadTools = ['ideas','idea','variant','search','backlinks','codebase','cite'].map(n=>'research.'+n);
+const researchReadTools = ['ideas','idea','variant','search','backlinks','codebase','cite','read'].map(n=>'research.'+n);
 const researchProposals = new Map([
-  ['idea.create','创建想法','archive.write'],['variant.derive','派生变体','archive.write'],
+  ['idea.create','创建想法','archive.write'],['idea.update','修改想法','archive.write'],
+  ['variant.derive','派生变体','archive.write'],['variant.update','修改变体','archive.write'],
   ['finding.add','添加发现','finding.write'],['finding.update','修改发现','finding.write'],
   ['claim.update','更新论点','finding.write'],['board.design','设计看板','archive.write'],
   ['snapshot.create','创建快照','archive.write'],['baseline.register','登记基线','baseline.write'],
@@ -12,6 +13,9 @@ const researchProposals = new Map([
 researchProposals.set('bot.remind',{label:'Bot 自提醒',action:'research.archive.write'});
 // Drafting a document comes with the project, like the readers; the owner decides on each draft.
 const researchGrantNames = new Set([...researchReadTools,'research.doc.draft',...researchProposals.keys()]);
+// What the owner reads before it is kept: every Bot of the project may suggest it (0023 §4).
+const researchReviewed = new Set(['idea.create','idea.update','variant.derive','variant.update','finding.add','finding.update',
+  'claim.update','baseline.register','board.design','snapshot.create'].map(n=>'research.'+n).concat('bot.remind'));
 let researchPermissions = null;
 const grantPicked = 'mantle.permission-bot:';
 const grantAsk = fn=>{ try { return fn() } catch { return null } };
@@ -95,11 +99,12 @@ function livePermissionsPanel() {
   const picker=`<div class="grantbar"><label class="grantpick"><span class="small muted">Bot</span><select class="field" data-grant-pick ${off}>${names}</select></label>${spare}
     <span class="small muted" data-grant-runs>${bot.executor?esc(agentAt(bot.executor)):bot.local?'设备上的 Agent':'内置模型'}</span></div>`;
   if (bot.reason) return wrap(header+picker+`<p class="grantnote"><b>${bot.reason}</b><span>${grantWhy[bot.reason]}</span></p>`);
-  const rows=[...researchProposals].map(([tool,{label,action}])=>{
+  const rows=[...researchProposals].sort((a,b)=>researchReviewed.has(a[0])-researchReviewed.has(b[0])).map(([tool,{label,action}])=>{
     const selected=bot.tools.has(tool);
+    const given=researchReviewed.has(tool);
     return `<tr><th scope="row">${label}${tool.endsWith('test_eval.request')?ic('shield',12):''}<code>${action}</code></th>
-      <td class="r"><select class="permsel p-${selected?'ask':'deny'}" aria-label="${esc(bot.name)} · ${label}" data-grant-bot="${bot.id}" data-grant-tool="${tool}" ${off}>
-        <option value="deny" ${selected?'':'selected'}>禁止</option><option value="ask" ${selected?'selected':''}>仅提案</option></select>
+      <td class="r">${given?`<span class="small muted" data-grant-given="${tool}" title="项目里的 Bot 都有。${tool==='bot.remind'?'只提醒它自己。':'它只是提议，你采纳后才会改动研究库。'}">${tool==='bot.remind'?'随项目自带':'随项目自带 · 你采纳后生效'}</span>`:`<select class="permsel p-${selected?'ask':'deny'}" aria-label="${esc(bot.name)} · ${label}" data-grant-bot="${bot.id}" data-grant-tool="${tool}" ${off}>
+        <option value="deny" ${selected?'':'selected'}>禁止</option><option value="ask" ${selected?'selected':''}>仅提案</option></select>`}
         <button class="iconbtn sm" data-grant-preview="${tool}" data-grant-bot="${bot.id}" aria-label="预览${esc(bot.name)}的${label}策略" title="预览执行策略" ${off}>${ic('shield',13)}</button></td></tr>`;
   }).join('');
   return wrap(header+picker+confirm+`<div class="tbl"><table class="ptab grantlist"><thead><tr><th scope="col">动作</th><th scope="col" class="r">权限</th></tr></thead><tbody>${rows}</tbody></table></div>`);

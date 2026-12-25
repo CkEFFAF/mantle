@@ -3,15 +3,18 @@
 import re
 from uuid import UUID
 
+from pydantic import ValidationError
+
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.research.board_query import Query
 from mantle.research.boards import Definition, Spec
 from mantle.research.citations import Citations, NoSource, NotQuoted
 from mantle.research.records import card_lines
 from mantle.research.reminders import Reminders
 from mantle.runtime.device_notes import find_device
 from mantle.runtime.protocol import DeviceBridge
-from mantle.runtime.research_policy import DOC_DRAFT, RESEARCH_WRITES, offered_research_tools
+from mantle.runtime.research_policy import RESEARCH_WRITES, REVIEWED, offered_research_tools
 from mantle.runtime.research_tools import build_research_tools
 from mantle.runtime.tools import Handler, Tool, ToolContext, ToolError, ToolResult
 from mantle.substrate.bots_protocol import BotStore
@@ -24,8 +27,13 @@ from mantle.substrate.reminders import PostgresReminderStore
 from mantle.substrate.reminders_protocol import REMIND
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_audit import research_actor
+from mantle.substrate.research_boards_protocol import Board, InvalidBoard
 from mantle.substrate.research_candidates import PostgresCandidateStore, require_research_run
-from mantle.substrate.research_candidates_protocol import Candidate, CandidateNotFound
+from mantle.substrate.research_candidates_protocol import (
+    Candidate,
+    CandidateNotFound,
+    InvalidCandidate,
+)
 from mantle.substrate.research_citations import PostgresCitationStore
 from mantle.substrate.research_citations_protocol import Citation
 from mantle.substrate.research_code import PostgresCodeCardStore
@@ -35,6 +43,11 @@ from mantle.substrate.research_lookup_protocol import ResearchEntry
 from mantle.substrate.research_proposals import validate_proposal
 from mantle.substrate.research_protocol import InvalidResearch, ResearchNotFound
 from mantle.substrate.tasks_protocol import TaskStore
+
+from .research_reading import ResearchReading
+from .routes.research_boards import build_boards
+
+_FINDINGS = ("research.finding.add", "research.finding.update")
 
 
 def _inspection(rows: list[ResearchEntry]) -> str:
@@ -101,7 +114,26 @@ def project_tools(
                 continue
         return "\n".join(lines).strip() or "No codebase card in this project yet."
 
-    citations = Citations(PostgresCitationStore(database), clock, ids)
+    texts = PostgresCitationStore(database)
+    citations = Citations(texts, clock, ids)
+    boards = build_boards(database, ids, clock)
+    reading = ResearchReading(boards, texts)
+
+    async def draw(ctx: TenantContext, scope: str, args: JsonObject) -> None:
+        """A board that cannot be drawn is refused now, with the reason, not when it is kept."""
+        definition = Definition.model_validate(args["definition"])
+        for widget in definition.widgets:
+            if widget.type == "query":
+                Query.model_validate(widget.model_dump())
+        try:
+            await boards.refresh(
+                ctx,
+                Board(ids(), scope, "draft", definition.model_dump(mode="json", exclude_none=True)),
+            )
+        except LookupError:
+            raise ToolError(
+                "The board names an idea, variant, run or baseline this project does not have."
+            ) from None
 
     async def check_live(call: ToolContext, scope: str, unit: DatabaseUnitOfWork) -> None:
         ctx = call.tenant
@@ -142,7 +174,7 @@ def project_tools(
             ):
                 raise CandidateNotFound
             if name == "research.board.design":
-                Definition.model_validate(args["definition"])
+                await draw(ctx, scope, args)
             elif name == "research.snapshot.create":
                 Spec.model_validate(args["spec"])
             async with database.unit_of_work(ctx, call.work) as unit:
@@ -165,10 +197,12 @@ def project_tools(
                         f"{reminder.due_at.isoformat()}. You will be woken in this chat then."
                     )
                 elif name in RESEARCH_WRITES:
-                    if name == DOC_DRAFT and (
-                        problem := await citations.problem(ctx, scope, str(args["text"]), unit)
-                    ):
-                        raise ToolError(problem)
+                    for field in ("text", *(("body",) if name in _FINDINGS else ())):
+                        said = args.get(field) if name in REVIEWED else None
+                        if isinstance(said, str) and (
+                            problem := await citations.problem(ctx, scope, said, unit)
+                        ):
+                            raise ToolError(problem)
                     await validate_proposal(
                         unit.connection_for(database, ctx), ctx, scope, name, args
                     )
@@ -184,6 +218,8 @@ def project_tools(
                             work=unit,
                         )
                     result = f"Candidate {saved.id} ({saved.status}). No research action executed."
+                elif name == "research.read":
+                    result = await reading.read(ctx, scope, str(args["ref"]))
                 elif name == "research.codebase":
                     result = await _codebase(ctx, scope)
                 else:
@@ -200,6 +236,20 @@ def project_tools(
                 if not await tasks.check_lease(ctx, call.run, clock.now(), work=unit):
                     raise CandidateNotFound
                 return result
+        except ValidationError as error:
+            first = error.errors(include_input=False, include_url=False)[0]
+            where = ".".join(str(part) for part in first["loc"])[:200]
+            raise ToolError(f"Not accepted: {where or name}: {first['msg'][:200]}") from None
+        except (InvalidBoard, InvalidCandidate) as error:
+            # These name the field only.
+            raise ToolError(
+                f"Not accepted: {error}. "
+                + (
+                    "It changed since you read it: read it again and start from that."
+                    if str(error) in ("version", "revision")
+                    else "Check that field against what research.read shows."
+                )
+            ) from None
         except (
             CandidateNotFound,
             ResearchNotFound,

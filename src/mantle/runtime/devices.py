@@ -31,6 +31,16 @@ from mantle.substrate.device_notes_protocol import DeviceNoteStore
 from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
 from .background import BACKGROUND, STARTED, build_job_tool
 from .device_notes import Facts, allowed, build_note_tools, find_device
+from .epochs import epochs_of, log_of, place, workdir
+from .experiment_record import (
+    EXPERIMENT_SCHEMA,
+    SAY_WHICH,
+    Recorded,
+    Recorder,
+    Started,
+    code_of,
+    plan_of,
+)
 from .file_changes import changed_file, changed_files
 from .protocol import DeviceBridge as DeviceBridge
 from .protocol import DeviceOffline as DeviceOffline
@@ -47,6 +57,16 @@ ADMIN = "admin.v1"
 """A client that can run a command as administrator, and keep the others from becoming one."""
 WHOLE_CHUNK, MAX_WHOLE = 512 * 1024, 4 * 1024 * 1024
 """How much one request gets from a device, and how long a file may be to be read in one go."""
+
+
+def told(made: Recorded | None) -> str:
+    if made is None:
+        return ""
+    return (
+        f" Its record is {made.ref}, run {made.run_id}."
+        + "".join(f" Missing: {note}." for note in made.notes)
+        + " Its epoch is read from its log. Metrics reach boards when they are logged with the SDK."
+    )
 
 
 def describe(op: str, args: Mapping[str, JsonValue]) -> str:
@@ -74,6 +94,7 @@ def build_device_tools(
     notes: DeviceNoteStore | None = None,
     facts: Facts | None = None,
     background: BackgroundStore | None = None,
+    recorder: Recorder | None = None,
 ) -> list[Tool]:
     async def find(call: ToolContext, raw: JsonValue) -> DeviceView:
         return await find_device(bridge, call, raw)
@@ -144,10 +165,11 @@ def build_device_tools(
         path_arg: str,
         args: dict[str, JsonValue],
         timeout_s: float,
-        prepare: Callable[[str], Awaitable[dict[str, JsonValue]]] | None = None,
+        prepare: Callable[[str, str], Awaitable[dict[str, JsonValue]]] | None = None,
     ) -> ToolResult | InvokeOutcome:
         """Invoke when a grant covers the call; otherwise ask the owner to approve it.
-        ``prepare`` runs once nothing stands in the way and adds what only the device needs."""
+        ``prepare`` gets the path and its granted root once nothing stands in the way, and adds
+        what only the device needs."""
         path = checked(args.get(path_arg))
         args = {**args, path_arg: path}
         op_class = OP_CLASSES[op]
@@ -205,7 +227,7 @@ def build_device_tools(
                 except AgentMissing:
                     raise ToolError("Agent session is no longer active") from None
             if prepare is not None:
-                args = {**args, **await prepare(path)}
+                args = {**args, **await prepare(path, root)}
             if args.get("whole"):
                 return await whole(call, device, path, root, timeout_s)
             outcome = await bridge.invoke(
@@ -421,8 +443,28 @@ def build_device_tools(
         label = " ".join(str(args.get("label") or command).split())[:MAX_LABEL]
         minutes = args.get("expected_minutes")
         key = ids()
+        scope = recorder.project(call) if recorder else None
+        plan = plan_of(args["experiment"]) if args.get("experiment") is not None else None
+        if scope is None and plan is not None:
+            raise ToolError("Only a research project keeps experiment records")
+        if scope is not None and plan is None and args.get("not_experiment") is not True:
+            raise ToolError(SAY_WHICH)
+        if recorder and scope and plan:
+            await recorder.check(call, scope, plan)
+        made: Recorded | None = None
 
-        async def prepare(cwd: str) -> dict[str, JsonValue]:
+        async def prepare(cwd: str, root: str) -> dict[str, JsonValue]:
+            nonlocal made
+            now = clock.now()
+            if recorder and scope and plan:
+
+                async def look(argv: list[str], folder: str) -> str | None:
+                    return await quietly(call, device, argv, folder, root)
+
+                code = await code_of(look, workdir(command, cwd))
+                made = await recorder.record(
+                    call, scope, plan, Started(label, command, cwd, device, now, code)
+                )
             # On record before the device starts it, so an answer that gets lost loses nothing.
             try:
                 await background.start(
@@ -437,11 +479,17 @@ def build_device_tools(
                         label,
                         command,
                         cwd,
-                        clock.now(),
+                        now,
                         admin=request.get("admin") is True,
                         expected_s=round(60 * minutes)
                         if isinstance(minutes, int | float) and minutes > 0
                         else None,
+                        variant_id=made.variant_id if made else None,
+                        run_id=made.run_id if made else None,
+                        log_path=place(workdir(command, cwd), plan.log)
+                        if plan and plan.log
+                        else log_of(command, cwd),
+                        epochs=(plan and plan.epochs) or epochs_of(command),
                     ),
                 )
             except BackgroundMissing:
@@ -456,11 +504,36 @@ def build_device_tools(
         if not outcome.ok:
             if outcome.error_code != "timeout":
                 await background.abandon(call.tenant, key)
+                if recorder and made:
+                    await recorder.drop(call, made.run_id)
             raise failed(outcome)
         return ToolResult(
-            f"Started on {device.name} as {key}. {STARTED}",
+            f"Started on {device.name} as {key}. {STARTED}{told(made)}",
             references=(f"device:{device.id}",),
         )
+
+    async def quietly(
+        call: ToolContext, device: DeviceView, argv: list[str], folder: str, root: str
+    ) -> str | None:
+        """A short read-only program beside a command that was just allowed there."""
+        try:
+            outcome = await bridge.invoke(
+                call.tenant,
+                device.id,
+                "shell.exec",
+                {"argv": [*argv], "cwd": folder, "timeout_s": 15, "allowed_root": root},
+                run_id=call.run.id,
+                lease_epoch=call.run.lease_epoch
+                if permissions and call.run.lease_expires_at
+                else None,
+                timeout_s=20,
+            )
+        except (DeviceOffline, TimeoutError):
+            return None
+        data = outcome.data
+        if not outcome.ok or not isinstance(data, dict) or data.get("exit_code") != 0:
+            return None
+        return str(data.get("stdout_tail") or "")
 
     async def run_agent(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         device = await find(call, args["device"])
@@ -670,6 +743,18 @@ def build_device_tools(
                         "maximum": 43_200,
                         "description": "With background: how long you expect it to take",
                     },
+                    **(
+                        {
+                            "experiment": EXPERIMENT_SCHEMA,
+                            "not_experiment": {
+                                "type": "boolean",
+                                "description": "With background in a research project: this is "
+                                "not an experiment, so no record is written",
+                            },
+                        }
+                        if recorder
+                        else {}
+                    ),
                 },
                 "required": ["device", "command", "cwd"],
                 "additionalProperties": False,
@@ -720,7 +805,11 @@ def build_device_tools(
             timeout_s=3_700,
         ),
         *((build_sdk_tool(bridge=bridge, permissions=permissions),) if permissions else ()),
-        *((build_job_tool(bridge=bridge, store=background, clock=clock),) if background else ()),
+        *(
+            (build_job_tool(bridge=bridge, store=background, clock=clock, recorder=recorder),)
+            if background
+            else ()
+        ),
         *(
             build_note_tools(bridge=bridge, notes=notes, facts=facts, clock=clock, ids=ids)
             if notes and facts

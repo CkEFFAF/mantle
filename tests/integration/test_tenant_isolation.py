@@ -168,7 +168,7 @@ TENANT_DEVICE_QUERIES = {
         f"PostgresBackgroundStore.{name}"  # test_background_store.py
         for name in (
             *("start", "abandon", "get", "of_bot", "of_chat", "of_project", "open"),
-            *("stopping", "finish", "tell", "checked", "wakes"),
+            *("stopping", "finish", "tell", "checked", "wakes", "track", "reached"),
         )
     ),
     *(
@@ -1031,6 +1031,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "links",
                 "add_link",
                 "delete_link",
+                "delete_idea",
+                "delete_variant",
                 "next_code",
             )
         }
@@ -1067,6 +1069,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "claims",
                 "get_claim",
                 "save_claim",
+                "delete_finding",
+                "delete_claim",
                 "baselines",
                 "get_baseline",
                 "save_baseline",

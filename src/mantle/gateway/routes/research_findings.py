@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal, NoReturn
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
@@ -40,7 +40,7 @@ from mantle.substrate.research_findings_protocol import (
 from mantle.substrate.research_protocol import InvalidResearch, ResearchConflict, ResearchNotFound
 from mantle.substrate.research_runs import PostgresRunInfoStore
 
-from ..authentication import RecentPrincipal, identity_database, require_grant
+from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database, require_grant
 from .research import check_scope_owner
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
@@ -376,6 +376,21 @@ async def update_finding(
         _fail(error)
 
 
+@router.delete("/findings/{finding_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
+async def delete_finding(
+    finding_id: UUID,
+    principal: BrowserPrincipal,
+    service: Service,
+    version: Annotated[int, Query(ge=1, le=2_147_483_647)],
+) -> Response:
+    """With every link to it. Only you can do this, not a bot."""
+    try:
+        await service.store.delete_finding(principal.tenant(), finding_id, version)
+    except _HANDLED as error:
+        _fail(error)
+    return Response(status_code=204)
+
+
 @router.post(
     "/findings/{finding_id}/idea", status_code=201, openapi_extra=_WRITE, responses=_ERRORS
 )
@@ -429,6 +444,20 @@ async def check_claim(
         )
     except _HANDLED as error:
         _fail(error)
+
+
+@router.delete("/claims/{claim_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
+async def delete_claim(
+    claim_id: UUID,
+    principal: BrowserPrincipal,
+    service: Service,
+    version: Annotated[int, Query(ge=1, le=2_147_483_647)],
+) -> Response:
+    try:
+        await service.store.delete_claim(principal.tenant(), claim_id, version)
+    except _HANDLED as error:
+        _fail(error)
+    return Response(status_code=204)
 
 
 @router.get("/baselines", responses=_ERRORS)

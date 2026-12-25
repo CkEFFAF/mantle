@@ -27,7 +27,7 @@ function projectBotDetail(b,tab,project) {
     const skills = (b.skills||[]).map(s=>s.builtin || s.skill_id);
     body = srow('工具','',esc(b.tools.join('、') || '—'))+srow('技能','',esc(skills.join('、') || '—'));
   } else if (tab==='perm') {
-    const labels = b.tools.map(t=>researchProposals.get(t)?.label).filter(Boolean);
+    const labels = [...researchProposals].filter(([t])=>researchReviewed.has(t) || b.tools.includes(t)).map(([,v])=>v.label).filter(Boolean);
     body = srow('科研提案','实际调用还需通过权限检查。可在 Bot 管理中调整。',esc(labels.join('、') || '无'));
   } else body = '<div data-live-reminders>'+uiAuto('正在读取自提醒…')+'</div>';
   return heading+`<div class="mtb" style="overflow-wrap:anywhere">${body}</div>`;

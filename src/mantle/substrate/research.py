@@ -19,6 +19,7 @@ from .research_protocol import (
     Link,
     Repo,
     ResearchConflict,
+    ResearchInUse,
     ResearchNotFound,
     Variant,
     check_idea,
@@ -107,6 +108,30 @@ _COUNTER = (
     "INSERT INTO public.research_counters(owner_kind,owner_id,scope_id,kind,next)"
     " VALUES ('user',$1,$2,$3,2) ON CONFLICT (owner_id,owner_kind,scope_id,kind)"
     " DO UPDATE SET next=public.research_counters.next+1 RETURNING next-1"
+)
+
+# What keeps a variant from being removed. A test evaluation is what locks the test set.
+_IN_USE = """
+    SELECT CASE
+      WHEN EXISTS (SELECT FROM public.research_test_evals
+        WHERE owner_id=$1 AND variant_id=ANY($2::uuid[])) THEN 'test_eval'
+      WHEN EXISTS (SELECT FROM public.research_runs r JOIN public.experiments e
+        ON e.owner_id=r.owner_id AND e.id=r.experiment_id
+        WHERE r.owner_id=$1 AND r.variant_id=ANY($2::uuid[]) AND e.status='running')
+        THEN 'running'
+      WHEN EXISTS (SELECT FROM public.research_queue_items WHERE owner_id=$1
+        AND variant_id=ANY($2::uuid[]) AND state IN ('queued','dispatching','running'))
+        THEN 'queued'
+      WHEN EXISTS (SELECT FROM public.research_variants
+        WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND status IN ('queued','running')) THEN 'running'
+    END
+"""
+_LOCK_VARS = "SELECT id FROM public.research_variants WHERE owner_id=$1 AND idea_id=$2 FOR UPDATE"
+_IDEA_DEL = "DELETE FROM public.research_ideas WHERE owner_id=$1 AND id=$2"
+_VAR_DEL = "DELETE FROM public.research_variants WHERE owner_id=$1 AND id=$2"
+_LINKS_OF = (
+    "DELETE FROM public.research_links"
+    " WHERE owner_id=$1 AND (src_id=ANY($2::uuid[]) OR dst_id=ANY($2::uuid[]))"
 )
 
 
@@ -252,6 +277,32 @@ class PostgresResearchStore(ResearchChanges):
         return _idea(row)
 
     @tenant_query
+    async def delete_idea(self, ctx: TenantContext, idea_id: UUID, expected: int) -> None:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
+            row = await conn.fetchrow(_LOCK_IDEA, ctx.user_id, idea_id)
+            if row is None:
+                raise ResearchNotFound
+            if row["version"] != expected:
+                raise ResearchConflict(row["version"])
+            own = [r["id"] for r in await conn.fetch(_LOCK_VARS, ctx.user_id, idea_id)]
+            if used := await conn.fetchval(_IN_USE, ctx.user_id, own):
+                raise ResearchInUse(used)
+            await conn.execute(_LINKS_OF, ctx.user_id, [idea_id, *own])
+            await conn.execute(_IDEA_DEL, ctx.user_id, idea_id)
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.idea.delete",
+                idea_id,
+                row["scope_id"],
+                before=expected,
+                after=0,
+            )
+            await self._changed(ctx, unit, row["scope_id"], "research.idea.changed", idea_id)
+
+    @tenant_query
     async def variants(self, ctx: TenantContext, idea_id: UUID) -> list[Variant]:
         async with self._db.tenant_transaction(ctx) as conn:
             return [_variant(r) for r in await conn.fetch(_VARS, ctx.user_id, idea_id)]
@@ -347,6 +398,32 @@ class PostgresResearchStore(ResearchChanges):
             )
             await self._changed(ctx, unit, scope, "research.variant.changed", row["id"])
         return _variant(row)
+
+    @tenant_query
+    async def delete_variant(self, ctx: TenantContext, variant_id: UUID, expected: int) -> None:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
+            row = await conn.fetchrow(_LOCK_VAR, ctx.user_id, variant_id)
+            if row is None:
+                raise ResearchNotFound
+            if row["version"] != expected:
+                raise ResearchConflict(row["version"])
+            if used := await conn.fetchval(_IN_USE, ctx.user_id, [variant_id]):
+                raise ResearchInUse(used)
+            scope = await self._variant_scope(ctx, unit, variant_id)
+            await conn.execute(_LINKS_OF, ctx.user_id, [variant_id])
+            await conn.execute(_VAR_DEL, ctx.user_id, variant_id)
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.variant.delete",
+                variant_id,
+                scope,
+                before=expected,
+                after=0,
+            )
+            await self._changed(ctx, unit, scope, "research.variant.changed", variant_id)
 
     @tenant_query
     async def repos(self, ctx: TenantContext, scope_id: str | None = None) -> list[Repo]:

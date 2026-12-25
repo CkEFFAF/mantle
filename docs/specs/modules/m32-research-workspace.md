@@ -255,7 +255,7 @@
 | `research.backlinks` | read | |
 | `research.cite` | read | 在来源里逐字找到引文后返回记号 `[^s3]`（0112，[0019 §4](../0019-citations.md)）；随科研项目自动可用，设备文件另按 `device.read` 的授权 |
 | `research.idea.create` / `research.variant.derive` | `research.archive.write` | 派生变体必须写 `change_summary` |
-| `research.finding.add` / `research.finding.update` | `research.finding.write` | 必须至少链接一个变体或运行作为证据 |
+| `research.finding.add` / `research.finding.update` | `research.finding.write` | 必须至少链接一个变体或运行作为证据；`phenomenon`、`problem` 可以改为正文带核对过的引用（0023 §4）。提议随项目自带 |
 | `research.doc.draft` | `research.archive.write` | 起草领域文档或手册（Markdown，≤18,000 字）。随科研项目自动可用；只存为待确认草稿，所有者在研究库或项目群聊里采纳后才建文档并登记（0104）；提交时不因来源再次询问；`POST /v1/research/candidates/{id}/return`（`scope`、`version`、`note`，仅浏览器会话）退回修改 |
 | `research.claim.update` | `research.finding.write` | |
 | `research.queue.submit` | `research.queue.submit` | |

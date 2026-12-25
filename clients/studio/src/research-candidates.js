@@ -3,10 +3,10 @@
  * proposal stays pending and the reason is shown. Proposals are untrusted text: escaped, never run here. */
 let liveCandidates = null;
 const candidateTools = {
-  'research.idea.create': '新建想法', 'research.variant.derive': '派生变体', 'research.finding.add': '登记发现',
-  'research.finding.update': '更新发现状态', 'research.claim.update': '核验论断', 'research.queue.submit': '提交到队列',
+  'research.idea.create': '新建想法', 'research.idea.update': '修改想法', 'research.variant.derive': '派生变体', 'research.variant.update': '修改变体', 'research.finding.add': '登记发现',
+  'research.finding.update': '修改发现', 'research.claim.update': '核验论断', 'research.queue.submit': '提交到队列',
   'research.queue.reorder': '调整队列顺序', 'research.run.stop': '停止运行', 'research.baseline.register': '登记基线',
-  'research.test_eval.request': '申请测试集评测', 'research.board.design': '修改看板', 'research.snapshot.create': '冻结快照',
+  'research.test_eval.request': '申请测试集评测', 'research.board.design': '设计看板', 'research.snapshot.create': '冻结快照',
   'research.doc.draft': '起草文档',
 };
 function candidateValue(v, depth = 0) {

@@ -47,9 +47,31 @@ class BackgroundCommand:
     told_at: datetime | None = None
     """When the bot heard, or nobody was left to tell."""
     wake_task_id: UUID | None = None
+    variant_id: UUID | None = None
+    """The experiment record this belongs to (0023)."""
+    run_id: UUID | None = None
+    log_path: str | None = None
+    """Where the command writes, when that is not its own output."""
+    epoch: int | None = None
+    epochs: int | None = None
+    epoch_at: datetime | None = None
+    """When ``epoch`` was first seen."""
+    first_epoch: int | None = None
+    first_epoch_at: datetime | None = None
 
     @property
     def due_at(self) -> datetime | None:
+        """From the pace of the epochs once two were seen, else what the bot expected."""
+        if (
+            self.epoch is not None
+            and self.epochs is not None
+            and self.epoch_at is not None
+            and self.first_epoch is not None
+            and self.first_epoch_at is not None
+            and self.first_epoch < self.epoch <= self.epochs
+        ):
+            pace = (self.epoch_at - self.first_epoch_at) / (self.epoch - self.first_epoch)
+            return self.epoch_at + pace * (self.epochs - self.epoch + 1)
         return None if self.expected_s is None else self.started_at + self.expected
 
     @property
@@ -62,6 +84,16 @@ class BackgroundCommand:
             return False
         late = max(2 * self.expected, self.expected + timedelta(minutes=15))
         return now - self.started_at > late
+
+
+@dataclass(frozen=True, slots=True)
+class Tracking:
+    """What a command turned out to train. ``None`` leaves a field as it is."""
+
+    variant_id: UUID | None = None
+    run_id: UUID | None = None
+    log_path: str | None = None
+    epochs: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +141,18 @@ class BackgroundStore(Protocol):
     async def finish(
         self, ctx: TenantContext, command_id: UUID, ending: Ending, now: datetime
     ) -> BackgroundCommand | None:
-        """The first report counts; ``None`` for a repeated or unknown one."""
+        """The first report counts; ``None`` for a repeated or unknown one. The experiment it
+        belongs to ends with it."""
+        ...
+
+    async def track(
+        self, ctx: TenantContext, command_id: UUID, tracking: Tracking
+    ) -> BackgroundCommand | None: ...
+
+    async def reached(
+        self, ctx: TenantContext, command_id: UUID, epoch: int, epochs: int | None, now: datetime
+    ) -> bool:
+        """Note the epoch a running command is in. ``False`` when it was known or lies behind."""
         ...
 
     async def tell(

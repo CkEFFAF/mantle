@@ -19,11 +19,13 @@ from mantle.substrate.background_protocol import (
     StoppedBy,
 )
 from mantle.substrate.database import Database
+from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.tasks import PostgresTaskStore
 
 from ..authentication import BrowserPrincipal, identity_database
+from ..background_log import LogReader
 from .tasks import ProgressReply, progress_reply
 
 router = APIRouter(prefix="/v1/background", tags=["background"])
@@ -60,6 +62,12 @@ class BackgroundReply(BaseModel):
     waking: bool
     """It ended a moment ago and the bot has not been woken yet."""
     report: ProgressReply | None = None
+    epoch: int | None = None
+    """Read from its log about once a minute."""
+    epochs: int | None = None
+    variant_id: UUID | None = None
+    """The experiment record it belongs to."""
+    run_id: UUID | None = None
 
 
 class BackgroundLog(BaseModel):
@@ -104,6 +112,10 @@ async def _replies(
             ended_at=row.ended_at,
             waking=row.status != "running" and row.told_at is None,
             report=reports[row.task_id],
+            epoch=row.epoch,
+            epochs=row.epochs,
+            variant_id=row.variant_id,
+            run_id=row.run_id,
         )
         for row in rows
     ]
@@ -167,9 +179,13 @@ async def background_log(
     response.headers["Cache-Control"] = "no-store"
     ctx = principal.tenant()
     _, row = await _mine(request, ctx, command_id)
-    found = await _ask(request, ctx, row, "background.look")
-    text = found.get("log_tail") if found else None
-    if isinstance(text, str):
+    links: DeviceLinks | None = getattr(request.app.state, "device_links", None)
+    access = PostgresDeviceAccessStore(
+        await identity_database(request), request.app.state.device_clock
+    )
+    reader = LogReader(links, access, request.app.state.device_ids) if links else None
+    text = await reader.tail(ctx, row) if reader else None
+    if text is not None:
         return BackgroundLog(text=text, live=True, status=row.status)
     return BackgroundLog(text=row.log_tail or "", live=False, status=row.status)
 

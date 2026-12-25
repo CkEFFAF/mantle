@@ -355,6 +355,11 @@ async def test_a_local_agent_leaves_one_candidate_after_the_owner_agrees(
         BotChanges(
             allowed_devices=(device,),
             runtime={"kind": "acp", "device_id": str(device), "agent": "codex", "cwd": "/work"},
+            # Suggestions are not asked about by default (0023 §4); this owner wants to be.
+            permission_mode={
+                "preset": "custom",
+                "rules": [{"class": "record.write", "decision": "ask"}],
+            },
         ),
         ctx.bot.version,
         NOW,

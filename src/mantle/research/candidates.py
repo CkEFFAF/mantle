@@ -29,11 +29,28 @@ class Summary:
     status: CandidateStatus
     version: int
     decided_at: datetime | None
+    target: str
+    """What it is about, as ``kind:id``, or ``kind:new`` for something that does not exist yet."""
 
 
 @dataclass(frozen=True, slots=True)
 class Detail(Summary):
     proposal: JsonObject = field(repr=False)
+
+
+_CHANGES = ("idea", "variant", "finding", "claim", "board")
+
+
+def target_of(row: Candidate) -> str:
+    """Which page shows it. A new variant belongs to its idea."""
+    kind = row.tool.split(".")[1]
+    if row.tool == "research.variant.derive":
+        kind = "idea"
+    if kind == "doc":
+        return f"doc:{row.proposal.get('updates') or 'new'}"
+    if kind not in _CHANGES:
+        return kind
+    return f"{kind}:{row.proposal.get(kind + '_id') or 'new'}"
 
 
 def _summary(row: Candidate, scope: str, *, include_proposal: bool = False) -> Summary:
@@ -49,6 +66,7 @@ def _summary(row: Candidate, scope: str, *, include_proposal: bool = False) -> S
         row.status,
         row.version,
         row.decided_at,
+        target_of(row),
     )
     if include_proposal:
         return Detail(*fields, row.proposal)

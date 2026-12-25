@@ -1,0 +1,145 @@
+"""One archive entry in full, for the bot that is to revise it (0023 §4).
+
+Secrets are taken out as everywhere; the text is the owner's own and stays outside text to the
+bot. Ids and versions come with it, because every suggestion names the version it was read at.
+"""
+
+import json
+from uuid import UUID
+
+from mantle.core.redaction import redact_text
+from mantle.core.tenancy import TenantContext
+from mantle.research.board_query import catalog
+from mantle.research.boards import Boards
+from mantle.substrate.research_citations_protocol import CitationStore
+from mantle.substrate.research_findings_protocol import FindingNotFound
+from mantle.substrate.research_protocol import Idea, ResearchNotFound, Variant
+from mantle.substrate.research_refs_protocol import parse_ref
+
+MAX_READ = 40_000
+_HOW = """How a board is written: {"widgets":[...]}, 1 to 16 widgets. Best is type "query":
+{"type":"query","title":"...","view":"table|line|bar|scatter|heatmap|tile|text",
+ "select":{"idea":"slug"} for all its variants, or {"rows":[{"variant":"idea/variant","label":"..."},
+   {"run":"ID"},{"baseline":"B-01"}]}, with "runs":"latest|all",
+ "metrics":["val/mR@50","val/*"], "point":{"mode":"series|last|best|at","axis":"epoch","value":20,
+   "by":"val/mR@50","goal":"max|min"},
+ "transforms":[{"op":"delta|ratio","ref":"first|parent"},{"op":"aggregate","fn":["mean","std"]},
+   {"op":"sort","by":"val/mR@50","desc":true},{"op":"top","n":5}]}
+A line view needs point.mode "series". Leave out what is not needed."""
+
+
+class ResearchReading:
+    def __init__(self, boards: Boards, texts: CitationStore) -> None:
+        self._boards, self._texts = boards, texts
+
+    async def read(self, ctx: TenantContext, scope: str, raw: str) -> str:
+        name = raw.strip().removeprefix("[[").removesuffix("]]")
+        text = await (
+            self._all_boards(ctx, scope) if name == "boards" else self._one(ctx, scope, name)
+        )
+        clean = redact_text(text)
+        if len(clean) <= MAX_READ:
+            return clean
+        return clean[:MAX_READ] + f"\n[cut: {len(clean) - MAX_READ} more characters]"
+
+    async def _all_boards(self, ctx: TenantContext, scope: str) -> str:
+        rows = await self._boards.store.boards(ctx, scope)
+        found = await catalog(self._boards, self._boards.results, ctx, scope)
+        listed = [f"- {b.name}: board:{b.id}, version {b.version}" for b in rows]
+        return "\n".join(
+            [
+                "Boards:",
+                *(listed or ["none yet"]),
+                "",
+                "What the runs of this project have logged:",
+                json.dumps(found, ensure_ascii=False, default=str)[:12_000],
+                "",
+                _HOW,
+            ]
+        )
+
+    async def _one(self, ctx: TenantContext, scope: str, name: str) -> str:
+        ref = parse_ref(name)
+        if ref is None:
+            raise ResearchNotFound
+        if ref.kind == "board":
+            if ref.id is None:
+                raise ResearchNotFound
+            board = await self._boards.store.get_board(ctx, ref.id)
+            if board.scope_id != scope:
+                raise ResearchNotFound
+            head = f"Board {board.name}\nid {board.id}, version {board.version}\n\n"
+            return head + json.dumps(board.definition, ensure_ascii=False, indent=1)
+        if ref.kind in ("idea", "variant"):
+            idea, variant = await self._boards.archive.resolve(ctx, name, scope)
+            return (
+                await self._variant(ctx, idea, variant) if variant else await self._idea(ctx, idea)
+            )
+        (found,) = await self._texts.material(ctx, scope, [ref])
+        if found is None:
+            raise ResearchNotFound
+        head = f"{found.entry.ref} {found.entry.title}\nid {found.entry.id}"
+        if ref.kind in ("finding", "claim"):
+            head += await self._state(ctx, ref.kind, found.entry.id)
+        elif ref.kind == "doc":
+            head += (
+                "\nTo revise it hand in the whole new text with research.doc.draft and "
+                f"updates={found.entry.ref}."
+            )
+        # The first part repeats the title.
+        texts = [text for _, text in found.parts[1 if ref.kind != "paper" else 0 :]]
+        return "\n\n".join([head, *texts])
+
+    async def _state(self, ctx: TenantContext, kind: str, key: UUID) -> str:
+        store = self._boards.findings
+        try:
+            if kind == "finding":
+                row = await store.get_finding(ctx, key)
+                return f", version {row.version}, {row.kind}, {row.status}"
+            claim = await store.get_claim(ctx, key)
+        except FindingNotFound:
+            raise ResearchNotFound from None
+        return (
+            f", version {claim.version}, {claim.status}\n"
+            f"paper {claim.paper_id}{'#' + claim.anchor if claim.anchor else ''}"
+        )
+
+    async def _idea(self, ctx: TenantContext, idea: Idea) -> str:
+        rows = await self._boards.archive.store.variants(ctx, idea.id)
+        return "\n\n".join(
+            [
+                f"Idea {idea.slug}: {idea.title}\nid {idea.id}, version {idea.version}, "
+                f"{idea.status}, tags {', '.join(idea.tags) or 'none'}",
+                f"--- origin\n{idea.origin or '(empty)'}",
+                f"--- conclusion\n{idea.conclusion or '(empty)'}",
+                "--- variants\n"
+                + (
+                    "\n".join(
+                        f"- {idea.slug}/{v.slug}: {v.title}, {v.status}, id {v.id}" for v in rows
+                    )
+                    or "none"
+                ),
+            ]
+        )
+
+    async def _variant(self, ctx: TenantContext, idea: Idea, variant: Variant) -> str:
+        runs = await self._boards.runs.for_variant(ctx, variant.id)
+        return "\n\n".join(
+            [
+                f"Variant {idea.slug}/{variant.slug}: {variant.title}\nid {variant.id}, version "
+                f"{variant.version}, {variant.status}, idea id {idea.id}, parent id "
+                f"{variant.parent_id or 'none'}",
+                f"--- change_summary\n{variant.change_summary or '(empty)'}",
+                f"--- result_summary\n{variant.result_summary or '(empty)'}",
+                "--- config\n" + json.dumps(dict(variant.config), ensure_ascii=False)[:6000],
+                "--- code\n"
+                + (
+                    "\n".join(
+                        f"- {c.get('path')} at {str(c.get('commit'))[:12]}"
+                        for c in variant.code_refs
+                    )
+                    or "none"
+                ),
+                "--- runs\n" + ("\n".join(f"- run:{r.experiment_id}" for r in runs) or "none"),
+            ]
+        )

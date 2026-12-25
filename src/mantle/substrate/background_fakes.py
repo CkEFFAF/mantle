@@ -14,6 +14,7 @@ from .background_protocol import (
     BackgroundMissing,
     Ending,
     StoppedBy,
+    Tracking,
 )
 from .protocol import UnitOfWork
 
@@ -82,6 +83,43 @@ class InMemoryBackgroundStore:
         )
         self.rows[ctx.user_id, command_id] = over
         return over
+
+    async def track(
+        self, ctx: TenantContext, command_id: UUID, tracking: Tracking
+    ) -> BackgroundCommand | None:
+        found = self.rows.get((ctx.user_id, command_id))
+        if found is None:
+            return None
+        saved = replace(
+            found,
+            variant_id=tracking.variant_id or found.variant_id,
+            run_id=tracking.run_id or found.run_id,
+            log_path=tracking.log_path or found.log_path,
+            epochs=tracking.epochs or found.epochs,
+        )
+        self.rows[ctx.user_id, command_id] = saved
+        return saved
+
+    async def reached(
+        self, ctx: TenantContext, command_id: UUID, epoch: int, epochs: int | None, now: datetime
+    ) -> bool:
+        found = self.rows.get((ctx.user_id, command_id))
+        if (
+            found is None
+            or found.status != "running"
+            or (found.epoch is not None and found.epoch >= epoch)
+        ):
+            return False
+        first = found.first_epoch is None
+        self.rows[ctx.user_id, command_id] = replace(
+            found,
+            epoch=epoch,
+            epochs=epochs or found.epochs,
+            epoch_at=now,
+            first_epoch=epoch if first else found.first_epoch,
+            first_epoch_at=now if first else found.first_epoch_at,
+        )
+        return True
 
     async def tell(
         self,

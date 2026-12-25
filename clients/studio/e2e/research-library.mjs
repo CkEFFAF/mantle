@@ -110,7 +110,7 @@ const setup = `
   void liveQueueLoad(hub)
 `
 // The view is a module of its own; here it is installed from its source, without the network.
-const view = read('../src/library-view.js').replace('/*@MARKDOWN@*/',() => read('../src/markdown.js')).replace('export function','function') + `
+const view = read('../src/library-view.js').replace('/*@MARKDOWN@*/',() => read('../src/markdown.js')).replace('/*@DIFF@*/',() => read('../src/line-diff.js')).replace('export function','function') + `
   const learningResearchPath = '', researchProjects = new Map(), researchRevision = () => true, activateLearning = null
   let learningRuntime = null
   libraryLoad = () => { libraryView ??= mountLibrary({API,LIVE,S,libraryChip,libraryTitle,esc,ic,hlq,uiState,toast,researchId,researchRevision,liveResearchScope,

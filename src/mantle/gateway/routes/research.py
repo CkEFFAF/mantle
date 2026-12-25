@@ -27,12 +27,19 @@ from mantle.substrate.research_protocol import (
     Link,
     Repo,
     ResearchConflict,
+    ResearchInUse,
     ResearchNotFound,
     Variant,
     VariantStatus,
 )
 
-from ..authentication import CurrentPrincipal, authorize_scope, identity_database, require_grant
+from ..authentication import (
+    BrowserPrincipal,
+    CurrentPrincipal,
+    authorize_scope,
+    identity_database,
+    require_grant,
+)
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -244,6 +251,13 @@ def _fail(error: Exception) -> NoReturn:
             status_code=409,
             details={"current_version": error.current},
         ) from None
+    if isinstance(error, ResearchInUse):
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT,
+            "Something still depends on it",
+            status_code=409,
+            details={"reason": str(error)},
+        ) from None
     if isinstance(error, InvalidResearch):
         raise MantleError(
             ErrorCode.VALIDATION_FAILED, f"Invalid {error}", status_code=422
@@ -251,7 +265,7 @@ def _fail(error: Exception) -> NoReturn:
     raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404) from None
 
 
-_HANDLED = (ResearchNotFound, ResearchConflict, InvalidResearch)
+_HANDLED = (ResearchNotFound, ResearchConflict, ResearchInUse, InvalidResearch)
 
 
 async def archive(request: Request) -> Archive:
@@ -406,6 +420,21 @@ async def update_idea(
     return _idea(Tree(saved, variants))
 
 
+@router.delete("/ideas/{idea_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
+async def delete_idea(
+    idea_id: UUID,
+    principal: BrowserPrincipal,
+    service: Service,
+    version: Annotated[int, Query(ge=1, le=2_147_483_647)],
+) -> Response:
+    """With its variants and notes. The runs stay. Only you can do this, not a bot."""
+    try:
+        await service.store.delete_idea(principal.tenant(), idea_id, version)
+    except _HANDLED as error:
+        _fail(error)
+    return Response(status_code=204)
+
+
 @router.post("/variants", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def create_variant(body: VariantBody, principal: SdkWriter, service: Service) -> VariantReply:
     try:
@@ -472,6 +501,21 @@ async def update_variant(
     except _HANDLED as error:
         _fail(error)
     return _variant(saved)
+
+
+@router.delete("/variants/{variant_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
+async def delete_variant(
+    variant_id: UUID,
+    principal: BrowserPrincipal,
+    service: Service,
+    version: Annotated[int, Query(ge=1, le=2_147_483_647)],
+) -> Response:
+    """Its runs stay without a record. Variants derived from it stay too."""
+    try:
+        await service.store.delete_variant(principal.tenant(), variant_id, version)
+    except _HANDLED as error:
+        _fail(error)
+    return Response(status_code=204)
 
 
 @router.get("/resolve", openapi_extra=_READ, responses=_ERRORS)

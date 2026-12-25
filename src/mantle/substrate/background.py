@@ -16,6 +16,7 @@ from .background_protocol import (
     BackgroundMissing,
     Ending,
     StoppedBy,
+    Tracking,
 )
 from .database import Database
 from .protocol import UnitOfWork
@@ -23,14 +24,15 @@ from .registry import tenant_query
 
 _COLUMNS = (
     "id,device_id,bot_id,task_id,conversation_id,scope_id,label,command,cwd,started_at,admin,"
-    "expected_s,status,exit_code,stopped_by,log_tail,ended_at,checked_at,told_at,wake_task_id"
+    "expected_s,status,exit_code,stopped_by,log_tail,ended_at,checked_at,told_at,wake_task_id,"
+    "variant_id,run_id,log_path,epoch,epochs,epoch_at,first_epoch,first_epoch_at"
 )
 _FROM = "SELECT " + _COLUMNS + " FROM public.background_commands WHERE owner_id=$1"
 _START = """
     INSERT INTO public.background_commands
         (owner_kind,owner_id,id,device_id,bot_id,task_id,conversation_id,scope_id,label,command,cwd,
-         started_at,admin,expected_s)
-    VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+         started_at,admin,expected_s,variant_id,run_id,log_path,epochs)
+    VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
 """
 _ABANDON = "DELETE FROM public.background_commands WHERE owner_id=$1 AND id=$2 AND status='running'"
 _GET = _FROM + " AND id=$2"
@@ -47,6 +49,21 @@ _FINISH = (
     "UPDATE public.background_commands SET status=$3,exit_code=$4,log_tail=$5,ended_at=$6"
     " WHERE owner_id=$1 AND id=$2 AND status='running' RETURNING " + _COLUMNS
 )
+# The run in the archive follows its experiment (Runs.reconcile), and so does the variant.
+_END_RUN = """
+    UPDATE public.experiments SET status=$3,finished_at=$4,updated_at=$4
+    WHERE owner_id=$1 AND id=$2 AND status='running'
+"""
+_TRACK = (
+    "UPDATE public.background_commands SET variant_id=COALESCE($3,variant_id),"
+    "run_id=COALESCE($4,run_id),log_path=COALESCE($5,log_path),epochs=COALESCE($6,epochs)"
+    " WHERE owner_id=$1 AND id=$2 RETURNING " + _COLUMNS
+)
+_REACHED = """
+    UPDATE public.background_commands SET epoch=$3,epochs=COALESCE($4,epochs),epoch_at=$5,
+        first_epoch=COALESCE(first_epoch,$3),first_epoch_at=COALESCE(first_epoch_at,$5)
+    WHERE owner_id=$1 AND id=$2 AND status='running' AND (epoch IS NULL OR epoch<$3) RETURNING id
+"""
 _TELL = """
     UPDATE public.background_commands SET told_at=$3,wake_task_id=$4
     WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND ended_at IS NOT NULL AND told_at IS NULL
@@ -61,6 +78,7 @@ _WAKES = """
     WHERE owner_id=$1 AND bot_id=$2 AND told_at>$3 AND wake_task_id IS NOT NULL
 """
 _MAX_ROWS = 100 + RECENT
+_RUN_STATUS = {"done": "finished", "failed": "failed", "stopped": "failed", "lost": "crashed"}
 
 
 def _row(record: asyncpg.Record) -> BackgroundCommand:
@@ -108,6 +126,10 @@ class PostgresBackgroundStore:
                     c.started_at,
                     c.admin,
                     c.expected_s,
+                    c.variant_id,
+                    c.run_id,
+                    c.log_path,
+                    c.epochs,
                 )
         except asyncpg.ForeignKeyViolationError:
             raise BackgroundMissing from None
@@ -160,7 +182,30 @@ class PostgresBackgroundStore:
             row = await conn.fetchrow(
                 _FINISH, ctx.user_id, command_id, ending.status, ending.exit_code, tail, now
             )
+            if row is not None and row["run_id"] is not None:
+                await conn.execute(
+                    _END_RUN, ctx.user_id, row["run_id"], _RUN_STATUS[ending.status], now
+                )
         return None if row is None else _row(row)
+
+    @tenant_query
+    async def track(
+        self, ctx: TenantContext, command_id: UUID, tracking: Tracking
+    ) -> BackgroundCommand | None:
+        t = tracking
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(
+                _TRACK, ctx.user_id, command_id, t.variant_id, t.run_id, t.log_path, t.epochs
+            )
+        return None if row is None else _row(row)
+
+    @tenant_query
+    async def reached(
+        self, ctx: TenantContext, command_id: UUID, epoch: int, epochs: int | None, now: datetime
+    ) -> bool:
+        async with self._db.tenant_transaction(ctx) as conn:
+            found = await conn.fetchval(_REACHED, ctx.user_id, command_id, epoch, epochs, now)
+        return found is not None
 
     @tenant_query
     async def tell(

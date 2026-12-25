@@ -67,10 +67,33 @@ try {
   await page.goto(origin+'/',{waitUntil:'networkidle'})
 
   // In the chat: what runs, where and since when. The bot itself is free.
-  const row=page.locator('#askWork [data-job]'), win=page.locator('#mjob')
+  const row=page.locator('#askJobs [data-job]'), win=page.locator('#mjob')
   await row.waitFor()
   assert.match(await row.innerText(),/v3 推理 <img src=x>[\s\S]*SSG3090 后台[\s\S]*日志[\s\S]*停止/)
+  // Apart from what the bot is doing now, so talking to it does not look like talking into the training.
+  assert.equal(await page.locator('#askWork:visible').count(),0)
   await shot('chat')
+
+  // Trainings say which epoch they are at. Several take one line until opened.
+  jobs.push(job(403,{label:'降低学习率',epoch:82,epochs:100,variant_id:id(700)}),job(404,{label:'预训练复现',epoch:7,epochs:null}))
+  const fold=page.locator('#askJobs [data-jobs-fold]')
+  await fold.waitFor({timeout:12000})
+  assert.match(await fold.innerText(),/后台 3 个[\s\S]*降低学习率 82\/100 · 预训练复现 7/)
+  assert.equal(await row.count(),0)
+  await shot('folded')
+  await fold.click()
+  assert.equal(await row.count(),3)
+  assert.match(await row.nth(1).innerText(),/第 82\/100 轮/)
+  assert.equal(await fold.getAttribute('aria-expanded'),'true')
+  await shot('open')
+  await refresh()
+  await page.locator('[data-live-queue]').getByText('第 82/100 轮').waitFor()
+  assert.equal(await page.locator('[data-live-queue] [data-research-variant]').count(),1)
+  assert.equal(await page.locator('[data-live-queue] [data-hand^="job:"]').count(),2)
+  await shot('lanes')
+  jobs.splice(1)
+  await fold.waitFor({state:'detached',timeout:12000})
+  await refresh(); await page.locator('[data-live-queue] [data-research-variant]').waitFor({state:'detached'})
 
   // Its own window, with the log as text; it can be moved and closes with Escape.
   await row.getByRole('button',{name:'日志'}).click()
@@ -98,7 +121,7 @@ try {
   await panel.locator('[data-job-stop]').click()
   await panel.getByText(/已停止（你停的）/).waitFor()
   assert.deepEqual(writes,['stop'])
-  await page.locator('#askWork [data-job]',{hasText:'正在叫醒 实验员'}).waitFor()
+  await page.locator('#askJobs [data-job]',{hasText:'正在叫醒 实验员'}).waitFor()
 
   // Missing rights come up by themselves, like on a phone.
   const pop=page.locator('#mperm')

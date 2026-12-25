@@ -41,7 +41,7 @@ const PLACES = '#main,#abody,#askTray,#mdet,#phpage,.fwin,.refw,.lmodal,dialog',
 
 export function mountRefs(h) {
   const { S, LIVE, API, P, esc, ic, uiState, toast } = h;
-  const mathReady = () => { for (const w of wins) draw(w) }, chip = () => '';
+  const mathReady = () => { for (const w of wins) draw(w); hand?.redraw() }, chip = () => '';
 /*@MARKDOWN@*/
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(CSS);
@@ -342,16 +342,19 @@ export function mountRefs(h) {
   }, true);
   document.addEventListener('focusout', e => { if (pick?.el === e.target) drop() });
 
+/*@HAND@*/
   /* ---- keep up with what the views draw ---- */
   let citing = null;
   function look(root) {
     if (root.nodeType !== 1 || !root.isConnected) return;
+    hand.look(root); // Markdown is laid out first, while its references are still plain text.
     scan(root);
     if (root.matches('[data-refs-of]')) fill(root);
     root.querySelectorAll('[data-refs-of]').forEach(fill);
     const paper = root.matches('[data-cites]') ? root : root.querySelector('[data-cites]') || root.closest('[data-cites]');
     if (paper && !root.closest('.refcite')) { clearTimeout(citing); citing = setTimeout(() => cite(paper), 60) }
   }
+  const hand = mountHand();
   new MutationObserver(all => { for (const m of all) for (const n of m.addedNodes) if (n.nodeType === 1) look(n); else if (n.nodeType === 3 && /\[[[^]/.test(n.data) && n.parentElement?.closest(PLACES)) scan(n.parentElement) })
     .observe(document.body, { childList: true, subtree: true });
   look(document.body);
