@@ -52,6 +52,7 @@ try {
       return route.fulfill({json:url.searchParams.has('scope')?[...jobs,over]:jobs.filter(j=>j.status==='running'||j.waking)})
     }
     if (path===`/v1/background/${id(401)}/log`) return route.fulfill({json:{text:'step 1\nstep 2 <b>x</b>\n',live,status:jobs[0].status}})
+    if (path===`/v1/background/${id(403)}/log`) return route.fulfill({json:{text:'Epoch 82/100\n',live:true,status:'running'}})
     if (path===`/v1/background/${id(401)}/stop`) { writes.push('stop')
       Object.assign(jobs[0],{status:'stopped',stopped_by:'user',ended_at:new Date().toISOString(),waking:true}); return route.fulfill({json:jobs[0]}) }
     if (path==='/v1/approvals') return route.fulfill({json:approvals})
