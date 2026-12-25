@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,6 +20,7 @@ from mantle.gateway.app import create_app
 from mantle.gateway.fakes import FakeReadiness
 from mantle.gateway.routes import learning_visuals
 from mantle.learning import visual_checker as checker
+from mantle.learning.visual_checker import draw_stills
 from mantle.learning.visuals import Visuals, check_visual
 from mantle.substrate.learning_fakes import InMemoryLearningStore
 from mantle.substrate.learning_protocol import (
@@ -303,3 +305,15 @@ async def test_browser_submission_issues_access_and_availability(service, monkey
         saved = await client.post(url, json={**body, "spec": prompt})
         assert saved.status_code == 201
         assert saved.json()["warnings"][0]["code"] == "needs_generation"
+
+
+async def test_every_step_becomes_a_picture_and_a_broken_visual_gives_none() -> None:
+    guide = Path(__file__).parents[2] / "packages/mantle-visuals/skill/BOT.md"
+    example = re.findall(r"```json\n([\s\S]*?)\n```", guide.read_text(encoding="utf-8"))[0]
+    spec = json.loads(example)["spec"]
+    pictures, broken = await draw_stills([spec, {"steps": 3}])
+    assert len(pictures) == len(spec["steps"]) and broken == []
+    assert all(x.startswith("<svg ") and x.endswith("</svg>") for x in pictures)
+    assert len(set(pictures)) == len(pictures)
+    assert await draw_stills([spec]) == [pictures]
+    assert await draw_stills([]) == []

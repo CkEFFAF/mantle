@@ -9,13 +9,21 @@ async function run() {
   let input = "";
   process.stdin.setEncoding("utf8");
   for await (const chunk of process.stdin) input += chunk;
-  const [renderer, checker, payload] = JSON.parse(input);
+  const [renderer, checker, payload, frames] = JSON.parse(input);
   const context = createContext(Object.create(null), {codeGeneration: {strings: false, wasm: false}});
   // Only a primitive crosses into the realm. No host functions, loader or objects.
   context.payload = payload;
   const visuals = new SourceTextModule(renderer, {context});
   const checks = new SourceTextModule(checker, {context});
-  const main = new SourceTextModule(String.raw`
+  // For the public page: one still picture per step, of specs that were checked when they were saved.
+  const stills = String.raw`
+    import {render} from "./visuals.js";
+    export const report = JSON.stringify(JSON.parse(payload).map(spec => {
+      try { return spec.steps.map((_, step) => render(spec, {step, skin: "studio", reduced: true}).svg); }
+      catch { return []; }
+    }));
+  `;
+  const main = new SourceTextModule(frames ? stills : String.raw`
     import {check} from "./check.js";
     import {render} from "./visuals.js";
     if (["process", "require", "fetch", "WebSocket", "XMLHttpRequest", "Deno", "Bun"]

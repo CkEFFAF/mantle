@@ -1,5 +1,6 @@
 """Learning plans led by a bot: ask for one, read it, use it (0020)."""
 
+from contextlib import suppress
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
@@ -17,7 +18,7 @@ from mantle.learning.workshop import OPEN
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.duties_protocol import DutyConflict, DutyTask
 from mantle.substrate.learning_content_protocol import Depth, Goal
-from mantle.substrate.learning_protocol import LearningNotFound
+from mantle.substrate.learning_protocol import LearningNotFound, SpaceInUse
 
 from ..authentication import BrowserPrincipal
 from ..duty_acp import WEB_FEATURE
@@ -184,9 +185,12 @@ async def open_plans(
     response.headers["Cache-Control"] = "no-store"
     api = await services(request)
     found: list[PlanLine] = []
+    there = {space.id for space in await api.learning.library.web.spaces(principal.tenant())}
     spaces: set[UUID] = set()
     for task in await api.tasks.recent(principal.tenant(), PLAN):
         plan = _reply(task)
+        if plan.space_id not in there:
+            continue  # Its space was deleted, so there is nowhere left to use it.
         newer = plan.space_id in spaces
         spaces.add(plan.space_id)
         if (
@@ -202,12 +206,22 @@ async def open_plans(
 
 @router.delete("/{task_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
 async def drop_plan(task_id: UUID, request: Request, principal: BrowserPrincipal) -> Response:
-    """Stop a plan that is being made, or put away one that is not wanted. Safe to repeat."""
+    """Stop a plan that is being made, or put away one that is not wanted. Safe to repeat.
+
+    A space that was opened for this plan and never got anything goes with it.
+    """
     ctx = principal.tenant()
     api = await services(request)
     with _errors():
-        await _plan(api, ctx, task_id)
+        plan = _reply(await _plan(api, ctx, task_id))
         await api.tasks.dismiss(ctx, task_id, api.clock.now())
+        web = api.learning.library.web
+        latest = await api.tasks.latest(ctx, PLAN, {"space_id": str(plan.space_id)})
+        if latest is not None and latest.id == task_id:
+            for space in await web.spaces(ctx):
+                if space.id == plan.space_id and space.title == plan.topic:
+                    with suppress(SpaceInUse, LearningNotFound):
+                        await web.delete_space(ctx, space.id, only_empty=True)
     return Response(status_code=204)
 
 

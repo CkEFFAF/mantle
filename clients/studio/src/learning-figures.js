@@ -11,6 +11,9 @@
 .bcode pre{margin:0;padding:12px 14px;border-radius:0;overflow-x:auto;font:13px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace;tab-size:2}.bcode pre code{padding:0;background:none;color:inherit;font:inherit}
 .bfigd{margin:18px 0}iframe[data-live-visual]:fullscreen{background:var(--bg)}.bfigb{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 2px 0;font-size:13px;color:var(--muted)}.bfigb span{flex:1;min-width:160px}
 .bfigwait{display:flex;gap:12px;align-items:center;margin:18px 0;padding:16px;border:1px dashed var(--line);border-radius:12px;color:var(--muted);font-size:14px;line-height:1.6}.bfigwait b{display:block;color:var(--fg)}
+.km2h>div:first-child{display:flex;align-items:center;gap:4px}.km2h>div:first-child .iconbtn{order:1;font-size:18px;color:var(--muted)}
+/* 公开站预览里的图解 */
+.sitefig{margin:14px 0}.sitefig figcaption{font-weight:600}.sitefig ol{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr))}.sitefig img{display:block;width:100%;border:1px solid var(--line);border-radius:10px;background:#fff}.sitefig span{display:block;margin-top:4px;font-size:12.5px;line-height:1.5}
 /* 收纳：进行中的方案、每本书的操作、已删除 */
 .tlmore{position:absolute;right:6px;top:10px;font-size:18px;line-height:1;color:var(--muted)}.tli>.tlc{padding-right:46px}.tli.gone .cover{filter:grayscale(1);opacity:.6}.tli.gone .tlh{color:var(--muted)}.btn.danger{color:var(--rose)}
 .shplans{list-style:none;margin:10px 0 14px;padding:0;display:grid;gap:8px}.shplans li{display:flex;align-items:center;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}.shplans li.ready{border-color:var(--accent)}

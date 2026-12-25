@@ -4753,6 +4753,8 @@ export interface paths {
         /**
          * Drop Plan
          * @description Stop a plan that is being made, or put away one that is not wanted. Safe to repeat.
+         *
+         *     A space that was opened for this plan and never got anything goes with it.
          */
         delete: operations["drop_plan_v1_learning_plans__task_id__delete"];
         options?: never;
@@ -19557,6 +19559,11 @@ export interface components {
         /** PublishBody */
         PublishBody: {
             /**
+             * Figures
+             * @default false
+             */
+            figures: boolean;
+            /**
              * Keep Unsourced
              * @default false
              * @constant
@@ -20531,6 +20538,11 @@ export interface components {
         };
         /** ReviewedBody */
         ReviewedBody: {
+            /**
+             * Figures
+             * @default false
+             */
+            figures: boolean;
             /** @default none */
             map: components["schemas"]["MapMode"];
             /**
@@ -46233,6 +46245,7 @@ export interface operations {
         parameters: {
             query?: {
                 notes?: boolean;
+                figures?: boolean;
                 map?: components["schemas"]["MapMode"];
             };
             header?: never;

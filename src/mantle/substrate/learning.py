@@ -27,6 +27,7 @@ from .learning_protocol import (
     Source,
     SourceStatus,
     Space,
+    SpaceInUse,
     check_link,
     check_node,
     check_settings,
@@ -52,6 +53,18 @@ _SPACE_SET = (
 )
 _SPACE_VERSION = "SELECT version FROM public.learn_spaces WHERE owner_id=$1 AND id=$2"
 _SPACE_NODES = "SELECT node_id FROM public.learn_memberships WHERE owner_id=$1 AND space_id=$2"
+_SPACE_LOCK = "SELECT 1 FROM public.learn_spaces WHERE owner_id=$1 AND id=$2 FOR UPDATE"
+_SPACE_BOOKS = (
+    "SELECT EXISTS(SELECT 1 FROM public.learn_books"
+    " WHERE owner_id=$1 AND space_id=$2 AND status<>'archived')"
+)
+_SPACE_USED = (
+    "SELECT EXISTS(SELECT 1 FROM public.learn_books WHERE owner_id=$1 AND space_id=$2)"
+    " OR EXISTS(SELECT 1 FROM public.learn_memberships WHERE owner_id=$1 AND space_id=$2)"
+    " OR EXISTS(SELECT 1 FROM public.learn_notes WHERE owner_id=$1 AND space_id=$2)"
+    " OR EXISTS(SELECT 1 FROM public.learn_visuals WHERE owner_id=$1 AND space_id=$2)"
+    " OR EXISTS(SELECT 1 FROM public.learn_sources WHERE owner_id=$1 AND space_id=$2)"
+)
 _SPACE_DEL = "DELETE FROM public.learn_spaces WHERE owner_id=$1 AND id=$2 RETURNING id"
 
 _NODE = "id,label,sense,gist,aliases,known_state,version,created_at"
@@ -347,9 +360,17 @@ class PostgresLearningStore:
         return _space(row)
 
     @tenant_query
-    async def delete_space(self, ctx: TenantContext, space_id: UUID) -> None:
+    async def delete_space(
+        self, ctx: TenantContext, space_id: UUID, *, only_empty: bool = False
+    ) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
             await lock_graph(conn, ctx.user_id)
+            # Nothing can join the space between the look and the deletion.
+            if await conn.fetchval(_SPACE_LOCK, ctx.user_id, space_id) is None:
+                raise LearningNotFound
+            used = _SPACE_USED if only_empty else _SPACE_BOOKS
+            if await conn.fetchval(used, ctx.user_id, space_id):
+                raise SpaceInUse
             touched = [r["node_id"] for r in await conn.fetch(_SPACE_NODES, ctx.user_id, space_id)]
             if await conn.fetchval(_SPACE_DEL, ctx.user_id, space_id) is None:
                 raise LearningNotFound

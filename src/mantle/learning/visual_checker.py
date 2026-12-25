@@ -16,6 +16,7 @@ from mantle.substrate.learning_protocol import InvalidLearning
 
 _SLOTS = asyncio.Semaphore(2)
 _DEADLINE = 4.0
+_STILLS_LIMIT = 8_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,7 +57,7 @@ def _sources() -> tuple[str, str, str]:
     )
 
 
-async def _run(payload: str) -> bytes:
+async def _run(payload: str, *, frames: bool = False) -> bytes:
     worker, renderer, checker = _sources()
     node = shutil.which("node")
     if not node:
@@ -80,7 +81,7 @@ async def _run(payload: str) -> bytes:
         env=env,
     )
     try:
-        data = json.dumps([renderer, checker, payload], ensure_ascii=False).encode()
+        data = json.dumps([renderer, checker, payload, frames], ensure_ascii=False).encode()
         output, _ = await process.communicate(data)
     finally:
         if process.returncode is None:
@@ -89,7 +90,7 @@ async def _run(payload: str) -> bytes:
             except ProcessLookupError:
                 pass
             await process.wait()
-    if process.returncode or len(output) > 32768:
+    if process.returncode or len(output) > (_STILLS_LIMIT if frames else 32768):
         raise CheckerUnavailable
     return output
 
@@ -195,3 +196,29 @@ async def check_frames(spec: JsonObject, explanation: JsonObject) -> tuple[Issue
     if any(issue.level == "error" for issue in issues):
         raise InvalidVisual(issues, ids)
     return issues
+
+
+async def draw_stills(specs: list[JsonObject]) -> list[list[str]]:
+    """Every step of approved visuals as an SVG document. For pages without scripts.
+
+    One that no longer draws gives no steps.
+    """
+    if not specs:
+        return []
+    try:
+        async with asyncio.timeout(_DEADLINE), _SLOTS:
+            payload = json.dumps(specs, ensure_ascii=False, allow_nan=False)
+            drawn = json.loads(await _run(payload, frames=True))
+    except (TimeoutError, OSError, TypeError, ValueError, RecursionError):
+        raise CheckerUnavailable from None
+    if (
+        not isinstance(drawn, list)
+        or len(drawn) != len(specs)
+        or not all(
+            isinstance(steps, list)
+            and all(isinstance(svg, str) and svg.startswith("<svg ") for svg in steps)
+            for steps in drawn
+        )
+    ):
+        raise CheckerUnavailable
+    return drawn

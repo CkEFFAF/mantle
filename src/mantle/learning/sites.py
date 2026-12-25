@@ -4,9 +4,10 @@ import hashlib
 import hmac
 import json
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -16,8 +17,11 @@ from mantle.core.tenancy import TenantContext
 from mantle.substrate.learning_content_protocol import Book, ContentStore
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningStore
 from mantle.substrate.learning_sites_protocol import Site, SiteStore
+from mantle.substrate.learning_visuals_protocol import Visual, VisualStore
 
 type MapMode = Literal["none", "partial", "all"]
+_STEPS_LIMIT = 600_000
+"""Beyond this the figures of a book keep only their last step, which shows the whole."""
 MANIFEST_LIMIT = 1_000_000
 """Just under the 1 MiB the table accepts (0064)."""
 
@@ -28,6 +32,15 @@ class Extras:
 
     notes: bool = False
     map: MapMode = "none"
+    figures: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Pictures:
+    """Where approved visuals are read from, and how each step becomes a still picture."""
+
+    visuals: VisualStore
+    draw: Callable[[list[JsonObject]], Awaitable[list[list[str]]]]
 
 
 _TERM = re.compile(r"\[\[[^\[\]\|]+\|([^\[\]]*)\]\]")
@@ -46,7 +59,7 @@ def _public_block(raw: JsonObject) -> JsonObject | None:
         for s in block["s"]:
             cite = s.get("cite") or {}
             # No public citation URL or per-supplement consent is stored yet.
-            if cite.get("kind") not in ("link", "chapter", "calc", "visual"):
+            if cite.get("kind") not in ("link", "chapter", "calc", "visual", "reason"):
                 continue
             out: JsonObject = {"text": _plain(s["text"])}
             if cite.get("kind") == "calc":
@@ -129,18 +142,50 @@ async def _public_map(
     }
 
 
+type _Figures = list[tuple[JsonObject, Visual, str]]
+
+
+async def _public_figures(pictures: Pictures, wanted: _Figures) -> None:
+    """Fill the placeholders with pictures and their one-line captions. Never ids or specs."""
+    drawn = await pictures.draw([visual.spec for _, visual, _ in wanted])
+    whole = sum(len(svg.encode()) for steps in drawn for svg in steps) <= _STEPS_LIMIT
+    for at, ((block, visual, caption), pages) in enumerate(zip(wanted, drawn, strict=True)):
+        if not pages:
+            continue
+        says: Any = visual.spec["steps"]
+        steps: list[JsonValue] = [
+            {"svg": svg, "say": _plain(str(step.get("say") or ""))}
+            for svg, step in zip(pages, says, strict=True)
+        ]
+        block.update(
+            {
+                "n": at + 1,
+                "title": _plain(caption or visual.title),
+                "steps": steps if whole else steps[-1:],
+            }
+        )
+
+
 async def build_manifest(
     content: ContentStore,
     ctx: TenantContext,
     book_id: UUID,
     extras: Extras = Extras(),
     web: LearningStore | None = None,
+    pictures: Pictures | None = None,
 ) -> JsonObject:
     book = await content.get_book(ctx, book_id)
     if book.status == "archived":
         raise InvalidLearning("archived")
     chapters: list[JsonValue] = []
     covered: set[UUID] = set()
+    approved: dict[str, Visual] = {}
+    if extras.figures:
+        if pictures is None:
+            raise ValueError("Figures need the visual store")
+        for visual in await pictures.visuals.visuals(ctx, book.space_id, status="approved"):
+            approved[visual.key] = approved[str(visual.id)] = visual
+    figures: _Figures = []
     for chapter in await content.chapters(ctx, book_id):
         if chapter.status != "final":
             continue
@@ -156,14 +201,25 @@ async def build_manifest(
                 or ref.get("revision") != section.revision
             ):
                 raise LearningConflict(chapter.version)
-            blocks = [_public_block(x) for x in section.blocks]
-            sections.append(
-                {"title": _plain(section.title), "blocks": [b for b in blocks if b is not None]}
-            )
+            blocks: list[JsonValue] = []
+            for raw in section.blocks:
+                shown = _public_block(raw)
+                if raw["t"] == "fig" and (found := approved.get(str(raw.get("visual_id")))):
+                    shown = {"t": "fig"}
+                    figures.append((shown, found, str(raw.get("caption") or "")))
+                if shown is not None:
+                    blocks.append(shown)
+            sections.append({"title": _plain(section.title), "blocks": blocks})
         covered.update(chapter.node_ids)
         chapters.append({"title": _plain(chapter.title), "sections": sections})
     if not chapters:
         raise InvalidLearning("final_chapters")
+    if figures and pictures is not None:
+        await _public_figures(pictures, figures)
+        drawn = {id(block) for block, _, _ in figures if "steps" in block}
+        for chapter_out in chapters:
+            for part in cast(Any, chapter_out)["sections"]:
+                part["blocks"] = [b for b in part["blocks"] if b["t"] != "fig" or id(b) in drawn]
     manifest: JsonObject = {
         "title": _plain(book.title),
         "desc": _plain(book.desc),
@@ -196,8 +252,9 @@ async def preview(
     book_id: UUID,
     extras: Extras = Extras(),
     web: LearningStore | None = None,
+    pictures: Pictures | None = None,
 ) -> Preview:
-    manifest = await build_manifest(content, ctx, book_id, extras, web)
+    manifest = await build_manifest(content, ctx, book_id, extras, web, pictures)
     count, previous = await sites.publication(ctx, book_id)
     data = json.dumps(
         [str(book_id), previous, count, manifest],
@@ -215,9 +272,10 @@ async def reviewed(
     preview_digest: str,
     extras: Extras = Extras(),
     web: LearningStore | None = None,
+    pictures: Pictures | None = None,
 ) -> Preview:
     """The content as it is now, only if it is still what the owner saw."""
-    current = await preview(content, sites, ctx, book_id, extras, web)
+    current = await preview(content, sites, ctx, book_id, extras, web, pictures)
     if not hmac.compare_digest(current.digest, preview_digest):
         raise LearningConflict(1)
     return current
@@ -234,8 +292,9 @@ async def publish(
     preview_digest: str,
     extras: Extras = Extras(),
     web: LearningStore | None = None,
+    pictures: Pictures | None = None,
 ) -> Site:
-    seen = await reviewed(content, sites, ctx, book_id, preview_digest, extras, web)
+    seen = await reviewed(content, sites, ctx, book_id, preview_digest, extras, web, pictures)
     return await sites.publish(
         ctx,
         Site(site_id, book_id, slug_id.hex, seen.manifest, now),

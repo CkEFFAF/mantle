@@ -62,6 +62,36 @@ LIVE.bookMenu = id => {
   return [item('book', '去读', () => void openLiveBook(b)), item('wand', '生成工坊', () => { S.bk.job = b.id; S.ws = 'learning'; openPanel('forge'); render(); void dutyAction() }),
     item('pen', '改名', () => bookRename(b)), item('x', '删除', () => bookAway(b))];
 };
+// A learning space: its web of points, and the books in it. Points and materials outlive it.
+async function spaceChange(send) {
+  try { await send() }
+  catch (x) {
+    if (x.status === 409 && x.details?.reason === 'books') throw Error('里面还有没删除的书，请先在学习收纳里删除它们');
+    if (x.status !== 404) throw Error(x.status === 409 ? '它刚刚有变化，请刷新后再试' : '没有成功，请重试');
+  }
+  await Promise.all([liveLearning(), LIVE.plansChanged()]);
+  render();
+}
+function spaceRename(s) {
+  vModal('改名', `<input class="field" name="title" maxlength="80" required aria-label="名称" value="${esc(s.title)}">`, '保存', async form => {
+    const title = form.title.value.trim();
+    if (!title) throw Error('名称不能是空的');
+    if (title !== s.title) await spaceChange(() => API.req('PATCH', '/v1/learning/spaces/' + s.id, { version: s.version, title }));
+  }, 'space-rename');
+}
+function spaceErase(s) {
+  const here = DUTY.books.filter(b => b.space_id === s.id), gone = DUTY.gone.filter(b => b.space_id === s.id).length;
+  if (here.length) return vModal(`还不能删除「${s.title}」`, `<p style="margin:0">里面还有 ${here.length} 本书：${here.slice(0, 5).map(b => `《${esc(b.title)}》`).join('')}${here.length > 5 ? '等' : ''}。请先在学习收纳里删除它们。</p>`, '去学习收纳', async () => { openPanel('shelf'); render() }, 'space-erase');
+  vModal(`删除学习空间「${s.title}」？`, `<p style="margin:0">这个空间的笔记、图解${gone ? `，以及「已删除」里的 ${gone} 本书` : ''}会一起删掉，不能恢复。知识点、联系和导入的资料会保留。</p>`, '删除', async () => {
+    for (const p of DUTY.plans.filter(p => p.space_id === s.id)) await API.req('DELETE', '/v1/learning/plans/' + p.id).catch(() => null);
+    await spaceChange(() => API.req('DELETE', '/v1/learning/spaces/' + s.id));
+    toast('已删除');
+  }, 'space-erase');
+}
+LIVE.spaceMenu = id => {
+  const s = LEARN.spaces.find(x => x.id === id);
+  return s ? [{ icon: 'pen', name: '改名', run: () => spaceRename(s) }, { icon: 'x', name: '删除学习空间', run: () => spaceErase(s) }] : [];
+};
 LIVE.planMenu = id => {
   const p = DUTY.plans.find(x => x.id === id);
   return p ? [{ icon: 'right', name: '打开', run: () => planShow(id) }, { icon: 'x', name: PLAN_LIVE.has(p.status) ? '停止' : '不要了', run: () => void planDrop(id) }] : [];
@@ -88,10 +118,11 @@ setInterval(() => {
   plansAt = Date.now(); void LIVE.plansChanged();
 }, 1000);
 document.addEventListener('click', e => {
-  const at = LIVE.on && e.target.closest('[data-act="shMore"],[data-act="shBack"],[data-act="shErase"],[data-act="shPlan"],[data-act="shDrop"]');
+  const at = LIVE.on && e.target.closest('[data-act="spMore"],[data-act="shMore"],[data-act="shBack"],[data-act="shErase"],[data-act="shPlan"],[data-act="shDrop"]');
   if (!at) return;
   e.stopImmediatePropagation();
   const { act } = at.dataset, plan = at.closest('[data-plan]')?.dataset.plan, b = shelfBook(at.closest('[data-book]')?.dataset.book);
+  if (act === 'spMore') return void LIVE.drop(at, LIVE.spaceMenu(at.dataset.space), at.getBoundingClientRect());
   if (act === 'shPlan') return planShow(plan);
   if (act === 'shDrop') { at.disabled = true; return void planDrop(plan) }
   if (!b) return;

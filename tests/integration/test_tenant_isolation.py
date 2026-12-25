@@ -28,6 +28,7 @@ from mantle.substrate.actions import PostgresActionStore
 from mantle.substrate.agents import PostgresAgentStore
 from mantle.substrate.auth import PostgresTokenStore
 from mantle.substrate.automation_overview import PostgresAutomationOverviewStore
+from mantle.substrate.background import PostgresBackgroundStore
 from mantle.substrate.bot_connectors import PostgresBotConnectorStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.calendar_feeds import PostgresFeedStore
@@ -622,6 +623,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         for cls in scope_classes
         | {
             PostgresEventLog,
+            PostgresBackgroundStore,
             PostgresBotConnectorStore,
             PostgresConnectorStore,
             PostgresTokenStore,

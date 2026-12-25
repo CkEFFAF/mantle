@@ -11,7 +11,7 @@ const data = {
   '/v1/auth/session': { user_id: 'owner', csrf_token: 'fixture' }, '/v1/me': { username: 'fixture' }, '/v1/daily/calendar': { events: [], marks: [] },
   '/v1/bots': [{ id: 'codex', name: 'Codex', status: 'active', runtime: { kind: 'native' }, model_profiles: { chat: [{ model: 'local' }] } }],
   '/v1/workspaces/bootstrap': ['research', 'daily', 'learning'].map(key => ({ key, bot_ids: key === 'learning' ? ['codex'] : [], scope_id: key, hub_id: key })),
-  '/v1/duties': {}, '/v1/learning/spaces': [{ id: SPACE, title: 'MySQL', kind: 'interview' }],
+  '/v1/duties': {}, '/v1/learning/spaces': [{ id: SPACE, title: 'MySQL', kind: 'interview', version: 1 }],
   '/v1/learning/graph': { nodes: [], memberships: [], links: [], suggestions: [] },
 }
 let conflict = false
@@ -28,6 +28,9 @@ try {
     const file = path === '/' ? 'index.html' : path.startsWith('/studio/') ? path.slice(8) : ''
     if (file && existsSync(new URL(file, dist))) return route.fulfill({ body: readFileSync(new URL(file, dist)), contentType: file.endsWith('html') ? 'text/html; charset=utf-8' : file.endsWith('css') ? 'text/css' : 'application/javascript' })
     if (path === '/v1/learning/shelf') return route.fulfill({ json: shelf })
+    const sp = path.startsWith('/v1/learning/spaces/') && data['/v1/learning/spaces'][0]
+    if (sp && verb === 'PATCH') { const body = req.postDataJSON(); assert.equal(body.version, sp.version); sp.version++; sp.title = body.title; return route.fulfill({ json: sp }) }
+    if (sp && verb === 'DELETE') { assert.equal(path.split('/')[4], SPACE); data['/v1/learning/spaces'] = []; return route.fulfill({ status: 204 }) }
     const b = path.startsWith('/v1/learning/books/') && shelf.find(x => x.id === path.split('/')[4])
     if (b && verb !== 'GET') {
       const body = req.postDataJSON(); writes.push([verb, b.id, body])
@@ -88,6 +91,28 @@ try {
   await last.getByRole('button', { name: '彻底删除' }).click()
   await page.getByText('这里是空的').waitFor()
   assert.deepEqual(writes.at(-1).slice(0, 2), ['DELETE', id(10)])
+  // A learning space is renamed and deleted from its own menu, but not while a book is in it.
+  const more = page.locator('.km2h').getByRole('button', { name: /更多操作/ }), erase = page.locator('#space-erase')
+  await page.goto('about:blank'); await page.goto('https://mantle.invalid/#learning/kmap')
+  await more.click()
+  await page.getByRole('menuitem', { name: '删除学习空间' }).click()
+  assert.match(await erase.innerText(), /还有 1 本书：《Kafka 从零到懂》/)
+  await erase.getByRole('button', { name: '取消' }).click()
+  shelf.forEach(b => { b.status = 'archived' })
+  await page.goto('about:blank'); await page.goto('https://mantle.invalid/#learning/kmap')
+  await more.click()
+  await page.getByRole('menuitem', { name: '改名' }).click()
+  await page.locator('#space-rename').getByLabel('名称').fill('数据库 <b>')
+  await page.locator('#space-rename').getByRole('button', { name: '保存' }).click()
+  await page.locator('.km2t', { hasText: '数据库' }).waitFor()
+  await page.locator('.km2t').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '删除学习空间' }).click()
+  assert.match(await erase.innerText(), /「已删除」里的 1 本书[\s\S]*不能恢复[\s\S]*会保留/)
+  if (shots) await page.screenshot({ path: shots + '/space-erase.png' })
+  await erase.getByRole('button', { name: '删除', exact: true }).click()
+  await erase.waitFor({ state: 'detached' })
+  assert.equal(data['/v1/learning/spaces'].length, 0)
+  assert.equal(await more.count(), 0)
   await page.setViewportSize({ width: 390, height: 844 })
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   assert.deepEqual(errors, [])

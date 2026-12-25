@@ -20,6 +20,7 @@ from .learning_protocol import (
     Source,
     SourceStatus,
     Space,
+    SpaceInUse,
     check_link,
     check_node,
     check_settings,
@@ -68,9 +69,21 @@ class InMemoryLearningStore:
         self._spaces[key] = saved
         return saved
 
-    async def delete_space(self, ctx: TenantContext, space_id: UUID) -> None:
-        if self._spaces.pop((ctx.user_id, space_id), None) is None:
+    async def delete_space(
+        self, ctx: TenantContext, space_id: UUID, *, only_empty: bool = False
+    ) -> None:
+        # Books, notes and visuals live in other fakes, so only the web itself is seen here.
+        if (ctx.user_id, space_id) not in self._spaces:
             raise LearningNotFound
+        if only_empty and (
+            any(k[0] == ctx.user_id and k[1] == space_id for k in self._members)
+            or any(
+                owner == ctx.user_id and source.space_id == space_id
+                for (owner, _), source in self._sources.items()
+            )
+        ):
+            raise SpaceInUse
+        del self._spaces[(ctx.user_id, space_id)]
         for key in [k for k in self._members if k[0] == ctx.user_id and k[1] == space_id]:
             del self._members[key]
 

@@ -182,6 +182,10 @@ function build({ LIVE, API, esc, ic, toast }) {
     if (!stop) { toast('已放到一边'); return close() }
     const now = await API.get('/v1/learning/plans/' + id).catch(() => null);
     if (state !== mine) return;
+    // A space opened only for this went with it; asking again opens a new one.
+    const spaces = await API.get('/v1/learning/spaces').catch(() => null);
+    if (state !== mine) return;
+    if (spaces && !spaces.some(s => s.id === state.form.space_id)) { state.form.space_id = ''; state.spaces = spaces }
     // It may have finished just before it was stopped: then the result counts as not wanted.
     Object.assign(state, { busy: false, plan: now || { ...state.plan, status: 'cancelled' } }); draw();
   }

@@ -45,6 +45,10 @@ class LearningConflict(ValueError):
         self.current = current
 
 
+class SpaceInUse(ValueError):
+    """The space still holds something that must be dealt with first."""
+
+
 class InvalidLearning(ValueError):
     """A value is out of range; the message names the field."""
 
@@ -221,8 +225,14 @@ class LearningStore(Protocol):
         self, ctx: TenantContext, space: Space, now: datetime, *, expected: int | None = None
     ) -> Space: ...
 
-    async def delete_space(self, ctx: TenantContext, space_id: UUID) -> None:
-        """Removes the space and its memberships; the points and links stay in the web."""
+    async def delete_space(
+        self, ctx: TenantContext, space_id: UUID, *, only_empty: bool = False
+    ) -> None:
+        """Remove the space with its memberships, deleted books, notes and visuals.
+
+        Points, links and materials stay. A book that is not deleted yet refuses with
+        ``SpaceInUse``; with ``only_empty`` anything at all in the space does.
+        """
         ...
 
     async def nodes(

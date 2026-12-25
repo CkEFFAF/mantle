@@ -26206,6 +26206,11 @@
       "PublishBody": {
         "additionalProperties": false,
         "properties": {
+          "figures": {
+            "default": false,
+            "title": "Figures",
+            "type": "boolean"
+          },
           "keep_unsourced": {
             "const": false,
             "default": false,
@@ -28919,6 +28924,11 @@
       "ReviewedBody": {
         "additionalProperties": false,
         "properties": {
+          "figures": {
+            "default": false,
+            "title": "Figures",
+            "type": "boolean"
+          },
           "map": {
             "$ref": "#/components/schemas/MapMode",
             "default": "none"
@@ -70393,6 +70403,16 @@
           },
           {
             "in": "query",
+            "name": "figures",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Figures",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
             "name": "map",
             "required": false,
             "schema": {
@@ -74513,7 +74533,7 @@
     },
     "/v1/learning/plans/{task_id}": {
       "delete": {
-        "description": "Stop a plan that is being made, or put away one that is not wanted. Safe to repeat.",
+        "description": "Stop a plan that is being made, or put away one that is not wanted. Safe to repeat.\n\nA space that was opened for this plan and never got anything goes with it.",
         "operationId": "drop_plan_v1_learning_plans__task_id__delete",
         "parameters": [
           {

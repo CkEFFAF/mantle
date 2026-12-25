@@ -14,7 +14,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.gateway.routes.learning_site_html import public_page, static_site
 from mantle.learning.content import Library
-from mantle.learning.sites import Extras, build_manifest, preview, publish, reviewed
+from mantle.learning.sites import Extras, Pictures, build_manifest, preview, publish, reviewed
 from mantle.substrate.learning_content_fakes import InMemoryContentStore
 from mantle.substrate.learning_content_protocol import Book, Chapter, Note, Section
 from mantle.substrate.learning_fakes import InMemoryLearningStore
@@ -28,6 +28,8 @@ from mantle.substrate.learning_protocol import (
     Space,
 )
 from mantle.substrate.learning_sites_fakes import InMemorySiteStore
+from mantle.substrate.learning_visuals_fakes import InMemoryVisualStore
+from mantle.substrate.learning_visuals_protocol import Visual
 
 ME, THEM = TenantContext(UUID(int=6501)), TenantContext(UUID(int=6502))
 NOW = datetime(2026, 12, 20, 2, tzinfo=UTC)
@@ -406,3 +408,101 @@ async def test_exported_pages_link_only_to_each_other() -> None:
         for target in re.findall(r'(?:href|src)="([^"]*)"', page):
             assert target in files, name
     assert 'href="map.html"' in files["notes.html"]
+
+
+async def test_reasoning_is_published_and_a_sentence_without_a_source_is_not() -> None:
+    said = (
+        {
+            "t": "p",
+            "s": [
+                {"text": "那 12 放哪？", "cite": {"kind": "reason"}},
+                {"text": "没有出处", "cite": {"kind": "unsourced"}},
+            ],
+        },
+    )
+    content, _ = await world(said)
+    page = str(await build_manifest(content, ME, BOOK))
+    assert "那 12 放哪？" in page and "没有出处" not in page
+
+
+def _drawing(key: str, number: int, says: tuple[str, ...]) -> Visual:
+    spec: JsonObject = {"components": [{"private": "图纸"}], "steps": [{"say": x} for x in says]}
+    return Visual(UUID(int=number), SPACE, key, "页分裂", "flow", spec, {"what": "私人讲解"})
+
+
+async def _pictures(size: int = 0, broken: str = "") -> Pictures:
+    visuals = InMemoryVisualStore({(ME.user_id, SPACE)})
+    for key, number, says, status in (
+        ("fig-a", 100, ("先满了", TERM + "移过去<b>"), "approved"),
+        ("fig-b", 101, ("只有一步",), "approved"),
+        ("fig-c", 102, ("还是草稿",), "candidate"),
+    ):
+        made = await visuals.save_visual(ME, _drawing(key, number, says), NOW)
+        if status == "approved":
+            await visuals.save_visual(ME, replace(made, status="approved"), NOW, expected=1)
+
+    async def draw(specs: list[JsonObject]) -> list[list[str]]:
+        return [
+            []
+            if broken and broken in str(spec)
+            else [f"<svg {'x' * size}>{i}<script></svg>" for i, _ in enumerate(spec["steps"])]  # type: ignore[arg-type]
+            for spec in specs
+        ]
+
+    return Pictures(visuals, draw)
+
+
+FIGURES: tuple[JsonObject, ...] = (
+    {"t": "fig", "visual_id": "fig-a", "caption": "拆成两页", "idea": "私人要求"},
+    {"t": "fig", "visual_id": str(UUID(int=101)), "caption": ""},
+    {"t": "fig", "visual_id": "fig-c", "caption": "草稿", "idea": "x"},
+    {"t": "fig", "visual_id": "gone", "caption": "没有了"},
+    {"t": "sum", "text": "完"},
+)
+
+
+async def test_figures_are_added_only_when_chosen_and_only_approved_ones() -> None:
+    content, _ = await world(FIGURES)
+    pictures = await _pictures()
+    plain = await build_manifest(content, ME, BOOK, pictures=pictures)
+    assert '"fig"' not in str(plain).replace("'", '"')
+    chosen = await build_manifest(content, ME, BOOK, Extras(figures=True), None, pictures)
+    blocks = chosen["chapters"][0]["sections"][0]["blocks"]  # type: ignore[index,call-overload]
+    assert [b["t"] for b in blocks] == ["fig", "fig", "sum"]  # type: ignore[index,call-overload,union-attr]
+    assert blocks[0] == {  # type: ignore[index,call-overload]
+        "t": "fig",
+        "n": 1,
+        "title": "拆成两页",
+        "steps": [
+            {"svg": "<svg >0<script></svg>", "say": "先满了"},
+            {"svg": "<svg >1<script></svg>", "say": "索引移过去<b>"},
+        ],
+    }
+    assert "私人" not in str(chosen) and "图纸" not in str(chosen) and "草稿" not in str(chosen)
+    for page in (public_page(chosen, NOW), _export(chosen)):
+        # Pictures are inert data, the captions are text, and only several steps get buttons.
+        assert "<script" not in page and "移过去&lt;b&gt;" in page
+        assert (
+            page.count('type="radio"') == 2 and page.count('src="data:image/svg+xml;base64,') == 3
+        )
+        assert page.count(" checked>") == 1
+
+
+def _export(manifest: JsonObject) -> str:
+    with zipfile.ZipFile(io.BytesIO(static_site(manifest, NOW))) as archive:
+        page = archive.read("chapter-01.html").decode()
+    assert "img-src data:;" in page and "style=" not in page
+    return page
+
+
+async def test_many_figures_keep_their_last_step_and_a_broken_one_is_left_out() -> None:
+    content, _ = await world(FIGURES)
+    large = await build_manifest(
+        content, ME, BOOK, Extras(figures=True), None, await _pictures(size=250_000)
+    )
+    assert "先满了" not in str(large) and "索引移过去" in str(large)
+    pictures = await _pictures(broken="只有一步")
+    rest = await build_manifest(content, ME, BOOK, Extras(figures=True), None, pictures)
+    assert "拆成两页" in str(rest) and "页分裂" not in str(rest)
+    with pytest.raises(ValueError, match="visual store"):
+        await build_manifest(content, ME, BOOK, Extras(figures=True))

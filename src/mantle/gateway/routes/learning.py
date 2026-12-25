@@ -38,6 +38,7 @@ from mantle.substrate.learning_protocol import (
     Source,
     SourceKind,
     Space,
+    SpaceInUse,
     SpaceKind,
 )
 
@@ -333,6 +334,13 @@ async def update_space(
 async def delete_space(space_id: UUID, principal: BrowserPrincipal, service: Service) -> Response:
     try:
         await service.store.delete_space(principal.tenant(), space_id)
+    except SpaceInUse:
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT,
+            "Delete the books in this space first",
+            status_code=409,
+            details={"reason": "books"},
+        ) from None
     except _HANDLED as error:
         _fail(error)
     return Response(status_code=204)

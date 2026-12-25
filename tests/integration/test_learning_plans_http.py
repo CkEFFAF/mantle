@@ -37,6 +37,8 @@ from mantle.substrate.database import Database
 from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.learning import PostgresLearningStore
+from mantle.substrate.learning_content import PostgresContentStore
+from mantle.substrate.learning_content_protocol import Book
 from mantle.substrate.learning_protocol import Space
 
 ME = TenantContext(OWNER)
@@ -334,3 +336,50 @@ async def test_plans_not_settled_are_listed_until_they_are_put_away(web: Web) ->
     assert await left() == [(failed, "failed")]
     retry = (await owner.post(BASE, json=_body(web), headers=mine)).json()["id"]
     assert await left() == [(retry, "queued")]
+
+
+@pytest.mark.integration
+async def test_a_space_opened_for_a_plan_goes_with_it_and_one_in_use_stays(web: Web) -> None:
+    owner, mine, theirs = web.owner, web.mine, web.theirs
+    made = await owner.post(
+        "/v1/learning/spaces", json={"title": "WAL 为什么快", "kind": "hobby"}, headers=mine
+    )
+    own = made.json()["id"]
+
+    async def titles() -> set[str]:
+        return {s["title"] for s in (await owner.get("/v1/learning/spaces")).json()}
+
+    async def ask(space: str) -> str:
+        body = _body(web, space_id=space, topic="WAL 为什么快")
+        asked = await owner.post(BASE, json=body, headers=mine)
+        assert asked.status_code == 201, asked.text
+        return str(asked.json()["id"])
+
+    first, elsewhere = await ask(own), await ask(str(web.space))
+    for key in (elsewhere, first):
+        assert (await owner.delete(f"{BASE}/{key}", headers=mine)).status_code == 204
+        assert (await owner.delete(f"{BASE}/{key}", headers=mine)).status_code == 204
+    # The older space has another name, so it was not opened for the plan.
+    assert await titles() == {"数据库"}
+
+    # A plan has nowhere to go once its space is deleted.
+    plan = await ask(str(web.space))
+    assert [p["id"] for p in (await owner.get(f"{BASE}/open")).json()] == [plan]
+    path = f"/v1/learning/spaces/{web.space}"
+    await PostgresContentStore(web.db).save_book(ME, Book(uuid4(), web.space, "书"), NOW)
+    book = (await owner.get("/v1/learning/shelf")).json()[0]
+    refused = await owner.delete(path, headers=mine)
+    assert refused.status_code == 409
+    assert refused.json()["error"]["details"] == {"reason": "books"}
+    put_away = await owner.patch(
+        f"/v1/learning/books/{book['id']}",
+        json={"version": book["version"], "archived": True},
+        headers=mine,
+    )
+    assert put_away.status_code == 200
+    assert (await owner.delete(path)).status_code == 403
+    assert (await web.stranger.delete(path, headers=theirs)).status_code == 404
+    assert (await owner.delete(path, headers=mine)).status_code == 204
+    assert await titles() == set()
+    assert (await owner.get(f"{BASE}/open")).json() == []
+    assert (await owner.get("/v1/learning/shelf")).json() == []
