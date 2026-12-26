@@ -6,6 +6,7 @@ because a picture of the original is always right. Runs only inside ``paper_work
 """
 
 import ctypes
+import math
 import re
 import statistics
 from collections import Counter
@@ -76,8 +77,21 @@ def _chars(page: pdfium.PdfPage, height: float, fonts: dict[str, int]) -> list[_
     refs = [ctypes.byref(v) for v in (left, right, bottom, top)]
     buffer, flags = ctypes.create_string_buffer(256), ctypes.c_int()
     try:
-        for i in range(min(text.count_chars(), 60_000)):
+        total = min(text.count_chars(), 60_000)
+        high = 0  # The first half of a character beyond U+FFFF, such as a mathematical italic.
+        for i in range(total):
             code = raw.FPDFText_GetUnicode(handle, i)
+            if 0xD800 <= code < 0xDC00:
+                after = raw.FPDFText_GetUnicode(handle, i + 1) if i + 1 < total else 0
+                if 0xDC00 <= after < 0xE000:
+                    high = code
+                    continue  # Its second half carries the same position and font.
+                code = 0xFFFD
+            elif 0xDC00 <= code < 0xE000:
+                code = 0x10000 + ((high - 0xD800) << 10) + (code - 0xDC00) if high else 0xFFFD
+            elif code > 0x10FFFF:
+                code = 0xFFFD
+            high = 0
             if code in (0, 0xFFFE, 0xFFFF) or raw.FPDFText_IsGenerated(handle, i) == 1:
                 continue
             angle = raw.FPDFText_GetCharAngle(handle, i)
@@ -92,6 +106,8 @@ def _chars(page: pdfium.PdfPage, height: float, fonts: dict[str, int]) -> list[_
                 box = (loose.left, height - loose.top, loose.right, height - loose.bottom)
             else:
                 box = (left.value, height - top.value, right.value, height - bottom.value)
+            if not all(map(math.isfinite, (*box, size))):
+                continue
             matrix = raw.FS_MATRIX()
             if raw.FPDFText_GetMatrix(handle, i, matrix) and matrix.d:
                 size *= abs(matrix.d)
@@ -266,6 +282,8 @@ def _objects(page: pdfium.PdfPage, height: float) -> list[Box]:
             left, bottom, right, top = item.get_bounds()
         except pdfium.PdfiumError:
             continue
+        if not all(map(math.isfinite, (left, bottom, right, top))):
+            continue
         found.append((left, height - top, right, height - bottom))
         if len(found) > 20_000:
             break
@@ -285,17 +303,16 @@ class _Reader:
         self.fonts: dict[str, int] = {}
         self.pages: list[_Page] = []
         self.images: dict[str, tuple[int, Box]] = {}
+        self.skipped: list[int] = []
         for i in range(count):
-            page = self.pdf[i]
-            width, height = page.get_size()
-            chars = _chars(page, height, self.fonts)
-            lines = _lines(i + 1, chars, list(self.fonts))
-            two = _columns(lines, width)
-            self.pages.append(
-                _Page(i + 1, width, height, _order(lines, width, two), _objects(page, height), two)
-            )
-            page.close()
+            try:
+                self.pages.append(self._page(i))
+            except Exception:  # noqa: BLE001 - one damaged page does not cost the others.
+                self.skipped.append(i + 1)
+                self.pages.append(_Page(i + 1, 612, 792, [], [], False))
             progress(i + 1, count)
+        if len(self.skipped) * 2 > count:
+            raise Unreadable("pdf_invalid")
         if sum(len(x.text) for p in self.pages for x in p.lines) < 400:
             raise Unreadable("no_text")
         sizes: Counter[float] = Counter()
@@ -304,6 +321,18 @@ class _Reader:
                 sizes[x.size] += len(x.text)
         self.body = sizes.most_common(1)[0][0]
         self._drop_chrome()
+
+    def _page(self, i: int) -> _Page:
+        page = self.pdf[i]
+        try:
+            width, height = page.get_size()
+            chars = _chars(page, height, self.fonts)
+            lines = _lines(i + 1, chars, list(self.fonts))
+            two = _columns(lines, width)
+            ordered = _order(lines, width, two)
+            return _Page(i + 1, width, height, ordered, _objects(page, height), two)
+        finally:
+            page.close()
 
     def _drop_chrome(self) -> None:
         """Headers, footers and page numbers: the same text, digits aside, near the same edge."""

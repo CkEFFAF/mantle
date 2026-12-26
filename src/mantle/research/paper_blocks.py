@@ -7,6 +7,7 @@ and from its PDF gets the same anchors wherever both recognise the same headings
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from typing import Any
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -45,6 +46,28 @@ class Unreadable(ValueError):
     """The message is a stored error code, never text from the document."""
 
 
+_CONTROL = re.compile("[\x00-\x08\x0e-\x1f\x7f\ufffe\uffff]")
+_ODD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
+
+
+def clean(value: Any) -> Any:
+    """Text that UTF-8 and PostgreSQL both accept, through lists and objects.
+
+    PDFs, TeX files and models all produce halves of UTF-16 pairs and control characters. Two
+    halves side by side become their character, a lone half becomes U+FFFD, controls go.
+    """
+    if isinstance(value, str):
+        if not _ODD.search(value):
+            return value
+        joined = value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+        return _CONTROL.sub("", re.sub("[\x0b\x0c]", " ", joined))
+    if isinstance(value, dict):
+        return {clean(k): clean(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [clean(v) for v in value]
+    return value
+
+
 def slug(number: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", number.lower()).strip("-")[:40]
 
@@ -72,13 +95,18 @@ def build(paper: RawPaper, media: Mapping[str, UUID] | None = None) -> tuple[Blo
     media = media or {}
     blocks: list[Block] = []
     used: dict[str, int] = {}
+    taken: set[str] = set()
     counts: dict[str, int] = {}
     section, section_no, unnumbered = "s-0", "", 0
 
     def add(anchor: str, raw: Raw, text: str) -> None:
-        used[anchor] = used.get(anchor, 0) + 1
-        if used[anchor] > 1:
-            anchor = f"{anchor}-{_suffix(used[anchor])}"
+        base = anchor
+        while True:  # "1" twice gives s-1-b, which a section numbered "1.b" may already have.
+            used[base] = used.get(base, 0) + 1
+            anchor = base if used[base] == 1 else f"{base}-{_suffix(used[base])}"
+            if anchor not in taken:
+                break
+        taken.add(anchor)
         blocks.append(
             Block(
                 seq=len(blocks),

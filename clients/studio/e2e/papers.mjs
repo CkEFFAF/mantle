@@ -14,7 +14,7 @@ const user = id(1), bot = id(9), now = '2026-12-22T00:00:00Z'
 const evil = '<img src=x onerror="window.hacked=1">'
 const paper = (n, title, more = {}) => ({ id: id(n), title, authors: ['Ada Example'], venue: '', year: 2026,
   arxiv_id: '2601.0000' + n, doi: null, entry_id: null, scope_id: null, page_count: 3, parse_status: 'ready',
-  parse_stage: 'save', parse_progress: 1, parse_error: null, parse_attempts: [], parser: 'latex', structure_version: 1,
+  parse_stage: 'save', parse_progress: 1, parse_error: null, parse_attempts: [{ route: 'pdf_layout', result: 'ok', skipped_pages: [3, 7] }], parser: 'latex', structure_version: 1,
   assist: {}, reading_status: 'unread', version: 1, created_at: now, updated_at: now, ...more })
 const row = p => ({ ...p, progress: 0, read_at: null, keys: 0, proposed: 1, comments: 0, figure: p.structure_version ? id(71) : null })
 const block = (seq, kind, anchor, text, more = {}) => ({ seq, kind, anchor, text, section_no: '', level: 0, latex: null,
@@ -154,6 +154,8 @@ try {
   cut = 'up'
   await root.locator('[data-pa=rest]').click()
 
+  // Pages that could not be read are named, not silently missing.
+  await root.getByText('第 3、7 页损坏，没有读出来').waitFor()
   // The body: text stays text, formulas render under the strict CSP, translations sit below.
   await root.locator('.katex').first().waitFor()
   assert.equal(await root.locator('img[src="x"]').count(), 0)

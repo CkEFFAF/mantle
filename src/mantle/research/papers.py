@@ -6,6 +6,7 @@ and stores the checked result. Failures are fixed codes the interface translates
 
 import asyncio
 import json
+import logging
 import os
 import re
 import sys
@@ -43,10 +44,11 @@ from mantle.substrate.papers_protocol import (
 
 from .arxiv import Fetched, FetchFailed, fetch_arxiv
 from .formulas import SECONDS, Formula, KeyRejected, read_formulas, simpletex
-from .paper_blocks import Unreadable, build, check
+from .paper_blocks import Unreadable, build, check, clean
 from .paper_worker import load
 
 DEADLINE = 180.0
+_LOG = logging.getLogger(__name__)
 _SLOTS = asyncio.Semaphore(1)
 _LANGS = {"zh"}
 
@@ -121,8 +123,9 @@ async def run_engine(files: Fetched, report: Report) -> Output:
                     except ProcessLookupError:
                         pass
                     await process.wait()
-            if code:
-                raise Unreadable("internal")
+            if code:  # Killed by a limit or a crash in native code: nothing else says so.
+                _LOG.error("paper reader exited with code %d", code)
+                raise Unreadable("timeout" if code == -24 else "internal")  # SIGXCPU
             return await asyncio.to_thread(_collect, folder)
 
 
@@ -240,6 +243,8 @@ class Papers:
             await note("fetch", 0.05)
             files = await self._files(ctx, paper)
             output = await self.engine(files, report)
+            for fault in _faults(output.data):
+                _LOG.error("paper %s: the reader broke at %s", paper_id, fault)
             raw = output.data.get("attempts")
             attempts = [a for a in raw if isinstance(a, dict)][:10] if isinstance(raw, list) else []
             if error := output.data.get("error"):
@@ -263,7 +268,20 @@ class Papers:
         seconds = round((self.now() - started).total_seconds(), 1)
         if attempts:
             attempts[-1] = {**attempts[-1], "seconds": seconds}
-        await self.store.finish(ctx, paper_id, parsed, self.now(), attempts=tuple(attempts))
+        try:
+            await self.store.finish(ctx, paper_id, parsed, self.now(), attempts=tuple(attempts))
+        except ValueError as error:  # The store refuses the result; trying again changes nothing.
+            _LOG.error("paper %s: the result was refused (%s)", paper_id, type(error).__name__)
+            await self.store.progress(
+                ctx,
+                paper_id,
+                self.now(),
+                status="failed",
+                stage="save",
+                fraction=0,
+                error="internal",
+                attempts=tuple(attempts),
+            )
 
     async def _formulas(
         self,
@@ -326,7 +344,7 @@ class Papers:
 
     def _parsed(self, output: Output, paper: Paper) -> Parsed:
         try:
-            raw = load(output.data)
+            raw = load(clean(output.data))
         except (AssertionError, KeyError, TypeError, ValueError):
             raise Unreadable("internal") from None
         sizes = output.data.get("images")
@@ -394,7 +412,8 @@ class Papers:
         blocks = {b.anchor: b for b in await self.store.find_blocks(ctx, paper_id, anchors)}
         have = {(m.anchor, m.start, m.category) for m in await self.store.marks(ctx, paper_id)}
         done, refused = 0, []
-        for item in items:
+        rows: list[JsonObject] = clean(items)
+        for item in rows:
             anchor, quote = str(item.get("anchor", "")), str(item.get("quote", ""))
             block = blocks.get(anchor)
             if block is None:
@@ -446,7 +465,8 @@ class Papers:
             raise InvalidPaper("lang")
         blocks = {b.anchor: b for b in await self.store.find_blocks(ctx, paper_id, tuple(items))}
         good, refused = {}, []
-        for anchor, text in items.items():
+        texts: dict[str, str] = clean(items)
+        for anchor, text in texts.items():
             block = blocks.get(anchor)
             if block is None or not block.text:
                 refused.append(f"{anchor}: no such paragraph")
@@ -643,6 +663,12 @@ _KEYS = (
     '格式：{{"items":[{{"anchor":"段落编号","quote":"原文","category":"method","summary":"概括"}}]}}。'
     + _RULES
 )
+
+
+def _faults(data: JsonObject) -> list[str]:
+    found = data.get("faults")
+    rows = found if isinstance(found, list) else []
+    return [f for f in rows[:5] if isinstance(f, str) and re.fullmatch(r"[\w.: ]{1,120}", f)]
 
 
 def _state(
