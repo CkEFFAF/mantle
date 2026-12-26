@@ -50,6 +50,8 @@ Bot 的工具和令牌（SDK、本机 Agent）写入时有上限：最初想法 
 ## 4. Bot 通读与提议修改
 
 - `research.read(ref)`：一条内容的全文、id 和版本；`boards` 列出看板、已记录的指标和看板的写法。只读，随项目自带。
+- 编号写得不准（`d-3`、`D3`、条目 id）按本意读取。确实没有时，列出这个项目能读的编号，不带标题。
+- 读 `boards`、读不到条目或再次提交时，列出这个 Bot 已提交、等所有者确认的内容，说明还没有编号，免得重复登记。
 - `experiments.*` 只读当前项目的运行：科研项目 `user:…/domain:research/project:X` 对应 SDK 项目 `X`，和登记时一致；其他嵌套路径不猜。没有数据时正常返回空。
 - `boards` 同时列出已登记的基线；什么数据都没有时，告诉 Bot 先登记（论文、文档或日志里的数字用 `reported` 并写明出处），不做空看板。
 - 新增 `research.idea.update`、`research.variant.update`；`research.finding.update` 可以改标题、正文、类型；`research.variant.derive` 可以没有父变体；`research.board.design` 可以新建（给 `name`），提交前先实际画一遍，画不出来当场退回并说明原因。

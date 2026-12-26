@@ -97,7 +97,7 @@ function limitTable(limits,esc) {
 
 // How far one task may go (0011 §4.7). The server gives each range; a value left at its default is not sent.
 const runNames={steps:['内置 Bot 步数','步','一次任务里最多想多少轮。到了会先汇报做了什么、还剩什么'],
-  tool_failures:['同一工具连续失败','次','连续失败这么多次就停下，不再重试'],
+  tool_failures:['同一操作连续失败','次','同样的操作失败这么多次就停下，并汇报做到哪了。换着办法试时，放宽到 4 倍'],
   agent_minutes:['本地 Agent 单次时长','分钟','Codex、Claude Code 等一次任务最多运行多久。后台命令不受限制'],
   agent_requests:['本地 Agent 请求批准','次','一次任务里最多向你请求几次。已放权的操作不计'],
   handoffs:['Bot 之间转交','次','由你的一个请求引出的转交总数'],

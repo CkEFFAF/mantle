@@ -5,18 +5,22 @@ bot. Ids and versions come with it, because every suggestion names the version i
 """
 
 import json
+import re
 from uuid import UUID
 
 from mantle.core.redaction import redact_text
 from mantle.core.tenancy import TenantContext
 from mantle.research.board_query import catalog
 from mantle.research.boards import Boards
+from mantle.substrate.research_boards_protocol import BoardNotFound
 from mantle.substrate.research_citations_protocol import CitationStore
 from mantle.substrate.research_findings_protocol import FindingNotFound
 from mantle.substrate.research_protocol import Idea, ResearchNotFound, Variant
-from mantle.substrate.research_refs_protocol import parse_ref
+from mantle.substrate.research_refs_protocol import REF_KINDS, Ref, RefKind, parse_ref
 
 MAX_READ = 40_000
+_CODE = re.compile(r"([FCBDMTG])-?0*([1-9]\d{0,9})", re.IGNORECASE)
+_LISTED: tuple[RefKind, ...] = ("idea", "finding", "claim", "doc", "baseline", "board")
 _HOW = """How a board is written: {"widgets":[...]}, 1 to 16 widgets. Best is type "query":
 {"type":"query","title":"...","view":"table|line|bar|scatter|heatmap|tile|text",
  "select":{"idea":"slug"} for all its variants, or {"rows":[{"variant":"idea/variant","label":"..."},
@@ -41,13 +45,40 @@ class ResearchReading:
 
     async def read(self, ctx: TenantContext, scope: str, raw: str) -> str:
         name = raw.strip().removeprefix("[[").removesuffix("]]")
-        text = await (
-            self._all_boards(ctx, scope) if name == "boards" else self._one(ctx, scope, name)
-        )
+        try:
+            text = await (
+                self._all_boards(ctx, scope) if name == "boards" else self._one(ctx, scope, name)
+            )
+        except ResearchNotFound:
+            meant = await self._meant(ctx, scope, name)
+            if meant is None:
+                raise
+            text = await self._one(ctx, scope, meant)
         clean = redact_text(text)
         if len(clean) <= MAX_READ:
             return clean
         return clean[:MAX_READ] + f"\n[cut: {len(clean) - MAX_READ} more characters]"
+
+    async def _meant(self, ctx: TenantContext, scope: str, name: str) -> str | None:
+        """What a near miss stands for: ``d-3`` for D-03, or an id where a ref belongs."""
+        if code := _CODE.fullmatch(name):
+            ref = f"{code[1].upper()}-{int(code[2]):02d}"
+            return ref if ref != name else None
+        try:
+            key = UUID(name)
+        except ValueError:
+            return None
+        found = await self._texts.material(ctx, scope, [Ref(name, k, key) for k in REF_KINDS])
+        return next((row.entry.ref for row in found if row is not None), None)
+
+    async def missing(self, ctx: TenantContext, scope: str, raw: str) -> str:
+        """Why nothing was read, with the refs that would work. No titles: refs are enough."""
+        there = await self._texts.listed(ctx, scope, _LISTED)
+        return (
+            f"This project has no entry {json.dumps(raw[:80], ensure_ascii=False)}. "
+            f"What can be read: {', '.join(['boards', *there])}. "
+            "research.search finds an entry by its words."
+        )
 
     async def _all_boards(self, ctx: TenantContext, scope: str) -> str:
         rows = await self._boards.store.boards(ctx, scope)
@@ -82,7 +113,10 @@ class ResearchReading:
         if ref.kind == "board":
             if ref.id is None:
                 raise ResearchNotFound
-            board = await self._boards.store.get_board(ctx, ref.id)
+            try:
+                board = await self._boards.store.get_board(ctx, ref.id)
+            except BoardNotFound:
+                raise ResearchNotFound from None
             if board.scope_id != scope:
                 raise ResearchNotFound
             head = f"Board {board.name}\nid {board.id}, version {board.version}\n\n"

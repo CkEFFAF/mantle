@@ -403,12 +403,18 @@ def validate_research(call: ToolContext, name: str, args: Mapping[str, JsonValue
         )
     ):
         raise ToolError("Research tool unavailable.")
+    problem = check_arguments(_SCHEMAS[name][1], dict(args))
+    if problem:
+        raise ToolError(f"Invalid research arguments: {problem[:300]}.")
     try:
         if _valid(name, dict(args)):
             return scope
     except (ValueError, TypeError, OverflowError, RecursionError):
         pass
-    raise ToolError("Invalid research arguments.")
+    raise ToolError(
+        "Invalid research arguments: each field is allowed, but they do not fit together or an id "
+        f"is malformed. Read the description of {name} again."
+    )
 
 
 def _tool(name: str, callback: ResearchCall) -> Tool:

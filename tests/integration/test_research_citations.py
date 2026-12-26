@@ -105,12 +105,20 @@ async def test_what_can_be_quoted_from_each_object(store: CitationStore) -> None
     assert paper.parts == (("s-1-p2", "We gate the loss."),)
 
 
+async def test_the_refs_of_a_project_are_listed_by_kind(store: CitationStore) -> None:
+    assert await store.listed(ME, SCOPE, ["finding"]) == ["F-01"]
+    assert set(await store.listed(ME, SCOPE, ["finding", "doc"])) == {"F-01", "D-01"}
+    theirs = SCOPE.replace(str(ME.user_id), str(THEM.user_id))
+    assert await store.listed(THEM, theirs, ["finding", "doc"]) == []
+
+
 async def test_other_owners_are_refused(store: CitationStore) -> None:
     await store.keep(ME, quote(1))
     for call in (
         store.keep(THEM, quote(2)),
         store.numbered(THEM, SCOPE, [1]),
         store.material(THEM, SCOPE, []),
+        store.listed(THEM, SCOPE, ["finding"]),
     ):
         with pytest.raises(InvalidResearch):
             await call

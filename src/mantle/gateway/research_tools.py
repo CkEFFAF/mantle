@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.redaction import redact_text
 from mantle.core.tenancy import TenantContext
 from mantle.research.board_query import Query
 from mantle.research.boards import Definition, Spec
@@ -80,6 +81,37 @@ _PAPER = (
 )
 
 
+_NO_ENTRY = (
+    "This project has nothing with that id. research.ideas lists ideas and research.search finds "
+    "the rest; research.read takes a ref such as D-01 or idea/variant."
+)
+_NAMES_NOTHING = (
+    "Not accepted: it names an id or a ref this project does not have, or one the owner has not "
+    "accepted yet. Take ids and refs from research.ideas, research.search or research.read."
+)
+
+
+def _name(item: Candidate) -> str:
+    """What the bot itself called a suggestion."""
+    words = (item.proposal.get(k) for k in ("method", "name", "title", "slug", "statement"))
+    return next((w for w in words if isinstance(w, str)), item.tool)
+
+
+def waiting(items: list[Candidate], bot_id: UUID, tool: str | None = None) -> str:
+    """What this bot has handed in and nobody has decided. It has no ref yet, so a bot that looks
+    for it finds nothing and would hand it in again."""
+    mine = [i for i in items if i.bot_id == bot_id and (tool is None or i.tool == tool)]
+    if not mine:
+        return ""
+    names = "; ".join(redact_text(_name(i)).replace("\n", " ")[:80] for i in mine[:20])
+    more = f"; and {len(mine) - 20} more" if len(mine) > 20 else ""
+    return (
+        f"\n\nYours that wait for the owner's decision ({len(mine)}): {names}{more}. "
+        "They have no ref and cannot be read or drawn until accepted. Do not hand them in again; "
+        "tell the owner they are waiting."
+    )
+
+
 def _paper_name(path: str) -> bool:
     stem = re.split(r"[\\/]", path)[-1].rpartition(".")[0]
     return arxiv_id(stem) is not None
@@ -132,7 +164,8 @@ def project_tools(
             )
         except LookupError:
             raise ToolError(
-                "The board names an idea, variant, run or baseline this project does not have."
+                "The board names an idea, variant, run or baseline this project does not have. "
+                "A baseline can be drawn once the owner has accepted it."
             ) from None
 
     async def check_live(call: ToolContext, scope: str, unit: DatabaseUnitOfWork) -> None:
@@ -166,7 +199,8 @@ def project_tools(
             raise CandidateNotFound
 
     async def dispatch(call: ToolContext, name: str, scope: str, args: JsonObject) -> str:
-        ctx = call.tenant
+        ctx, result, missing = call.tenant, "", ""
+        kept: UUID | None = None
         try:
             # A direct handler call can never substitute for a permission check.
             if not call.permission_checked and name not in offered_research_tools(
@@ -203,9 +237,13 @@ def project_tools(
                             problem := await citations.problem(ctx, scope, said, unit)
                         ):
                             raise ToolError(problem)
-                    await validate_proposal(
-                        unit.connection_for(database, ctx), ctx, scope, name, args
-                    )
+                    try:
+                        await validate_proposal(
+                            unit.connection_for(database, ctx), ctx, scope, name, args
+                        )
+                    except CandidateNotFound:
+                        # The run and its project were checked above: what is missing is named here.
+                        raise ToolError(_NAMES_NOTHING) from None
                     draft = Candidate(
                         ids(), scope, call.bot.id, call.run.id, name, args, clock.now()
                     )
@@ -217,9 +255,20 @@ def project_tools(
                             bot_version=call.bot.version,
                             work=unit,
                         )
+                    kept = saved.id
                     result = f"Candidate {saved.id} ({saved.status}). No research action executed."
                 elif name == "research.read":
-                    result = await reading.read(ctx, scope, str(args["ref"]))
+                    ref = str(args["ref"])
+                    try:
+                        result = await reading.read(ctx, scope, ref)
+                    except ResearchNotFound:
+                        missing = await reading.missing(ctx, scope, ref)
+                    if missing or ref.strip().strip("[]") == "boards":
+                        pending = await candidates.candidates(ctx, scope, "pending")
+                        said = waiting(
+                            pending, call.bot.id, None if missing else "research.baseline.register"
+                        )
+                        result, missing = result + said, missing and missing + said
                 elif name == "research.codebase":
                     result = await _codebase(ctx, scope)
                 else:
@@ -235,6 +284,18 @@ def project_tools(
                 # The lease may have expired while waiting for locked rows. Roll back the draft.
                 if not await tasks.check_lease(ctx, call.run, clock.now(), work=unit):
                     raise CandidateNotFound
+                if missing:
+                    raise ToolError(
+                        missing, trust="untrusted", references=(f"task:{call.task.id}",)
+                    )
+                if kept is not None:
+                    # Without this one, so that repeating a call answers the same.
+                    others = [
+                        c
+                        for c in await candidates.candidates(ctx, scope, "pending")
+                        if c.id != kept
+                    ]
+                    result += waiting(others, call.bot.id, name)
                 return result
         except ValidationError as error:
             first = error.errors(include_input=False, include_url=False)[0]
@@ -250,9 +311,11 @@ def project_tools(
                     else "Check that field against what research.read shows."
                 )
             ) from None
+        except ResearchNotFound:
+            # The same words for an id that never was and one of another project.
+            raise ToolError(_NO_ENTRY) from None
         except (
             CandidateNotFound,
-            ResearchNotFound,
             DutyNotFound,
             ValueError,
             TypeError,

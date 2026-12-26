@@ -1013,7 +1013,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         }
         | {"PostgresResearchLookup.lookup"}  # test_research_lookup.py
         | {  # test_research_citations.py
-            f"PostgresCitationStore.{op}" for op in ("material", "keep", "numbered", "copy")
+            f"PostgresCitationStore.{op}"
+            for op in ("material", "listed", "keep", "numbered", "copy")
         }
         | {  # test_research_refs.py
             f"PostgresResearchRefs.{op}" for op in ("search", "resolve", "card")

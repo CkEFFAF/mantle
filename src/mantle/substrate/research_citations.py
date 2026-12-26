@@ -14,7 +14,7 @@ from .registry import tenant_query
 from .research_citations_protocol import MAX_COPIES, MAX_MARKS, Citation, Material
 from .research_protocol import check_scope
 from .research_refs import BODIES, PostgresResearchRefs
-from .research_refs_protocol import Ref, RefEntry
+from .research_refs_protocol import Ref, RefEntry, RefKind
 
 _COLUMNS = """id,scope_id,number,bot_id,ref,device_id,device_name,path,line,quote,sha256,checked_at,
     EXISTS (SELECT FROM public.research_cited_files f
@@ -121,6 +121,10 @@ class PostgresCitationStore:
                 if row.entry and key and key not in ready:
                     ready[key] = await self._read(conn, ctx, row.entry, wanted[key])
         return [ready[row.entry.kind, row.entry.id] if row.entry else None for row in found]
+
+    @tenant_query
+    async def listed(self, ctx: TenantContext, scope: str, kinds: Sequence[RefKind]) -> list[str]:
+        return [row.ref for row in await self._refs.search(ctx, scope, "", kinds)]
 
     async def _read(
         self, conn: Connection, ctx: TenantContext, entry: RefEntry, anchors: set[str]

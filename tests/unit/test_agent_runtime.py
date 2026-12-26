@@ -282,10 +282,52 @@ async def test_bad_arguments_and_unknown_tools_go_back_to_the_model() -> None:
 
 async def test_the_same_tool_failing_three_times_fails_the_run() -> None:
     bad = ("records.get", {"id": str(UUID(int=7))})
-    world = await _world([_reply("", bad, bad, bad)])
+    # Not even the report can be written: the reason stays the tool.
+    world = await _world([_reply("", bad, bad, bad), None])
     events = await _run(world)
     assert events[-1].kind == "error" and events[-1].data["code"] == "tool_failures"
     assert await _status(world) == ("failed", "failed")
+
+
+async def test_a_stuck_run_tells_the_user_before_it_ends() -> None:
+    bad = ("records.get", {"id": str(UUID(int=7))})
+    put = ("records.put", {"type": "note", "body": {"text": "Milk"}})
+    world = await _world([_reply("", bad, bad, bad, put), _reply("One saved, one not found.")])
+    events = await _run(world)
+    assert [e.text for e in events if e.kind == "message" and e.text] == [
+        "One saved, one not found."
+    ]
+    assert events[-1].text == "records.get kept failing"
+    assert events[-1].data["code"] == "tool_failures"
+    assert await _status(world) == ("failed", "failed")
+    # Every call has an answer, what came after the stop did not run, and the bot is told to report.
+    told = world.model.calls[1].messages
+    assert [m.role for m in told[-5:]] == ["tool"] * 4 + ["user"]
+    assert told[-2].content.startswith("Not run") and "keeps failing" in told[-1].content
+    assert sum(e.kind == "tool_call" for e in events) == 3
+
+
+async def test_different_guesses_get_more_room_than_the_same_call() -> None:
+    def guess(n: int) -> tuple[str, dict[str, JsonValue]]:
+        return ("records.get", {"id": str(UUID(int=n))})
+
+    world = await _world([*(_reply("", guess(n)) for n in range(1, 6)), _reply("Not there.")])
+    await _run(world)
+    assert await _status(world) == ("done", "done")
+    said = [m.content for m in world.model.calls[-1].messages if m.role == "user"]
+    assert sum("records.get has failed 3 times" in text for text in said) == 1
+
+    world = await _world([_reply("", guess(n)) for n in range(1, 13)] + [_reply("I gave up.")])
+    events = await _run(world)
+    assert events[-1].data["code"] == "tool_failures" and len(world.model.calls) == 13
+
+
+async def test_a_change_in_between_makes_the_same_call_a_new_try() -> None:
+    bad = ("records.get", {"id": str(UUID(int=7))})
+    put = ("records.put", {"type": "note", "body": {"text": "Milk"}})
+    world = await _world([_reply("", bad, bad, put), _reply("", bad, bad), _reply("Done.")])
+    await _run(world)
+    assert await _status(world) == ("done", "done")
 
 
 async def test_slow_and_crashing_tools_return_safe_errors() -> None:

@@ -9,7 +9,7 @@ from mantle.core.tenancy import TenantContext
 from .protocol import UnitOfWork
 from .research_citations_protocol import MAX_COPIES, MAX_MARKS, Citation, Material
 from .research_protocol import check_scope
-from .research_refs_protocol import Ref
+from .research_refs_protocol import MAX_FOUND, Ref, RefKind
 
 
 @dataclass
@@ -35,6 +35,11 @@ class InMemoryCitationStore:
             )
             for ref in refs
         ]
+
+    async def listed(self, ctx: TenantContext, scope: str, kinds: Sequence[RefKind]) -> list[str]:
+        check_scope(ctx, scope)
+        known = self.materials.get((ctx.user_id, scope), [])
+        return [m.entry.ref for m in known if m.entry.kind in kinds][:MAX_FOUND]
 
     async def keep(
         self,

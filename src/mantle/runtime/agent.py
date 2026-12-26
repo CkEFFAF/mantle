@@ -155,7 +155,62 @@ _LAST_TURN = (
     "This is your last step in this run and tools no longer work. Write the user, in their "
     "language: what you did and its result, what is left, and that replying 「继续」 goes on."
 )
+_STUCK_TURN = (
+    "{tool} keeps failing, so this run stops here and tools no longer work. Write the user, in "
+    "their language: what you did and what is already saved or waiting for them, what exactly did "
+    "not work and why as far as the errors say, what they can do about it, and that replying "
+    "「继续」 goes on."
+)
+_STRUGGLING = (
+    "{tool} has failed {count} times without one success. Do not guess again: read the last error, "
+    "look up what exists with another tool, go on with the rest of the work, or ask the user."
+)
+_NOT_REACHED = "Not run: the run stopped because another tool kept failing."
+_VARIED = 4
+"""How many times the limit one tool may fail when each try is a different one."""
 _UNFINISHED = "\n\n（回答太长，先写到这里。回复「继续」我接着写。）"
+
+
+def _call_key(ref: CallRef) -> tuple[str, str]:
+    """The same arguments in another order are the same call."""
+    try:
+        said = json.dumps(json.loads(ref.arguments or "{}"), sort_keys=True)
+    except (ValueError, RecursionError):
+        said = ref.arguments
+    return ref.name, said
+
+
+class _Failures:
+    """When a run is stuck: the same call fails again and again, or a tool never works.
+
+    A wrong guess followed by a different one is how a bot finds its way, so tries with other
+    arguments get more room than a repeated call (0011 §4.7).
+    """
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._tools: dict[str, int] = {}
+        self._calls: dict[tuple[str, str], int] = {}
+
+    def note(self, ref: CallRef, *, ok: bool, changes: bool) -> bool:
+        """Count one result. ``changes``: the tool may have changed what made others fail."""
+        if ok:
+            self._tools.pop(ref.name, None)
+            self._calls = {
+                key: count
+                for key, count in self._calls.items()
+                if not changes and key[0] != ref.name
+            }
+            return False
+        key = _call_key(ref)
+        self._tools[ref.name] = self._tools.get(ref.name, 0) + 1
+        self._calls[key] = self._calls.get(key, 0) + 1
+        return self._calls[key] >= self._limit or self._tools[ref.name] >= self._limit * _VARIED
+
+    def warning(self, name: str) -> str | None:
+        """Said once, when a tool has failed as often as one call may."""
+        count = self._tools.get(name, 0)
+        return _STRUGGLING.format(tool=name, count=count) if count == self._limit else None
 
 
 class _Stopped(Exception):
@@ -479,7 +534,7 @@ class AgentRuntime:
             if tool.name == "memory.propose_shared":
                 return ToolResult("Invalid shared memory arguments.", ok=False)
             if is_research_tool(tool.name):
-                return ToolResult("Invalid research arguments.", ok=False)
+                return ToolResult(f"Invalid research arguments: {problem[:300]}.", ok=False)
             if tool.name.startswith("skill."):
                 return ToolResult("Invalid skill arguments.", ok=False)
             return ToolResult(f"Invalid arguments: {problem}.", ok=False)
@@ -811,7 +866,8 @@ class AgentRuntime:
         resume = run.checkpoint.get("approval_id") if run.checkpoint.get("native_pending") else None
         if isinstance(resume, str):
             checkpoint.update({"approval_id": resume, "native_pending": True})
-        failures: dict[str, int] = {}
+        failures = _Failures(limits.same_tool_failures)
+        stuck = ""  # The tool that kept failing: one more turn tells the user, then the run ends.
         reminded: datetime | None = None
         written: list[str] = []  # One answer, so far, that the model's output room cut into parts.
         go_ons = 0
@@ -827,8 +883,8 @@ class AgentRuntime:
             if "tasks.update" in tools and reminder_due(progress, run.started_at, reminded, now):
                 reminded = now
                 messages.append(Message("user", REMINDER, trust="internal"))
-            last = 0 < turn == limits.max_turns - 1
-            if last:
+            last = bool(stuck) or 0 < turn == limits.max_turns - 1
+            if last and not stuck:
                 messages.append(Message("user", _LAST_TURN, trust="internal"))
             turn_refs = tuple(sorted(tainted))
             trust: TrustLevel = "untrusted" if turn_refs else "internal"
@@ -956,6 +1012,8 @@ class AgentRuntime:
                             await owner_spoke(self._tasks, ctx, run.id)
                     drops += 1
                     continue
+                if stuck:
+                    break
                 yield RunEvent(
                     "error",
                     "The model service is not answering"
@@ -1043,13 +1101,21 @@ class AgentRuntime:
                 await self._safe_point(handle, steering, checkpoint, tainted)
                 if steering:
                     messages.extend(steering)
+                    if stuck:  # The user said how to go on.
+                        stuck, failures = "", _Failures(limits.same_tool_failures)
                     continue
+                if stuck:
+                    break
                 await self._end(handle, Transition("done", summary=text[:4000] or None))
                 yield RunEvent("done", data={"status": "done"})
                 return
             if last:
                 break
+            warnings: list[str] = []
             for index, ref in enumerate(calls):
+                if stuck:
+                    messages.append(Message("tool", _NOT_REACHED, tool_call_id=ref.id))
+                    continue
                 await _verify_connectors(used)
                 external = ref.name.startswith(CONNECTOR_PREFIX)
                 if external and (ref.name not in connectors or index >= limits.max_tool_calls):
@@ -1177,23 +1243,13 @@ class AgentRuntime:
                     tool_source,
                 )
                 if not dropped:
-                    failures[ref.name] = 0 if result.ok else failures.get(ref.name, 0) + 1
-                if failures.get(ref.name, 0) >= limits.same_tool_failures:
-                    reason = (
-                        f"{ref.name} kept failing" if ref.name in tools else "A tool kept failing"
-                    )
-                    yield RunEvent(
-                        "error", reason, {"code": "tool_failures"}, result_trust, provenance
-                    )
-                    await self._end(
-                        handle,
-                        Transition(
-                            "failed",
-                            error_code="tool_failures",
-                            summary=reason,
-                        ),
-                    )
-                    return
+                    known = tools.get(ref.name)
+                    shown_as = ref.name if known else "A tool"
+                    changes = known is None or known.action_class not in ("read", "files.read")
+                    if failures.note(ref, ok=result.ok, changes=changes):
+                        stuck = shown_as
+                    elif known and (warning := failures.warning(ref.name)):
+                        warnings.append(warning)
                 if result.question is not None:
                     data: dict[str, JsonValue] = {"wait_on": result.wait_on}
                     if result.approval_id is not None:
@@ -1211,7 +1267,20 @@ class AgentRuntime:
                         handle, Transition("waiting", result.wait_on, result.question[:500])
                     )
                     return
+            messages.extend(Message("user", said, trust="internal") for said in warnings)
             messages.extend(steering)
+            if stuck and steering:
+                stuck, failures = "", _Failures(limits.same_tool_failures)
+            elif stuck:
+                messages.append(Message("user", _STUCK_TURN.format(tool=stuck), trust="internal"))
+        if stuck:
+            reason = f"{stuck} kept failing"
+            provenance = origin("bot", run_ref, bot_id=bot.id)
+            yield RunEvent("error", reason, {"code": "tool_failures"}, "internal", provenance)
+            await self._end(
+                handle, Transition("failed", error_code="tool_failures", summary=reason)
+            )
+            return
         yield RunEvent("error", "The run reached its turn limit", {"code": "turn_limit"})
         await self._end(
             handle,

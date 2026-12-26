@@ -10,7 +10,7 @@ from uuid import UUID
 from mantle.core.tenancy import TenantContext
 
 from .protocol import UnitOfWork
-from .research_refs_protocol import Ref, RefEntry
+from .research_refs_protocol import Ref, RefEntry, RefKind
 
 MAX_QUOTE = 1000
 MAX_MARKS = 100
@@ -73,6 +73,10 @@ class CitationStore(Protocol):
         self, ctx: TenantContext, scope: str, refs: Sequence[Ref]
     ) -> list[Material | None]:
         """In the order asked; None when this project has no such object."""
+        ...
+
+    async def listed(self, ctx: TenantContext, scope: str, kinds: Sequence[RefKind]) -> list[str]:
+        """The refs of this project's newest entries of these kinds, at most ``MAX_FOUND``."""
         ...
 
     async def keep(

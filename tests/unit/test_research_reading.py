@@ -26,7 +26,14 @@ class Texts:
         self.rows[ref] = SimpleNamespace(entry=entry, parts=(("", title), ("", text)))
 
     async def material(self, ctx: object, scope: str, refs: list[object]) -> list[object]:
-        return [self.rows.get(r.raw) if (ctx, scope) == (ME, SCOPE) else None for r in refs]  # type: ignore[attr-defined]
+        if (ctx, scope) != (ME, SCOPE):
+            return [None for _ in refs]
+        by_id = {(row.entry.kind, row.entry.id): row for row in self.rows.values()}
+        return [self.rows.get(r.raw) or by_id.get((r.kind, r.id)) for r in refs]  # type: ignore[attr-defined]
+
+    async def listed(self, ctx: object, scope: str, kinds: tuple[RefKind, ...]) -> list[str]:
+        rows = self.rows.values() if (ctx, scope) == (ME, SCOPE) else ()
+        return [row.entry.ref for row in rows if row.entry.kind in kinds]
 
 
 @pytest.fixture
@@ -109,6 +116,19 @@ async def test_an_empty_project_is_told_what_to_register_first(
 async def test_what_is_not_there_is_not_found(desk: Desk, ref: str) -> None:
     with pytest.raises(LookupError):
         await desk[2].read(ME, SCOPE, ref)
+
+
+@pytest.mark.parametrize("ref", ["D-2", "d-02", "D2", "[[d-2]]", str(UUID(int=603))])
+async def test_a_near_miss_finds_what_was_meant(desk: Desk, ref: str) -> None:
+    desk[1].add("doc", UUID(int=603), "D-02", "数据集", "全文")
+    assert "全文" in await desk[2].read(ME, SCOPE, ref)
+
+
+async def test_a_miss_says_what_can_be_read(desk: Desk) -> None:
+    desk[1].add("doc", UUID(int=603), "D-02", "数据集", "全文")
+    said = await desk[2].missing(ME, SCOPE, "B-01")
+    assert '"B-01"' in said and "boards, D-02." in said and "数据集" not in said
+    assert "D-02" not in await desk[2].missing(OTHER, SCOPE, "B-01")
 
 
 async def test_other_projects_and_owners_stay_hidden(desk: Desk) -> None:

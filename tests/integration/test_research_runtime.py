@@ -179,7 +179,36 @@ async def test_inspection_limits_results_to_the_actual_task_project(project: Pro
         assert "Published idea" in result.content and "Foreign idea" not in result.content
         assert "hidden" not in result.content
     denied = await project.invoke("research.idea", {"id": str(uid(881))})
-    assert not denied.ok and denied.content == "Research tool unavailable."
+    nowhere = await project.invoke("research.idea", {"id": str(uid(882))})
+    # Another project's entry answers exactly like one that never was.
+    assert not denied.ok and denied.content == nowhere.content
+    assert "nothing with that id" in denied.content and "Foreign" not in denied.content
+
+
+async def test_a_wrong_ref_says_what_exists_and_what_waits(project: Project) -> None:
+    said = await project.invoke("research.read", {"ref": "B-07"})
+    assert not said.ok and '"B-07"' in said.content and "boards" in said.content
+    assert "wait for the owner" not in said.content and said.trust == "untrusted"
+    baseline: JsonObject = {
+        "method": "OCRL seg 8",
+        "source": "reported",
+        "eval_set": "val",
+        "metrics": {"mR@50": 0.21},
+        "citation": "OCRL.log",
+    }
+    assert (await project.invoke("research.baseline.register", baseline)).ok
+    for ref in ("B-01", "boards"):
+        said = await project.invoke("research.read", {"ref": ref})
+        assert said.ok is (ref == "boards")
+        assert "owner's decision (1): OCRL seg 8" in said.content
+    again = await project.invoke("research.baseline.register", {**baseline, "method": "OCRL 8"})
+    assert again.ok and "Do not hand them in again" in again.content
+    wrong = await project.invoke(
+        "research.idea.update", {"idea_id": str(uid(882)), "version": 1, "title": "x"}
+    )
+    assert not wrong.ok and "does not have" in wrong.content
+    bad = await project.invoke("research.read", {})
+    assert bad.content == "Invalid research arguments: arguments.ref is required."
 
 
 @pytest.fixture
