@@ -141,8 +141,18 @@ class World:
         await self.blobs.put(ALICE.user_id, Prepared(path, digest, "text/plain", len(data)))
         return digest
 
-    async def plan(self, *devices: UUID, copies: int = 2, cache: int = GB, most: int = GB) -> None:
-        hosts = tuple(Host(device, "/data/库", most) for device in devices)
+    async def plan(
+        self,
+        *devices: UUID,
+        copies: int = 2,
+        cache: int = GB,
+        most: int = GB,
+        main: UUID | None = None,
+    ) -> None:
+        hosts = tuple(
+            Host(device, "/data/库", most, role="main" if device == main else "backup")
+            for device in devices
+        )
         await self.store.save_plan(ALICE, StoragePlan(copies, cache, hosts), self.clock.now())
 
     def on(self, device: UUID) -> list[bytes]:
@@ -387,3 +397,60 @@ async def test_ticks_run_one_round_per_owner_and_a_change_makes_it_a_full_one(wo
     world.spreader.tick()
     await settle()
     assert rounds == [True, False, True, True]
+
+
+async def test_the_main_device_has_everything_and_the_backup_catches_up(world: World):
+    world.machines.features[HOME] = FEATURES
+    await world.plan(LAB, DESK, HOME, main=DESK)
+    del world.machines.features[DESK]
+    first = await world.add(b"one")
+    world.clock.advance(timedelta(hours=1))
+    await world.spreader.round(ALICE)
+    # Two copies: one is the main device's, whoever else is on.
+    assert len(world.on(LAB) + world.on(HOME)) == 1 and world.blobs.has(ALICE.user_id, first)
+    assert (await world.store.use(ALICE)).waiting_files == 1
+    world.machines.features[DESK] = FEATURES
+    await world.spreader.round(ALICE)
+    assert world.on(DESK) == [b"one"] and len(world.on(LAB) + world.on(HOME)) == 1
+    assert (await world.store.use(ALICE)).waiting_files == 0
+    # Read from the main device while it is on.
+    assert (await world.store.copies(ALICE, first))[0].device_id == DESK
+
+
+async def test_small_files_stay_and_large_ones_leave_when_nobody_opens_them(world, monkeypatch):
+    monkeypatch.setattr(library_spread, "KEPT_SMALL", 10)
+    await world.plan(LAB, DESK, main=LAB)
+    paper, video = await world.add(b"paper"), await world.add(b"v" * 100)
+    await world.spreader.round(ALICE)
+    world.clock.advance(timedelta(days=29))
+    await world.spreader.round(ALICE)
+    assert world.blobs.has(ALICE.user_id, video)
+    world.clock.advance(timedelta(days=2))
+    await world.spreader.round(ALICE)
+    assert world.blobs.has(ALICE.user_id, paper) and not world.blobs.has(ALICE.user_id, video)
+    # A small one that is missing comes back by itself; both devices off, it still opens.
+    assert await world.store.evict(ALICE, paper)
+    await world.blobs.delete(ALICE.user_id, paper)
+    await world.spreader.round(ALICE)
+    world.machines.features.clear()
+    assert await world.read(paper) == b"paper"
+
+
+async def test_a_whole_large_file_crosses_the_devices_line_once(world: World):
+    data = bytes(range(256)) * ((SMALL + CHUNK) // 256)
+    await world.plan(LAB, copies=1, cache=0)
+    digest = await world.add(data)
+    world.clock.advance(timedelta(hours=1))
+    await world.spreader.round(ALICE)
+    world.machines.calls.clear()
+    assert await world.read(digest) == data
+    assert len(world.machines.calls) == -(-len(data) // CHUNK)
+    assert world.blobs.has(ALICE.user_id, digest)
+    # Given up half way: nothing is left behind, and the server fetches it on its own.
+    assert await world.store.evict(ALICE, digest)
+    await world.blobs.delete(ALICE.user_id, digest)
+    stream = await world.blobs.open(ALICE.user_id, digest, 0, len(data))
+    await anext(stream)
+    await stream.aclose()  # type: ignore[attr-defined]
+    assert await world.spreader.fill(ALICE, digest)
+    assert list((world.blobs.root / "library-parts" / "from-devices").iterdir()) == []

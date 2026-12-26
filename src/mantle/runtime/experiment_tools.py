@@ -83,18 +83,16 @@ def _experiment_id(raw: object) -> UUID:
 
 
 def _project(call: ToolContext, requested: object = None) -> str:
-    # SDK projects are flat names. Never guess a binding from a nested path's suffix.
-    prefix = f"user:{call.tenant.user_id}/project:"
+    # SDK projects are flat names. A project of the research workspace keeps its runs under its last
+    # name, as the archive does. Any other nested path is not one: never guess from its suffix.
+    owner = re.escape(f"user:{call.tenant.user_id}")
     scope = call.task.scope_id or call.bot.scope_id
-    project = scope.removeprefix(prefix)
-    if (
-        not scope.startswith(prefix)
-        or not PROJECT.fullmatch(project)
-        or not call.readable(scope)
-        or requested not in (None, project)
-    ):
-        raise ToolError("The experiment project is not available")
-    return project
+    found = re.fullmatch(owner + r"(?:/domain:research)?/project:([^/]+)", scope)
+    if found is None or not PROJECT.fullmatch(found[1]) or not call.readable(scope):
+        raise ToolError("This chat belongs to no experiment project, so there is nothing to read")
+    if requested not in (None, found[1]):
+        raise ToolError(f"Only the project {found[1]} can be read here. Leave project out")
+    return found[1]
 
 
 def build_experiment_tools(experiments: ExperimentStore, *, analysis: bool = False) -> list[Tool]:

@@ -253,7 +253,10 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
         _object(run_id=_ID, reason=_text(1000)),
     ),
     "research.baseline.register": (
-        "Suggest a baseline. Cite reported values. For reproduced metrics supply a validation run or test evaluation.",
+        "Suggest a baseline, one call for each method. Numbers written down somewhere (paper, "
+        "document, log of an earlier evaluation) are source reported: put all their metrics in "
+        "metrics and in citation where they are written, such as [[D-03]] or the file. For "
+        "source reproduced supply a validation run or test evaluation of this project.",
         _object(
             optional=("run_id", "citation", "test_eval_id"),
             method=_text(120),

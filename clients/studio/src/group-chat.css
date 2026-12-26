@@ -16,7 +16,8 @@
 /* menus */
 .cvmenu{position:fixed;z-index:60;width:190px;padding:5px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 12px 32px var(--shadow);display:flex;flex-direction:column}.cvmenu[hidden]{display:none}
 .cvmenu button{display:flex;align-items:center;gap:8px;min-height:34px;padding:4px 8px;border-radius:8px;text-align:left;font-size:13.5px}.cvmenu button:hover,.cvmenu button:focus-visible,.cvmenu [aria-selected=true]{background:var(--accent-soft)}.cvmenu b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cvmenu small{margin-left:auto;white-space:nowrap;padding-left:8px}
-.composer{position:relative}.cvpop{position:absolute;left:0;right:0;bottom:calc(100% + 6px);width:auto;max-height:260px;overflow:auto}
+.composer{position:relative}.cvpop{position:absolute;left:0;right:0;bottom:calc(100% + 6px);width:auto;max-height:min(420px,56dvh);overflow:hidden}
+.cvwho,.cvwhere{display:flex;flex-direction:column;overflow:auto}.cvwho{min-height:72px}.cvwhere{flex:none;flex-flow:row wrap;gap:4px;max-height:60%}.cvwho+.cvwhere{margin-top:5px;padding-top:5px;border-top:1px solid var(--line2)}.cvwhere>small{flex-basis:100%;margin:0;padding:0 8px}.cvwhere button{max-width:100%;min-height:30px;border:1px solid var(--line);font-size:12.5px}.cvwhere button small{padding:0}
 .mgsearch{position:relative}.mgfind{position:absolute;top:calc(100% + 6px);right:0;width:280px;font-weight:400}.mgfind p{margin:6px 8px}
 /* people */
 .cvh{display:flex;align-items:center;gap:4px;font-size:15px}.cvinv{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}.cvinv h4{margin:0;font-size:13px}.cvinv form,.cvlink{display:flex;gap:6px;flex-wrap:wrap}.cvinv form .field,.cvlink .field{flex:1;min-width:0;height:32px}.cvinv>.btn{align-self:flex-start}.cvlink small{flex-basis:100%}.cvw{display:flex;justify-content:space-between;gap:8px;font-size:13px}
@@ -40,7 +41,7 @@
 @media (max-width:760px){.botm .botx small{display:none}.mgin .botr{grid-template-columns:minmax(0,1fr);gap:8px}.mgin .bota{justify-content:flex-start}.mgin .botm{flex-flow:row wrap;gap:4px 12px}.mgin .botw,.mgin .botm,.mgin .bota{padding-left:40px}.botbar .ksearch{flex:1 1 100%}}
 .sgroup+.sgroup:has(>.botl){margin-top:20px}
 /* approvals: a small line each in the chat, the one to decide over the composer */
-.cvb button.on{gap:3px;padding:2px 6px;border-radius:9px;background:var(--amber-soft,var(--gray-soft));color:var(--warn);font-size:11px}.cvq .link{margin-left:auto}.cvtr{display:flex;flex-direction:column;gap:8px;line-height:1.65;font-size:13.5px}.cvtr p{margin:0}
+.cvb button.on{gap:3px;padding:2px 6px;border-radius:9px;background:var(--amber-soft,var(--gray-soft));color:var(--warn);font-size:11px}.cvq .link{margin-left:auto}
 /* workspace roster */
 .mbhint{margin:0}.mbs{display:flex;flex-direction:column;gap:16px}.mbs h4{margin:0 0 6px;font-size:12px;font-weight:600;color:var(--muted)}.mbs h4 em{font-style:normal;font-weight:400;margin-left:2px}.mbnone{margin:0;padding:14px;border:1px dashed var(--line);border-radius:12px;text-align:center}
 .mbl{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:12px;overflow:hidden}.mbr{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 12px}.mbr+.mbr{border-top:1px solid var(--line2)}.mbr:hover{background:var(--gray-soft)}
@@ -49,13 +50,6 @@
 .mbt{flex:none;display:flex}.mbt .iconbtn{width:28px;height:28px}.mbt .iconbtn:hover{background:var(--surface)}.mbt .iconbtn:disabled{opacity:.25;pointer-events:none}.mbt [data-member-action=down] svg{transform:rotate(180deg)}.mbt [data-member-action=remove]:hover{color:var(--rose)}
 .mbg{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px}.mbadd{display:flex;align-items:center;gap:8px;min-width:0;padding:7px 10px 7px 8px;border-radius:10px;box-shadow:inset 0 0 0 1px var(--line)}.mbadd>svg{flex:none;color:var(--muted)}.mbadd:hover{background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent-line,var(--accent))}.mbadd:hover>svg{color:var(--accent)}
 @media (max-width:520px){.mbr{flex-wrap:wrap}.mbr .mbn{flex-basis:60%}.mbp{margin-left:34px}.mbt{margin-left:auto}.mbt .iconbtn{width:36px;height:36px}}
-/* describing a new bot */
-[data-build]{display:flex;flex-direction:column;gap:10px}.bbideas,.bbgo{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.bbgo{gap:14px}.bbgo .btn svg,.bbmore .btn svg{vertical-align:-2px}
-.bbhead{display:flex;gap:10px;align-items:center;padding:10px 12px;border-radius:12px;background:var(--accent-soft)}.bbhead small{display:block}.bbrow{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.bbmore{padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-size:13px}.bbmore ul{margin:4px 0 8px;padding-left:18px;color:var(--muted);line-height:1.6}.bbmore>div{display:flex;gap:6px}.bbmore .field{flex:1;min-width:0;height:32px}
-.bbwait{display:flex;flex-direction:column;align-items:center;gap:6px;padding:32px 0}
-@media (max-width:760px){.bbrow{grid-template-columns:1fr}}
-[data-build] textarea.field{height:auto}.bbhead .av{background:var(--surface)}
 /* files a bot changed, files in its words, and where the work is done */
 .cvch{width:fit-content;max-width:100%;margin-top:6px;border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden}.cvch[open]{width:auto}.cvch ul{list-style:none;margin:0;padding:3px;max-height:260px;overflow:auto}
 .cvch li button{width:100%;display:flex;align-items:center;gap:8px;padding:3px 8px;border-radius:7px;text-align:left}.cvch li button:hover{background:var(--accent-soft)}.cvch .fmark{flex:none;transform:scale(.8);margin:-3px}

@@ -27,6 +27,13 @@ _HOW = """How a board is written: {"widgets":[...]}, 1 to 16 widgets. Best is ty
    {"op":"sort","by":"val/mR@50","desc":true},{"op":"top","n":5}]}
 A line view needs point.mode "series". Leave out what is not needed."""
 
+_NOTHING = """There is nothing to draw yet, so a board would stay empty. Register the results first:
+- Numbers from a paper, a document or an earlier evaluation: research.baseline.register with source
+  "reported", one call for each method, and in citation where they are written, such as [[D-03]]
+  or the log file. The owner accepts them before they can be used as rows.
+- Runs of this project: load their metrics from the log with the SDK.
+Say what you registered and that the board follows once it is accepted."""
+
 
 class ResearchReading:
     def __init__(self, boards: Boards, texts: CitationStore) -> None:
@@ -45,14 +52,24 @@ class ResearchReading:
     async def _all_boards(self, ctx: TenantContext, scope: str) -> str:
         rows = await self._boards.store.boards(ctx, scope)
         found = await catalog(self._boards, self._boards.results, ctx, scope)
+        baselines = await self._boards.findings.baselines(ctx, scope)
         listed = [f"- {b.name}: board:{b.id}, version {b.version}" for b in rows]
         return "\n".join(
             [
                 "Boards:",
                 *(listed or ["none yet"]),
                 "",
+                "Baselines, to use as rows:",
+                *(
+                    f"- {b.code} {b.method} ({b.source}, {b.eval_set}): "
+                    + json.dumps(dict(b.metrics), ensure_ascii=False)[:600]
+                    for b in baselines
+                ),
+                *([] if baselines else ["none yet"]),
+                "",
                 "What the runs of this project have logged:",
                 json.dumps(found, ensure_ascii=False, default=str)[:12_000],
+                *([] if baselines or found["metrics"] or found["results"] else ["", _NOTHING]),
                 "",
                 _HOW,
             ]

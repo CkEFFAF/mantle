@@ -1,6 +1,7 @@
 /* What waits for the owner in a chat: approvals and finished drafts, one at a time over the composer, and the
  * server's English notes in Chinese. Loaded by group-chat.js when a chat first has any of it. */
 const STYLE = `
+.cvtr{display:flex;flex-direction:column;gap:8px;line-height:1.65;font-size:13.5px}.cvtr p{margin:0}
 .cvap{display:flex;align-items:center;gap:6px;width:100%;min-width:0;height:26px;padding:0 8px;border-radius:8px;font-size:12px;color:var(--muted);text-align:left}
 .cvap svg{flex:none;color:var(--ok)}.cvap.no svg{color:var(--rose)}.cvap b{flex:none;font-weight:500}.cvap span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cvap.wait b{color:var(--warn)}.cvap.wait:hover{background:var(--gray-soft)}
 .cvth{display:flex;align-items:center;gap:4px;min-height:26px;margin-bottom:2px;font-size:12px}.cvth b{color:var(--accent-ink);margin-right:4px}.cvth span{color:var(--muted)}.cvth .iconbtn{width:26px;height:26px}.cvth .iconbtn:disabled{opacity:.3}.cvth .iconbtn+.iconbtn svg{transform:rotate(180deg)}.cvth .link{margin-left:auto}
@@ -51,6 +52,8 @@ export function mountAsks(host) {
     [/^The (\S+) agent on (.+?) asks to: ([\s\S]*)$/, (_, agent, on, what) => ({ text: `「${on}」上的 ${agentOf(agent)} 请求：`, code: what.replace(/^Kind: /gm, '类型：').replace(/^Path: /gm, '文件：') })],
     [/^Run (\S+) in (.+) on (.+)$/, (_, agent, at, on) => ({ text: `在「${on}」启动 ${agentOf(agent)}，工作文件夹 ${at}` })],
     [/^([a-z_]+(?:\.[a-z_]+)+ · [\s\S]*)$/, (_, all) => ({ text: toolAsk(all) })],
+    [/^(\S+) kept failing$/, (_, tool) => ({ text: `${tool} 连续失败，先停下了。回复「继续」可以再试` })],
+    [/^A tool kept failing$/, () => ({ text: '有个工具连续失败，先停下了。回复「继续」可以再试' })],
     [/^(.+) is offline$/, (_, on) => ({ text: `「${on}」离线，上线后会接着做` })],
   ];
   function said(raw) {

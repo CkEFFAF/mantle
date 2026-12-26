@@ -368,6 +368,7 @@ TENANT_LIBRARY_COPY_QUERIES = {
         "spare",
         "stale",
         "surplus",
+        "absent",
         "evict",
         "restored",
         "want",

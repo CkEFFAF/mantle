@@ -452,7 +452,7 @@ export function mountChat(host) {
   }
   function deviceOptions() {
     const allowed = only()?.allowed_devices || [];
-    return (machines || []).filter(d => !allowed.length || allowed.includes(d.id)).map(d => ({ name: d.name, note: d.status === 'online' ? '在这台设备上工作' : '离线', device: d }));
+    return (machines || []).filter(d => !allowed.length || allowed.includes(d.id)).map(d => ({ name: d.name, note: d.status === 'online' ? '' : '离线', device: d }));
   }
   function put(spot) {
     if (spot) places.set(room(), spot); else places.delete(room());
@@ -490,14 +490,19 @@ export function mountChat(host) {
   }
   function suggest() {
     const typed = S.atab === 'chat' ? partial() : null, word = typed?.[1].toLowerCase();
-    options = typed ? candidates().filter(c => c.name.toLowerCase().includes(word) || c.slug?.toLowerCase().startsWith(word)).slice(0, 12) : [];
+    const found = typed ? candidates().filter(c => c.name.toLowerCase().includes(word) || c.slug?.toLowerCase().startsWith(word)) : [];
+    // Each kind has room of its own: many bots must not push the devices out.
+    options = [...found.filter(c => !c.device).slice(0, 12), ...found.filter(c => c.device).slice(0, 12)];
     if (typed) void fetchMachines().then(fresh => fresh && suggest(), () => {});
     if (options.length === 1 && !options[0].device && options[0].name.toLowerCase() === word) options = [];
     chosen = 0; paintOptions();
   }
   function paintOptions() {
     popup.hidden = !options.length;
-    popup.innerHTML = options.map((o, i) => `<button type="button" role="option" id="askAt${i}" aria-selected="${i === chosen}" data-at="${i}">${o.device ? `<span class="cvdv dvh${o.device.status === 'online' ? '' : ' off'}" style="--h:${LIVE.hue(o.device.id)}">${ic('monitor', 14)}</span>` : o.key ? av(o.key, 1).replace(/ data-studio-bot="[^"]*"/, '') : letter(o.name)}<b>${esc(o.name)}</b><small class="muted">${esc(o.note)}</small></button>`).join('');
+    const row = (o, i) => `<button type="button" role="option" id="askAt${i}" aria-selected="${i === chosen}" data-at="${i}">${o.device ? `<span class="cvdv dvh${o.device.status === 'online' ? '' : ' off'}" style="--h:${LIVE.hue(o.device.id)}">${ic('monitor', 14)}</span>` : o.key ? av(o.key, 1).replace(/ data-studio-bot="[^"]*"/, '') : letter(o.name)}<b>${esc(o.name)}</b>${o.note ? `<small class="muted">${esc(o.note)}</small>` : ''}</button>`;
+    const rows = options.map(row), who = options.filter(o => !o.device).length;
+    popup.innerHTML = (who ? `<div class="cvwho">${rows.slice(0, who).join('')}</div>` : '') + (rows[who] ? `<div class="cvwhere"><small class="muted">在哪台设备上做</small>${rows.slice(who).join('')}</div>` : '');
+    popup.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
     if (options.length) input.setAttribute('aria-activedescendant', 'askAt' + chosen); else input.removeAttribute('aria-activedescendant');
   }
   function insert(name) {

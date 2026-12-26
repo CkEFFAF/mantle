@@ -86,6 +86,25 @@ async def test_boards_come_with_what_can_be_drawn(
     assert '"widgets": []' in await reading.read(ME, SCOPE, f"board:{BOARD}")
 
 
+async def test_an_empty_project_is_told_what_to_register_first(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def nothing(*_: object) -> dict[str, object]:
+        return {"metrics": [], "results": []}
+
+    monkeypatch.setattr("mantle.gateway.research_reading.catalog", nothing)
+    lab, _, reading = desk
+    reading._boards.results = None  # type: ignore[assignment]
+    said = await reading.read(ME, SCOPE, "boards")
+    assert "research.baseline.register" in said and "reported" in said
+    await lab.findings.register_baseline(
+        ME, SCOPE, "OCRL", "reported", metrics={"mR@50": 0.21}, citation="[[D-03]]"
+    )
+    said = await reading.read(ME, SCOPE, "boards")
+    assert "B-01 OCRL (reported, val)" in said and "0.21" in said
+    assert "nothing to draw" not in said
+
+
 @pytest.mark.parametrize("ref", ["nothing", "edge/v9", "F-99", "随便", f"board:{UUID(int=9)}"])
 async def test_what_is_not_there_is_not_found(desk: Desk, ref: str) -> None:
     with pytest.raises(LookupError):

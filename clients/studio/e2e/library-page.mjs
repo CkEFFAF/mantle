@@ -9,7 +9,7 @@ const origin = 'https://mantle.invalid', dist = new URL('../dist/', import.meta.
 const type = { html: 'text/html; charset=utf-8', css: 'text/css', js: 'application/javascript' }
 const id = n => n.toString(16).padStart(8, '0') + '-0000-4000-8000-000000000000', GB = 1024 ** 3, scope = 'user:' + id(1)
 const device = (n, name, health, used, total) => ({ id: id(n), name, health, measured: true, load: { disk_used_bytes: used * GB, disk_total_bytes: total * GB, gpus: [] }, gpu_models: [], job: null })
-const devices = [device(50, '工位', 'online', 900, 2000), device(51, '3090GPU服务器2', 'online', 700, 4000), device(52, 'VPS服务器', 'online', 30, 60), device(53, 'EFFAF Windows Laptop', 'offline', 200, 900)]
+const devices = [device(50, '工位', 'online', 900, 2000), device(51, '3090GPU服务器2', 'online', 700, 4000), device(52, 'VPS服务器', 'online', 30, 60), { ...device(54, 'SSG3090 GPU', 'online', 100, 9000), gpu_models: ['RTX 3090'] }, device(53, 'EFFAF Windows Laptop', 'offline', 200, 900)]
 const file = (n, path, size, extra = {}) => ({ id: id(n), path, scope_id: scope, version_id: id(n + 500), size, uploaded: true, updated_at: '2026-12-2' + n % 3 + 'T06:10:00Z', conversation_count: 0, cached: true, devices: [], ...extra })
 let files = [file(98, '论文 / 3DSSG 场景图.pdf', 2.4e6, { conversation_count: 2 }), file(97, '笔记.md', 4200), file(96, '实验记录.csv', 18000), file(95, '旧数据集说明 with a rather long name that has to be cut somewhere.docx', 9e5)]
 const storage = { supported: true, copies: 2, cache_bytes: 2 * GB, cached_bytes: 3.3e6, server_free_bytes: 27 * GB, files: 4, bytes: 3.3e6, waiting_files: 0, waiting_bytes: 0, lost_files: 0, leaving_files: 0, hosts: [] }
@@ -78,13 +78,19 @@ try {
   await box.locator('[data-st-on="1"]').click()
   await box.getByText('那台设备坏了').waitFor()
   await box.locator('[data-st-on="1"]').click()
+  // Only one device is the main one.
+  const duty = i => box.locator(`[data-st-main="${i}"][aria-pressed=true]`).innerText()
+  assert.deepEqual([await duty(0), await duty(1)], ['主存', '备份'])
+  await box.locator('[data-st-main="1"][data-v="1"]').click()
+  assert.deepEqual([await duty(0), await duty(1)], ['备份', '主存'])
+  await box.locator('[data-st-main="0"][data-v="1"]').click()
   await shot('library-choose')
   files = files.map((f, i) => ({ ...f, devices: i < 2 ? [id(50), id(51)] : i === 3 ? [id(53)] : [id(50)], cached: i < 3 }))
   await box.locator('.stform .primary').click()
   await box.locator('.stgrid').waitFor()
   assert.deepEqual(writes[0], ['PUT', '/v1/library/storage', { copies: 2, cache_bytes: 2 * GB, hosts: [
-    { device_id: id(50), folder: '/home/me/library', max_bytes: 500 * GB }, { device_id: id(51), folder: '/home/me/Mantle', max_bytes: 500 * GB }] }])
-  assert.match(await box.locator('.stbox').innerText(), /已到上限[\s\S]*云端缓存[\s\S]*每个文件存 2 份 · 1 个文件/)
+    { device_id: id(50), role: 'main', folder: '/home/me/library', max_bytes: 500 * GB }, { device_id: id(51), role: 'backup', folder: '/home/me/Mantle', max_bytes: 500 * GB }] }])
+  assert.match(await box.locator('.stbox').innerText(), /主存[\s\S]*备份[\s\S]*已到上限[\s\S]*云端缓存[\s\S]*每个文件存 2 份 · 1 个文件/)
 
   // Search, then a preview in its own window that moves and does not leave the settings.
   await box.locator('.libq input').fill('笔记')
