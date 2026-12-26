@@ -40,6 +40,7 @@ from mantle.substrate.wake_protocol import WakePacket
 from mantle.substrate.workspaces_protocol import WorkspaceStore
 
 from .connector_permissions import CONNECTOR_PREFIX, ConnectorCatalog, NativeConnector
+from .long_results import LongResults, pageable
 from .model import (
     CallRef,
     Message,
@@ -334,6 +335,7 @@ _DID = {
     "device.agent": "调用本地 Agent",
     "bots.handoff": "交给其他 Bot",
     "memory.recall": "查记忆",
+    "result.more": "续读长输出",
     "tasks.update": "更新进度",
 }
 
@@ -723,6 +725,9 @@ class AgentRuntime:
                 )
                 await self._end(handle, Transition("failed", error_code="context_unavailable"))
                 return
+        long = LongResults() if self._read_external is not None else None
+        if long and any(not tool.name.startswith("skill.") for tool in available):
+            available.append(long.tool())
         tools = {tool.name: tool for tool in available}
         definitions = tuple(tool.definition() for tool in tools.values()) + tuple(
             connector.definition for connector in connectors.values()
@@ -1067,8 +1072,19 @@ class AgentRuntime:
                 for ref in calls
             )
             if reply.content or calls:
+                # A connector's arguments are never repeated, and thinking may quote them, also
+                # in the steps after the call.
+                private = bool(used) or any(ref.name.startswith(CONNECTOR_PREFIX) for ref in calls)
                 messages.append(
-                    Message("assistant", replayed, replay_calls, trust=trust, references=turn_refs)
+                    Message(
+                        "assistant",
+                        replayed,
+                        replay_calls,
+                        trust=trust,
+                        references=turn_refs,
+                        reasoning="" if private else reply.reasoning,
+                        reasoning_model=reply.model,
+                    )
                 )
             written.append(reply.content)
             text = "".join(written)
@@ -1162,6 +1178,13 @@ class AgentRuntime:
                     )
                 else:
                     result = await self._call_tool(handle, tools, ref, trust, tainted)
+                if (
+                    long
+                    and not external
+                    and not (ref.name in tools and tools[ref.name].verbatim)
+                    and pageable(ref.name, result)
+                ):
+                    result = long.shorten(result)
                 content = result.content[: limits.result_chars]
                 if (
                     not external

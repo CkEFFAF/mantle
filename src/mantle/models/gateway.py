@@ -54,6 +54,7 @@ from .protocol import (
     ProviderUnavailable,
     RateLimits,
     StreamDelta,
+    returned_thinking,
 )
 from .routing import (
     Binding,
@@ -197,8 +198,12 @@ def _estimate_tokens(request: ModelRequest) -> tuple[int, int]:
     return math.ceil(chars / 4), request.max_output_tokens or _DEFAULT_OUTPUT
 
 
-def _prompt_bytes(request: ModelRequest) -> int:
-    text = sum(len(message.content.encode()) for message in request.messages)
+def _prompt_bytes(request: ModelRequest, adapter: str = "", model: str = "") -> int:
+    text = sum(
+        len(message.content.encode())
+        + len(returned_thinking(adapter, model, request, message).encode())
+        for message in request.messages
+    )
     tools = [asdict(tool) for tool in request.tools]
     calls = [asdict(call) for message in request.messages for call in message.tool_calls]
     return text + sum(
@@ -475,7 +480,9 @@ class ModelRouter:
                     # Share the hold across sibling tasks. Include tool definitions,
                     # tool calls and multibyte prompts in the preflight estimate.
                     workflow_key: _HoldKey = ("workflow", budget.id)
-                    estimate_tokens = Decimal(_prompt_bytes(route.request) + tokens_out)
+                    estimate_tokens = Decimal(
+                        _prompt_bytes(route.request, entry.adapter, entry.model) + tokens_out
+                    )
                     if (
                         self._reserved.get(workflow_key, Decimal(0)) + estimate_tokens
                         > budget.remaining
@@ -524,7 +531,7 @@ class ModelRouter:
                     response.output_tokens,
                 )
             prompt_bytes = (
-                _prompt_bytes(route.request) or None
+                _prompt_bytes(route.request, entry.adapter, entry.model) or None
                 if route.minimum_context_tokens is not None
                 and outcome == "ok"
                 and response is not None

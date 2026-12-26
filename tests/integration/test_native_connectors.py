@@ -211,7 +211,12 @@ async def test_native_loop(
     action = CallRef("opaque-private-id", alias, '{"item":"private argument"}')
     if case == "duplicate":
         action = replace(action, arguments='{"item":"private argument","item":"other"}')
-    model = ScriptedModel([ModelReply("", (action,), "fixture"), ModelReply("done", (), "fixture")])
+    model = ScriptedModel(
+        [
+            ModelReply("", (action,), "fixture", reasoning="Read the private argument."),
+            ModelReply("done", (), "fixture"),
+        ]
+    )
     service = TaskService(tasks, clock, ids, eager_start=False)
 
     async def execute(handle):
@@ -303,6 +308,7 @@ async def test_native_loop(
         assert private not in visible
         assert private not in repr([call.tools for call in model.calls])
     assert "private argument" not in repr(model.calls)
+    assert not any(message.reasoning for call in model.calls for message in call.messages)
 
 
 @pytest.mark.integration

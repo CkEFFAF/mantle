@@ -40,6 +40,8 @@ def shorten(suffix: Sequence[Message]) -> tuple[Message, ...] | None:
 def _clear(message: Message) -> Message:
     if message.role == "tool" and not _recalled(message) and len(message.content) > _LONG:
         return replace(message, content=_CLEARED)
+    if message.reasoning:
+        message = replace(message, reasoning="")
     if any(len(call.arguments) > _LONG for call in message.tool_calls):
         calls = tuple(
             replace(call, arguments="{}") if len(call.arguments) > _LONG else call

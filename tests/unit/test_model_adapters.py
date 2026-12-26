@@ -267,3 +267,32 @@ def test_new_request_fields_keep_old_hashes() -> None:
     )
     assert request_hash(plain) != request_hash(ModelRequest("sim", plain.messages, tools=(SEARCH,)))
     assert request_hash(plain) != request_hash(ModelRequest("sim", plain.messages, temperature=0))
+
+
+@pytest.mark.parametrize(
+    ("name", "model", "thinker", "tools", "sent"),
+    [
+        ("deepseek", "deepseek-v4.1-flash", "deepseek-v4.1-flash", True, True),
+        ("opencode_go", "deepseek-v4.1-flash", "deepseek-v4.1-flash", True, True),
+        ("opencode_go", "deepseek-v4.1-flash", "glm-5.3-flash", True, False),
+        ("opencode_go", "glm-5.3-flash", "glm-5.3-flash", True, False),
+        ("opencode_go", "deepseek-v4.1-flash", "deepseek-v4.1-flash", False, False),
+        ("openai_compat", "deepseek-v4.1-flash", "deepseek-v4.1-flash", True, False),
+    ],
+)
+async def test_thinking_goes_back_only_to_the_model_that_wants_it(
+    client: AsyncClient, name: str, model: str, thinker: str, tools: bool, sent: bool
+) -> None:
+    adapter = adapter_for(name, "http://sim/v1", KEY, client)
+    assert isinstance(adapter, OpenAICompatibleAdapter)
+    request = ModelRequest(
+        model,
+        (
+            ModelMessage("user", "go"),
+            ModelMessage("assistant", "", reasoning="hm", reasoning_model=thinker),
+        ),
+        tools=(ToolSpec("ls", "List", {"type": "object"}),) if tools else (),
+    )
+    asked, answered = adapter._payload(request, stream=False)["messages"]
+    assert "reasoning_content" not in asked
+    assert answered.get("reasoning_content") == ("hm" if sent else None)

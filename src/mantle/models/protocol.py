@@ -33,6 +33,10 @@ class ModelMessage:
     content: str
     tool_calls: tuple[ToolCall, ...] = ()
     tool_call_id: str | None = None
+    reasoning: str = ""
+    """What the model thought before this answer, for the providers that want it back."""
+    reasoning_model: str = ""
+    """The model that thought it. No other model gets it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +51,22 @@ class ModelRequest:
     hosted_fallback: bool = False
     api: ChatApi | None = None
     """Which of a provider's interfaces this model speaks; unset means its usual one."""
+
+
+def returned_thinking(
+    adapter: str, model: str, request: ModelRequest, message: ModelMessage
+) -> str:
+    """What goes back to the model of its own thinking. DeepSeek asks for it in a request with
+    tools: without it the model starts over at every step and takes about twice as many. Other
+    models may refuse the field."""
+    wanted = (
+        adapter in ("deepseek", "opencode_go")
+        and model.startswith("deepseek")
+        and request.api in (None, "chat-completions")
+        and bool(request.tools)
+        and message.reasoning_model == model
+    )
+    return message.reasoning if wanted else ""
 
 
 @dataclass(frozen=True, slots=True)

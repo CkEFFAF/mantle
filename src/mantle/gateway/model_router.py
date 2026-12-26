@@ -247,6 +247,8 @@ class RouterCaller:
                     m.content,
                     tuple(ToolCall(c.id, c.name, c.arguments) for c in m.tool_calls),
                     m.tool_call_id,
+                    m.reasoning,
+                    m.reasoning_model,
                 )
                 for m in call.messages
             ),

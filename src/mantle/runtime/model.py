@@ -34,6 +34,10 @@ class Message:
     references: tuple[RefId, ...] = ()
     recall: RecallSelection | None = None
     external_sources: tuple[RefId, ...] = ()
+    reasoning: str = field(default="", repr=False)
+    """The thinking behind a step of this run, handed back so the model goes on from it instead
+    of starting over. It lives in the run's memory only and is never saved or shown again."""
+    reasoning_model: str = ""
 
 
 @dataclass(frozen=True, slots=True)

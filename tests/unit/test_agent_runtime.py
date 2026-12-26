@@ -706,3 +706,16 @@ async def test_a_cut_reply_with_tool_calls_still_runs_them() -> None:
     events = await _run(world)
     assert [e.text for e in events if e.kind == "message"] == ["Looking.", "Nothing there."]
     assert [e.kind for e in events].count("tool_call") == 1
+
+
+async def test_the_model_gets_its_own_thinking_back_and_nobody_else_sees_it() -> None:
+    thought = "First the notes, then the answer."
+    world = await _world(
+        [replace(_reply("", ("records.query", {})), reasoning=thought), _reply("done")]
+    )
+    events = await _run(world)
+    step = world.model.calls[1].messages[-2]
+    assert (step.role, step.reasoning, step.reasoning_model) == ("assistant", thought, "sim-chat")
+    assert thought not in repr(events) and thought not in repr(step)
+    run = await world.tasks.get_run(ALICE, world.handle.run.id)
+    assert run and thought not in json.dumps(run.checkpoint)

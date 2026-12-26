@@ -7,6 +7,7 @@ from dataclasses import asdict
 from mantle.models.protocol import ModelGateway, ModelRequest, ModelResponse
 
 _OPTIONAL = ("tools", "max_output_tokens", "temperature", "tool_calls", "tool_call_id", "api")
+_THINKING = ("reasoning", "reasoning_model")
 
 
 def _without_unset(value: object) -> object:
@@ -16,6 +17,7 @@ def _without_unset(value: object) -> object:
             key: _without_unset(item)
             for key, item in value.items()
             if not (key in _OPTIONAL and item in (None, (), []))
+            and not (key in _THINKING and item == "")
         }
     if isinstance(value, (list, tuple)):
         return [_without_unset(item) for item in value]

@@ -908,6 +908,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                         tool_calls=tuple(
                             replace(call, arguments="{}") for call in message.tool_calls
                         ),
+                        reasoning="",
                     )
                     if (reader or message.recall is None) and message.role != "user"
                     else message
@@ -915,6 +916,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 ]
             extra = sum(
                 estimator.count(message.content)
+                + (estimator.count(message.reasoning) if message.reasoning else 0)
                 + sum(
                     estimator.count(json.dumps(asdict(call), ensure_ascii=False))
                     for call in message.tool_calls

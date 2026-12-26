@@ -28,6 +28,7 @@ from .protocol import (
     RateLimits,
     StreamDelta,
     ToolCall,
+    returned_thinking,
 )
 from .responses_api import responses_deltas, responses_payload, responses_result
 
@@ -109,6 +110,8 @@ async def _sse(lines: AsyncIterator[str]) -> AsyncIterator[tuple[str, dict[str, 
 class OpenAICompatibleAdapter:
     """Chat Completions with tool calls, JSON mode, streaming and usage."""
 
+    name = "openai_compat"
+
     def __init__(
         self,
         base_url: str,
@@ -137,10 +140,17 @@ class OpenAICompatibleAdapter:
             body["tool_call_id"] = message.tool_call_id
         return body
 
+    def _thinking(self, request: ModelRequest, message: ModelMessage) -> dict[str, str]:
+        thought = returned_thinking(self.name, request.model, request, message)
+        return {"reasoning_content": thought} if thought else {}
+
     def _payload(self, request: ModelRequest, *, stream: bool) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": request.model,
-            "messages": [self._message(message) for message in request.messages],
+            "messages": [
+                {**self._message(message), **self._thinking(request, message)}
+                for message in request.messages
+            ],
         }
         if request.response_format == "json_object":
             payload["response_format"] = {"type": "json_object"}
@@ -320,6 +330,8 @@ class OpenAICompatibleAdapter:
 
 
 class DeepSeekAdapter(OpenAICompatibleAdapter):
+    name = "deepseek"
+
     async def quotas(self) -> list[QuotaObservation]:
         body = await self._get("/user/balance")
         found: list[QuotaObservation] = []
@@ -344,6 +356,8 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
 
 
 class OpenCodeGoAdapter(OpenAICompatibleAdapter):
+    name = "opencode_go"
+
     def __init__(self, base_url: str, api_key: str, client: httpx2.AsyncClient) -> None:
         base = base_url.rstrip("/")
         official = base in (_GO_ROOT, f"{_GO_ROOT}/v1", f"{_GO_ROOT}/openai/v1")
