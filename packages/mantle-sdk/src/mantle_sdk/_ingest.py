@@ -291,7 +291,9 @@ def ingest(
                 or (step is not None and step > 2**62)
             ):
                 raise ValueError("Invalid training step")
-            flat = sdk._flatten(kept)
+            flat = {k.replace("@", "_"): v for k, v in sdk._flatten(kept).items()}
+            if flat and step_key and step is not None:
+                flat.setdefault(sdk.metric_key(step_key), step)  # Boards draw over it by name.
             if not flat:
                 counts.skipped_lines += 1
                 continue
