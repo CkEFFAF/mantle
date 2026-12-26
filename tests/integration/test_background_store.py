@@ -1,6 +1,7 @@
 """Both stores remember commands left running, and give each end to one wake-up (0116)."""
 
 import asyncio
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from uuid import UUID
@@ -34,7 +35,7 @@ from mantle.substrate.tasks import PostgresTaskStore
 LAB, THEIRS = UUID(int=1391), UUID(int=1392)
 TASK, THEIR_TASK = UUID(int=1393), UUID(int=1394)
 BOT, CHAT, WAKE = UUID(int=1395), UUID(int=1396), UUID(int=1397)
-RUN = UUID(int=1398)
+RUN, THEIR_BOT = UUID(int=1398), UUID(int=1399)
 OWNS = {LAB: OWNER, TASK: OWNER, THEIRS: OTHER, THEIR_TASK: OTHER}
 HUB = f"user:{OWNER.user_id}/domain:research/project:hub"
 NOW = SystemClock().now().replace(microsecond=0)
@@ -47,20 +48,35 @@ class Case:
 
 
 @pytest.fixture(params=("fake", pytest.param("postgres", marks=pytest.mark.integration)))
-def case(request: pytest.FixtureRequest) -> Case:
+def case(request: pytest.FixtureRequest) -> Iterator[Case]:
     if request.param == "fake":
-        return Case(InMemoryBackgroundStore(lambda ctx, key: OWNS.get(key) == ctx))
+        yield Case(InMemoryBackgroundStore(lambda ctx, key: OWNS.get(key) == ctx))
+        return
     urls: DatabaseUrls = request.getfixturevalue("migrated_database")
     database: Database = request.getfixturevalue("registry_db")
+    # Keep foreign keys valid even when a later test dumps the entire database.
+    roots = []
     with psycopg.connect(psycopg_url(urls.admin)) as conn:
-        conn.execute("SET session_replication_role = replica")
-        conn.execute("DELETE FROM public.background_commands")
-        conn.execute("DELETE FROM public.research_runs WHERE experiment_id = %s", (RUN,))
-        conn.execute("DELETE FROM public.experiments WHERE id = %s", (RUN,))
-        conn.execute("DELETE FROM public.tasks WHERE id = ANY(%s)", ([TASK, THEIR_TASK],))
-        for number, (device, task, owner) in enumerate(
-            ((LAB, TASK, OWNER), (THEIRS, THEIR_TASK, OTHER))
+        for number, (device, task, owner, bot) in enumerate(
+            ((LAB, TASK, OWNER, BOT), (THEIRS, THEIR_TASK, OTHER, THEIR_BOT))
         ):
+            root = f"user:{owner.user_id}"
+            inserted = conn.execute(
+                "INSERT INTO public.scopes(id,owner_kind,owner_id,kind) "
+                "VALUES (%s,'user',%s,'user') ON CONFLICT (id) DO NOTHING RETURNING id",
+                (root, owner.user_id),
+            ).fetchone()
+            if inserted:
+                roots.append(root)
+            conn.execute(
+                """
+                INSERT INTO public.bots(
+                    id,owner_kind,owner_id,slug,name,avatar_color,role,scope_id,
+                    permission_mode,created_at,updated_at
+                ) VALUES (%s,'user',%s,'background-test','Test','#123456','assistant@1',%s,'{}',%s,%s)
+                """,
+                (bot, owner.user_id, root, NOW, NOW),
+            )
             conn.execute(
                 """
                 INSERT INTO public.devices
@@ -78,9 +94,18 @@ def case(request: pytest.FixtureRequest) -> Case:
                     (id,owner_kind,owner_id,bot_id,title,status,created_by,created_at,updated_at)
                 VALUES (%s,'user',%s,%s,'推理','done','{}',%s,%s)
                 """,
-                (task, owner.user_id, BOT, NOW, NOW),
+                (task, owner.user_id, bot, NOW, NOW),
             )
-    return Case(PostgresBackgroundStore(database), database)
+    try:
+        yield Case(PostgresBackgroundStore(database), database)
+    finally:
+        with psycopg.connect(psycopg_url(urls.admin)) as conn:
+            # Tasks cascade to their background commands. registry_db owns devices and users.
+            conn.execute("DELETE FROM public.tasks WHERE id = ANY(%s)", ([TASK, THEIR_TASK],))
+            conn.execute("DELETE FROM public.bots WHERE id = ANY(%s)", ([BOT, THEIR_BOT],))
+            conn.execute("DELETE FROM public.research_runs WHERE experiment_id = %s", (RUN,))
+            conn.execute("DELETE FROM public.experiments WHERE id = %s", (RUN,))
+            conn.execute("DELETE FROM public.scopes WHERE id = ANY(%s::text[])", (roots,))
 
 
 def command(number: int, **more: object) -> BackgroundCommand:
