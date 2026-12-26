@@ -466,6 +466,10 @@ function readerFrame(d, body) {
 // Formulas of a PDF are pictures until a recognition service has read them (0013 §4.4).
 const readFormulas = d => d.data.paper.parse_attempts?.findLast?.(a => a.route === 'formulas');
 const formulaNote = d => { const a = readFormulas(d); return a?.done ? `，公式 ${a.done}/${a.total} 由 SimpleTex 识别` : '' };
+const skippedBar = d => {
+  const lost = d.data.paper.parse_attempts?.flatMap?.(a => a.skipped_pages || []) || [];
+  return lost.length ? `<p class="ptrans" role="note">${ic('eye', 15)}<span>第 ${lost.map(Number).join('、')} 页损坏，没有读出来，下面的正文缺这${lost.length > 1 ? '几' : '一'}页。</span></p>` : '';
+};
 function formulaBar(d) {
   const p = d.data.paper, n = d.data.artifacts.filter(b => b.kind === 'equation' && !b.latex && b.media_id).length, a = readFormulas(d);
   if (p.parser !== 'pdf_layout' || !n || a?.done) return '';
@@ -502,7 +506,7 @@ function paintReader(root, d) {
   const focus = root.contains(document.activeElement) && document.activeElement.closest('[data-pform]')?.dataset.pform;
   const head = `<h1>${plainRich(d, p.title)}</h1><p class="paper-meta">${esc(p.authors.slice(0, 12).join('、') + (p.authors.length > 12 ? ' 等' : ''))}</p>
     <p class="paper-meta">${[p.venue, p.year, p.page_count && p.page_count + ' 页', p.arxiv_id && `<a href="https://arxiv.org/abs/${encodeURI(p.arxiv_id)}" target="_blank" rel="noopener">arXiv:${esc(p.arxiv_id)}</a>`, '解析：' + (PARSER[p.parser] || '未知') + formulaNote(d)].filter(Boolean).join(' · ')}</p>
-    ${['pending', 'parsing'].includes(p.parse_status) ? '<p class="ptrans" role="status"><span class="dotpulse"></span> 正在重新解析，现在显示的是上一版。</p>' : p.parse_status === 'failed' ? `<p class="ptrans" role="alert">重新解析没有成功：${esc(ERR[p.parse_error] || '出错了。')}显示的是上一版。</p>` : ''}${formulaBar(d)}${translationBar(d)}${briefHtml(d)}`;
+    ${['pending', 'parsing'].includes(p.parse_status) ? '<p class="ptrans" role="status"><span class="dotpulse"></span> 正在重新解析，现在显示的是上一版。</p>' : p.parse_status === 'failed' ? `<p class="ptrans" role="alert">重新解析没有成功：${esc(ERR[p.parse_error] || '出错了。')}显示的是上一版。</p>` : ''}${skippedBar(d)}${formulaBar(d)}${translationBar(d)}${briefHtml(d)}`;
   const parts = d.blocks.map(b => () => blockHtml(d, b));
   const sideTop = root.querySelector('.slist')?.scrollTop;
   // Long papers fill in after the first screen, so opening one never blocks typing or scrolling.

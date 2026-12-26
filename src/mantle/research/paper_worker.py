@@ -8,7 +8,9 @@ progress as ``stage done total`` lines. A failure is a fixed code, never text fr
 
 import io
 import json
+import math
 import sys
+import traceback
 from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
@@ -16,7 +18,7 @@ from pathlib import Path
 import pypdfium2 as pdfium  # type: ignore[import-untyped]
 from PIL import Image
 
-from .paper_blocks import Raw, RawPaper, Unreadable, build, check
+from .paper_blocks import Raw, RawPaper, Unreadable, build, check, clean
 from .paper_latex import Files, read_latex, unpack
 from .paper_pdf import SCALE, read_pdf
 
@@ -50,6 +52,14 @@ def _say(stage: str, done: int, total: int) -> None:
     print(stage, done, total, flush=True)
 
 
+def _fault(error: BaseException) -> str:
+    """Where the reader broke, for the log: type, file and line, never the message or the text."""
+    frames = traceback.extract_tb(error.__traceback__)
+    ours = [f for f in frames if "mantle" in Path(f.filename).parts] or frames
+    where = f" {Path(ours[-1].filename).name}:{ours[-1].lineno}" if ours else ""
+    return f"{type(error).__name__}{where}"
+
+
 def _open(name: str, data: bytes) -> Image.Image | None:
     try:
         if name.lower().endswith(".pdf") or data[:4] == b"%PDF":
@@ -66,7 +76,7 @@ def _open(name: str, data: bytes) -> Image.Image | None:
             white = Image.new("RGBA", layer.size, "white")
             return Image.alpha_composite(white, layer).convert("RGB")
         return picture.convert("RGB")
-    except (OSError, ValueError, SyntaxError, pdfium.PdfiumError, Image.DecompressionBombError):
+    except Exception:  # noqa: BLE001 - a picture that cannot be drawn is a missing picture.
         return None
 
 
@@ -125,17 +135,22 @@ def _latex(files: Files, pictures: _Pictures) -> RawPaper:
     for n, item in enumerate(drawn, 1):
         parts = []
         for name in (item.image or "").split("\n")[:12]:
-            picture = _open(name, files[name])
+            picture = _open(name, files.get(name, b""))
             if picture is not None:
                 parts.append(picture)
-        item.image = pictures.save(_sheet(parts)) if parts else None
+        try:
+            item.image = pictures.save(_sheet(parts)) if parts else None
+        except Exception:  # noqa: BLE001 - the text is worth more than one figure.
+            item.image = None
         if item.image is None:
             item.confidence = min(item.confidence, 0.5)
         _say("structure", n, len(drawn))
     return paper
 
 
-def _pdf(data: bytes, pictures: _Pictures, want: set[tuple[str, str]] | None) -> RawPaper:
+def _pdf(
+    data: bytes, pictures: _Pictures, want: set[tuple[str, str]] | None
+) -> tuple[RawPaper, list[int]]:
     """Read the PDF. ``want`` limits the pictures cut from it to these (kind, number) pairs."""
     paper, reader = read_pdf(data, lambda done, total: _say("extract", done, total))
     if want is None:
@@ -148,16 +163,16 @@ def _pdf(data: bytes, pictures: _Pictures, want: set[tuple[str, str]] | None) ->
         item.image = None
         if want is not None and (item.kind, item.number or "") not in want:
             continue
-        page = reader.pdf[number - 1]
-        width, height = page.get_size()
-        crop = (max(0, box[0]), max(0, height - box[3]), max(0, width - box[2]), max(0, box[1]))
         try:
+            page = reader.pdf[number - 1]
+            width, height = page.get_size()
+            crop = (max(0, box[0]), max(0, height - box[3]), max(0, width - box[2]), max(0, box[1]))
             picture = page.render(scale=SCALE, crop=crop).to_pil().convert("RGB")
-        except (ValueError, pdfium.PdfiumError):
+            item.image = pictures.save(_shrink(picture))
+        except Exception:  # noqa: BLE001 - the text is worth more than one figure.
             continue
-        item.image = pictures.save(_shrink(picture))
         _say("structure", n, len(cuts))
-    return paper
+    return paper, reader.skipped
 
 
 def _merge(paper: RawPaper, pdf: RawPaper) -> None:
@@ -190,7 +205,8 @@ def _merge(paper: RawPaper, pdf: RawPaper) -> None:
 
 def run(folder: Path) -> dict[str, object]:
     source, pdf = folder / "source", folder / "pdf"
-    pictures, attempts = _Pictures(folder), []
+    pictures, faults = _Pictures(folder), list[str]()
+    attempts: list[dict[str, object]] = []
     paper: RawPaper | None = None
     code = "no_source"
     _say("extract", 0, 1)
@@ -201,9 +217,10 @@ def run(folder: Path) -> dict[str, object]:
         except Unreadable as error:
             code = str(error)
             attempts.append({"route": "latex", "result": code})
-        except (RecursionError, MemoryError, ValueError, IndexError, KeyError):
+        except Exception as error:  # noqa: BLE001 - the PDF may still be readable.
             code = "internal"
             attempts.append({"route": "latex", "result": code})
+            faults.append(_fault(error))
     if paper is None:
         pictures = _Pictures(folder)
     if pdf.is_file():
@@ -215,24 +232,27 @@ def run(folder: Path) -> dict[str, object]:
                 if x.number and x.image is None and not x.cells and not x.latex
             }
         try:
-            second = _pdf(pdf.read_bytes(), pictures, want)
+            second, skipped = _pdf(pdf.read_bytes(), pictures, want)
             if paper is None:
                 paper = second
-                attempts.append({"route": "pdf_layout", "result": "ok"})
+                done: dict[str, object] = {"route": "pdf_layout", "result": "ok"}
+                attempts.append({**done, "skipped_pages": skipped} if skipped else done)
             else:
                 _merge(paper, second)
         except Unreadable as error:
             if paper is None:
                 code = str(error)
                 attempts.append({"route": "pdf_layout", "result": code})
-        except (RecursionError, MemoryError, ValueError, IndexError, KeyError, pdfium.PdfiumError):
+        except Exception as error:  # noqa: BLE001 - a failure here must not lose the LaTeX text.
+            faults.append(_fault(error))
             if paper is None:
                 code = "internal"
                 attempts.append({"route": "pdf_layout", "result": code})
     if paper is None:
-        return {"error": code, "attempts": attempts}
+        return {"error": code, "attempts": attempts, "faults": faults}
     return {
         "attempts": attempts,
+        "faults": faults,
         "parser": paper.parser,
         "title": paper.title,
         "authors": paper.authors,
@@ -242,11 +262,17 @@ def run(folder: Path) -> dict[str, object]:
     }
 
 
+def _box(value: list[float] | None) -> tuple[float, float, float, float] | None:
+    if not value or len(value) != 4 or not all(map(math.isfinite, value)):
+        return None
+    return value[0], value[1], value[2], value[3]
+
+
 def load(data: Mapping[str, object]) -> RawPaper:
     """Rebuild the raw paper in the parent; ``build`` validates every anchor and length again."""
     items = data["items"]
     assert isinstance(items, list)
-    pieces = [Raw(**{**x, "bbox": tuple(x["bbox"]) if x["bbox"] else None}) for x in items]
+    pieces = [Raw(**{**x, "bbox": _box(x["bbox"])}) for x in items]
     count = data.get("page_count")
     return RawPaper(
         data["parser"],  # type: ignore[arg-type]
@@ -260,7 +286,11 @@ def load(data: Mapping[str, object]) -> RawPaper:
 def main() -> None:
     _limits()
     folder = Path(sys.argv[1])
-    (folder / "out.json").write_text(json.dumps(run(folder), ensure_ascii=False), encoding="utf-8")
+    try:
+        out = json.dumps(clean(run(folder)), ensure_ascii=False).encode()
+    except Exception as error:  # noqa: BLE001 - say where it broke instead of dying silently.
+        out = json.dumps({"error": "internal", "faults": [_fault(error)]}).encode()
+    (folder / "out.json").write_bytes(out)
 
 
 if __name__ == "__main__":

@@ -17,8 +17,10 @@ from PIL import Image
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.research.arxiv import Fetched, FetchFailed, fetch_arxiv
-from mantle.research.paper_blocks import Unreadable, build
+from mantle.research.paper_blocks import Raw, RawPaper, Unreadable, build, clean
 from mantle.research.paper_latex import read_latex, unpack
+from mantle.research.paper_pdf import read_pdf
+from mantle.research.paper_worker import run
 from mantle.research.papers import (
     AssistFailed,
     Output,
@@ -99,8 +101,8 @@ def bundle(files: dict[str, bytes]) -> bytes:
 SOURCE = bundle({"main.tex": TEX.encode(), "img/fig.png": png()})
 
 
-def pdf(pages: list[list[tuple[int, int, int, str]]]) -> bytes:
-    """A minimal PDF: each line is (x, y, size, text)."""
+def pdf(pages: list[list[tuple[int, int, int, str]]], cmap: bytes = b"") -> bytes:
+    """A minimal PDF: each line is (x, y, size, text). ``cmap`` says which text the codes mean."""
     objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"", b""]
     objects[2] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
     kids = []
@@ -112,6 +114,9 @@ def pdf(pages: list[list[tuple[int, int, int, str]]]) -> bytes:
             b"/Resources << /Font << /F1 3 0 R >> >> >>" % len(objects)
         )
         kids.append(b"%d 0 R" % len(objects))
+    if cmap:
+        objects.append(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(cmap), cmap))
+        objects[2] = objects[2][:-2] + b"/ToUnicode %d 0 R >>" % len(objects)
     objects[1] = b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(kids), len(kids))
     out, offsets = bytearray(b"%PDF-1.4\n"), []
     for n, data in enumerate(objects, 1):
@@ -502,3 +507,149 @@ async def test_useless_answers_and_failures_are_reported(answer: str) -> None:
             assert isinstance(state, dict)
             assert (state["status"], state["error"]) == ("failed", code)
     assert await store.marks(ME, key) == []
+
+
+# Damaged and unusual files -------------------------------------------------------
+
+# "~" is one mathematical italic o (two UTF-16 halves), "^" is a half on its own.
+CMAP = b"""/CIDInit /ProcSet findresource begin 12 dict begin begincmap
+/CMapName /T def /CMapType 2 def
+1 begincodespacerange <00> <FF> endcodespacerange
+2 beginbfchar <7E> <D835DC5C> <5E> <D835> endbfchar
+1 beginbfrange <20> <5D> <0020> endbfrange
+1 beginbfrange <5F> <7D> <005F> endbfrange
+endcmap end end"""
+
+
+def _odd_pdf() -> bytes:
+    return pdf(
+        [
+            [
+                (150, 760, 18, "A Paper With Odd Letters"),
+                (72, 720, 14, "1 Introduction"),
+                *prose(700, "First"),
+                (72, 440, 10, "Here ~ stands for an object and ^ is half a letter in this file."),
+            ],
+            [
+                (72, 720, 14, "2 Method"),
+                *prose(700, "Second"),
+                (72, 440, 14, "3 Results"),
+                *prose(420, "Third"),
+            ],
+        ],
+        CMAP,
+    )
+
+
+def test_text_is_made_storable() -> None:
+    assert clean("a \ud835\udc5c b") == "a \U0001d45c b"
+    assert clean("a \ud835 b \udc5c") == "a \ufffd b \ufffd"
+    assert clean({"k\x00": ["x\x0cy", ("z\x02",), 1.5, None]}) == {"k": ["x y", ["z"], 1.5, None]}
+    assert clean("plain\n\t中文 𝑜") == "plain\n\t中文 𝑜"
+
+
+async def test_letters_beyond_the_basic_plane_do_not_break_a_pdf() -> None:
+    out = await run_engine(Fetched(None, _odd_pdf()), quiet)
+    assert out.data.get("error") is None
+    text = json.dumps(out.data["items"], ensure_ascii=False)
+    text.encode()  # No half is left.
+    assert "Here $o$ stands for an object and \ufffd is half a letter" in text
+
+
+def test_one_damaged_page_does_not_cost_the_paper(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    real, calls = read_pdf.__globals__["_lines"], 0
+
+    def lines(page: int, *rest: object) -> object:
+        nonlocal calls
+        calls += 1
+        if page in broken:
+            raise OverflowError("private text")
+        return real(page, *rest)
+
+    monkeypatch.setattr("mantle.research.paper_pdf._lines", lines)
+    page = [
+        (150, 765, 18, "A Paper With a Bad Page"),
+        (72, 740, 14, "1 Introduction"),
+        *prose(720, "First"),
+        (72, 480, 14, "2 Method"),
+        *prose(460, "Second"),
+        (72, 220, 14, "3 Results"),
+        *prose(200, "Third")[:10],
+    ]
+    (tmp_path / "pdf").write_bytes(pdf([page, [(72, 720, 10, "Lost")]]))
+    broken = {2}
+    out = run(tmp_path)
+    assert out["attempts"] == [{"route": "pdf_layout", "result": "ok", "skipped_pages": [2]}]
+    assert out["page_count"] == 2
+    broken = {1, 2}
+    assert run(tmp_path)["error"] == "pdf_invalid"
+    assert calls == 4
+
+
+def test_a_figure_that_cannot_be_drawn_is_only_a_missing_figure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def fail(*_args: object) -> None:
+        raise OverflowError
+
+    monkeypatch.setattr("mantle.research.paper_worker._sheet", fail)
+    (tmp_path / "source").write_bytes(SOURCE)
+    out = run(tmp_path)
+    assert out["parser"] == "latex" and out["images"] == {}
+
+
+def test_a_broken_reader_falls_back_and_says_where_but_not_what(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def fail(*_args: object) -> None:
+        raise AttributeError("private text")
+
+    monkeypatch.setattr("mantle.research.paper_worker.read_latex", fail)
+    (tmp_path / "source").write_bytes(SOURCE)
+    (tmp_path / "pdf").write_bytes(PDF)
+    out = run(tmp_path)
+    assert out["parser"] == "pdf_layout"
+    assert "private" not in str(out["faults"]) and "AttributeError" in str(out["faults"])
+
+
+def test_repeated_section_numbers_never_share_an_anchor() -> None:
+    items = [Raw("heading", "A", number=n) for n in ("1", "1.b", "1", "1.b", "1")]
+    anchors = [b.anchor for b in build(RawPaper("latex", items=items))]
+    assert anchors[:2] == ["s-1", "s-1-b"] and len(set(anchors)) == 5
+
+
+async def test_a_crash_and_a_refused_result_are_failures_not_endless_parsing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def engine(_files: Fetched, _report: Report) -> Output:
+        return Output({"error": "internal", "faults": ["KeyError paper_pdf.py:7", "a\nb"]}, {})
+
+    store = InMemoryPaperStore()
+    papers = service(store, engine=engine)
+    paper, _ = await papers.add(ME, link="2004.03967")
+    await papers.parse(ME, paper.id)
+    assert "KeyError paper_pdf.py:7" in caplog.text and "a\nb" not in caplog.text
+
+    async def refuse(*_args: object, **_kwargs: object) -> Paper:
+        raise InvalidPaper("blocks")
+
+    monkeypatch.setattr(store, "finish", refuse)
+    papers = service(store)
+    await store.requeue(ME, paper.id, NOW + timedelta(minutes=16), uuid4())
+    await papers.parse(ME, paper.id)
+    failed = await store.get(ME, paper.id)
+    assert (failed.parse_status, failed.parse_error) == ("failed", "internal")
+
+
+async def test_a_translation_with_half_a_letter_is_stored_whole() -> None:
+    papers, store, paper = await ready()
+    block = next(
+        b for b in await store.blocks(ME, paper, start=0, limit=99)
+        if b.kind == "para" and "$" not in b.text
+    )  # fmt: skip
+    saved, _ = await papers.translate(ME, paper, "zh", {block.anchor: "译文 \ud835\x00"}, "bot")
+    assert saved == 1
+    kept = await store.translations(ME, paper, "zh", (block.anchor,))
+    assert "译文 \ufffd" in str(kept[block.anchor])
