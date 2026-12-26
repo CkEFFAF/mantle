@@ -166,7 +166,7 @@ const researchSummaryText = summary => summary === false ? '暂时无法获取�
 function researchEventText(e) {
   const p = e.payload || {}, num = v => Number.isFinite(v) ? +v.toPrecision(5) : '', step = Number.isSafeInteger(p.step) ? '第 ' + p.step + ' 步' : '';
   const said = {
-    best: [p.metric, num(p.value), step], check: [p.rule, {pass:'通过',fail:'未通过'}[p.result] || '无法比较', num(p.actual)],
+    best: [p.metric, num(p.value), step], plateau: [p.metric, '连续 ' + p.waited + ' 次没有变好', '最好 ' + num(p.value)], check: [p.rule, {pass:'通过',fail:'未通过'}[p.result] || '无法比较', num(p.actual)],
     evaluated: [p.name, ...Object.entries(p.metrics || {}).slice(0,4).map(([k,v]) => k + ' ' + num(v)), step],
     checkpoint: [p.path, step], artifact: [p.name, p.note], phase: [p.name, num(p.seconds) + ' 秒', p.ok === false ? '中断' : ''],
     stage: [p.stage, step], resumed: [p.checkpoint, step], error: [e.err_class, p.exc_type, p.where], nonfinite: [p.metric, step],

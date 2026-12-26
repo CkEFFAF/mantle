@@ -478,7 +478,8 @@ def build_job_tool(
     return Tool(
         DEVICE_JOB,
         "Your commands started with device.run and background=true: list them, read the end of "
-        "one's log, or stop it. You are woken when they end, so do not use this to wait."
+        "one's log, or stop it (a script that uses mantle_sdk saves its state first). You are "
+        "woken when they end, so do not use this to wait."
         + (
             " action=record with experiment writes the experiment record of a training that "
             "has none, or corrects where its log is and how many epochs it has."

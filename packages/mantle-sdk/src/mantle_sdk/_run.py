@@ -436,11 +436,37 @@ class Run:
         self._at = (done, total)
         self._due = {"done": int(done), "total": total, "unit": unit[:20], "at": _now()}
 
-    def track(self, metric: str, direction: str = "max") -> None:
-        """Say ``exp.run.best`` whenever ``metric`` gets better. The goal metric is tracked."""
+    def track(
+        self, metric: str, direction: str = "max", *, patience: int = 0, then: str = "event"
+    ) -> None:
+        """Say ``exp.run.best`` whenever ``metric`` gets better. The goal metric is tracked.
+
+        With ``patience`` it is told once when that many values in a row were no better, and again
+        after the next best one: as ``exp.run.plateau``, and with ``then="ask"`` or ``"alert"`` to
+        the bot or the owner too. The training goes on.
+        """
         if direction not in ("max", "min"):
             raise ValueError("direction must be max or min")
-        self._best[metric_key(metric)] = {"direction": direction, "value": None, "step": None}
+        if patience < 0 or then not in ("event", "ask", "alert"):
+            raise ValueError("patience must be >= 0 and then event, ask or alert")
+        self._best[metric_key(metric)] = {
+            "direction": direction,
+            "value": None,
+            "step": None,
+            "patience": patience,
+            "then": then,
+            "waited": 0,
+        }
+
+    def _plateau(self, metric: str, best: Mapping[str, Any], step: int) -> None:
+        waited, value, at = best["waited"], best["value"], best["step"]
+        self._emit(
+            "exp.run.plateau",
+            {"metric": metric, "waited": waited, "value": value, "best_step": at, "step": step},
+        )
+        if best["then"] != "event":
+            say = self.ask if best["then"] == "ask" else self.alert
+            say(f"{metric} 连续 {waited} 次没有变好，最好 {value:.4g}（第 {at} 步）", step=step)
 
     def best(self, metric: str) -> tuple[float, int] | None:
         """The best value of a tracked metric so far, and its step."""
@@ -677,11 +703,15 @@ class Run:
             if math.isfinite(value) and (
                 before is None or (value > before if up else value < before)
             ):
-                best.update(value=value, step=step)
+                best.update(value=value, step=step, waited=0)
                 self._emit(
                     "exp.run.best",
                     {"metric": key, "value": value, "step": step, "previous": before},
                 )
+            elif key in flat and before is not None:
+                best["waited"] += 1
+                if best["waited"] == best["patience"]:
+                    self._plateau(key, best, step)
         due = [e for e in self._expects if e["step"] == step and e["metric"] in flat]
         for spec in due:
             self._expects.remove(spec)
@@ -1017,8 +1047,8 @@ def progress(done: int, total: int | None = None, unit: str = "epoch") -> None:
     current().progress(done, total, unit)
 
 
-def track(metric: str, direction: str = "max") -> None:
-    current().track(metric, direction)
+def track(metric: str, direction: str = "max", *, patience: int = 0, then: str = "event") -> None:
+    current().track(metric, direction, patience=patience, then=then)
 
 
 def expect(metric: str, actual: float | None = None, **bounds: Any) -> bool:

@@ -54,7 +54,7 @@ _SAID_BY_SDK = frozenset(
     "exp.run." + kind
     for kind in (
         *("stage", "check", "error", "nonfinite", "custom", "best", "evaluated", "checkpoint"),
-        *("artifact", "phase", "resumed", "note", "alert", "attention"),
+        *("plateau", "artifact", "phase", "resumed", "note", "alert", "attention"),
     )
 )
 _REFUSED = (

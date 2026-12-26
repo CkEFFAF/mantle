@@ -594,6 +594,7 @@ _EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
         "exp.run.finished": _ResearchPayload,
         "exp.run.custom": _ResearchPayload,
         "exp.run.best": _ResearchPayload,
+        "exp.run.plateau": _ResearchPayload,
         "exp.run.evaluated": _ResearchPayload,
         "exp.run.checkpoint": _ResearchPayload,
         "exp.run.artifact": _ResearchPayload,

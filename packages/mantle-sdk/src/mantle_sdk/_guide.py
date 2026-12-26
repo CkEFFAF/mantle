@@ -26,20 +26,28 @@ What happened, on the timeline of the run and for the rules of the project:
     mantle.stage("warmup_done", step, metrics)      a milestone
     mantle.progress(done, total, unit="epoch")      log() does it for a value called epoch
     mantle.track("val/mR@50", "max")                an event whenever it gets better
+    mantle.track("val/mR@50", "max", patience=5, then="ask")   five in a row no better: wake the
+                                                    bot (or "alert" the owner); training goes on
     mantle.expect("val/mR@50", at_step=15, ref="parent", margin=-0.5)   checked when it is logged;
                                                     also value=..., ref="baseline:B-01"
     mantle.artifact("out/pred.json", kind="predictions", note="...")
     mantle.resumed(step, "ckpt/ep66.pt")            goes on from a checkpoint
     mantle.note(text) / mantle.event("name", {...}) anything else
     mantle.alert(text, level="info|warn|error")     tells the owner in the chat
-    mantle.ask(text)                                wakes the bot that started it, to judge
+    mantle.ask(text)                                wakes the bot that started it, to judge. It
+                                                    reads research.read run:ID and decides
     run.log_table / run.log_array / run.capture     tables, matrices, nested results
 Errors, NaN and the end are told by themselves.
 
-Mantle to the script. A stop asked for by the owner, a bot or a rule raises mantle.StopRequested
-in the next log(), at most a minute before the command is ended. To save the state first:
-    if reason := mantle.should_stop():
-        save(); mantle.finish("stopped"); break
+Stopping with the state saved. When the bot calls device.job with action=stop, the owner presses
+stop, or a rule stops the run, the script is asked first and ended a minute later at the latest.
+It asks once per epoch, saves and leaves the loop; nothing else is needed on either side:
+    for epoch in range(100):
+        ...
+        if mantle.should_stop():
+            save("last.pt"); mantle.checkpoint("last.pt", step=epoch, kind="last")
+            mantle.finish("stopped"); break
+A script that never calls should_stop() gets mantle.StopRequested from its next log().
 
 Existing code that uses TensorBoard or wandb: after init() call mantle.autolog(), and their
 scalars are logged here too. Of a distributed training only rank 0 logs; errors come from all.

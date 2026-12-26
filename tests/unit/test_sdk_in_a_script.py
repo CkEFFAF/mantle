@@ -73,6 +73,31 @@ def test_a_script_says_everything_without_a_server(tmp_path: Path, version: str)
     }
 
 
+def test_a_metric_that_stops_getting_better_is_told_once_until_the_next_best(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mantle_sdk as mantle
+    from mantle_sdk import _run as sdk
+
+    file = tmp_path / "run.jsonl"
+    for name, value in (("RUN_FILE", str(file)), ("RUN_ID", RUN), ("SCOPE", "user:x/project:p")):
+        monkeypatch.setenv("MANTLE_" + name, value)
+    monkeypatch.setattr(sdk, "run", None)
+    mantle.init(project="p", snapshot=False)
+    mantle.track("acc", patience=2, then="ask")
+    for step, value in enumerate((3, 2, 2, 1, 4, 4, 4, 4)):
+        mantle.log({"acc": value, "loss": 1}, step=step)
+        mantle.log({"loss": 1}, step=step)  # Says nothing about it.
+    with pytest.raises(ValueError, match="patience"):
+        mantle.track("acc", patience=-1)
+    mantle.finish()
+    said = [json.loads(line)["b"] for line in file.read_text().splitlines()]
+    kinds = [(e["kind"][8:], e["payload"].get("step")) for e in said if "kind" in e]
+    assert [k for k in kinds if k[0] in ("best", "plateau", "attention")] == [
+        ("best", 0), ("plateau", 2), ("attention", 2), ("best", 4), ("plateau", 6), ("attention", 6),
+    ]  # fmt: skip
+
+
 def test_only_the_first_process_logs_but_every_error_is_told(tmp_path: Path) -> None:
     code, rows, _ = _run(tmp_path, RANK="1")
     assert code == 1 and [row["p"] for row in rows] == ["event"]

@@ -421,7 +421,7 @@
 | `exp.run.stalled` | 最后心跳时间、最后一次日志的步、GPU 利用率 |
 | `exp.run.stopped` | `end_reason`（规则 / 用户 / Bot）、规则 id |
 | `exp.run.finished` | 确定性汇总（4.15.4） |
-| `exp.run.best`、`exp.run.evaluated`、`exp.run.checkpoint`、`exp.run.artifact`、`exp.run.phase`、`exp.run.resumed`、`exp.run.note`、`exp.run.alert`、`exp.run.attention` | 训练代码用 SDK 说的，见 [0023](../0023-experiment-records.md) §5 |
+| `exp.run.best`、`exp.run.plateau`、`exp.run.evaluated`、`exp.run.checkpoint`、`exp.run.artifact`、`exp.run.phase`、`exp.run.resumed`、`exp.run.note`、`exp.run.alert`、`exp.run.attention` | 训练代码用 SDK 说的，见 [0023](../0023-experiment-records.md) §5 |
 | `exp.queue.dispatched`、`exp.queue.failed_to_start`、`exp.queue.held` | 排队项、设备、原因 |
 | `exp.gpu.freed`、`exp.gpu.busy`、`exp.device.offline` | 设备、GPU 序号 |
 

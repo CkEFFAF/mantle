@@ -28,6 +28,7 @@ EVENT_KINDS = (
     "exp.run.finished",
     "exp.run.custom",
     "exp.run.best",
+    "exp.run.plateau",
     "exp.run.evaluated",
     "exp.run.checkpoint",
     "exp.run.artifact",

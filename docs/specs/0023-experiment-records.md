@@ -98,6 +98,7 @@ mantle.finish()
 | `log` 含 `epoch`、`progress` | （更新第几轮 / 共几轮） | 不再依赖日志里的写法 |
 | `stage` | `exp.run.stage` | 里程碑 |
 | `track`、`init(goal=…)` | `exp.run.best` | 指标变好时，带上一个最佳值 |
+| `track(…, patience=N, then=…)` | `exp.run.plateau` | 连续 N 次没有变好，说一次；`then` 可以同时叫 Bot 判断（`ask`）或告诉所有者（`alert`） |
 | `expect` | `exp.run.check` | 与固定值、父变体同一步或基线比较 |
 | `evaluated` | `exp.run.evaluated` | 一次评测的全部指标，同时登记成 `名称/指标` |
 | `checkpoint` | `exp.run.checkpoint` | 检查点 |
@@ -121,7 +122,7 @@ mantle.finish()
 
 ### 5.4 从云端到代码
 
-所有者、Bot 停止命令，或规则申请停止并获批准时，先告诉脚本：下一次 `log` 抛出 `StopRequested`，或由脚本自己用 `should_stop()` 查询并保存。最多 60 秒后结束整个进程树；所有者再点一次立即结束。没有用 SDK 的命令照旧立即结束。
+所有者、Bot 停止命令，或规则申请停止并获批准时，先告诉脚本：下一次 `log` 抛出 `StopRequested`，或由脚本自己每轮用 `should_stop()` 查询，保存后退出。最多 60 秒后结束整个进程树；所有者再点一次立即结束。没有用 SDK 的命令照旧立即结束。
 
 ### 5.5 同一条基线只登记一次
 

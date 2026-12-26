@@ -7,7 +7,7 @@ const raKinds = {
   'exp.run.started':'运行开始','exp.run.stage':'进入阶段','exp.run.check':'阶段核验',
   'exp.run.error':'运行报错','exp.run.nonfinite':'数值异常','exp.run.stalled':'训练卡住',
   'exp.run.stopped':'运行停止','exp.run.finished':'运行结束','exp.run.custom':'自定义事件',
-  'exp.run.best':'刷新最佳','exp.run.evaluated':'完成评测','exp.run.checkpoint':'保存检查点','exp.run.artifact':'产出文件',
+  'exp.run.best':'刷新最佳','exp.run.plateau':'没有提升','exp.run.evaluated':'完成评测','exp.run.checkpoint':'保存检查点','exp.run.artifact':'产出文件',
   'exp.run.phase':'阶段耗时','exp.run.resumed':'恢复训练','exp.run.note':'备注','exp.run.alert':'代码报警','exp.run.attention':'请 Bot 判断',
   'exp.queue.dispatched':'队列派发','exp.queue.failed_to_start':'启动失败','exp.queue.held':'队列暂停',
   'exp.gpu.freed':'GPU 空闲','exp.gpu.busy':'GPU 忙碌','exp.device.offline':'设备离线',
