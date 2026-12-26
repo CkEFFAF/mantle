@@ -211,7 +211,8 @@ def _check_candidate(
     status: str | None = None,
 ) -> None:
     if (
-        set(row) != _CANDIDATE_FIELDS
+        set(row) - {"target"} != _CANDIDATE_FIELDS
+        or not isinstance(row.get("target", ""), str)  # Newer servers say what it is about.
         or row["scope_id"] != scope
         or (candidate_id is not None and row["id"] != candidate_id)
         or row["status"] not in _CANDIDATE_STATES

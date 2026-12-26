@@ -28,7 +28,7 @@ SUMMARY = {
 
 @pytest.mark.parametrize("status", ["pending", "accepted", "rejected"])
 def test_candidate_filters_and_show(monkeypatch, capsys, status):
-    summary = dict(SUMMARY)
+    summary = {**SUMMARY, "target": "test_eval"}
     if status != "pending":
         summary.update(status=status, decided_at="2026-01-03T00:00:00Z", version=2)
     send = Mock(side_effect=[(200, [summary]), (200, summary)])
@@ -58,6 +58,8 @@ def test_client_validates_scope_target_status_and_version():
         {"bot_id": "bad"},
         {"tool": "memory.write"},
         {"version": True},
+        {"target": 5},
+        {"proposal": {}},
         {"status": "accepted"},
         {"decided_at": "yesterday"},
     ):
