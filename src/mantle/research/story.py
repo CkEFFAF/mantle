@@ -153,7 +153,10 @@ class Story:
         missing = [
             label
             for label, there_is in (
-                ("expect", parent is None or bool(notes.get("expect"))),  # A control predicts nothing.
+                (
+                    "expect",
+                    parent is None or bool(notes.get("expect")),
+                ),  # A control predicts nothing.
                 ("core", bool(core)),
                 ("probe", bool(probes)),
                 ("analysis", bool(notes.get("analysis"))),
