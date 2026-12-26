@@ -78,6 +78,9 @@ async def web(
             password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
         )
     )
+    # These tests claim plans explicitly or step the workshop worker with a fake clock.
+    # A second worker in the HTTP lifespan would race them for the same queued duties.
+    app.state.run_bots = False
     space, bot, writer = uuid4(), uuid4(), uuid4()
     await PostgresLearningStore(group_db).save_space(ME, Space(space, "数据库", "work"), NOW)
     bots = PostgresBotStore(group_db, PostgresEventLog(group_db, FakeClock(NOW)))
