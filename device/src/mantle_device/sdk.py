@@ -7,6 +7,7 @@ kept like the device key, never printed, and stays out of duty runs.
 
 import asyncio
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -124,12 +125,56 @@ async def run(directory: Path, args: dict[str, Any]) -> dict[str, object]:
     return {"own": own, "stored": stored, "problem": problem}
 
 
+def install(python: str) -> str:
+    """Put the package into another Python, for trainings that clear PYTHONPATH."""
+    source = package()
+    if source is None:
+        raise DeviceError("This client was installed without the experiment SDK")
+    ask = (
+        "import sys,sysconfig;print(sysconfig.get_path('purelib'));sys.exit(sys.version_info<(3,8))"
+    )
+    try:
+        done = subprocess.run(
+            [python, "-I", "-c", ask],
+            capture_output=True,
+            text=True,
+            timeout=_PROBE_S,
+            creationflags=NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise DeviceError(f"{python} does not run") from None
+    home = Path(done.stdout.strip() or ".")
+    if done.returncode or not home.is_absolute() or not home.is_dir():
+        raise DeviceError(f"{python} must be Python 3.8 or later")
+    target, fresh = home / "mantle_sdk", home / f".mantle_sdk-{os.getpid()}"
+    try:
+        shutil.copytree(source / "mantle_sdk", fresh, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.rmtree(target, ignore_errors=True)
+        fresh.rename(target)
+    except OSError:
+        shutil.rmtree(fresh, ignore_errors=True)
+        raise DeviceError(f"{home} cannot be written to") from None
+    return str(target)
+
+
 def command(directory: Path, argv: list[str]) -> int:
     """``mantle device sdk ARGS``: the SDK command line with this device's access."""
+    if argv[:1] == ["install"]:
+        python = argv[2] if len(argv) == 3 and argv[1] == "--python" else ""
+        if not python:
+            raise DeviceError("Usage: mantle device sdk install --python /path/to/python")
+        print(f"Installed in {install(python)}")
+        return 0
     if package() is None:
         raise DeviceError("This client was installed without the experiment SDK")
     env = {**os.environ, **environment(directory)}
-    if not env.get("MANTLE_TOKEN"):
+    if not env.get("MANTLE_TOKEN") and argv[:1] not in (
+        [],
+        ["guide"],
+        ["help"],
+        ["--help"],
+        ["-h"],
+    ):
         raise DeviceError("Turn on the experiment SDK on this device's page in Mantle first")
     done = subprocess.run([_python(), "-m", "mantle_sdk", *argv], env=env, creationflags=NO_WINDOW)
     return done.returncode

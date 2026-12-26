@@ -26,7 +26,7 @@ from mantle.substrate.research_auto_protocol import (
     InvalidAuto,
     StopRequest,
 )
-from mantle.substrate.research_events_protocol import Event
+from mantle.substrate.research_events_protocol import MERGED_KINDS, Event
 
 from .findings import Findings
 from .queue import Queues
@@ -101,6 +101,11 @@ TEMPLATES: dict[str, dict[str, Any]] = {
                 "text": "{variant} 阶段核验 {rule} 未通过：实际 {actual}，目标 {target}",
             }
         ],
+    },
+    "alert": {
+        "name": "训练代码报警：通知",
+        "trigger": {"kind": "exp.run.alert", "where": {"level": ["warn", "error"]}},
+        "actions": [{"do": "notify", "text": "{variant}：{text}"}],
     },
     "relay": {
         "name": "GPU 接力",
@@ -246,7 +251,13 @@ class Engine:
         for rule in rules:
             if not matches(rule, c):
                 continue
-            key = f"{rule.id}:{c.event.run_id or c.event.queue_item_id or c.event.id}:{c.event.kind}:{c.event.fingerprint or ''}"
+            once = c.event.run_id or c.event.queue_item_id or c.event.id
+            if c.event.kind.startswith("exp.run.") and c.event.kind not in (
+                *MERGED_KINDS,
+                "exp.run.started",
+            ):
+                once = c.event.id  # A second failed check is not the first one again.
+            key = f"{rule.id}:{once}:{c.event.kind}:{c.event.fingerprint or ''}"
             if dry_run:
                 fired.append(
                     Firing(

@@ -2,7 +2,8 @@
 
 Rules are data: a trigger (event kind plus equality conditions) and a list of deterministic
 actions. They run on the server when an event arrives; no model call, no free-form expressions.
-Each firing has a dedupe key ``(rule, run, kind, fingerprint)``; cooldowns and daily limits apply.
+Each firing has a dedupe key: ``(rule, run, kind, fingerprint)`` for what a run has once, the event
+for what may happen many times in it; cooldowns and daily limits apply.
 Stopping a run is a request the user approves (unless the rule says otherwise); the queue worker
 on the device delivers it.
 """
@@ -28,6 +29,13 @@ ACTIONS = (
     "propose_baseline",
     "request_test_eval",
     "escalate_to_bot",
+)
+CONDITIONS = frozenset(
+    {
+        *("err_class", "result", "seen", "source", "status", "end_reason", "notable"),
+        # What a script says with the SDK (0023 §5).
+        *("name", "stage", "rule", "metric", "level", "checkpoint", "artifact", "ok"),
+    }
 )
 type FiringOutcome = Literal[
     "done", "skipped_cooldown", "skipped_limit", "needs_approval", "failed", "dry_run"
@@ -124,7 +132,7 @@ def check_rule(rule: AutoRule) -> None:
     if not isinstance(where, dict) or len(where) > 8:
         raise InvalidAuto("trigger")
     for key, value in where.items():
-        if key not in ("err_class", "result", "seen", "source", "status", "end_reason", "notable"):
+        if key not in CONDITIONS:
             raise InvalidAuto("trigger")
         if not isinstance(value, str | bool | list) or (
             isinstance(value, list) and len(value) > 12

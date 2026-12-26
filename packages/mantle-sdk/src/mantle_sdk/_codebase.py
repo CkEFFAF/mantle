@@ -16,6 +16,8 @@ anything that still looks private (absolute home paths, internal addresses, key-
 Source files are copied unchanged; nothing is rewritten silently.
 """
 
+from __future__ import annotations
+
 import ast
 import json
 import os
@@ -135,7 +137,7 @@ def _short(node: ast.expr, limit: int = 70) -> str:
 def _doc(node: ast.AST) -> str:
     doc = (
         ast.get_docstring(node)
-        if isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.Module)
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Module))
         else None
     )
     return (doc or "").strip().splitlines()[0][:200] if doc else ""
@@ -199,7 +201,7 @@ def scan(root: Path, *, excerpts: bool = True) -> tuple[dict[str, Any], dict[str
             lines = source.splitlines()
             roles: list[str] = []
             for node in ast.walk(tree):
-                if isinstance(node, ast.Import | ast.ImportFrom):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
                     names = (
                         [a.name for a in node.names]
                         if isinstance(node, ast.Import)
@@ -379,7 +381,7 @@ def results_table(record: dict[str, Any]) -> str:
         return ""
     value: dict[tuple[int, str], float] = {}
     for cell in table.get("cells") or []:
-        if isinstance(cell.get("row"), int) and isinstance(cell.get("value"), int | float):
+        if isinstance(cell.get("row"), int) and isinstance(cell.get("value"), (int, float)):
             value[(cell["row"], cell.get("metric"))] = float(cell["value"])
     best = table.get("best") or {}
     head = (

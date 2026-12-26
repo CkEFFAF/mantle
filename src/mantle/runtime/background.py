@@ -51,11 +51,18 @@ from .tools import DEVICE_JOB, Tool, ToolContext, ToolError, ToolResult
 
 BACKGROUND = "background.v1"
 """A client that keeps commands running on its own and reports their end."""
+BACKGROUND_SDK = "background.sdk.v1"
+"""A client that hands on what a script logs with the SDK (0023 §5)."""
 STARTED = (
     "It runs on its own now and you are woken in this chat when it is over, with its exit code. "
     f"Do not wait, sleep or poll for it. {DEVICE_JOB} shows its log or stops it. Do what else can "
     "be done now, then end your turn: say in a line or two what runs and when you expect it."
 )
+RECORDS_WAIT = timedelta(minutes=2)
+"""A bot woken before the last numbers arrived would think there are none."""
+ASK_EVERY = timedelta(minutes=10)
+GRACE_S = 60
+"""How long a script that uses the SDK may take to save its state when it is stopped."""
 LIMITED = "今天自动接着做的次数或预算已用完，没有叫醒 Bot。回复一句就能让它接着做。"
 _OUTCOME = {
     "done": "成功",
@@ -87,6 +94,8 @@ class Wake:
     """Ended, and the bot does not know."""
     late: tuple[BackgroundCommand, ...] = ()
     """Still running, much longer than the bot expected."""
+    asks: tuple[BackgroundCommand, ...] = ()
+    """Still running, and the script wants something judged (0023 §5)."""
     start: bool = True
     """``False``: only note them as told. The user stopped the work they belong to."""
 
@@ -98,9 +107,18 @@ def wake_for(rows: Sequence[BackgroundCommand], task: Task | None, now: datetime
         return Wake(over, start=False) if over else None
     if task.status not in TERMINAL:
         return None  # The bot is still at it, and may look by itself.
+    if any(row.records_open and now - (row.ended_at or now) < RECORDS_WAIT for row in over):
+        return None
     running = [row for row in rows if row.status == "running"]
     if over and (not running or any(row.status != "done" for row in over)):
         return Wake(over)
+    asks = tuple(
+        row
+        for row in running
+        if row.asking and (row.asked_at is None or now - row.asked_at >= ASK_EVERY)
+    )
+    if asks:
+        return Wake(asks=asks)
     late = tuple(row for row in running if row.overdue(now))
     return Wake(late=late) if late else None
 
@@ -123,7 +141,10 @@ def _line(row: BackgroundCommand, devices: Mapping[UUID, str], now: datetime) ->
         return f"- {row.label}（{device}）：已跑 {span}，当初预计 {said}（{row.id}）"
     code = "" if row.exit_code is None else f"，退出码 {row.exit_code}"
     who = "，是用户停的" if row.stopped_by == "user" else ""
-    return f"- {row.label}（{device}）：{_OUTCOME[row.status]}{code}，用时 {span}{who}（{row.id}）"
+    told = ""
+    if row.run_id is not None:
+        told = f"，代码登记了 {row.points} 个指标数据" if row.points else "，代码没有登记任何指标"
+    return f"- {row.label}（{device}）：{_OUTCOME[row.status]}{code}，用时 {span}{who}{told}（{row.id}）"
 
 
 def wake_text(
@@ -140,6 +161,15 @@ def wake_text(
                 *lines,
                 f"用 {DEVICE_JOB} 看日志，判断是正常还是卡住。正常就告诉用户新的预计时间，然后结束这一轮，"
                 "结束时仍会叫醒你；卡住就停掉并说明原因。",
+            ]
+        )
+    if wake.asks:
+        return "\n".join(
+            [
+                "【训练代码请你判断】",
+                *(_line(row, devices, now) for row in wake.asks),
+                f"用 {DEVICE_JOB}（action=log）看它写了什么和日志，做出判断并告诉用户；需要停就停掉。"
+                "训练还在继续，结束时仍会叫醒你。",
             ]
         )
     lines = ["【后台命令已结束】", *(_line(row, devices, now) for row in wake.over)]
@@ -212,7 +242,8 @@ class BackgroundWakes:
             >= (await self.limits.get(ctx)).wakes
             or not await self.allowed(ctx, task.bot_id, now)
         )
-        running = [row for row in own if row.status == "running" and row not in wake.late]
+        shown = (*wake.late, *wake.asks)
+        running = [row for row in own if row.status == "running" and row not in shown]
         text = wake_text(wake, running, devices, now)
         topic = await latest_of_topic(self.tasks, ctx, task)
         # Work another bot asked for goes back to it with the task that finishes it. In a team
@@ -248,6 +279,8 @@ class BackgroundWakes:
                 fresh = False
                 for row in wake.late:
                     fresh |= await self.store.checked(ctx, row.id, now, work=work)
+                for row in wake.asks:
+                    fresh |= await self.store.asked(ctx, row.id, now, work=work)
             if not fresh or not able:
                 return False
             if limited:
@@ -335,8 +368,6 @@ def build_job_tool(
         plan = plan_of(raw)
         ref = ""
         if row.run_id is None:
-            if row.status != "running":
-                raise ToolError("It is over. Register its results with the SDK instead")
             await recorder.check(call, scope, plan)
 
             # The code may have changed since the start, so it is not claimed to be what runs.
@@ -358,6 +389,12 @@ def build_job_tool(
             await store.track(
                 call.tenant, row.id, Tracking(variant_id=made.variant_id, run_id=made.run_id)
             )
+            if row.status != "running":
+                await recorder.over(call, made.run_id, row.status)
+                return ToolResult(
+                    ref + "It is over, so only what it wrote is left. When there is a file with "
+                    f"its metrics, load it there: mantle device sdk import FILE --run {made.run_id}"
+                )
         await store.track(
             call.tenant,
             row.id,
@@ -405,7 +442,7 @@ def build_job_tool(
                     ctx,
                     device.id,
                     "background.stop" if stop else "background.look",
-                    {"id": str(row.id)},
+                    {"id": str(row.id), **({"grace_s": GRACE_S} if stop else {})},
                     run_id=call.run.id,
                     timeout_s=30,
                 )
@@ -421,6 +458,11 @@ def build_job_tool(
         if row.status != "running":
             # It knows now, so nothing has to wake it.
             await store.tell(ctx, (row.id,), now)
+        if row.asks:
+            await store.asked(ctx, row.id, now)
+            text = "\n".join(["Its script asks you:", *(f"- {a}" for a in row.asks), "", text])
+        if state.get("stopping_until"):
+            text = f"It was asked to save its state and is ended within {GRACE_S} s.\n" + text
         if row.log_path:
             text += f"\n--- it writes to {row.log_path}; read that with device.read"
         return ToolResult(
@@ -434,8 +476,8 @@ def build_job_tool(
         "Your commands started with device.run and background=true: list them, read the end of "
         "one's log, or stop it. You are woken when they end, so do not use this to wait."
         + (
-            " action=record with experiment writes the experiment record of a running training "
-            "that has none, or corrects where its log is and how many epochs it has."
+            " action=record with experiment writes the experiment record of a training that "
+            "has none, or corrects where its log is and how many epochs it has."
             if recorder
             else ""
         ),

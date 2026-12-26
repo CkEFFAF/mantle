@@ -24,10 +24,10 @@ function mountJobs({ LIVE, S, API, esc, ic, nameOf, spent, since, far, dueText, 
   let queue = () => {};
   const CHAT = new Map(), LANES = new Map(), STOPS = new Set(), KNOWN = new Map(), LATER = new Set();
   const keep = rows => { for (const j of rows) KNOWN.set(j.id, j); return rows };
-  const stateText = j => j.status === 'running' ? '运行中' : JOB_END[j.status][0] + (j.exit_code ? `，退出码 ${j.exit_code}` : '') + (j.stopped_by === 'user' ? '（你停的）' : '');
+  const stateText = j => j.status === 'running' ? j.stopped_by ? '已请求停止' : '运行中' : JOB_END[j.status][0] + (j.exit_code ? `，退出码 ${j.exit_code}` : '') + (j.stopped_by === 'user' ? '（你停的）' : '');
   const read = async id => { const rows = await API.get('/v1/background?conversation_id=' + id).catch(() => null); if (Array.isArray(rows)) CHAT.set(id, keep(rows)); return rows };
   const of = id => (CHAT.get(id) || []).filter(j => LIVE.keyOf[j.bot_id]);
-  const stopper = j => j.status !== 'running' ? '' : `<button type="button" class="btn sm2" data-job-stop="${esc(j.id)}"${STOPS.has(j.id) ? ' disabled' : ''}>${STOPS.has(j.id) ? '正在停…' : '停止'}</button>`;
+  const stopper = j => j.status !== 'running' ? '' : `<button type="button" class="btn sm2" data-job-stop="${esc(j.id)}"${STOPS.has(j.id) ? ' disabled' : ''}>${STOPS.has(j.id) ? '正在停…' : j.stopped_by ? '立即停止' : '停止'}</button>`;
   const due = j => j.due_at && j.status === 'running' ? `<time data-due="${esc(j.due_at)}">${esc(dueText(j.due_at))}</time>` : '';
 
   // 第几轮：每分钟从日志末尾读一次（0023 §3）。总轮数日志里没写时只显示当前轮。

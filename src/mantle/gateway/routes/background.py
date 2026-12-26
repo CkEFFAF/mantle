@@ -11,7 +11,7 @@ from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
-from mantle.runtime.background import ending_of
+from mantle.runtime.background import GRACE_S, ending_of
 from mantle.substrate.background import PostgresBackgroundStore
 from mantle.substrate.background_protocol import (
     BackgroundCommand,
@@ -55,6 +55,7 @@ class BackgroundReply(BaseModel):
     status: BackgroundStatus
     exit_code: int | None
     stopped_by: StoppedBy | None
+    """Set while it still runs: it was asked to stop and saves its state."""
     started_at: datetime
     due_at: datetime | None
     """When the bot expected it to be over."""
@@ -71,6 +72,8 @@ class BackgroundReply(BaseModel):
     gpus: list[int] = []
     """The GPUs of the device it works on; empty while unknown."""
     gpu_name: str | None = None
+    points: int = 0
+    """How many numbers its script logged with the SDK."""
 
 
 class BackgroundLog(BaseModel):
@@ -121,6 +124,7 @@ async def _replies(
             run_id=row.run_id,
             gpus=list(row.gpus),
             gpu_name=row.gpu_name,
+            points=row.points,
         )
         for row in rows
     ]
@@ -137,7 +141,7 @@ async def _mine(
 
 
 async def _ask(
-    request: Request, ctx: TenantContext, row: BackgroundCommand, op: str
+    request: Request, ctx: TenantContext, row: BackgroundCommand, op: str, **args: JsonValue
 ) -> dict[str, JsonValue] | None:
     links: DeviceLinks | None = getattr(request.app.state, "device_links", None)
     ids: IdSource = request.app.state.device_ids
@@ -145,7 +149,12 @@ async def _ask(
         return None
     try:
         reply = await links.invoke(
-            ctx.user_id, row.device_id, op, {"id": str(row.id)}, run_id=ids(), timeout_s=_ASK_S
+            ctx.user_id,
+            row.device_id,
+            op,
+            {"id": str(row.id), **args},
+            run_id=ids(),
+            timeout_s=_ASK_S,
         )
     except (DeviceUnavailable, TimeoutError):
         return None
@@ -201,14 +210,16 @@ async def background_log(
 async def stop_background(
     command_id: UUID, request: Request, principal: BrowserPrincipal
 ) -> BackgroundReply:
-    """Ends it with everything it started. Its bot is told that you stopped it."""
+    """Ends it with everything it started. Its bot is told that you stopped it. A script that
+    uses the SDK gets a minute to save its state; asked again, it is ended at once."""
     ctx = principal.tenant()
     store, row = await _mine(request, ctx, command_id)
     if row.status != "running":
         raise MantleError(ErrorCode.STATE_CONFLICT, "The command is over", status_code=409)
     clock: Clock = request.app.state.device_clock
     await store.stopping(ctx, row.id, "user")
-    state = await _ask(request, ctx, row, "background.stop")
+    grace = 0 if row.stopped_by == "user" else GRACE_S
+    state = await _ask(request, ctx, row, "background.stop", grace_s=grace, reason="所有者停止")
     if state is None:
         raise MantleError(
             ErrorCode.SERVICE_UNAVAILABLE, "The device did not answer", status_code=503

@@ -30,6 +30,11 @@ MAX_RUNNING = 32
 WAIT_S = 300.0
 LOOK_S = 1.0
 KEEP_S = 14 * 86400
+RECORDS = "run.jsonl"
+"""What the experiment SDK writes in a command Mantle started for an experiment (0023 §5)."""
+MAX_PART = 512 * 1024
+MAX_CONTEXT = 400_000
+MAX_GRACE_S = 600.0
 _ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 # Runs on its own: the client's code may be replaced while it works.
@@ -145,8 +150,19 @@ class Background:
         if op == "background.look":
             folder = self._folder(args.get("id"))
             return await asyncio.to_thread(self._look, folder, args.get("gpus") is True)
+        if op == "background.records":
+            return await asyncio.to_thread(
+                self._records, self._folder(args.get("id")), args.get("offset", 0)
+            )
         if op == "background.stop":
-            return await asyncio.to_thread(self._stop, self._folder(args.get("id")))
+            folder, grace = self._folder(args.get("id")), args.get("grace_s")
+            if isinstance(grace, (int, float)) and grace > 0:
+                asked = await asyncio.to_thread(
+                    self._ask_to_stop, folder, float(grace), str(args.get("reason") or "")
+                )
+                if asked is not None:
+                    return asked
+            return await asyncio.to_thread(self._stop, folder)
         if op == "background.forget":
             ids = args.get("ids")
             if not isinstance(ids, list) or len(ids) > 1000:
@@ -155,14 +171,42 @@ class Background:
             return {}
         raise OperationError("not_found", f"This device does not offer {op}")
 
+    def experiment(self, key: object, told: object) -> dict[str, str]:
+        """What the SDK needs in the experiment ``told`` describes: no address and no token."""
+        if not isinstance(told, dict):
+            raise _refuse("Describe the run this command belongs to")
+        found = {
+            "MANTLE_RUN_FILE": str(self._folder(key) / RECORDS),
+            "MANTLE_RUN_ID": str(told.get("run_id")),
+        }
+        if not _ID.fullmatch(found["MANTLE_RUN_ID"]):
+            raise _refuse("Unknown run")
+        for name in ("scope", "variant"):
+            if isinstance(value := told.get(name), str) and value.isprintable():
+                found["MANTLE_" + name.upper()] = value[:1024]
+        return found
+
     async def start(
-        self, key: object, run: list[str] | str, cwd: Path, env: dict[str, str]
+        self,
+        key: object,
+        run: list[str] | str,
+        cwd: Path,
+        env: dict[str, str],
+        context: object = None,
+        kit: Path | None = None,
     ) -> dict[str, Any]:
+        """``context`` is what the server tells the SDK in ``kit``; ``None`` for other commands."""
         folder = self._folder(key)
-        return await asyncio.to_thread(self._start, folder, run, cwd, env)
+        return await asyncio.to_thread(self._start, folder, run, cwd, env, context, kit)
 
     def _start(
-        self, folder: Path, run: list[str] | str, cwd: Path, env: dict[str, str]
+        self,
+        folder: Path,
+        run: list[str] | str,
+        cwd: Path,
+        env: dict[str, str],
+        context: object = None,
+        kit: Path | None = None,
     ) -> dict[str, Any]:
         if sum(_alive(known) for known in self._known()) >= MAX_RUNNING:
             raise _refuse(f"{MAX_RUNNING} commands already run in the background", "state_conflict")
@@ -175,7 +219,25 @@ class Background:
         try:
             spec = {"run": run, "cwd": str(cwd), "flags": NO_WINDOW}
             (folder / "spec.json").write_text(json.dumps(spec), "utf-8")
-            for name, content in (("alive", b"0"), ("log", b"")):
+            files = [("alive", b"0"), ("log", b"")]
+            if isinstance(context, dict):
+                said = json.dumps(context).encode()
+                if len(said) > MAX_CONTEXT:
+                    raise _refuse("Too much context for this run")
+                files += [("run-context.json", said), (RECORDS, b"")]
+                if kit is not None:
+                    # A copy: this client may be replaced while the training works with it.
+                    shutil.copytree(
+                        kit / "mantle_sdk",
+                        folder / "sdk/mantle_sdk",
+                        ignore=shutil.ignore_patterns("__pycache__"),
+                    )
+                    rest = env.get("PYTHONPATH")
+                    env = {
+                        **env,
+                        "PYTHONPATH": os.pathsep.join(p for p in (rest, str(folder / "sdk")) if p),
+                    }
+            for name, content in files:
                 descriptor = os.open(folder / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
                 with os.fdopen(descriptor, "wb") as file:
                     file.write(content)
@@ -211,7 +273,11 @@ class Background:
         deadline = time.monotonic() + limit
         while True:
             states = await asyncio.to_thread(
-                lambda: [self._state(f) for f in self._known() if not (f / "seen").exists()]
+                lambda: [
+                    self._state(f)
+                    for f in self._known()
+                    if not (f / "seen").exists() and not self._out_of_grace(f)
+                ]
             )
             over = [state for state in states if state["state"] != "running"]
             if over or time.monotonic() >= deadline:
@@ -234,6 +300,55 @@ class Background:
             with suppress(OSError, ValueError):
                 found["gpus"] = gpus_of(int((folder / "pid").read_text()))
         return found
+
+    def _records(self, folder: Path, offset: object) -> dict[str, Any]:
+        """The next whole lines the SDK wrote, from ``offset``."""
+        if type(offset) is not int or offset < 0:
+            raise _refuse("Give an offset")
+        if not folder.is_dir():
+            raise OperationError("not_found", "This background command is no longer known here")
+        try:
+            with (folder / RECORDS).open("rb") as file:
+                size = file.seek(0, os.SEEK_END)
+                file.seek(min(offset, size))
+                part = file.read(MAX_PART)
+        except FileNotFoundError:
+            return {"text": "", "next": 0, "more": False}
+        whole = part[: part.rfind(b"\n") + 1]
+        if not whole and len(part) == MAX_PART:
+            whole = part  # No record is this long: go on after it.
+        after = min(offset, size) + len(whole)
+        return {
+            "text": whole.decode("utf-8", "replace"),
+            "next": after,
+            "more": bool(whole) and after < size,
+        }
+
+    def _ask_to_stop(self, folder: Path, grace: float, reason: str) -> dict[str, Any] | None:
+        """Let a script that uses the SDK save its state first. ``None``: it does not use it."""
+        try:
+            listens = (folder / RECORDS).stat().st_size > 0
+        except OSError:
+            listens = False
+        if not listens or not _alive(folder) or (folder / "done.json").exists():
+            return None
+        until = time.time() + min(grace, MAX_GRACE_S)
+        said = {"reason": reason[:300], "until": until}
+        waiting = folder / "run-stop.tmp"
+        waiting.write_text(json.dumps(said), "utf-8")
+        os.replace(waiting, folder / "run-stop.json")
+        (folder / "stop").touch()
+        return {**self._state(folder), "stopping_until": until}
+
+    def _out_of_grace(self, folder: Path) -> bool:
+        """End what was asked to stop and did not. ``True`` while that is under way."""
+        until = _read(folder / "run-stop.json").get("until")
+        if not isinstance(until, (int, float)) or time.time() < until or not _alive(folder):
+            return False
+        if (folder / "done.json").exists():
+            return False
+        self._stop(folder)
+        return _alive(folder)
 
     def _stop(self, folder: Path) -> dict[str, Any]:
         if not folder.is_dir():

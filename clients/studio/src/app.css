@@ -575,6 +575,7 @@ mark.xq{background:var(--hl);color:inherit;border-radius:2px}
 .rreason{margin:0 10px 8px;padding:6px 8px;border-radius:7px;background:var(--amber-soft);color:var(--amber);font-size:12.5px}
 .rsnap{padding:0 10px 10px;font-size:12.5px;grid-template-columns:64px minmax(0,1fr)}
 .rsnap dd code{white-space:normal}
+.rrun h5{margin:0 10px 4px;font-size:12.5px}.rev{margin:0 10px 10px;padding:0;list-style:none;max-height:240px;overflow:auto;font-size:12.5px;line-height:1.5}.rev li{display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:8px;padding:3px 0;border-top:1px solid var(--line)}.rev span{overflow-wrap:anywhere}.rev b{font-weight:500}.rev .bad b{color:var(--amber)}
 .rtest{border-top:1px dashed var(--line);padding-top:12px}
 .rtline{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px;font-size:13px}
 .rep{display:flex;flex-direction:column;gap:14px;border:1px solid var(--line);border-radius:12px;padding:16px}

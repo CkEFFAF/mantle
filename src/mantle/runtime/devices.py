@@ -29,7 +29,7 @@ from mantle.substrate.device_access_protocol import (
 from mantle.substrate.device_notes_protocol import DeviceNoteStore
 
 from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
-from .background import BACKGROUND, STARTED, build_job_tool
+from .background import BACKGROUND, BACKGROUND_SDK, STARTED, build_job_tool
 from .device_notes import Facts, allowed, build_note_tools, find_device
 from .epochs import epochs_of, gpus_of, log_of, place, workdir
 from .experiment_record import (
@@ -60,21 +60,26 @@ WHOLE_CHUNK, MAX_WHOLE = 512 * 1024, 4 * 1024 * 1024
 
 
 LOAD_METRICS = (
-    "Metrics reach boards when the script logs them with the SDK. If it only writes a file, load "
-    "that once it is over, on the same device: mantle device sdk import FILE --run {run} "
-    "--step epoch (JSON lines, a JSON list, CSV or trainer_state.json; --step is the field that "
-    "counts)."
+    "Metrics and events reach Mantle when the script logs them with mantle_sdk"
+    "{ready}. A script that does not can still be loaded once it is over, from a file it wrote, on "
+    "the same device: mantle device sdk import FILE --run {run} --step epoch (JSON lines, a JSON "
+    "list, CSV or trainer_state.json; --step is the field that counts)."
 )
+READY = (
+    ", which it finds without any setup. When its command clears PYTHONPATH, put the SDK into that "
+    "Python once: mantle device sdk install --python PATH"
+)
+OLD_CLIENT = "; the Mantle client on this device must be updated before that works without a token"
 
 
-def told(made: Recorded | None) -> str:
+def told(made: Recorded | None, ready: bool) -> str:
     if made is None:
         return ""
     return (
         f" Its record is {made.ref}, run {made.run_id}."
         + "".join(f" Missing: {note}." for note in made.notes)
-        + " Its epoch is read from its log. "
-        + LOAD_METRICS.format(run=made.run_id)
+        + " "
+        + LOAD_METRICS.format(run=made.run_id, ready=READY if ready else OLD_CLIENT)
     )
 
 
@@ -397,6 +402,11 @@ def build_device_tools(
         change = changed_file(device.id, data.get("change")) or changed_file(device.id, written)
         return ToolResult(f"Wrote {len(content)} bytes.", files=(change,) if change else ())
 
+    def project_env(call: ToolContext) -> dict[str, JsonValue]:
+        """The SDK and its command line then work in this project without being told which."""
+        scope = recorder.project(call) if recorder else None
+        return {"env": {"MANTLE_SCOPE": scope}} if scope else {}
+
     async def run(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         device = await find(call, args["device"])
         timeout = float(cast(float, args.get("timeout_s", 600)))
@@ -416,7 +426,11 @@ def build_device_tools(
             request["admin"] = True
         if args.get("background") is True:
             return await leave_running(call, device, args, request)
-        outcome = await gated(call, device, "shell.exec", "cwd", request, timeout + 30)
+
+        async def prepare(cwd: str, root: str) -> dict[str, JsonValue]:
+            return project_env(call)
+
+        outcome = await gated(call, device, "shell.exec", "cwd", request, timeout + 30, prepare)
         if isinstance(outcome, ToolResult):
             return outcome
         if not outcome.ok:
@@ -461,6 +475,7 @@ def build_device_tools(
         if recorder and scope and plan:
             await recorder.check(call, scope, plan)
         made: Recorded | None = None
+        logs = BACKGROUND_SDK in device.features
 
         async def prepare(cwd: str, root: str) -> dict[str, JsonValue]:
             nonlocal made
@@ -503,11 +518,20 @@ def build_device_tools(
                         else log_of(command, cwd),
                         epochs=(plan and plan.epochs) or epochs_of(command),
                         gpus=gpus_of(command),
+                        records_open=made is not None and logs,
                     ),
                 )
             except BackgroundMissing:
                 raise ToolError("No such device") from None
-            return {"job_id": str(key)}
+            sent: dict[str, JsonValue] = {"job_id": str(key), **project_env(call)}
+            if recorder and scope and made and logs:
+                sent["experiment"] = {
+                    "run_id": str(made.run_id),
+                    "scope": scope,
+                    "variant": made.ref,
+                    "context": await recorder.context(call, scope, made),
+                }
+            return sent
 
         request = {k: v for k, v in request.items() if k != "timeout_s"}
         request["background"] = True
@@ -521,7 +545,7 @@ def build_device_tools(
                     await recorder.drop(call, made.run_id)
             raise failed(outcome)
         return ToolResult(
-            f"Started on {device.name} as {key}. {STARTED}{told(made)}",
+            f"Started on {device.name} as {key}. {STARTED}{told(made, logs)}",
             references=(f"device:{device.id}",),
         )
 

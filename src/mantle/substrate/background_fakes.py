@@ -8,11 +8,13 @@ from uuid import UUID
 from mantle.core.tenancy import TenantContext
 
 from .background_protocol import (
+    MAX_ASKS,
     MAX_TAIL,
     RECENT,
     BackgroundCommand,
     BackgroundMissing,
     Ending,
+    Read,
     StoppedBy,
     Tracking,
 )
@@ -119,6 +121,43 @@ class InMemoryBackgroundStore:
             first_epoch=epoch if first else found.first_epoch,
             first_epoch_at=now if first else found.first_epoch_at,
         )
+        return True
+
+    async def recording(self, ctx: TenantContext) -> list[BackgroundCommand]:
+        return [row for row in self._mine(ctx) if row.records_open]
+
+    async def record(
+        self, ctx: TenantContext, command_id: UUID, read: Read, now: datetime
+    ) -> BackgroundCommand | None:
+        found = self.rows.get((ctx.user_id, command_id))
+        if found is None or not found.records_open or found.records_at != read.start:
+            return None
+        saved = replace(
+            found,
+            records_at=read.end,
+            points=found.points + read.points,
+            goal=read.goal or found.goal,
+            alerts=found.alerts + read.alerts,
+            asks=(*found.asks, *read.asks)[-MAX_ASKS:],
+            ask_at=now if read.asks else found.ask_at,
+        )
+        self.rows[ctx.user_id, command_id] = saved
+        return saved
+
+    async def recorded(self, ctx: TenantContext, command_id: UUID) -> bool:
+        found = self.rows.get((ctx.user_id, command_id))
+        if found is None or not found.records_open:
+            return False
+        self.rows[ctx.user_id, command_id] = replace(found, records_open=False)
+        return True
+
+    async def asked(
+        self, ctx: TenantContext, command_id: UUID, now: datetime, *, work: UnitOfWork | None = None
+    ) -> bool:
+        found = self.rows.get((ctx.user_id, command_id))
+        if found is None or not found.asking:
+            return False
+        self.rows[ctx.user_id, command_id] = replace(found, asked_at=now)
         return True
 
     async def uses(

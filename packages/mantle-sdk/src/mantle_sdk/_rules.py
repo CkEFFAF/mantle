@@ -5,13 +5,15 @@ rule carries the reproduced baseline's value at the step as ``target``. On a mat
 ``stopped_by_rule`` and ``StopRequested`` is raised so the script can save a checkpoint and exit.
 """
 
+from __future__ import annotations
+
 import math
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlencode
 
 from ._client import Client, StopRequested
-from ._run import MantleError
+from ._run import MantleError, metric_key
 
 
 def matches(
@@ -23,7 +25,7 @@ def matches(
 ) -> str | None:
     """A short reason when the rule matches at this step, else None. ``parent(metric, step)`` gives references."""
     body = rule.get("rule", rule)
-    metric = str(body.get("metric", ""))
+    metric = metric_key(str(body.get("metric", "")))
     if metric not in values:
         return None
     value = values[metric]

@@ -18,7 +18,14 @@ from mantle.auth.principal import background_principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
-from mantle.runtime.background import BACKGROUND, BackgroundWakes, ending_of
+from mantle.research.events import Events
+from mantle.runtime.background import (
+    BACKGROUND,
+    BACKGROUND_SDK,
+    GRACE_S,
+    BackgroundWakes,
+    ending_of,
+)
 from mantle.runtime.epochs import epoch_in, epochs_of
 from mantle.substrate.background import PostgresBackgroundStore, PostgresBackgroundWork
 from mantle.substrate.background_protocol import BackgroundCommand, BackgroundStore, Ending
@@ -28,12 +35,16 @@ from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.experiments import PostgresExperimentStore
+from mantle.substrate.research_events import PostgresEventStore
+from mantle.substrate.research_results import PostgresResultStore
 from mantle.substrate.run_limits import PostgresRunLimitStore
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from .background_log import LogReader
 from .readiness import DatabaseProvider
+from .run_records import RunRecords
 
 _LOG = logging.getLogger(__name__)
 _EVERY_S = 15.0
@@ -41,6 +52,8 @@ _WAIT_S = 240.0
 _SETTLING = timedelta(seconds=90)
 """A command the device does not know may still be on its way there."""
 _LOOK_S = 60.0
+_KEPT = timedelta(days=14)
+"""How long a device keeps what a command wrote."""
 
 
 class DeviceEnds:
@@ -50,6 +63,7 @@ class DeviceEnds:
         self._links, self._store, self._clock, self._ids = links, store, clock, ids
         self._waiting: dict[UUID, asyncio.Task[None]] = {}
         self.heard = asyncio.Event()
+        self.records: RunRecords | None = None
 
     def listen(self, ctx: TenantContext, rows: list[BackgroundCommand]) -> None:
         for device in {row.device_id for row in rows if row.status == "running"}:
@@ -94,6 +108,7 @@ class DeviceEnds:
             row = await self._store.get(ctx, key)
             if row is not None and row.device_id == device:
                 ended.add(key)
+                await self._hear_out(ctx, row)
                 await self._store.finish(ctx, key, ending, now)
             told.append(str(key))
         known = {str(key) for key in running} if isinstance(running, list) else set()
@@ -122,11 +137,64 @@ class DeviceEnds:
             await asyncio.sleep(2)  # Just started, and the device does not list it yet.
         return left > 0
 
+    async def _hear_out(self, ctx: TenantContext, row: BackgroundCommand) -> None:
+        if self.records is None or not row.records_open:
+            return
+        try:
+            await self.records.ending(ctx, row)
+        except CONNECTION_ERRORS:
+            raise
+        except Exception as error:  # noqa: BLE001 - the end counts either way.
+            _LOG.warning("Reading the last records failed (%s)", type(error).__name__)
+
     async def close(self) -> None:
         waiting = [*self._waiting.values()]
         for task in waiting:
             task.cancel()
         await asyncio.gather(*waiting, return_exceptions=True)
+
+
+class RecordWatch:
+    """Takes in what scripts log with the SDK, every round while they run and to the last line
+    once they are over (0023 §5)."""
+
+    def __init__(
+        self, links: DeviceLinks, records: RunRecords, clock: Clock, heard: asyncio.Event
+    ) -> None:
+        self._links, self.records, self._clock, self._heard = links, records, clock, heard
+        self._busy: dict[UUID, asyncio.Task[None]] = {}
+
+    def look(self, ctx: TenantContext, rows: list[BackgroundCommand]) -> None:
+        for row in rows:
+            features = self._links.online(ctx.user_id, row.device_id)
+            gone = row.ended_at is not None and self._clock.now() - row.ended_at > _KEPT
+            if (
+                row.id in self._busy
+                or not gone
+                and (not features or BACKGROUND_SDK not in features)
+            ):
+                continue
+            task = asyncio.create_task(self._follow(ctx, row, gone), name="mantle-records")
+            self._busy[row.id] = task
+            task.add_done_callback(lambda _, key=row.id: self._busy.pop(key, None))  # type: ignore[misc]
+
+    async def _follow(self, ctx: TenantContext, row: BackgroundCommand, gone: bool) -> None:
+        try:
+            saved, whole = (row, True) if gone else await self.records.read(ctx, row)
+            if whole and row.status != "running":
+                await self.records.close(ctx, saved)
+            if whole and (row.status != "running" or saved.asking):
+                self._heard.set()  # Its bot may be woken now.
+        except (DeviceUnavailable, TimeoutError, *CONNECTION_ERRORS):
+            return
+        except Exception as error:  # noqa: BLE001 - one run must not stop the others.
+            _LOG.warning("Reading the records of a run failed (%s)", type(error).__name__)
+
+    async def close(self) -> None:
+        busy = [*self._busy.values()]
+        for task in busy:
+            task.cancel()
+        await asyncio.gather(*busy, return_exceptions=True)
 
 
 class EpochWatch:
@@ -209,12 +277,39 @@ def build_wakes(database: Database, clock: Clock, ids: IdSource) -> BackgroundWa
     )
 
 
+def build_records(
+    database: Database, links: DeviceLinks, clock: Clock, ids: IdSource
+) -> RunRecords:
+    from .routes.research_auto import build_engine
+
+    log = PostgresEventLog(database, clock)
+    engine = build_engine(database, clock, ids)
+    return RunRecords(
+        links,
+        PostgresBackgroundStore(database),
+        engine,
+        Events(
+            PostgresEventStore(database, log),
+            engine.runs.store,
+            PostgresExperimentStore(database),
+            engine.runs.archive,
+            ids,
+            clock.now,
+        ),
+        PostgresResultStore(database),
+        PostgresConversationStore(database, log),
+        clock,
+        ids,
+    )
+
+
 async def look_after(
     ctx: TenantContext,
     database: Database,
     wakes: BackgroundWakes,
     ends: DeviceEnds | None,
     epochs: EpochWatch | None = None,
+    records: RecordWatch | None = None,
 ) -> int:
     """One owner: listen where something runs, and wake the bots whose work is over."""
     rows = await wakes.store.open(ctx)
@@ -233,6 +328,12 @@ async def look_after(
         ends.listen(ctx, rows)
     if epochs is not None:
         epochs.look(ctx, rows)
+    if records is not None:
+        records.look(ctx, await wakes.store.recording(ctx))
+        try:
+            await records.records.stops(ctx, rows, GRACE_S)
+        except (DeviceUnavailable, TimeoutError):
+            pass  # Asked again in the next round.
     return await wakes.settle(ctx, rows, names)
 
 
@@ -243,6 +344,7 @@ async def follow_background(app: FastAPI) -> None:
     wake: asyncio.Event = app.state.background_wake
     ends: DeviceEnds | None = None
     epochs: EpochWatch | None = None
+    records: RecordWatch | None = None
     try:
         while True:
             wake.clear()
@@ -258,10 +360,12 @@ async def follow_background(app: FastAPI) -> None:
                         epochs = EpochWatch(
                             links, wakes.store, LogReader(links, access, ids), clock
                         )
+                        ends.records = build_records(database, links, clock, ids)
+                        records = RecordWatch(links, ends.records, clock, wake)
                     for owner in await PostgresBackgroundWork(database).owners():
                         ctx = background_principal(owner).tenant()
                         try:
-                            if await look_after(ctx, database, wakes, ends, epochs):
+                            if await look_after(ctx, database, wakes, ends, epochs, records):
                                 app.state.supervision_run_wake.set()
                         except CONNECTION_ERRORS:
                             raise
@@ -272,6 +376,8 @@ async def follow_background(app: FastAPI) -> None:
             with suppress(TimeoutError):
                 await asyncio.wait_for(wake.wait(), _EVERY_S)
     finally:
+        if records is not None:
+            await records.close()
         if epochs is not None:
             await epochs.close()
         if ends is not None:

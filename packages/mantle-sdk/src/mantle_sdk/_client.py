@@ -9,6 +9,8 @@
 Standard library only. Errors raise ``MantleError`` (or a subclass) with the HTTP status.
 """
 
+from __future__ import annotations
+
 import os
 from collections.abc import Mapping, Sequence
 from datetime import datetime

@@ -9,6 +9,7 @@ from uuid import UUID
 import psycopg
 import pytest
 from conftest import DatabaseUrls, psycopg_url
+from pydantic import JsonValue
 from test_device_store import OTHER, OWNER
 from test_device_store import registry_db as registry_db
 
@@ -22,6 +23,7 @@ from mantle.substrate.background_protocol import (
     BackgroundMissing,
     BackgroundStore,
     Ending,
+    Read,
     Tracking,
 )
 from mantle.substrate.database import Database
@@ -194,6 +196,39 @@ async def test_the_gpus_follow_what_the_device_sees(case: Case) -> None:
         }  # fmt: skip
     await store.finish(OWNER, row.id, Ending("done", 0), NOW)
     assert not await store.uses(OWNER, row.id, (3,), None)
+
+
+async def test_records_are_read_once_and_to_the_end(case: Case) -> None:
+    store, row = case.store, command(1, records_open=True)
+    await store.start(OWNER, row)
+    await store.start(OWNER, command(2))
+    assert await store.recording(OWNER) == [row]
+    goal: dict[str, JsonValue] = {"metric": "val/mR_50"}
+    part = Read(0, 100, points=5, goal=goal, alerts=1, asks=("要不要停",))
+    both = await asyncio.gather(*(store.record(OWNER, row.id, part, NOW) for _ in range(3)))
+    [saved] = [found for found in both if found]
+    assert (saved.records_at, saved.points, saved.goal, saved.alerts) == (100, 5, goal, 1)
+    assert saved.asking and saved.ask_at == NOW
+    asks = tuple(str(n) for n in range(5))
+    saved = await store.record(OWNER, row.id, Read(100, 200, points=1, asks=asks), NOW)
+    assert saved and saved.asks == asks and saved.goal == goal and saved.points == 6
+    later = NOW + timedelta(minutes=1)
+    claims = await asyncio.gather(*(store.asked(OWNER, row.id, later) for _ in range(3)))
+    assert sorted(claims) == [False, False, True]
+    # Also after it is over and told, until the last line was read.
+    await store.finish(OWNER, row.id, Ending("done", 0), NOW)
+    await store.tell(OWNER, [row.id], NOW)
+    assert [found.id for found in await store.recording(OWNER)] == [row.id]
+    for stranger in (
+        store.record(OTHER, row.id, Read(200, 300), NOW),
+        store.asked(OTHER, row.id, later),
+        store.recorded(OTHER, row.id),
+    ):
+        assert not await stranger
+    assert await store.recording(OTHER) == []
+    assert await store.recorded(OWNER, row.id) and not await store.recorded(OWNER, row.id)
+    assert await store.recording(OWNER) == []
+    assert await store.record(OWNER, row.id, Read(200, 300), NOW) is None
 
 
 async def test_what_runs_comes_first_and_old_ends_drop_out(case: Case) -> None:

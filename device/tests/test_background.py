@@ -1,6 +1,7 @@
 """Commands that outlive the call and the client that started them."""
 
 import asyncio
+import json
 import os
 import signal
 import sys
@@ -153,3 +154,100 @@ async def test_the_folder_is_private(ops: Operations, tmp_path: Path) -> None:
     folder = Background(tmp_path / "config")._folder(key)
     assert folder.stat().st_mode & 0o077 == 0
     assert folder.parent.stat().st_mode & 0o077 == 0
+
+
+RUN = "019a0000-0000-7000-8000-000000000001"
+TRAINING = """
+import sys, time
+import mantle_sdk as mantle
+run = mantle.init(project="toy", config={"train": {"epochs": 3}}, goal={"metric": "mR@50"}, snapshot=False)
+run.expect("mR@50", at_step=1, ref="parent")
+for epoch in range(int(sys.argv[1])):
+    mantle.log({"loss": 1 / (epoch + 1), "mR@50": 10.0 + epoch, "epoch": epoch}, step=epoch)
+    time.sleep(float(sys.argv[2]))
+mantle.checkpoint("best.pt", step=2, kind="best_val")
+mantle.alert("看一下")
+mantle.ask("第 2 轮后没有提升")
+"""
+
+
+def _experiment(**context: object) -> dict[str, object]:
+    return {"run_id": RUN, "scope": "user:x/project:p", "variant": "a/b", "context": context}
+
+
+async def _records(ops: Operations, key: str) -> list[dict[str, Any]]:
+    found, offset = list[dict[str, Any]](), 0
+    while True:
+        part = await _call(ops, "records", id=key, offset=offset)
+        found += [json.loads(line) for line in part["text"].splitlines()]
+        offset = part["next"]
+        if not part["more"]:
+            return found
+
+
+async def test_a_training_logs_with_the_sdk_and_nothing_to_configure(
+    ops: Operations, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    (tmp_path / "work/train.py").write_text(TRAINING)
+    parent = {"mR_50": {"1": 10.5}}
+    key = await _start(
+        ops,
+        tmp_path,
+        f"env | grep MANTLE_TOKEN; {sys.executable} train.py 3 0",
+        experiment=_experiment(variant_id=RUN, parent=parent),
+    )
+    [over] = (await _call(ops, "wait", timeout_s=30))["over"]
+    assert (over["exit_code"], over["log_tail"]) == (0, "")
+    rows = await _records(ops, key)
+    points = [p for row in rows if row["p"] == "metrics" for p in row["b"]]
+    assert [(step, values["mR_50"]) for step, _, values in points] == [(0, 10), (1, 11), (2, 12)]
+    events = {row["b"]["kind"]: row["b"]["payload"] for row in rows if row["p"] == "event"}
+    assert events["exp.run.check"]["result"] == "pass"
+    assert events["exp.run.best"] == {"metric": "mR_50", "value": 12.0, "step": 2, "previous": 11.0}
+    assert events["exp.run.attention"]["text"] == "第 2 轮后没有提升"
+    assert {"exp.run.alert", "exp.run.checkpoint", "exp.run.finished"} <= set(events)
+    progress = [row["b"]["summary"]["_progress"] for row in rows if "_progress" in str(row)]
+    assert (progress[-1]["done"], progress[-1]["total"]) == (2, 3)
+    # Read on from where it stood; nothing is told twice.
+    whole = await _call(ops, "records", id=key, offset=0)
+    assert (await _call(ops, "records", id=key, offset=whole["next"]))["text"] == ""
+
+
+async def test_a_training_that_listens_ends_by_itself_before_it_is_ended(
+    ops: Operations, tmp_path: Path
+) -> None:
+    (tmp_path / "work/train.py").write_text(TRAINING)
+    key = await _start(
+        ops, tmp_path, f"{sys.executable} train.py 1000 0.05", experiment=_experiment()
+    )
+    while not await _records(ops, key):
+        await asyncio.sleep(0.05)
+    asked = await _call(ops, "stop", id=key, grace_s=20, reason="用户停止")
+    assert asked["state"] == "running" and asked["stopping_until"] > time.time()
+    [over] = (await _call(ops, "wait", timeout_s=15))["over"]
+    assert over["stopped"] is True and "StopRequested" in over["log_tail"]
+    [end] = [row["b"] for row in await _records(ops, key) if row["p"] == "end"]
+    assert end == {"reason": "stopped_by_user", "note": "用户停止"}
+
+
+async def test_what_does_not_listen_is_ended_after_its_grace(
+    ops: Operations, tmp_path: Path
+) -> None:
+    listens = 'echo x >> "$MANTLE_RUN_FILE"; sleep 60'
+    key = await _start(ops, tmp_path, listens, experiment=_experiment())
+    while (await _call(ops, "records", id=key))["next"] == 0:
+        await asyncio.sleep(0.02)
+    assert (await _call(ops, "stop", id=key, grace_s=0.3))["state"] == "running"
+    begun = time.monotonic()
+    assert (await _call(ops, "wait", timeout_s=20))["over"][0]["stopped"] is True
+    assert time.monotonic() - begun < 10
+    # Without the SDK there is nobody to ask.
+    plain = await _start(ops, tmp_path, "sleep 60", experiment=_experiment())
+    assert (await _call(ops, "stop", id=plain, grace_s=60))["state"] != "running"
+
+
+async def test_an_experiment_must_name_its_run(ops: Operations, tmp_path: Path) -> None:
+    for wrong in ("x", {"run_id": "../../etc"}):
+        with pytest.raises(OperationError):
+            await _start(ops, tmp_path, "true", experiment=wrong)

@@ -169,6 +169,7 @@ TENANT_DEVICE_QUERIES = {
         for name in (
             *("start", "abandon", "get", "of_bot", "of_chat", "of_project", "open"),
             *("stopping", "finish", "tell", "checked", "wakes", "track", "reached", "uses"),
+            *("recording", "record", "recorded", "asked"),
         )
     ),
     *(

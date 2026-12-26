@@ -171,3 +171,19 @@ def test_the_wheel_carries_the_whole_sdk(tmp_path: Path) -> None:
     wanted = {f"mantle_device/_sdk/mantle_sdk/{p.name}" for p in source.glob("*.py")}
     assert wanted and wanted <= names
     assert len(base64.b64encode(wheel.read_bytes())) < 700_000
+
+
+def test_a_python_that_clears_its_path_gets_the_package_once_and_for_all(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", tmp_path / "env"], check=True)
+    python = tmp_path / ("env/Scripts/python.exe" if os.name == "nt" else "env/bin/python")
+    for _ in range(2):  # Again brings the newer one.
+        assert sdk.command(tmp_path, ["install", "--python", str(python)]) == 0
+    say = "import mantle_sdk; print(mantle_sdk.__file__)"
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    done = subprocess.run([python, "-c", say], env=env, capture_output=True, text=True, check=True)
+    assert str(tmp_path / "env") in done.stdout and "Installed in" in capsys.readouterr().out
+    for wrong in (["install"], ["install", "--python", str(tmp_path / "none")]):
+        with pytest.raises(DeviceError):
+            sdk.command(tmp_path, wrong)

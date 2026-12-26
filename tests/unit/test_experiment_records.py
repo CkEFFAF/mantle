@@ -21,13 +21,13 @@ from mantle.fabric.links import DeviceUnavailable
 from mantle.gateway.background_log import LogReader
 from mantle.gateway.background_work import EpochWatch
 from mantle.gateway.experiment_records import ExperimentRecords
-from mantle.runtime.background import BACKGROUND
+from mantle.runtime.background import BACKGROUND, BACKGROUND_SDK
 from mantle.runtime.devices import DeviceView, build_device_tools
 from mantle.runtime.epochs import epoch_in, epochs_of, gpus_of, log_of, workdir
 from mantle.runtime.experiment_record import Code, Plan, Recorded, Started, code_of, plan_of
 from mantle.runtime.tools import ToolContext, ToolError
 from mantle.substrate.background_fakes import InMemoryBackgroundStore
-from mantle.substrate.background_protocol import BackgroundCommand, Ending
+from mantle.substrate.background_protocol import BackgroundCommand
 from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
 from mantle.substrate.experiments_fakes import InMemoryExperimentStore
 from mantle.substrate.research_refs_fakes import InMemoryResearchRefs
@@ -238,6 +238,7 @@ class Clerk:
         self.scope: str | None = PROJECT
         self.plans: list[tuple[Plan, Started]] = []
         self.dropped: list[UUID] = []
+        self.ended: list[tuple[UUID, str]] = []
         self.refuse = ""
 
     def project(self, call: ToolContext) -> str | None:
@@ -250,6 +251,12 @@ class Clerk:
     async def record(self, call: ToolContext, scope: str, plan: Plan, started: Started) -> Recorded:
         self.plans.append((plan, started))
         return Recorded(UUID(int=61), UUID(int=62), "contact/lr1e4", ("no code version",))
+
+    async def context(self, call: ToolContext, scope: str, made: Recorded) -> dict[str, JsonValue]:
+        return {"variant_id": "v"}
+
+    async def over(self, call: ToolContext, run_id: UUID, status: str) -> None:
+        self.ended.append((run_id, status))
 
     async def drop(self, call: ToolContext, run_id: UUID) -> None:
         self.dropped.append(run_id)
@@ -326,13 +333,36 @@ async def test_a_running_training_can_be_recorded_later(look: Look, desk_tools: 
     # Again only corrects where to look.
     told = await look("device.job", action="record", id=key, experiment={**SAID, "epochs": 120})
     assert told.ok and len(clerk.plans) == 1 and store.rows[ALICE.user_id, row.id].epochs == 120
-    # One that is over, or runs for another project, is not recorded this way.
-    await store.finish(ALICE, row.id, Ending("done", 0), look.calls._clock.now())
-    store.rows[ALICE.user_id, row.id] = replace(row, run_id=None, status="done")
-    assert not (await look("device.job", action="record", id=key, experiment=SAID)).ok
+    # One that runs for another project is not recorded this way.
     store.rows[ALICE.user_id, row.id] = replace(row, run_id=None, scope_id=PROJECT + "2")
     assert not (await look("device.job", action="record", id=key, experiment=SAID)).ok
     assert len(clerk.plans) == 1
+    # One that is over gets its record too, and the run is over with it.
+    store.rows[ALICE.user_id, row.id] = replace(row, run_id=None, status="failed")
+    told = await look("device.job", action="record", id=key, experiment=SAID)
+    assert told.ok and f"sdk import FILE --run {UUID(int=61)}" in told.content
+    assert clerk.ended == [(UUID(int=61), "failed")]
+
+
+async def test_the_sdk_is_told_its_run_only_where_the_client_can_hand_it_on(
+    look: Look, desk_tools: Tools
+) -> None:
+    store, _ = desk_tools
+    old = await look("device.run", **RUN, experiment=SAID)
+    assert "must be updated" in old.content and "experiment" not in look.bridge.args
+    look.bridge.more = {BACKGROUND, BACKGROUND_SDK}
+    ready = await look("device.run", **RUN, experiment=SAID)
+    assert "without any setup" in ready.content
+    assert look.bridge.args["experiment"] == {
+        "run_id": str(UUID(int=61)),
+        "scope": PROJECT,
+        "variant": "contact/lr1e4",
+        "context": {"variant_id": "v"},
+    }
+    assert [row.records_open for row in store.rows.values()] == [False, True]
+    # Every command in the project knows which one it is, so the SDK needs no setting.
+    await look("device.run", device="lab", command="ls", cwd="/work")
+    assert look.bridge.args["env"] == {"MANTLE_SCOPE": PROJECT}
 
 
 # --- reading the log ---------------------------------------------------------------------------

@@ -7,6 +7,8 @@ The request waits for your approval in Mantle (browser, with step-up). Rejected,
 existing live evaluation raise ``TestEvalRejected``. ``record`` can be called once.
 """
 
+from __future__ import annotations
+
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager

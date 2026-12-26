@@ -15,6 +15,7 @@ from mantle.research.citations import Citations, NoSource, NotQuoted
 from mantle.research.records import card_lines
 from mantle.research.reminders import Reminders
 from mantle.research.runs import Runs
+from mantle.research.same_baseline import same_baseline
 from mantle.runtime.device_notes import find_device
 from mantle.runtime.protocol import DeviceBridge
 from mantle.runtime.research_policy import RESEARCH_WRITES, REVIEWED, offered_research_tools
@@ -181,6 +182,30 @@ def project_tools(
                 "A baseline can be drawn once the owner has accepted it."
             ) from None
 
+    async def known_baseline(
+        ctx: TenantContext, scope: str, args: JsonObject, pending: list[Candidate]
+    ) -> str | None:
+        for b in await boards.findings.baselines(ctx, scope):
+            row: JsonObject = {
+                "eval_set": b.eval_set,
+                "metrics": dict(b.metrics),
+                "run_id": str(b.run_id) if b.run_id else None,
+                "test_eval_id": str(b.test_eval_id) if b.test_eval_id else None,
+            }
+            if same_baseline(args, row):
+                return (
+                    f"These numbers are {b.code} already ({redact_text(b.method)[:80]}). Use that."
+                )
+        for c in pending:
+            # The very same call again is answered as before.
+            if c.tool == "research.baseline.register" and c.proposal != args:
+                if same_baseline(args, c.proposal):
+                    return (
+                        f"These numbers wait for the owner already ({redact_text(_name(c))[:80]}, "
+                        f"candidate {c.id}). Do not hand them in again."
+                    )
+        return None
+
     async def check_live(call: ToolContext, scope: str, unit: DatabaseUnitOfWork) -> None:
         ctx = call.tenant
         bot = await bots.get(ctx, call.bot.id, work=unit)
@@ -258,6 +283,10 @@ def project_tools(
                     except CandidateNotFound:
                         # The run and its project were checked above: what is missing is named here.
                         raise ToolError(_NAMES_NOTHING) from None
+                    if name == "research.baseline.register":
+                        pending = await candidates.candidates(ctx, scope, "pending")
+                        if known := await known_baseline(ctx, scope, args, pending):
+                            raise ToolError(known, trust="untrusted")
                     draft = Candidate(
                         ids(), scope, call.bot.id, call.run.id, name, args, clock.now()
                     )

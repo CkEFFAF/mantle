@@ -1,0 +1,66 @@
+"""What ``python -m mantle_sdk guide`` prints: the calls for a training script, on one page."""
+
+from __future__ import annotations
+
+GUIDE = """\
+In a training script. Started by Mantle (device.run with `experiment`) it needs no address, token
+or project: the records go to the run that was made for it, also when the network is down.
+
+    import mantle_sdk as mantle
+
+    run = mantle.init(
+        project="scene-graph",
+        config={"lr": 1e-4, "epochs": 100},          # `epochs` gives the progress its total
+        goal={"metric": "val/mR@50", "direction": "max"},   # tracked: best value and summary
+        required=False,                               # elsewhere the script runs without Mantle
+    )
+    for epoch in range(100):
+        with mantle.phase("train", step=epoch):       # how long it took
+            loss = train()
+        mantle.log({"train/loss": loss, "epoch": epoch}, step=epoch)
+        mantle.evaluated("val", evaluate(), step=epoch)      # metrics val/... and one event
+        mantle.checkpoint("ckpt/last.pt", step=epoch, kind="last")   # best_val last periodic
+    mantle.finish()
+
+What happened, on the timeline of the run and for the rules of the project:
+    mantle.stage("warmup_done", step, metrics)      a milestone
+    mantle.progress(done, total, unit="epoch")      log() does it for a value called epoch
+    mantle.track("val/mR@50", "max")                an event whenever it gets better
+    mantle.expect("val/mR@50", at_step=15, ref="parent", margin=-0.5)   checked when it is logged;
+                                                    also value=..., ref="baseline:B-01"
+    mantle.artifact("out/pred.json", kind="predictions", note="...")
+    mantle.resumed(step, "ckpt/ep66.pt")            goes on from a checkpoint
+    mantle.note(text) / mantle.event("name", {...}) anything else
+    mantle.alert(text, level="info|warn|error")     tells the owner in the chat
+    mantle.ask(text)                                wakes the bot that started it, to judge
+    run.log_table / run.log_array / run.capture     tables, matrices, nested results
+Errors, NaN and the end are told by themselves.
+
+Mantle to the script. A stop asked for by the owner, a bot or a rule raises mantle.StopRequested
+in the next log(), at most a minute before the command is ended. To save the state first:
+    if reason := mantle.should_stop():
+        save(); mantle.finish("stopped"); break
+
+Existing code that uses TensorBoard or wandb: after init() call mantle.autolog(), and their
+scalars are logged here too. Of a distributed training only rank 0 logs; errors come from all.
+Metric names keep letters, digits, _ . / and -; mR@50 becomes mR_50.
+When the command clears PYTHONPATH: mantle device sdk install --python /path/to/python, once.
+"""
+
+COMMANDS = """\
+Experiment SDK of Mantle. Every group prints its commands with --help.
+
+  guide                      calls for a training script, on one page
+  install --python PATH      put the SDK into another Python (mantle device sdk install)
+  import FILE --run ID       metrics from a file: JSON lines, JSON list, CSV, trainer_state.json
+         --step epoch        the field that counts
+  run -- CMD                 run a script and report its start, end, errors and stalls
+"""
+
+
+def overview() -> str:
+    """Every command. The groups of the project are listed where they are written."""
+    from . import _cli
+
+    groups = (_cli.__doc__ or "").split("\n\n")[1:2]
+    return COMMANDS + "\nThe project:\n" + "".join(groups).rstrip() + "\n"

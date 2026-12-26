@@ -24,7 +24,8 @@ SAY_WHICH = (
     "This is a research project, so a background command must say what it is. If it trains or "
     "evaluates a model as an experiment, fill in `experiment`: the idea and variant it belongs "
     "to, why it is run, which findings or documents it comes from, and the files it runs. "
-    "Mantle then writes the experiment record. For anything else (download, build, copying, "
+    "Mantle then writes the experiment record, and the script logs into it with the SDK "
+    "(mantle device sdk guide). For anything else (download, build, copying, "
     "statistics) set not_experiment=true."
 )
 _COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -39,7 +40,10 @@ EXPERIMENT_SCHEMA: JsonObject = {
     "description": "The experiment this starts. Mantle writes its record: idea, variant, sources, "
     "code version and the run. A variant that exists gets another run and is not changed. Keep "
     "each text to a sentence or two: what a finding or document already says is named in `from`, "
-    "not written again.",
+    "not written again. The script logs its own metrics and events: `import mantle_sdk as mantle`, "
+    "`mantle.init(project=..., config=..., required=False)`, `mantle.log({...}, step=epoch)`. "
+    "Started here it needs no address and no token. Add these lines to a script that lacks them; "
+    "`mantle device sdk guide` prints all calls.",
     "properties": {
         "idea": _text(
             48, "Slug of the idea it tests, such as edge-aware. New ones need idea_title"
@@ -134,6 +138,14 @@ class Recorder(Protocol):
     async def record(
         self, call: ToolContext, scope: str, plan: Plan, started: Started
     ) -> Recorded: ...
+
+    async def context(self, call: ToolContext, scope: str, made: Recorded) -> JsonObject:
+        """What the SDK in the script is told: where it belongs, stop rules and references."""
+        ...
+
+    async def over(self, call: ToolContext, run_id: UUID, status: str) -> None:
+        """The command of this run had ended before it was recorded."""
+        ...
 
     async def drop(self, call: ToolContext, run_id: UUID) -> None:
         """The device did not start it."""

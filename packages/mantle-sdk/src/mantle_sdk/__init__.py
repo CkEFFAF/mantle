@@ -11,13 +11,37 @@
 ``MANTLE_URL`` and ``MANTLE_TOKEN`` (a personal access token with ``experiments.write``)
 configure the server. ``MANTLE_MODE=disabled`` turns every call into a no-op. Points are
 sent in the background; an uncaught exception marks the run ``failed`` and a normal exit
-marks it ``finished``.
+marks it ``finished``. In a training that Mantle started neither is needed.
 """
+
+from __future__ import annotations
 
 from . import _client as research
 from ._capture import autolog, evaluate
 from ._client import QueueChanged, StopRequested, TestEvalRejected, VariantNotFound, connect
-from ._run import MantleError, Run, current, finish, init, log, summary
+from ._run import (
+    MantleError,
+    Run,
+    alert,
+    artifact,
+    ask,
+    checkpoint,
+    current,
+    evaluated,
+    event,
+    expect,
+    finish,
+    init,
+    log,
+    note,
+    phase,
+    progress,
+    resumed,
+    should_stop,
+    stage,
+    summary,
+    track,
+)
 from ._testeval import test_eval
 
 __all__ = [
@@ -27,15 +51,29 @@ __all__ = [
     "StopRequested",
     "TestEvalRejected",
     "VariantNotFound",
+    "alert",
+    "artifact",
+    "ask",
     "autolog",
-    "evaluate",
+    "checkpoint",
     "connect",
     "current",
+    "evaluate",
+    "evaluated",
+    "event",
+    "expect",
     "finish",
     "init",
     "log",
+    "note",
+    "phase",
+    "progress",
     "research",
+    "resumed",
+    "should_stop",
+    "stage",
     "summary",
     "test_eval",
+    "track",
 ]
-__version__ = "0.3.0"
+__version__ = "0.4.0"

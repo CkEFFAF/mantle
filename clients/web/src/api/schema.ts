@@ -732,7 +732,8 @@ export interface paths {
         put?: never;
         /**
          * Stop Background
-         * @description Ends it with everything it started. Its bot is told that you stopped it.
+         * @description Ends it with everything it started. Its bot is told that you stopped it. A script that
+         *     uses the SDK gets a minute to save its state; asked again, it is ended at once.
          */
         post: operations["stop_background_v1_background__command_id__stop_post"];
         delete?: never;
@@ -23579,6 +23580,11 @@ export interface components {
             id: string;
             /** Label */
             label: string;
+            /**
+             * Points
+             * @default 0
+             */
+            points: number;
             report?: components["schemas"]["mantle__gateway__routes__tasks__ProgressReply"] | null;
             /** Run Id */
             run_id?: string | null;

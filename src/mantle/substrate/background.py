@@ -10,11 +10,13 @@ import asyncpg
 from mantle.core.tenancy import TenantContext
 
 from .background_protocol import (
+    MAX_ASKS,
     MAX_TAIL,
     RECENT,
     BackgroundCommand,
     BackgroundMissing,
     Ending,
+    Read,
     StoppedBy,
     Tracking,
 )
@@ -25,14 +27,15 @@ from .registry import tenant_query
 _COLUMNS = (
     "id,device_id,bot_id,task_id,conversation_id,scope_id,label,command,cwd,started_at,admin,"
     "expected_s,status,exit_code,stopped_by,log_tail,ended_at,checked_at,told_at,wake_task_id,"
-    "variant_id,run_id,log_path,epoch,epochs,epoch_at,first_epoch,first_epoch_at,gpus,gpu_name"
+    "variant_id,run_id,log_path,epoch,epochs,epoch_at,first_epoch,first_epoch_at,gpus,gpu_name,"
+    "records_open,records_at,points,goal,alerts,asks,ask_at,asked_at"
 )
 _FROM = "SELECT " + _COLUMNS + " FROM public.background_commands WHERE owner_id=$1"
 _START = """
     INSERT INTO public.background_commands
         (owner_kind,owner_id,id,device_id,bot_id,task_id,conversation_id,scope_id,label,command,cwd,
-         started_at,admin,expected_s,variant_id,run_id,log_path,epochs,gpus)
-    VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+         started_at,admin,expected_s,variant_id,run_id,log_path,epochs,gpus,records_open)
+    VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
 """
 _ABANDON = "DELETE FROM public.background_commands WHERE owner_id=$1 AND id=$2 AND status='running'"
 _GET = _FROM + " AND id=$2"
@@ -64,6 +67,22 @@ _REACHED = """
         first_epoch=COALESCE(first_epoch,$3),first_epoch_at=COALESCE(first_epoch_at,$5)
     WHERE owner_id=$1 AND id=$2 AND status='running' AND (epoch IS NULL OR epoch<$3) RETURNING id
 """
+_RECORDING = _FROM + " AND records_open ORDER BY started_at,id"
+_RECORD = (
+    "UPDATE public.background_commands SET records_at=$4,points=points+$5,goal=COALESCE($6,goal),"
+    "alerts=alerts+$7,asks=(asks||$8::text[])[greatest(1,cardinality(asks||$8::text[])-4):],"
+    "ask_at=CASE WHEN cardinality($8::text[])>0 THEN $9 ELSE ask_at END"
+    " WHERE owner_id=$1 AND id=$2 AND records_open AND records_at=$3 RETURNING " + _COLUMNS
+)
+_RECORDED = """
+    UPDATE public.background_commands SET records_open=false
+    WHERE owner_id=$1 AND id=$2 AND records_open RETURNING id
+"""
+_ASKED = """
+    UPDATE public.background_commands SET asked_at=$3
+    WHERE owner_id=$1 AND id=$2 AND ask_at IS NOT NULL AND (asked_at IS NULL OR asked_at<ask_at)
+    RETURNING id
+"""
 _USES = """
     UPDATE public.background_commands SET gpus=$3,gpu_name=$4
     WHERE owner_id=$1 AND id=$2 AND status='running' AND (gpus,gpu_name) IS DISTINCT FROM ($3,$4)
@@ -92,7 +111,9 @@ _RUN_STATUS = {"done": "finished", "failed": "failed", "stopped": "failed", "los
 
 
 def _row(record: asyncpg.Record) -> BackgroundCommand:
-    return BackgroundCommand(**{**dict(record), "gpus": tuple(record["gpus"])})
+    return BackgroundCommand(
+        **{**dict(record), "gpus": tuple(record["gpus"]), "asks": tuple(record["asks"])}
+    )
 
 
 def _recent(rows: list[BackgroundCommand]) -> list[BackgroundCommand]:
@@ -141,6 +162,7 @@ class PostgresBackgroundStore:
                     c.log_path,
                     c.epochs,
                     [*c.gpus],
+                    c.records_open,
                 )
         except asyncpg.ForeignKeyViolationError:
             raise BackgroundMissing from None
@@ -217,6 +239,43 @@ class PostgresBackgroundStore:
         async with self._db.tenant_transaction(ctx) as conn:
             found = await conn.fetchval(_REACHED, ctx.user_id, command_id, epoch, epochs, now)
         return found is not None
+
+    @tenant_query
+    async def recording(self, ctx: TenantContext) -> list[BackgroundCommand]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            return [_row(row) for row in await conn.fetch(_RECORDING, ctx.user_id)]
+
+    @tenant_query
+    async def record(
+        self, ctx: TenantContext, command_id: UUID, read: Read, now: datetime
+    ) -> BackgroundCommand | None:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(
+                _RECORD,
+                ctx.user_id,
+                command_id,
+                read.start,
+                read.end,
+                read.points,
+                read.goal,
+                read.alerts,
+                list(read.asks[-MAX_ASKS:]),
+                now,
+            )
+        return None if row is None else _row(row)
+
+    @tenant_query
+    async def recorded(self, ctx: TenantContext, command_id: UUID) -> bool:
+        async with self._db.tenant_transaction(ctx) as conn:
+            return await conn.fetchval(_RECORDED, ctx.user_id, command_id) is not None
+
+    @tenant_query
+    async def asked(
+        self, ctx: TenantContext, command_id: UUID, now: datetime, *, work: UnitOfWork | None = None
+    ) -> bool:
+        async with self._db.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._db, ctx)
+            return await conn.fetchval(_ASKED, ctx.user_id, command_id, now) is not None
 
     @tenant_query
     async def uses(

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+import mantle_sdk as mantle
 import psycopg
 import pytest
 from conftest import DatabaseUrls, psycopg_url
@@ -23,8 +24,11 @@ from mantle.core.clock import SystemClock
 from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.core.tenancy import TenantContext
 from mantle.gateway.app import create_app
+from mantle.gateway.background_work import RecordWatch, build_records, build_wakes, look_after
+from mantle.research.runs import Runs
+from mantle.runtime.background import BACKGROUND_SDK
 from mantle.substrate.auth import PostgresAuthStore
-from mantle.substrate.background import PostgresBackgroundStore
+from mantle.substrate.background import PostgresBackgroundStore, PostgresBackgroundWork
 from mantle.substrate.background_protocol import BackgroundCommand, Ending
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.conversations_protocol import (
@@ -36,6 +40,11 @@ from mantle.substrate.database import Database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.device_access_protocol import ApprovalDraft, Review
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.experiments import PostgresExperimentStore
+from mantle.substrate.experiments_protocol import ExperimentDraft
+from mantle.substrate.research import PostgresResearchStore
+from mantle.substrate.research_events import PostgresEventStore
+from mantle.substrate.research_runs import PostgresRunInfoStore
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.tasks_protocol import TaskChanges, TaskDraft, TaskFilter, Transition
 
@@ -85,6 +94,21 @@ class Site:
     @property
     def tasks(self) -> PostgresTaskStore:
         return PostgresTaskStore(self.db, PostgresEventLog(self.db, CLOCK))
+
+
+def _clean(urls: DatabaseUrls) -> None:
+    with psycopg.connect(psycopg_url(urls.admin)) as conn:
+        for query in (
+            "DELETE FROM admin.jobs WHERE owner_id=ANY(%s)",
+            "DELETE FROM public.background_commands WHERE owner_id=ANY(%s)",
+            "DELETE FROM public.messages WHERE owner_id=ANY(%s)",
+            "DELETE FROM public.runs WHERE owner_id=ANY(%s)",
+            "DELETE FROM public.tasks WHERE owner_id=ANY(%s)",
+            "DELETE FROM public.conversations WHERE owner_id=ANY(%s)",
+            "DELETE FROM public.bots WHERE owner_id=ANY(%s)",
+            "DELETE FROM public.scopes WHERE owner_id=ANY(%s)",
+        ):
+            conn.execute(query, ([OWNER.user_id, OTHER.user_id],))
 
 
 @pytest.fixture
@@ -155,18 +179,8 @@ async def site(
                     OWNER, task.id, Transition("cancelled"), None, CLOCK.now()
                 )
         finally:
-            with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
-                for query in (
-                    "DELETE FROM admin.jobs WHERE owner_id=ANY(%s)",
-                    "DELETE FROM public.background_commands WHERE owner_id=ANY(%s)",
-                    "DELETE FROM public.messages WHERE owner_id=ANY(%s)",
-                    "DELETE FROM public.runs WHERE owner_id=ANY(%s)",
-                    "DELETE FROM public.tasks WHERE owner_id=ANY(%s)",
-                    "DELETE FROM public.conversations WHERE owner_id=ANY(%s)",
-                    "DELETE FROM public.bots WHERE owner_id=ANY(%s)",
-                    "DELETE FROM public.scopes WHERE owner_id=ANY(%s)",
-                ):
-                    conn.execute(query, ([OWNER.user_id, OTHER.user_id],))
+            # In a thread: the app may hold a row, and needs this loop to let it go.
+            await asyncio.to_thread(_clean, migrated_database)
 
 
 async def _task(site: Site) -> UUID:
@@ -325,3 +339,81 @@ async def test_a_no_changes_nothing_and_the_task_goes_on_without_it(site: Site) 
     assert found is not None and found.status == "running"
     [run] = await site.tasks.runs(OWNER, task)
     assert "approval_id" not in run.checkpoint and "did not allow" in str(run.checkpoint)
+
+
+@dataclass
+class Script(Links):
+    """The device a training ran on, with what its script wrote."""
+
+    text: bytes = b""
+
+    async def invoke(
+        self, owner: UUID, device: UUID, op: str, args: dict[str, JsonValue], **_: object
+    ) -> ResultPayload:
+        self.calls.append((op, args))
+        at = args.get("offset")
+        assert op == "background.records" and isinstance(at, int)
+        return ResultPayload(
+            ok=True,
+            data={"text": self.text[at:].decode(), "next": len(self.text), "more": False},
+        )
+
+
+async def test_what_a_script_logs_is_there_when_its_bot_is_woken(
+    site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file, run = tmp_path / "run.jsonl", uuid4()
+    project = f"user:{OWNER.user_id}/domain:research/project:sdk"
+    for name, value in (("FILE", file), ("ID", run)):
+        monkeypatch.setenv("MANTLE_RUN_" + name, str(value))
+    monkeypatch.setenv("MANTLE_SCOPE", project)
+    with mantle.init(project="sdk", config={"epochs": 2}, goal={"metric": "acc"}) as mine:
+        for epoch in range(2):
+            mine.log({"acc": 0.5 + epoch / 10, "epoch": epoch}, step=epoch)
+        mine.checkpoint("best.pt", step=1, kind="best_val")
+        mine.log_table("classes", [{"name": "on", "r": 0.5}])
+        mine.alert("注意")
+
+    experiments, store = PostgresExperimentStore(site.db), PostgresBackgroundStore(site.db)
+    await experiments.create(OWNER, ExperimentDraft(run, "sdk", "训练"), CLOCK.now())
+    log = PostgresEventLog(site.db, CLOCK)
+    runs = Runs(PostgresRunInfoStore(site.db, log), PostgresResearchStore(site.db, log), CLOCK.now)
+    by: dict[str, JsonValue] = {"kind": "bot", "id": str(site.bot), "via": "background"}
+    await runs.register(OWNER, run, variant_id=None, snapshot={"command": "t"}, launched_by=by)
+    task = await _task(site)
+    async with site.db.tenant_transaction(OWNER) as conn:  # Its turn is over.
+        await conn.execute("UPDATE public.tasks SET status='done' WHERE id=$1", task)
+    key = uuid4()
+    await store.start(
+        OWNER,
+        BackgroundCommand(
+            key, DEVICE, site.bot, task, site.chat, project, "训练", "t", "/w",
+            CLOCK.now() - timedelta(hours=1), run_id=run, records_open=True,
+        ),
+    )  # fmt: skip
+    links = Script(features=frozenset({BACKGROUND_SDK}), text=file.read_bytes())
+    wakes, heard = build_wakes(site.db, CLOCK, uuid4), asyncio.Event()
+    watch = RecordWatch(links, build_records(site.db, links, CLOCK, uuid4), CLOCK, heard)  # type: ignore[arg-type]
+    try:
+        await store.finish(OWNER, key, Ending("done", 0), CLOCK.now())
+        assert OWNER.user_id in await PostgresBackgroundWork(site.db).owners()
+        # The first round only fetches the numbers; the second one wakes the bot with them.
+        assert await look_after(OWNER, site.db, wakes, None, None, watch) == 0
+        await asyncio.wait_for(heard.wait(), 20)
+        assert await look_after(OWNER, site.db, wakes, None, None, watch) == 1
+        row = await store.get(OWNER, key)
+        assert row and row.points == 4 and row.told_at and not row.records_open and row.alerts == 1
+        found = {k.key: k.max_value for k in await experiments.keys(OWNER, run)}
+        assert found == {"acc": 0.6, "epoch": 1.0}
+        info = await runs.store.get(OWNER, run)
+        assert info.end_reason == "finished" and len(info.snapshot["checkpoints"]) == 1  # type: ignore[arg-type]
+        kinds = [e.kind for e in await PostgresEventStore(site.db).events(OWNER, run_id=run)]
+        assert kinds.count("exp.run.finished") == 1 and "exp.run.best" in kinds
+        messages = await PostgresConversationStore(site.db, log).messages(OWNER, site.chat, limit=5)
+        texts = [m.text for m in messages]
+        assert any("提醒：注意" in t for t in texts)
+        assert any("代码登记了 4 个指标数据" in t for t in texts)
+        assert OWNER.user_id not in await PostgresBackgroundWork(site.db).owners()
+    finally:
+        await watch.close()
+        await experiments.delete(OWNER, run)

@@ -12,7 +12,7 @@ const researchChanges = new Map([
   ['research.run.ended','runs board queue'],['research.test_eval.requested','runs'],
   ['research.test_eval.completed','runs board baseline'],
 ]);
-for (const name of ['started','stage','check','error','nonfinite','stalled','stopped','finished','custom'])
+for (const name of ['started','stage','check','error','nonfinite','stalled','stopped','finished','custom','best','evaluated','checkpoint','artifact','phase','resumed','note','alert','attention'])
   researchChanges.set('exp.run.'+name,'runs board queue');
 for (const name of ['queue.dispatched','queue.failed_to_start','queue.held','gpu.freed','gpu.busy','device.offline'])
   researchChanges.set('exp.'+name,'queue');

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from typing import Literal, Protocol
 from uuid import UUID
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .protocol import UnitOfWork
@@ -61,6 +62,26 @@ class BackgroundCommand:
     gpus: tuple[int, ...] = ()
     """The GPUs it works on: named by the command at first, then as the device sees them."""
     gpu_name: str | None = None
+    records_open: bool = False
+    """Its script may write records with the SDK, and not all of them were read yet (0023 §5)."""
+    records_at: int = 0
+    """How far they were read, in bytes."""
+    points: int = 0
+    """How many numbers they held."""
+    goal: JsonObject | None = None
+    """What the script calls its goal, for the summary at the end."""
+    alerts: int = 0
+    """How many of its alerts were put into the chat."""
+    asks: tuple[str, ...] = field(default=(), repr=False)
+    """What the script last asked its bot to judge. Outside text."""
+    ask_at: datetime | None = None
+    asked_at: datetime | None = None
+    """When the bot was last woken for that."""
+
+    @property
+    def asking(self) -> bool:
+        """The script asked for judgement and its bot has not been told."""
+        return self.ask_at is not None and (self.asked_at is None or self.asked_at < self.ask_at)
 
     @property
     def due_at(self) -> datetime | None:
@@ -97,6 +118,22 @@ class Tracking:
     run_id: UUID | None = None
     log_path: str | None = None
     epochs: int | None = None
+
+
+MAX_ASKS = 5
+
+
+@dataclass(frozen=True, slots=True)
+class Read:
+    """What one look at the records of a command found."""
+
+    start: int
+    """Where it began. Another reader that got there first makes this one count for nothing."""
+    end: int
+    points: int = 0
+    goal: JsonObject | None = None
+    alerts: int = 0
+    asks: tuple[str, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +193,26 @@ class BackgroundStore(Protocol):
         self, ctx: TenantContext, command_id: UUID, epoch: int, epochs: int | None, now: datetime
     ) -> bool:
         """Note the epoch a running command is in. ``False`` when it was known or lies behind."""
+        ...
+
+    async def recording(self, ctx: TenantContext) -> list[BackgroundCommand]:
+        """Commands whose records are not all read, also when they are over. Oldest first."""
+        ...
+
+    async def record(
+        self, ctx: TenantContext, command_id: UUID, read: Read, now: datetime
+    ) -> BackgroundCommand | None:
+        """Note what was read. ``None`` when it was read already."""
+        ...
+
+    async def recorded(self, ctx: TenantContext, command_id: UUID) -> bool:
+        """Nothing more will come. ``False`` when that was known."""
+        ...
+
+    async def asked(
+        self, ctx: TenantContext, command_id: UUID, now: datetime, *, work: UnitOfWork | None = None
+    ) -> bool:
+        """Claim the wake-up for what the script asked. ``False`` when somebody did."""
         ...
 
     async def uses(

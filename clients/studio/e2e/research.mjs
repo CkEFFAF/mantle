@@ -192,6 +192,11 @@ try {
     }
     if (path === '/v1/research/runs/'+id(5)+'/summary')
       return reply({run_id:id(5),status:'finished',end_reason:'finished',minutes:47,gpu_hours:0.78,errors:0,checkpoints:[]})
+    if (path === '/v1/research/events') return reply([
+      ['best',{metric:'val/mR_50',value:60.653312,step:3,previous:59}],
+      ['check',{rule:'val/mR_50',result:'fail',actual:55.1}],
+      ['alert',{text:'<img src=x> 显存快满了',level:'warn'}],
+    ].map(([kind,payload],i) => ({id:id(70+i),kind:'exp.run.'+kind,payload,run_id:id(5),err_class:null,created_at:now})))
     if (method === 'GET' && path === '/v1/research/boards') return reply(scope === other ? [graph] : [])
     if (method === 'GET' && path === '/v1/research/baselines') return reply(scope === other ? [reference] : [])
     if (method === 'POST' && path === '/v1/research/exports/table') {
@@ -254,6 +259,12 @@ try {
   const detail = archive.locator('[data-research-run="'+id(5)+'"]')
   await detail.locator('summary').click()
   await detail.getByText('47 分钟 · 0.78 GPU 小时 · 0 次错误',{exact:true}).waitFor()
+  // What the script said while it ran, newest first; its words are text only.
+  await detail.locator('.rev li').nth(2).waitFor()
+  assert.deepEqual(await detail.locator('.rev li b').allInnerTexts(),['代码报警','阶段核验','刷新最佳'])
+  assert.match(await detail.locator('.rev li').nth(2).innerText(),/val\/mR_50 · 60\.653 · 第 3 步/)
+  assert.match(await detail.locator('.rev li').nth(1).innerText(),/未通过 · 55\.1/)
+  assert.equal(await detail.locator('.rev img').count(),0)
   assert.doesNotMatch(await archive.innerHTML(), /private-/)
   await archive.locator('.xlr[data-research-variant="'+id(4)+'"]').click()
   await archive.getByText('还没有运行记录').waitFor()

@@ -4,6 +4,8 @@ Standard library only. Nothing here reads environment variables wholesale, uploa
 from the supervisor, or requires torch to be installed.
 """
 
+from __future__ import annotations
+
 import hashlib
 import json
 import os
@@ -16,10 +18,10 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 Transport = Callable[[str, str, "dict[str, Any] | None"], "tuple[int, Any]"]
 SECRET_KEY = re.compile(
@@ -288,7 +290,7 @@ def error_payload(kind: type[BaseException], error: BaseException, trace: Any) -
     last = (user or frames)[-1] if (user or frames) else None
     message = diagnostic(str(error))
     return {
-        "exc_type": f"{kind.__module__}.{kind.__qualname__}".removeprefix("builtins.")[:120],
+        "exc_type": f"{kind.__module__}.{kind.__qualname__}".replace("builtins.", "", 1)[:120],
         "message": message,
         "where": f"{Path(last.filename).name}:{last.lineno}" if last else None,
         "frames": [f"{Path(f.filename).name}:{f.name}" for f in user[-2:]],
@@ -402,7 +404,7 @@ class Events:
 def resolve(send: Transport, ref: str, scope: str | None) -> dict[str, Any]:
     from urllib.parse import urlencode
 
-    query = {"ref": ref} | ({"scope": scope} if scope else {})
+    query = {"ref": ref, **({"scope": scope} if scope else {})}
     status, reply = send("GET", "/v1/research/resolve?" + urlencode(query), None)
     if status != 200 or not isinstance(reply, dict):
         raise LookupError(f"Unknown variant {ref!r}")

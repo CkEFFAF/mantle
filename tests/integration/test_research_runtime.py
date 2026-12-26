@@ -207,6 +207,12 @@ async def test_a_wrong_ref_says_what_exists_and_what_waits(project: Project) -> 
         assert "owner's decision (1): OCRL seg 8" in said.content
     again = await project.invoke("research.baseline.register", {**baseline, "method": "OCRL 8"})
     assert again.ok and "Do not hand them in again" in again.content
+    # The same table under another name is recognised by its numbers.
+    table = {"mR@50": 60.65, "R@50": 82.3, "Acc@1": 55.12}
+    assert (await project.invoke("research.baseline.register", {**baseline, "metrics": table})).ok
+    twice = {"method": "旧表", "metrics": {"mR_50": 0.60653, "R_50": 0.8232, "Acc_1": 0.5512}}
+    known = await project.invoke("research.baseline.register", {**baseline, **twice})
+    assert not known.ok and "wait for the owner already" in known.content
     wrong = await project.invoke(
         "research.idea.update", {"idea_id": str(uid(882)), "version": 1, "title": "x"}
     )

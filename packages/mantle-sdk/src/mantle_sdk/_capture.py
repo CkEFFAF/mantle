@@ -55,7 +55,7 @@ MAX_FILE = 64 * 1024 * 1024
 def _number(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
-    if isinstance(value, int | float):
+    if isinstance(value, (int, float)):
         return float(value) if math.isfinite(value) else None
     item = getattr(value, "item", None)  # numpy / torch scalars
     shape = getattr(value, "shape", None)
@@ -87,11 +87,11 @@ def _numeric_nest(value: Any, depth: int = 0) -> int | None:
     """Depth of a rectangular numeric nest (equal lengths at every level), or None."""
     if _number(value) is not None or value is None:
         return depth
-    if isinstance(value, list | tuple) and value and depth < 4:
+    if isinstance(value, (list, tuple)) and value and depth < 4:
         depths = {_numeric_nest(v, depth + 1) for v in value}
         if len(depths) != 1 or None in depths:
             return None
-        inner = [len(v) for v in value if isinstance(v, list | tuple)]
+        inner = [len(v) for v in value if isinstance(v, (list, tuple))]
         if inner and (len(inner) != len(value) or len(set(inner)) != 1):
             return None
         return depths.pop()
@@ -99,7 +99,7 @@ def _numeric_nest(value: Any, depth: int = 0) -> int | None:
 
 
 def _nums(value: Any) -> Any:
-    if isinstance(value, list | tuple):
+    if isinstance(value, (list, tuple)):
         return [_nums(v) for v in value]
     return _number(value)
 
@@ -131,7 +131,7 @@ def infer(value: Any, labels: list[list[str] | None] | None = None) -> tuple[str
                 }
         return "dict", value
     value = _plain(value)
-    if isinstance(value, list | tuple):
+    if isinstance(value, (list, tuple)):
         if value and all(isinstance(v, Mapping) for v in value):
             names: list[str] = []
             for row in value:
@@ -231,7 +231,7 @@ class ClientSink:
     def scalars(self, values: Mapping[str, float], at: Mapping[str, float]) -> None:
         with self._lock:
             raw = at.get("step")
-            step = int(raw) if isinstance(raw, int | float) and raw >= 0 else self._step
+            step = int(raw) if isinstance(raw, (int, float)) and raw >= 0 else self._step
             self._step = max(self._step, step + 1)
         merged = {**{k: float(v) for k, v in at.items() if k != "step"}, **values}
         points = [
@@ -626,7 +626,7 @@ class RunSink:
     def scalars(self, values: Mapping[str, float], at: Mapping[str, float]) -> None:
         step = at.get("step")
         merged = {**{k: v for k, v in at.items() if k != "step"}, **values}
-        self.run.log(merged, step=int(step) if isinstance(step, int | float) else None)
+        self.run.log(merged, step=int(step) if isinstance(step, (int, float)) else None)
 
     def result(
         self, key: str, kind: str, payload: Mapping[str, Any], at: Mapping[str, float]
@@ -722,7 +722,7 @@ def evaluate(
             target = run or _run.run
             if target is not None:
                 at: dict[str, float] = {}
-                if axis and isinstance(kwargs.get(axis), int | float):
+                if axis and isinstance(kwargs.get(axis), (int, float)):
                     at[axis] = kwargs[axis]
                 try:
                     emit(RunSink(target), prefix, result, at)

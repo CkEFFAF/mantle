@@ -1,5 +1,8 @@
 """Command line: import a training log into a Mantle run.
 
+    python -m mantle_sdk guide                 # the calls for a training script
+    python -m mantle_sdk --help                # every command
+
     python -m mantle_sdk import runs/exp1/metrics.jsonl --project 3dssg --name exp1
     python -m mantle_sdk import out/trainer_state.json --project nlp --follow --pid 4242
     python -m mantle_sdk import metrics.json --run RUN_ID --step epoch   # into a run that exists
@@ -7,6 +10,8 @@
 
 ``MANTLE_URL`` and ``MANTLE_TOKEN`` configure the server, as for ``mantle_sdk.init``.
 """
+
+from __future__ import annotations
 
 import argparse
 import math
@@ -25,6 +30,11 @@ def main(argv: list[str] | None = None) -> int:
     from ._cli import main as research
 
     first = argv[0] if argv else ""
+    if first in ("", "-h", "--help", "help", "guide"):
+        from ._guide import GUIDE, overview
+
+        print(GUIDE if first == "guide" else overview(), end="")
+        return 0 if argv else 2
     if (
         first == "run"
         and argv[1:2]

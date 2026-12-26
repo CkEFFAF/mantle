@@ -1,7 +1,7 @@
-# mantle-sdk 0.3.0
+# mantle-sdk 0.4.0
 
-Track training runs, evaluate checkpoints and operate an experiment queue. Python 3.10+
-and the standard library are sufficient. Set `MANTLE_TOKEN` through your environment or
+Track training runs, evaluate checkpoints and operate an experiment queue. Training scripts
+need Python 3.8+, the command line 3.10+, and nothing but the standard library. Set `MANTLE_TOKEN` through your environment or
 secret manager. The research calls below use `experiments.read` and `experiments.write`.
 
 ```sh
@@ -29,6 +29,22 @@ mantle.finish()
 - `with mantle.init(...) as run:` closes the run at the end of the block.
 - `MANTLE_MODE=disabled` disables the training logger. Queue and research commands still
   use the configured server.
+
+## In a training that Mantle started
+
+A bot that starts a training with `device.run` names its experiment, and the script logs into that
+run with nothing to configure: no address, no token, no run id. Records go to a file that the
+device client hands on, so a lost connection loses nothing.
+
+`python -m mantle_sdk guide` prints every call on one page: `log`, `stage`, `progress`, `track`,
+`expect`, `evaluated`, `checkpoint`, `artifact`, `phase`, `resumed`, `note`, `event`, `alert`
+(tells the owner), `ask` (wakes the bot to judge) and `should_stop`. Each is an event on the run's
+timeline, and the project's rules act on it. `python -m mantle_sdk --help` lists all commands.
+
+- `init(..., required=False)` lets the same script run on machines without Mantle.
+- Only rank 0 of a distributed training logs; errors are told by every process.
+- Metric names keep letters, digits, `_`, `.`, `/` and `-`: `mR@50` is stored as `mR_50`.
+- A stop asked for in Mantle raises `StopRequested` in the next `log()`.
 
 ## Research runs
 

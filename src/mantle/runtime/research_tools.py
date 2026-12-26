@@ -256,7 +256,8 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
         "Suggest a baseline, one call for each method. Numbers written down somewhere (paper, "
         "document, log of an earlier evaluation) are source reported: put all their metrics in "
         "metrics and in citation where they are written, such as [[D-03]] or the file. For "
-        "source reproduced supply a validation run or test evaluation of this project.",
+        "source reproduced supply a validation run or test evaluation of this project; its numbers "
+        "come from what the script logged. The same numbers are taken once.",
         _object(
             optional=("run_id", "citation", "test_eval_id"),
             method=_text(120),

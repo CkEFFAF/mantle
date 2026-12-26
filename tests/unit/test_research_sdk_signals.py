@@ -229,7 +229,7 @@ def test_version_in_transport_and_package_metadata(monkeypatch: pytest.MonkeyPat
     from mantle_sdk import _run
 
     project = Path(__file__).resolve().parents[2] / "packages" / "mantle-sdk" / "pyproject.toml"
-    assert tomllib.loads(project.read_text())["project"]["version"] == sdk.__version__ == "0.3.0"
+    assert tomllib.loads(project.read_text())["project"]["version"] == sdk.__version__ == "0.4.0"
     open_url = MagicMock()
     reply = open_url.return_value.__enter__.return_value
     reply.status = 200

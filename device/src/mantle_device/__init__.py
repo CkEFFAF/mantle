@@ -1,3 +1,3 @@
 """The independent Mantle device client."""
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"

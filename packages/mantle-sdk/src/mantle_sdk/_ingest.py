@@ -10,6 +10,8 @@ Each record becomes one step. The step comes from ``step``, ``global_step``, ``i
 are flattened (``eval/acc``); text, timestamps and private ``_`` fields are not metrics.
 """
 
+from __future__ import annotations
+
 import csv
 import json
 import math
@@ -79,7 +81,7 @@ def detect(path: Path) -> str:
     if name.endswith((".jsonl", ".ndjson", ".log")):
         return "jsonl"
     with path.open("rb") as handle:
-        head = handle.read(4096).removeprefix(b"\xef\xbb\xbf").lstrip()[:1]
+        head = handle.read(4096).lstrip(b"\xef\xbb\xbf").lstrip()[:1]
     if not head:
         raise ValueError("Cannot detect file format, specify --format")
     if head == b"[":
@@ -214,7 +216,7 @@ class _Reader:
                 continue
             values = {
                 name: number
-                for name, cell in zip(self.header, row, strict=True)
+                for name, cell in zip(self.header, row)
                 if (number := _number(cell.strip())) is not None
             }
             yield values

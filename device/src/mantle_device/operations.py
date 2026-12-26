@@ -73,6 +73,14 @@ def research_env(raw: object) -> dict[str, str] | None:
     return env
 
 
+def _with_client(path: str) -> str:
+    """Bots are told to use ``mantle``, also where the shell of the service would not find it."""
+    name, own = "mantle.exe" if os.name == "nt" else "mantle", Path(sys.executable).parent
+    if any(os.path.isfile(os.path.join(p, name)) for p in path.split(os.pathsep) if p):
+        return path
+    return os.pathsep.join(p for p in (path, str(own)) if p) if (own / name).is_file() else path
+
+
 TAIL = 16 * 1024
 MAX_TIMEOUT = 24 * 3600
 type Emit = Callable[[str, str], Awaitable[None]]
@@ -458,6 +466,7 @@ class Operations:
         argv = args.get("argv")
         command = args.get("command")
         env = {**os.environ, **{str(k): str(v) for k, v in (args.get("env") or {}).items()}}
+        env["PATH"] = _with_client(env.get("PATH") or "")
         root = args.get("admin") is True
         rights = await asyncio.to_thread(admin.held, fresh=root)
         if root and rights not in ("root", "sudo"):
@@ -475,7 +484,13 @@ class Operations:
         elif not (isinstance(command, str) and command.strip()):
             raise OperationError("validation_failed", "Give argv (a list) or a command")
         if args.get("background") is True:
-            return await self.background.start(args.get("job_id"), argv or str(command), cwd, env)
+            key, told = args.get("job_id"), args.get("experiment")
+            if told is not None:
+                env.update(self.background.experiment(key, told))
+            context = told.get("context", {}) if isinstance(told, dict) else None
+            return await self.background.start(
+                key, argv or str(command), cwd, env, context, sdk.package()
+            )
         if argv:
             process = await asyncio.create_subprocess_exec(
                 *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,

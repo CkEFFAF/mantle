@@ -1,5 +1,7 @@
 """Local validation for experiment records. Never echo config or notes in errors."""
 
+from __future__ import annotations
+
 import json
 from collections.abc import Mapping
 from typing import Any

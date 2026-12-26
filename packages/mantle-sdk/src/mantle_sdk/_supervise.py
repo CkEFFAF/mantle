@@ -7,6 +7,8 @@ environment and working directory are never sent. stderr is passed through local
 fixed diagnostic phrases sent to the server on failure.
 """
 
+from __future__ import annotations
+
 import collections
 import os
 import re

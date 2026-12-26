@@ -108,7 +108,7 @@ def sample(
 def changed(old: list[dict[str, Any]] | None, new: list[dict[str, Any]]) -> bool:
     if old is None or len(old) != len(new):
         return True
-    for a, b in zip(old, new, strict=True):
+    for a, b in zip(old, new):
         if (
             a.get("uuid") != b.get("uuid")
             or a.get("index") != b.get("index")

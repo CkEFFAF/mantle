@@ -7,12 +7,18 @@ from mantle.core.permissions import ResearchAction
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.research.archive import Archive
+from mantle.research.rules import Rules
 from mantle.research.runs import Runs
 from mantle.runtime.experiment_record import Code, Plan, Recorded, Started
 from mantle.runtime.permissions import ActionRequest, evaluate
 from mantle.runtime.research_policy import from_own_device, research_project
 from mantle.runtime.tools import ToolContext, ToolError
-from mantle.substrate.experiments_protocol import ExperimentDraft, ExperimentStore
+from mantle.substrate.experiments_protocol import (
+    ExperimentChanges,
+    ExperimentDraft,
+    ExperimentStatus,
+    ExperimentStore,
+)
 from mantle.substrate.research_audit import research_actor
 from mantle.substrate.research_protocol import (
     Idea,
@@ -26,6 +32,7 @@ from mantle.substrate.research_refs_protocol import Ref, RefEntry, ResearchRefs,
 
 _NO_SOURCE = "no finding or document it comes from is on record; add one with research.finding.add"
 _NO_CODE = "the folder is not a git repository, so the code version is unknown"
+_ENDS: dict[str, ExperimentStatus] = {"done": "finished", "lost": "crashed"}
 _DIRTY = "the code has uncommitted changes, so the commit alone does not reproduce this run"
 
 
@@ -38,7 +45,9 @@ class ExperimentRecords:
         refs: ResearchRefs,
         clock: Clock,
         ids: IdSource,
+        rules: Rules | None = None,
     ) -> None:
+        self.rules = rules
         self.archive, self.runs, self.experiments = archive, runs, experiments
         self.refs, self.clock, self.ids = refs, clock, ids
 
@@ -226,6 +235,43 @@ class ExperimentRecords:
             launched_by={"kind": "bot", "id": by["id"], "via": "background"},
         )
         return key
+
+    async def context(self, call: ToolContext, scope: str, made: Recorded) -> JsonObject:
+        ctx = call.tenant
+        said: JsonObject = {
+            "project": scope.rsplit("project:", 1)[-1],
+            "name": made.ref,
+            "variant_id": str(made.variant_id),
+            "parent": await self._parent(ctx, made.variant_id),
+        }
+        if self.rules is not None:
+            said["stop_rules"] = [*await self.rules.applicable(ctx, scope, made.variant_id)]
+            said["baselines"] = [
+                {"code": b.code, "metrics": dict(b.metrics)}
+                for b in (await self.rules.findings.baselines(ctx, scope))[:200]
+            ]
+        return said
+
+    async def _parent(self, ctx: TenantContext, variant_id: UUID) -> JsonObject:
+        """The numbers of the run this one is compared with, by metric and step."""
+        parent = (await self.archive.store.get_variant(ctx, variant_id)).parent_id
+        if parent is None:
+            return {}
+        for run in await self.runs.store.for_variant(ctx, parent):
+            if run.outcome == "invalid" or run.end_reason != "finished":
+                continue
+            keys = [k.key for k in await self.experiments.keys(ctx, run.experiment_id)]
+            found = await self.experiments.series(ctx, run.experiment_id, keys[:40], 200)
+            if found:
+                return {key: {str(p.step): p.value for p in line} for key, line in found.items()}
+        return {}
+
+    async def over(self, call: ToolContext, run_id: UUID, status: str) -> None:
+        end: ExperimentStatus = _ENDS.get(status, "failed")
+        await self.experiments.update(
+            call.tenant, run_id, ExperimentChanges(status=end), self.clock.now()
+        )
+        await self.runs.close_from_experiment(call.tenant, run_id, end)
 
     async def drop(self, call: ToolContext, run_id: UUID) -> None:
         await self.experiments.delete(call.tenant, run_id)

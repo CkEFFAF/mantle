@@ -37785,6 +37785,11 @@
             "title": "Label",
             "type": "string"
           },
+          "points": {
+            "default": 0,
+            "title": "Points",
+            "type": "integer"
+          },
           "report": {
             "anyOf": [
               {
@@ -47511,7 +47516,7 @@
     },
     "/v1/background/{command_id}/stop": {
       "post": {
-        "description": "Ends it with everything it started. Its bot is told that you stopped it.",
+        "description": "Ends it with everything it started. Its bot is told that you stopped it. A script that\nuses the SDK gets a minute to save its state; asked again, it is ended at once.",
         "operationId": "stop_background_v1_background__command_id__stop_post",
         "parameters": [
           {

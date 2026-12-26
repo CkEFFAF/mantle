@@ -1,5 +1,7 @@
 """Strict wire checks for the bounded, read-only research archive."""
 
+from __future__ import annotations
+
 import re
 from typing import Any
 

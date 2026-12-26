@@ -421,6 +421,7 @@
 | `exp.run.stalled` | 最后心跳时间、最后一次日志的步、GPU 利用率 |
 | `exp.run.stopped` | `end_reason`（规则 / 用户 / Bot）、规则 id |
 | `exp.run.finished` | 确定性汇总（4.15.4） |
+| `exp.run.best`、`exp.run.evaluated`、`exp.run.checkpoint`、`exp.run.artifact`、`exp.run.phase`、`exp.run.resumed`、`exp.run.note`、`exp.run.alert`、`exp.run.attention` | 训练代码用 SDK 说的，见 [0023](../0023-experiment-records.md) §5 |
 | `exp.queue.dispatched`、`exp.queue.failed_to_start`、`exp.queue.held` | 排队项、设备、原因 |
 | `exp.gpu.freed`、`exp.gpu.busy`、`exp.device.offline` | 设备、GPU 序号 |
 
@@ -466,7 +467,7 @@
 | `run_script` | 在指定设备上运行项目里登记过的脚本（如评测、导出图表），命令只能从登记表选，不能由事件内容拼接 | 是 |
 | `escalate_to_bot` | 唤醒指定 Bot 处理一份事件包（4.15.6） | 否（花费受预算约束） |
 
-**规则的限制**：每条规则有冷却时间、每天最多触发次数、重试上限；同一运行的同类动作不会因重复事件执行两次（幂等键 `(rule_id, run_id, event_kind, 指纹)`）。规则可以「试运行」：用历史事件回放，显示会执行哪些动作而不执行。所有执行写动作日志（谁＝哪条规则），可在实验记录的运行时间线上看到「自动处理做了什么」。
+**规则的限制**：每条规则有冷却时间、每天最多触发次数、重试上限；同一运行的同类动作不会因重复事件执行两次（幂等键 `(rule_id, run_id, event_kind, 指纹)`；一次运行里可以多次发生的 `exp.run.*` 用事件编号代替 `run_id`）。规则可以「试运行」：用历史事件回放，显示会执行哪些动作而不执行。所有执行写动作日志（谁＝哪条规则），可在实验记录的运行时间线上看到「自动处理做了什么」。
 
 **内置规则模板**（新项目默认开启前四条）：
 

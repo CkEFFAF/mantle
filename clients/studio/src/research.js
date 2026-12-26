@@ -88,7 +88,7 @@ async function researchSelect(scope) {
   const kept = keptResearch(scope, 'archive');
   const state = researchCurrent = {
     scope, loading:!kept, ideas:kept?.ideas || new Map(), variants:kept?.variants || new Map(),
-    runs:new Map([...kept?.runs || []].filter(([,rows]) => rows)), summaries:new Map(), opened:new Set(),
+    runs:new Map([...kept?.runs || []].filter(([,rows]) => rows)), summaries:new Map(), events:new Map(kept?.events || []), opened:new Set(),
     selected:kept?.selected, variant:kept?.variant, old:new Set(kept?.runs.keys()),
   };
   if (kept?.selected) S.xopen[kept.selected] = true;
@@ -162,12 +162,34 @@ function researchPaintRuns(el,html) {
 const researchSummaryText = summary => summary === false ? '暂时无法获取摘要，重新展开以重试' : !summary ? '正在读取摘要…' :
   [['minutes','分钟'],['gpu_hours','GPU 小时'],['errors','次错误']].filter(([key]) => Number.isFinite(summary[key]))
     .map(([key,unit]) => summary[key] + ' ' + unit).join(' · ') || '尚无摘要';
+// What the script said with the SDK, and what Mantle saw: one line each, newest first.
+function researchEventText(e) {
+  const p = e.payload || {}, num = v => Number.isFinite(v) ? +v.toPrecision(5) : '', step = Number.isSafeInteger(p.step) ? '第 ' + p.step + ' 步' : '';
+  const said = {
+    best: [p.metric, num(p.value), step], check: [p.rule, {pass:'通过',fail:'未通过'}[p.result] || '无法比较', num(p.actual)],
+    evaluated: [p.name, ...Object.entries(p.metrics || {}).slice(0,4).map(([k,v]) => k + ' ' + num(v)), step],
+    checkpoint: [p.path, step], artifact: [p.name, p.note], phase: [p.name, num(p.seconds) + ' 秒', p.ok === false ? '中断' : ''],
+    stage: [p.stage, step], resumed: [p.checkpoint, step], error: [e.err_class, p.exc_type, p.where], nonfinite: [p.metric, step],
+    custom: [p.name], stopped: [p.note], finished: [p.summary?.metric, num(p.summary?.best)],
+  }[e.kind.slice(8)] || [p.text, step];
+  return said.filter(v => typeof v === 'number' || typeof v === 'string' && v).join(' · ').slice(0,300);
+}
+const researchEventList = rows => !rows ? '' : !rows.length ? '' : `<h5>事件 <span class="muted num">${rows.length}</span></h5><ol class="rev" tabindex="0" aria-label="运行事件">${[...rows].reverse().slice(0,100).map(e =>
+  `<li${['error','nonfinite','alert'].includes(e.kind.slice(8)) || e.payload?.result === 'fail' ? ' class="bad"' : ''}><time class="muted">${e.created_at ? esc(hhmm(e.created_at)) : ''}</time><b>${esc(raText(raKinds,e.kind,'事件'))}</b><span>${esc(researchEventText(e))}</span></li>`).join('')}</ol>`;
+async function researchLoadEvents(id,mine) {
+  let rows;
+  try { rows = await API.get('/v1/research/events?limit=300&run_id=' + id) } catch { return }
+  if (!Array.isArray(rows) || !mine()) return;
+  researchCurrent.events.set(id,rows);
+  document.querySelectorAll('[data-research-run="' + id + '"] [data-events]').forEach(el => { el.innerHTML = researchEventList(rows) });
+}
 async function researchLoadSummary(detail) {
   const state = researchCurrent, id = detail.dataset.researchRun;
   if (!state || !detail.open || !state.runs.get(state.variant)?.some?.(r => r.experiment_id === id)) return;
   const revision = state.revision;
   if (state.summaries.has(id) && state.summaries.get(id) !== false) return;
   state.summaries.set(id,null);
+  void researchLoadEvents(id,() => state === researchCurrent && revision === state.revision);
   let result;
   try {
     result = await API.get('/v1/research/runs/' + id + '/summary');
@@ -194,7 +216,7 @@ function researchRuns(state,id) {
       <dt>机器</dt><dd>${esc(researchPlace(snap)) || '—'}</dd>
       <dt>种子</dt><dd>${Number.isSafeInteger(snap.seed) ? snap.seed : '—'}</dd>
       <dt>代码</dt><dd>${typeof git === 'string' && /^[a-f0-9]{7,64}$/i.test(git) ? git : '—'}</dd>
-      <dt>检查点</dt><dd>${Array.isArray(snap.checkpoints) ? snap.checkpoints.length : 0}</dd></dl></details>`;
+      <dt>检查点</dt><dd>${Array.isArray(snap.checkpoints) ? snap.checkpoints.length : 0}</dd></dl><div data-events>${researchEventList(state.events.get(key))}</div></details>`;
   }).join('') + `<details class="rtest" data-test-review="${id}"><summary>${ic('shield',14)} 测试集评测</summary><div data-eval-content></div></details>`;
 }
 

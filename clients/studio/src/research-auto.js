@@ -7,6 +7,8 @@ const raKinds = {
   'exp.run.started':'运行开始','exp.run.stage':'进入阶段','exp.run.check':'阶段核验',
   'exp.run.error':'运行报错','exp.run.nonfinite':'数值异常','exp.run.stalled':'训练卡住',
   'exp.run.stopped':'运行停止','exp.run.finished':'运行结束','exp.run.custom':'自定义事件',
+  'exp.run.best':'刷新最佳','exp.run.evaluated':'完成评测','exp.run.checkpoint':'保存检查点','exp.run.artifact':'产出文件',
+  'exp.run.phase':'阶段耗时','exp.run.resumed':'恢复训练','exp.run.note':'备注','exp.run.alert':'代码报警','exp.run.attention':'请 Bot 判断',
   'exp.queue.dispatched':'队列派发','exp.queue.failed_to_start':'启动失败','exp.queue.held':'队列暂停',
   'exp.gpu.freed':'GPU 空闲','exp.gpu.busy':'GPU 忙碌','exp.device.offline':'设备离线',
 };
@@ -20,7 +22,8 @@ const raOutcomes = {
   skipped_cooldown:'冷却中',dry_run:'试运行',
 };
 const raConditions = {err_class:'错误类别',result:'核验结果',seen:'曾经出现',source:'来源',
-  status:'状态',end_reason:'结束原因',notable:'值得关注'};
+  status:'状态',end_reason:'结束原因',notable:'值得关注',name:'名称',stage:'阶段',rule:'核验项',metric:'指标',
+  level:'级别',checkpoint:'检查点类型',artifact:'文件类型',ok:'是否成功'};
 const raText = (map,key,fallback) => Object.hasOwn(map,key) ? map[key] : fallback;
 
 function raAction(action) {

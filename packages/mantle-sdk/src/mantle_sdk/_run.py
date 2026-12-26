@@ -1,10 +1,13 @@
 """The run object, its background sender and the module-level helpers."""
 
+from __future__ import annotations
+
 import atexit
 import json
 import logging
 import math
 import os
+import re
 import socket
 import sys
 import threading
@@ -12,12 +15,13 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
-from functools import cache
+from functools import lru_cache
 from http import HTTPStatus
 from types import TracebackType
-from typing import Any
+from typing import Any, Callable  # Python 3.8 cannot subscript the one in collections.abc
 
 _LOG = logging.getLogger("mantle_sdk")
 
@@ -72,6 +76,28 @@ def http_transport(url: str, token: str, timeout_s: float = 15.0) -> Transport:
                 return error.code, None
 
     return send
+
+
+_NOT_IN_KEYS = re.compile(r"[^A-Za-z0-9_./-]")
+_RANKS = ("RANK", "SLURM_PROCID", "OMPI_COMM_WORLD_RANK", "PMI_RANK", "LOCAL_RANK")
+_EPOCHS = ("epochs", "num_epochs", "max_epochs", "n_epochs", "total_epochs", "max_epoch")
+
+
+def metric_key(name: str) -> str:
+    """``name`` as Mantle stores it: ``mR@50`` becomes ``mR_50``."""
+    key = _NOT_IN_KEYS.sub("_", name.strip())[:128]
+    return key if key and key[0] not in "./-" else ("_" + key)[:128]
+
+
+def _epochs(config: Mapping[str, Any] | None) -> int | None:
+    """How many epochs a configuration asks for, also one level down (``train.epochs``)."""
+    if not isinstance(config, Mapping):
+        return None
+    for part in (config, *(v for v in config.values() if isinstance(v, Mapping))):
+        for key, value in part.items():
+            if str(key).lower() in _EPOCHS and type(value) is int and value > 0:
+                return value
+    return None
 
 
 def _flatten(values: Mapping[str, Any], prefix: str = "") -> dict[str, float]:
@@ -171,6 +197,13 @@ class Run:
         self._expects: list[dict[str, Any]] = []
         self._nonfinite: set[str] = set()
         self._rules: Any = None
+        self._best: dict[str, dict[str, Any]] = {}
+        self._epochs = _epochs(config)
+        self._at: tuple[int, int | None] | None = None
+        self._due: dict[str, Any] | None = None
+        self._cooperative = False
+        self._stop_seen = 0.0
+        self._asked_to_stop: str | None = None
         self._end_reason = "finished"
         self._end_note = ""
         self._stop_rule_id: str | None = None
@@ -214,6 +247,7 @@ class Run:
         """
         if self.status != "running":
             raise MantleError("The run has finished")
+        self._stop_if_asked()
         if at:
             values = {**{k: v for k, v in at.items() if k != "step"}, **values}
             if step is None and isinstance(at.get("step"), int):
@@ -225,7 +259,7 @@ class Run:
         self._step = max(self._step, step + 1)
         stamp = _now()
         points = []
-        flat = _flatten(values)
+        flat = {metric_key(key): value for key, value in _flatten(values).items()}
         for key, value in flat.items():
             if not math.isfinite(value):
                 self._skipped += 1
@@ -239,6 +273,8 @@ class Run:
             full = len(self._pending) >= BATCH
         if full:
             self._wake.set()
+        if "epoch" in flat and flat["epoch"] >= 0 and math.isfinite(flat["epoch"]):
+            self.progress(int(flat["epoch"]))
         self._after_log(step, flat)
 
     def log_result(
@@ -284,7 +320,7 @@ class Run:
         if axes:
             payload["axes"] = [
                 {**p, **{k: v for k, v in a.items() if k in ("name", "labels")}}
-                for p, a in zip(payload["axes"], axes, strict=False)
+                for p, a in zip(payload["axes"], axes)
             ]
         self.log_result(key, "array", payload, at)
 
@@ -316,6 +352,10 @@ class Run:
 
     def flush(self, *, strict: bool = False) -> bool:
         """Send every buffered point now; False if some could not be sent."""
+        due, self._due = self._due, None
+        if due is not None:
+            with suppress(MantleError):
+                self._call("PATCH", self._path, {"summary": {"_progress": due}})
         while True:
             with self._lock:
                 batch = [self._pending.popleft() for _ in range(min(BATCH, len(self._pending)))]
@@ -370,19 +410,146 @@ class Run:
         if status != 200:
             raise MantleError(f"Could not register the run ({status}): {_message(status)}")
         self.goal = dict(goal) if goal else None
+        if goal and isinstance(goal.get("metric"), str):
+            self.goal = {**goal, "metric": metric_key(goal["metric"])}
+            self.track(goal["metric"], "min" if goal.get("direction") == "min" else "max")
         self.events = _research.Events(self._send, scope, self.id, queue_item=queue_item)
         self.events.replay()
         self.events.emit("exp.run.started", {"variant": variant})
+
+    # What happens in a training ----------------------------------------------------------------
+    # All of it is an event on the run's timeline in Mantle. The project's rules decide what
+    # follows from one: a notice, a retry, a stop, a bot that looks.
+    def _emit(self, kind: str, payload: Mapping[str, Any], **extra: Any) -> None:
+        """Telling Mantle must never end a training."""
+        if self.events is not None:
+            try:
+                self.events.emit(kind, {k: v for k, v in payload.items() if v is not None}, **extra)
+            except (MantleError, OSError, ValueError):
+                _LOG.warning("Event %s not sent", kind)
+
+    def progress(self, done: int, total: int | None = None, unit: str = "epoch") -> None:
+        """How far the training is. ``log`` does this itself for a value called ``epoch``."""
+        total = total or (self._epochs if unit == "epoch" else None)
+        if self._at == (done, total):
+            return
+        self._at = (done, total)
+        self._due = {"done": int(done), "total": total, "unit": unit[:20], "at": _now()}
+
+    def track(self, metric: str, direction: str = "max") -> None:
+        """Say ``exp.run.best`` whenever ``metric`` gets better. The goal metric is tracked."""
+        if direction not in ("max", "min"):
+            raise ValueError("direction must be max or min")
+        self._best[metric_key(metric)] = {"direction": direction, "value": None, "step": None}
+
+    def best(self, metric: str) -> tuple[float, int] | None:
+        """The best value of a tracked metric so far, and its step."""
+        found = self._best.get(metric_key(metric))
+        return None if not found or found["value"] is None else (found["value"], found["step"])
+
+    def evaluated(
+        self, name: str, metrics: Mapping[str, Any], step: int | None = None, **details: Any
+    ) -> None:
+        """The result of an evaluation: metrics under ``name/`` and one event with all of them."""
+        flat = _flatten(metrics)
+        step = max(self._step - 1, 0) if step is None else step
+        self.log({f"{name}/{key}": value for key, value in flat.items()}, step=step)
+        shown = {metric_key(k): v for k, v in list(flat.items())[:40] if math.isfinite(v)}
+        self._emit(
+            "exp.run.evaluated", {**details, "name": name[:60], "step": step, "metrics": shown}
+        )
+
+    def artifact(self, path: str, name: str = "", kind: str = "file", note: str = "") -> None:
+        """A file this run made. It stays where it is; Mantle keeps the path."""
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = None
+        self._emit(
+            "exp.run.artifact",
+            {
+                "path": os.path.abspath(path)[:500],
+                "name": (name or os.path.basename(path))[:120],
+                "artifact": kind[:40],
+                "note": note[:300] or None,
+                "bytes": size,
+            },
+        )
+
+    @contextmanager
+    def phase(self, name: str, step: int | None = None) -> Iterator[None]:
+        """Time a part of the training: ``with run.phase("eval"): ...``"""
+        begun, ok = time.monotonic(), False
+        try:
+            yield
+            ok = True
+        finally:
+            seconds = round(time.monotonic() - begun, 3)
+            self._emit(
+                "exp.run.phase", {"name": name[:60], "step": step, "seconds": seconds, "ok": ok}
+            )
+
+    def resumed(self, step: int, checkpoint: str = "") -> None:
+        """The training goes on from ``checkpoint``."""
+        self._step = max(self._step, step)
+        self._emit("exp.run.resumed", {"step": step, "checkpoint": checkpoint[:500] or None})
+
+    def note(self, text: str, step: int | None = None) -> None:
+        """A remark on the timeline."""
+        self._emit("exp.run.note", {"text": text[:500], "step": step})
+
+    def alert(self, text: str, level: str = "warn", step: int | None = None) -> None:
+        """Tell the owner. ``level`` is info, warn or error."""
+        if level not in ("info", "warn", "error"):
+            raise ValueError("level must be info, warn or error")
+        self._emit("exp.run.alert", {"text": text[:500], "level": level, "step": step})
+
+    def ask(self, text: str, step: int | None = None) -> None:
+        """Something needs judgement: the bot that started this run is woken with ``text``.
+
+        The training goes on meanwhile. For what a rule can decide, use ``expect`` or stop rules.
+        """
+        self._emit("exp.run.attention", {"text": text[:500], "step": step})
+
+    def should_stop(self) -> str | None:
+        """Why the owner, a rule or a bot asked this run to stop, or ``None``.
+
+        A script that asks here stops by itself; otherwise the next ``log`` raises
+        ``StopRequested``.
+        """
+        self._cooperative = True
+        return self._stop_reason()
+
+    def _stop_reason(self) -> str | None:
+        from ._local import FileTransport
+
+        if (
+            self._asked_to_stop is None
+            and isinstance(self._send, FileTransport)
+            and time.monotonic() - self._stop_seen >= 1
+        ):
+            self._stop_seen = time.monotonic()
+            self._asked_to_stop = self._send.stop()
+        return self._asked_to_stop
+
+    def _stop_if_asked(self) -> None:
+        if self._cooperative or (reason := self._stop_reason()) is None:
+            return
+        from ._client import StopRequested
+
+        try:
+            self.finish(status="stopped", reason="stopped_by_user", note=reason)
+        except MantleError:
+            _LOG.warning("Run end not recorded")
+        raise StopRequested({"name": reason, "asked": True})
 
     def stage(
         self, name: str, step: int | None = None, metrics: Mapping[str, Any] | None = None
     ) -> None:
         """Mark a stage (``warmup_done``, ``epoch_10``) with a metric snapshot."""
-        if self.events is not None:
-            self.events.emit(
-                "exp.run.stage",
-                {"stage": name[:60], "step": step, "metrics": _flatten(metrics or {})},
-            )
+        self._emit(
+            "exp.run.stage", {"stage": name[:60], "step": step, "metrics": _flatten(metrics or {})}
+        )
 
     def expect(
         self,
@@ -407,6 +574,7 @@ class Run:
         """
         if op not in _OPS:
             raise ValueError(f"op must be one of {sorted(_OPS)}")
+        metric = metric_key(metric)
         if at_step is not None and actual is None:
             self._expects.append(
                 {
@@ -490,12 +658,11 @@ class Run:
     def _send_check(
         self, name: str, ok: bool | None, actual: float, extra: Mapping[str, Any]
     ) -> None:
-        if self.events is not None:
-            result = "skip" if ok is None else ("pass" if ok else "fail")
-            self.events.emit(
-                "exp.run.check",
-                {"rule": name[:60], "result": result, "actual": actual, **dict(extra)},
-            )
+        result = "skip" if ok is None else ("pass" if ok else "fail")
+        self._emit(
+            "exp.run.check",
+            {"rule": name[:60], "result": result, "actual": actual, **dict(extra)},
+        )
 
     def _after_log(self, step: int, flat: Mapping[str, float]) -> None:
         if self.events is None:
@@ -503,7 +670,18 @@ class Run:
         for key, value in flat.items():
             if not math.isfinite(value) and key not in self._nonfinite:
                 self._nonfinite.add(key)
-                self.events.emit("exp.run.nonfinite", {"metric": key[:128], "step": step})
+                self._emit("exp.run.nonfinite", {"metric": key[:128], "step": step})
+        for key, best in self._best.items():
+            value = flat.get(key, math.nan)
+            before, up = best["value"], best["direction"] == "max"
+            if math.isfinite(value) and (
+                before is None or (value > before if up else value < before)
+            ):
+                best.update(value=value, step=step)
+                self._emit(
+                    "exp.run.best",
+                    {"metric": key, "value": value, "step": step, "previous": before},
+                )
         due = [e for e in self._expects if e["step"] == step and e["metric"] in flat]
         for spec in due:
             self._expects.remove(spec)
@@ -514,8 +692,8 @@ class Run:
             self._rules.check(self, step, flat)
 
     def event(self, name: str, payload: Mapping[str, Any] | None = None) -> None:
-        if self.events is not None:
-            self.events.emit("exp.run.custom", {"name": name[:60], **dict(payload or {})})
+        """Anything else, by a name of your own. Rules can match it by ``name``."""
+        self._emit("exp.run.custom", {**dict(payload or {}), "name": name[:60]})
 
     def checkpoint(
         self, path: str, step: int, kind: str = "periodic", sha256: str | None = None
@@ -526,13 +704,11 @@ class Run:
         status, _ = self._call("POST", f"/v1/research/runs/{self.id}/checkpoints", body, attempts=3)
         if status != 200:
             _LOG.warning("Checkpoint not recorded (%s): %s", status, _message(status))
+            return
+        self._emit("exp.run.checkpoint", {"path": path[:500], "step": step, "checkpoint": kind})
 
     def report_error(self, payload: Mapping[str, Any]) -> None:
-        if self.events is not None:
-            try:
-                self.events.emit("exp.run.error", payload)
-            except Exception:  # noqa: BLE001
-                _LOG.warning("Error event not sent")
+        self._emit("exp.run.error", payload)
 
     def _heartbeat(self) -> None:
         try:
@@ -642,8 +818,12 @@ class Run:
 
 
 class _Disabled:
+    """Takes every call and does nothing."""
+
     id = None
     status = "running"
+    events: Any = None
+    """Set in the other processes of a distributed training: only their errors are told."""
 
     def log(self, values: Mapping[str, Any], step: int | None = None, **kwargs: object) -> None:
         return None
@@ -671,6 +851,25 @@ class _Disabled:
 
     def stage(self, *args: object, **kwargs: object) -> None:
         return None
+
+    progress = track = evaluated = artifact = resumed = note = alert = ask = stage
+
+    def best(self, metric: str) -> None:
+        return None
+
+    def should_stop(self) -> None:
+        return None
+
+    @contextmanager
+    def phase(self, name: str, step: int | None = None) -> Iterator[None]:
+        yield
+
+    def report_error(self, payload: Mapping[str, Any]) -> None:
+        if self.events is not None:
+            try:
+                self.events.emit("exp.run.error", payload)
+            except (MantleError, OSError, ValueError):
+                _LOG.warning("Error event not sent")
 
     def expect(self, *args: object, **kwargs: object) -> bool:
         return True
@@ -717,12 +916,17 @@ def init(
     split: Mapping[str, Any] | None = None,
     snapshot: bool = True,
     stop_rules: Any = "auto",
+    required: bool = True,
 ) -> "Run | _Disabled":
     """Start an experiment and make it the current run for ``log`` and ``finish``.
 
     With a research scope (``scope=`` or ``MANTLE_SCOPE``) the run is linked to ``variant``
     (or ``MANTLE_VARIANT``), the snapshot is sent, stop rules are fetched (``"auto"``), and stage
     checks, checkpoints and events become available.
+
+    In a command Mantle started (0023 §5) nothing has to be configured: the run it recorded goes
+    on, and no address or token is needed. ``required=False`` lets the same script run elsewhere
+    without Mantle. Of a distributed training only the first process logs.
     """
     global run
     if run is not None and run.status == "running":
@@ -730,9 +934,30 @@ def init(
     if os.environ.get("MANTLE_MODE", "").lower() == "disabled":
         run = _Disabled()
         return run
+    from . import _local
+
+    here = _local.path() if transport is None and not (url or token) else None
+    rank = next((os.environ[k] for k in _RANKS if os.environ.get(k)), "0")
+    quiet = here is not None and rank.isdigit() and int(rank) > 0
+    if here is not None:
+        transport = _local.FileTransport(here)
+        scope = scope or os.environ.get("MANTLE_SCOPE")
+        variant = os.environ.get("MANTLE_VARIANT") or variant
+    if quiet:
+        from ._research import Events
+
+        run = _Disabled()
+        if scope:
+            run.events = Events(transport, scope, os.environ.get("MANTLE_RUN_ID"))  # type: ignore[arg-type]
+        _install_hooks()
+        return run
     if transport is None:
         url = url or os.environ.get("MANTLE_URL")
         token = token or os.environ.get("MANTLE_TOKEN")
+        if (not url or not token) and not required:
+            _LOG.warning("Mantle is not set up here: this run is not recorded")
+            run = _Disabled()
+            return run
         if not url or not token:
             raise MantleError("Set MANTLE_URL and MANTLE_TOKEN, or pass url= and token=")
         transport = http_transport(url, token)
@@ -784,19 +1009,77 @@ def summary(values: Mapping[str, Any]) -> None:
     current().summary(values)
 
 
+def stage(name: str, step: int | None = None, metrics: Mapping[str, Any] | None = None) -> None:
+    current().stage(name, step, metrics)
+
+
+def progress(done: int, total: int | None = None, unit: str = "epoch") -> None:
+    current().progress(done, total, unit)
+
+
+def track(metric: str, direction: str = "max") -> None:
+    current().track(metric, direction)
+
+
+def expect(metric: str, actual: float | None = None, **bounds: Any) -> bool:
+    return current().expect(metric, actual, **bounds)
+
+
+def evaluated(
+    name: str, metrics: Mapping[str, Any], step: int | None = None, **details: Any
+) -> None:
+    current().evaluated(name, metrics, step, **details)
+
+
+def checkpoint(path: str, step: int, kind: str = "periodic", sha256: str | None = None) -> None:
+    current().checkpoint(path, step, kind, sha256)
+
+
+def artifact(path: str, name: str = "", kind: str = "file", note: str = "") -> None:
+    current().artifact(path, name, kind, note)
+
+
+def phase(name: str, step: int | None = None) -> Any:
+    return current().phase(name, step)
+
+
+def resumed(step: int, checkpoint: str = "") -> None:
+    current().resumed(step, checkpoint)
+
+
+def note(text: str, step: int | None = None) -> None:
+    current().note(text, step)
+
+
+def alert(text: str, level: str = "warn", step: int | None = None) -> None:
+    current().alert(text, level, step)
+
+
+def ask(text: str, step: int | None = None) -> None:
+    current().ask(text, step)
+
+
+def event(name: str, payload: Mapping[str, Any] | None = None) -> None:
+    current().event(name, payload)
+
+
+def should_stop() -> str | None:
+    return current().should_stop()
+
+
 def finish(status: str = "finished") -> None:
     if run is not None:
         run.finish(status)
 
 
-@cache
+@lru_cache(maxsize=None)
 def _install_hooks() -> None:
     previous = sys.excepthook
 
     def on_error(
         kind: type[BaseException], error: BaseException, trace: TracebackType | None
     ) -> None:
-        if isinstance(run, Run) and run.status == "running":
+        if run is not None and run.status == "running" and not _asked(error):
             from ._research import error_payload
 
             run.report_error(error_payload(kind, error, trace))
@@ -805,6 +1088,11 @@ def _install_hooks() -> None:
         previous(kind, error, trace)
 
     sys.excepthook = on_error
+
+    def _asked(error: BaseException) -> bool:
+        from ._client import StopRequested
+
+        return isinstance(error, StopRequested)
 
     def on_exit() -> None:
         if run is not None and run.status == "running":

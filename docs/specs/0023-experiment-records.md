@@ -1,6 +1,6 @@
 # 0023 实验记录、轮次与把研究内容交给 Bot
 
-状态：实现于迁移 0118、0119（ER-01）。相关：[0011](0011-bot-model.md) §4.6（后台命令）、[0018](0018-review-council.md)、[0019](0019-citations.md)、[0021](0021-task-progress.md)、[m32](modules/m32-research-archive-and-orchestration.md)。
+状态：实现于迁移 0118、0119（ER-01）和 0121（ER-02，§5 代码里登记）。相关：[0011](0011-bot-model.md) §4.6（后台命令）、[0018](0018-review-council.md)、[0019](0019-citations.md)、[0021](0021-task-progress.md)、[m32](modules/m32-research-archive-and-orchestration.md)。
 
 ## 1. 要解决的问题
 
@@ -29,11 +29,11 @@
 
 ### 指标记进已有的运行
 
-脚本自己不调 SDK、只写文件时，结束后在同一台设备上导入：`mantle device sdk import 文件 --run 运行ID --step epoch`（JSON Lines、JSON 列表、CSV、`trainer_state.json`；`--step` 是计步的字段）。只加指标，不改这个运行的名称、配置、说明和状态。起实验的回复、`research.read boards` 和科研上下文里都写明这条命令。
+指标由训练代码用 SDK 登记（§5），不解析日志。脚本没有用 SDK、又已经跑完时，把它写出的指标文件在同一台设备上导入：`mantle device sdk import 文件 --run 运行ID --step epoch`（JSON Lines、JSON 列表、CSV、`trainer_state.json`；`--step` 是计步的字段）。只加指标，不改这个运行的名称、配置、说明和状态。起实验的回复、`research.read boards` 和科研上下文里都写明这条命令。
 
 运行结束后，Bot 用任何研究工具之前先把运行和变体的状态对齐；采纳变体的修改前也对齐一次。否则变体一直显示运行中，等页面打开时才变，Bot 提议里的版本就过期了。
 
-已经在跑、没有记录的：`device.job` 的 `action=record` 补登记。那时的代码可能已经变了，所以不写代码版本。界面上对应的行有「补登记」，点了是给起它的 Bot 发一条消息。
+已经在跑或已经结束、没有记录的：`device.job` 的 `action=record` 补登记（已结束的，运行随之按结果关闭）。那时的代码可能已经变了，所以不写代码版本。界面上对应的行有「补登记」，点了是给起它的 Bot 发一条消息。
 
 ### 记录写短，用引用
 
@@ -66,15 +66,78 @@ Bot 的工具和令牌（SDK、本机 Agent）写入时有上限：最初想法 
 - 这些提议随科研项目自带，不逐个 Bot 授权，也不再为每次提议弹窗（与起草文档相同）：它们只存为待采纳的提议，所有者看过全文才生效。排队、停止运行、测试集评测仍需单独授权。所有者对某个 Bot 设的「禁止」或「每次询问」照常有效。
 - 提议的摘要带 `target`（`idea:ID`、`finding:new`、`doc:D-02` 等），界面据此放在对应条目旁边。
 
-## 5. 界面
+## 5. 代码里登记指标和事件
+
+原则：固定的、按规则的由 SDK 和服务器做；Bot 只决定登记什么、在哪核验、什么情况要它来判断。不为任何一种日志格式写解析。
+
+### 5.1 写法
+
+```python
+import mantle_sdk as mantle
+
+mantle.init(
+    project="scene-graph", config={"epochs": 100}, goal={"metric": "val/mR@50"}, required=False
+)
+for epoch in range(100):
+    mantle.log({"train/loss": loss, "epoch": epoch}, step=epoch)
+    mantle.evaluated("val", evaluate(), step=epoch)
+mantle.finish()
+```
+
+- 由 Mantle 起的命令（`device.run` 带 `experiment`）不需要地址、令牌或运行编号，写到起它时建好的那次运行。别处运行同一份代码时，`required=False` 让它照常训练、不登记；给了 `MANTLE_URL`、`MANTLE_TOKEN` 时走 HTTP（队列 worker 仍用这条路）。
+- 训练侧支持 Python 3.8 起，只用标准库。命令行需要 3.10，由客户端自带的解释器运行。
+- 分布式训练只有 0 号进程登记；其他进程只上报错误。
+- 已经用 TensorBoard 或 wandb 的代码，`init` 后调用 `mantle.autolog()`，同样的标量也登记到这里。
+- `mantle device sdk guide` 打印全部写法，`mantle device sdk --help` 列出全部命令，两者都不需要开通访问。
+- 起命令时把 SDK 复制进这条命令自己的目录并加到 `PYTHONPATH`；命令会清掉 `PYTHONPATH` 的，用 `mantle device sdk install --python 路径` 装进那个环境一次。
+
+### 5.2 事件
+
+| 调用 | 事件 | 用途 |
+| --- | --- | --- |
+| `log` 含 `epoch`、`progress` | （更新第几轮 / 共几轮） | 不再依赖日志里的写法 |
+| `stage` | `exp.run.stage` | 里程碑 |
+| `track`、`init(goal=…)` | `exp.run.best` | 指标变好时，带上一个最佳值 |
+| `expect` | `exp.run.check` | 与固定值、父变体同一步或基线比较 |
+| `evaluated` | `exp.run.evaluated` | 一次评测的全部指标，同时登记成 `名称/指标` |
+| `checkpoint` | `exp.run.checkpoint` | 检查点 |
+| `artifact` | `exp.run.artifact` | 产出的文件（只记路径，文件留在原处） |
+| `phase` | `exp.run.phase` | 一段用了多久 |
+| `resumed` | `exp.run.resumed` | 从检查点继续 |
+| `note`、`event` | `exp.run.note`、`exp.run.custom` | 备注；其他自定义事件 |
+| `alert` | `exp.run.alert` | 告诉所有者：发进起它的对话，每条命令最多 20 条，一次最多显示 3 条 |
+| `ask` | `exp.run.attention` | 叫醒起它的 Bot 来判断，训练继续；同一条命令 10 分钟内最多一次，计入自动接着做的次数 |
+| 自动 | `error`、`nonfinite`、`finished` | 未捕获异常、NaN、结束汇总 |
+
+事件都在运行详情的「事件」里，并触发项目的自动处理规则。规则的条件可以用 `name`、`stage`、`rule`、`metric`、`level`、`checkpoint`、`artifact`、`ok`。同一次运行里可以多次发生的事件，每一次都各自触发规则；报错、停止、结束、卡住仍然每次运行只算一次。
+
+### 5.3 怎么送到
+
+1. 客户端（0.4.4，`background.sdk.v1`）给命令一个文件 `run.jsonl`。SDK 只在末尾追加整行。旁边的 `run-context.json` 是服务器给的止损规则、基线和父变体的曲线，供代码当场比较。
+2. 服务器每 15 秒左右用 `background.records` 从上次的位置往后取（`records_at`），直到命令结束后读完最后一行。断网、客户端更新、服务器重启都不丢；重复读取不会重复登记指标、事件和检查点。
+3. 记录里写什么编号都只作用于这一次运行：运行、项目和设备取自起命令时的记录；名称和状态由 Mantle 决定；不认识的内容丢弃。配置和事件中的密钥字段照常遮掉。
+4. 命令结束后先读完记录再叫醒 Bot（最多等 2 分钟），消息里写明代码登记了多少数据，或者没有登记任何指标。`exp.run.finished` 由服务器发出，附确定性汇总。
+5. `alert` 和 `ask` 的文字是外部文本：叫醒 Bot 的消息里不含原文，原文由 `device.job` 以不可信内容给出。
+
+### 5.4 从云端到代码
+
+所有者、Bot 停止命令，或规则申请停止并获批准时，先告诉脚本：下一次 `log` 抛出 `StopRequested`，或由脚本自己用 `should_stop()` 查询并保存。最多 60 秒后结束整个进程树；所有者再点一次立即结束。没有用 SDK 的命令照旧立即结束。
+
+### 5.5 同一条基线只登记一次
+
+`research.baseline.register` 提交时由服务器比较数字：同一次评测，或同一评测集上至少三个共有指标在较低的精度下全部相等（分数与百分数视为相同），就退回并指出已有的编号或等待确认的提议。
+
+`background_commands` 新增 `records_open, records_at, points, goal, alerts, asks, ask_at, asked_at`（0121）。
+
+## 6. 界面
 
 - 每个条目（想法、变体、四类研究库内容、看板）都有「叫 Bot 做」：自己的可拖动窗口，选 @哪个 Bot，写要求或点建议，以真实消息发到项目群聊。四类内容即使还没有条目，也能叫 Bot 写第一份。右键菜单有同样的入口。
 - Bot 的提议出现在对应条目上方：看改动（可对照原文）、采纳、不要、让它再改。
 - 想法的「最初想法」「结论」，变体的「改动」「结果」按 Markdown 排版，过长时折叠。变体按「上一版、来源、改动、结果、代码」各占一行，来源和代码是可点的标签：来源打开对应的条目，代码打开那个提交下的文件（仓库没有核实的不显示文件名）。每次运行写明设备和显卡。
 - 删除只有所有者在浏览器里能做：`DELETE /v1/research/{ideas,variants,findings,claims}/{id}?version=`。令牌和 Bot 都不行；别人的一律 404；版本不符 409。有测试集评测、在排队或在跑的不能删，409 的 `details.reason` 为 `test_eval`、`queued`、`running`。删想法会带走变体；运行保留。文档进资料库回收站。
-- 对话里后台命令单独一栏「后台」，在「正在做」之外：一条时直接显示，多条时收成一行，展开后逐条看日志、停止。显示设备与显卡（`SSG3090 · GPU 1`）、`第 82/100 轮` 和预计结束时间。实验队列面板同样显示，并能打开对应的实验记录。
+- 对话里后台命令单独一栏「后台」，在「正在做」之外：一条时直接显示，多条时收成一行，展开后逐条看日志、停止（用 SDK 的训练先保存）。显示设备与显卡（`SSG3090 · GPU 1`）、`第 82/100 轮` 和预计结束时间。实验队列面板同样显示，并能打开对应的实验记录。
 
-## 6. 验收
+## 7. 验收
 
 - 不带 `experiment` 也不带 `not_experiment` 的后台命令在科研项目里不启动。
 - 起一次实验后，想法、变体、来源、代码和运行都在；同一变体再起一次只多一次运行。
@@ -82,3 +145,6 @@ Bot 的工具和令牌（SDK、本机 Agent）写入时有上限：最初想法 
 - 不写明显卡的脚本（`run_arm.sh 0 …`）起来后，一两分钟内能看到它用的显卡。
 - 令牌写入超长的最初想法会被退回，所有者自己写不会。
 - 令牌不能删除；跨租户 404；有测试集评测的变体删不掉。
+- 训练代码里加 `import mantle_sdk` 和几行登记，不配置任何东西，指标、事件和检查点都出现在它的运行里；Bot 没有写临时脚本。
+- 训练中途断网或更新客户端，结束后数据仍然完整。
+- 点停止后，用 SDK 的训练能先保存再退出；不退出的一分钟后被结束。
