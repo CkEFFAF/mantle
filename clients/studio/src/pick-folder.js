@@ -48,7 +48,7 @@ export function mountPicker({ API, esc, ic, uiState }) {
       void API.post('/v1/devices/' + device + '/invoke', { op: 'system.info', args: {}, timeout_s: 20 }).then(r => {
         roots = r.ok && Array.isArray(r.data?.allowed) ? r.data.allowed.filter(v => typeof v === 'string') : [];
         home = typeof r.data?.home === 'string' && roots.some(x => inside(r.data.home, x)) ? r.data.home : '';
-        if (!roots.length) { problem = '这台设备没有开放文件夹'; return paint() }
+        if (!roots.length) { problem = `「${name}」还没有允许 Mantle 用任何文件夹。在那台电脑的终端运行 mantle device allow 加文件夹路径，再重新打开这个窗口`; return paint() }
         return go(start && roots.some(x => inside(start, x)) ? start : home || roots[0]);
       }, e => { problem = fileProblem(e); paint() });
       form.elements.path.focus();
