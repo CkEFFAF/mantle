@@ -28,7 +28,7 @@ from mantle.substrate.research_runs_protocol import RunInfo, RunInfoStore
 
 from .archive import Archive
 from .metric_names import value_of
-from .noise import usual_step
+from .noise import usual_steps
 
 if TYPE_CHECKING:
     from mantle.substrate.research_results_protocol import ResultStore
@@ -157,16 +157,23 @@ class Boards:
     clock: Clock
     results: "ResultStore | None" = None
 
+    async def curves(
+        self, ctx: TenantContext, runs: Iterable[UUID], keys: list[str]
+    ) -> dict[UUID, dict[str, list[tuple[int, float]]]]:
+        """The evaluations of these runs, by run and metric."""
+        return {
+            run: {
+                key: [(p.step, p.value) for p in line]
+                for key, line in (await self.experiments.series(ctx, run, keys[:60], 1000)).items()
+            }
+            for run in dict.fromkeys(runs)
+        }
+
     async def usual_steps(
         self, ctx: TenantContext, runs: Iterable[UUID], keys: list[str]
     ) -> dict[str, float]:
         """How far each metric usually moves between two evaluations of these runs."""
-        curves: dict[str, list[list[tuple[int, float]]]] = {}
-        for run in list(dict.fromkeys(runs))[:12]:
-            for key, line in (await self.experiments.series(ctx, run, keys[:60], 1000)).items():
-                curves.setdefault(key, []).append([(p.step, p.value) for p in line])
-        found = {key: usual_step(lines) for key, lines in curves.items()}
-        return {key: step for key, step in found.items() if step}
+        return usual_steps((await self.curves(ctx, list(dict.fromkeys(runs))[:12], keys)).values())
 
     async def _run(self, ctx: TenantContext, scope: str, row: Row) -> RunInfo | None:
         if row.kind == "run":
