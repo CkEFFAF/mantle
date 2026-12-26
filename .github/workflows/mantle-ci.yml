@@ -103,7 +103,13 @@ jobs:
           MANTLE_REQUIRE_DATABASE_TESTS: "1"
           MANTLE_TEST_IDENTITY_BENCH_REPORT: bench-identity-results.json
           MANTLE_TEST_DEVICE_BENCH_REPORT: bench-device-results.json
-        run: uv run --locked pytest tests/integration -rs
+        # The names of what failed go into the annotations, which need no login to read.
+        run: |
+          set -o pipefail
+          if ! uv run --locked pytest tests/integration -rsfE | tee "$RUNNER_TEMP/integration.log"; then
+            grep -E '^(FAILED|ERROR) ' "$RUNNER_TEMP/integration.log" | cut -c1-240 | head -9 | sed 's/^/::error::/'
+            exit 1
+          fi
       - name: Upload benchmark timings
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
