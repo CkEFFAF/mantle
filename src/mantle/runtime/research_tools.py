@@ -280,7 +280,8 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
     "research.board.design": (
         "Suggest a board: a new one with name, or a change to one with its board_id and version. "
         "research.read with the ref boards first: it shows how one is written and which metrics "
-        "there are. When a run has no metrics yet, load them from its log with the SDK first.",
+        "there are. When a run has no metrics yet, load them first: mantle device sdk import FILE "
+        "--run RUN_ID --step epoch, on the device that has the file.",
         _object(
             optional=("board_id", "version", "name"),
             board_id=_ID,

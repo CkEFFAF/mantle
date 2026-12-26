@@ -2,6 +2,7 @@
 
     python -m mantle_sdk import runs/exp1/metrics.jsonl --project 3dssg --name exp1
     python -m mantle_sdk import out/trainer_state.json --project nlp --follow --pid 4242
+    python -m mantle_sdk import metrics.json --run RUN_ID --step epoch   # into a run that exists
     python -m mantle_sdk run -- python train.py   # supervise: start, exit, errors, stalls
 
 ``MANTLE_URL`` and ``MANTLE_TOKEN`` configure the server, as for ``mantle_sdk.init``.
@@ -41,7 +42,11 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     imported = commands.add_parser("import", help="Import a JSON Lines, CSV or trainer log")
     imported.add_argument("path", type=Path)
-    imported.add_argument("--project", required=True)
+    imported.add_argument("--project", help="Start a new run in this project")
+    imported.add_argument(
+        "--run", metavar="RUN_ID", help="Add to this run instead; its name and status stay"
+    )
+    imported.add_argument("--step", help="Field that counts the steps, such as epoch")
     imported.add_argument("--name", help="Run name (default: the log's folder name)")
     imported.add_argument("--format", choices=FORMATS, help="Default: from the file")
     imported.add_argument("--config", type=Path, help="JSON file of hyperparameters")
@@ -57,6 +62,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Status to close the run with",
     )
     args = parser.parse_args(argv)
+    if (args.run is None) == (args.project is None):
+        parser.error("Give --project for a new run or --run for one that exists")
+    if args.run and (args.name or args.config or args.tags or args.notes):
+        parser.error("--run keeps the name, config, tags and notes of the run")
     if not args.path.is_file():
         parser.error(f"{args.path} is not a file")
     if args.pid is not None and not args.follow:
@@ -77,12 +86,14 @@ def main(argv: list[str] | None = None) -> int:
             raise MantleError("Import needs an enabled SDK with MANTLE_URL and MANTLE_TOKEN")
         run = ImportRun(
             sdk.http_transport(url, token),
-            project=args.project,
+            project=args.project or "",
             name=name,
             config=config,
             tags=args.tags,
             notes=args.notes,
             background=False,
+            existing=args.run,
+            keep=args.run is not None,
         )
     except (MantleError, ValueError) as error:
         print(f"mantle: {error}", file=sys.stderr)
@@ -96,6 +107,7 @@ def main(argv: list[str] | None = None) -> int:
             follow=args.follow,
             keep_going=(lambda: alive(args.pid)) if args.pid is not None else (lambda: True),
             poll_s=max(0.2, args.poll),
+            step_key=args.step,
         )
         if not counts.records:
             raise ValueError("No metrics were imported")
@@ -108,7 +120,8 @@ def main(argv: list[str] | None = None) -> int:
         status = "failed"
         counts = None
     try:
-        run.finish(status)
+        if args.run is None:
+            run.finish(status)
     except (MantleError, ValueError) as error:
         print(f"mantle: {error}", file=sys.stderr)
         return 1
@@ -116,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
         skipped = (
             f", skipped {counts.skipped_lines} unreadable lines" if counts.skipped_lines else ""
         )
-        print(f"Imported {counts.records} records into {args.project}/{name}{skipped}.")
+        print(f"Imported {counts.records} records into {run.project}/{run.name}{skipped}.")
     return 0 if status == "finished" else 1
 
 

@@ -59,13 +59,22 @@ WHOLE_CHUNK, MAX_WHOLE = 512 * 1024, 4 * 1024 * 1024
 """How much one request gets from a device, and how long a file may be to be read in one go."""
 
 
+LOAD_METRICS = (
+    "Metrics reach boards when the script logs them with the SDK. If it only writes a file, load "
+    "that once it is over, on the same device: mantle device sdk import FILE --run {run} "
+    "--step epoch (JSON lines, a JSON list, CSV or trainer_state.json; --step is the field that "
+    "counts)."
+)
+
+
 def told(made: Recorded | None) -> str:
     if made is None:
         return ""
     return (
         f" Its record is {made.ref}, run {made.run_id}."
         + "".join(f" Missing: {note}." for note in made.notes)
-        + " Its epoch is read from its log. Metrics reach boards when they are logged with the SDK."
+        + " Its epoch is read from its log. "
+        + LOAD_METRICS.format(run=made.run_id)
     )
 
 

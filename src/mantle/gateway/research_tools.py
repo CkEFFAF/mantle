@@ -1,5 +1,6 @@
 """Wire scoped runtime tools to the archive and the candidate inbox, never the executor."""
 
+import logging
 import re
 from uuid import UUID
 
@@ -13,6 +14,7 @@ from mantle.research.boards import Definition, Spec
 from mantle.research.citations import Citations, NoSource, NotQuoted
 from mantle.research.records import card_lines
 from mantle.research.reminders import Reminders
+from mantle.research.runs import Runs
 from mantle.runtime.device_notes import find_device
 from mantle.runtime.protocol import DeviceBridge
 from mantle.runtime.research_policy import RESEARCH_WRITES, REVIEWED, offered_research_tools
@@ -48,6 +50,7 @@ from mantle.substrate.tasks_protocol import TaskStore
 from .research_reading import ResearchReading
 from .routes.research_boards import build_boards
 
+_LOG = logging.getLogger("mantle.research.sync")
 _FINDINGS = ("research.finding.add", "research.finding.update")
 
 
@@ -151,6 +154,16 @@ def project_tools(
     boards = build_boards(database, ids, clock)
     reading = ResearchReading(boards, texts)
 
+    runs = Runs(boards.runs, boards.archive.store, clock.now)
+
+    async def settle(ctx: TenantContext) -> None:
+        """Runs that ended close their variant before the bot reads its version (m32 §4.1), or
+        what it then suggests names a version that is gone when the owner opens the page."""
+        try:
+            await runs.reconcile(ctx, boards.experiments)
+        except Exception:  # noqa: BLE001 - the tool still works without it
+            _LOG.warning("Research run reconciliation failed")
+
     async def draw(ctx: TenantContext, scope: str, args: JsonObject) -> None:
         """A board that cannot be drawn is refused now, with the reason, not when it is kept."""
         definition = Definition.model_validate(args["definition"])
@@ -207,6 +220,7 @@ def project_tools(
                 call.bot, scope, clock.now(), permissions=False
             ):
                 raise CandidateNotFound
+            await settle(ctx)
             if name == "research.board.design":
                 await draw(ctx, scope, args)
             elif name == "research.snapshot.create":

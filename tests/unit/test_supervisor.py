@@ -22,6 +22,7 @@ from mantle.runtime.supervisor import (
     NEW,
     RouteDecision,
     Supervisor,
+    _safe_reply,
     conversation_history,
     model_message,
 )
@@ -881,3 +882,8 @@ async def test_a_question_answered_in_words_cannot_be_picked_afterwards() -> Non
     await world.supervisor.wait_idle()
     assert await world.supervisor.choose(ALICE, question, "o1") is None
     assert len(world.agent.calls) == 2
+
+
+def test_marks_for_outside_text_do_not_reach_the_chat() -> None:
+    marked = '<external source="device:1">Both runs agree.</external>\n\nDone <b>'
+    assert _safe_reply(marked) == "Both runs agree.\nDone <b>"

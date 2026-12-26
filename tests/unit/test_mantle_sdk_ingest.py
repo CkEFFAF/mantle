@@ -151,6 +151,36 @@ def test_the_command_line_imports_a_log_into_a_finished_run(
         cli.main(["import", str(log), "--project", "p", "--pid", "1"])
 
 
+def test_a_json_list_counted_by_epoch_goes_into_a_run_that_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key, sent = "01a2b0cf-c7cf-763a-82bb-73ca42e86660", []
+
+    def send(method: str, path: str, body: Any) -> tuple[int, Any]:
+        sent.append((method, path, body))
+        return 200, {"id": key, "project": "hub", "name": "lr 0.1", "accepted": 1}
+
+    monkeypatch.setattr(sdk, "http_transport", lambda *_: send)
+    monkeypatch.setenv("MANTLE_URL", "https://mantle.example")
+    monkeypatch.setenv("MANTLE_TOKEN", "t")
+    log = tmp_path / "metrics.json"
+    log.write_text('[{"epoch": 1, "val/r": 0.5}, {"epoch": 2, "val/r": 0.6}]')
+    assert cli.main(["import", str(log), "--run", key, "--step", "epoch"]) == 0
+    assert "2 records into hub/lr 0.1" in capsys.readouterr().out
+    assert sent[0] == ("GET", f"/v1/experiments/{key}", None)
+    points = [p for m, path, b in sent if path.endswith("/metrics") for p in b["points"]]
+    assert [(p["key"], p["step"], p["value"]) for p in points] == [
+        ("val/r", 1, 0.5),
+        ("val/r", 2, 0.6),
+    ]
+    # Its name, config and status are not this command's to change.
+    assert all(set(b) == {"summary"} for m, _, b in sent if m == "PATCH")
+    for wrong in (["--run", key, "--project", "p"], [], ["--run", key, "--name", "x"]):
+        with pytest.raises(SystemExit):
+            cli.main(["import", str(log), *wrong])
+    assert cli.main(["import", str(log), "--run", key, "--step", "iter"]) == 1
+
+
 def test_a_live_process_is_seen_without_signalling_it() -> None:
     import os
 

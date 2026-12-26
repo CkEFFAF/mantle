@@ -158,6 +158,7 @@ async def apply_candidate(
     from .research_boards import boards as build_boards
     from .research_findings import findings as build_findings
     from .research_queue import queues as build_queues
+    from .research_sync import reconcile_runs
 
     p: Any = row.proposal
     scope = row.scope_id
@@ -182,6 +183,7 @@ async def apply_candidate(
             idea = await archive.update_idea(ctx, replace(idea, **changes), int(p["version"]))
             return {"idea_id": str(idea.id), "version": idea.version}
         if row.tool == "research.variant.update":
+            await reconcile_runs(request, ctx)
             archive = await build_archive(request)
             variant = await archive.store.get_variant(ctx, _id(p["variant_id"]))
             if (await archive.store.get_idea(ctx, variant.idea_id)).scope_id != scope:

@@ -160,7 +160,12 @@ def _place(message: Message) -> JsonObject:
     return {}
 
 
+_WRAPPER = re.compile(r'</?external(?: source="[^"<>]{0,300}")?>\n?')
+"""How outside text is marked for the model (``external_text``). Some models copy the marks."""
+
+
 def _safe_reply(text: str) -> str:
+    text = _WRAPPER.sub("", text)
     return text[:MAX_REPLY_CHARS].replace("\x00", "\ufffd").encode("utf-8", "replace").decode()
 
 

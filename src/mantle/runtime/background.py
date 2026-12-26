@@ -374,6 +374,10 @@ def build_job_tool(
         names = {key: d.name for key, d in devices.items()}
         if args["action"] == "list":
             rows = await store.of_bot(ctx, call.bot.id)
+            # It sees here that they are over, so they need not wake it again.
+            over = [r.id for r in rows if r.task_id == call.task.id and r.status != "running"]
+            if over:
+                await store.tell(ctx, over, now)
             return ToolResult(
                 "\n".join(f"{_line(row, names, now)[:-1]}，{row.status}）" for row in rows)
                 or "You have no background commands.",

@@ -41,9 +41,13 @@ from mantle.substrate.bots_protocol import BotChanges
 from mantle.substrate.database import Database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.experiments import PostgresExperimentStore
+from mantle.substrate.experiments_protocol import ExperimentChanges, ExperimentDraft
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_candidates import PostgresCandidateStore
-from mantle.substrate.research_protocol import Idea
+from mantle.substrate.research_protocol import Idea, Variant
+from mantle.substrate.research_runs import PostgresRunInfoStore
+from mantle.substrate.research_runs_protocol import RunInfo
 from mantle.substrate.tasks import PostgresTaskStore
 
 pytestmark = pytest.mark.integration
@@ -209,6 +213,25 @@ async def test_a_wrong_ref_says_what_exists_and_what_waits(project: Project) -> 
     assert not wrong.ok and "does not have" in wrong.content
     bad = await project.invoke("research.read", {})
     assert bad.content == "Invalid research arguments: arguments.ref is required."
+
+
+async def test_a_run_that_ended_closes_its_variant_before_the_bot_reads_it(
+    project: Project,
+) -> None:
+    db, archive = project.database, PostgresResearchStore(project.database)
+    await archive.save_idea(ALICE, Idea(uid(880), NESTED, "one", "Idea"), NOW)
+    await archive.save_variant(
+        ALICE, Variant(uid(883), uid(880), "v1", "V1", status="running"), NOW
+    )
+    experiments = PostgresExperimentStore(db)
+    await experiments.create(ALICE, ExperimentDraft(uid(884), "hub", "run"), NOW)
+    await PostgresRunInfoStore(db).save(ALICE, RunInfo(uid(884), uid(883)), NOW)
+    await experiments.update(ALICE, uid(884), ExperimentChanges(status="finished"), NOW)
+    said = await project.invoke("research.read", {"ref": "one/v1"})
+    variant = await archive.get_variant(ALICE, uid(883))
+    assert variant.status == "done" and f"version {variant.version}, done" in said.content
+    told = {"variant_id": str(uid(883)), "version": variant.version, "result_summary": "0.74"}
+    assert (await project.invoke("research.variant.update", told)).ok
 
 
 @pytest.fixture

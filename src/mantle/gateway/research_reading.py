@@ -35,7 +35,8 @@ _NOTHING = """There is nothing to draw yet, so a board would stay empty. Registe
 - Numbers from a paper, a document or an earlier evaluation: research.baseline.register with source
   "reported", one call for each method, and in citation where they are written, such as [[D-03]]
   or the log file. The owner accepts them before they can be used as rows.
-- Runs of this project: load their metrics from the log with the SDK.
+- Runs of this project: load what they wrote, on their device, with
+  mantle device sdk import FILE --run RUN_ID --step epoch
 Say what you registered and that the board follows once it is accepted."""
 
 

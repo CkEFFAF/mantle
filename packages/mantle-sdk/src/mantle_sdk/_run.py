@@ -113,7 +113,9 @@ class Run:
         heartbeat_every_s: float = HEARTBEAT_EVERY_S,
         background: bool = True,
         existing: str | None = None,
+        keep: bool = False,
     ) -> None:
+        """``keep``: only add to the ``existing`` run; its name, config and notes stay."""
         from ._research import redact
 
         self._send = transport
@@ -132,7 +134,12 @@ class Run:
                 existing = str(UUID(existing))
             except ValueError:
                 raise MantleError("Invalid run id") from None
-            status, reply = self._call("PATCH", f"/v1/experiments/{existing}", body, attempts=3)
+            status, reply = self._call(
+                "GET" if keep else "PATCH",
+                f"/v1/experiments/{existing}",
+                None if keep else body,
+                attempts=3,
+            )
             if status != 200:
                 raise MantleError(f"Could not attach to the run ({status}): {_message(status)}")
         else:
@@ -145,8 +152,8 @@ class Run:
                 hint = "Check experiments.write permission" if status == 403 else _message(status)
                 raise MantleError(f"Could not create the experiment ({status}): {hint}")
         self.id: str = existing or reply["id"]
-        self.project = project
-        self.name = name
+        self.project = reply["project"] if keep else project
+        self.name = reply["name"] if keep else name
         self._path = f"/v1/experiments/{self.id}"
         self._pending: deque[dict[str, Any]] = deque()
         self._lock = threading.Lock()

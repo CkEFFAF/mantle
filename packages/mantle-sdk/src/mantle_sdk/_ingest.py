@@ -1,7 +1,8 @@
 """Import metrics that a training job wrote to files (M7-03).
 
 Training code that never calls the SDK still leaves logs behind: JSON Lines (one object per
-line, as many loggers write), CSV with a header row, or a Hugging Face ``trainer_state.json``.
+line, as many loggers write), a JSON list of such objects, CSV with a header row, or a Hugging
+Face ``trainer_state.json``.
 ``ingest`` reads such a file into a run, once or while the job keeps writing it.
 
 Each record becomes one step. The step comes from ``step``, ``global_step``, ``iteration`` or
@@ -26,7 +27,7 @@ from . import _run as sdk
 MAX_LINE = 1024 * 1024
 MAX_STATE = 64 * MAX_LINE
 KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,127}")
-FORMATS = ("jsonl", "csv", "trainer_state")
+FORMATS = ("jsonl", "json", "csv", "trainer_state")
 STEP_KEYS = ("step", "global_step", "iteration", "iter")
 _IGNORED = frozenset({"timestamp", "time", "wall_time", "walltime", "datetime", "date"})
 
@@ -81,15 +82,19 @@ def detect(path: Path) -> str:
         head = handle.read(4096).removeprefix(b"\xef\xbb\xbf").lstrip()[:1]
     if not head:
         raise ValueError("Cannot detect file format, specify --format")
+    if head == b"[":
+        return "json"
     if head == b"{" and name.endswith(".json"):
         return "trainer_state"
     return "jsonl" if head == b"{" else "csv"
 
 
-def record(values: Mapping[str, Any]) -> tuple[int | None, dict[str, Any]]:
+def record(
+    values: Mapping[str, Any], step_keys: tuple[str, ...] = STEP_KEYS
+) -> tuple[int | None, dict[str, Any]]:
     """Split one log record into its step and the values worth logging."""
     step: int | None = None
-    for key in STEP_KEYS:
+    for key in step_keys:
         found = values.get(key)
         if isinstance(found, bool):
             continue
@@ -100,7 +105,7 @@ def record(values: Mapping[str, Any]) -> tuple[int | None, dict[str, Any]]:
     kept = {
         key: value
         for key, value in values.items()
-        if key not in STEP_KEYS
+        if key not in step_keys
         and not key.startswith("_")
         and key.lower() not in _IGNORED
         and not isinstance(value, str)
@@ -222,12 +227,19 @@ class _Reader:
         with self.path.open("rb") as handle:
             data = handle.read(MAX_STATE + 1)
         if len(data) > MAX_STATE:
-            raise ValueError("Trainer state exceeds 64 MiB")
+            raise ValueError("The file exceeds 64 MiB")
         try:
             state = json.loads(data)
-            history = state.get("log_history") if isinstance(state, dict) else None
+            if self.fmt == "json":
+                history = state
+            else:
+                history = state.get("log_history") if isinstance(state, dict) else None
             if not isinstance(history, list) or not all(isinstance(item, dict) for item in history):
-                raise ValueError("Expected an array of records in log_history")
+                raise ValueError(
+                    "Expected a list of records"
+                    if self.fmt == "json"
+                    else "Expected an array of records in log_history"
+                )
         except ValueError:
             if final:
                 raise
@@ -250,8 +262,13 @@ def ingest(
     keep_going: Callable[[], bool] = lambda: True,
     poll_s: float = 1.0,
     sleep: Callable[[float], None] = time.sleep,
+    step_key: str | None = None,
 ) -> Imported:
-    """Log every record in the file; with ``follow``, keep reading while ``keep_going()``."""
+    """Log every record in the file; with ``follow``, keep reading while ``keep_going()``.
+
+    ``step_key`` names the field that counts the steps, such as ``epoch``.
+    """
+    step_keys = (step_key,) if step_key else STEP_KEYS
     source = Path(path)
     kind = fmt or detect(source)
     if kind not in FORMATS:
@@ -263,9 +280,11 @@ def ingest(
 
     def send(found: Iterator[Mapping[str, Any]]) -> None:
         for values in found:
-            step, kept = record(values)
+            step, kept = record(values, step_keys)
+            if step_key and step is None:
+                raise ValueError(f"A record has no whole number in {step_key}")
             if (
-                any(k in values for k in STEP_KEYS)
+                any(k in values for k in step_keys)
                 and step is None
                 or (step is not None and step > 2**62)
             ):
@@ -286,7 +305,7 @@ def ingest(
 
     while True:
         final = not follow or not keep_going()
-        if kind == "trainer_state":
+        if kind in ("trainer_state", "json"):
             send(reader.trainer_state(final=final))
         else:
             send(reader.records(reader.lines(), counts))

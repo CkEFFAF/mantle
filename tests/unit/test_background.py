@@ -331,6 +331,20 @@ async def test_a_log_that_was_read_wakes_nobody(look: Look, left: InMemoryBackgr
     assert not (await look("device.job", action="log", id=str(row.id))).ok
 
 
+async def test_a_list_that_shows_the_end_wakes_nobody_for_the_same_work(
+    look: Look, left: InMemoryBackgroundStore
+) -> None:
+    await look("device.run", **RUN)
+    await look("device.run", **RUN)
+    mine, other = left.rows.values()
+    left.rows[ALICE.user_id, other.id] = replace(other, task_id=UUID(int=78))
+    for row in (mine, other):
+        await left.finish(ALICE, row.id, Ending("done", 0, "ok"), look.calls._clock.now())
+    assert str(mine.id) in (await look("device.job", action="list")).content
+    # Work of another task still has to be told.
+    assert [row.id for row in await left.open(ALICE)] == [other.id]
+
+
 def test_the_tool_is_named_where_the_bot_is_told_about_it() -> None:
     tool = build_job_tool(bridge=None, store=None, clock=None)  # type: ignore[arg-type]
     assert tool.name == "device.job" and tool.action_class == "read"
