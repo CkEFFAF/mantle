@@ -450,8 +450,17 @@ function docForm(state,row,kind) {
         return libraryKey(row);
       }
       // A second try continues with the document the first one made.
-      if (!made) made = {...await API.post('/v1/documents',{scope_id:state.scope,name:must(v.name),format:'markdown',text:v.text}),text:v.text};
-      else if (made.text!==v.text) made = {...await API.req('PUT','/v1/documents/' + made.id + '/text',{seq:made.seq,text:v.text}),text:v.text};
+      const name = must(v.name), filename = /\.md$/i.test(name) ? name : name + '.md';
+      if (!made) made = {...await API.post('/v1/documents',{scope_id:state.scope,name,format:'markdown',text:v.text}),text:v.text};
+      else {
+        if (made.name!==filename) {
+          const path = '/v1/library/' + made.library_item_id, item = await API.get(path);
+          if (item.name!==made.name && item.name!==filename) throw {status:409};
+          if (item.name!==filename) await API.patch(path,{version:item.version,name:filename});
+          made.name = filename;
+        }
+        if (made.text!==v.text) made = {...await API.req('PUT','/v1/documents/' + made.id + '/text',{seq:made.seq,text:v.text}),text:v.text};
+      }
       return 'doc:' + (await API.post('/v1/research/docs',{scope:state.scope,entry_id:made.id,kind:manual?'manual':'domain',...extra})).id;
     },row ? '' : kind);
 }

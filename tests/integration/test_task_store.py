@@ -135,6 +135,20 @@ async def test_tasks_need_one_of_the_callers_bots(world: World) -> None:
     assert await world.tasks.list_tasks(BOB, TaskFilter()) == []
 
 
+async def test_active_page_cursor_preserves_ties_and_hides_completed_tasks(world: World) -> None:
+    bot = await world.bot(ALICE, "runner")
+    now = world.clock.now()
+    ids = [world.id() for _ in range(3)]
+    for task_id in ids:
+        await world.tasks.create(ALICE, TaskDraft(task_id, bot, "Study", CREATOR), now)
+    await world.tasks.transition(ALICE, ids[-1], Transition("cancelled"), None, now)
+    first = await world.tasks.list_tasks(ALICE, TaskFilter(active_only=True), limit=1)
+    assert [task.id for task in first] == [ids[1]]
+    more = TaskFilter(active_only=True, cursor=(first[0].created_at, first[0].id))
+    assert [task.id for task in await world.tasks.list_tasks(ALICE, more)] == [ids[0]]
+    assert await world.tasks.list_tasks(BOB, more) == []
+
+
 async def test_job_descriptor_is_private_immutable_and_tenant_scoped(world: World) -> None:
     bot = await world.bot(ALICE, "runner")
     descriptor = {"op": "compute.job", "cwd": "/work", "steps": [["program", "private-argument"]]}

@@ -217,22 +217,22 @@ class Papers:
         """The job. Parsing twice gives the same result, so a repeated delivery is harmless."""
         paper = await self.store.get(ctx, paper_id)
         started = self.now()
-        last = (0.0, "fetch")
+        last: tuple[float, Stage] = (0.0, "fetch")
 
         async def note(stage: Stage, fraction: float) -> None:
+            nonlocal last
+            last = (fraction, stage)
             await self.store.progress(
                 ctx, paper_id, self.now(), status="parsing", stage=stage, fraction=fraction
             )
 
         async def report(stage: str, done: float) -> None:
-            nonlocal last
             if stage not in _SPAN:
                 return
             name, low, high = _SPAN[stage]
             fraction = round(low + (high - low) * min(1.0, done), 2)
             # Every step is a stored row and an event; a page count does not need forty of them.
             if name != last[1] or fraction - last[0] >= 0.1:
-                last = (fraction, name)
                 await note(name, fraction)
 
         attempts: list[JsonObject] = []
@@ -254,7 +254,7 @@ class Papers:
                 paper_id,
                 self.now(),
                 status="failed",
-                stage="save",
+                stage=last[1],
                 fraction=0,
                 error=code,
                 attempts=tuple(attempts),

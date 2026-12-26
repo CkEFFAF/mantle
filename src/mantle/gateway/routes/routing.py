@@ -15,6 +15,7 @@ from mantle.models.local_completion import LOCAL_BACKGROUND_PROFILES
 from mantle.substrate.database import Database
 from mantle.substrate.episodes import PostgresEpisodeStore
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.providers import PostgresProviderStore
 from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.routing_protocol import ProfileConflict, ProfileNotFound, RoutingProfile
@@ -114,6 +115,8 @@ class BackgroundReply(BaseModel):
     """Why the chosen model could not answer last time."""
     waiting: int | None = None
     """For ``embed``: past conversations the semantic index does not cover yet."""
+    waiting_memories: int | None = None
+    """Active personal memories missing an embedding for the selected model."""
 
 
 def _reply(profile: RoutingProfile) -> ProfileReply:
@@ -187,9 +190,15 @@ async def background_status(
         source = "chosen"
     elif request.app.state.embedder is not None:
         source = "device"
-    episodes = PostgresEpisodeStore(database, _events(request, database))
-    waiting = await episodes.waiting_embeddings(ctx, request.app.state.embedding_model)
-    index = BackgroundReply(profile="embed", source=source, problem=None, waiting=waiting)
+    events = _events(request, database)
+    model = request.app.state.embedding_model
+    waiting = await PostgresEpisodeStore(database, events).waiting_embeddings(ctx, model)
+    memories = await PostgresMemoryStore(database, events).waiting_embeddings(
+        ctx, model, request.app.state.routing_clock.now()
+    )
+    index = BackgroundReply(
+        profile="embed", source=source, problem=None, waiting=waiting, waiting_memories=memories
+    )
     return [index] + [
         BackgroundReply(profile=name, source=state.source, problem=state.problem)
         for name in sorted(LOCAL_BACKGROUND_PROFILES)

@@ -249,6 +249,10 @@ async def test_assignment_revokes_old_work_without_redirecting_it(store: DutySto
     await store.claim(ALICE, TASK, LEASE, NOW)
     await store.assign(ALICE, DUTY, BOT, NOW, only_if_empty=True)
     assert (await store.get(ALICE, TASK)).status == "running"
+    with pytest.raises(DutyConflict):
+        await store.assign(ALICE, DUTY, OTHER, NOW, only_if_idle=True)
+    assert (await store.assignments(ALICE))[DUTY] == BOT
+    assert (await store.get(ALICE, TASK)).lease_id == LEASE
     await store.assign(ALICE, DUTY, OTHER, NOW)
     revoked = await store.get(ALICE, TASK)
     assert revoked.status == "cancelled" and revoked.lease_id is None and revoked.bot_id == BOT

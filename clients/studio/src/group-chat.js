@@ -413,9 +413,15 @@ export function mountChat(host) {
     box.hidden = !box.innerHTML;
   }
   function outgoing(id) {
-    const key = room(), list = files.get(key) || [], answer = replies.get(id), spot = places.get(key);
+    const key = room(), list = [...(files.get(key) || [])], answer = replies.get(id), spot = places.get(key);
     if (list.some(f => !f.block)) throw Object.assign(Error(), { code: 'uploading' });
-    return { content: [...list.map(f => f.block), ...(spot ? [spot] : [])], ...(answer ? { reply_to: answer } : {}), ...LIVE.acts?.apart(id), done() { LIVE.acts?.sentOff(id); files.delete(key); replies.delete(id); if (key === room()) extras() } };
+    return { content: [...list.map(f => f.block), ...(spot ? [spot] : [])], ...(answer ? { reply_to: answer } : {}), ...LIVE.acts?.apart(id), done(sentId) {
+      LIVE.acts?.sentOff(sentId);
+      const left = files.get(key)?.filter(f => !list.includes(f));
+      if (left?.length) files.set(key, left); else files.delete(key);
+      if (replies.get(id) === answer) replies.delete(id);
+      if (key === room()) extras();
+    } };
   }
   function pick() {
     const chooser = Object.assign(document.createElement('input'), { type: 'file', multiple: true });

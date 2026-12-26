@@ -117,6 +117,26 @@ async def test_bots_compare_experiments_with_exact_best_values_and_config_differ
         await tools["experiments.compare"].handler(stranger, {"ids": [str(base), str(tuned)]})
 
 
+async def test_best_includes_runs_older_than_two_full_pages() -> None:
+    store = InMemoryExperimentStore()
+    base, _, _ = await _runs(store)
+    for i in range(201):
+        made = await store.create(
+            ALICE,
+            ExperimentDraft(UUID(int=1000 + i), "3dssg", f"new-{i}"),
+            NOW + timedelta(minutes=i + 2),
+        )
+        await store.log(ALICE, made.id, [MetricPoint("train/loss", 0, 1.0, NOW)], NOW)
+    tools = {tool.name: tool for tool in build_experiment_tools(store, analysis=True)}
+    result = await tools["experiments.best"].handler(
+        _call(ALICE), {"metric": "train/loss", "limit": 2}
+    )
+    assert "203 of 204 checked" in result.content
+    assert "1 | 3dssg/edge" in result.content
+    assert "2 | 3dssg/baseline" in result.content and str(base) in result.content
+    assert "new-" not in result.content
+
+
 async def test_bots_find_the_best_run_and_read_its_curve() -> None:
     store = InMemoryExperimentStore()
     base, tuned, _ = await _runs(store)

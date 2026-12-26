@@ -136,6 +136,35 @@ def _tool(name: str) -> str:
     )
 
 
+def _restore_hint(stderr: str) -> str:
+    # The same output may include SQL, row contents and credentials. Only return fixed labels.
+    message = next((s for s in stderr.splitlines() if s.startswith("pg_restore: error:")), "")
+    reasons = {
+        "out of shared memory": "shared memory exhausted",
+        "No space left on device": "disk full",
+        "permission denied": "permission denied",
+        "must be owner": "owner required",
+        "already exists": "duplicate object",
+        "does not exist": "missing object",
+        "violates unique constraint": "unique constraint",
+        "violates foreign key constraint": "foreign key constraint",
+        "violates check constraint": "check constraint",
+        "violates not-null constraint": "not-null constraint",
+        "unrecognized configuration parameter": "unknown setting",
+        "syntax error": "syntax error",
+        "connection to server": "connection failed",
+    }
+    reason = next((label for text, label in reasons.items() if text in message), "")
+    command = re.search(
+        r"^Command was: (CREATE (?:UNIQUE INDEX|INDEX|TABLE|FUNCTION|EXTENSION|POLICY|TRIGGER)"
+        r"|ALTER TABLE|GRANT|REVOKE|SET|COPY)\b",
+        stderr,
+        re.MULTILINE,
+    )
+    operation = command[1] if command else "COPY" if "COPY failed for table" in message else ""
+    return (f": {reason}" if reason else "") + (f" [{operation}]" if operation else "")
+
+
 def _run(argv: list[str], env: Mapping[str, str]) -> str:
     try:
         done = subprocess.run(  # noqa: S603 - fixed tool paths and arguments.
@@ -146,7 +175,9 @@ def _run(argv: list[str], env: Mapping[str, str]) -> str:
     except (OSError, UnicodeError):
         raise BackupError("PostgreSQL client unavailable or unreadable") from None
     if done.returncode != 0:
-        raise BackupError(f"{Path(argv[0]).name} failed (exit {done.returncode})")
+        tool = Path(argv[0])
+        hint = _restore_hint(done.stderr) if tool.stem == "pg_restore" else ""
+        raise BackupError(f"{tool.name} failed (exit {done.returncode}){hint}")
     return done.stdout
 
 

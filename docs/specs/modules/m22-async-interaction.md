@@ -34,7 +34,7 @@ class MessageRouter(Protocol):
     # new_task | steer(run_id) | answer(question_id) | ask(candidates) | chat_only
 ```
 
-HTTP：`/v1/tasks`（列表、筛选、创建、修改）、`POST /v1/tasks/{id}/pause|resume|cancel`、`POST /v1/runs/{id}/interrupt`、`GET /v1/tasks/{id}/runs`。WebSocket 频道 `tasks:<bot_id>`：`task.created`、`task.updated`、`run.started`、`run.progress`、`run.ended`。
+HTTP：`/v1/tasks`（列表、筛选、创建、修改，`active_only=true` 先筛选排队、运行、等待和暂停中的任务，再按创建时间和 ID 倒序分页。下一页的 `cursor` 为末条记录的 `created_at`、下划线和 `id` 拼接）、`POST /v1/tasks/{id}/pause|resume|cancel`、`POST /v1/runs/{id}/interrupt`、`GET /v1/tasks/{id}/runs`。WebSocket 频道 `tasks:<bot_id>`：`task.created`、`task.updated`、`run.started`、`run.progress`、`run.ended`。
 
 ## 4. 行为
 

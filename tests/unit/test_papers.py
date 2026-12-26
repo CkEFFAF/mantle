@@ -265,8 +265,10 @@ async def test_failures_are_fixed_codes_and_can_be_retried() -> None:
     await papers.parse(ME, paper.id)
     failed = await store.get(ME, paper.id)
     assert (failed.parse_status, failed.parse_error) == ("failed", "fetch_not_found")
+    assert failed.parse_stage == "fetch"
 
     async def broken(_files: Fetched, _report: Report) -> Output:
+        await _report("structure", 0.5)
         return Output({"error": "Traceback: secret path"}, {})
 
     papers = service(store, engine=broken)
@@ -275,7 +277,9 @@ async def test_failures_are_fixed_codes_and_can_be_retried() -> None:
         await store.requeue(ME, paper.id, NOW, uuid4())
     await store.requeue(ME, paper.id, NOW + timedelta(minutes=16), uuid4())
     await papers.parse(ME, paper.id)
-    assert (await store.get(ME, paper.id)).parse_error == "internal"
+    failed = await store.get(ME, paper.id)
+    assert failed.parse_error == "internal"
+    assert failed.parse_stage == "structure"
 
 
 async def ready() -> tuple[Papers, InMemoryPaperStore, UUID]:

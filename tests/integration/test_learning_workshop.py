@@ -105,7 +105,15 @@ class Script:
             "title": "日志怎么落盘",
             "kind": "flow",
             "node_ids": [data["nodes"][0]["id"]],
-            "spec": {"components": [{"type": "box"}], "steps": [{"caption": "1"}]},
+            "spec": {
+                "story": {
+                    "idea": "日志先行",
+                    "example": "一行余额从 100 改成 80",
+                    "beats": [{"who": "数据库", "does": "先写日志", "change": "记下新余额 80"}],
+                },
+                "components": [{"type": "box"}],
+                "steps": [{"caption": "1"}],
+            },
             "explanation": {
                 "what": "why",
                 "steps": ["1"],

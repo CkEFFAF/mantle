@@ -166,12 +166,20 @@ export function mountNotices({ LIVE, S, WS, BOT, API, esc, ic, av, uiState, toas
       }
       seen.add(n.id);
     }
-    // Finished in the chat on the screen: the reader has it already.
-    // A panel in full screen covers the chat.
-    const here = S.asst && S.atab==='chat' && !S.fs && !document.hidden && S.ws+':'+S.conv[S.ws];
-    const read = items.filter(n=>n.done && (n.review || n.go && n.go.place.join(':')===here)).map(n=>n.real);
-    if (read.length) setTimeout(()=>void noticesRead(read),0);
-    return items.filter(n=>!read.includes(n.real));
+    return items;
+  }
+  // A selected chat may still be loading, or its request may have failed.
+  const reading = new Set();
+  function seen() {
+    const cid = S.conv[S.ws], here = S.ws + ':' + cid;
+    const shown = S.asst && S.atab==='chat' && !S.fs && !document.hidden &&
+      LIVE.loaded[here] && LIVE.loaded[here]===convId(S.ws,cid);
+    const visible = n => shown && n.go?.place.join(':')===here && n.go.message &&
+      S.msgs[S.ws]?.[cid]?.some(m=>m.id===n.go.message);
+    const ids = liveInbox.items.filter(n=>n.done && !reading.has(n.real) && (n.review ? !document.hidden : visible(n))).map(n=>n.real);
+    if (!ids.length) return;
+    ids.forEach(id=>reading.add(id));
+    void noticesRead(ids).finally(()=>ids.forEach(id=>reading.delete(id)));
   }
   async function reviewGo(id) {
     try { const c = await API.get('/v1/reviews/'+id), at = c.redone || c.subject_id; c.kind==='research_draft' ? await openDraft(c.scope,at,'council') : (await import('/studio/learning-council.js?v=__LEARN_COUNCIL_TAG__')).mountLearningCouncil({ LIVE, API, av, esc, ic, uiState, toast }).open({ kind: c.kind, id: at }) } catch { toast('没有打开，请重试') }
@@ -183,5 +191,5 @@ export function mountNotices({ LIVE, S, WS, BOT, API, esc, ic, av, uiState, toas
   async function planGo(id) {
     try { await (await import('/studio/learning-plan.js?v=__PLAN_TAG__')).mountPlan({ LIVE, API, esc, ic, toast }).show(id) } catch { toast('没有打开，请重试') }
   }
-  return { resend, plan: planGo, html: pendHtml, tasks: tasksHtml, items: noticeItems, go: noticeGo, task: taskGo, review: reviewGo };
+  return { seen, resend, plan: planGo, html: pendHtml, tasks: tasksHtml, items: noticeItems, go: noticeGo, task: taskGo, review: reviewGo };
 }

@@ -78,6 +78,9 @@ async def web(
             password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
         )
     )
+    # These tests claim plans explicitly or step the workshop worker with a fake clock.
+    # A second worker in the HTTP lifespan would race them for the same queued duties.
+    app.state.run_bots = False
     space, bot, writer = uuid4(), uuid4(), uuid4()
     await PostgresLearningStore(group_db).save_space(ME, Space(space, "数据库", "work"), NOW)
     bots = PostgresBotStore(group_db, PostgresEventLog(group_db, FakeClock(NOW)))
@@ -356,10 +359,24 @@ async def test_a_space_opened_for_a_plan_goes_with_it_and_one_in_use_stays(web: 
         return str(asked.json()["id"])
 
     first, elsewhere = await ask(own), await ask(str(web.space))
-    for key in (elsewhere, first):
-        assert (await owner.delete(f"{BASE}/{key}", headers=mine)).status_code == 204
-        assert (await owner.delete(f"{BASE}/{key}", headers=mine)).status_code == 204
-    # The older space has another name, so it was not opened for the plan.
+    blocked = await owner.post(
+        BASE, json=_body(web, space_id=None, bot_id=str(web.writer)), headers=mine
+    )
+    assert blocked.status_code == 409
+    assert blocked.json()["error"]["details"]["reason"] == "plan_in_progress"
+    assert (await owner.get(f"{BASE}/{first}")).json()["status"] == "queued"
+    created = await owner.post(BASE, json=_body(web, space_id=None, topic="索引"), headers=mine)
+    assert created.status_code == 201
+    assert await titles() == {"数据库", "WAL 为什么快", "索引"}
+    for key in (elsewhere, first, created.json()["id"]):
+        dropped = await owner.delete(f"{BASE}/{key}", headers=mine)
+        assert dropped.status_code == 204
+        repeated = await owner.delete(f"{BASE}/{key}", headers=mine)
+        assert repeated.status_code == 204
+    # The matching title belongs to a user-created space.
+    assert await titles() == {"数据库", "WAL 为什么快"}
+    removed = await owner.delete(f"/v1/learning/spaces/{own}", headers=mine)
+    assert removed.status_code == 204
     assert await titles() == {"数据库"}
 
     # A plan has nowhere to go once its space is deleted.

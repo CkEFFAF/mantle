@@ -176,7 +176,9 @@ try {
   await window.getByText('代数训练已停止',{exact:true}).waitFor()
   const received = page.waitForResponse(matching('/v1/notifications/read'))
   ack.release()
-  await (await received).finished()
+  // A 204 has no body. Chromium may never signal response.finished() for this intercepted request.
+  assert.equal((await received).status(),204)
+  await frame()
   const outdated = page.waitForResponse(matching('/v1/notifications'))
   delayedPoll.release()
   await (await outdated).finished()

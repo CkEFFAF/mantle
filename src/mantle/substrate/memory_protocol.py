@@ -430,6 +430,9 @@ class MemoryBrowse:
 
 
 class MemoryStore(Protocol):
+    async def waiting_embeddings(self, ctx: TenantContext, model: str, at: datetime) -> int:
+        """Count active personal memories eligible for nightly indexing without this model."""
+
     async def active_count(self, ctx: TenantContext, scope_id: str, at: datetime) -> int:
         """Count an owner's active memories at the exact scope, without reading content."""
 

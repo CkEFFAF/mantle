@@ -35,7 +35,7 @@ from .learning_protocol import (
     check_space,
 )
 from .memory_access_record import record_reads
-from .protocol import Owner
+from .protocol import Owner, UnitOfWork
 from .registry import tenant_query
 
 _SPACE = "id,title,kind,trunk_order,version,created_at"
@@ -53,7 +53,7 @@ _SPACE_SET = (
 )
 _SPACE_VERSION = "SELECT version FROM public.learn_spaces WHERE owner_id=$1 AND id=$2"
 _SPACE_NODES = "SELECT node_id FROM public.learn_memberships WHERE owner_id=$1 AND space_id=$2"
-_SPACE_LOCK = "SELECT 1 FROM public.learn_spaces WHERE owner_id=$1 AND id=$2 FOR UPDATE"
+_SPACE_LOCK = "SELECT version FROM public.learn_spaces WHERE owner_id=$1 AND id=$2 FOR UPDATE"
 _SPACE_BOOKS = (
     "SELECT EXISTS(SELECT 1 FROM public.learn_books"
     " WHERE owner_id=$1 AND space_id=$2 AND status<>'archived')"
@@ -342,11 +342,18 @@ class PostgresLearningStore:
 
     @tenant_query
     async def save_space(
-        self, ctx: TenantContext, space: Space, now: datetime, *, expected: int | None = None
+        self,
+        ctx: TenantContext,
+        space: Space,
+        now: datetime,
+        *,
+        expected: int | None = None,
+        work: UnitOfWork | None = None,
     ) -> Space:
         check_space(space)
         values = (space.title.strip(), space.kind, list(space.trunk_order))
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._db, ctx)
             if expected is None:
                 try:
                     row = await conn.fetchrow(_SPACE_NEW, ctx.user_id, space.id, *values, now)
@@ -366,8 +373,11 @@ class PostgresLearningStore:
         async with self._db.tenant_transaction(ctx) as conn:
             await lock_graph(conn, ctx.user_id)
             # Nothing can join the space between the look and the deletion.
-            if await conn.fetchval(_SPACE_LOCK, ctx.user_id, space_id) is None:
+            version = await conn.fetchval(_SPACE_LOCK, ctx.user_id, space_id)
+            if version is None:
                 raise LearningNotFound
+            if only_empty and version != 1:
+                raise SpaceInUse
             used = _SPACE_USED if only_empty else _SPACE_BOOKS
             if await conn.fetchval(used, ctx.user_id, space_id):
                 raise SpaceInUse

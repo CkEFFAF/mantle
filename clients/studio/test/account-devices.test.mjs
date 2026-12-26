@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { setImmediate } from 'node:timers/promises';
 import { installAccountDevices, watchDevices } from '../src/account-devices.js';
 
@@ -35,7 +37,7 @@ function panelFor(t, options = {}) {
     })[selector],
   };
   const S = { mg: { s: 'account', ws: 'all' } };
-  const LIVE = { on: true, uid: owner };
+  const LIVE = { on: true, uid: owner, hue: key => Number(key.slice(-2)) };
   const SEC = { account: () => '<p>prototype cards</p>' };
   let mounted = null;
   const document = { querySelector: selector => selector === mounted && panel.isConnected ? panel : null };
@@ -95,6 +97,7 @@ test('renders genuine authorized cards, pagination, inventory, direct and relay 
   direct.last_seen_at = '2026-12-21T12:00:00Z';
   const relay = own(id(4), '实验室');
   const offline = own(id(5), '备用机', 'offline');
+  offline.last_seen_at = new Date(Date.now() - 7200000).toISOString();
   const guest = shared(id(6), '共享机');
   const revoked = { ...own(id(7), '撤销机'), revoked_at: '2026-12-21T14:00:00Z' };
   const calls = [];
@@ -126,20 +129,37 @@ test('renders genuine authorized cards, pagination, inventory, direct and relay 
   assert.match(html, /笔记本 &quot;&lt;书&gt;&quot;/);
   assert.match(html, new RegExp('data-manage-device="' + direct.id + '" aria-haspopup="dialog" aria-label="管理 笔记本 &quot;&lt;书&gt;&quot;"'));
   assert.doesNotMatch(html, /href="\/devices/);
-  assert.match(html, /在线<small class="dvseen" title="最后心跳 [^"]+"> · 最后心跳 (刚刚|\d+ (分钟|小时|天)前)/);
+  assert.match(html, /<i><\/i>在线<\/span>/);
+  assert.equal((html.match(/class="dvseen"/g) || []).length, 1);
+  assert.match(html, /离线<small class="dvseen" title="最后心跳 [^"]+"> · 最后心跳 2 小时前/);
   assert.match(html, /Windows 11 AMD64/);
   assert.match(html, /Linux 6\.1 aarch64/);
   assert.match(html, /GeForce RTX Z · 8 GB · 16 GiB 内存 · CPU &lt;X&gt;/);
-  assert.match(html, /<dt>网络<\/dt><dd>直连<\/dd>/);
-  assert.match(html, /<dt>网络<\/dt><dd>经中继<\/dd>/);
-  assert.match(html, /<dt>网络<\/dt><dd>不可达<\/dd>/);
-  assert.match(html, /共享机[\s\S]+<dt>网络<\/dt><dd>—<\/dd>[\s\S]+<span class="pill2">共享<\/span>/);
+  const details = key => html.split('class="v5dev ').find(part => part.includes('data-manage-device="' + key + '"'));
+  assert.match(details(direct.id), /<b>RTX Z<\/b><span>8 GB 显存<\/span><\/p><small>16 GB 内存 · Windows 11<\/small>/);
+  assert.match(details(relay.id), /<small>Linux · 经中继<\/small>/);
+  assert.match(details(offline.id), /<small>还没有硬件信息 · 不可达<\/small>/);
+  assert.match(details(guest.id), /共享机[\s\S]+<small>还没有硬件信息<\/small>[\s\S]+<span class="pill2">共享<\/span>/);
+  assert.doesNotMatch(details(guest.id), /直连|经中继|不可达|data-account-gpu|data-files-open/);
   assert.match(html, /class="pill2">Codex/);
   assert.doesNotMatch(html, / disabled/);
   assert.match(html, /class="dvjob" title="表格 &lt;1&gt;">.*正在做 · 表格 &lt;1&gt;/);
   assert.doesNotMatch(html, /data-act="rvOpen"|撤销机|未知机|不该看到的清单|v5gpu|空闲|Ollama|192\.0\.2\.6/);
   assert.equal(calls.filter(path => path === '/v1/me').length, 2);
   assert.ok(!calls.some(path => path.startsWith('/v1/devices')));
+});
+
+test('direct and private routes remain distinct even when compact cards omit both labels', () => {
+  const source = readFileSync(new URL('../src/account-devices.js', import.meta.url), 'utf8');
+  const page = {};
+  runInNewContext(source.replace(/^import .*;$/m, '').replaceAll('export function ', 'function '), page);
+  const label = (row, path) => page.routeLabel(page.cardOf(card(row, null, path)));
+  const direct = own(id(3), '笔记本');
+  assert.equal(label(direct, [direct.id]), '直连');
+  assert.equal(label(direct, [id(4), direct.id]), '经中继');
+  assert.equal(label(direct, []), '不可达');
+  assert.equal(label(direct, [id(4)]), '—');
+  assert.equal(label(shared(id(6), '共享机'), [id(6)]), '—');
 });
 
 test('asks again with the last tag, keeps cards on 304 and drops what a later answer leaves out', async t => {

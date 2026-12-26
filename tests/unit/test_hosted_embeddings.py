@@ -2,15 +2,18 @@
 
 import json
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import httpx2
 import pytest
 from pydantic import SecretBytes
 
+from mantle import worker
 from mantle.auth.credential_cipher import CredentialCipher
 from mantle.core.fakes import FakeClock
 from mantle.core.secrets import KeyRing
+from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
 from mantle.gateway.hosted_embeddings import OwnerEmbeddings
 from mantle.models.embedding import (
@@ -25,6 +28,8 @@ from mantle.models.embedding import (
     EmbedResult,
 )
 from mantle.substrate.events_fakes import InMemoryEventLog
+from mantle.substrate.jobs_fakes import InMemoryJobQueue
+from mantle.substrate.nightly_protocol import Night
 from mantle.substrate.providers_fakes import InMemoryProviderStore
 from mantle.substrate.providers_protocol import AccountChanges, AccountDraft, SealedSecret
 from mantle.substrate.usage_fakes import InMemoryUsageStore
@@ -65,6 +70,29 @@ class World:
     def gateway(self, encoder=None) -> EmbeddingGateway:
         hosted = OwnerEmbeddings(self.providers, self.cipher, self.clock, QWEN, self.client)
         return EmbeddingGateway(encoder, self.usage, self.clock, hosted)
+
+
+async def test_nightly_backfill_uses_only_the_owners_eligible_account() -> None:
+    world = World()
+    await world.connect()
+    queue = InMemoryJobQueue()
+    now = world.clock.now()
+    for owner in (ALICE, BOB):
+        await queue.enqueue(Night(owner.user_id, now.date()).jobs(now)[0], now)
+    with (
+        patch.object(worker, "PostgresJobQueue", return_value=queue),
+        patch.object(worker, "PostgresProviderStore", return_value=world.providers),
+        patch.object(worker.PostgresNightSchedule, "active", AsyncMock(return_value=True)),
+        patch.object(worker, "maintain", new_callable=AsyncMock) as maintain,
+    ):
+        runner = worker.night_worker(MagicMock(), Settings(embedding_model=QWEN), world.clock)
+        processed = await runner.run_once()
+        assert processed == 2
+    assert {call.args[1].user_id: call.args[-1] for call in maintain.await_args_list} == {
+        ALICE.user_id: QWEN,
+        BOB.user_id: None,
+    }
+    assert not world.requests
 
 
 class Local:

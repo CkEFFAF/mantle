@@ -88,6 +88,7 @@ function build({ LIVE, API, esc, ic, toast }) {
       <div class="lpr"><label for="lp-space">放进</label><select id="lp-space" class="field" data-f="space_id"><option value="">新建学习空间</option>${spaces.map(s => `<option value="${esc(s.id)}" ${f.space_id === s.id ? 'selected' : ''}>${esc(s.title)}</option>`).join('')}</select></div></div>
       <div class="lpr"><label for="lp-note">要求或参考链接（可不填）</label><textarea id="lp-note" class="field" data-f="instruction" maxlength="500" rows="3" placeholder="例如：侧重源码，少讲运维；先看官方文档">${esc(f.instruction)}</textarea></div>
       <div class="lpr"><b>交给谁</b><div class="lpwho" role="group" aria-label="交给谁">${all.map(b => `<button data-lp="who" data-id="${esc(b.id)}" aria-pressed="${f.bot_id === b.id}"><span>${esc(b.name)}</span><small>${esc(where(b))}</small></button>`).join('')}</div>
+      <p class="small muted">所选 Bot 将负责所有空间的方案。已有方案在进行时，只能继续用原 Bot。</p>
       ${some ? '' : '<p class="small muted">还没有本地 Agent。内置 Bot 不能上网，只能用已有资料；在「Bot」里添加 Claude Code 或 Codex 后就能自己搜索。</p>'}</div>
       ${state.last ? `<p class="small">这个空间里有${LIVE_STATE.has(state.last.status) ? '一份正在做的' : '上次的'}方案「${esc(state.last.topic)}」。<button class="link" data-lp="last">打开</button></p>` : ''}${wrong()}`,
     `<span>${local(chosen) ? '它在一个空文件夹里工作，能上网、能查你的论文和这个空间的资料，读不到你电脑上的文件和科研项目。' : ''}</span>
@@ -103,19 +104,15 @@ function build({ LIVE, API, esc, ic, toast }) {
     if (state.last) ask();
   }
   const why = x => x.details?.reason === 'client_outdated' ? '这台设备的 Mantle 客户端太旧，更新后才能让 Agent 上网。'
+    : x.details?.reason === 'plan_in_progress' ? '另一个 Bot 正在拟方案。请选用原 Bot，或等已有方案结束后再换人。'
     : x.status === 429 ? '这一小时提交得太多了，请稍后再试。' : x.status === 409 ? '没有提交：内容或 Bot 刚有变化，请重试。' : '没有提交成功，请重试。';
   async function submit(extra = {}) {
     const mine = state, f = state.form;
     Object.assign(state, { busy: true, error: '' }); draw();
     try {
-      let space = f.space_id;
-      if (!space) {
-        space = (await API.post('/v1/learning/spaces', { title: f.topic.trim(), kind: f.goal })).id;
-        // Kept, so trying again after a refusal does not make a second space.
-        f.space_id = space; mine.spaces = [...mine.spaces, { id: space, title: f.topic.trim() }];
-      }
-      const plan = await API.post('/v1/learning/plans', { space_id: space, bot_id: f.bot_id, topic: f.topic.trim(), goal: f.goal, depth: f.depth, instruction: f.instruction.trim(), ...extra });
+      const plan = await API.post('/v1/learning/plans', { space_id: f.space_id || null, bot_id: f.bot_id, topic: f.topic.trim(), goal: f.goal, depth: f.depth, instruction: f.instruction.trim(), ...extra });
       if (state !== mine) return;
+      if (!f.space_id) mine.spaces = [...mine.spaces, { id: plan.space_id, title: plan.topic }];
       follow(plan); changed();
     } catch (x) { if (state === mine) Object.assign(state, { busy: false, error: why(x) }) }
     if (state === mine) draw();

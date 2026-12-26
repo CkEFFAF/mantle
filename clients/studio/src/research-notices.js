@@ -1,6 +1,6 @@
 /* R-14: unread status always belongs to the inbox, never to a run or a rule.
  * Keep only opaque firing IDs until the active project has authorized their text. */
-const liveInbox = {approvals:[], items:[], version:0, saving:new Set(), request:null};
+const liveInbox = {approvals:[], items:[], version:0, saving:new Set(), request:null, failed:false};
 let noticeProject = null;
 
 // The group avatar is already built in. The pending/approval headings also
@@ -22,7 +22,7 @@ function noticeBadge(selector, count) {
 function pendingSaving() {
   for (const b of document.querySelectorAll('[data-act="resolve"]')) b.disabled = liveInbox.saving.has(b.dataset.id);
 }
-function noticesPaint() {
+function noticesPaint(force=false) {
   const next = liveInbox.approvals.slice();
   for (const item of liveInbox.items) {
     if (!item.firing) { next.push(item); continue }
@@ -31,8 +31,9 @@ function noticesPaint() {
     if (!detail) continue;
     next.push({...item,title:'科研 · '+detail.time,body:[...detail.lines].join(' · ')});
   }
-  if (JSON.stringify(S.pending)===JSON.stringify(next)) return;
+  if (!force && JSON.stringify(S.pending)===JSON.stringify(next)) return;
   S.pending = next;
+  renderTop();
   desk?.windows.redraw('pending');
   // Updating a count must not recreate the chat composer or the quick-question form.
   if (!S.asst || S.atab==='pending') renderAsst();
@@ -55,13 +56,19 @@ function noticesPaint() {
   pendingSaving();
 }
 // How a notice reads, where it leads and how the list looks load with the first one (notices.js, 0015 §5.3).
-let noticeWait=null, noticeKit=null;
-const noticeView=()=>noticeWait ??= import('/studio/notices.js?v=__NOTICES_TAG__')
+// Browsers cache a rejected module import by URL, including a transient 503.
+let noticeWait=null, noticeKit=null, noticeAttempt=0;
+const noticeView=()=>noticeWait ??= import('/studio/notices.js?v=__NOTICES_TAG__' + (noticeAttempt ? '&retry='+noticeAttempt : ''))
   .then(m=>noticeKit=m.mountNotices({LIVE,S,WS,BOT,API,esc,ic,av,uiState,toast,hhmm,convId,sideGo,spaceOfScope,researchId,liveInbox,noticesPaint,chatView,openDraft:openDraftWindow,closeXm:()=>{ if (S.xmWin) { S.xmWin=null; renderXm() } }}))
-  .then(()=>{ desk?.windows.redraw('tasks'); renderTop(); if (S.asst && S.atab==='tasks') renderAsst() }).catch(()=>{noticeWait=null});
+  .then(()=>{ desk?.windows.redraw('tasks'); renderTop(); if (S.asst && S.atab==='tasks') renderAsst() }).catch(()=>{noticeAttempt++; noticeWait=null});
 LIVE.taskItems = () => !S.tasks.length ? '' : noticeKit ? noticeKit.tasks() : uiState('loading','正在读取…',{lines:2});
 document.addEventListener('click',e=>{ const b=e.target.closest?.('[data-task-go]'); if (b) void noticeView().then(()=>{ if (!noticeKit) toast('没有打开，请重试'); else if (noticeKit.task(b.dataset.taskGo)) desk?.windows.close('tasks') }) });
-LIVE.pendHtml = items => !items.length ? '' : noticeKit ? noticeKit.html(items) : uiState('error','没有加载出来，稍后会自动重试');
+LIVE.pendHtml = items => {
+  const error = liveInbox.failed || (items.length && !noticeKit);
+  return (error ? uiState('error','待处理没有加载完整',{action:'<button class="btn sm2" data-act="retryPending">重试</button>'}) : '') +
+    (items.length && noticeKit ? noticeKit.html(items) : '');
+};
+document.addEventListener('click',e=>{ if (e.target.closest?.('[data-act="retryPending"]')) void livePending() });
 async function noticeDetails(context) {
   const revision = ++context.revision;
   const needed = new Set(liveInbox.items.filter(n=>n.firing).map(n=>n.firing));
@@ -129,7 +136,13 @@ async function liveNoticesLoad() {
     if (notes.status==='fulfilled' && Array.isArray(notes.value?.items) && (noticeKit || !notes.value.items.length)) {
       liveInbox.items = !noticeKit ? [] : noticeKit.items(notes.value.items,about);
     } else if (notes.reason?.status===403) liveInbox.items=[];
-    noticesPaint();
+    const failed = (appr.reason?.status!==403 && !Array.isArray(appr.value)) ||
+      (notes.reason?.status!==403 && !Array.isArray(notes.value?.items)) ||
+      (!noticeKit && !!(notes.value?.items?.length || appr.value?.length));
+    const changed = failed!==liveInbox.failed;
+    liveInbox.failed = failed;
+    noticesPaint(changed);
+    noticeKit?.seen();
     if (noticeProject) void noticeDetails(noticeProject);
   });
   try { await request }

@@ -88,7 +88,8 @@ _LIST = f"""
       AND ($3::text IS NULL OR scope_id = $3)
       AND ($4::uuid IS NULL OR conversation_id = $4)
       AND (NOT $5 OR status IN ('queued', 'running', 'waiting', 'paused'))
-    ORDER BY created_at DESC, id DESC LIMIT $6
+      AND ($6::timestamptz IS NULL OR (created_at, id) < ($6, $7::uuid))
+    ORDER BY created_at DESC, id DESC LIMIT $8
 """
 _UPDATE = f"""
     UPDATE public.tasks SET title = $3, description = $4, priority = $5, progress = $6,
@@ -249,6 +250,21 @@ def _task(row: asyncpg.Record) -> Task:
     )
 
 
+async def _list_tasks(conn: Connection, filters: TaskFilter, limit: int) -> list[Task]:
+    rows = await conn.fetch(
+        _LIST,
+        filters.bot_id,
+        filters.status,
+        filters.scope_id,
+        filters.conversation_id,
+        filters.active_only,
+        filters.cursor[0] if filters.cursor else None,
+        filters.cursor[1] if filters.cursor else None,
+        max(1, min(limit, 200)),
+    )
+    return [_task(row) for row in rows]
+
+
 def _run(row: asyncpg.Record) -> Run:
     return Run(
         id=row["id"],
@@ -377,16 +393,7 @@ class PostgresTaskStore:
         self, ctx: TenantContext, filters: TaskFilter, *, limit: int = 50
     ) -> list[Task]:
         async with self._database.tenant_transaction(ctx) as conn:
-            rows = await conn.fetch(
-                _LIST,
-                filters.bot_id,
-                filters.status,
-                filters.scope_id,
-                filters.conversation_id,
-                filters.active_only,
-                max(1, min(limit, 200)),
-            )
-        return [_task(row) for row in rows]
+            return await _list_tasks(conn, filters, limit)
 
     @tenant_query
     async def update(
@@ -809,8 +816,9 @@ class PostgresTaskStore:
     @tenant_query
     async def work_in(self, ctx: TenantContext, conversation_id: UUID) -> list[ChatWork]:
         async with self._database.tenant_transaction(ctx) as conn:
-            found = await conn.fetch(_LIST, None, None, None, conversation_id, True, 50)
-            tasks = [task for row in found if (task := _task(row)).status != "paused"]
+            filters = TaskFilter(conversation_id=conversation_id, active_only=True)
+            found = await _list_tasks(conn, filters, 50)
+            tasks = [task for task in found if task.status != "paused"]
             rows = await conn.fetch(_CHAT_WORK, [task.id for task in tasks])
         runs = {row["task_id"]: row for row in rows}
         return [

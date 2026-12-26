@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import subprocess
 import tarfile
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -207,6 +208,38 @@ def test_backups_refuse_weak_passphrases_and_unsafe_archives(
     (run.folder / "secrets.enc").write_bytes(evil)
     with pytest.raises(BackupError, match="unexpected entry"):
         backup._restore_secrets(run.folder, manifest, PASSPHRASE, tmp_path / "s")  # noqa: SLF001
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (
+            'pg_restore: error: could not execute query: ERROR:  relation "private" does not exist\n'
+            "Command was: CREATE INDEX private ON public.private (private);",
+            "pg_restore failed (exit 1): missing object [CREATE INDEX]",
+        ),
+        (
+            'pg_restore: error: COPY failed for table "private": ERROR:  '
+            'duplicate key value violates unique constraint "private"\nDETAIL: private',
+            "pg_restore failed (exit 1): unique constraint [COPY]",
+        ),
+        (
+            "pg_restore: error: could not execute query: ERROR:  out of shared memory\nHINT: private",
+            "pg_restore failed (exit 1): shared memory exhausted",
+        ),
+        ("pg_restore: error: private\nCommand was: private", "pg_restore failed (exit 1)"),
+    ],
+)
+def test_restore_diagnostics_never_echo_database_output(
+    monkeypatch: pytest.MonkeyPatch, error: str, expected: str
+) -> None:
+    def failed(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 1, stdout="private", stderr=error)
+
+    monkeypatch.setattr(subprocess, "run", failed)
+    with pytest.raises(BackupError) as caught:
+        backup._run(["pg_restore", "--dbname=private"], {"PGPASSWORD": "private"})
+    assert str(caught.value) == expected
 
 
 def test_selection_keeps_everything_but_the_bootstrap_extension(

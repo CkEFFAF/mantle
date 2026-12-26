@@ -296,6 +296,11 @@ async def test_same_validation_drafts_and_review_boundary(
             "kind": "flow",
             "node_ids": [str(node.id)],
             "spec": {
+                "story": {
+                    "idea": "Compare adjacent elements",
+                    "example": "Neighboring values 2 and 1",
+                    "beats": [{"who": "Pair", "does": "Glows", "change": "Pair is highlighted"}],
+                },
                 "components": [{"id": "pair", "type": "box", "text": "Pair"}],
                 "steps": [{"say": "Compare", "hi": ["pair"]}],
             },

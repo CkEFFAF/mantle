@@ -34,7 +34,7 @@ from mantle.files.objects import Staging, backend
 from mantle.files.office_preview import convert
 from mantle.files.service import Library
 from mantle.files.spread import library_backend
-from mantle.gateway.hosted_embeddings import OwnerEmbeddings
+from mantle.gateway.hosted_embeddings import OwnerEmbeddings, can_embed
 from mantle.gateway.routes.papers import worker_papers
 from mantle.importer.service import ImportService
 from mantle.memory.nightly import maintain, schedule_nights
@@ -462,8 +462,9 @@ def night_worker(database: Database, config: Settings, clock: Clock) -> Worker:
     queue = PostgresJobQueue(database, kinds=(SCHEDULE, NIGHTLY, EXPIRE_QUESTIONS))
     worker = Worker(queue, clock, execution_seconds=900)
     directory = PostgresNightSchedule(database)
-    store = PostgresNightStore(database, PostgresEventLog(database, clock), UUID7Source(clock))
-    model = config.embedding_model if config.embedding_socket else None
+    events = PostgresEventLog(database, clock)
+    store = PostgresNightStore(database, events, UUID7Source(clock))
+    providers = PostgresProviderStore(database, events)
 
     @worker.job_handler(SCHEDULE)
     async def schedule(job: Job) -> None:
@@ -475,7 +476,12 @@ def night_worker(database: Database, config: Settings, clock: Clock) -> Worker:
         if job.owner_id is None:
             raise ValueError("Memory maintenance requires a tenant")
         if await directory.active(job.owner_id):
-            await maintain(store, background_principal(job.owner_id).tenant(), job, clock, model)
+            ctx = background_principal(job.owner_id).tenant()
+            model = config.embedding_model if config.embedding_socket else None
+            if job.kind == NIGHTLY and model is None:
+                if any(map(can_embed, await providers.list_accounts(ctx))):
+                    model = config.embedding_model
+            await maintain(store, ctx, job, clock, model)
 
     return worker
 

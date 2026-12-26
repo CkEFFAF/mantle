@@ -30,7 +30,8 @@ router = APIRouter(prefix="/v1/learning/plans", tags=["learning"])
 
 
 class PlanBody(_Body):
-    space_id: UUID
+    space_id: UUID | None = None
+    """Omit to create an empty space for this plan."""
     bot_id: UUID
     topic: str = Field(min_length=1, max_length=80, pattern=r"\S")
     goal: Goal = "hobby"
@@ -150,11 +151,7 @@ async def ask_for_plan(body: PlanBody, request: Request, principal: BrowserPrinc
         }
         if body.previous_id is not None:
             data["previous_id"] = str(body.previous_id)
-        # Refuse a wrong space or an unfinished plan before the duty changes hands.
-        await api.learning.prepare(ctx, PLAN, {"space_id": str(body.space_id)}, data)
-        if (await api.tasks.assignments(ctx)).get(PLAN) != bot.id:
-            await api.tasks.assign(ctx, PLAN, bot.id, api.clock.now())
-        task = await api.submit(ctx, PLAN, body.space_id, bot, data)
+        task = await api.submit_plan(ctx, body.space_id, bot, data, body.goal)
         if body.previous_id is not None:
             previous = await _plan(api, ctx, body.previous_id)
             if previous.feedback is None:
@@ -217,11 +214,13 @@ async def drop_plan(task_id: UUID, request: Request, principal: BrowserPrincipal
         await api.tasks.dismiss(ctx, task_id, api.clock.now())
         web = api.learning.library.web
         latest = await api.tasks.latest(ctx, PLAN, {"space_id": str(plan.space_id)})
-        if latest is not None and latest.id == task_id:
-            for space in await web.spaces(ctx):
-                if space.id == plan.space_id and space.title == plan.topic:
-                    with suppress(SpaceInUse, LearningNotFound):
-                        await web.delete_space(ctx, space.id, only_empty=True)
+        if (
+            latest is not None
+            and latest.id == task_id
+            and latest.input.get("created_space_id") == str(plan.space_id)
+        ):
+            with suppress(SpaceInUse, LearningNotFound):
+                await web.delete_space(ctx, plan.space_id, only_empty=True)
     return Response(status_code=204)
 
 

@@ -234,7 +234,13 @@ async def _exercise_hosted_setting(
             waiting = await owner.get(BACKGROUND_STATUS)
             assert waiting.headers["Cache-Control"] == "no-store"
             assert waiting.json() == [
-                {"profile": name, "source": "none", "problem": None, "waiting": left}
+                {
+                    "profile": name,
+                    "source": "none",
+                    "problem": None,
+                    "waiting": left,
+                    "waiting_memories": left,
+                }
                 for name, left in (("embed", 0), ("distill", None), ("summarize", None))
             ]
             active = await owner.put(HOSTED_SETTING, json=enabled, headers=headers)

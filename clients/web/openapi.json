@@ -5492,6 +5492,18 @@
               }
             ]
           },
+          "resumed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resumed At"
+          },
           "run_id": {
             "anyOf": [
               {
@@ -9807,6 +9819,46 @@
           "content_hash"
         ],
         "title": "DeviceFileStat",
+        "type": "object"
+      },
+      "DeviceFolderBody": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "default": false,
+            "description": "The person asked for this folder",
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f]+$",
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "DeviceFolderBody",
+        "type": "object"
+      },
+      "DeviceFolderMade": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f]+$",
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "DeviceFolderMade",
         "type": "object"
       },
       "DeviceInventoryReply": {
@@ -15528,6 +15580,16 @@
             "minimum": 104857600.0,
             "title": "Max Bytes",
             "type": "integer"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HostRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -15572,6 +15634,9 @@
             "title": "Online",
             "type": "boolean"
           },
+          "role": {
+            "$ref": "#/components/schemas/HostRole"
+          },
           "used_bytes": {
             "title": "Used Bytes",
             "type": "integer"
@@ -15580,6 +15645,7 @@
         "required": [
           "device_id",
           "folder",
+          "role",
           "max_bytes",
           "used_bytes",
           "files",
@@ -15588,6 +15654,13 @@
         ],
         "title": "HostReply",
         "type": "object"
+      },
+      "HostRole": {
+        "enum": [
+          "main",
+          "backup"
+        ],
+        "type": "string"
       },
       "HostSummary": {
         "properties": {
@@ -34088,7 +34161,7 @@
                 "items": {
                   "type": "string"
                 },
-                "maxItems": 21,
+                "maxItems": 24,
                 "type": "array"
               },
               {
@@ -37651,6 +37724,28 @@
             ],
             "title": "Ended At"
           },
+          "epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Epoch"
+          },
+          "epochs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Epochs"
+          },
           "exit_code": {
             "anyOf": [
               {
@@ -37661,6 +37756,25 @@
               }
             ],
             "title": "Exit Code"
+          },
+          "gpu_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpu Name"
+          },
+          "gpus": {
+            "default": [],
+            "items": {
+              "type": "integer"
+            },
+            "title": "Gpus",
+            "type": "array"
           },
           "id": {
             "format": "uuid",
@@ -37680,6 +37794,18 @@
                 "type": "null"
               }
             ]
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
           },
           "started_at": {
             "format": "date-time",
@@ -37703,6 +37829,18 @@
             "format": "uuid",
             "title": "Task Id",
             "type": "string"
+          },
+          "variant_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variant Id"
           },
           "waking": {
             "title": "Waking",
@@ -39430,9 +39568,16 @@
             "title": "Previous Id"
           },
           "space_id": {
-            "format": "uuid",
-            "title": "Space Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Space Id"
           },
           "topic": {
             "maxLength": 80,
@@ -39443,7 +39588,6 @@
           }
         },
         "required": [
-          "space_id",
           "bot_id",
           "topic"
         ],
@@ -41956,6 +42100,17 @@
               }
             ],
             "title": "Waiting"
+          },
+          "waiting_memories": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waiting Memories"
           }
         },
         "required": [
@@ -42529,6 +42684,10 @@
           "status": {
             "$ref": "#/components/schemas/CandidateStatus"
           },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
           "tool": {
             "title": "Tool",
             "type": "string"
@@ -42548,6 +42707,7 @@
           "status",
           "version",
           "decided_at",
+          "target",
           "proposal"
         ],
         "title": "Detail",
@@ -42594,6 +42754,10 @@
           "status": {
             "$ref": "#/components/schemas/CandidateStatus"
           },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
           "tool": {
             "title": "Tool",
             "type": "string"
@@ -42612,7 +42776,8 @@
           "created_at",
           "status",
           "version",
-          "decided_at"
+          "decided_at",
+          "target"
         ],
         "title": "Summary",
         "type": "object"
@@ -60788,6 +60953,162 @@
           "device files"
         ],
         "x-mantle-grant": "files.read",
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/devices/{device_id}/files/folder": {
+      "post": {
+        "description": "One empty folder inside a folder that exists. Nothing on the device is replaced.",
+        "operationId": "device_folder_make_v1_devices__device_id__files_folder_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceFolderBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceFolderMade"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Insufficient grant, CSRF or confirmation"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device or file unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device version or file conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Write exceeds 4 MiB"
+          },
+          "416": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Offset past end"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid input"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device transfer limit"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Malformed device reply"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device offline"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device timeout"
+          }
+        },
+        "summary": "Device Folder Make",
+        "tags": [
+          "device files"
+        ],
+        "x-mantle-grant": "files.write",
         "x-mantle-idempotent": false
       }
     },
@@ -94247,6 +94568,92 @@
       }
     },
     "/v1/research/claims/{claim_id}": {
+      "delete": {
+        "operationId": "delete_claim_v1_research_claims__claim_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "claim_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Claim Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden or step-up required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed, exists or wrong state"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Delete Claim",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      },
       "patch": {
         "operationId": "check_claim_v1_research_claims__claim_id__patch",
         "parameters": [
@@ -95350,6 +95757,93 @@
       }
     },
     "/v1/research/findings/{finding_id}": {
+      "delete": {
+        "description": "With every link to it. Only you can do this, not a bot.",
+        "operationId": "delete_finding_v1_research_findings__finding_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "finding_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Finding Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden or step-up required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed, exists or wrong state"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Delete Finding",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      },
       "get": {
         "operationId": "get_finding_v1_research_findings__finding_id__get",
         "parameters": [
@@ -95923,6 +96417,93 @@
       }
     },
     "/v1/research/ideas/{idea_id}": {
+      "delete": {
+        "description": "With its variants and notes. The runs stay. Only you can do this, not a bot.",
+        "operationId": "delete_idea_v1_research_ideas__idea_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "idea_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Idea Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The item changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Delete Idea",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      },
       "get": {
         "operationId": "get_idea_v1_research_ideas__idea_id__get",
         "parameters": [
@@ -102371,6 +102952,93 @@
       }
     },
     "/v1/research/variants/{variant_id}": {
+      "delete": {
+        "description": "Its runs stay without a record. Variants derived from it stay too.",
+        "operationId": "delete_variant_v1_research_variants__variant_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "variant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Variant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The item changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Delete Variant",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      },
       "get": {
         "operationId": "get_variant_v1_research_variants__variant_id__get",
         "parameters": [
@@ -106795,6 +107463,35 @@
                 }
               ],
               "title": "Conversation"
+            }
+          },
+          {
+            "in": "query",
+            "name": "active_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Active Only",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Last task's created_at and id joined by _",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Last task's created_at and id joined by _",
+              "title": "Cursor"
             }
           },
           {

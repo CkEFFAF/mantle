@@ -262,6 +262,7 @@ TENANT_MEMORY_QUERIES = {"PostgresMemoryPolicyStore.get", "PostgresMemoryPolicyS
         "get",
         "list_items",
         "active_count",
+        "waiting_embeddings",
         "browse",
         "update",
         "retract",

@@ -27,6 +27,7 @@ from .learning_protocol import (
     check_source,
     check_space,
 )
+from .protocol import UnitOfWork
 
 type _Key = tuple[UUID, UUID]
 
@@ -51,7 +52,13 @@ class InMemoryLearningStore:
         return sorted(found, key=lambda s: (_stamp(s.created_at), str(s.id)))
 
     async def save_space(
-        self, ctx: TenantContext, space: Space, now: datetime, *, expected: int | None = None
+        self,
+        ctx: TenantContext,
+        space: Space,
+        now: datetime,
+        *,
+        expected: int | None = None,
+        work: UnitOfWork | None = None,
     ) -> Space:
         check_space(space)
         key = (ctx.user_id, space.id)
@@ -76,7 +83,8 @@ class InMemoryLearningStore:
         if (ctx.user_id, space_id) not in self._spaces:
             raise LearningNotFound
         if only_empty and (
-            any(k[0] == ctx.user_id and k[1] == space_id for k in self._members)
+            self._spaces[(ctx.user_id, space_id)].version != 1
+            or any(k[0] == ctx.user_id and k[1] == space_id for k in self._members)
             or any(
                 owner == ctx.user_id and source.space_id == space_id
                 for (owner, _), source in self._sources.items()

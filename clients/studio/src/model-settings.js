@@ -275,7 +275,11 @@ export function mountModels(ctx) {
     const broken = cards[at]?.id && cards[at].status === 'invalid';
     const text = broken ? '已暂停：令牌无效，请换一个新的' :
       state.source === 'none' ? '未开启，现在只按关键词查找过去的对话' :
-      state.waiting ? '正在建立索引，还有 '+state.waiting+' 段对话' : '按意思查找过去的对话和记忆，索引已完成';
+      state.waiting || state.waiting_memories ? '正在建立索引，还有 '+[
+        state.waiting && state.waiting+' 段对话',
+        state.waiting_memories && state.waiting_memories+' 条记忆'
+      ].filter(Boolean).join('、') :
+      state.waiting_memories == null ? '对话索引已完成，记忆索引进度未知' : '按意思查找过去的对话和记忆，索引已完成';
     return row('searchS','Cloudflare · 语义搜索',text,broken,at<0 || state.source==='device' ? '<span class="small muted">由服务器本地完成</span>' :
       (cards[at].id?button('try-search','测试'):'')+button('search',cards[at].id?'设置':'接入（免费额度）'));
   }

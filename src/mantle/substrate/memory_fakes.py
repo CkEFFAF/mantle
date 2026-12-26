@@ -189,6 +189,16 @@ class InMemoryMemoryStore:
         except MemoryNotFound:
             return None
 
+    async def waiting_embeddings(self, ctx: TenantContext, model: str, at: datetime) -> int:
+        return sum(
+            item.owner == Owner.user(ctx.user_id)
+            and item.status == "active"
+            and item.kind != "knowledge"
+            and (item.valid_until is None or item.valid_until > at)
+            and (item.id, model) not in self._embeddings
+            for item in self._items.values()
+        )
+
     async def active_count(self, ctx: TenantContext, scope_id: str, at: datetime) -> int:
         scope = await self._scopes.get(ctx, scope_id)
         if scope is None or scope.owner != Owner.user(ctx.user_id):
