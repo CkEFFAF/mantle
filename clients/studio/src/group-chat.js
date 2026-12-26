@@ -107,7 +107,7 @@ export function mountChat(host) {
       if (what === 'at') return startMention();
       if (what === 'attach') return pick();
       if (what === 'call') { S.atab = 'chat'; renderAsst(); return insert(button.dataset.name) }
-      if (['toask', 'draft', 'trust', 'look'].includes(what)) { await needAsks(); return void await asks?.act(button) }
+      if (['toask', 'draft', 'trust', 'look', 'skip'].includes(what)) { await needAsks(); return void await asks?.act(button) }
       if (what === 'show') return LIVE.acts?.open(button.dataset.id);
       if (what === 'unreply') { replies.delete(id); return extras() }
       if (what === 'place') return void place(places.get(room()));

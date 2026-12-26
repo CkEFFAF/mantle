@@ -135,7 +135,10 @@ async function activeTasks() {
   }
   return tasks;
 }
-function taskRows(tasks) {
+function taskRows(all) {
+  // What the owner stopped waits for nothing and asks nothing; a message goes on with it.
+  const tasks = all.filter(t => !(t.status === 'waiting' && t.waiting_on === 'user' && /^已停止。/.test(t.waiting_reason)));
+  LIVE.tasksAt = Date.now();
   S.tasks = tasks.filter(t => activeStatuses.includes(t.status)).map(t => ({
     id: t.id, conv: t.conversation_id, you: t.status === 'waiting' && ['user', 'approval'].includes(t.waiting_on), ask: t.status === 'waiting' && t.waiting_on === 'user',
     by: LIVE.keyOf[t.bot_id] || 'g', ws: spaceOfScope(t.scope_id), title: t.title,

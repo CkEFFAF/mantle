@@ -86,15 +86,16 @@ export function mountAsks(host) {
   }
   const asksYou = m => asksChoice(m) || asksWords(m);
   // Answered in words, or followed by a newer question of the same task: nothing to tap any more.
-  const unanswered = (m, rows = shown()) => { const b = asksYou(m); return !!b && !b.answered && !m.raw.author_name && !closed.has(m.id) && !rows.some(x => x.raw.reply_to === m.id && x.raw.author_kind === 'user' || x.raw.task_id === m.raw.task_id && x.raw.created_at > m.raw.created_at && (x.raw.author_kind === 'user' || asksYou(x))) };
+  // A question whose task has ended (skipped, stopped, cancelled) asks no longer; one newer than the last look at the tasks still may.
+  const open = r => !r.task_id || !(Date.parse(r.created_at) < LIVE.tasksAt) || S.tasks.some(t => t.ask && t.id === r.task_id);
+  const unanswered = (m, rows = shown()) => { const b = asksYou(m); return !!b && !b.answered && open(m.raw) && !m.raw.author_name && !closed.has(m.id) && !rows.some(x => x.raw.reply_to === m.id && x.raw.author_kind === 'user' || x.raw.task_id === m.raw.task_id && x.raw.created_at > m.raw.created_at && (x.raw.author_kind === 'user' || asksYou(x))) };
   const questions = () => { const rows = shown(); return rows.filter(m => unanswered(m, rows)) };
   function questionCard(m) {
     const b = asksYou(m), picked = b?.options.find(o => o.id === b.answered);
     if (!b) return '';
     return `<div class="cvqa">${rich(b.prompt, [])}${picked ? `<p class="cvok">${ic('check', 13)}<span>${esc(picked.label)}</span></p>` : unanswered(m) ? `<button type="button" class="link small" data-chat="toask" data-id="${m.id}">等你回答</button>` : ''}</div>`;
   }
-  const SKIP = '跳过这个问题。按你的判断选稳妥的做法继续；需要我同意才能做的，先不做。';
-  const questionTray = m => `<div class="cvq"><p class="cvqp">${esc(asksYou(m).prompt)}</p><div class="cvop">${asksYou(m).options.map(o => `<button type="button" class="btn sm2" data-chat="${asksYou(m).words ? 'tell' : 'choose'}" data-id="${m.id}" data-option="${esc(o.id)}">${esc(o.label)}</button>`).join('')}<button type="button" class="link small" data-chat="reply" data-id="${m.id}">自己写…</button><button type="button" class="link small" data-chat="tell" data-id="${m.id}" data-option="${SKIP}" title="让它按稳妥的做法继续，不用回答">跳过</button></div></div>`;
+  const questionTray = m => `<div class="cvq"><p class="cvqp">${esc(asksYou(m).prompt)}</p><div class="cvop">${asksYou(m).options.map(o => `<button type="button" class="btn sm2" data-chat="${asksYou(m).words ? 'tell' : 'choose'}" data-id="${m.id}" data-option="${esc(o.id)}">${esc(o.label)}</button>`).join('')}<button type="button" class="link small" data-chat="reply" data-id="${m.id}">自己写…</button><button type="button" class="link small" data-chat="skip" data-id="${m.id}" data-task="${m.raw.task_id || ''}" title="不回答，这件事到此为止，不会叫醒 Bot">跳过</button></div></div>`;
   const waiting = () => (S.msgs[S.ws]?.[cidNow()] || []).flatMap(m => m.marks ? m.marks.flatMap(k => k.asks || []) : [m]).filter(m => { const b = asking(m); return b && !b.answered });
   const whoAsks = m => BOT[LIVE.keyOf[m.raw.author_id]]?.n || m.name || 'Bot';
   // Used while the lines of chat-activity.js are not there; those open the details in a window.
@@ -171,6 +172,15 @@ export function mountAsks(host) {
   LIVE.askHtml = question;
   async function act(button) {
     if (button.dataset.chat === 'trust') return trust(button.dataset.bot);
+    // Not worth an answer: the task that asked ends here, and nobody is woken.
+    if (button.dataset.chat === 'skip') {
+      const { task, id } = button.dataset;
+      button.disabled = true;
+      try { if (task) await API.post('/v1/tasks/' + task + '/cancel') }
+      catch (error) { if (error.status !== 409) { button.disabled = false; return toast('没有跳过，请重试') } }
+      S.tasks = S.tasks.filter(t => t.id !== task); closed.add(id); tray();
+      return toast('已跳过');
+    }
     if (button.dataset.chat === 'look') {
       const at = document.querySelector(`#abody [data-m="${CSS.escape(button.dataset.id)}"]`);
       return at ? at.scrollIntoView({ block: 'center', behavior: 'smooth' }) : LIVE.acts?.open(shown().find(m => m.id === button.dataset.id)?.raw.task_id);

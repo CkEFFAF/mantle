@@ -28,6 +28,7 @@ const fixtures={'/v1/auth/session':{user_id:owner,csrf_token:'fixture'},'/v1/me'
     task(211,bots[0],returned,{status:'running',conversation_id:id(30),progress:{},report}),
     task(204,bots[1],'测试 <img src=x>',{status:'waiting',waiting_on:'user',waiting_reason:reason,conversation_id:id(50)}),
     task(205,bots[2],'已归档的事',{status:'waiting',waiting_on:'user',waiting_reason:'选哪个？',conversation_id:id(99)}),
+    task(207,bots[2],'我停掉的',{status:'waiting',waiting_on:'user',waiting_reason:'已停止。停下前做完了：读文件。已经完成的改动不会撤销，发消息可以接着做。',conversation_id:id(50)}),
     task(206,bots[2],'等设备',{status:'waiting',waiting_on:'device',waiting_reason:null})]}
 const origin='https://mantle.invalid'
 const files=new Map([['/','index.html'],...['boot.js','app.js','app.css','notices.js','desk.js','desk.css','chat-activity.js','marks.js','desk-windows.js','chat-asks.js','chat-markdown.js','group-chat.js','group-chat.css'].map(f=>['/studio/'+f,f])])

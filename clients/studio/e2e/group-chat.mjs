@@ -58,7 +58,7 @@ try {
     window.WebSocket = class { constructor() { this.readyState = 0; this.sent = []; sockets.push(this); setTimeout(() => { this.readyState = 1; this.onopen?.() }) } send(x) { this.sent.push(JSON.parse(x)) } close() {} }
   })
   const errors = [], writes = []
-  let next = 20, earlier = []
+  let next = 20, earlier = [], asks601 = false
   page.on('pageerror', error => { errors.push(error.message); console.error(error.stack) })
   page.on('dialog', dialog => dialog.accept())
   await page.route('**/*', async route => {
@@ -71,6 +71,8 @@ try {
     if (path === '/v1/workspaces/bootstrap' || path === '/v1/workspaces') return reply(spaces)
     const [, , kind, key, part, sub] = path.split('/')
     if (part === 'work' && lost) return route.fulfill({ status: 503 })
+    if (path === '/v1/tasks') return reply(asks601 ? [{ id: id(601), bot_id: bots[1].id, scope_id: null, conversation_id: group, title: '分析', status: 'waiting', waiting_on: 'user', waiting_reason: '是否允许', progress: {}, created_at: new Date().toISOString() }] : [])
+    if (path === `/v1/tasks/${id(601)}/cancel`) { asks601 = false; writes.push({ verb, path }); return reply({ id: id(601), status: 'cancelled' }) }
     if (path === '/v1/tasks/' + id(610)) return reply({ id: id(610), status: ending })
     if (kind === 'conversations' && key && verb === 'GET') return reply(part === 'members' ? members[key] : part === 'messages' ? (url.searchParams.get('before') ? earlier : messages[key] || []) : part === 'work' ? work[key] || [] : part ? [] : chats.find(c => c.id === key))
     if (path === '/v1/conversation-invitations') return reply(invites)
@@ -317,8 +319,9 @@ try {
     messages[group].splice(-2); await look()
   }
   // A bot's own question: whole in the chat, its answers over the composer, one tap or my own words.
-  const asked = (n, prompt, options) => say(n, 'bot', bots[1].id, [{ type: 'choice', question_id: 'question', prompt, options: options.map((label, i) => ({ id: 'o' + (i + 1), label })) }], { task_id: id(601) })
+  const asked = (n, prompt, options) => say(n, 'bot', bots[1].id, [{ type: 'choice', question_id: 'question', prompt, options: options.map((label, i) => ({ id: 'o' + (i + 1), label })) }], { task_id: id(601), created_at: new Date(Date.now() + 6e4 * (n - 39)).toISOString() })
   const again = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  asks601 = true
   messages[group].push(asked(40, '是否允许我在 **SSG3090** 上运行分析脚本？只用 CPU。', ['允许在 SSG3090 上按这个范围执行，只写 /home/x/3dssg_prior，不改别的 <img src=x>', '不在那里执行，我来开放目录']))
   await again()
   await tray.getByText('写作助手 问你').waitFor()
@@ -339,18 +342,20 @@ try {
   messages[group].push(asked(41, '哪一天？', ['周一']))
   await again()
   await tray.getByText('哪一天？').waitFor()
-  messages[group].push(say(42, 'user', me, '周五', { task_id: id(601) }))
+  messages[group].push(say(42, 'user', me, '周五', { task_id: id(601), created_at: new Date(Date.now() + 15e4).toISOString() }))
   await again()
   await tray.waitFor({ state: 'hidden' })
   assert.equal(await asst.getByRole('button', { name: '等你回答' }).count(), 0)
-  // Not worth an answer: one tap lets the bot go on carefully.
+  // Not worth an answer: one tap puts it away.
   messages[group].push(asked(43, '用哪种颜色？', ['蓝', '绿']))
   await again()
   await tray.getByRole('button', { name: '跳过' }).click()
   await page.waitForFunction(() => document.getElementById('askTray').hidden)
-  assert.equal(writes.at(-1).body.reply_to, id(243))
-  assert.match(writes.at(-1).body.content[0].text, /^跳过这个问题。按你的判断选稳妥的做法继续；需要我同意才能做的，先不做。$/)
-  messages[group] = messages[group].filter(m => ![id(240), id(241), id(242), id(243)].includes(m.id) && !/^跳过这个问题/.test(m.content[0].text || ''))
+  // The task that asked ends; nothing is said to the bot, so nobody is woken.
+  assert.deepEqual([writes.at(-1).verb, writes.at(-1).path], ['POST', `/v1/tasks/${id(601)}/cancel`])
+  await again()
+  assert.equal(await tray.isHidden(), true)
+  messages[group].splice(-1)
   await again()
   await asst.getByRole('button', { name: '开始新任务' }).click()
   await page.waitForTimeout(100)
