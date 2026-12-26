@@ -312,6 +312,13 @@ try {
   assert.equal(connected.base_url,'https://api.cloudflare.com/client/v4/accounts/'+hidden+'/ai/v1');
   assert.match(text(),/过去的对话会在后台建立索引/);
   assert.match(searching(),/还有 7 段对话/);
+  fixtures['/v1/routing/background/status']=[{profile:'embed',source:'chosen',problem:null,waiting:0,waiting_memories:3789}];
+  await click('refresh');
+  assert.match(searching(),/3789 条记忆/);
+  assert.doesNotMatch(searching(),/索引已完成/);
+  fixtures['/v1/routing/background/status'][0].waiting_memories=0;
+  await click('refresh');
+  assert.match(searching(),/索引已完成/);
   await click('try-search');
   assert.match(writes.at(-1).path,/^\/v1\/providers\/.+\/test$/);
   await click('search');

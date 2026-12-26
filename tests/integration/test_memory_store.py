@@ -201,6 +201,20 @@ async def test_personal_browse_filters_before_paging_and_ignores_shared_rows(
         MemoryBrowse(text="\x00")
 
 
+async def test_waiting_embeddings_counts_active_personal_memories_per_model(stores: Stores) -> None:
+    now = stores.clock.now()
+    root = await stores.project()
+    one = await stores.remember(2874, root, "temporary", valid_until=now + timedelta(minutes=1))
+    await stores.remember(2875, ALICE_ROOT, "personal")
+    await stores.remember(2876, LAB_ROOT, "shared")
+    assert await stores.memory.waiting_embeddings(WRITER, QWEN, now) == 2
+    assert await stores.memory.waiting_embeddings(READER, QWEN, now) == 0
+    assert await stores.memory.waiting_embeddings(WRITER, QWEN, now + timedelta(minutes=2)) == 1
+    await stores.memory.store_embedding(WRITER, one, Embedding(QWEN, (1.0, 0.0)), now)
+    assert await stores.memory.waiting_embeddings(WRITER, QWEN, now) == 1
+    assert await stores.memory.waiting_embeddings(WRITER, "another-model", now) == 2
+
+
 async def test_active_count_only_covers_the_owners_exact_scope(stores: Stores) -> None:
     root = await stores.project()
     now = stores.clock.now()

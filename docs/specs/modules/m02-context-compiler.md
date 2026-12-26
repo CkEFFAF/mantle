@@ -135,7 +135,7 @@ HTTP：`GET /v1/episodes?scope=&q=`、`GET /v1/episodes/{id}`、`GET /v1/runs/{i
 - 令牌被拒绝（401、403）时账户标为 `invalid` 并停止使用，换令牌后恢复。限流、额度用完和故障是暂时的：查询最多等 3 秒，然后按关键词召回；后台作业推迟而不消耗重试次数，处理进程休息 1 分钟再试。
 - 没有本地进程、也没有任何人接入账户时，后台不领取 `memory.embed` 作业。`admin.embedding_accounts_exist()` 只回答有没有。
 - 记忆正文、情节标题与摘要、搜索内容会发给 Cloudflare，设置处写明。回复不含 token 数，用量记估算值，费用留空；用量上限不约束这项调用。
-- `GET /v1/routing/background/status` 的 `embed` 一项给出由谁完成，以及还有多少情节没有索引（`waiting`）。
+- `GET /v1/routing/background/status` 的 `embed` 一项给出由谁完成，以及当前模型缺少索引的活动情节数（`waiting`）和未过期的个人活动记忆数（`waiting_memories`，排除学习图谱投影）。夜间维护在本地进程可用或该用户接入了可用于语义搜索的账户时补齐索引。
 
 ### 4.7 本地代理（F-02 运行时）
 

@@ -78,6 +78,16 @@ _READER_BOTS = """
     SELECT count(*) FROM public.bots
     WHERE owner_kind='user' AND owner_id=$1 AND id=ANY($2::uuid[])
 """
+_WAITING_EMBEDDINGS = """
+    SELECT count(*) FROM public.memory_items m
+    WHERE m.owner_kind='user' AND m.owner_id=$1 AND m.status='active' AND m.kind<>'knowledge'
+      AND (m.valid_until IS NULL OR m.valid_until > $3)
+      AND NOT EXISTS (
+          SELECT 1 FROM public.memory_embeddings e
+          WHERE e.owner_id=m.owner_id AND e.owner_kind=m.owner_kind
+            AND e.memory_id=m.id AND e.model=$2
+      )
+"""
 _ACTIVE_COUNT = """
     SELECT count(*) FROM public.memory_items
     WHERE owner_kind='user' AND owner_id=$1 AND scope_id=$2 AND status='active'
@@ -549,6 +559,11 @@ class PostgresMemoryStore:
             run_id=run_id,
             token_id=self._token_id,
         )
+
+    @tenant_query
+    async def waiting_embeddings(self, ctx: TenantContext, model: str, at: datetime) -> int:
+        async with self._database.tenant_transaction(ctx) as conn:
+            return int(await conn.fetchval(_WAITING_EMBEDDINGS, ctx.user_id, model, at))
 
     @tenant_query
     async def active_count(self, ctx: TenantContext, scope_id: str, at: datetime) -> int:
