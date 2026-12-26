@@ -101,7 +101,8 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
     ),
     "research.read": (
         "Read one archive entry in full, with its id and version, by ref: D-01 or M-01 "
-        "(document), F-01 (finding), C-01 (paper claim), B-01, an idea or idea/variant, board:ID. "
+        "(document), F-01 (finding), C-01 (paper claim), B-01, an idea or idea/variant, board:ID, or "
+        "run:ID (everything a run logged: metrics by step, best values, checkpoints, events). "
         "Read it before you suggest a change to it. The ref boards lists the boards, what is "
         "logged to draw from, and how a board is written.",
         _object(ref=_text(160)),

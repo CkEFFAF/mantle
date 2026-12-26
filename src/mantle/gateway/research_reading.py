@@ -14,9 +14,11 @@ from mantle.research.board_query import catalog
 from mantle.research.boards import Boards
 from mantle.substrate.research_boards_protocol import BoardNotFound
 from mantle.substrate.research_citations_protocol import CitationStore
+from mantle.substrate.research_events_protocol import EventStore
 from mantle.substrate.research_findings_protocol import FindingNotFound
 from mantle.substrate.research_protocol import Idea, ResearchNotFound, Variant
 from mantle.substrate.research_refs_protocol import REF_KINDS, Ref, RefKind, parse_ref
+from mantle.substrate.research_runs_protocol import RunNotFound
 
 MAX_READ = 40_000
 _CODE = re.compile(r"([FCBDMTG])-?0*([1-9]\d{0,9})", re.IGNORECASE)
@@ -41,8 +43,10 @@ Say what you registered and that the board follows once it is accepted."""
 
 
 class ResearchReading:
-    def __init__(self, boards: Boards, texts: CitationStore) -> None:
-        self._boards, self._texts = boards, texts
+    def __init__(
+        self, boards: Boards, texts: CitationStore, events: EventStore | None = None
+    ) -> None:
+        self._boards, self._texts, self._events = boards, texts, events
 
     async def read(self, ctx: TenantContext, scope: str, raw: str) -> str:
         name = raw.strip().removeprefix("[[").removesuffix("]]")
@@ -122,6 +126,8 @@ class ResearchReading:
                 raise ResearchNotFound
             head = f"Board {board.name}\nid {board.id}, version {board.version}\n\n"
             return head + json.dumps(board.definition, ensure_ascii=False, indent=1)
+        if ref.kind == "run" and ref.id is not None:
+            return await self._run(ctx, scope, ref.id)
         if ref.kind in ("idea", "variant"):
             idea, variant = await self._boards.archive.resolve(ctx, name, scope)
             return (
@@ -141,6 +147,65 @@ class ResearchReading:
         # The first part repeats the title.
         texts = [text for _, text in found.parts[1 if ref.kind != "paper" else 0 :]]
         return "\n\n".join([head, *texts])
+
+    async def _run(self, ctx: TenantContext, scope: str, key: UUID) -> str:
+        """What a run logged, so that nobody has to look for the files again."""
+        b = self._boards
+        try:
+            info = await b.runs.get(ctx, key)
+        except RunNotFound:
+            raise ResearchNotFound from None
+        run = await b.experiments.get(ctx, key)
+        if run is None or info.variant_id is None:
+            raise ResearchNotFound
+        variant = await b.archive.store.get_variant(ctx, info.variant_id)
+        idea = await b.archive.store.get_idea(ctx, variant.idea_id)
+        if idea.scope_id != scope:
+            raise ResearchNotFound
+        keys = await b.experiments.keys(ctx, key)
+        head = (
+            f"Run run:{key} of {idea.slug}/{variant.slug}: {run.name}\n"
+            f"{info.end_reason or run.status}"
+            + (f" ({info.end_note})" if info.end_note else "")
+            + f", config {json.dumps(run.config, ensure_ascii=False)[:2000]}"
+        )
+        if not keys:
+            return head + "\n\nIts script logged no metrics."
+        best = [
+            f"- {k.key}: last {k.last_value:g} at {k.last_step}, max {k.max_value:g} at "
+            f"{k.max_step}, min {k.min_value:g} at {k.min_step}, {k.points} points"
+            for k in keys[:60]
+        ]
+        names = [k.key for k in keys[:12]]
+        lines = await b.experiments.series(ctx, key, names, 40)
+        at = {name: {p.step: p.value for p in lines.get(name, [])} for name in names}
+        steps = sorted({step for row in at.values() for step in row})
+        if len(steps) > 60:
+            steps = [*steps[:: len(steps) // 50], steps[-1]]
+        table = [
+            "\t".join(["step", *names]),
+            *(
+                "\t".join([str(s), *(f"{at[n][s]:g}" if s in at[n] else "" for n in names)])
+                for s in dict.fromkeys(steps)
+            ),
+        ]
+        said = await self._events.events(ctx, run_id=key, limit=300) if self._events else []
+        return "\n\n".join(
+            [
+                head,
+                "--- metrics\n" + "\n".join(best),
+                "--- by step\n" + "\n".join(table),
+                f"--- events ({len(said)})\n"
+                + (
+                    "\n".join(
+                        f"- {e.kind.removeprefix('exp.run.')} "
+                        + json.dumps(dict(e.payload), ensure_ascii=False)[:300]
+                        for e in said[-60:]
+                    )
+                    or "none"
+                ),
+            ]
+        )
 
     async def _state(self, ctx: TenantContext, kind: str, key: UUID) -> str:
         store = self._boards.findings

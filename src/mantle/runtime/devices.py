@@ -61,7 +61,7 @@ WHOLE_CHUNK, MAX_WHOLE = 512 * 1024, 4 * 1024 * 1024
 
 LOAD_METRICS = (
     "Metrics and events reach Mantle when the script logs them with mantle_sdk"
-    "{ready}. A script that does not can still be loaded once it is over, from a file it wrote, on "
+    "{ready}. research.read run:{run} shows all it logged, during the run too. A script that does not can still be loaded once it is over, from a file it wrote, on "
     "the same device: mantle device sdk import FILE --run {run} --step epoch (JSON lines, a JSON "
     "list, CSV or trainer_state.json; --step is the field that counts)."
 )

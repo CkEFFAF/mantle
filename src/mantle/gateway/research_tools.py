@@ -42,6 +42,7 @@ from mantle.substrate.research_citations import PostgresCitationStore
 from mantle.substrate.research_citations_protocol import Citation
 from mantle.substrate.research_code import PostgresCodeCardStore
 from mantle.substrate.research_code_protocol import CodeCardNotFound
+from mantle.substrate.research_events import PostgresEventStore
 from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_lookup_protocol import ResearchEntry
 from mantle.substrate.research_proposals import validate_proposal
@@ -153,7 +154,7 @@ def project_tools(
     texts = PostgresCitationStore(database)
     citations = Citations(texts, clock, ids)
     boards = build_boards(database, ids, clock)
-    reading = ResearchReading(boards, texts)
+    reading = ResearchReading(boards, texts, PostgresEventStore(database))
 
     runs = Runs(boards.runs, boards.archive.store, clock.now)
 

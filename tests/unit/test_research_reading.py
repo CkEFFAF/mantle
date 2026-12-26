@@ -7,8 +7,10 @@ import pytest
 
 from mantle.gateway.research_reading import MAX_READ, ResearchReading
 from mantle.research.boards import Boards
+from mantle.substrate.experiments_protocol import ExperimentDraft, MetricPoint
 from mantle.substrate.research_boards_fakes import InMemoryBoardStore
 from mantle.substrate.research_boards_protocol import Board
+from mantle.substrate.research_events_protocol import Event
 from mantle.substrate.research_findings_protocol import Claim, Finding
 from mantle.substrate.research_protocol import ResearchNotFound
 from mantle.substrate.research_refs_protocol import RefEntry, RefKind
@@ -40,10 +42,14 @@ class Texts:
 async def desk() -> tuple[Lab, Texts, ResearchReading]:
     lab, texts, store = Lab(), Texts(), InMemoryBoardStore()
     boards = SimpleNamespace(
-        store=store, archive=lab.archive, runs=lab.run_store, findings=lab.finding_store
+        store=store,
+        archive=lab.archive,
+        runs=lab.run_store,
+        findings=lab.finding_store,
+        experiments=lab.experiments,
     )
     await store.save_board(ME, Board(BOARD, SCOPE, "对比", {"widgets": []}), lab.clock.now())
-    return lab, texts, ResearchReading(boards, texts)  # type: ignore[arg-type]
+    return lab, texts, ResearchReading(boards, texts, lab.event_store)  # type: ignore[arg-type]
 
 
 type Desk = tuple[Lab, Texts, ResearchReading]
@@ -59,6 +65,36 @@ async def test_ideas_and_variants_come_whole_with_id_and_version(desk: Desk) -> 
     text = await reading.read(ME, SCOPE, "edge/v1")
     assert f"id {variant.id}, version 1" in text and "lr 1e-4" in text
     assert "--- result_summary\n(empty)" in text and "--- runs\nnone" in text
+
+
+async def test_a_run_shows_what_its_script_logged(desk: Desk) -> None:
+    lab, _, reading = desk
+    key, silent, now = UUID(int=701), UUID(int=702), lab.clock.now()
+    idea = await lab.archive.create_idea(ME, SCOPE, "edge", "Edge")
+    variant = await lab.archive.derive(ME, idea.id, "v1", "Base")
+    lab.run_store.variants = {(ME.user_id, variant.id)}  # type: ignore[assignment]
+    lab.run_store.experiments = {(ME.user_id, key), (ME.user_id, silent)}
+    lab.event_store.experiments = {(ME.user_id, key)}
+    for run in (key, silent):
+        await lab.experiments.create(ME, ExperimentDraft(run, "p", "第一次", {"lr": 0.1}), now)
+        await lab.runs.register(
+            ME, run, variant_id=variant.id, snapshot={}, launched_by={"kind": "user"}
+        )
+    points = [MetricPoint("val/mR_50", step, value, now) for step, value in enumerate((10, 12, 11))]
+    await lab.experiments.log(ME, key, [*points, MetricPoint("loss", 1, 0.5, now)], now)
+    said = {"metric": "val/mR_50", "value": 12.0, "step": 1}
+    await lab.event_store.add(
+        ME, Event(UUID(int=703), SCOPE, "exp.run.best", "sdk", key, payload=said), now
+    )
+    text = await reading.read(ME, SCOPE, f"[[run:{key}]]")
+    assert "of edge/v1: 第一次" in text and '"lr": 0.1' in text
+    assert "- val/mR_50: last 11 at 2, max 12 at 1, min 10 at 0, 3 points" in text
+    assert "step\tloss\tval/mR_50\n0\t\t10\n1\t0.5\t12\n2\t\t11" in text
+    assert '- best {"metric": "val/mR_50", "value": 12.0, "step": 1}' in text
+    assert "logged no metrics" in await reading.read(ME, SCOPE, f"run:{silent}")
+    for who, where in ((OTHER, SCOPE), (ME, SCOPE + "2")):
+        with pytest.raises(ResearchNotFound):
+            await reading.read(who, where, f"run:{key}")
 
 
 async def test_findings_claims_and_documents_say_how_to_revise_them(desk: Desk) -> None:

@@ -143,7 +143,11 @@ def _line(row: BackgroundCommand, devices: Mapping[UUID, str], now: datetime) ->
     who = "，是用户停的" if row.stopped_by == "user" else ""
     told = ""
     if row.run_id is not None:
-        told = f"，代码登记了 {row.points} 个指标数据" if row.points else "，代码没有登记任何指标"
+        told = (
+            f"，代码登记了 {row.points} 个指标数据（research.read run:{row.run_id}）"
+            if row.points
+            else "，代码没有登记任何指标"
+        )
     return f"- {row.label}（{device}）：{_OUTCOME[row.status]}{code}，用时 {span}{who}{told}（{row.id}）"
 
 
