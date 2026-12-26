@@ -60,7 +60,7 @@ function paint(kind = 'paper') {
   if (kind === 'notes') return paintNotes(root);
   const d = doc();
   if (!st.open) root.innerHTML = root.shown = listHtml();
-  else if (!d?.data) setFrame(root, readerFrame(d, d?.error ?
+  else if (!d?.data || d.error && !d.blocks.length) setFrame(root, readerFrame(d, d?.error ?
     uiState('error', '论文没有打开', {hint:d.error, action:'<button class="btn sm2" data-pa="reload">重试</button>'}) :
     uiState('loading', '正在打开论文…', {lines:5})));
   else if (d.data.paper.structure_version === 0) setFrame(root, readerFrame(d, parseHtml(d.data.paper)));
@@ -194,26 +194,27 @@ async function readDoc(id) {
     const [data, marks] = await Promise.all([API.get(`${base}/${id}`), API.get(`${base}/${id}/marks`)]);
     if (!live()) return;
     const loaded = data.paper.structure_version + ':' + data.translated, same = d.loaded === loaded;
-    d.data = data; d.marks = marks; d.error = '';
+    const apply = () => { d.data = data; d.marks = marks; d.error = '' };
     if (!same) {
       let next = 0; const blocks = [];
       while (next !== null && data.paper.structure_version) {
         const page = await API.get(`${base}/${id}/blocks?start=${next}`);
         if (!live()) return;
+        if (page.structure_version != null && page.structure_version !== data.paper.structure_version) throw {status:409};
         blocks.push(...page.items); next = page.next;
         // Show the first screen at once; an unchanged reader keeps its text until all is here.
-        if (blocks.length === page.items.length && !d.blocks.length) { d.blocks = blocks.slice(); d.fresh = true; if (st.open === id) { paint(); place(d) } }
+        if (blocks.length === page.items.length && !d.blocks.length) { apply(); d.blocks = blocks.slice(); d.fresh = true; if (st.open === id) { paint(); place(d) } }
       }
       d.blocks = blocks; d.loaded = loaded; d.done = data.paper.structure_version > 0;
     }
-    index(d);
+    apply(); index(d);
     if (st.open === id) { paint(); place(d) }
     if (['pending', 'parsing'].includes(data.paper.parse_status) && !st.list) void readList();
     follow(d);
   } catch (e) {
     if (!live()) return;
     d.error = e.status === 404 ? '这篇论文已经删除，或你没有权限查看。' : '网络或服务暂时不可用。';
-    if (st.open === id && !d.data) paint(); else if (st.open === id) toast('没能更新论文，显示的是上次读到的内容');
+    if (st.open === id && !d.blocks.length) paint(); else if (st.open === id) toast('没能更新论文，显示的是上次读到的内容');
   }
 }
 function index(d) {
@@ -232,7 +233,7 @@ function place(d) {
   d.placed = true;
   jump(last, true);
 }
-function keepPlace() { const d = doc(), b = box(); if (d && b) d.top = b.scrollTop }
+function keepPlace() { const d = doc(), b = box(); if (d && b) d.top = b.scrollTop; return flushReading() }
 function restore() { const d = doc(), b = box(); if (b && d?.top) b.scrollTop = d.top }
 
 /* ---------- formulas ---------- */
@@ -329,7 +330,7 @@ function card(d, m) {
   return `<div class="cmc" data-cm="${m.id}" id="pcm-${m.id}"><div class="cmh"><span class="cmb">${num(d, m)}</span><b>${esc(who(m.created_by))}</b><span class="small muted">${when(m.updated_at || m.created_at)}</span>
     <span class="cmtools"><button class="iconbtn sm" data-pa="edit" data-id="${m.id}" aria-label="编辑批注 ${num(d, m)}">${ic('pen', 13)}</button><button class="iconbtn sm" data-pa="unmark" data-id="${m.id}" aria-label="删除批注 ${num(d, m)}">${ic('x', 13)}</button></span></div>
     ${m.orphaned ? '<p class="small muted">重新解析后没找到这句原文：</p><p class="nq">' + esc(m.quote) + '</p>' : ''}
-    ${editing ? `<form data-pform="edit" data-id="${m.id}"><textarea class="cmta" rows="3" maxlength="8000" aria-label="批注内容">${esc(m.body)}</textarea><div class="cmbtn"><button type="button" class="btn sm2" data-pa="cancel">取消</button><button class="btn primary sm2">保存</button></div></form>` : `<p class="cmt">${esc(m.body)}</p>`}
+    ${editing ? `<form data-pform="edit" data-id="${m.id}">${st.editVersion !== m.version ? `<p role="alert">其他窗口已修改，保存将覆盖以下内容：</p><p class="cmt">${esc(m.body)}</p>` : ''}<textarea class="cmta" rows="3" maxlength="8000" aria-label="批注内容">${esc(m.body)}</textarea><div class="cmbtn"><button type="button" class="btn sm2" data-pa="cancel">取消</button><button class="btn primary sm2">保存</button></div></form>` : `<p class="cmt">${esc(m.body)}</p>`}
     ${m.replies.map(r => `<div class="cmr"><b>${esc(who(r.author))}</b> <span class="small muted">${when(r.created_at)}</span><p>${esc(r.body)}</p></div>`).join('')}
     ${replying ? `<form class="cmrf" data-pform="reply" data-id="${m.id}"><input class="field" maxlength="4000" aria-label="回复" placeholder="回复…"><button class="btn sm2">回复</button></form>` : editing ? '' : `<button class="link cmrb" data-pa="reply" data-id="${m.id}">回复</button>`}</div>`;
 }
@@ -495,7 +496,7 @@ let paintTurn = 0;
 function paintReader(root, d) {
   if (!d.order) index(d);
   const p = d.data.paper, top = box()?.scrollTop, turn = ++paintTurn, first = 60;
-  const typed = [...root.querySelectorAll('[data-pform]')].map(f => [f.dataset.pform + (f.dataset.id || ''), [...f.querySelectorAll('textarea,input,select')].map(x => x.value)]);
+  const typed = [...root.querySelectorAll('[data-pform]:not([data-pform="new"])')].map(f => [f.dataset.pform + (f.dataset.id || ''), [...f.querySelectorAll('textarea,input,select')].map(x => x.value)]);
   const focus = root.contains(document.activeElement) && document.activeElement.closest('[data-pform]')?.dataset.pform;
   const head = `<h1>${plainRich(d, p.title)}</h1><p class="paper-meta">${esc(p.authors.slice(0, 12).join('、') + (p.authors.length > 12 ? ' 等' : ''))}</p>
     <p class="paper-meta">${[p.venue, p.year, p.page_count && p.page_count + ' 页', p.arxiv_id && `<a href="https://arxiv.org/abs/${encodeURI(p.arxiv_id)}" target="_blank" rel="noopener">arXiv:${esc(p.arxiv_id)}</a>`, '解析：' + (PARSER[p.parser] || '未知') + formulaNote(d)].filter(Boolean).join(' · ')}</p>
@@ -583,15 +584,22 @@ document.addEventListener('scroll', e => {
   if (!where?.last || !d.placed && d.data.reading.last_anchor) return;
   clearTimeout(st.saver);
   const id = st.open;
-  st.saver = setTimeout(async () => {
-    ahead();
+  st.pendingReading = () => {
     const progress = Math.max(where.done, 0);
     if (Math.abs(progress - d.data.reading.progress) < .01 && where.last === d.data.reading.last_anchor) return;
     d.data.reading = {...d.data.reading, last_anchor:where.last, progress};
     const row = st.list?.find(p => p.id === id); if (row) Object.assign(row, {progress, read_at:new Date().toISOString()});
-    await send('PUT', `/${id}/reading-state`, {last_anchor:where.last, progress}).catch(() => {});
-  }, 1200);
+    return send('PUT', `/${id}/reading-state`, {last_anchor:where.last, progress}).catch(() => {});
+  };
+  st.saver = setTimeout(() => { flushReading(); ahead() }, 1200);
 }, true);
+function flushReading() {
+  clearTimeout(st.saver);
+  const save = st.pendingReading;
+  st.pendingReading = null;
+  return save?.();
+}
+addEventListener('pagehide', flushReading);
 
 /* ---------- selection ---------- */
 const element = n => n?.nodeType === 1 ? n : n?.parentElement;
@@ -700,20 +708,32 @@ async function change(work, fail = '没有保存，请重试') {
   try { const got = await work(d); if (now === st) changed(d); return got ?? true }
   catch (e) {
     if (now !== st) return null;
-    toast(e.status === 409 ? '内容在别处改过了，已重新读取' : fail);
+    toast(e.status === 409 ? '内容在别处改过了，请核对后重试' : fail);
     if ([404, 409].includes(e.status)) await readDoc(d.data.paper.id);
     return null;
   }
 }
 const swap = (d, m) => { const i = d.marks.findIndex(x => x.id === m.id); if (i < 0) d.marks.push(m); else d.marks[i] = m };
-const addMark = body => change(async d => { const m = await send('POST', `/${d.data.paper.id}/marks`, body); swap(d, m); return m });
-const editMark = (id, body) => change(async d => {
-  const m = d.marks.find(x => x.id === id);
-  swap(d, await send('PATCH', `/${d.data.paper.id}/marks/${id}`, {version:m.version, ...body}));
-});
+async function writeMark(d, id, body) {
+  const path = `/${d.data.paper.id}/marks`;
+  const mark = id ? await send('PATCH', path + '/' + id, {version:d.marks.find(x => x.id === id).version, ...body}) :
+    await send('POST', path, body);
+  swap(d, mark);
+  return mark;
+}
+const addMark = body => change(d => writeMark(d, null, body));
+const editMark = (id, body) => change(d => writeMark(d, id, body));
 const dropMark = id => change(async d => { await send('DELETE', `/${d.data.paper.id}/marks/${id}`); d.marks = d.marks.filter(m => m.id !== id) }, '没有删除，请重试');
+function discardDraft(d, draft) {
+  const {body, ...target} = draft;
+  d.drafts.delete(JSON.stringify(target));
+}
 function draft(part) {
-  st.edit = {anchor:part.anchor, start:part.start ?? null, end:part.end ?? null, quote:part.quote || '', body:part.body || ''};
+  const drafts = doc().drafts ??= new Map();
+  const target = {anchor:part.anchor, start:part.start ?? null, end:part.end ?? null, quote:part.quote || ''};
+  const key = JSON.stringify(target);
+  st.edit = drafts.get(key) || {...target, body:part.body || ''};
+  drafts.set(key, st.edit);
   paint();
   const f = roots.paper.querySelector('[data-pform="new"]');
   f?.scrollIntoView({block:'nearest'}); f?.querySelector('textarea').focus({preventScroll:true});
@@ -1227,21 +1247,29 @@ function notesShown() {
   return (st.notes || []).filter(n => n.status !== 'rejected' && (st.noteFilter === 'all' || n.kind === st.noteFilter) &&
     (!q || (n.paper_title + n.quote + n.body + n.summary).toLowerCase().includes(q)));
 }
+function noteGroups() {
+  const groups = new Map();
+  for (const n of notesShown()) {
+    if (!groups.has(n.paper_id)) groups.set(n.paper_id, []);
+    groups.get(n.paper_id).push(n);
+  }
+  return groups;
+}
 function paintNotes(root) {
   if (!st.notes) { root.innerHTML = `<div class="pad">${st.notesError ? uiState('error', '阅读笔记没有加载出来', {action:'<button class="btn sm2" data-pa="renotes">重试</button>'}) : uiState('loading', '正在读取阅读笔记…', {lines:4})}</div>`; return }
   if (!st.notes.length) { root.innerHTML = `<div class="pad">${uiState('empty', '还没有阅读笔记', {icon:'pen', hint:'读论文时写下的批注、高亮和重点会按论文汇总在这里。'})}</div>`; return }
   const old = root.querySelector('[data-note-search]'), pos = old && document.activeElement === old ? old.selectionStart : null;
-  const groups = new Map();
-  for (const n of notesShown()) groups.set(n.paper_id, [...groups.get(n.paper_id) || [], n]);
+  const groups = noteGroups();
   root.innerHTML = `<div class="pad plist"><header><h2>阅读笔记</h2><span class="small muted num">${st.notes.length} 条</span><button class="btn sm2" data-pa="export">${ic('download', 14)}导出 Markdown</button></header>
     <div class="pfilter"><input class="field" type="search" data-note-search value="${esc(st.noteQuery)}" placeholder="搜原文或笔记" aria-label="搜索阅读笔记"><div class="kfilter" role="group">${[['all', '全部'], ['comment', '批注'], ['highlight', '高亮'], ['key', '重点']].map(([k, n]) => `<button data-pa="nfilter" data-v="${k}" aria-pressed="${st.noteFilter === k}">${n}</button>`).join('')}</div></div>
     ${[...groups].map(([id, rows]) => `<section><h3>${esc(rows[0].paper_title)}</h3>${rows.map(n => `<button class="nitem${n.kind === 'key' ? ' c-' + CAT[n.category]?.[1] : ''}" data-pa="note" data-id="${id}" data-to="${n.anchor}">${n.quote ? `<span class="nq">${esc(n.quote.slice(0, 300))}</span>` : ''}${n.body || n.summary ? `<span>${esc(n.body || n.summary)}</span>` : ''}<span class="small muted">${n.kind === 'key' ? CAT[n.category]?.[0] + (n.status === 'proposed' ? ' · 待确认' : '') : n.kind === 'comment' ? '批注' : '高亮'}${n.section_no ? ' · §' + esc(n.section_no) : ''} · ${when(n.updated_at)}</span></button>`).join('')}</section>`).join('') || uiState('empty', '没有符合条件的笔记', {compact:true})}</div>`;
   if (pos !== null) { const s = root.querySelector('[data-note-search]'); s.focus(); s.setSelectionRange(pos, pos) }
 }
 function exportNotes() {
-  const groups = new Map();
-  for (const n of notesShown()) groups.set(n.paper_title, [...groups.get(n.paper_title) || [], n]);
-  const text = [...groups].map(([t, rows]) => `# ${t}\n\n` + rows.map(n => (n.quote ? '> ' + n.quote.replace(/\n/g, '\n> ') + '\n\n' : '') + (n.summary ? `**${CAT[n.category]?.[0] || '重点'}** ${n.summary}\n\n` : '') + (n.body ? n.body + '\n\n' : '') + n.replies.map(r => `- ${who(r.author)}：${r.body}\n`).join('') + (n.section_no ? `（§${n.section_no}）\n` : '')).join('\n')).join('\n\n');
+  const groups = noteGroups(), counts = new Map();
+  for (const [{paper_title:t}] of groups.values()) counts.set(t, (counts.get(t) || 0) + 1);
+  const title = n => counts.get(n.paper_title) > 1 ? `${n.paper_title} （${n.paper_id}）` : n.paper_title;
+  const text = [...groups.values()].map(rows => `# ${title(rows[0])}\n\n` + rows.map(n => (n.quote ? '> ' + n.quote.replace(/\n/g, '\n> ') + '\n\n' : '') + (n.summary ? `**${CAT[n.category]?.[0] || '重点'}** ${n.summary}\n\n` : '') + (n.body ? n.body + '\n\n' : '') + n.replies.map(r => `- ${who(r.author)}：${r.body}\n`).join('') + (n.section_no ? `（§${n.section_no}）\n` : '')).join('\n')).join('\n\n');
   const a = Object.assign(document.createElement('a'), {href:URL.createObjectURL(new Blob([text], {type:'text/markdown'})), download:'阅读笔记.md'});
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
@@ -1252,7 +1280,12 @@ const keyOf = b => doc().keys.find(k => k.id === b.dataset.id);
 const ACT = {
   import:importDialog, formulaKey:() => void formulaKey(), relist:() => { st.listError = false; paint(); void readList() }, renotes:() => { st.notesError = false; paint('notes'); void readNotes() },
   open:b => void open(b.dataset.id), reload:() => { st.docs.delete(st.open); paint(); void readDoc(st.open) },
-  list() { keepPlace(); clearTimeout(st.saver); st.open = null; paint(); const g = box(); if (g) g.scrollTop = 0; void readList() },
+  async list() {
+    const now = st, saved = keepPlace();
+    st.open = null; paint(); const g = box(); if (g) g.scrollTop = 0;
+    await saved;
+    if (now === st && !st.open) void readList();
+  },
   filter:b => { st.filter = b.dataset.v; paintList() }, nfilter:b => { st.noteFilter = b.dataset.v; paint('notes') },
   side:() => setView('side', !view.side), zh:() => setView('zh', !view.zh), hl:() => setView('hl', !view.hl), tab:b => setView('tab', b.dataset.v),
   keys:() => { const on = view.side && view.tab === 'keys'; view.tab = 'keys'; setView('side', !on) },
@@ -1279,9 +1312,9 @@ const ACT = {
   learn(b) { const x = doc().blocks[doc().order.get(b.dataset.b)]; void toLearning([{anchor:x.anchor, quote:x.text}]) },
   learnAll() { const k = doc().keys.filter(x => x.status === 'accepted'); k.length ? void toLearning(k.map(x => ({anchor:x.anchor, quote:x.quote, note:CAT[x.category][0] + '：' + x.summary}))) : toast('还没有已采用的重点') },
   focus(b) { const m = doc().marks.find(x => x.id === b.dataset.id), el = roots.paper.querySelector('#pcm-' + b.dataset.id); m && jump(m.anchor); if (el) { el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash') } },
-  edit(b) { st.edit = b.dataset.id; st.reply = null; paint(); roots.paper.querySelector(`[data-pform][data-id="${b.dataset.id}"] textarea`)?.focus({preventScroll:true}) },
+  edit(b) { if (st.edit !== b.dataset.id) st.editVersion = doc().marks.find(m => m.id === b.dataset.id).version; st.edit = b.dataset.id; st.reply = null; paint(); roots.paper.querySelector(`[data-pform][data-id="${b.dataset.id}"] textarea`)?.focus({preventScroll:true}) },
   reply(b) { st.reply = b.dataset.id; paint(); roots.paper.querySelector('[data-pform="reply"] input')?.focus({preventScroll:true}) },
-  cancel() { st.edit = st.reply = null; paint() },
+  cancel() { if (st.edit?.anchor) discardDraft(doc(), st.edit); st.edit = st.reply = null; paint() },
   unmark:b => void dropMark(b.dataset.id), accept:b => void editMark(b.dataset.id, {status:'accepted'}), reject:b => void editMark(b.dataset.id, {status:'rejected'}),
   acceptAll:() => void change(async d => { for (const k of d.keys.filter(x => x.status === 'proposed')) swap(d, await send('PATCH', `/${d.data.paper.id}/marks/${k.id}`, {version:k.version, status:'accepted'})) }),
   verify:b => void toClaims([doc().marks.find(m => m.id === b.dataset.id)]), verifyAll:() => void toClaims(doc().keys.filter(k => k.category === 'claim' && k.status === 'accepted')),
@@ -1302,6 +1335,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && st.edit && roots.paper?.contains(e.target)) { e.stopPropagation(); ACT.cancel() }
 });
 document.addEventListener('input', e => {
+  if (e.target.matches?.('[data-pform="new"] textarea') && roots.paper?.contains(e.target)) st.edit.body = e.target.value;
   if (e.target.matches?.('[data-paper-search]')) { st.query = e.target.value; if (!e.isComposing) paintList() }
   if (e.target.matches?.('[data-note-search]')) { st.noteQuery = e.target.value; if (!e.isComposing) paint('notes') }
 });
@@ -1322,13 +1356,21 @@ document.addEventListener('submit', async e => {
   const kind = f.dataset.pform, id = f.dataset.id, value = f.querySelector('textarea,input').value.trim(), submit = f.querySelector('button:not([type])');
   if (!value) return f.querySelector('textarea,input').focus();
   submit.disabled = true;
-  const {body, ...part} = kind === 'new' ? st.edit : {}, before = [st.edit, st.reply];
-  st.edit = st.reply = null;
-  const ok = kind === 'new' ? await addMark({...part, kind:'comment', body:value}) :
-    kind === 'edit' ? await editMark(id, {body:value}) :
-    kind === 'key' ? await editMark(id, {summary:value, category:f.elements.category.value}) :
-    await change(async d => swap(d, await send('POST', `/${d.data.paper.id}/marks/${id}/replies`, {body:value})));
-  if (!ok) { [st.edit, st.reply] = before; submit.disabled = false }
+  const editing = st.edit, replying = st.reply;
+  // On conflict the refreshed reader needs the still-open form to restore the local text.
+  const ok = await change(async d => {
+    if (kind === 'reply') {
+      swap(d, await send('POST', `/${d.data.paper.id}/marks/${id}/replies`, {body:value}));
+      if (doc() === d && st.reply === replying) st.reply = null;
+      return;
+    }
+    if (kind === 'new') {
+      await writeMark(d, null, {...editing, kind:'comment', body:value});
+      discardDraft(d, editing);
+    } else await writeMark(d, id, kind === 'edit' ? {body:value} : {summary:value, category:f.elements.category.value});
+    if (doc() === d && st.edit === editing) st.edit = null;
+  });
+  if (!ok) submit.disabled = false;
 });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && visible('paper') && !st.open) void readList() });
 return {mount, open};

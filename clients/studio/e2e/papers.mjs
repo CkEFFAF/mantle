@@ -43,7 +43,7 @@ try {
   const page = await browser.newPage({ offline: true, serviceWorkers: 'block', viewport: { width: 1600, height: 1000 } })
   page.setDefaultTimeout(6500)
   const errors = [], sent = []
-  let down = false, keyed = false
+  let down = false, keyed = false, firstPage = true
   page.on('pageerror', e => errors.push(e.message))
   // A browser add-on that puts its own button over any selection.
   await page.addInitScript(() => document.addEventListener('mouseup', () => {
@@ -75,15 +75,25 @@ try {
     if (r.method() !== 'GET') sent.push([r.method(), rest, body])
     if (rest === '') return route.fulfill({ json: papers.map(row) })
     if (rest === '/formula-key') { if (r.method() === 'PUT') { if (body.key === 'bad') return route.fulfill({ status: 422, json: {} }); keyed = !!body.key } return route.fulfill({ json: { configured: keyed } }) }
-    if (rest === '/notes') return route.fulfill({ json: [] })
+    if (rest === '/notes') return route.fulfill({ json: [2, 3].map(n => mark(n + 40, 'comment',
+      { paper_id: id(n), paper_title: '同名论文', body: '来自论文' + n })) })
     if (!rest.startsWith('/' + id(2))) return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } })
     const sub = rest.slice(37)
     if (sub === '') return route.fulfill({ json: { paper: papers[0], headings: [blocks[0]], artifacts: [blocks[2]], blocks: 4,
       text_chars: 60, reading: { last_anchor: '', progress: 0, updated_at: null }, translated: 1, translatable: 2 } })
+    if (sub === '/blocks' && firstPage) { firstPage = false; return route.fulfill({ status: 503, json: {} }) }
     if (sub === '/blocks') return route.fulfill({ json: { structure_version: 1, items: blocks, next: null } })
     if (sub === '/marks' && r.method() === 'GET') return route.fulfill({ json: marks })
     if (sub === '/marks') { marks.push(mark(21, 'comment', body)); return route.fulfill({ status: 201, json: marks.at(-1) }) }
     if (sub === '/marks/' + id(20)) { Object.assign(marks[0], body, { version: 2 }); return route.fulfill({ json: marks[0] }) }
+    if (sub === '/marks/' + id(21)) {
+      if (body.version === 1) {
+        Object.assign(marks[1], { version: 2, body: '其他窗口的内容' })
+        return route.fulfill({ status: 409, json: {} })
+      }
+      Object.assign(marks[1], body, { version: 3 })
+      return route.fulfill({ json: marks[1] })
+    }
     if (sub.startsWith('/media/')) return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="40"/>' })
     if (sub === '/ask') {
       const m = say('user', `关于《Small Paper》 ${body.anchor}「${body.quote}」：${body.question}`)
@@ -131,6 +141,8 @@ try {
   assert.equal(await root.locator('.prow').count(), 1)
   await root.locator('.prow').click()
 
+  await root.locator('[data-pa=reload]').click()
+
   // The body: text stays text, formulas render under the strict CSP, translations sit below.
   await root.locator('.katex').first().waitFor()
   assert.equal(await root.locator('img[src="x"]').count(), 0)
@@ -147,9 +159,24 @@ try {
   await root.locator('#p-eq-1').hover()
   await root.locator('#p-eq-1 [data-pa="comment"]').click()
   await root.locator('[data-pform="new"] textarea').fill('核对量纲 ' + evil)
+  const comment = anchor => root.locator('[data-pa=comment][data-b="' + anchor + '"]').first().evaluate(b => b.click())
+  await comment('s-1.p2')
+  assert.equal(await root.locator('[data-pform=new] textarea').inputValue(), '')
+  await comment('eq-1')
+  assert.equal(await root.locator('[data-pform=new] textarea').inputValue(), '核对量纲 ' + evil)
   await root.locator('[data-pform="new"] .primary').click()
   await root.locator('.cmc').getByText('核对量纲').waitFor()
   assert.equal(sent.find(x => x[1].endsWith('/marks'))[2].anchor, 'eq-1')
+
+  await root.locator('.cmc [data-pa=edit]').evaluate(b => b.click())
+  const edit = root.locator('[data-pform=edit]')
+  await edit.locator('textarea').fill('本地修订')
+  await edit.locator('.primary').click()
+  await edit.locator('.cmt').getByText('其他窗口的内容').waitFor()
+  assert.equal(await edit.locator('textarea').inputValue(), '本地修订')
+  await edit.locator('.primary').click()
+  await root.locator('.cmt').getByText('本地修订').waitFor()
+  assert.deepEqual(sent.filter(x => x[1].endsWith('/marks/' + id(21))).map(x => x[2].version), [1, 2])
 
   // The highlight says what kind of point it is, and so do the outline and the summary on top.
   assert.equal(await root.locator('.en mark[data-label]').first().getAttribute('data-label'), '方法')
@@ -250,6 +277,7 @@ try {
   await root.getByText('我们最小化').waitFor()
   down = false
   // After a reload the thread is still there.
+  blocks.push(...Array.from({ length: 32 }, (_, i) => block(i + 4, 'para', 'long-' + i, 'More text.')))
   await page.reload()
   await root.locator('.prow').first().click()
   await root.locator('.katex').first().waitFor()
@@ -257,6 +285,22 @@ try {
   await chat.locator('.pca').nth(1).waitFor()
   assert.deepEqual(await chat.locator('.pcme p').allTextContents(), ['为什么', '还有呢'])
   assert.equal(await chat.locator('.pcme .pcq').count(), 2)
+  // Returning immediately still sends the last anchor without waiting for the idle timer.
+  await root.locator('#p-long-12').waitFor()
+  const reading = page.waitForRequest(r => r.url().endsWith('/reading-state') && r.postDataJSON().last_anchor?.startsWith('long-'))
+  await root.evaluate(el => {
+    const scroller = el.closest('.gbody')
+    scroller.scrollTop += el.querySelector('#p-long-12').getBoundingClientRect().top - scroller.getBoundingClientRect().top - 60
+    scroller.dispatchEvent(new Event('scroll'))
+    el.querySelector('[data-pa=list]').click()
+  })
+  assert.ok((await reading).postDataJSON().progress > 0)
+  await page.locator('[data-act=actTab][data-pid=notes]').click()
+  const download = page.waitForEvent('download')
+  await page.locator('[data-pa=export]').click()
+  const text = readFileSync(await (await download).path(), 'utf8')
+  assert.deepEqual(text.match(/^# .+$/gm), [2, 3].map(n => '# 同名论文 （' + id(n) + '）'))
+  for (const n of [2, 3]) assert.ok(text.includes(id(n) + '）\n\n> We minimise\n\n来自论文' + n))
   assert.equal(await page.evaluate(() => window.hacked), undefined)
   assert.deepEqual(errors, [])
   console.log('Paper reader browser checks passed')

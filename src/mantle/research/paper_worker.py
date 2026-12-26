@@ -28,9 +28,11 @@ Image.MAX_IMAGE_PIXELS = 80_000_000
 
 
 def _limits() -> None:
+    if sys.platform == "win32":  # Windows development machines have no rlimits.
+        return
     try:
         import resource
-    except ImportError:  # Windows development machines have no rlimits.
+    except ImportError:
         return
     for kind, value in (
         (resource.RLIMIT_AS, 2_000_000_000),

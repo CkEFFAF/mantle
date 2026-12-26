@@ -40,7 +40,6 @@ def _line(found: Experiment) -> str:
 
 type Goal = Literal["min", "max"]
 MAX_COMPARED = 8
-MAX_SCANNED = 200
 _LOWER_IS_BETTER = re.compile(
     r"(loss|err|error|wer|cer|perplexity|ppl|mse|mae|rmse|nll|distance|dist|latency|time|fid)"
     r"(?![a-z])",
@@ -216,13 +215,13 @@ def build_experiment_tools(experiments: ExperimentStore, *, analysis: bool = Fal
         limit = args.get("limit")
         shown = limit if isinstance(limit, int) else 5
         scanned: list[tuple[float, int, Experiment, MetricKey]] = []
-        seen, cursor = 0, None
-        while seen < MAX_SCANNED:
+        seen, matched, cursor = 0, 0, None
+        while True:
             page = await experiments.page(
                 call.tenant,
                 project=project,
                 status=status,
-                limit=min(100, MAX_SCANNED - seen),
+                limit=100,
                 cursor=cursor,
             )
             stats = await experiments.metric_stats(
@@ -233,20 +232,25 @@ def build_experiment_tools(experiments: ExperimentStore, *, analysis: bool = Fal
                 if key is not None:
                     value, step = best_of(key, goal)
                     scanned.append((value, step, found, key))
+            matched += len(stats)
+            # Keep only the best requested rows between pages, even on large projects.
+            scanned.sort(
+                key=lambda item: (item[0] if goal == "min" else -item[0], item[2].created_at)
+            )
+            del scanned[shown:]
             seen += len(page.items)
             cursor = page.next_cursor
             if cursor is None:
                 break
         if not scanned:
             return ToolResult(f"No experiment among the {seen} checked has logged {metric}.")
-        scanned.sort(key=lambda item: (item[0] if goal == "min" else -item[0], item[2].created_at))
         lines = [
             f"Top experiments by {_cell(metric)} ({goal}), best over every logged point; "
-            f"{len(scanned)} of {seen} checked have this metric.",
+            f"{matched} of {seen} checked have this metric.",
             "| rank | experiment | status | best | last | id |",
             "| --- | --- | --- | --- | --- | --- |",
         ]
-        for rank, (value, step, found, key) in enumerate(scanned[:shown], 1):
+        for rank, (value, step, found, key) in enumerate(scanned, 1):
             lines.append(
                 f"| {rank} | {_cell(found.project)}/{_cell(found.name)} | {found.status} | "
                 f"{_number(value)} @ {step} | {_number(key.last_value)} @ {key.last_step} | "

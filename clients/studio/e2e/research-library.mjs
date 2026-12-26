@@ -43,6 +43,7 @@ const setup = `
         if (url.pathname==='/v1/research/findings') return [fixture.invalid?{...finding,scope_id:other}:finding]
         if (url.pathname==='/v1/research/claims') return [{...claim}]
       }
+      if (path==='/v1/library/'+id(39)) return {id:id(39),version:4,name:'提交约定.md'}
       const entries = [12,13,14].map(n=>({id:id(n),name:n===12?'光谱文献':n===13?'手册测试':'private-doc',
         scope_id:n===14?other:hub,format:n===12?'richtext':'markdown'}))
       if (url.pathname==='/v1/documents' && url.searchParams.get('scope_id')===hub) return {items:entries}
@@ -57,7 +58,7 @@ const setup = `
     async post(path,body) {
       if (path!=='/v1/research/lookup') {
         fixture.writes.push({method:'POST',path,body})
-        if (path==='/v1/documents') return {id:id(40),name:body.name+'.md',seq:0}
+        if (path==='/v1/documents') return {id:id(40),name:body.name+'.md',seq:0,library_item_id:id(39)}
         if (path==='/v1/research/docs') {
           if (fixture.writes.length===2) throw {status:500}
           fixture.made = {id:id(41),scope_id:body.scope,version:1,code:'D-01',entry_id:body.entry_id,kind:body.kind,summary:body.summary}
@@ -80,6 +81,7 @@ const setup = `
       return {scope:fixture.invalidLinks?other:hub,operation:'research.backlinks',items}
     },
     async patch(path,body) {
+      if (path==='/v1/library/'+id(39)) { fixture.writes.push({method:'PATCH',path,body}); return {...body,version:5} }
       if (path.includes('/findings/')) { Object.assign(finding,body,{version:finding.version+1}); return {...finding} }
       fixture.updates.push({path,body})
       if (fixture.updates.length===1) {
@@ -216,17 +218,21 @@ try {
   assert.equal(await panel.locator('.xnav').isVisible(),false)
   await panel.locator('[data-kb=new][data-id=manual]').click()
   await dialog.locator('[data-make=claim]').click()
+  await page.locator('dialog.kbd:not([open])').waitFor({state:'detached'})
   await dialog.locator('[name=statement]').waitFor()
   await dialog.locator('[data-make=manual]').click()
+  await page.locator('dialog.kbd:not([open])').waitFor({state:'detached'})
   await dialog.locator('[name=name]').fill('提交约定')
   await dialog.locator('textarea').fill('先查显存')
   await dialog.getByRole('button',{name:'保存'}).click()
   await dialog.getByText('没有确认保存，请重试。').waitFor()
+  await dialog.locator('[name=name]').fill('更新约定')
   await dialog.locator('textarea').fill('先查显存。')
   await dialog.getByRole('button',{name:'保存'}).click()
   await dialog.waitFor({state:'detached'})
-  assert.deepEqual(await page.evaluate(()=>fixture.writes.map(w=>[w.method,w.path.split('/').at(-1),w.body.text ?? w.body.kind])),
-    [['POST','documents','先查显存'],['POST','docs','manual'],['PUT','text','先查显存。'],['POST','docs','manual']])
+  assert.deepEqual(await page.evaluate(()=>fixture.writes.map(w=>[w.method,w.path.split('/').at(-1),w.body.text ?? w.body.name ?? w.body.kind])),
+    [['POST','documents','先查显存'],['POST','docs','manual'],['PATCH','00000027-0000-4000-8000-000000000000','更新约定.md'],['PUT','text','先查显存。'],['POST','docs','manual']])
+  assert.deepEqual(await page.evaluate(()=>fixture.writes[2].body), {version:4,name:'更新约定.md'})
   await panel.locator('.kbi').waitFor()
 
   // A Bot's draft waits in the library; it is read as a page and kept or dropped here.
