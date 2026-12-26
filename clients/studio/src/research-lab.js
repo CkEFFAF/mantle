@@ -217,11 +217,18 @@ function boardLab(ctx, charts) {
   const lvClass = n => 'lv' + (n < 0 ? 'm' + -n : n ? 'p' + n : '0');
   const step = r => !r ? '<span class="muted">—</span>' : `<span class="lvc ${lvClass(r.lv)}" title="${lvName(r.lv)} · ${pct(r)} · ${why(r)}">${arrow(r.lv ? r.d : 0)}${gap(r)}</span>`;
 
+  // 两边都验证过的轮次，去掉开头 40% 的爬升段：同轮平均比只看一轮稳，跑了多久也不影响（和服务端 noise.same_step 一样）。
+  function shared(a, b, main) {
+    if (a.kind !== 'run' || b.kind !== 'run' || a.key === b.key) return null;
+    const have = new Set(line(b, main).map(p => p[0])), all = line(a, main).map(p => p[0]).filter(n => have.has(n)), late = all.filter(n => n >= all[0] + .4 * (all.at(-1) - all[0]));
+    return !all.length ? null : late.length >= 3 ? late : all.at(-1);
+  }
   // 两边各是谁、各看哪一轮，以及逐项的差。涨跌图、曲线、明细表都用它。
   function versus(s, all) {
     const a = all.get(s.a.key), b = all.get(s.b.key), runs = [a, b].filter(r => r.kind === 'run'), main = primary(runs.length ? runs : [a, b]);
     const near = (src, n) => { const c = line(src, main); return c.length ? c.reduce((x, y) => Math.abs(y[0] - n) < Math.abs(x[0] - n) ? y : x)[0] : null };
-    const sa = stepOf(a, s.a.at, main), sb = s.b.at === 'same' ? Array.isArray(sa) ? [...new Set(sa.map(n => near(b, n)))] : near(b, sa) : stepOf(b, s.b.at, main), rows = [], seen = new Set(), n = [sa, sb].map(v => Array.isArray(v) ? v.length : 1);
+    const both = s.a.at === 'shared' || s.b.at === 'shared' ? shared(a, b, main) : null, of = (src, x) => x.at !== 'shared' ? stepOf(src, x.at, main) : both ?? stepOf(src, 'best', main);
+    const sa = of(a, s.a), sb = s.b.at === 'same' ? Array.isArray(sa) ? [...new Set(sa.map(n => near(b, n)))] : near(b, sa) : of(b, s.b), rows = [], seen = new Set(), n = [sa, sb].map(v => Array.isArray(v) ? v.length : 1);
     for (const k of new Set([...keysOf(a), ...keysOf(b)])) {
       if (seen.has(plain(k)) || k === 'epoch') continue;
       const x = valueAt(a, k, sa), y = valueAt(b, k, sb);
@@ -239,12 +246,12 @@ function boardLab(ctx, charts) {
   }
 
   function side(s, name, all, c) {
-    const now = s[name], src = all.get(now.key), run = src.kind === 'run', main = c.main, steps = run ? line(src, main).map(p => p[0]).reverse() : [], fixed = s.mode === 'page' && name === 'a';
+    const now = s[name], src = all.get(now.key), run = src.kind === 'run', main = c.main, steps = run ? line(src, main).map(p => p[0]).reverse() : [], both = shared(all.get(s.a.key), all.get(s.b.key), main);
     const label = r => r.key === s.a.key && name === 'b' ? `${r.label}（自己）` : r.run_id && r.variant_id && r.variant_id === c.a.parent_id && name === 'b' ? `${r.label}（上一版）` : r.label;
     const pick = [['运行', 'run'], ['基线', 'baseline']].map(([title, kind]) => { const rows = [...all.values()].filter(r => r.kind === kind); return rows.length ? `<optgroup label="${title}">${rows.map(r => `<option value="${esc(r.key)}" ${r.key === now.key ? 'selected' : ''}>${esc(label(r))}</option>`).join('')}</optgroup>` : '' }).join('');
     const opt = (v, t) => `<option value="${v}" ${String(v) === now.at ? 'selected' : ''}>${t}</option>`;
-    const at = run ? `<select class="field" data-lab-at="${name}" aria-label="${name.toUpperCase()} 看哪一轮">${opt('best', `最佳（${when(src, stepOf(src, 'best', main))}）`)}${opt('last', `最新（${when(src, stepOf(src, 'last', main))}）`)}${steps.length > 1 ? opt('mean', `最近几次平均（${when(src, stepOf(src, 'mean', main))}）`) : ''}${name === 'b' && c.a.kind === 'run' ? opt('same', '和 A 同一轮') : ''}${steps.map(n => opt(n, `${when(src, n)} · ${fine(valueAt(src, main, n))}`)).join('')}</select>` : `<span class="small muted">${src?.step != null ? '第 ' + src.step + ' 轮' : '登记值'}</span>`;
-    return `<div class="labside" style="--c:var(--s${name === 'a' ? 1 : 2})"><b>${s.mode !== 'page' ? name.toUpperCase() : fixed ? '这次' : '对比'}</b>${fixed ? `<span class="labme">${esc(src.label)}</span>` : `<select class="field" data-lab-of="${name}" aria-label="${name.toUpperCase()} 是哪一个">${pick}</select>`}${at}</div>`;
+    const at = run ? `<select class="field" data-lab-at="${name}" aria-label="${name.toUpperCase()} 看哪一轮">${both ? opt('shared', `同轮平均（${when(src, both)}）`) : ''}${opt('best', `最佳（${when(src, stepOf(src, 'best', main))}）`)}${opt('last', `最新（${when(src, stepOf(src, 'last', main))}）`)}${steps.length > 1 ? opt('mean', `最近几次平均（${when(src, stepOf(src, 'mean', main))}）`) : ''}${name === 'b' && c.a.kind === 'run' ? opt('same', '和 A 同一轮') : ''}${steps.map(n => opt(n, `${when(src, n)} · ${fine(valueAt(src, main, n))}`)).join('')}</select>` : `<span class="small muted">${src?.step != null ? '第 ' + src.step + ' 轮' : '登记值'}</span>`;
+    return `<div class="labside" style="--c:var(--s${name === 'a' ? 1 : 2})"><b>${name.toUpperCase()}</b><select class="field" data-lab-of="${name}" aria-label="${name.toUpperCase()} 是哪一个">${pick}</select>${at}</div>`;
   }
 
   // 一句话结论和一条分级条：各级有几项，点一级只看这一级。
@@ -273,7 +280,7 @@ function boardLab(ctx, charts) {
     const shown = c.rows.filter(r => matches(s, r.k) && (s.lv == null || r.lv === s.lv));
     const row = r => `<tr data-lab-focus="${esc(r.k)}" class="${r.k === c.focus?.k ? 'sel' : ''}" tabindex="0"><th title="${esc(r.k)}">${esc(nice(r.k))}</th><td class="num r">${fine(r.x)}</td><td class="num r">${fine(r.y)}</td><td class="r">${step(r.lv === null ? null : r)}</td><td class="num r muted">${r.lv === null ? '' : pct(r)}</td><td class="num r muted">${r.unit ? '±' + fine(Number(r.unit.toPrecision(2))) : '—'}</td><td class="num r">${force(r)}</td></tr>`;
     const list = s.by === 'gap' ? [['按倍数从大到小', [...shown].sort((p, q) => (q.force ?? -1) - (p.force ?? -1))]] : groups(shown.map(r => r.k), c.main).map(([n, ks]) => [n, ks.map(k => shown.find(r => r.k === k))]);
-    return `<div class="labtable scroll"><table class="ptab"><thead><tr><th>指标</th><th class="r">${s.mode === 'page' ? '这次' : 'A'}<small>${esc(s.names[2])}</small></th><th class="r">${s.mode === 'page' ? '对比' : 'B'}<small>${esc(s.names[3])}</small></th><th class="r">变化</th><th class="r">幅度</th><th class="r" title="这个指标相邻两次验证平时差多少">平时波动</th><th class="r" title="变化是平时波动的几倍，颜色按它分级">倍数</th></tr></thead>${list.map(([n, rs]) => `<tbody><tr class="labhead"><th colspan="7">${esc(n)}</th></tr>${rs.map(row).join('')}</tbody>`).join('') || '<tbody><tr><td colspan="7" class="muted">没有符合的指标</td></tr></tbody>'}</table></div>`;
+    return `<div class="labtable scroll"><table class="ptab"><thead><tr><th>指标</th><th class="r">A<small>${esc(s.names[2])}</small></th><th class="r">B<small>${esc(s.names[3])}</small></th><th class="r">变化</th><th class="r">幅度</th><th class="r" title="这个指标相邻两次验证平时差多少">平时波动</th><th class="r" title="变化是平时波动的几倍，颜色按它分级">倍数</th></tr></thead>${list.map(([n, rs]) => `<tbody><tr class="labhead"><th colspan="7">${esc(n)}</th></tr>${rs.map(row).join('')}</tbody>`).join('') || '<tbody><tr><td colspan="7" class="muted">没有符合的指标</td></tr></tbody>'}</table></div>`;
   }
   // 两边在一张图上：蓝是这次（A），橙是对比（B），圆点是选中的那一轮。同一次运行只画一条线、两个点。
   const pairLines = (c, k) => c.a.key === c.b.key ? [{ label: c.a.label, colour: 'var(--s1)', points: line(c.a, k), mark: c.sa, mark2: c.sb }] :
@@ -281,19 +288,19 @@ function boardLab(ctx, charts) {
   const pairLegend = c => charts.legend(c.a.key === c.b.key ? [] : [{ label: c.a.label, colour: 'var(--s1)' }, { label: c.b.label, colour: 'var(--s2)', ...(c.b.kind === 'run' ? {} : { level: 0 }) }]);
   function close(s, c, px) {
     const r = c.focus;
-    return !r ? '' : `<figure class="labfocus" data-fig="${esc(nice(r.k))}"><figcaption><b title="${esc(r.k)}">${esc(nice(r.k))}</b>${step(r.lv === null ? null : r)}</figcaption><p class="labft"><span>${s.mode === 'page' ? '这次' : 'A'} <b class="num">${fine(r.x)}</b> <small>${esc(s.names[2])}</small></span><span>${s.mode === 'page' ? '对比' : 'B'} <b class="num">${fine(r.y)}</b> <small>${esc(s.names[3])}</small></span>${r.lv === null ? '' : `<span>幅度 <b class="num">${pct(r)}</b></span><span>${esc(why(r))}</span>`}</p>${pairLegend(c)}${charts.plot(pairLines(c, r.k), { x: '步数', px, tall: 220, late: !s.early, name: nice(r.k) })}</figure>`;
+    return !r ? '' : `<figure class="labfocus" data-fig="${esc(nice(r.k))}"><figcaption><b title="${esc(r.k)}">${esc(nice(r.k))}</b>${step(r.lv === null ? null : r)}</figcaption><p class="labft"><span>A <b class="num">${fine(r.x)}</b> <small>${esc(s.names[2])}</small></span><span>B <b class="num">${fine(r.y)}</b> <small>${esc(s.names[3])}</small></span>${r.lv === null ? '' : `<span>幅度 <b class="num">${pct(r)}</b></span><span>${esc(why(r))}</span>`}</p>${pairLegend(c)}${charts.plot(pairLines(c, r.k), { x: '步数', px, tall: 220, late: !s.early, name: nice(r.k) })}</figure>`;
   }
   function curves(s, c) {
     const wide = Math.max(1, Math.min(4, Math.floor((s.room + 14) / 262))), px = (s.room - 14 * (wide - 1)) / wide - 26, by = new Map(c.rows.map(r => [r.k, r]));
     return pairLegend(c) + groups(c.rows.filter(r => matches(s, r.k) && (s.lv == null || r.lv === s.lv)).map(r => r.k), c.main).map(([name, ks]) => `<section class="labgrp"><h4>${esc(name)}<small class="muted">${ks.length} 项</small></h4><div class="labgrid" style="--n:${wide}">${ks.map(k => `<figure data-fig="${esc(nice(k))}" title="${esc(k)}"><figcaption><b>${esc(nice(k))}</b>${step(by.get(k).lv === null ? null : by.get(k))}</figcaption>${charts.plot(pairLines(c, k), { x: '步数', px, tall: 160, late: !s.early, name: nice(k) })}</figure>`).join('')}</div></section>`).join('');
   }
   const VIEWS = [['map', '涨跌图', 'grid'], ['lines', '曲线', 'chart'], ['table', '明细表', 'table']];
-  function views(s, c, more = []) {
-    const view = s.view || 'map', tools = view !== 'setup', room = s.room > 860 ? s.room * .38 - 30 : s.room - 26;
-    const body = view === 'lines' ? curves(s, c) : view === 'map' || view === 'table' ? `<div class="labduel">${view === 'map' ? `<div class="labmapbox">${map(s, c)}</div>` : detail(s, c)}${close(s, c, room)}</div>` : '';
-    return `<div class="labbar labviews"><div class="seg2" role="group" aria-label="怎么看">${[...VIEWS, ...more].map(([k, l]) => `<button type="button" aria-pressed="${view === k}" data-lab-view="${k}">${l}</button>`).join('')}</div><span class="bdgap"></span>${!tools ? '' : `<input class="field" type="search" data-lab-q placeholder="筛选指标" aria-label="筛选指标" value="${esc(s.q)}">${view === 'table' ? `<button type="button" class="btn sm2" data-lab-by="${s.by === 'gap' ? 'set' : 'gap'}">${s.by === 'gap' ? '按组排' : '按倍数排'}</button><button type="button" class="btn sm2" data-lab-copy>${ic('copy', 14)}复制</button>` : `<button type="button" class="btn sm2" data-lab-early aria-pressed="${!!s.early}" title="前四分之一轮次变化很大，会把后段压平">${s.early ? '放大后段' : '从头看'}</button>`}<button type="button" class="btn sm2" data-lab-png ${c.rows.length ? '' : 'disabled'}>${ic('download', 14)}导出图片</button>${s.mode === 'page' ? `<button type="button" class="btn sm2" data-lab-open="pair" data-a="${esc(s.a.key)}" data-b="${esc(s.b.key)}">大窗口</button>` : ''}`}</div>${s.lv == null || !tools ? '' : `<p class="small muted">只看「${lvName(s.lv)}」的指标 <button type="button" class="link" data-lab-lv="${s.lv}">看全部</button></p>`}${body}`;
+  function views(s, c) {
+    const view = s.view || 'map', room = s.room > 860 ? s.room * .38 - 30 : s.room - 26;
+    const body = view === 'lines' ? curves(s, c) : `<div class="labduel">${view === 'map' ? `<div class="labmapbox">${map(s, c)}</div>` : detail(s, c)}${close(s, c, room)}</div>`;
+    return `<div class="labbar labviews"><div class="seg2" role="group" aria-label="怎么看">${VIEWS.map(([k, l]) => `<button type="button" aria-pressed="${view === k}" data-lab-view="${k}">${l}</button>`).join('')}</div><span class="bdgap"></span><input class="field" type="search" data-lab-q placeholder="筛选指标" aria-label="筛选指标" value="${esc(s.q)}">${view === 'table' ? `<button type="button" class="btn sm2" data-lab-by="${s.by === 'gap' ? 'set' : 'gap'}">${s.by === 'gap' ? '按组排' : '按倍数排'}</button><button type="button" class="btn sm2" data-lab-copy>${ic('copy', 14)}复制</button>` : `<button type="button" class="btn sm2" data-lab-early aria-pressed="${!!s.early}" title="前四分之一轮次变化很大，会把后段压平">${s.early ? '放大后段' : '从头看'}</button>`}<button type="button" class="btn sm2" data-lab-png ${c.rows.length ? '' : 'disabled'}>${ic('download', 14)}导出图片</button></div>${s.lv == null ? '' : `<p class="small muted">只看「${lvName(s.lv)}」的指标 <button type="button" class="link" data-lab-lv="${s.lv}">看全部</button></p>`}${body}`;
   }
-  const bar = (s, all, c) => { const apart = c.a.key !== c.b.key && c.a.kind === c.b.kind && c.sa != null && c.sb != null && String(c.sa) !== String(c.sb); return `<div class="labvs">${side(s, 'a', all, c)}${s.mode === 'page' ? '' : '<button type="button" class="iconbtn" data-lab-swap aria-label="交换 A 和 B" title="交换">⇄</button>'}${side(s, 'b', all, c)}</div>${apart ? `<p class="labapart small muted">两边不是同一轮（${esc(when(c.a, c.sa))}，${esc(when(c.b, c.sb))}）<button type="button" class="link" data-lab-same>改看同一轮</button></p>` : ''}` };
+  const bar = (s, all, c) => { const apart = c.a.key !== c.b.key && c.a.kind === c.b.kind && c.sa != null && c.sb != null && String(c.sa) !== String(c.sb); return `<div class="labvs">${side(s, 'a', all, c)}<button type="button" class="iconbtn" data-lab-swap aria-label="交换 A 和 B" title="交换">⇄</button>${side(s, 'b', all, c)}</div>${apart ? `<p class="labapart small muted">两边不是同一轮（${esc(when(c.a, c.sa))}，${esc(when(c.b, c.sb))}）<button type="button" class="link" data-lab-same>改看同一轮</button></p>` : ''}` };
   function duel(s, all) {
     if (!all.size) return empty(s);
     defaults(s, all);
@@ -368,7 +375,7 @@ function boardLab(ctx, charts) {
     host.addEventListener('change', e => {
       const d = e.target.dataset;
       if ('labMain' in d) return void setMain(e.target.value);
-      if (d.labOf) s[d.labOf] = { key: e.target.value, at: 'best' }; else if (d.labAt) s[d.labAt].at = e.target.value; else return;
+      if (d.labOf) s[d.labOf] = { key: e.target.value, at: 'best' }; else if (d.labAt) { const at = e.target.value; if (at === 'shared') s.a.at = s.b.at = at; else { for (const x of [s.a, s.b]) if (x.at === 'shared') x.at = 'best'; s[d.labAt].at = at } } else return;
       if (d.labOf === 'b' && s.b.key === s.a.key && s.a.at === 'best') s.a.at = 'last';
       for (const side of [s.a, s.b]) if (side) side.auto = false;
       s.a.set = true; s.lv = null;
@@ -385,7 +392,7 @@ function boardLab(ctx, charts) {
       else if (d.labLv) s.lv = s.lv === +d.labLv ? null : +d.labLv;
       else if (d.rpRun) { s.run = d.rpRun; s.b = null }
       else if (d.labBy) s.by = d.labBy;
-      else if (d.labFocus) s.focus = d.labFocus;
+      else if (d.labFocus) { s.focus = d.labFocus; if (s.mode === 'page') queueMicrotask(() => host.querySelector('[data-rp-curve]')?.nextElementSibling?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })) }
       else if ('labSame' in d) { const all = sources(), a = all.get(s.a.key), b = all.get(s.b.key), main = primary([a, b].filter(x => x.kind === 'run')), have = new Set(line(b, main).map(p => p[0])), both = line(a, main).map(p => p[0]).filter(n => have.has(n)); if (!both.length) return toast('两边没有共同的轮次'); s.a.at = s.b.at = String(both.at(-1)); s.a.set = true; s.a.auto = s.b.auto = false }
       else if ('labPng' in d) return void png(s, host);
       else if ('labCopy' in d) return void navigator.clipboard.writeText(sheetText(s)).then(() => toast('已复制表格'), () => toast('浏览器不允许复制'));
@@ -406,9 +413,9 @@ function boardLab(ctx, charts) {
   }
 
   // 自己的窗口：从基线、实验档案和队列打开。
-  function open({ mode = 'all', a, b, on, title } = {}) {
+  function open({ mode = 'all', a, b, on, title, at = 'best' } = {}) {
     const id = 'lab' + ++serial, box = Object.assign(document.createElement('section'), { className: 'bdwin labwin', id, tabIndex: -1 });
-    const s = { mode, q: '', big: false, a: a && { key: a, at: 'best' }, b: b && { key: b, at: 'best' }, on: on && new Set(on), picked: !!on };
+    const s = { mode, q: '', big: false, a: a && { key: a, at }, b: b && { key: b, at }, on: on && new Set(on), picked: !!on };
     const head = () => `${ic('chart', 16)}<b>${esc(title || (s.mode === 'pair' ? '两两对比' : '全部指标'))}</b><div class="seg2">${[['all', '全部指标'], ['pair', '两两对比']].map(([k, l]) => `<button type="button" aria-pressed="${s.mode === k}" data-lab-mode="${k}">${l}</button>`).join('')}</div><span class="bdgap"></span><button type="button" class="iconbtn" data-lab-close aria-label="关闭">${ic('x', 16)}</button>`;
     box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', title || '指标对比');
     box.innerHTML = `<header tabindex="0" title="按住拖动">${head()}</header><div class="labbody scroll"><div class="lab"></div></div>`;
@@ -474,26 +481,31 @@ function boardLab(ctx, charts) {
     if (!mine.length) return uiState('empty', '还没有运行', { icon: 'flask', compact: true, hint: '起实验后，参数、指标和过程会自动记在这里。' });
     const r = mine.find(x => x.run_id === s.run) || newest(mine), up = newest(ofVariant(r.parent_id));
     s.at = r;
-    if (s.a?.key !== r.key) s.a = { key: r.key, at: s.a?.at || (up ? 'best' : 'last') };
-    // 有上一版就和它的最佳比；没有就看现在比自己最好时差多少。
-    if (!s.b || s.b.auto || !all.has(s.b.key)) { s.b = up ? { key: up.key, at: 'best', auto: true } : { key: r.key, at: 'best', auto: true }; if (!s.a.set) s.a.at = up ? 'best' : 'last' }
-    const job = ctx.job?.(r.run_id), x = info(r.run_id), snap = r.snapshot || {}, have = data.get(r.run_id);
+    const job = ctx.job?.(r.run_id), x = info(r.run_id), snap = r.snapshot || {}, have = data.get(r.run_id), pair = { a: { key: r.key, at: up ? 'shared' : 'last' }, b: { key: up?.key || r.key, at: up ? 'shared' : 'best' } };
+    s.a = pair.a; s.b = pair.b; pair.focus = s.focus;
     if (up) info(up.run_id);
     if (have?.keys?.length) { void loadSpec(); if (pageScope !== ctx.scope()) { pageScope = ctx.scope(); void ctx.loadRuns() } }
-    const c = versus(s, all), points = line(r, c.main), top = best(points, c.main), last = points.at(-1), upTop = up && best(line(up, c.main), c.main);
+    const c = versus(pair, all), points = line(r, c.main), top = best(points, c.main), last = points.at(-1), same = up && shared(r, up, c.main) != null;
     const began = Date.parse(job?.started_at || x.created_at), over = Date.parse(job?.ended_at || x.finished_at) || (r.live ? Date.now() : Date.parse(r.updated_at)), epochs = job?.epochs || Number(snap.config?.epochs) || null, epoch = job?.epoch ?? (epochs && last && last[0] <= epochs ? last[0] : null);
-    const tile = (name, value, more = '', extra = '') => `<div class="rptile"><span>${name}</span><b>${value}</b>${more ? `<small>${more}</small>` : ''}${extra}</div>`;
-    const tiles = [
-      tile('状态', `<span class="rst ${r.live ? 'run' : r.end_reason === 'finished' ? 'ok' : 'warn'}">${r.live ? '运行中' : labEnds[r.end_reason] || '已结束'}</span>`, epoch != null ? `第 ${epoch}${epochs ? ' / ' + epochs : ''} 轮` : '', epoch != null && epochs ? `<i class="rpbar" style="--p:${Math.min(100, epoch / epochs * 100)}%"></i>` : ''),
-      top && tile(`最佳 ${esc(nice(c.main))}`, `${fine(top[1])} ${spark(points, c.main)}`, `${when(r, top[0])}${upTop ? ` · 比 ${esc(up.slug)} ${step(gradeOf(c.main, top[1], upTop[1]))}` : ''}`),
-      last && tile('最新一次验证', fine(last[1]), `${when(r, last[0])}${last[0] !== top[0] ? ` · 比最佳 ${step(gradeOf(c.main, last[1], top[1]))}` : ' · 就是最佳'}`),
-      Number.isFinite(began) && tile('用时', span(over - began), `${new Date(began).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })} 开始${ctx.place(snap) ? '<br>' + esc(ctx.place(snap)) : ''}`),
-    ].filter(Boolean).join('');
-    const trend = job?.trend && job.trend !== 'up' ? `<div class="rptrend ${job.trend}">${ic('chart', 14)}<span>${job.trend === 'down' ? '验证指标在变差' : '验证指标不再提高'}：${when(r, job.best_step)}最佳（${fine(job.best_value)}），之后 ${job.after_best} 次验证没有超过</span>${r.live && !job.analysing ? `<button type="button" class="btn sm2" data-job-analyse="${esc(job.id)}">停止并分析</button>` : ''}</div>` : '';
+    const facts = [
+      `<span class="rst ${r.live ? 'run' : r.end_reason === 'finished' ? 'ok' : 'warn'}">${r.live ? '运行中' : labEnds[r.end_reason] || '已结束'}</span>${epoch != null ? ` 第 ${epoch}${epochs ? '/' + epochs : ''} 轮` : ''}`,
+      top && `最佳 <b>${fine(top[1])}</b> <small>${when(r, top[0])}</small>`,
+      Number.isFinite(began) && `用时 ${span(over - began)}`,
+    ].filter(Boolean).map(f => `<span>${f}</span>`).join('');
+    const trend = r.live && job?.trend && job.trend !== 'up' ? `<div class="rptrend ${job.trend}">${ic('chart', 14)}<span>${job.trend === 'down' ? '验证指标在变差' : '验证指标不再提高'}：${when(r, job.best_step)}最佳，之后 ${job.after_best} 次没有超过</span>${!job.analysing ? `<button type="button" class="btn sm2" data-job-analyse="${esc(job.id)}">停止并分析</button>` : ''}</div>` : '';
     const tabs = mine.length > 1 ? `<div class="labchips" role="group" aria-label="哪一次运行">${mine.map(m => `<button type="button" class="labchip" aria-pressed="${m === r}" data-rp-run="${m.run_id}">${esc(m.run_id.slice(0, 8))}<small>${m.live ? '运行中' : labEnds[m.end_reason] || ''}</small></button>`).join('')}</div>` : '';
-    const more = [['setup', '参数与代码']], view = s.view || 'map';
-    const middle = view === 'setup' ? views(s, c, more) + setup(r, up) : have?.failed ? views(s, c, more) + '<p class="small muted">指标没有读到，稍后会重试。</p>' : c.wait ? uiState('loading', '正在读取指标…', { compact: true }) : !keysOf(r).length ? '<p class="small muted">还没有指标。</p>' + setup(r, up) : bar(s, all, c) + verdict(s, c) + views(s, c, more);
-    return `${tabs}<div class="rptiles">${tiles}</div>${trend}${snap.note ? `<details class="rpwhybox"><summary>为什么跑<span>${esc(snap.note)}</span></summary><p class="rpwhy">${esc(snap.note)}</p></details>` : ''}<div class="lab rplab">${middle}</div>`;
+    const ready = keysOf(r).length, waiting = have?.failed ? '<p class="small muted">指标没有读到，稍后会重试。</p>' : c.wait ? uiState('loading', '正在读取指标…', { compact: true }) : !ready ? '<p class="small muted">还没有指标。</p>' : '';
+    const wide = same && s.room >= 720, f = c.focus, k = f?.k || c.main, mark = Array.isArray(c.sa) ? best(line(r, k), k)?.[0] : c.sa;
+    const chart = waiting || `<div class="rphead" data-rp-curve><b title="${esc(k)}">${esc(nice(k))}</b>${same && f?.lv != null ? `${step(f)}<small class="muted">${fine(f.y)} → ${fine(f.x)}，${esc(why(f))}</small>` : ''}${up ? pairLegend(c) : ''}</div>${charts.plot(up ? pairLines({ ...c, sa: mark, sb: null }, k) : [{ label: r.label, colour: 'var(--s1)', points: line(r, k), mark: best(line(r, k), k)?.[0] }], { x: '步数', px: wide ? s.room * .4 : s.room, tall: wide ? 260 : 150, late: true, name: nice(k) })}`;
+    const open = ready ? up ? `<button type="button" class="btn sm2" data-lab-open="pair" data-at="shared" data-a="${esc(r.key)}" data-b="${esc(up.key)}">更细的对比</button>` : `<button type="button" class="btn sm2" data-lab-open="all" data-on="${esc(r.key)}">看全部指标</button>` : '';
+    return `${tabs}<div class="rpfacts">${facts}</div>${trend}${waiting || !same ? chart : `<div class="rpduo${wide ? ' two' : ''}"><div>${overview(r, up, c)}</div><div>${chart}</div></div>`}<div class="wrap">${open}<button type="button" class="btn sm2" data-lab-view="${s.view === 'setup' ? 'map' : 'setup'}" aria-expanded="${s.view === 'setup'}">参数与代码</button></div>${s.view === 'setup' ? (snap.note ? `<p class="rpwhy">${esc(snap.note)}</p>` : '') + (ctx.place(snap) ? `<p class="small muted">${esc(ctx.place(snap))}</p>` : '') + setup(r, up) : ''}`;
+  }
+  // 一张图看全部指标：同类放一起，只差 @K 的在一行，颜色是好坏和幅度，数字是变了多少。点一格，下面的曲线换成它。
+  function overview(r, up, c) {
+    const rated = c.test.filter(m => m.lv !== null), by = new Map(rated.map(m => [m.k, m])), count = way => rated.filter(m => Math.sign(m.lv) === way).length;
+    const cell = m => `<button type="button" class="lvc ${lvClass(m.lv)}${m === c.focus ? ' sel' : ''}" data-lab-focus="${esc(m.k)}" title="${esc(nice(m.k))}：${fine(m.y)} → ${fine(m.x)}，${lvName(m.lv)} ${pct(m)}。${why(m)}"><small>${esc(/@\d+/.exec(nice(m.k))?.[0] || '')}</small>${gap(m)}</button>`;
+    return !rated.length ? '' : `<div class="rphead"><b>全部指标比 ${esc(up.slug)}</b><span class="up">${count(1)} 升</span><span class="down">${count(-1)} 降</span><span class="muted">${count(0)} 持平</span><small class="muted">${when(r, c.sa)}</small></div>
+      <div class="rpmap">${tree([...by.keys()], c.main).map(([at, fs]) => `<section aria-label="${esc(at)}">${fs.map(([name, ks]) => `<div><span title="${esc(name)}">${esc(name.replace('@K', '').trim())}</span><div>${ks.map(k => cell(by.get(k))).join('')}</div></div>`).join('')}</section>`).join('')}</div>`;
   }
   function page(host) {
     if (hosts.has(host)) return;
@@ -509,9 +521,9 @@ function boardLab(ctx, charts) {
       const r = newest(ofVariant(el.dataset.labBest));
       if (!r) continue;
       void read(r.run_id);
-      const main = primary([r]), top = main && best(line(r, main), main), up = newest(ofVariant(r.parent_id)), upTop = up && best(line(up, main), main);
+      const main = primary([r]), top = main && best(line(r, main), main), up = newest(ofVariant(r.parent_id)), by = up && shared(r, up, main), both = by != null && gradeOf(main, valueAt(r, main, by), valueAt(up, main, by), [1, 1].map(() => by.length || 1));
       if (!top) continue;
-      const html = `${spark(line(r, main), main, 64, 20)}<span title="${esc(nice(main))} 最佳，${when(r, top[0])}"><b>${fine(top[1])}</b></span>${upTop ? step(gradeOf(main, top[1], upTop[1])) : ''}`;
+      const html = `${spark(line(r, main), main, 64, 20)}<span title="${esc(nice(main))} 最佳，${when(r, top[0])}"><b>${fine(top[1])}</b></span>${both ? step(both) : ''}`;
       if (el.shown !== html) el.innerHTML = el.shown = html;
     }
     return all;

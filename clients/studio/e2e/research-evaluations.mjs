@@ -77,6 +77,7 @@ try {
     return reply([])
   })
   await page.goto(origin+'/',{waitUntil:'networkidle'})
+  await page.locator('.xmore > summary').click()
   const review=page.locator('[data-test-review]')
   const op=name=>review.locator('[data-eval-op="'+name+'"]')
   const point=review.locator('[data-eval-point]')

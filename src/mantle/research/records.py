@@ -41,7 +41,7 @@ from mantle.substrate.research_records_protocol import (
 
 from .archive import Archive
 from .boards import Boards
-from .noise import STEPS
+from .noise import STEPS, same_step, usual_steps
 
 DEFAULT_SPEC: dict[str, Any] = {
     "metrics": [],
@@ -717,13 +717,16 @@ class Records:
             cells = await self.boards.cells(ctx, idea.scope_id, table_spec)
             row_ids = [r["id"] for r in table_spec["rows"]]
             values = _values(row_ids, cells)
-            runs = [
-                run
-                for v in [*([chosen] if chosen else []), *table_rows][:8]
+            runs = {
+                str(v.id): run
+                for v in table_rows
                 if (run := await self.boards.store.latest_run(ctx, idea.scope_id, v.id))
-            ]
-            usual = await self.boards.usual_steps(ctx, runs, [m["key"] for m in metrics])
-            deltas = _deltas(ordered, metrics, values, base_rows, usual)
+            }
+            curves = await self.boards.curves(ctx, runs.values(), [m["key"] for m in metrics])
+            lines = {v: curves[run] for v, run in runs.items()}
+            near = ([str(chosen.id)] if chosen else []) + list(runs)
+            usual = usual_steps(lines[v] for v in list(dict.fromkeys(near))[:12] if v in lines)
+            deltas = _deltas(ordered, metrics, values, base_rows, usual, lines)
             table = {
                 "spec": table_spec,
                 "cells": list(cells),
@@ -996,8 +999,11 @@ def _deltas(
     value: dict[tuple[str, str], float],
     baselines: list[tuple[str, str]],
     usual: dict[str, float],
+    curves: dict[str, dict[str, list[tuple[int, float]]]] | None = None,
 ) -> dict[str, Any]:
-    """Each variant against its parent and against each template baseline, graded."""
+    """Each variant against its parent (at the steps both were evaluated at) and against each
+    template baseline, graded."""
+    curves = curves or {}
     out: dict[str, Any] = {}
     for v, _ in ordered:
         per: dict[str, Any] = {}
@@ -1008,7 +1014,21 @@ def _deltas(
                 continue
             entry: dict[str, Any] = {}
             parent = value.get((str(v.parent_id), key)) if v.parent_id else None
-            if parent is not None:
+            line = curves.get(str(v.id), {}).get(key)
+            other = curves.get(str(v.parent_id), {}).get(key) if v.parent_id else None
+            if parent is not None and line and other:
+                pair = same_step(line, other)
+                if pair is not None:
+                    d = float(pair["delta"]) * sign
+                    entry["parent"] = {
+                        "delta": round(d, 6),
+                        **grade(d, float(pair["against"]), m, usual.get(key)),
+                        "points": pair["points"],
+                        "better": pair["higher"] if sign > 0 else pair["lower"],
+                        "from_step": pair["from_step"],
+                        "to_step": pair["to_step"],
+                    }
+            elif parent is not None:
                 d = (mine - parent) * sign
                 entry["parent"] = {"delta": round(d, 6), **grade(d, parent, m, usual.get(key))}
             for code, row_id in baselines:
@@ -1024,6 +1044,15 @@ def _deltas(
         if per:
             out[str(v.id)] = per
     return out
+
+
+def _where(entry: dict[str, Any]) -> str:
+    if entry.get("points", 0) > 1:
+        return (
+            f"；第 {entry['from_step']}–{entry['to_step']} 步同轮平均，"
+            f"{entry['points']} 次中 {entry['better']} 次更好"
+        )
+    return f"；同在第 {entry['to_step']} 步" if "to_step" in entry else ""
 
 
 def analyse(
@@ -1045,7 +1074,7 @@ def analyse(
         if entry:
             rel = entry["relative"] * 100
             lines.append(
-                f"{label}：相比 {parent_slug} {entry['label']}（{'+' if entry['delta'] >= 0 else ''}{entry['delta']:.4g}，{rel:+.1f}%）"
+                f"{label}：相比 {parent_slug} {entry['label']}（{'+' if entry['delta'] >= 0 else ''}{entry['delta']:.4g}，{rel:+.1f}%{_where(entry)}）"
             )
             want = expect.get(m["key"])
             if want:

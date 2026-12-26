@@ -75,6 +75,7 @@ try {
   await page.goto(origin+'/#research/exprec',{waitUntil:'domcontentloaded'})
   const doc=page.locator('.xdoc'), dlg=page.locator('dialog.rdlg'), f=k=>dlg.locator('[name="'+k+'"]')
   const op=k=>page.locator('[data-research-edit="'+k+'"]').click(), save=()=>dlg.locator('[type=submit]').click()
+  await doc.locator('.xmore > summary').click()
   await doc.locator('[data-idea-sources] [data-paper-open]',{hasText:'论文 · Attention '+mark}).waitFor()
   assert.equal(await doc.locator('img').count(),0)
 

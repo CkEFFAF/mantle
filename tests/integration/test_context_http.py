@@ -33,7 +33,8 @@ from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_fakes import sample_template
 from mantle.substrate.bots_protocol import BotDraft
-from mantle.substrate.context_protocol import RecallSelection
+from mantle.substrate.context_protocol import ContextPiece, ContextSearch, RecallSelection
+from mantle.substrate.context_source import PostgresContextSource
 from mantle.substrate.context_traces import PostgresContextRetention, PostgresContextTraceStore
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
@@ -266,7 +267,8 @@ async def test_preview_and_native_task_share_the_context_boundary(
                 selection: RecallSelection,
             ) -> RecallSelection:
                 ids = {piece.id for piece in selection.pieces}
-                assert EXPLICIT in ids
+                # Recalled material, and what is missing from the next selection of memories.
+                assert EXPLICIT in ids or ids == {WITHDRAWN}
                 if REVOKED in ids:
                     async with group_db.tenant_transaction(ctx) as conn:
                         await conn.execute(
@@ -436,6 +438,55 @@ async def test_preview_and_native_task_share_the_context_boundary(
                             "SELECT consumed_at IS NOT NULL AND invocation IS NULL FROM public.approvals WHERE id=$1",
                             UUID(item["id"]),
                         )
+                # Another task ends and its notes rank above a memory this run began with.
+                # Nothing was taken back, so the run keeps the memory and its tool results.
+                candidates = PostgresContextSource.candidates
+                outranked, later = False, []
+
+                async def ranked(
+                    self: PostgresContextSource, tenant: TenantContext, search: ContextSearch
+                ) -> tuple[ContextPiece, ...]:
+                    found = await candidates(self, tenant, search)
+                    return tuple(p for p in found if not (outranked and p.id == VISIBLE))
+
+                async def look(
+                    _client: RouterCaller, tenant: TenantContext, request: ModelCall
+                ) -> AsyncIterator[ModelPiece]:
+                    nonlocal outranked
+                    if request.profile != "chat":
+                        raise LocalModelUnavailable
+                    later.append(request)
+                    if len(later) == 3:
+                        yield ModelPiece("done", reply=ModelReply("Done", (), "test"))
+                        return
+                    if len(later) == 2:
+                        async with group_db.tenant_transaction(ctx) as conn:
+                            await conn.execute(
+                                "UPDATE public.memory_items SET status='archived' WHERE id = $1",
+                                VISIBLE,
+                            )
+                    outranked = True
+                    ask = json.dumps({"query": "reproducible", "scope": root})
+                    recall = CallRef(f"look-{len(later)}", "memory.recall", ask)
+                    yield ModelPiece("done", reply=ModelReply("", (recall,), "test"))
+
+                monkeypatch.setattr(PostgresContextSource, "candidates", ranked)
+                monkeypatch.setattr(ContextRecall, "refresh", refresh)
+                monkeypatch.setattr(RouterCaller, "stream", look)
+                start = await owner.post(
+                    "/v1/tasks",
+                    json={"bot_id": str(BOT_ID), "title": "Nebula"},
+                    headers={**headers, "Idempotency-Key": str(UUID(int=79_142))},
+                )
+                assert start.status_code == 201, start.text
+                async with asyncio.timeout(12):
+                    while len(later) < 3:
+                        await asyncio.sleep(0.05)
+                fact = "experiment uses the validation split"
+                shown = ["\n".join(m.content for m in request.messages) for request in later]
+                assert [fact in text for text in shown] == [True, True, False]
+                assert "Stratified validation" in later[1].messages[-1].content
+                assert later[2].messages[-1].content == "Earlier tool output was withheld."
                 return
             assert used is not None and used.use_count == 1 and used.last_used_at is not None
             detail = f"/v1/memory/{VISIBLE}"

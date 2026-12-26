@@ -196,7 +196,9 @@ class ContextRecall:
                 for piece in selection.pieces
                 if boundary.memory_proximity(piece.scope_id)
                 and (selection.explicit_scope or boundary.allows_default_memory(piece.scope_id))
-                and by_source.get(piece.source)
+                and (now := by_source.get(piece.source)) is not None
+                # Being confirmed again moves its date and changes nothing it says.
+                and replace(now, at=piece.at)
                 == replace(piece, text_rank=None, vector_rank=None, similarity=None)
             ),
         )

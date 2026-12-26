@@ -115,6 +115,7 @@ try {
   const field=name=>form.locator('[name="'+name+'"]')
   const action=name=>view.locator('[data-record-open="'+name+'"]')
   const save=()=>form.locator('[type=submit]').click()
+  await page.locator('.xmore > summary').click()
   await summary.click()
   await action('notes').click()
   await field('analysis').fill('自己的草稿 <img src=x>')

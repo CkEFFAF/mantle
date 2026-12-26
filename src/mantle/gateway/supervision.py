@@ -81,7 +81,12 @@ from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.bots_protocol import Bot, TemplateNotFound
 from mantle.substrate.captures_protocol import Capture
 from mantle.substrate.connectors import PostgresConnectorStore
-from mantle.substrate.context_protocol import ContextPiece, ContextTrace, ContextTraceItem
+from mantle.substrate.context_protocol import (
+    ContextPiece,
+    ContextTrace,
+    ContextTraceItem,
+    RecallSelection,
+)
 from mantle.substrate.context_source import PostgresContextSource
 from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.conversations import PostgresConversationStore
@@ -864,6 +869,25 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                     refreshed.recent,
                 )
             )
+            present = {piece.id for piece in (*profile, *pins, *candidates, *earlier, *recent)}
+            # Something newer may only have ranked above a memory: that takes nothing back.
+            outranked = tuple(
+                raw.get(piece.id, piece)
+                for piece in (*prepared.profile, *prepared.candidates)
+                if piece.id in initially_included and piece.id not in present
+            )
+            if outranked:
+                kept = await recall_service.refresh(
+                    ctx,
+                    refreshed.boundary,
+                    RecallSelection(outranked, False, bot_id=bot.id, run_id=handle.run.id),
+                )
+                still = replace(refreshed, candidates=kept.pieces)
+                if permissions is not None:
+                    still = allowed_preload(still, current_bot, handle.run.id, clock)
+                candidates += tuple(
+                    originals[piece.id] for piece in still.candidates if piece.id in originals
+                )
             available = {
                 piece.id: piece for piece in (*profile, *pins, *candidates, *earlier, *recent)
             }

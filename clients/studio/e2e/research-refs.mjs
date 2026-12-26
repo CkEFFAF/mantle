@@ -76,6 +76,7 @@ try {
   const record = page.locator('[data-live-archive]').first(), win = page.locator('.refw'), pop = page.locator('.refpop')
   // The record: references in plain texts are chips now, anything else stays as it was written.
   const paperChip = record.locator('.xorigin .lk-paper')
+  await record.locator('.xmore > summary').click()
   await paperChip.waitFor()
   assert.match(await paperChip.innerText(), /Gated Fusion\s*第 3 页/)
   assert.match(await record.innerText(), /\[\[1, 2\]\] 和 \[\[F-99\]\] 照原样显示/)

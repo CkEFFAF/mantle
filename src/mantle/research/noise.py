@@ -7,7 +7,7 @@ measured in the metric's own steps, taken from the curves themselves.
 
 import math
 import statistics
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 SETTLED = 0.4
 """The first part of a curve climbs, so its steps say nothing about noise."""
@@ -30,3 +30,41 @@ def usual_step(curves: Iterable[Sequence[tuple[int, float]]]) -> float | None:
     if len(moves) < ENOUGH:
         return None
     return 1.4826 * statistics.median(moves) or None
+
+
+def usual_steps(
+    runs: Iterable[Mapping[str, Sequence[tuple[int, float]]]],
+) -> dict[str, float]:
+    """``usual_step`` for every metric these runs report."""
+    lines: dict[str, list[Sequence[tuple[int, float]]]] = {}
+    for run in runs:
+        for key, line in run.items():
+            lines.setdefault(key, []).append(line)
+    found = {key: usual_step(curves) for key, curves in lines.items()}
+    return {key: step for key, step in found.items() if step}
+
+
+def same_step(
+    mine: Iterable[tuple[int, float]], other: Iterable[tuple[int, float]]
+) -> dict[str, float | int] | None:
+    """Two curves compared only where both were evaluated: a run at epoch 42 says nothing against
+    one at epoch 100. From three shared evaluations on it is their average difference after the
+    climb, otherwise the last shared one. ``None`` when they share no step."""
+    left = {s: v for s, v in mine if math.isfinite(v)}
+    right = {s: v for s, v in other if math.isfinite(v)}
+    shared = sorted(left.keys() & right.keys())
+    if not shared:
+        return None
+    start = shared[0] + SETTLED * (shared[-1] - shared[0])
+    late = [s for s in shared if s >= start]
+    steps = late if len(late) >= 3 else shared[-1:]
+    moves = [left[s] - right[s] for s in steps]
+    return {
+        "delta": statistics.fmean(moves),
+        "against": statistics.fmean(right[s] for s in steps),
+        "from_step": steps[0],
+        "to_step": steps[-1],
+        "points": len(steps),
+        "higher": sum(m > 0 for m in moves),
+        "lower": sum(m < 0 for m in moves),
+    }
