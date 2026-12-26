@@ -491,6 +491,13 @@ class Operations:
             return await self.background.start(
                 key, argv or str(command), cwd, env, context, sdk.package()
             )
+        patience = args.get("patience_s")
+        if isinstance(patience, (int, float)) and 0 < patience < timeout and not root:
+            held = await self.background.hold(
+                args.get("job_id"), argv or str(command), cwd, env, emit, float(patience), timeout
+            )
+            if held is not None:
+                return held
         if argv:
             process = await asyncio.create_subprocess_exec(
                 *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,

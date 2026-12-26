@@ -3,6 +3,7 @@
 import base64
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
+from datetime import timedelta
 from typing import cast
 from uuid import UUID
 
@@ -29,7 +30,14 @@ from mantle.substrate.device_access_protocol import (
 from mantle.substrate.device_notes_protocol import DeviceNoteStore
 
 from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
-from .background import BACKGROUND, BACKGROUND_SDK, STARTED, build_job_tool
+from .background import (
+    BACKGROUND,
+    BACKGROUND_SDK,
+    PATIENCE,
+    PATIENCE_S,
+    STARTED,
+    build_job_tool,
+)
 from .device_notes import Facts, allowed, build_note_tools, find_device
 from .epochs import epochs_of, gpus_of, log_of, place, workdir
 from .experiment_record import (
@@ -427,8 +435,18 @@ def build_device_tools(
         if args.get("background") is True:
             return await leave_running(call, device, args, request)
 
+        key = ids()
+        patient = (
+            background is not None
+            and call.task.conversation_id is not None
+            and PATIENCE in device.features
+            and "admin" not in request
+            and timeout > PATIENCE_S
+        )
+
         async def prepare(cwd: str, root: str) -> dict[str, JsonValue]:
-            return project_env(call)
+            waits: dict[str, JsonValue] = {"job_id": str(key), "patience_s": PATIENCE_S}
+            return {**project_env(call), **(waits if patient else {})}
 
         outcome = await gated(call, device, "shell.exec", "cwd", request, timeout + 30, prepare)
         if isinstance(outcome, ToolResult):
@@ -436,15 +454,57 @@ def build_device_tools(
         if not outcome.ok:
             raise failed(outcome)
         data = cast(dict[str, JsonValue], outcome.data)
-        summary = (
-            f"exit {data.get('exit_code')}"
-            + (" (timed out)" if data.get("timed_out") else "")
-            + f" after {data.get('duration_s')}s\n--- stdout (tail)\n{data.get('stdout_tail')}"
-            + f"\n--- stderr (tail)\n{data.get('stderr_tail')}"
+        said = (
+            f" after {data.get('duration_s')}s\n--- stdout (tail)\n{data.get('stdout_tail')}"
+            f"\n--- stderr (tail)\n{data.get('stderr_tail')}"
         )
+        if patient and data.get("background") is True:
+            return await goes_on(call, device, args, key, timeout, said)
+        summary = (
+            f"exit {data.get('exit_code')}" + (" (timed out)" if data.get("timed_out") else "")
+        ) + said
         return ToolResult(
             summary,
             ok=data.get("exit_code") == 0,
+            trust="untrusted",
+            references=(f"device:{device.id}",),
+        )
+
+    async def goes_on(
+        call: ToolContext,
+        device: DeviceView,
+        args: Mapping[str, JsonValue],
+        key: UUID,
+        timeout: float,
+        said: str,
+    ) -> ToolResult:
+        """It outlasted the wait. The device keeps it running, and its end wakes the bot."""
+        assert background is not None
+        command, cwd = str(args["command"]), str(args["cwd"])
+        try:
+            await background.start(
+                call.tenant,
+                BackgroundCommand(
+                    key,
+                    device.id,
+                    call.bot.id,
+                    call.task.id,
+                    call.task.conversation_id,
+                    call.task.scope_id,
+                    " ".join(str(args.get("label") or command).split())[:MAX_LABEL],
+                    command,
+                    cwd,
+                    clock.now() - timedelta(seconds=PATIENCE_S),
+                    log_path=log_of(command, cwd),
+                    epochs=epochs_of(command),
+                    gpus=gpus_of(command),
+                ),
+            )
+        except BackgroundMissing:
+            raise ToolError("No such device") from None
+        return ToolResult(
+            f"Still running as {key}, not over yet. {STARTED} It is stopped {timeout:.0f}s after "
+            f"it began, as timeout_s says. What it wrote so far,{said}",
             trust="untrusted",
             references=(f"device:{device.id}",),
         )
@@ -758,7 +818,8 @@ def build_device_tools(
             "may take more than a few minutes (training, inference, evaluation, big downloads or "
             "builds) runs with background=true: the call returns at once, the command is not "
             "bound by timeout_s, and you are woken here when it ends. Do not use nohup or & for "
-            "that, since nobody is told when such a command ends.",
+            "that, since nobody is told when such a command ends. A command still running after "
+            f"{PATIENCE_S // 60} minutes goes on by itself in the same way, up to its timeout_s.",
             {
                 "type": "object",
                 "properties": {

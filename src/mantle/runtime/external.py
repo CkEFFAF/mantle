@@ -72,6 +72,7 @@ from .agent_questions import AgentQuestions
 from .devices import DeviceBridge, DeviceOffline, DeviceView, InvokeOutcome
 from .file_changes import changed_files
 from .followups import lineage, placed
+from .long_results import AGENT_MORE, LongResults, marked
 from .model import Message
 from .progress import NOTE as PROGRESS_NOTE
 from .progress import planned
@@ -955,6 +956,17 @@ class ExternalRuntime:
             await self._end(handle, Transition("waiting", "approval", question[:500]))
             return
         briefed = self._prepare_briefs is not None and {"brief.v1", "call.v1"} <= device.features
+        long = None
+        if briefed and self._questions is not None and self._permissions is not None:
+            # A continued session still has the notes of earlier runs, so ids do not repeat.
+            long = LongResults(f"r{handle.run.id.hex[-6:]}-", AGENT_MORE)
+
+        async def outside(text: str, refs: tuple[str, ...]) -> str:
+            assert self._read_external is not None
+            if long is not None and not marked(refs):
+                text = long.give(text, refs)
+            return await self._read_external(ctx, text, refs, "Extract relevant facts.")
+
         saved = None if scope else await self._session(handle, briefed, place)
         session = saved.id if saved is not None else None
 
@@ -964,12 +976,7 @@ class ExternalRuntime:
                 return turns
             for i, turn in enumerate(turns):
                 if turn.trust == "untrusted":
-                    text = await self._read_external(
-                        ctx,
-                        turn.content,
-                        (*turn.references, *turn.external_sources),
-                        "Extract relevant facts.",
-                    )
+                    text = await outside(turn.content, (*turn.references, *turn.external_sources))
                     if not briefed:
                         text = external_text(text, turn.trust, f"run:{handle.run.id}")
                     turns[i] = replace(turn, content=text)
@@ -991,11 +998,9 @@ class ExternalRuntime:
                 request = (
                     task.title if not task.description else f"{task.title}\n\n{task.description}"
                 )
-                text = await self._read_external(
-                    ctx,
+                text = await outside(
                     request,
                     (f"task:{task.id}", *(tag for turn in turns for tag in turn.external_sources)),
-                    "Extract relevant facts.",
                 )
                 handle = replace(handle, task=replace(task, title=text, description=""))
         if (
@@ -1143,12 +1148,7 @@ class ExternalRuntime:
                 ref = (item.references or (f"task:{handle.task.id}",))[0]
                 text = item.content
                 if item.trust == "untrusted" and self._read_external is not None:
-                    text = await self._read_external(
-                        ctx,
-                        text,
-                        (*item.references, *item.external_sources),
-                        "Extract relevant facts.",
-                    )
+                    text = await outside(text, (*item.references, *item.external_sources))
                 blocks.append(external_text(text, item.trust, ref))
             if blocks:
                 sources.update(tainted_sources(around, f"run:{handle.run.id}"))
@@ -1261,7 +1261,7 @@ class ExternalRuntime:
                 await updates.put(_DONE)
 
         if self._questions:
-            self._questions.open(ctx, handle.run, updates)
+            self._questions.open(ctx, handle.run, updates, long)
         job = asyncio.create_task(call())
         listener = asyncio.create_task(self._listen(handle, updates))
         opened = session

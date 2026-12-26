@@ -21,6 +21,8 @@ from mantle.gateway.background_work import DeviceEnds
 from mantle.runtime.background import (
     BACKGROUND,
     LIMITED,
+    PATIENCE,
+    PATIENCE_S,
     BackgroundWakes,
     build_job_tool,
     ending_of,
@@ -384,6 +386,47 @@ async def test_a_list_that_shows_the_end_wakes_nobody_for_the_same_work(
     assert str(mine.id) in (await look("device.job", action="list")).content
     # Work of another task still has to be told.
     assert [row.id for row in await left.open(ALICE)] == [other.id]
+
+
+async def test_a_command_that_outlasts_the_wait_goes_on_and_is_on_record(
+    look: Look, left: InMemoryBackgroundStore
+) -> None:
+    look.bridge.more = {BACKGROUND, PATIENCE}
+    waited = {k: v for k, v in RUN.items() if k != "background"}
+    quick = await look("device.run", **waited, timeout_s=300)
+    sent = look.bridge.args
+    assert "exit 0" in quick.content and not left.rows
+    assert sent["patience_s"] == PATIENCE_S and "background" not in sent
+
+    look.bridge.goes_on = True
+    slow = await look("device.run", **waited, timeout_s=300)
+    [row] = left.rows.values()
+    assert str(row.id) == look.bridge.args["job_id"] and str(row.id) in slow.content
+    assert "not over yet" in slow.content and "woken" in slow.content and "300s" in slow.content
+    assert "epoch 3" in slow.content and slow.content.startswith("<external")
+    assert (row.status, row.label, row.device_id) == ("running", "python infer.py", SERVER)
+    assert row.started_at == look.calls._clock.now() - timedelta(seconds=PATIENCE_S)
+    assert row.task_id == look.run.task_id and row.conversation_id == UUID(int=77)
+
+
+@pytest.mark.parametrize("why", ["old client", "short", "admin", "no chat"])
+async def test_some_commands_are_waited_for_as_before(
+    look: Look, left: InMemoryBackgroundStore, why: str
+) -> None:
+    look.bridge.more = {BACKGROUND, *(() if why == "old client" else (PATIENCE,)), "admin.v1"}
+    args: dict[str, Any] = {k: v for k, v in RUN.items() if k != "background"}
+    if why == "short":
+        args["timeout_s"] = PATIENCE_S
+    if why == "admin":
+        args["admin"] = True
+        rule = {"class": "device.admin", "device": str(SERVER), "decision": "allow"}
+        await look.update(permission_mode={"preset": "full_trust", "rules": [rule]})
+    if why == "no chat":
+        task = await look.tasks.get(ALICE, look.run.task_id)
+        assert task is not None
+        look.tasks._tasks[task.id] = (ALICE.user_id, replace(task, conversation_id=None))
+    assert "exit 0" in (await look("device.run", **args)).content
+    assert not {"patience_s", "job_id"} & look.bridge.args.keys() and not left.rows
 
 
 def test_the_tool_is_named_where_the_bot_is_told_about_it() -> None:

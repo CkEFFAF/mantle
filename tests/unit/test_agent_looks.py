@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -16,8 +17,10 @@ from mantle.runtime import agent_tools
 from mantle.runtime.agent_questions import AgentQuestions
 from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.runtime.devices import DeviceView, InvokeOutcome, build_device_tools
+from mantle.runtime.long_results import AGENT_MORE, LongResults
 from mantle.runtime.permissions import PermissionEngine
 from mantle.runtime.tool_permissions import ToolPermissions
+from mantle.runtime.tools import Tool, ToolResult
 from mantle.substrate.bots_protocol import BotChanges
 from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
 from mantle.substrate.device_access_protocol import FolderGrant
@@ -32,6 +35,7 @@ class Bridge:
         self.more: set[str] = set()
         self.calls: list[tuple[UUID, str, str]] = []
         self.online = True
+        self.goes_on = False
         self.exit = 0
         self.args: dict[str, JsonValue] = {}
 
@@ -47,6 +51,9 @@ class Bridge:
     ) -> InvokeOutcome:
         self.calls.append((device, op, str(args.get("path") or args.get("cwd"))))
         self.args = dict(args)
+        if op == "shell.exec" and self.goes_on:
+            so_far = {"duration_s": 120, "stdout_tail": "epoch 3", "stderr_tail": ""}
+            return InvokeOutcome(True, {"background": True, "id": args["job_id"], **so_far})
         if op == "shell.exec":
             return InvokeOutcome(
                 True,
@@ -469,3 +476,45 @@ async def test_administrator_rights_can_need_a_yes_each_time(look: Look) -> None
     assert "Waiting for the owner" in waiting.content and look.bridge.calls == []
     (review,) = await look.access.approvals(ALICE)
     assert review.review and "run as administrator `rm /var/x`" in review.review.summary
+
+
+REPORT = "".join(f"line {n}: recall {n / 7:.3f}\n" for n in range(900))
+
+
+async def test_an_agent_reads_on_in_what_was_too_long(look: Look) -> None:
+    assert "mantle.result.more" not in await look.names()
+    assert not (await look("result.more", id="r1", offset=0)).ok
+    long = LongResults("rabc-", AGENT_MORE)
+    look.questions.open(ALICE, look.run, look.events, long)
+    assert "mantle.result.more" in await look.names()
+    chats = look.calls._conversations = AsyncMock()
+    chats.get_message.return_value = SimpleNamespace(status="complete")
+    shown = long.give(REPORT, (f"message:{UUID(int=9)}",))
+    assert 'mantle.result.more {"id":"rabc-1"' in shown and "line 0:" in shown
+    offset = int(shown.partition('"offset":')[2].partition("}")[0])
+    part = await look("result.more", id="rabc-1", offset=offset)
+    assert (
+        part.ok and part.content.startswith("<external") and REPORT[offset:][:2000] in part.content
+    )
+    assert not (await look("result.more", id="rabc-1", offset=0, ctx=BOB)).ok
+    assert not (await look("result.more", id="other", offset=0)).ok
+    for gone in (None, SimpleNamespace(status="redacted")):
+        chats.get_message.return_value = gone
+        refused = await look("result.more", id="rabc-1", offset=offset)
+        assert not refused.ok and "line" not in str(refused.error)
+    look.questions.close(ALICE, look.run, look.events)
+    assert not (await look("result.more", id="rabc-1", offset=offset)).ok
+
+
+async def test_long_records_reach_an_agent_as_they_are(look: Look) -> None:
+    async def read(call: object, args: object) -> ToolResult:
+        return ToolResult(REPORT, trust="untrusted", references=("task:1",))
+
+    tool = Tool("bots.list", "Long", {"type": "object"}, "read", read)
+    look.calls._registry._tools["bots.list"] = tool
+    look.reader.side_effect = lambda ctx, text, refs, question: text
+    look.questions.open(ALICE, look.run, look.events, LongResults("r1-", AGENT_MORE))
+    found = await look("bots.list")
+    assert found.ok, found
+    assert "line 0:" in found.content and "line 899:" in found.content
+    assert "mantle.result.more" in found.content and len(found.content) < 8_000

@@ -36,6 +36,7 @@ from .agent import ReadExternal, RunEvent
 from .agent_connectors import UNAVAILABLE, WIRE_PREFIX, AgentConnectors
 from .agent_questions import AgentQuestions, Channel
 from .connector_permissions import AgentConnectorCatalog, NativeConnector, resumed_approval
+from .long_results import AGENT_MORE, pageable
 from .permissions import ActionRequest, evaluate
 from .progress import REMINDER, reminder_due
 from .protocol import DeviceBridge
@@ -692,6 +693,15 @@ class AgentToolCalls:
                     for key, item in reads.tools.items()
                 )
             channel = self.questions.active(ctx, run) if self.questions else None
+            if channel and channel.long:
+                more = channel.long.tool()
+                catalog.append(
+                    {
+                        "name": more.name,
+                        "description": more.description,
+                        "inputSchema": more.parameters,
+                    }
+                )
             if channel and channel.connectors:
                 try:
                     extended_catalog = await channel.connectors.catalog()
@@ -719,6 +729,8 @@ class AgentToolCalls:
             except ToolError:
                 return refused("The operation is no longer running")
             return outcome if outcome.ok else refused("This tool is not available to agents")
+        if name == AGENT_MORE:
+            return await self._more(base, args)
         if name == PERMISSION_TOOL:
             return await self._permission(ctx, run, args.get("request"), device_id, bot.version)
         extended = self.questions is not None and self._permissions is not None
@@ -781,6 +793,32 @@ class AgentToolCalls:
         finally:
             if channel:
                 channel.busy = False
+
+    async def _more(self, context: ToolContext, args: Mapping[str, JsonValue]) -> CallOutcome:
+        """The next part of what this run was already given. A message deleted since is gone."""
+        channel = self.questions.active(context.tenant, context.run) if self.questions else None
+        if channel is None or channel.long is None:
+            return refused("No active agent session")
+        tool = channel.long.tool()
+        if problem := check_arguments(tool.parameters, dict(args)):
+            return refused(problem)
+        for source in channel.long.source(args["id"]):
+            kind, _, key = source.partition(":")
+            if kind != "message":
+                continue
+            found = (
+                await self._conversations.get_message(context.tenant, UUID(key))
+                if self._conversations
+                else None
+            )
+            if found is None or found.status != "complete":
+                return refused("That message is no longer available")
+        try:
+            result = await channel.long.more(context, args)
+            await self._check_live(context, channel)
+        except ToolError as error:
+            return refused(str(error))
+        return CallOutcome(True, _render(result.content, result.trust, AGENT_MORE))
 
     async def _execute(
         self,
@@ -963,6 +1001,14 @@ class AgentToolCalls:
                         result = replace(result, trust="untrusted")
                 # Code is of no use as extracted facts. The owner's files arrive word for word, as
                 # they do for a native bot, still marked as external.
+                session = self.questions.active(ctx, run) if self.questions else None
+                if (
+                    session
+                    and session.long
+                    and pageable(tool.name, result)
+                    and not (tool.verbatim or name.startswith("device"))
+                ):
+                    result = session.long.shorten(result)
                 if (
                     self._read_external
                     and result.trust == "untrusted"

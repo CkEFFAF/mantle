@@ -17,6 +17,8 @@ from mantle.core.trust import RefId
 from .tools import Tool, ToolContext, ToolError, ToolResult
 
 RESULT_MORE = "result.more"
+AGENT_MORE = "mantle." + RESULT_MORE
+"""Its name for a local agent."""
 RAW_BYTES = 5_988
 """Exactly what the reader lets through as 2,000 tokens, at its 3 bytes per token. Any less would
 cut text that may stay whole."""
@@ -48,7 +50,9 @@ def pageable(name: str, result: ToolResult) -> bool:
 class LongResults:
     """The long results of one run. They live in memory only and end with it."""
 
-    def __init__(self) -> None:
+    def __init__(self, prefix: str = "r", tool: str = RESULT_MORE) -> None:
+        """``prefix`` tells runs apart where one session holds the notes of several."""
+        self._prefix, self._tool = prefix, tool
         self._kept: dict[str, ToolResult] = {}
         self._given: dict[str, ToolResult] = {}
         """What the run began with. It stays until it is withdrawn."""
@@ -79,14 +83,18 @@ class LongResults:
         room = most - _NOTE_BYTES
         head = _cut(text, room // _HEAD)
         tail = _cut(text[::-1], room - room // _HEAD)[::-1]
-        key, self._next = f"r{self._next}", self._next + 1
+        key, self._next = f"{self._prefix}{self._next}", self._next + 1
         kept[key] = replace(result, content=text[:KEPT_CHARS], files=())
         start, end = len(head), len(text) - len(tail)
         note = (
             f"\n[characters {start}-{end} of {len(text)} are left out here; "
-            f'read on with {RESULT_MORE} {{"id":"{key}","offset":{start}}}]\n'
+            f'read on with {self._tool} {{"id":"{key}","offset":{start}}}]\n'
         )
         return replace(result, content=head + note + tail)
+
+    def source(self, key: JsonValue) -> tuple[RefId, ...]:
+        kept = self._kept.get(str(key)) or self._given.get(str(key))
+        return () if kept is None else kept.references
 
     async def more(self, call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         key = str(args["id"])
@@ -103,13 +111,13 @@ class LongResults:
 
     def tool(self) -> Tool:
         return Tool(
-            RESULT_MORE,
+            self._tool,
             "Read on in a long tool result or message of this run where characters are left out, "
             "without running a tool again.",
             {
                 "type": "object",
                 "properties": {
-                    "id": {"type": "string", "minLength": 1, "maxLength": 12},
+                    "id": {"type": "string", "minLength": 1, "maxLength": 16},
                     "offset": {"type": "integer", "minimum": 0},
                 },
                 "required": ["id", "offset"],
