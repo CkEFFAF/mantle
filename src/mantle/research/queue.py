@@ -7,10 +7,12 @@ lease runs out before the worker confirms the start becomes ``failed_to_start`` 
 """
 
 import math
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from inspect import isawaitable
+from typing import Literal
 from uuid import UUID
 
 from mantle.core.protocol import JsonObject
@@ -30,6 +32,15 @@ from mantle.substrate.research_runs_protocol import RunInfoStore, RunNotFound
 
 LEASE = timedelta(minutes=10)
 IDLE_SAMPLES = 2
+SEEN = timedelta(minutes=3)
+"""A worker reports at least once a minute. After this long without a report it counts as gone."""
+GONE_SAMPLES = 6
+"""Idle samples on every card of an item that its worker no longer knows, before it counts as lost."""
+_EXIT = re.compile(r"退出码 (-?\d{1,10})")
+LOST = "设备上已经没有这个进程"
+
+type Waiting = Literal["held", "offline", "unplaceable", "behind", "no_card", "soon"]
+type Outcome = Literal["ok", "failed", "stopped", "lost"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +54,39 @@ def code_repo(item: QueueItem) -> str | None:
     """The repository name an item runs from (m32 §4.18), when it pins a commit."""
     code = item.resources.get("code")
     return str(code.get("repo")) if isinstance(code, dict) and code.get("repo") else None
+
+
+@dataclass(frozen=True, slots=True)
+class Place:
+    """One device whose worker reports to the queue."""
+
+    device_id: UUID
+    online: bool
+    gpus: int
+    free: int
+
+
+def outcome(item: QueueItem) -> tuple[Outcome, int | None] | None:
+    """How a finished item ended. A stop arrives at the process as SIGTERM."""
+    if item.state != "done":
+        return None
+    if item.note == LOST:
+        return "lost", None
+    found = _EXIT.fullmatch(item.note)
+    if found is None:
+        return None
+    code = int(found.group(1))
+    return ("ok" if code == 0 else "stopped" if code in (-15, 143) else "failed"), code
+
+
+def placeable(
+    item: QueueItem,
+    device_id: UUID,
+    cards: list[GpuStatus],
+    repos: dict[str, set[UUID]] | None = None,
+) -> bool:
+    """Whether the item could run on this device with every card free."""
+    return fits(item, device_id, cards, repos) is not None
 
 
 def fits(
@@ -76,14 +120,50 @@ def choose(
     free: list[GpuStatus],
     backfill: bool,
     repos: dict[str, set[UUID]] | None = None,
+    cards: list[GpuStatus] | None = None,
 ) -> tuple[QueueItem, tuple[int, ...]] | None:
-    for position, item in enumerate(sorted(queued, key=lambda i: i.rank)):
+    """The first item by rank that this device can start now.
+
+    Without backfill an item that could run here but has to wait keeps its turn. One that can never
+    run here (another device, a missing repository, too few or too small cards) holds nothing up.
+    """
+    for item in sorted(queued, key=lambda i: i.rank):
         picked = fits(item, device_id, free, repos)
         if picked is not None:
             return item, picked
-        if not backfill and position == 0:
+        if not backfill and placeable(item, device_id, free if cards is None else cards, repos):
             return None
     return None
+
+
+def waiting(
+    item: QueueItem,
+    queued: list[QueueItem],
+    queue: Queue,
+    cards: dict[UUID, list[GpuStatus]],
+    free: dict[UUID, list[GpuStatus]],
+    repos: dict[str, set[UUID]] | None = None,
+) -> Waiting:
+    """Why a queued item has not started. ``cards`` and ``free`` hold online devices only."""
+    if queue.held:
+        return "held"
+    if not cards:
+        return "offline"
+    wanted = item.resources.get("device_id")
+    if wanted is not None and str(wanted) not in {str(d) for d in cards}:
+        return "offline"
+    places = [d for d in cards if placeable(item, d, cards[d], repos)]
+    if not places:
+        return "unplaceable"
+    turn = [
+        d
+        for d in places
+        if queue.backfill
+        or not any(o.rank < item.rank and placeable(o, d, cards[d], repos) for o in queued)
+    ]
+    if not turn:
+        return "behind"
+    return "soon" if any(fits(item, d, free[d], repos) is not None for d in turn) else "no_card"
 
 
 def remaining_seconds(samples: EpochSamples) -> int | None:
@@ -259,6 +339,98 @@ class Queues:
     ) -> list[GpuStatus]:
         return await self.store.report_gpus(ctx, device_id, statuses, self._now())
 
+    async def _busy(self, ctx: TenantContext) -> set[tuple[UUID, int]]:
+        """Cards promised to items of any project of this user."""
+        return {
+            (i.device_id, g)
+            for i in await self.store.items(ctx, None, states=("dispatching", "running"))
+            if i.device_id is not None
+            for g in (i.resources.get("assigned") or [])  # type: ignore[union-attr]
+            if isinstance(g, int)
+        }
+
+    async def _repos(
+        self, ctx: TenantContext, scope_id: str, queued: list[QueueItem]
+    ) -> tuple[dict[str, set[UUID]], dict[tuple[str, UUID], str]]:
+        repos: dict[str, set[UUID]] = {}
+        paths: dict[tuple[str, UUID], str] = {}
+        if any(code_repo(i) for i in queued):
+            for repo in await self.archive.repos(ctx, scope_id):
+                if repo.device_id is not None:
+                    repos.setdefault(repo.name, set()).add(repo.device_id)
+                    paths[repo.name, repo.device_id] = repo.path
+        return repos, paths
+
+    async def overview(
+        self, ctx: TenantContext, queue: Queue, queued: list[QueueItem]
+    ) -> tuple[list[Place], dict[UUID, Waiting]]:
+        """The devices behind the queue, and why each queued item waits."""
+        check_scope(ctx, queue.scope_id)
+        now, busy = self._now(), await self._busy(ctx)
+        found: dict[UUID, list[GpuStatus]] = {}
+        for card in await self.store.gpus(ctx, queue.allowed_devices or None):
+            found.setdefault(card.device_id, []).append(card)
+        cards = {
+            device: rows
+            for device, rows in found.items()
+            if any(g.sampled_at is not None and now - g.sampled_at <= SEEN for g in rows)
+        }
+        free = {
+            device: [
+                g
+                for g in rows
+                if g.idle_samples >= IDLE_SAMPLES and (device, g.gpu_index) not in busy
+            ]
+            for device, rows in cards.items()
+        }
+        repos, _ = await self._repos(ctx, queue.scope_id, queued)
+        return (
+            [Place(d, d in cards, len(rows), len(free.get(d, ()))) for d, rows in found.items()],
+            {i.id: waiting(i, queued, queue, cards, free, repos) for i in queued},
+        )
+
+    async def lost(
+        self, ctx: TenantContext, scope_id: str, device_id: UUID, known: set[UUID]
+    ) -> list[QueueItem]:
+        """Close items this device ran whose process is gone, such as after a reboot.
+
+        The worker no longer knows them, and all their cards have stayed empty. A process that
+        outlived its worker still holds memory, so it is left alone. Items without a card give no
+        such proof and are left alone too.
+        """
+        check_scope(ctx, scope_id)
+        idle = {
+            g.gpu_index
+            for g in await self.store.gpus(ctx, (device_id,))
+            if g.idle_samples >= GONE_SAMPLES
+        }
+        gone: list[QueueItem] = []
+        for item in await self.store.items(ctx, scope_id, states=("running",)):
+            cards = item.resources.get("assigned")
+            if (
+                item.device_id != device_id
+                or item.id in known
+                or not isinstance(cards, list)
+                or not cards
+                or not idle.issuperset(cards)
+            ):
+                continue
+            try:
+                closed = await self.store.transition(
+                    ctx,
+                    item.id,
+                    ("running",),
+                    "done",
+                    self._now(),
+                    expected_version=item.version,
+                    note=LOST,
+                )
+            except QueueChanged:
+                continue
+            await self._changed(ctx, closed.variant_id)
+            gone.append(closed)
+        return gone
+
     async def claim(self, ctx: TenantContext, scope_id: str, device_id: UUID) -> Claim | None:
         check_scope(ctx, scope_id)
         await self.expire(ctx, scope_id)
@@ -270,23 +442,15 @@ class Queues:
         samples = await self.store.gpus(ctx, (device_id,))
         if not samples:
             raise QueueNotFound  # Only devices of this account that report samples can claim.
-        busy = {
+        busy = await self._busy(ctx)
+        free = [
             g
-            for i in await self.store.items(ctx, None, states=("dispatching", "running"))
-            if i.device_id == device_id
-            for g in (i.resources.get("assigned") or [])  # type: ignore[union-attr]
-        }
-        free = [g for g in samples if g.idle_samples >= IDLE_SAMPLES and g.gpu_index not in busy]
+            for g in samples
+            if g.idle_samples >= IDLE_SAMPLES and (device_id, g.gpu_index) not in busy
+        ]
         queued = await self.store.items(ctx, scope_id, states=("queued",))
-        repos: dict[str, set[UUID]] = {}
-        paths: dict[str, str] = {}
-        if any(code_repo(i) for i in queued):
-            for repo in await self.archive.repos(ctx, scope_id):
-                if repo.device_id is not None:
-                    repos.setdefault(repo.name, set()).add(repo.device_id)
-                    if repo.device_id == device_id:
-                        paths[repo.name] = repo.path
-        picked = choose(queued, device_id, free, queue.backfill, repos)
+        repos, paths = await self._repos(ctx, scope_id, queued)
+        picked = choose(queued, device_id, free, queue.backfill, repos, samples)
         if picked is None:
             return None
         item, gpus = picked
@@ -318,8 +482,8 @@ class Queues:
         if isinstance(code, dict) and isinstance(code.get("commit"), str):
             env["MANTLE_CODE_REPO"] = str(code.get("repo"))
             env["MANTLE_CODE_COMMIT"] = str(code["commit"])
-            if str(code.get("repo")) in paths:
-                env["MANTLE_CODE_PATH"] = paths[str(code.get("repo"))]
+            if (path := paths.get((str(code.get("repo")), device_id))) is not None:
+                env["MANTLE_CODE_PATH"] = path
         return Claim(claimed, gpus, env)
 
     async def _report_item(

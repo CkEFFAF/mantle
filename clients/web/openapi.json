@@ -9218,12 +9218,7 @@
           },
           "expect": {
             "additionalProperties": {
-              "enum": [
-                "up",
-                "down",
-                "flat"
-              ],
-              "type": "string"
+              "$ref": "#/components/schemas/Expectation"
             },
             "maxProperties": 20,
             "title": "Expect",
@@ -9438,7 +9433,7 @@
           "device": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/DeviceReply"
+                "$ref": "#/components/schemas/mantle__gateway__routes__devices__DeviceReply"
               },
               {
                 "$ref": "#/components/schemas/SharedDeviceReply"
@@ -10270,7 +10265,7 @@
             "items": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/DeviceReply"
+                  "$ref": "#/components/schemas/mantle__gateway__routes__devices__DeviceReply"
                 },
                 {
                   "$ref": "#/components/schemas/SharedDeviceReply"
@@ -10298,94 +10293,6 @@
           "next_cursor"
         ],
         "title": "DevicePage",
-        "type": "object"
-      },
-      "DeviceReply": {
-        "properties": {
-          "certificate_expires_at": {
-            "format": "date-time",
-            "title": "Certificate Expires At",
-            "type": "string"
-          },
-          "client_version": {
-            "title": "Client Version",
-            "type": "string"
-          },
-          "enrolled_at": {
-            "format": "date-time",
-            "title": "Enrolled At",
-            "type": "string"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "labels": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Labels",
-            "type": "array"
-          },
-          "last_seen_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Seen At"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "projects": {
-            "items": {
-              "format": "uuid",
-              "type": "string"
-            },
-            "title": "Projects",
-            "type": "array"
-          },
-          "protocol_version": {
-            "title": "Protocol Version",
-            "type": "integer"
-          },
-          "revoked_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Revoked At"
-          },
-          "status": {
-            "$ref": "#/components/schemas/DeviceStatus"
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "labels",
-          "projects",
-          "status",
-          "last_seen_at",
-          "revoked_at",
-          "enrolled_at",
-          "certificate_expires_at",
-          "client_version",
-          "protocol_version"
-        ],
-        "title": "DeviceReply",
         "type": "object"
       },
       "DeviceSearchMatch": {
@@ -12874,6 +12781,110 @@
           "kind"
         ],
         "title": "Execution",
+        "type": "object"
+      },
+      "Expectation": {
+        "anyOf": [
+          {
+            "enum": [
+              "up",
+              "down",
+              "flat",
+              "hold"
+            ],
+            "type": "string"
+          },
+          {
+            "$ref": "#/components/schemas/Expected"
+          }
+        ]
+      },
+      "Expected": {
+        "additionalProperties": false,
+        "description": "What a metric should do, or the bounds it must keep (0025 §2).",
+        "properties": {
+          "against": {
+            "anyOf": [
+              {
+                "maxLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Against"
+          },
+          "dir": {
+            "anyOf": [
+              {
+                "enum": [
+                  "up",
+                  "down",
+                  "flat",
+                  "hold"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dir"
+          },
+          "max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max"
+          },
+          "min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "main",
+                  "target",
+                  "locate",
+                  "guard"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Why"
+          }
+        },
+        "title": "Expected",
         "type": "object"
       },
       "ExperimentList": {
@@ -17386,6 +17397,17 @@
             "title": "Env",
             "type": "object"
           },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -17394,6 +17416,16 @@
           "note": {
             "title": "Note",
             "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/mantle__research__queue__Outcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "rank": {
             "title": "Rank",
@@ -17482,6 +17514,16 @@
               }
             ],
             "title": "Wait Seconds"
+          },
+          "waiting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Waiting"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "workdir": {
             "title": "Workdir",
@@ -22683,16 +22725,21 @@
             ],
             "title": "Decided From"
           },
+          "decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/mantle__gateway__routes__research_records__Decision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "expect": {
             "anyOf": [
               {
                 "additionalProperties": {
-                  "enum": [
-                    "up",
-                    "down",
-                    "flat"
-                  ],
-                  "type": "string"
+                  "$ref": "#/components/schemas/Expectation"
                 },
                 "maxProperties": 20,
                 "type": "object"
@@ -26620,6 +26667,21 @@
             "title": "Backfill",
             "type": "boolean"
           },
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/mantle__gateway__routes__research_queue__DeviceReply"
+            },
+            "title": "Devices",
+            "type": "array"
+          },
+          "held": {
+            "title": "Held",
+            "type": "boolean"
+          },
+          "held_reason": {
+            "title": "Held Reason",
+            "type": "string"
+          },
           "queued": {
             "items": {
               "$ref": "#/components/schemas/ItemReply"
@@ -26654,7 +26716,10 @@
           "scope_id",
           "revision",
           "backfill",
+          "held",
+          "held_reason",
           "allowed_devices",
+          "devices",
           "running",
           "queued",
           "recent"
@@ -35751,6 +35816,17 @@
         "title": "WaitNode",
         "type": "object"
       },
+      "Waiting": {
+        "enum": [
+          "held",
+          "offline",
+          "unplaceable",
+          "behind",
+          "no_card",
+          "soon"
+        ],
+        "type": "string"
+      },
       "WaitingOn": {
         "enum": [
           "user",
@@ -38485,6 +38561,94 @@
           "root"
         ],
         "type": "string"
+      },
+      "mantle__gateway__routes__devices__DeviceReply": {
+        "properties": {
+          "certificate_expires_at": {
+            "format": "date-time",
+            "title": "Certificate Expires At",
+            "type": "string"
+          },
+          "client_version": {
+            "title": "Client Version",
+            "type": "string"
+          },
+          "enrolled_at": {
+            "format": "date-time",
+            "title": "Enrolled At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Labels",
+            "type": "array"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "projects": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "protocol_version": {
+            "title": "Protocol Version",
+            "type": "integer"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeviceStatus"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "labels",
+          "projects",
+          "status",
+          "last_seen_at",
+          "revoked_at",
+          "enrolled_at",
+          "certificate_expires_at",
+          "client_version",
+          "protocol_version"
+        ],
+        "title": "DeviceReply",
+        "type": "object"
       },
       "mantle__gateway__routes__duties__SendBack": {
         "additionalProperties": false,
@@ -41639,6 +41803,22 @@
             "title": "Device Id",
             "type": "string"
           },
+          "running": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Running"
+          },
           "scope": {
             "maxLength": 1024,
             "minLength": 1,
@@ -41687,6 +41867,36 @@
         "title": "ClaimReply",
         "type": "object"
       },
+      "mantle__gateway__routes__research_queue__DeviceReply": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "free": {
+            "title": "Free",
+            "type": "integer"
+          },
+          "gpus": {
+            "title": "Gpus",
+            "type": "integer"
+          },
+          "online": {
+            "title": "Online",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "device_id",
+          "online",
+          "gpus",
+          "free"
+        ],
+        "title": "DeviceReply",
+        "type": "object"
+      },
       "mantle__gateway__routes__research_queue__SettingsBody": {
         "additionalProperties": false,
         "properties": {
@@ -41715,6 +41925,32 @@
           "scope"
         ],
         "title": "SettingsBody",
+        "type": "object"
+      },
+      "mantle__gateway__routes__research_records__Decision": {
+        "additionalProperties": false,
+        "properties": {
+          "do": {
+            "enum": [
+              "keep",
+              "drop",
+              "retest",
+              "combine"
+            ],
+            "title": "Do",
+            "type": "string"
+          },
+          "why": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "do"
+        ],
+        "title": "Decision",
         "type": "object"
       },
       "mantle__gateway__routes__research_reminders__Decision": {
@@ -42860,6 +43096,15 @@
           "checked",
           "changed",
           "gone"
+        ],
+        "type": "string"
+      },
+      "mantle__research__queue__Outcome": {
+        "enum": [
+          "ok",
+          "failed",
+          "stopped",
+          "lost"
         ],
         "type": "string"
       },
@@ -59339,7 +59584,7 @@
                 "schema": {
                   "anyOf": [
                     {
-                      "$ref": "#/components/schemas/DeviceReply"
+                      "$ref": "#/components/schemas/mantle__gateway__routes__devices__DeviceReply"
                     },
                     {
                       "$ref": "#/components/schemas/SharedDeviceReply"
@@ -59439,7 +59684,7 @@
                 "schema": {
                   "anyOf": [
                     {
-                      "$ref": "#/components/schemas/DeviceReply"
+                      "$ref": "#/components/schemas/mantle__gateway__routes__devices__DeviceReply"
                     },
                     {
                       "$ref": "#/components/schemas/SharedDeviceReply"
@@ -98373,6 +98618,91 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/research/queue/items/{item_id}/requeue": {
+      "post": {
+        "description": "Put an item that is over back at the end, with the same command and needs.",
+        "operationId": "requeue_v1_research_queue_items__item_id__requeue_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The queue changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Requeue",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/research/queue/items/{item_id}/started": {
       "post": {
         "operationId": "started_v1_research_queue_items__item_id__started_post",
@@ -103666,6 +103996,92 @@
           }
         },
         "summary": "Reference",
+        "tags": [
+          "research"
+        ]
+      }
+    },
+    "/v1/research/variants/{variant_id}/story": {
+      "get": {
+        "description": "Expected and found, the probes of the idea, its core code, and what is still missing.",
+        "operationId": "story_v1_research_variants__variant_id__story_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "variant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Variant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Story V1 Research Variants  Variant Id  Story Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The item changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Story",
         "tags": [
           "research"
         ]

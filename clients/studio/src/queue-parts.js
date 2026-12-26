@@ -1,0 +1,105 @@
+// What the queue panel needs once it is open: who takes work, why an item waits, how one ended,
+// and the changes a person makes. Loaded with the panel, so the first screen does not carry it.
+export function mountQueue({ API, esc, ic, toast, natural, name, now, current, load, paint }) {
+  // Names are optional: without them a device shows the end of its id.
+  async function names(q) {
+    q.names ||= new Map();
+    if (!q.devices.some(d => !q.names.has(d.device_id))) return;
+    try {
+      const page = await API.get('/v1/devices?limit=100');
+      for (const d of page.items) if (typeof d?.id === 'string') q.names.set(d.id, String(d.name || '').slice(0,120));
+      if (current(q) && !q.drag) paint();
+    } catch { /* The queue remains usable. */ }
+  }
+  const device = (q, id) => q.names?.get(id) || '设备 ' + id.slice(-6);
+
+  // One change to the queue, then the state the server has now.
+  async function change(q, send, done) {
+    if (!current(q) || q.saving) return;
+    q.request++;
+    q.saving = true;
+    paint();
+    let failed = '';
+    try { await send() }
+    catch (error) { failed = error?.status === 409 ? '它的状态刚刚变了，已更新' : '没有成功，请重试' }
+    if (!current(q)) return;
+    q.saving = false;
+    toast(failed || done);
+    await load(q.scope);
+  }
+
+  const why = row => ({ held: '队列已暂停', offline: '设备没在接活', unplaceable: '没有合适的设备', behind: '等前面的', soon: '马上开始' })[row.why];
+  function bar(q, changed) {
+    const places = (q.devices || []).map(d => `<span class="qdev${d.online ? '' : ' off'}">${esc(device(q, d.device_id))}
+      <small>${!d.online ? '没在接活' : d.free ? '空 ' + d.free + ' / ' + d.gpus + ' 张' : d.gpus + ' 张都在用'}</small></span>`).join('');
+    if (!places && q.draft.length < 2) return '';
+    return `<div class="qdevs">${places}<label class="qskip"><span class="switch"><input type="checkbox" data-rq-skip ${q.backfill ? 'checked' : ''} ${q.saving || changed ? 'disabled' : ''} aria-label="前面的等卡时，让后面能跑的先跑"><span></span></span>能跑的先跑</label></div>`;
+  }
+  function past(row, label, lock) {
+    const said = { failed: '失败' + (Number.isSafeInteger(row.code) ? '（退出码 ' + row.code + '）' : ''), stopped: '已停止', lost: '中断，进程不在了' };
+    const ended = row.state === 'cancelled' ? '已取消' : row.state === 'failed_to_start' ? '启动失败' : said[row.outcome] || '已完成';
+    const bad = row.state === 'failed_to_start' || ['failed', 'lost'].includes(row.outcome);
+    return `<span class="qpast${bad ? ' bad' : ''}"><button class="lk lk-var" data-rq="open" data-variant="${esc(row.variant)}">
+      ${ic('history', 14)}<span class="lsub">${label} · ${ended}</span></button>
+      <button class="iconbtn sm" data-rq="again" data-id="${esc(row.id)}" aria-label="重新排队 ${label}" title="重新排队" ${lock ? 'disabled' : ''}>${ic('refresh', 13)}</button></span>`;
+  }
+  function act(q, kind, b) {
+    const at = '/v1/research/queue/items/';
+    if (kind === 'again') return void change(q, () => API.req('POST', at + encodeURIComponent(b.dataset.id) + '/requeue'), '已排到最后');
+    const row = q.queued.find(x => x.id === b.closest('[data-qv]').dataset.qv);
+    if (row) void uiAsk(`不跑「${name(row)}」了？可以在最近完成里重新排队。`, '取消排队', true).then(yes => {
+      if (yes) void change(q, () => API.req('DELETE', at + encodeURIComponent(row.id)), '已取消排队');
+    });
+  }
+  document.addEventListener('change', e => {
+    const box = e.target.closest?.('[data-live-queue] [data-rq-skip]'), q = now();
+    if (!box || !current(q)) return;
+    const on = box.checked;
+    void change(q, () => API.req('PATCH', '/v1/research/queue', { scope: q.scope, backfill: on, allowed_devices: q.allowed }),
+      on ? '能跑的会先跑' : '严格按顺序跑');
+  });
+
+  // Capture real queue drags before the prototype's document-level sample handlers.
+  const clear = () => document.querySelectorAll('[data-live-queue] .qdrag').forEach(row =>
+    row.classList.remove('before','after','dragging'));
+  for (const type of ['dragstart','dragover','drop','dragend']) document.addEventListener(type, e => {
+    const row = e.target.closest?.('[data-live-queue] .qdrag'), q = now();
+    if (!current(q)) return;
+    if (type === 'dragstart') {
+      if (!row || !row.draggable) return;
+      e.stopPropagation();
+      q.drag = row.dataset.qv;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', q.drag);
+      row.classList.add('dragging');
+      return;
+    }
+    if (!q.drag) return;
+    e.stopPropagation();
+    const source = q.drag;
+    const target = row && row.dataset.qv !== source ? row.dataset.qv : null;
+    if (type === 'dragover') {
+      document.querySelectorAll('[data-live-queue] .qdrag:is(.before,.after)').forEach(n => n.classList.remove('before','after'));
+      if (!target) return;
+      e.preventDefault();
+      const rect = row.getBoundingClientRect();
+      row.classList.add(e.clientY < rect.top + rect.height / 2 ? 'before':'after');
+      return;
+    }
+    q.drag = null;
+    const after = row?.classList.contains('after');
+    clear();
+    if (q.reloadAfterDrag) { q.reloadAfterDrag = false; void load(q.scope) }
+    if (type !== 'drop') return;
+    e.preventDefault();
+    if (!target || q.saving || q.previous || q.blocked) return;
+    const moved = q.draft.find(item => item.id === source);
+    const others = q.draft.filter(item => item.id !== source);
+    const index = others.findIndex(item => item.id === target);
+    if (!moved || index < 0) return;
+    others.splice(index + Number(after), 0, moved);
+    q.draft = others;
+    paint();
+  }, true);
+  return { names, why, bar, past, act };
+}

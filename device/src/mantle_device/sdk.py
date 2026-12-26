@@ -6,10 +6,14 @@ kept like the device key, never printed, and stays out of duty runs.
 """
 
 import asyncio
+import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +23,14 @@ from .storage import Configuration, _dpapi, _read, atomic_write, prepare_directo
 
 FEATURE = "client.sdk.v1"
 _FILE = "sdk.key"
+_KEPT = "queue-worker.json"
+_WORKER_LOCK = "queue-worker.lock"
+_WORKER_LOG = "queue-worker.log"
+_LOOK_S = 60.0
+_CHILD = (
+    "import sys; sys.path.insert(0, sys.argv.pop(1)); "
+    "from mantle_device.cli import main; sys.exit(main(sys.argv[1:]))"
+)
 _PROBE_S = 25
 # Runs the shipped package the way an agent does: the exit code says how far it got.
 _PROBE = """
@@ -125,6 +137,112 @@ async def run(directory: Path, args: dict[str, Any]) -> dict[str, object]:
     return {"own": own, "stored": stored, "problem": problem}
 
 
+@contextmanager
+def _place(directory: Path) -> Iterator[int | None]:
+    """The place of the one queue worker of this device, or None when another has it."""
+    prepare_directory(directory)
+    with (directory / _WORKER_LOCK).open("a+b") as held:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                held.seek(0)
+                msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield None
+        else:
+            yield held.fileno()
+
+
+def _worker(directory: Path, argv: list[str]) -> int:
+    """``queue worker``, one per device whoever starts it.
+
+    ``--keep`` remembers it: the client starts it again after a reboot or a crash.
+    ``--no-keep`` forgets it, without touching what runs.
+    """
+    if "--no-keep" in argv:
+        (directory / _KEPT).unlink(missing_ok=True)
+        print("The queue worker is no longer started by itself")
+        return 0
+    keep, argv = "--keep" in argv, [a for a in argv if a != "--keep"]
+    if keep:
+        scope = os.environ.get("MANTLE_SCOPE")
+        if not scope and "--scope" not in argv:
+            raise DeviceError("Set MANTLE_SCOPE to the project the queue belongs to")
+        prepare_directory(directory)
+        atomic_write(directory / _KEPT, json.dumps({"argv": argv, "scope": scope}).encode("utf-8"))
+    with _place(directory) as mine:
+        if mine is None:
+            print("A queue worker already runs on this device")
+            return 0
+        # The worker keeps the place even when this parent is killed.
+        return _call(directory, argv, held=mine)
+
+
+def _kept(directory: Path) -> tuple[list[str], str | None] | None:
+    try:
+        value = json.loads(_read(directory / _KEPT, 16_384))
+        argv, scope = value["argv"], value["scope"]
+    except (DeviceError, OSError, ValueError, KeyError, TypeError):
+        return None
+    if (
+        not isinstance(argv, list)
+        or argv[:2] != ["queue", "worker"]
+        or not all(isinstance(a, str) for a in argv)
+        or not isinstance(scope, str | None)
+    ):
+        return None
+    return argv, scope
+
+
+def revive(directory: Path) -> bool:
+    """Start the remembered queue worker unless one runs. It goes on without this client."""
+    kept = _kept(directory)
+    if kept is None or not (os.environ.get("MANTLE_TOKEN") or _saved(directory)):
+        return False
+    with _place(directory) as free:
+        if free is None:
+            return False
+    argv, scope = kept
+    env = dict(os.environ)
+    if scope:
+        env["MANTLE_SCOPE"] = scope
+    with (directory / _WORKER_LOG).open("wb") as log:
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _CHILD,
+                str(Path(__file__).resolve().parents[1]),
+                "--config-dir",
+                str(directory),
+                "device",
+                "sdk",
+                *argv,
+            ],
+            env=env,
+            cwd=tempfile.gettempdir(),
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=sys.platform != "win32",
+            creationflags=NO_WINDOW,
+        )
+    return True
+
+
+async def keep_worker(directory: Path) -> None:
+    """Look after the remembered queue worker while this client runs."""
+    while True:
+        with suppress(OSError, DeviceError):
+            await asyncio.to_thread(revive, directory)
+        await asyncio.sleep(_LOOK_S)
+
+
 def install(python: str) -> str:
     """Put the package into another Python, for trainings that clear PYTHONPATH."""
     source = package()
@@ -167,6 +285,12 @@ def command(directory: Path, argv: list[str]) -> int:
         return 0
     if package() is None:
         raise DeviceError("This client was installed without the experiment SDK")
+    if argv[:2] == ["queue", "worker"] and "--once" not in argv:
+        return _worker(directory, argv)
+    return _call(directory, argv)
+
+
+def _call(directory: Path, argv: list[str], *, held: int | None = None) -> int:
     env = {**os.environ, **environment(directory)}
     if not env.get("MANTLE_TOKEN") and argv[:1] not in (
         [],
@@ -176,5 +300,10 @@ def command(directory: Path, argv: list[str]) -> int:
         ["-h"],
     ):
         raise DeviceError("Turn on the experiment SDK on this device's page in Mantle first")
-    done = subprocess.run([_python(), "-m", "mantle_sdk", *argv], env=env, creationflags=NO_WINDOW)
+    done = subprocess.run(
+        [_python(), "-m", "mantle_sdk", *argv],
+        env=env,
+        creationflags=NO_WINDOW,
+        pass_fds=() if held is None or sys.platform == "win32" else (held,),
+    )
     return done.returncode

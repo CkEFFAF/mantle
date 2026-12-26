@@ -8079,6 +8079,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/research/queue/items/{item_id}/requeue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Requeue
+         * @description Put an item that is over back at the end, with the same command and needs.
+         */
+        post: operations["requeue_v1_research_queue_items__item_id__requeue_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/research/queue/items/{item_id}/started": {
         parameters: {
             query?: never;
@@ -8982,6 +9002,26 @@ export interface paths {
         };
         /** Reference */
         get: operations["reference_v1_research_variants__variant_id__reference_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/research/variants/{variant_id}/story": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Story
+         * @description Expected and found, the probes of the idea, its core code, and what is still missing.
+         */
+        get: operations["story_v1_research_variants__variant_id__story_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -13646,7 +13686,7 @@ export interface components {
             }[];
             /** Expect */
             expect?: {
-                [key: string]: "up" | "down" | "flat";
+                [key: string]: components["schemas"]["Expectation"];
             };
             /**
              * Hypothesis
@@ -13723,7 +13763,7 @@ export interface components {
         DeviceCard: {
             current_job?: components["schemas"]["WorkView"] | null;
             /** Device */
-            device: components["schemas"]["DeviceReply"] | components["schemas"]["SharedDeviceReply"];
+            device: components["schemas"]["mantle__gateway__routes__devices__DeviceReply"] | components["schemas"]["SharedDeviceReply"];
             /** Flags */
             flags: "cert_expiring"[];
             health: components["schemas"]["Health"];
@@ -13988,42 +14028,9 @@ export interface components {
         /** DevicePage */
         DevicePage: {
             /** Items */
-            items: (components["schemas"]["DeviceReply"] | components["schemas"]["SharedDeviceReply"])[];
+            items: (components["schemas"]["mantle__gateway__routes__devices__DeviceReply"] | components["schemas"]["SharedDeviceReply"])[];
             /** Next Cursor */
             next_cursor: string | null;
-        };
-        /** DeviceReply */
-        DeviceReply: {
-            /**
-             * Certificate Expires At
-             * Format: date-time
-             */
-            certificate_expires_at: string;
-            /** Client Version */
-            client_version: string;
-            /**
-             * Enrolled At
-             * Format: date-time
-             */
-            enrolled_at: string;
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /** Labels */
-            labels: string[];
-            /** Last Seen At */
-            last_seen_at: string | null;
-            /** Name */
-            name: string;
-            /** Projects */
-            projects: string[];
-            /** Protocol Version */
-            protocol_version: number;
-            /** Revoked At */
-            revoked_at: string | null;
-            status: components["schemas"]["DeviceStatus"];
         };
         /** DeviceSearchMatch */
         DeviceSearchMatch: {
@@ -14982,6 +14989,25 @@ export interface components {
             kind: string;
             /** Profile */
             profile?: string | null;
+        };
+        Expectation: ("up" | "down" | "flat" | "hold") | components["schemas"]["Expected"];
+        /**
+         * Expected
+         * @description What a metric should do, or the bounds it must keep (0025 §2).
+         */
+        Expected: {
+            /** Against */
+            against?: string | null;
+            /** Dir */
+            dir?: ("up" | "down" | "flat" | "hold") | null;
+            /** Max */
+            max?: number | null;
+            /** Min */
+            min?: number | null;
+            /** Role */
+            role?: ("main" | "target" | "locate" | "guard") | null;
+            /** Why */
+            why?: string | null;
         };
         /** ExperimentList */
         ExperimentList: {
@@ -16620,6 +16646,8 @@ export interface components {
             env: {
                 [key: string]: unknown;
             };
+            /** Exit Code */
+            exit_code?: number | null;
             /**
              * Id
              * Format: uuid
@@ -16627,6 +16655,7 @@ export interface components {
             id: string;
             /** Note */
             note: string;
+            outcome?: components["schemas"]["mantle__research__queue__Outcome"] | null;
             /** Rank */
             rank: number;
             /** Remaining Seconds */
@@ -16657,6 +16686,7 @@ export interface components {
             version: number;
             /** Wait Seconds */
             wait_seconds?: number | null;
+            waiting?: components["schemas"]["Waiting"] | null;
             /** Workdir */
             workdir: string;
         };
@@ -18416,9 +18446,10 @@ export interface components {
             decided_from?: {
                 [key: string]: unknown;
             }[] | null;
+            decision?: components["schemas"]["mantle__gateway__routes__research_records__Decision"] | null;
             /** Expect */
             expect?: {
-                [key: string]: "up" | "down" | "flat";
+                [key: string]: components["schemas"]["Expectation"];
             } | null;
             /** Hypothesis */
             hypothesis?: string | null;
@@ -19734,6 +19765,12 @@ export interface components {
             allowed_devices: string[];
             /** Backfill */
             backfill: boolean;
+            /** Devices */
+            devices: components["schemas"]["mantle__gateway__routes__research_queue__DeviceReply"][];
+            /** Held */
+            held: boolean;
+            /** Held Reason */
+            held_reason: string;
             /** Queued */
             queued: components["schemas"]["ItemReply"][];
             /** Recent */
@@ -22857,6 +22894,8 @@ export interface components {
             timeout_seconds?: components["schemas"]["Seconds"] | null;
         };
         /** @enum {string} */
+        Waiting: "held" | "offline" | "unplaceable" | "behind" | "no_card" | "soon";
+        /** @enum {string} */
         WaitingOn: "user" | "approval" | "device" | "quota" | "schedule" | "dependency";
         /** @enum {string} */
         Way: "up" | "flat" | "down";
@@ -23795,6 +23834,39 @@ export interface components {
         };
         /** @enum {string} */
         mantle__gateway__routes__device_remote__State: "ready" | "off" | "ask" | "missing" | "root";
+        /** DeviceReply */
+        mantle__gateway__routes__devices__DeviceReply: {
+            /**
+             * Certificate Expires At
+             * Format: date-time
+             */
+            certificate_expires_at: string;
+            /** Client Version */
+            client_version: string;
+            /**
+             * Enrolled At
+             * Format: date-time
+             */
+            enrolled_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Labels */
+            labels: string[];
+            /** Last Seen At */
+            last_seen_at: string | null;
+            /** Name */
+            name: string;
+            /** Projects */
+            projects: string[];
+            /** Protocol Version */
+            protocol_version: number;
+            /** Revoked At */
+            revoked_at: string | null;
+            status: components["schemas"]["DeviceStatus"];
+        };
         /**
          * SendBack
          * @description An owner's "change this": the words, and who redoes it (default: whoever has the duty).
@@ -24857,6 +24929,8 @@ export interface components {
              * Format: uuid
              */
             device_id: string;
+            /** Running */
+            running?: string[] | null;
             /** Scope */
             scope: string;
         };
@@ -24870,6 +24944,20 @@ export interface components {
             gpus?: number[];
             item: components["schemas"]["ItemReply"] | null;
         };
+        /** DeviceReply */
+        mantle__gateway__routes__research_queue__DeviceReply: {
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
+            /** Free */
+            free: number;
+            /** Gpus */
+            gpus: number;
+            /** Online */
+            online: boolean;
+        };
         /** SettingsBody */
         mantle__gateway__routes__research_queue__SettingsBody: {
             /** Allowed Devices */
@@ -24881,6 +24969,19 @@ export interface components {
             backfill: boolean;
             /** Scope */
             scope: string;
+        };
+        /** Decision */
+        mantle__gateway__routes__research_records__Decision: {
+            /**
+             * Do
+             * @enum {string}
+             */
+            do: "keep" | "drop" | "retest" | "combine";
+            /**
+             * Why
+             * @default
+             */
+            why: string;
         };
         /** Decision */
         mantle__gateway__routes__research_reminders__Decision: {
@@ -25298,6 +25399,8 @@ export interface components {
         };
         /** @enum {string} */
         mantle__research__citations__State: "checked" | "changed" | "gone";
+        /** @enum {string} */
+        mantle__research__queue__Outcome: "ok" | "failed" | "stopped" | "lost";
         /** Detail */
         mantle__research__reminders__Detail: {
             /** Advice */
@@ -37751,7 +37854,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DeviceReply"] | components["schemas"]["SharedDeviceReply"];
+                    "application/json": components["schemas"]["mantle__gateway__routes__devices__DeviceReply"] | components["schemas"]["SharedDeviceReply"];
                 };
             };
             /** @description Authentication required */
@@ -37822,7 +37925,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DeviceReply"] | components["schemas"]["SharedDeviceReply"];
+                    "application/json": components["schemas"]["mantle__gateway__routes__devices__DeviceReply"] | components["schemas"]["SharedDeviceReply"];
                 };
             };
             /** @description Authentication required */
@@ -67445,6 +67548,73 @@ export interface operations {
             };
         };
     };
+    requeue_v1_research_queue_items__item_id__requeue_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ItemReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The queue changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     started_v1_research_queue_items__item_id__started_post: {
         parameters: {
             query?: never;
@@ -71417,6 +71587,75 @@ export interface operations {
                 };
             };
             /** @description Changed, exists or wrong state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    story_v1_research_variants__variant_id__story_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                variant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The item changed */
             409: {
                 headers: {
                     [name: string]: unknown;

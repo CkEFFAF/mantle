@@ -17,7 +17,7 @@ from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.tenancy import TenantContext
-from mantle.research.queue import Queues
+from mantle.research.queue import LOST, Outcome, Place, Queues, Waiting, outcome
 from mantle.research.runs import Runs
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.research import PostgresResearchStore
@@ -63,6 +63,10 @@ class _Body(BaseModel):
 class ItemReply(_Body):
     remaining_seconds: int | None = None
     wait_seconds: int | None = None
+    waiting: Waiting | None = None
+    """Why a queued item has not started."""
+    outcome: Outcome | None = None
+    exit_code: int | None = None
     id: UUID
     scope_id: str
     variant_id: UUID
@@ -82,11 +86,22 @@ class ItemReply(_Body):
     version: int
 
 
+class DeviceReply(_Body):
+    device_id: UUID
+    online: bool
+    """Its worker reported within the last three minutes."""
+    gpus: int
+    free: int
+
+
 class QueueReply(_Body):
     scope_id: str
     revision: int
     backfill: bool
+    held: bool
+    held_reason: str
     allowed_devices: list[UUID]
+    devices: list[DeviceReply]
     running: list[ItemReply]
     queued: list[ItemReply]
     recent: list[ItemReply]
@@ -162,6 +177,8 @@ class GpuReply(_Body):
 class ClaimBody(_Body):
     scope: str = Field(min_length=1, max_length=1024)
     device_id: UUID
+    running: list[UUID] | None = Field(default=None, max_length=64)
+    """The items this worker runs. Older workers leave it out."""
 
 
 class ClaimReply(_Body):
@@ -208,8 +225,12 @@ async def queues(request: Request) -> Queues:
 Service = Annotated[Queues, Depends(queues)]
 
 
-def _item(i: QueueItem, estimate: int | None = None) -> ItemReply:
+def _item(i: QueueItem, estimate: int | None = None, waiting: Waiting | None = None) -> ItemReply:
+    ended = outcome(i)
     return ItemReply(
+        waiting=waiting,
+        outcome=ended[0] if ended else None,
+        exit_code=ended[1] if ended else None,
         remaining_seconds=estimate if i.state == "running" else None,
         wait_seconds=estimate if i.state == "queued" else None,
         id=i.id,
@@ -248,11 +269,17 @@ def _gpu(g: GpuStatus) -> GpuReply:
     )
 
 
+def _place(p: Place) -> DeviceReply:
+    return DeviceReply(device_id=p.device_id, online=p.online, gpus=p.gpus, free=p.free)
+
+
 async def _view(service: Queues, ctx: TenantContext, scope: str) -> QueueReply:
     queue = await service.store.queue(ctx, scope)
     live = await service.store.items(ctx, scope)
     try:
         estimates = await service.estimates(ctx, queue, live)
+        queued = [i for i in live if i.state == "queued"]
+        places, why = await service.overview(ctx, queue, queued)
     except (InvalidResearch, QueueNotFound) as error:
         _fail(error)
     recent = await service.store.items(ctx, scope, states=("done", "cancelled", "failed_to_start"))
@@ -261,11 +288,14 @@ async def _view(service: Queues, ctx: TenantContext, scope: str) -> QueueReply:
         scope_id=scope,
         revision=queue.revision,
         backfill=queue.backfill,
+        held=queue.held,
+        held_reason=queue.held_reason,
         allowed_devices=list(queue.allowed_devices),
+        devices=[_place(p) for p in places],
         running=[
             _item(i, estimates.get(i.id)) for i in live if i.state in ("running", "dispatching")
         ],
-        queued=[_item(i, estimates.get(i.id)) for i in live if i.state == "queued"],
+        queued=[_item(i, estimates.get(i.id), why.get(i.id)) for i in queued],
         recent=[_item(i) for i in recent[:20]],
     )
 
@@ -395,6 +425,19 @@ async def cancel(item_id: UUID, principal: SdkWriter, service: Service) -> Respo
     return Response(status_code=204)
 
 
+@router.post("/queue/items/{item_id}/requeue", openapi_extra=_WRITE, responses=_ERRORS)
+async def requeue(item_id: UUID, principal: SdkWriter, service: Service) -> ItemReply:
+    """Put an item that is over back at the end, with the same command and needs."""
+    ctx = principal.tenant()
+    try:
+        item = await service.store.get_item(ctx, item_id)
+        if item.state not in ("done", "cancelled", "failed_to_start"):
+            raise QueueChanged((await service.store.queue(ctx, item.scope_id)).revision)
+        return _item(await service.requeue(ctx, item_id))
+    except _HANDLED as error:
+        _fail(error)
+
+
 @router.get("/gpus", responses=_ERRORS)
 async def gpus(
     principal: SdkReader,
@@ -439,12 +482,24 @@ async def report_gpus(
 
 
 @router.post("/queue/claim", openapi_extra=_WRITE, responses=_ERRORS)
-async def claim(body: ClaimBody, principal: SdkWriter, service: Service) -> ClaimReply:
+async def claim(
+    request: Request, body: ClaimBody, principal: SdkWriter, service: Service
+) -> ClaimReply:
     check_scope_owner(principal, body.scope)
+    ctx = principal.tenant()
     try:
-        got = await service.claim(principal.tenant(), body.scope, body.device_id)
+        gone = (
+            await service.lost(ctx, body.scope, body.device_id, set(body.running))
+            if body.running is not None
+            else []
+        )
+        got = await service.claim(ctx, body.scope, body.device_id)
     except _HANDLED as error:
         _fail(error)
+    for item in gone:
+        if item.run_id is not None:
+            await _close_after_exit(request, ctx, item, None)
+        await report_back(request, ctx, item, None if item.run_id else LOST)
     if got is None:
         return ClaimReply(item=None)
     return ClaimReply(item=_item(got.item), gpus=list(got.gpus), env=got.env)
@@ -488,7 +543,7 @@ async def finished(
 
 
 async def _close_after_exit(
-    request: Request, ctx: TenantContext, item: QueueItem, exit_code: int
+    request: Request, ctx: TenantContext, item: QueueItem, exit_code: int | None
 ) -> None:
     """The process is gone: if the script never ended its run (no SDK, crash, kill), end it here so
     the run, the experiment and the variant all agree. Reason: a delivered stop request decides
@@ -546,6 +601,8 @@ async def _close_after_exit(
             raw = stops[0].requested_by.get("id")
             if reason == "stopped_by_rule" and isinstance(raw, str):
                 rule_id = UUID(raw)
+        elif exit_code is None:
+            reason, note = "crashed", LOST
         elif exit_code == 0:
             reason, note = "finished", "进程正常退出"
         elif exit_code < 0 or exit_code in (137, 143):

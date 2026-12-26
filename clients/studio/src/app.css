@@ -533,6 +533,9 @@ mark.xq{background:var(--hl);color:inherit;border-radius:2px}
 .qmv{color:var(--accent-ink);font-weight:600}
 .qkeep{opacity:.55}.qrow:hover .qkeep{opacity:1}
 .qkeep button[disabled]{opacity:.3;cursor:default}
+.qdevs{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:0 14px 8px;font-size:13px}.qdev small{color:var(--muted)}.qdev::before{content:"";display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:var(--ok)}.qdev.off::before{background:var(--amber)}
+.qskip{display:inline-flex;align-items:center;gap:8px;margin-left:auto;color:var(--muted)}
+.qpast{display:inline-flex;align-items:center;max-width:100%}.qpast.bad .lsub{color:var(--rose)}
 .qdirty{margin-left:8px;font-size:11px;font-weight:600;color:var(--amber);background:var(--amber-soft);padding:1px 7px;border-radius:9px}
 .qbar{position:sticky;bottom:8px;margin:8px;padding:10px 12px;border-radius:12px;background:var(--surface);border:1px solid var(--accent-line);box-shadow:0 8px 24px var(--shadow);display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px}
 .qbar>span:first-child{flex:1;min-width:0;color:var(--muted)}.qbtns{display:flex;gap:6px}

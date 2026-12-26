@@ -321,6 +321,13 @@
   - 轮次口径（沿用 0034、0066、0069，无新增迁移）。训练脚本通过 `config.epochs` 提供总轮数，每轮结束写 `epoch_seconds`，`step` 为从 0 开始的轮次。仅取同用户同项目、队列项和变体均匹配的当前运行。最近五轮连续、耗时均为正且总轮数有效时，`GET /queue` 的 `running[].remaining_seconds` 返回向上取整的剩余秒数。普通训练步、命令行和环境变量都不能作为轮次依据。
   - `queued[].wait_seconds` 表示按 rank 串行排在前面的工作量，等于当前运行的剩余秒数加上各前序排队项提交时显式提供的 `estimated_seconds`（可选正整数，最大 2147483647，存入 resources）。0 表示前方无剩余工作量，不保证 GPU 可用。队列暂停、允许回填、并行运行、派发中或缺少前序时长时，相应等待估计为 `null`。显示提示不改变调度。SDK 使用 `client.queue_eta()` 和 `python -m mantle_sdk queue eta`。
 
+- **队列补全（2026-12-27，Q-01，无迁移，客户端 0.4.8）**：
+  - 「不跳过」只保护能在这台设备上跑的项。指定了别的设备、仓库没在这台登记、或这台的卡数和显存总量不够的项，不挡后面的项；能跑但在等卡的项照旧保住自己的位置（不限于队首）。
+  - `GET /queue` 增加 `held`、`held_reason`、`devices[]`（`online` = worker 三分钟内报过，`gpus`、`free`），排队项的 `waiting`（`held|offline|unplaceable|behind|no_card|soon`），已结束项的 `outcome`（`ok|failed|stopped|lost`）与 `exit_code`。退出码非 0 不再显示为「已完成」。
+  - worker 领取时带上自己手里的项 `running`。这台设备上记为运行中、worker 不认识、且分到的卡已连续 6 次采样空闲的项，记为中断并关闭其运行，卡随即可用，提交它的会话照常收到回报。进程脱离 worker 后仍占显存的不动；不用卡的项没有凭据，也不动；旧 worker 不带 `running`，不做判断。
+  - `POST /queue/items/{id}/requeue`：已结束、已取消、启动失败的项按原命令排到最后，其他状态 409。页面可取消排队、重新排队、切换「能跑的先跑」（即 `backfill`）。
+  - 每台设备只运行一个 worker。`mantle device sdk queue worker … --keep` 记住它，设备重启或 worker 崩溃后由客户端在一分钟内重新拉起；`--no-keep` 取消，不影响正在跑的。
+
 ### 4.6 GPU 采样（设备端）
 
 - 设备客户端每 10 秒执行 `nvidia-smi --query-gpu=index,name,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits` 与 `--query-compute-apps=gpu_uuid,pid,used_memory`，用 `/proc/<pid>` 取进程属主用户名。

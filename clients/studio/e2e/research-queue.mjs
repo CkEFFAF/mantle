@@ -30,6 +30,7 @@ const bridge = `
       if (path === '/v1/research/runs/run') return {experiment_id:'run',variant_id:'active',queue_item_id:'wrong'};
       if (path === '/v1/experiments/run') return {id:'run',config:{epochs:12}};
       if (path === '/v1/experiments/run/metrics') return [{key:'epoch_seconds',last_step:3}];
+      if (path.startsWith('/v1/devices?')) return {items:[{id:'gpu-box',name:'<b>SSG</b>'}]};
       if (path !== '/v1/research/queue?scope=' + encodeURIComponent(fixture.scope)) throw new Error('scope');
       if (fixture.delay) return new Promise(resolve => {fixture.resolve = resolve; fixture.delay = false});
       if (fixture.fail) throw { status:fixture.fail, message:'private-error' };
@@ -37,6 +38,7 @@ const bridge = `
     },
     async req(method,path,body) {
       fixture.writes.push({method,path,body});
+      if (method !== 'PUT') return {};
       if (fixture.conflict) {
         fixture.data = fixture.snapshot(3,['a','d','c']);
         fixture.conflict = false;
@@ -47,13 +49,15 @@ const bridge = `
       return fixture.data;
     }
   };
+  globalThis.uiAsk = async text => { fixture.asked = text; return !fixture.no };
   PANEL_EXTRA.queue = liveQueuePanel;
   fixture.reset = liveQueueReset;
   fixture.load = () => liveQueueLoad(fixture.scope);
   liveQueueBind(); liveQueueBind();
   fixture.load();
 `
-const js = read('../src/app.js').replace('/*@LIVE@*/', () => read('../src/research-kept.js') + read('../src/research-queue.js') + bridge)
+const js = read('../src/app.js').replace('/*@LIVE@*/', () => read('../src/research-kept.js') + read('../src/research-queue.js')
+  .replace("import('/studio/queue-parts.js?v=__QUEUE_TAG__')", () => '(async () => { ' + read('../src/queue-parts.js').replace('export function', 'function') + ' return { mountQueue } })()') + bridge)
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless:true })
 try {
   const page = await browser.newPage({offline:true, serviceWorkers:'block', viewport:{width:1400,height:900}})
@@ -79,6 +83,33 @@ try {
   await panel.locator('.lk-var').click()
   await action('manual').click()
   assert.deepEqual(await page.evaluate(() => fixture.opened), ['a','finished','M-02'])
+
+  // Why each one waits, who takes work, how the last ones ended, and the three small changes.
+  await page.evaluate(() => {
+    const d = fixture.data
+    Object.assign(d, { backfill:false, held:false, allowed_devices:['gpu-box'], devices:[
+      {device_id:'gpu-box',online:true,gpus:2,free:0},{device_id:'x-far-away',online:false,gpus:2,free:0}] })
+    d.queued.forEach((row,i) => { row.waiting = ['no_card','offline','behind'][i] })
+    d.recent = [{...d.recent[0], outcome:'failed', exit_code:1}, {...d.recent[0], id:'gone', outcome:'lost'}]
+  })
+  await load()
+  await panel.getByText('<b>SSG</b>').waitFor()
+  const said = await panel.innerText()
+  for (const words of [/2 张都在用/, /没在接活/, /等 2 张空卡/, /设备没在接活/, /等前面的/, /失败（退出码 1）/, /进程不在了/]) assert.match(said, words)
+  await action('cancel').nth(1).click()
+  assert.match(await page.evaluate(() => fixture.asked), /idea \/ a/)
+  await action('again').last().click()
+  await panel.locator('[data-rq-skip]').evaluate(el => el.click())
+  await page.waitForFunction(() => fixture.writes.length === 3)
+  assert.deepEqual(JSON.parse(JSON.stringify(await writes())), [
+    {method:'DELETE', path:'/v1/research/queue/items/b'},
+    {method:'POST', path:'/v1/research/queue/items/gone/requeue'},
+    {method:'PATCH', path:'/v1/research/queue', body:{scope:'user:me/domain:research/project:first', backfill:true, allowed_devices:['gpu-box']}}])
+  await page.evaluate(() => { fixture.no = true })
+  await action('cancel').first().click()
+  assert.equal((await writes()).length, 3)
+  await page.evaluate(() => { fixture.writes = []; fixture.data = fixture.snapshot(1,['a','b','c']) })
+  await load()
 
   // Distinct queue entries can share a variant. No network writes before commit.
   await action('down').first().click()

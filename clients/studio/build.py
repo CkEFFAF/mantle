@@ -395,6 +395,9 @@ def main() -> None:
         learning, encoding="utf-8", newline="\n"
     )
     js = js.replace("/*@LIVE@*/", live.replace("__LEARNING_TAG__", learning_tag), 1)
+    queue = lean((ROOT / "src/queue-parts.js").read_text(encoding="utf-8"))
+    (DIST / "queue-parts.js").write_text(queue, encoding="utf-8", newline="\n")
+    js = js.replace("__QUEUE_TAG__", tag(queue))
     asking = lean((ROOT / "src/ask.js").read_text(encoding="utf-8"))
     (DIST / "ask.js").write_text(asking, encoding="utf-8", newline="\n")
     js = (

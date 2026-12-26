@@ -1,5 +1,5 @@
 /* RS-7: local draft order is keyed by queue item, never by variant. */
-let rq = null, rqBound = false;
+let rq = null, rqBound = false, rqMore = null, rqParts = null;
 const rqCurrent = q => !!q && rq === q && q.scope === liveResearchScope();
 const rqChanged = q => q.draft.some((row, i) => row.id !== q.queued[i].id);
 const rqNatural = n => Number.isSafeInteger(n) && n >= 0;
@@ -23,7 +23,8 @@ function rqRead(q, reply, submitted = false) {
       !item.variant_id || item.scope_id !== q.scope || seen.has(item.id)) throw new Error('item');
     seen.add(item.id);
     return { id: item.id, variant: item.variant_id, state: item.state, run: item.run_id,
-      gpus: item.resources?.gpus, wait: item.wait_seconds, remaining: item.remaining_seconds };
+      gpus: item.resources?.gpus, wait: item.wait_seconds, remaining: item.remaining_seconds,
+      why: item.waiting, outcome: item.outcome, code: item.exit_code, device: item.device_id };
   };
   const running = reply.running.map(pick), recent = reply.recent.map(pick);
   const active = new Map(q.running?.map(row => [row.id,row]));
@@ -40,6 +41,8 @@ function rqRead(q, reply, submitted = false) {
   else if (!same && rqChanged(q)) q.previous = q.draft;
   const byId = new Map(queued.map(item => [item.id, item]));
   const draft = !submitted && same ? q.draft.map(row => byId.get(row.id)) : queued.slice();
+  const devices = (reply.devices || []).filter(d => typeof d.device_id === 'string' && rqNatural(d.gpus) && rqNatural(d.free));
+  Object.assign(q, { devices, backfill: !!reply.backfill, held: !!reply.held, allowed: reply.allowed_devices || [] });
   Object.assign(q, { running, queued, recent, draft, revision: reply.revision, error: '', blocked: false, drag: null });
 }
 
@@ -60,6 +63,11 @@ async function liveQueueLoad(scope) {
     if (rq.revision !== null) { Object.assign(rq,{error:'',blocked:false,previous:null,drag:null}); rqPaint() }
   }
   const q = rq;
+  rqParts ??= import('/studio/queue-parts.js?v=__QUEUE_TAG__').then(m => {
+    rqMore = m.mountQueue({ API, esc, ic, toast, natural: rqNatural, name: rqName, now: () => rq, current: rqCurrent, load: liveQueueLoad, paint: rqPaint });
+    if (rq?.devices) void rqMore.names(rq);
+    rqPaint();
+  }).catch(() => { rqParts = null });
   // What the bots run on devices without the GPU queue (chat-jobs.js).
   if (typeof actsView === 'function') void actsView().then(() => LIVE.jobs.project(scope, rqPaint)).catch(() => {});
   if (q.saving) return;
@@ -70,6 +78,7 @@ async function liveQueueLoad(scope) {
     if (!rqCurrent(q) || q.request !== request) return;
     if (q.drag) { q.reloadAfterDrag = true; return }
     rqRead(q, reply);
+    void rqMore?.names(q);
   } catch (error) {
     if (!rqCurrent(q) || q.request !== request) return;
     rqFail(q, error, '队列更新失败，请刷新后再提交。');
@@ -183,17 +192,19 @@ function liveQueuePanel() {
     return `<div class="qrow qdrag${moved?' moved':''}" draggable="${!lock}" data-qv="${esc(row.id)}" role="listitem">
       <span class="qgrip" aria-hidden="true">${ic('grip',14)}</span>
       <button class="qmain" data-rq="open" data-variant="${esc(row.variant)}"><span class="qpos num">${i+1}</span>${title(row)}
-      <span class="qw"><span>${gpu(row,true)}</span><span class="small muted">${moved?`<b class="qmv">${moved>0?'↑':'↓'}${Math.abs(moved)}</b>` : wait}</span></span></button>
+      <span class="qw"><span>${!changed && rqMore?.why(row) || gpu(row,true)}</span><span class="small muted">${moved?`<b class="qmv">${moved>0?'↑':'↓'}${Math.abs(moved)}</b>` : wait}</span></span></button>
       <span class="qact qkeep"><button class="iconbtn sm" data-rq="up" aria-label="上移 ${label(row)}" ${lock||!i?'disabled':''}>${ic('up2',14)}</button>
-      <button class="iconbtn sm" data-rq="down" aria-label="下移 ${label(row)}" ${lock||i===q.draft.length-1?'disabled':''}>${ic('chevD',14)}</button></span></div>`;
+      <button class="iconbtn sm" data-rq="down" aria-label="下移 ${label(row)}" ${lock||i===q.draft.length-1?'disabled':''}>${ic('chevD',14)}</button>
+      <button class="iconbtn sm" data-rq="cancel" aria-label="取消 ${label(row)}" ${lock||changed?'disabled':''}>${ic('x',14)}</button></span></div>`;
   };
   const ended = { done: '已完成', failed_to_start: '启动失败', cancelled: '已取消' };
-  const recent = q.recent.map(row => `<button class="lk lk-var" data-rq="open" data-variant="${esc(row.variant)}">
-    ${ic('history',14)}<span class="lsub">${label(row)} · ${ended[row.state] || '已结束'}</span></button>`).join('')+bg.done;
+  const recent = q.recent.map(row => rqMore ? rqMore.past(row, label(row), q.saving||changed) :
+    `<button class="lk lk-var" data-rq="open" data-variant="${esc(row.variant)}">${ic('history',14)}<span class="lsub">${label(row)} · ${ended[row.state] || '已结束'}</span></button>`).join('')+bg.done;
   const order = (q.previous || q.draft).map((row,i) => `${i+1}. ${label(row)}${positions.has(row.id)?'':'（已离队）'}`).join('　');
   const slot = (text, mark) => `<div class="qslot">${mark === 'ring' ? '<span class="qring" style="--p:0"></span>' : mark ? `<span class="qpos num">${mark}</span>` : ic('history',16)}<span>${text}<i></i></span></div>`;
   return shell(`<div class="qlanes${q.running.length+q.draft.length+q.recent.length+bg.n+bg.m?'':' none'}"><section><div class="qgrp">运行中 <span class="num">${q.running.length+bg.n}</span></div><div role="list">${q.running.map(runRow).join('')+bg.run || slot('没有在跑的实验','ring')}</div></section>
     <section><div class="qgrp">排队 <span class="num">${q.draft.length}</span>${changed||q.previous?'<span class="qdirty">未提交</span>':''}</div>
+    ${rqMore?.bar(q, changed) || ''}
     <div role="list">${q.draft.map(queuedRow).join('') || slot('下一个会排在这里','1') + slot('','2')}</div></section>
     ${changed||q.previous?`<div class="qbar" role="status"><span style="max-height:6em;overflow:auto;overflow-wrap:anywhere">
       ${q.previous?'队列已变更，上方为最新顺序。原草稿：':'新顺序：'}${order}</span>
@@ -218,6 +229,7 @@ function liveQueueBind() {
     if (q.saving) return;
     if (act === 'refresh') return void liveQueueLoad(q.scope);
     if (act === 'commit') return void rqSubmit(q);
+    if (act === 'cancel' || act === 'again') return void rqMore?.act(q, act, b);
     if (act === 'reset') { q.draft = q.queued.slice(); q.previous = null }
     else if (act === 'restore' && q.previous) rqRestore(q);
     else if (act === 'up' || act === 'down') {
@@ -228,47 +240,4 @@ function liveQueueBind() {
     }
     rqPaint();
   });
-
-  // Capture real queue drags before the prototype's document-level sample handlers.
-  const clear = () => document.querySelectorAll('[data-live-queue] .qdrag').forEach(row =>
-    row.classList.remove('before','after','dragging'));
-  for (const type of ['dragstart','dragover','drop','dragend']) document.addEventListener(type, e => {
-    const row = e.target.closest?.('[data-live-queue] .qdrag'), q = rq;
-    if (!rqCurrent(q)) return;
-    if (type === 'dragstart') {
-      if (!row || !row.draggable) return;
-      e.stopPropagation();
-      q.drag = row.dataset.qv;
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', q.drag);
-      row.classList.add('dragging');
-      return;
-    }
-    if (!q.drag) return;
-    e.stopPropagation();
-    const source = q.drag;
-    const target = row && row.dataset.qv !== source ? row.dataset.qv : null;
-    if (type === 'dragover') {
-      document.querySelectorAll('[data-live-queue] .qdrag:is(.before,.after)').forEach(n => n.classList.remove('before','after'));
-      if (!target) return;
-      e.preventDefault();
-      const rect = row.getBoundingClientRect();
-      row.classList.add(e.clientY < rect.top + rect.height / 2 ? 'before':'after');
-      return;
-    }
-    q.drag = null;
-    const after = row?.classList.contains('after');
-    clear();
-    if (q.reloadAfterDrag) { q.reloadAfterDrag = false; void liveQueueLoad(q.scope) }
-    if (type !== 'drop') return;
-    e.preventDefault();
-    if (!target || q.saving || q.previous || q.blocked) return;
-    const moved = q.draft.find(item => item.id === source);
-    const others = q.draft.filter(item => item.id !== source);
-    const index = others.findIndex(item => item.id === target);
-    if (!moved || index < 0) return;
-    others.splice(index + Number(after), 0, moved);
-    q.draft = others;
-    rqPaint();
-  }, true);
 }

@@ -125,3 +125,30 @@ def test_stale_start_receipt_does_not_launch(tmp_path, monkeypatch, field):
     assert worker.loop() == 1
     launch.assert_not_called()
     assert send.call_args_list[-2].args[1].endswith("/started")
+
+
+def test_worker_names_what_it_runs_when_it_asks_for_more(tmp_path, monkeypatch):
+    asked = []
+
+    def send(method, path, body=None):
+        if path.endswith("/claim"):
+            asked.append(body["running"])
+            return 200, {"item": None}
+        if path == "/v1/experiments":
+            return 201, {"id": EXP}
+        return 200, LINK if "/runs/" in path else RECEIPT
+
+    worker = _worker.Worker(sdk.connect(scope=SCOPE, transport=send), DEVICE)
+
+    def supervise(*_, **__):
+        worker.claim()
+        return 0
+
+    monkeypatch.setattr(_worker, "supervise", supervise)
+    worker.launch(claim(tmp_path)).join(timeout=10)
+    worker.claim()
+    assert asked == [[ITEM], []]
+    with pytest.raises(ValueError):
+        worker.launch(claim(tmp_path / "missing"))
+    worker.claim()
+    assert asked[-1] == []

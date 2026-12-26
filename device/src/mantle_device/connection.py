@@ -714,6 +714,9 @@ async def _run(
         if updates.replaced():
             raise RestartNeeded("A newer client was installed")
         trial = asyncio.get_running_loop().time() + TRIAL_S if updates.on_trial() else None
+        from . import sdk
+
+        worker = asyncio.create_task(sdk.keep_worker(config.directory))
         try:
             while True:
                 enrolled = config.load()
@@ -807,6 +810,7 @@ async def _run(
                 await asyncio.sleep(min(60, delay * random.uniform(0.8, 1.2)))
                 delay = min(delay * 2, 60)
         finally:
+            worker.cancel()
             if journal:
                 await journal.stop()
             if operations:

@@ -200,6 +200,8 @@ class Worker:
         self._last: list[dict[str, Any]] | None = None
         self._last_sent = 0.0
         self._running: dict[str, _Child] = {}
+        # Everything claimed and not yet reported as over, also before its process exists.
+        self._owned: set[str] = set()
         # Receipts are sent by the polling thread, independently of child lifetime.
         self._receipts: dict[str, int] = {}
         self._lock = threading.Lock()
@@ -282,8 +284,12 @@ class Worker:
             child.receipt_attempted.set()
 
     def claim(self) -> dict[str, Any] | None:
+        with self._lock:
+            known = sorted(self._owned)
         reply = self.client.call(
-            "POST", "/v1/research/queue/claim", {"scope": self.scope, "device_id": self.device_id}
+            "POST",
+            "/v1/research/queue/claim",
+            {"scope": self.scope, "device_id": self.device_id, "running": known},
         )
         return reply if reply and reply.get("item") else None
 
@@ -366,6 +372,20 @@ class Worker:
         return key
 
     def launch(self, claim: dict[str, Any]) -> threading.Thread:
+        item_id = claim["item"]["id"]
+        with self._lock:
+            self._owned.add(item_id)
+        try:
+            return self._launch(claim)
+        except BaseException:
+            self._disown(item_id)
+            raise
+
+    def _disown(self, item_id: str) -> None:
+        with self._lock:
+            self._owned.discard(item_id)
+
+    def _launch(self, claim: dict[str, Any]) -> threading.Thread:
         item = claim["item"]
         self._project_item(item)
         workdir = Path(os.path.expanduser(item["workdir"]))
@@ -473,7 +493,15 @@ class Worker:
                 except Exception:  # noqa: BLE001
                     print("mantle: could not report the item state", file=sys.stderr)
 
-        thread = threading.Thread(target=body, name=f"mantle-item-{item['id'][:8]}", daemon=False)
+        def owned_body() -> None:
+            try:
+                body()
+            finally:
+                self._disown(item["id"])
+
+        thread = threading.Thread(
+            target=owned_body, name=f"mantle-item-{item['id'][:8]}", daemon=False
+        )
         thread.start()
         return thread
 

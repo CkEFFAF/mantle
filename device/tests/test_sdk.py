@@ -187,3 +187,97 @@ def test_a_python_that_clears_its_path_gets_the_package_once_and_for_all(
     for wrong in (["install"], ["install", "--python", str(tmp_path / "none")]):
         with pytest.raises(DeviceError):
             sdk.command(tmp_path, wrong)
+
+
+@pytest.fixture
+def calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    made: list[list[str]] = []
+
+    def call(directory: Path, argv: list[str], *, held: int | None = None) -> int:
+        made.append([*argv, "alone" if held is None else "in its place"])
+        return 0
+
+    monkeypatch.setattr(sdk, "_call", call)
+    monkeypatch.setenv("MANTLE_TOKEN", TOKEN)
+    return made
+
+
+def test_only_one_queue_worker_runs_and_it_is_remembered_on_request(
+    tmp_path: Path, calls: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    worker = ["queue", "worker", "--device", "d"]
+    with pytest.raises(DeviceError, match="MANTLE_SCOPE"):
+        sdk.command(home, [*worker, "--keep"])
+    monkeypatch.setenv("MANTLE_SCOPE", "user:u/domain:research/project:p")
+    assert sdk.command(home, worker) == 0 and sdk._kept(home) is None
+    assert sdk.command(home, [*worker, "--keep"]) == 0
+    assert calls == [[*worker, "in its place"]] * 2
+    assert sdk._kept(home) == (worker, "user:u/domain:research/project:p")
+
+    with sdk._place(home) as mine:
+        assert mine is not None
+        assert sdk.command(home, worker) == 0 and len(calls) == 2
+        assert sdk.command(home, [*worker, "--once"]) == 0 and calls[-1][-1] == "alone"
+    assert sdk.command(home, ["queue", "worker", "--no-keep"]) == 0 and sdk._kept(home) is None
+
+
+def test_the_client_starts_a_remembered_worker_only_when_none_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, begun = tmp_path / "home", []
+    monkeypatch.setattr(sdk.subprocess, "Popen", lambda argv, **more: begun.append((argv, more)))
+    monkeypatch.setenv("MANTLE_TOKEN", TOKEN)
+    home.mkdir(mode=0o700)
+    assert not sdk.revive(home)
+    kept = home / sdk._KEPT
+    for wrong in (b"{", b'{"argv": ["run", "rm"], "scope": null}', b"[]"):
+        sdk.atomic_write(kept, wrong)
+        assert not sdk.revive(home)
+    sdk.atomic_write(kept, b'{"argv": ["queue", "worker", "--device", "d"], "scope": "s"}')
+    with sdk._place(home):
+        assert not sdk.revive(home)
+    assert sdk.revive(home)
+    ((argv, more),) = begun
+    assert argv[-6:] == ["device", "sdk", "queue", "worker", "--device", "d"]
+    assert more["env"]["MANTLE_SCOPE"] == "s"
+    monkeypatch.delenv("MANTLE_TOKEN")
+    assert not sdk.revive(home) and len(begun) == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the place is passed on by descriptor")
+def test_the_worker_keeps_its_place_when_its_parent_is_gone(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    with sdk._place(home) as mine:
+        assert mine is not None
+        child = subprocess.Popen(
+            [sys.executable, "-c", "input()"], stdin=subprocess.PIPE, pass_fds=(mine,)
+        )
+    try:
+        with sdk._place(home) as other:
+            assert other is None
+    finally:
+        child.communicate(b"\n")
+    with sdk._place(home) as other:
+        assert other is not None
+
+
+def test_the_command_that_starts_a_worker_reaches_the_client(tmp_path: Path) -> None:
+    root = str(Path(sdk.__file__).resolve().parents[1])
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            sdk._CHILD,
+            root,
+            "--config-dir",
+            str(tmp_path / "h"),
+            "device",
+            "sdk",
+            "guide",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0 and "mantle.init" in done.stdout
