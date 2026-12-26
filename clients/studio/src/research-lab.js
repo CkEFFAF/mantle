@@ -157,21 +157,46 @@ function boardLab(ctx, charts) {
     for (const r of all.values()) if (r.kind === 'run' && !seen.has(r.variant_id) && on.length < 6) { seen.add(r.variant_id); on.push(r.key) }
     s.on = new Set(on);
   }
+  // 大图：一项一张，带坐标。导出图片也用它。
+  function grid(s, sets, main, seriesOf, lead) {
+    const wide = Math.max(1, Math.min(4, Math.floor((s.room + 16) / 276))), px = (s.room - 16 * (wide - 1)) / wide - 2;
+    return sets.map(([name, list]) => `<section class="labgrp"><h4>${esc(name)}<small class="muted">${list.length} 项</small></h4><div class="labgrid" style="--n:${wide}">${list.map(k => {
+      const series = seriesOf(k), one = lead(series, k);
+      return `<figure data-fig="${esc(nice(k))}" title="${esc(k)}"><figcaption><b>${esc(nice(k))}${k === main ? ' <span class="gd flat">主指标</span>' : ''}</b>${one ? `<span class="muted">最好 <em class="num">${fine(one[1][1])}</em> · ${esc(one[0].label)} ${when(one[0].src, one[1][0])}</span>` : ''}</figcaption>${charts.plot(series, { x: '步数', px, tall: 168, late: !s.early, name: nice(k) })}</figure>`;
+    }).join('')}</div></section>`).join('');
+  }
+  // 小图墙：全部指标尽量在一屏里，只看形状和最好的数；点一格，大图换成它。重点指标（模板里分了级的）排最前。
+  function mini(series, late) {
+    const W = 150, H = 36, clean = (late ? charts.lateOf(series) : series), all = clean.flatMap(x => x.points), flat = clean.filter(x => Number.isFinite(x.level)).map(x => x.level);
+    if (!all.length) return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"></svg>`;
+    const xs = all.map(p => p[0]), ys = [...all.map(p => p[1]), ...flat], l = Math.min(...xs), w = Math.max(...xs) - l || 1, lo = Math.min(...ys), h = Math.max(...ys) - lo || 1, x = v => (2 + (v - l) / w * (W - 4)).toFixed(1), y = v => (H - 3 - (v - lo) / h * (H - 6)).toFixed(1);
+    return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${clean.map(s => Number.isFinite(s.level) ? `<path class="ref" d="M0 ${y(s.level)}H${W}" stroke="${s.colour}"/>` : `<polyline points="${s.points.map(p => x(p[0]) + ',' + y(p[1])).join(' ')}" stroke="${s.colour}"/>`).join('')}</svg>`;
+  }
+  function mosaic(s, keys, main, seriesOf, lead) {
+    const said = specs.get(ctx.scope())?.spec?.metrics || [], own = k => said.find(m => plain(m.key) === plain(k)), order = ['main', 'target', 'locate', 'guard'];
+    const sets = groups(keys, main), all = sets.flatMap(g => g[1]), key = all.filter(k => order.includes(own(k)?.tier)).sort((a, b) => order.indexOf(own(a).tier) - order.indexOf(own(b).tier));
+    const shown = [...(key.length ? [['重点', key]] : []), ...sets.map(([name, list]) => [name, list.filter(k => !key.includes(k))]).filter(g => g[1].length)], now = all.includes(s.focus) ? s.focus : all.includes(main) ? main : key[0] || all[0];
+    const short = (k, one) => { const min = own(k)?.min; return one && Number.isFinite(min) && one[1][1] < min };
+    // 组里不再重复组名：triplet 组的「mRecall@50 triplet」写「mRecall@50」。
+    const brief = (k, name) => { const full = nice(k), cut = full.replace(new RegExp('(^|\\s)' + name.replace(/[^\w\u2e80-\uffff]/g, '\\$&') + '(?=\\s|$)', 'i'), ' ').replace(/\s+/g, ' ').trim(); return /[a-z]/i.test(cut) ? cut : full };
+    const tile = (k, name) => { const series = seriesOf(k), one = lead(series, k); return `<button type="button" class="labtile" data-lab-focus="${esc(k)}" aria-pressed="${k === now}" title="${esc(nice(k))}${one ? `：最好 ${fine(one[1][1])}，${esc(one[0].label)} ${when(one[0].src, one[1][0])}` : ''}"><span>${esc(brief(k, name))}</span>${mini(series, !s.early)}<small class="num${short(k, one) ? ' bad' : ''}">${one ? `<i style="--c:${one[0].colour}"></i>${fine(one[1][1])}` : ''}${short(k, one) ? ` 不到 ${fine(own(k).min)}` : ''}</small></button>` };
+    const side = s.room >= 940, px = side ? s.room * .36 - 28 : s.room - 28, series = seriesOf(now), min = own(now)?.min, top = lead(series, now);
+    const rows = series.map(x => { const b = best(x.points, now), last = x.points.at(-1); return `<tr><th><i style="--c:${x.colour}"></i>${esc(x.label)}</th>${b ? `<td class="num r${x === top?.[0] ? ' won' : ''}">${fine(b[1])} <small class="muted">${when(x.src, b[0])}</small></td><td class="num r">${fine(last[1])} <small class="muted">${when(x.src, last[0])}</small></td>` : `<td class="num r">${fine(x.level)}</td><td class="r muted">基线</td>`}</tr>` }).join('');
+    const TIER = { main: '主指标', target: '目标', locate: '定位', guard: '底线' }, tier = now === main ? '主指标' : TIER[own(now)?.tier];
+    return `<div class="labwall${side ? ' two' : ''}"><figure class="labbig" data-fig="${esc(nice(now))}"><figcaption><b title="${esc(now)}">${esc(nice(now))}</b>${tier ? `<span class="gd flat">${tier}</span>` : ''}${Number.isFinite(min) ? `<span class="muted">要求 ≥ ${fine(min)}</span>` : ''}</figcaption>${charts.plot(series, { x: '步数', px, tall: side ? 300 : 200, late: !s.early, name: nice(now) })}<div class="scroll"><table class="ptab"><thead><tr><th></th><th class="r">最好</th><th class="r">最新</th></tr></thead><tbody>${rows}</tbody></table></div></figure>
+      <div class="labtiles">${shown.map(([name, list]) => `<h4>${esc(name)}<small class="muted">${list.length} 项</small></h4>${list.map(k => tile(k, name)).join('')}`).join('')}</div></div>`;
+  }
   function wall(s, all) {
     pickRuns(s, all);
     const on = [...s.on].map(k => all.get(k)), chips = [...all.values()].map(r => `<button type="button" class="labchip" aria-pressed="${s.on.has(r.key)}" data-lab-run="${esc(r.key)}" title="${esc(r.about)}"><i style="--c:${s.on.has(r.key) ? colour(r.key) : 'var(--line)'}"></i>${esc(r.label)}${r.live ? '<small>运行中</small>' : ''}</button>`).join('');
     const main = primary(on), keys = [...new Set(on.flatMap(keysOf))].filter(k => matches(s, k)), busy = on.some(r => r.kind === 'run' && !data.get(r.run_id)?.curves && !data.get(r.run_id)?.failed);
-    const wide = s.big ? 1 : Math.max(1, Math.min(4, Math.floor((s.room + 16) / 276))), px = (s.room - 16 * (wide - 1)) / wide - 2;
-    const plots = groups(keys, main).map(([name, list]) => `<section class="labgrp"><h4>${esc(name)}<small class="muted">${list.length} 项</small></h4><div class="labgrid" style="--n:${wide}">${list.map(k => {
-      const series = on.map(r => r.kind === 'run' ? { label: r.label, colour: colour(r.key), points: line(r, k), src: r } : { label: r.label, colour: colour(r.key), points: [], level: valueAt(r, k) }).filter(x => x.points.length || Number.isFinite(x.level));
-      const tops = series.map(x => [x, best(x.points, k)]).filter(x => x[1]), lead = tops.length ? tops.reduce((a, b) => (worse(k) ? b[1][1] < a[1][1] : b[1][1] > a[1][1]) ? b : a) : null;
-      return `<figure data-fig="${esc(nice(k))}" title="${esc(k)}"><figcaption><b>${esc(nice(k))}${k === main ? ' <span class="gd flat">主指标</span>' : ''}</b>${lead ? `<span class="muted">最好 <em class="num">${fine(lead[1][1])}</em> · ${esc(lead[0].label)} ${when(lead[0].src, lead[1][0])}</span>` : ''}</figcaption>${charts.plot(series, { x: '步数', px, tall: s.big ? 300 : 168, late: !s.early, name: nice(k) })}</figure>`;
-    }).join('')}</div></section>`).join('');
-    return `<div class="labchips" role="group" aria-label="参与对比的运行和基线">${chips}</div>
-      <div class="labbar"><input class="field" type="search" data-lab-q placeholder="筛选指标" aria-label="筛选指标" value="${esc(s.q)}"><span class="small muted">${groups(keys, main).reduce((n, g) => n + g[1].length, 0)} 项指标 · 悬停看数值</span><span class="bdgap"></span>
+    const seriesOf = k => on.map(r => r.kind === 'run' ? { label: r.label, colour: colour(r.key), points: line(r, k), src: r } : { label: r.label, colour: colour(r.key), points: [], level: valueAt(r, k) }).filter(x => x.points.length || Number.isFinite(x.level));
+    const lead = (series, k) => { const tops = series.map(x => [x, best(x.points, k)]).filter(x => x[1]); return tops.length ? tops.reduce((a, b) => (worse(k) ? b[1][1] < a[1][1] : b[1][1] > a[1][1]) ? b : a) : null };
+    const plots = !keys.length ? '' : s.big ? grid(s, groups(keys, main), main, seriesOf, lead) : mosaic(s, keys, main, seriesOf, lead);
+    return `<div class="labtop"><div class="labchips" role="group" aria-label="参与对比的运行和基线">${chips}</div>
+      <div class="labbar"><input class="field" type="search" data-lab-q placeholder="筛选指标" aria-label="筛选指标" value="${esc(s.q)}"><span class="small muted">${groups(keys, main).reduce((n, g) => n + g[1].length, 0)} 项指标</span>
       <label class="labmain">主指标<select class="field" data-lab-main aria-label="主指标">${groups([...new Set(on.flatMap(keysOf))].filter(k => !isTrain(k)), main).flatMap(g => g[1]).map(k => `<option value="${esc(k)}" ${k === main ? 'selected' : ''}>${esc(nice(k))}</option>`).join('')}</select></label>
-      <button type="button" class="btn sm2" data-lab-early aria-pressed="${!!s.early}" title="前四分之一轮次变化很大，会把后段压平">${s.early ? '放大后段' : '从头看'}</button><button type="button" class="btn sm2" data-lab-big aria-pressed="${s.big}">${ic('grid', 14)}${s.big ? '小图' : '大图'}</button><button type="button" class="btn sm2" data-lab-png ${plots ? '' : 'disabled'}>${ic('download', 14)}导出图片</button></div>
-      ${on.length > 1 ? charts.legend(on.map(r => ({ label: r.label, colour: colour(r.key), ...(r.kind === 'run' ? {} : { level: 0 }) }))) : ''}
+      <button type="button" class="btn sm2" data-lab-early aria-pressed="${!!s.early}" title="前四分之一轮次变化很大，会把后段压平">${s.early ? '放大后段' : '从头看'}</button><button type="button" class="btn sm2" data-lab-big aria-pressed="${s.big}">${ic('grid', 14)}${s.big ? '一屏看完' : '逐张大图'}</button><button type="button" class="btn sm2" data-lab-png ${plots ? '' : 'disabled'}>${ic('download', 14)}导出图片</button></div></div>
       ${busy && !plots ? uiState('loading', '正在读取全部指标…', { lines: 5 }) : plots || uiState('empty', s.q ? '没有符合的指标' : '选中的运行还没有指标', { icon: 'chart', compact: true })}`;
   }
 
@@ -350,7 +375,9 @@ function boardLab(ctx, charts) {
       for (const r of rows) { y += 24; const w = !r.rel ? 0 : Math.max(1.5, Math.min(80, r.force / most * 80)); body += `<path d="M${pad} ${y + 7}H${W - pad}" stroke="var(--line2)"/><path d="M640 ${y - 11}v16" stroke="var(--line)"/>` + words(pad, y, nice(r.k), `font-size="13" fill="${ink}"`) + words(430, y, fine(r.x), `font-size="13" text-anchor="end" fill="${ink}"`) + words(510, y, fine(r.y), `font-size="13" text-anchor="end" fill="${ink}"`) + (w ? `<rect x="${r.d > 0 ? 640 : 640 - w}" y="${y - 9}" width="${w}" height="11" rx="3" fill="${r.lv ? fill(r.lv) : 'var(--line)'}"/>` : '') + words(800, y, r.d === null ? '—' : gap(r), `font-size="13" text-anchor="end" fill="${ink}"`) + words(872, y, force(r), `font-size="12" text-anchor="end" fill="${quiet}"`) }
       y += 10;
     } else {
-      const figs = [...host.querySelectorAll('[data-fig]')].map(f => [f.dataset.fig, f.querySelector('svg[data-plot]')]).filter(f => f[1]), n = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(figs.length / 1.5)))), all = sources();
+      // 小图墙没有坐标，导出时换成带坐标的大图。
+      const from = s.mode === 'all' && !s.big ? Object.assign(document.createElement('div'), { innerHTML: wall({ ...s, big: true, room: 1200 }, sources()) }) : host;
+      const figs = [...from.querySelectorAll('[data-fig]')].map(f => [f.dataset.fig, f.querySelector('svg[data-plot]')]).filter(f => f[1]), n = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(figs.length / 1.5)))), all = sources();
       const [, , w, h] = (figs[0]?.[1].getAttribute('viewBox') || '0 0 300 168').split(' ').map(Number); W = pad * 2 + n * w + (n - 1) * 20;
       let x = pad; for (const k of s.mode === 'all' ? s.on : [...new Set([s.a.key, s.b.key])]) { const t = all.get(k).label; if (x + t.length * 9 > W - pad) { x = pad; y += 22 } body += `<path d="M${x} ${y - 5}h16" stroke="${s.mode === 'all' ? colour(k) : `var(--s${k === s.a.key ? 1 : 2})`}" stroke-width="3"/>` + words(x + 22, y, t, `font-size="13" fill="${ink}"`); x += 40 + [...t].reduce((n, c) => n + (c > '⺀' ? 13 : 7.6), 0) }
       y += 18;
@@ -435,7 +462,7 @@ function boardLab(ctx, charts) {
       else if (d.labLv) s.lv = s.lv === +d.labLv ? null : +d.labLv;
       else if (d.rpRun) { s.run = d.rpRun; s.b = null; s.ep = null }
       else if (d.labBy) s.by = d.labBy;
-      else if (d.labFocus) { s.focus = d.labFocus; if (s.mode === 'page') queueMicrotask(() => host.querySelector('[data-rp-curve]')?.nextElementSibling?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })) }
+      else if (d.labFocus) { s.focus = d.labFocus; if (s.mode === 'all' && s.room < 940) queueMicrotask(() => host.querySelector('.labbig')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })); if (s.mode === 'page') queueMicrotask(() => host.querySelector('[data-rp-curve]')?.nextElementSibling?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })) }
       else if ('labSame' in d) { const all = sources(), a = all.get(s.a.key), b = all.get(s.b.key), main = primary([a, b].filter(x => x.kind === 'run')), have = new Set(line(b, main).map(p => p[0])), both = line(a, main).map(p => p[0]).filter(n => have.has(n)); if (!both.length) return toast('两边没有共同的轮次'); s.a.at = s.b.at = String(both.at(-1)); s.a.set = true; s.a.auto = s.b.auto = false }
       else if ('labPng' in d) return void png(s, host);
       else if ('labCopy' in d) return void navigator.clipboard.writeText(sheetText(s)).then(() => toast('已复制表格'), () => toast('浏览器不允许复制'));

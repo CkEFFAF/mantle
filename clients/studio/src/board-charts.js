@@ -38,8 +38,19 @@ function boardCharts({ esc, ic, number: exact, metricName: nice = k => k, metric
   const none = (text = '还没有数据') => `<p class="bdnone">${ic('chart', 16)}${esc(text)}</p>`;
 
   // One metric per plot: two metrics of different size never share an axis.
+  // Without the first quarter the end of the curves, where they differ, fills the picture. What is
+  // left out is not drawn at all: a line that leaves the frame and comes back looks broken. A short
+  // run keeps its last three points, and an epoch somebody picked is always in it.
+  function lateOf(series) {
+    const xs = series.flatMap(s => s.points.map(p => p[0]));
+    if (!xs.length) return series;
+    const l = Math.min(...xs), r = Math.max(...xs);
+    const from = Math.min(l + (r - l) * .25, ...series.filter(s => s.points.length).map(s => s.points.at(-Math.min(3, s.points.length))[0]), ...series.flatMap(s => [s.mark, s.mark2]).filter(Number.isFinite));
+    return series.map(s => ({ ...s, points: s.points.filter(p => p[0] >= from) }));
+  }
   function plot(series, { x = '', log, smooth = 0, px: room = 520, dots, name = '', tall = 210, late } = {}) {
-    const clean = series.map(s => ({ ...s, points: s.points.filter(p => Array.isArray(p) && p.every(Number.isFinite)) }));
+    let clean = series.map(s => ({ ...s, points: s.points.filter(p => Array.isArray(p) && p.every(Number.isFinite)) }));
+    if (late) clean = lateOf(clean);
     const all = clean.flatMap(s => s.points);
     const flat = clean.filter(s => Number.isFinite(s.level)).map(s => s.level);
     if (!all.length) return none();
@@ -47,9 +58,7 @@ function boardCharts({ esc, ic, number: exact, metricName: nice = k => k, metric
     // Drawn at the size it is shown, so letters stay readable in every card.
     const W = Math.round(Math.max(260, Math.min(1400, room))), H = tall, L = 52, R = W - 12, T = 10, B = H - 26;
     let [l, r] = [Math.min(...all.map(p => p[0])), Math.max(...all.map(p => p[0]))];
-    // Without the first quarter the end of the curves, where they differ, fills the picture.
-    const seen = late ? [...all.filter(p => p[0] >= l + (r - l) * .25), ...clean.flatMap(s => s.points.slice(-1))] : all;
-    const ys = [...(seen.length ? seen : all).map(p => up(p[1])), ...flat.map(up)];
+    const ys = [...all.map(p => up(p[1])), ...flat.map(up)];
     let [lo, hi] = [Math.min(...ys), Math.max(...ys)];
     if (l === r) { l -= .5; r += .5 }
     const gap = (hi - lo || Math.abs(hi) || 1) * .06; lo -= gap; hi += gap;
@@ -69,7 +78,7 @@ function boardCharts({ esc, ic, number: exact, metricName: nice = k => k, metric
     const key = 'p' + ++nextPlot;
     plots.set(key, { drawn, px, py, W, H, T, B, x, dots });
     if (plots.size > 160) for (const k of plots.keys()) { if (!document.querySelector(`[data-plot="${k}"]`)) plots.delete(k); if (plots.size <= 120) break }
-    return `<div class="bdplot"><svg viewBox="0 0 ${W} ${H}" data-plot="${key}" role="img" aria-label="${esc(name || x)}">${late ? `<clipPath id="c${key}"><path d="M${L - 8} ${T - 8}H${R + 8}V${B + 1}H${L - 8}z"/></clipPath>` : ''}${grid}${foot}<g${late ? ` clip-path="url(#c${key})"` : ''}>${marks}</g><g class="hv"></g></svg></div>`;
+    return `<div class="bdplot"><svg viewBox="0 0 ${W} ${H}" data-plot="${key}" role="img" aria-label="${esc(name || x)}">${grid}${foot}<g>${marks}</g><g class="hv"></g></svg></div>`;
   }
   const legend = items => items.length < 2 ? '' : `<div class="bdleg">${items.map(s => `<span title="${esc(s.label)}"><i class="${Number.isFinite(s.level) ? 'ref' : ''}" style="--c:${s.colour}"></i>${esc(s.label)}</span>`).join('')}</div>`;
   const chip = (delta, g) => !Number.isFinite(delta) ? '' : ` <span class="gd ${esc(g?.code || 'flat')}" title="${esc(g?.label || '')}">${delta > 0 ? '+' : ''}${number(Number(delta.toPrecision(3)))}</span>`;
@@ -209,5 +218,5 @@ function boardCharts({ esc, ic, number: exact, metricName: nice = k => k, metric
   addEventListener('scroll', leave, { capture: true, passive: true });
 
   const sizeOf = def => ['s', 'm', 'l'].includes(def.encode?.w) ? def.encode.w : (def.view || def.type) === 'tile' ? 's' : def.view === 'heatmap' || (def.metrics || []).length > 4 && (def.view || def.type) === 'table' || def.view === 'line' && (def.metrics || []).length > 1 ? 'l' : 'm';
-  return { colours, plot, legend, picture, titleOf, sub, copyText, sizeOf };
+  return { colours, plot, lateOf, legend, picture, titleOf, sub, copyText, sizeOf };
 }
