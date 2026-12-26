@@ -19,7 +19,7 @@ from test_group_chat import RUNNER
 from test_research_services import Lab
 
 from mantle.gateway.run_records import RunRecords, points_of
-from mantle.substrate.background_protocol import BackgroundCommand
+from mantle.substrate.background_protocol import BackgroundCommand, Ending
 from mantle.substrate.experiments_protocol import ExperimentDraft
 from mantle.substrate.research_auto_protocol import AutoRule, StopRequest
 from mantle.substrate.research_results_fakes import InMemoryResultStore
@@ -181,6 +181,16 @@ async def test_the_end_is_told_once_with_a_summary(desk: Desk) -> None:
     [fired] = await desk.lab.auto_store.firings(ME)
     assert fired.outcome == "done"
     assert (await desk.lab.run_store.get(ME, RUN)).end_reason == "finished"
+
+
+async def test_a_run_somebody_stopped_did_not_fail(desk: Desk) -> None:
+    row = await desk.start()
+    await desk.bench.store.stopping(ME, row.id, "bot")
+    await desk.records.ending(ME, await desk.row(row))
+    await desk.bench.over(row, Ending("stopped", 0))
+    await desk.records.close(ME, await desk.row(row))
+    [end] = await desk.lab.event_store.events(ME, run_id=RUN)
+    assert (end.payload["status"], end.payload["end_reason"]) == ("stopped", "stopped_by_bot")
 
 
 async def test_every_check_and_alert_counts_not_only_the_first(desk: Desk) -> None:

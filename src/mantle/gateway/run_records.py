@@ -336,6 +336,7 @@ class RunRecords:
         runs = self.engine.runs
         await runs.close_from_experiment(ctx, row.run_id, status, "随命令结束")
         info = await runs.store.get(ctx, row.run_id)
+        said = "stopped" if row.status == "stopped" else status
         goal, metric = row.goal or {}, (row.goal or {}).get("metric")
         notable = goal.get("notable")
         summary = await self.events.summary(
@@ -358,7 +359,7 @@ class RunRecords:
                 "server",
                 row.run_id,
                 device_id=row.device_id,
-                payload={"status": status, "end_reason": info.end_reason, "summary": summary},
+                payload={"status": said, "end_reason": info.end_reason, "summary": summary},
             ),
         )
         # Only now: a reader that dies on the way tells it again, and the event is merged.
