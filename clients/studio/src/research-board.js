@@ -120,7 +120,7 @@ async function labLoad() {
 }
 document.addEventListener('click',event => {
   const b = event.target.closest('[data-lab-open]'), d = b?.dataset;
-  if (d) void openLab({mode:d.labOpen,a:d.a,b:d.b,on:d.on?.split(','),title:d.title});
+  if (d) void openLab({mode:d.labOpen,a:d.a,b:d.b,on:d.on?.split(','),title:d.title,at:d.at});
 });
 const boardNumber = v => Number.isFinite(v) ? String(Number(v.toPrecision(6))) : '—';
 const boardColor = i => boardPalette[i % boardPalette.length];

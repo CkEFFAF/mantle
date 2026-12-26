@@ -257,6 +257,7 @@ try {
   assert.deepEqual(await selector.locator('option').allTextContents(),['空白课题','光谱分析'])
   assert.equal(await archive.locator('img').count(),0)
   const detail = archive.locator('[data-research-run="'+id(5)+'"]')
+  await archive.locator('.xmore > summary').click()
   await detail.locator('summary').click()
   await detail.getByText('47 分钟 · 0.78 GPU 小时 · 0 次错误',{exact:true}).waitFor()
   // What the script said while it ran, newest first; its words are text only.
@@ -369,9 +370,9 @@ try {
   assert.doesNotMatch(await code.innerHTML(),/gnn.py|edge-pool|private-/)
   await code.locator('[data-research-variant]').click()
   await archive.locator('.xlr[data-research-variant="'+id(4)+'"]').click()
-  assert.deepEqual(await archive.locator('.xvd [data-code-origin]').allInnerTexts().then(a=>a.map(t=>t.replace(/\s+/g,''))),[`spectral/light.py@${changed.commit.slice(0,7)}`,`config/sample.yml@${source.commit.slice(0,7)}`])
+  assert.deepEqual(await archive.locator('.xmore [data-code-origin]').allInnerTexts().then(a=>a.map(t=>t.replace(/\s+/g,''))),[`spectral/light.py@${changed.commit.slice(0,7)}`,`config/sample.yml@${source.commit.slice(0,7)}`])
   if (process.env.SHOTS) { await archive.locator('.rrun[data-research-run] summary').first().click().catch(()=>{}); await page.screenshot({path:process.env.SHOTS+'/research-record.png'}) }
-  await archive.locator('.xvd [data-code-origin]').first().click()
+  await archive.locator('.xmore [data-code-origin]').first().click()
   await code.getByText('13–21',{exact:true}).waitFor()
   assert.doesNotMatch(await code.innerText(),/feature\/light/)
   await code.locator('[data-code-copy]').click()

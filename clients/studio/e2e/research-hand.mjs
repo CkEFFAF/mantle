@@ -63,6 +63,7 @@ try {
 
   // The record reads as a document: headings and lists, folded while long, and nothing in it runs.
   const text = record.locator('.xorigin .xmd')
+  await record.locator('.xmore > summary').click()
   await text.locator('li').first().waitFor()
   assert.doesNotMatch(await text.innerText(), /##/)
   assert.equal(await record.locator('img').count(), 0)

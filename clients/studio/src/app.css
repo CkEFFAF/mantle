@@ -450,7 +450,6 @@ mark.xq{background:var(--hl);color:inherit;border-radius:2px}
 .xvm{font-size:11.5px;color:var(--muted)}
 .xmain{flex:1;min-width:0}
 .xdoc{padding:18px 22px 40px;display:flex;flex-direction:column;gap:18px;max-width:860px}
-.xcrumb{margin-bottom:-10px}
 .xhead{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .xhead h2{margin:0;font-size:21px;line-height:1.3;text-wrap:balance}
 .xhact{margin-left:auto;display:flex;flex-wrap:wrap;gap:6px}
@@ -459,13 +458,14 @@ mark.xq{background:var(--hl);color:inherit;border-radius:2px}
 .xorigin{padding:14px 16px;border-radius:12px;background:var(--accent-soft);display:flex;flex-direction:column;gap:6px}
 .xmd{line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}.xmd.kbmd{white-space:normal}.xmd.cut{max-height:132px;overflow:hidden;-webkit-mask:linear-gradient(#000 78%,transparent);mask:linear-gradient(#000 78%,transparent)}.xdl dd .xmd{flex-basis:100%}.xdl dd p{margin:0}
 .xline{border:1px solid var(--line);border-radius:12px;overflow:hidden}
-.xlr{width:100%;display:grid;grid-template:"n m" auto "d s" auto / minmax(0,1fr) auto;gap:3px 12px;align-items:center;padding:9px 12px 9px calc(12px + var(--d)*20px);text-align:left;font-size:13px;border-bottom:1px solid var(--line2);position:relative}
+.xlr{width:100%;display:grid;grid-template:"n m" auto / minmax(0,1fr) auto;gap:3px 12px;align-items:center;padding:7px 12px 7px calc(12px + var(--d)*20px);text-align:left;font-size:13px;border-bottom:1px solid var(--line2);position:relative}
 .xlr:last-child{border-bottom:0}.xlr:hover{background:var(--gray-soft)}
 .xlr.on{background:var(--violet-soft)}
 .xlr[style*="--d:1"]::before,.xlr[style*="--d:2"]::before{content:"";position:absolute;left:calc(var(--d)*20px - 2px);top:0;height:50%;width:10px;border-left:1px solid var(--faint);border-bottom:1px solid var(--faint);border-bottom-left-radius:4px}
 .xlrn{display:flex;align-items:center;gap:6px;min-width:0}.xlrn b{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
-.xlrn{grid-area:n}.xlr .pill2{grid-area:s;justify-self:end}.xlrd{grid-area:d;font-size:12.5px;padding-left:14px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.xlrn{grid-area:n;white-space:nowrap}.xlrn>:last-child{overflow:hidden;text-overflow:ellipsis}
 .xlrm{grid-area:m;display:flex;align-items:center;justify-content:flex-end;gap:8px;font-size:12.5px;color:var(--muted)}.xlrm b{color:var(--fg);font-size:13.5px}
+.xmore summary{cursor:pointer;color:var(--muted);font-size:13px}.xmore>div{display:flex;flex-direction:column;gap:16px;padding-top:14px}
 .xvd{border:1px solid var(--violet);border-radius:14px;padding:14px 16px;display:flex;flex-direction:column;gap:12px;scroll-margin-top:10px}
 .xvdh{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.xvdh b{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .xdl{display:grid;grid-template-columns:56px minmax(0,1fr);gap:8px 12px;margin:0;font-size:13.5px}
@@ -1634,4 +1634,3 @@ svg.ubar g:hover rect{opacity:1}
   .v7users tr>td.r{grid-area:1/2/3/3}
   .v7users tr>td[colspan]{grid-column:1/-1}
 }
-.xvdplain{border:0;padding:0}
