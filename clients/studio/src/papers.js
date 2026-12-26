@@ -214,7 +214,9 @@ async function readDoc(id) {
   } catch (e) {
     if (!live()) return;
     d.error = e.status === 404 ? '这篇论文已经删除，或你没有权限查看。' : '网络或服务暂时不可用。';
-    if (st.open === id && !d.blocks.length) paint(); else if (st.open === id) toast('没能更新论文，显示的是上次读到的内容');
+    if (st.open !== id) return;
+    if (!d.done) { if (d.blocks.length) index(d); paint() }
+    else toast('没能更新论文，显示的是上次读到的内容');
   }
 }
 function index(d) {
@@ -516,7 +518,7 @@ function paintReader(root, d) {
   }
   if (top) box().scrollTop = top;
   let i = now;
-  const end = () => { if (d.done) { page.insertAdjacentHTML('beforeend', endHtml(d)); clearTimeout(d.soon); d.soon = setTimeout(ahead, 600) } spread(page); spy() };
+  const end = () => { if (d.error && !d.done) page.insertAdjacentHTML('beforeend', uiState('error', '后面的内容没有加载出来', {compact:true, hint:d.error, action:'<button class="btn sm2" data-pa="rest">重试</button>'})); if (d.done) { page.insertAdjacentHTML('beforeend', endHtml(d)); clearTimeout(d.soon); d.soon = setTimeout(ahead, 600) } spread(page); spy() };
   const more = () => {
     if (turn !== paintTurn || !page.isConnected) return;
     page.insertAdjacentHTML('beforeend', parts.slice(i, i + 40).map(f => f()).join(''));
@@ -1279,7 +1281,7 @@ const setView = (k, v) => { view[k] = v; saveView(); paint() };
 const keyOf = b => doc().keys.find(k => k.id === b.dataset.id);
 const ACT = {
   import:importDialog, formulaKey:() => void formulaKey(), relist:() => { st.listError = false; paint(); void readList() }, renotes:() => { st.notesError = false; paint('notes'); void readNotes() },
-  open:b => void open(b.dataset.id), reload:() => { st.docs.delete(st.open); paint(); void readDoc(st.open) },
+  open:b => void open(b.dataset.id), rest:b => { b.disabled = true; void readDoc(st.open) }, reload:() => { st.docs.delete(st.open); paint(); void readDoc(st.open) },
   async list() {
     const now = st, saved = keepPlace();
     st.open = null; paint(); const g = box(); if (g) g.scrollTop = 0;

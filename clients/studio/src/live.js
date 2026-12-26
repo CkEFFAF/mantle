@@ -167,6 +167,8 @@ async function livePending() { return liveNoticesLoad() }
 // 会话消息：按需加载，发送后短时轮询直到 Bot 回复完成。
 function convId(ws, cid) { return LIVE.rooms[cid]?.id || (cid === 'g' ? LIVE.group[ws] : LIVE.direct[LIVE.idOf[cid]]) }
 const messageLoads = new Map(), historyLimits = new Map();
+// Taken back while it is on the screen: earlier pages are not read again until the chat is opened anew.
+LIVE.gone = (id, mid) => { for (const kept of [LIVE.older[id], LIVE.latest[id]]) { const at = kept?.findIndex(m => m.id === mid) ?? -1; if (at >= 0) kept[at] = { ...kept[at], status: 'redacted', content: [], text: '' } } };
 async function loadMessages(ws, cid) {
   if (!LIVE.on || !WS[ws]?.convs.some(c => c.id === cid)) return;
   const id = convId(ws, cid), room = workspaceRoom(ws,cid);

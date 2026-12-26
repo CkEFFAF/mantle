@@ -24,6 +24,13 @@ export function mountOwn({ LIVE, S, API, esc, toast, here, cidNow, rows, find, r
     if (rows.length) { LIVE.older[id] = [...rows, ...(LIVE.older[id] || [])]; LIVE.oldest[id] = rows[0].id }
     return rows.length;
   }
+  async function earlier(button) {
+    const id = here(), ws = S.ws, cid = cidNow(), box = document.getElementById('abody'), first = box.querySelector('[data-m]'), top = first?.getBoundingClientRect().top;
+    if (!await older(id, 40)) { button.replaceWith(Object.assign(document.createElement('small'), { className: 'muted', textContent: '没有更早的消息了' })); return }
+    await reload(ws, cid);
+    // The message that was on top stays where it was.
+    if (first?.isConnected) box.scrollTop += first.getBoundingClientRect().top - top;
+  }
   function amend(id, row) { for (const kept of [LIVE.older[id], LIVE.latest[id]]) { const at = kept?.findIndex(o => o.id === row.id) ?? -1; if (at >= 0) kept[at] = { ...kept[at], ...row } } }
 
   // Links -----------------------------------------------------------------------------------
@@ -203,5 +210,5 @@ export function mountOwn({ LIVE, S, API, esc, toast, here, cidNow, rows, find, r
   }
   // Moving the form takes the focus away, so it is noted before the chat is drawn.
   function hold() { const a = edit?.area; return a && document.activeElement === a ? () => { if (a.isConnected) { const at = [a.selectionStart, a.selectionEnd, a.scrollTop]; a.focus({ preventScroll: true }); a.setSelectionRange(at[0], at[1]); a.scrollTop = at[2] } } : null }
-  return { older, amend, draw() { mend(); draw() }, change, hold, editing: id => edit?.id === id && edit.chat === here() };
+  return { earlier, draw() { mend(); draw() }, change, hold, editing: id => edit?.id === id && edit.chat === here() };
 }

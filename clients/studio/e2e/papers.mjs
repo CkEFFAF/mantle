@@ -43,7 +43,7 @@ try {
   const page = await browser.newPage({ offline: true, serviceWorkers: 'block', viewport: { width: 1600, height: 1000 } })
   page.setDefaultTimeout(6500)
   const errors = [], sent = []
-  let down = false, keyed = false, firstPage = true
+  let down = false, keyed = false, firstPage = true, cut = ''
   page.on('pageerror', e => errors.push(e.message))
   // A browser add-on that puts its own button over any selection.
   await page.addInitScript(() => document.addEventListener('mouseup', () => {
@@ -82,6 +82,11 @@ try {
     if (sub === '') return route.fulfill({ json: { paper: papers[0], headings: [blocks[0]], artifacts: [blocks[2]], blocks: 4,
       text_chars: 60, reading: { last_anchor: '', progress: 0, updated_at: null }, translated: 1, translatable: 2 } })
     if (sub === '/blocks' && firstPage) { firstPage = false; return route.fulfill({ status: 503, json: {} }) }
+    if (sub === '/blocks' && cut) {
+      if (url.searchParams.get('start') === '0') return route.fulfill({ json: { structure_version: 1, items: blocks.slice(0, 2), next: 2 } })
+      if (cut === 'down') return route.fulfill({ status: 503, json: {} })
+      return route.fulfill({ json: { structure_version: 1, items: blocks.slice(2), next: null } })
+    }
     if (sub === '/blocks') return route.fulfill({ json: { structure_version: 1, items: blocks, next: null } })
     if (sub === '/marks' && r.method() === 'GET') return route.fulfill({ json: marks })
     if (sub === '/marks') { marks.push(mark(21, 'comment', body)); return route.fulfill({ status: 201, json: marks.at(-1) }) }
@@ -141,7 +146,13 @@ try {
   assert.equal(await root.locator('.prow').count(), 1)
   await root.locator('.prow').click()
 
+  // The first part came and the rest did not: it says so at the end, and the rest can be asked for again.
+  cut = 'down'
   await root.locator('[data-pa=reload]').click()
+  await root.getByText('后面的内容没有加载出来').waitFor()
+  assert.equal(await root.locator('.bpara, [id^="p-"]').count() > 0, true)
+  cut = 'up'
+  await root.locator('[data-pa=rest]').click()
 
   // The body: text stays text, formulas render under the strict CSP, translations sit below.
   await root.locator('.katex').first().waitFor()

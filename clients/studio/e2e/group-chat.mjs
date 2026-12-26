@@ -58,7 +58,7 @@ try {
     window.WebSocket = class { constructor() { this.readyState = 0; this.sent = []; sockets.push(this); setTimeout(() => { this.readyState = 1; this.onopen?.() }) } send(x) { this.sent.push(JSON.parse(x)) } close() {} }
   })
   const errors = [], writes = []
-  let next = 20
+  let next = 20, earlier = []
   page.on('pageerror', error => { errors.push(error.message); console.error(error.stack) })
   page.on('dialog', dialog => dialog.accept())
   await page.route('**/*', async route => {
@@ -72,7 +72,7 @@ try {
     const [, , kind, key, part, sub] = path.split('/')
     if (part === 'work' && lost) return route.fulfill({ status: 503 })
     if (path === '/v1/tasks/' + id(610)) return reply({ id: id(610), status: ending })
-    if (kind === 'conversations' && key && verb === 'GET') return reply(part === 'members' ? members[key] : part === 'messages' ? (url.searchParams.get('before') ? [] : messages[key] || []) : part === 'work' ? work[key] || [] : part ? [] : chats.find(c => c.id === key))
+    if (kind === 'conversations' && key && verb === 'GET') return reply(part === 'members' ? members[key] : part === 'messages' ? (url.searchParams.get('before') ? earlier : messages[key] || []) : part === 'work' ? work[key] || [] : part ? [] : chats.find(c => c.id === key))
     if (path === '/v1/conversation-invitations') return reply(invites)
     if (path === '/v1/research/candidates') return reply(drafts.filter(d => d.scope_id === url.searchParams.get('scope') && d.status === 'pending').map(({ proposal, ...d }) => d))
     if (path.endsWith(id(401)) && verb === 'GET' && away && away--) return route.fulfill({ status: 502 })
@@ -522,12 +522,27 @@ try {
   await asst.locator('.asst-head').getByText('论文讨论').waitFor()
   assert.deepEqual(writes.find(w => w.path === '/v1/conversations').body, { kind: 'group', title: '论文讨论', bot_ids: spaces[0].bot_ids, scope_id: spaces[0].hub_id })
 
+  // For the next visit: forty messages on the screen and one before them.
+  const early = (n, text) => ({ ...say(1, 'user', bob, text, { author_name: 'bob', author_of: 'bob' }), id: id(n) })
+  messages[group] = Array.from({ length: 40 }, (_, n) => early(110 + n, '第 ' + n + ' 句'))
+  earlier = [early(101, '旧消息里的秘密')]
+
   // A link opens the join dialog and leaves the address bar clean.
   await page.goto(origin + '/#join=ABC%2D1'); await page.reload({ waitUntil: 'networkidle' })
   await page.locator('#chat-join [name=code]').waitFor()
   assert.equal(await page.locator('#chat-join [name=code]').inputValue(), 'ABC-1')
   assert.equal(new URL(page.url()).hash, '')
   await page.locator('#chat-join').getByRole('button', { name: '取消' }).click()
+
+  // Someone takes back an earlier message while it is on the screen: that page is not read again, so the words go now.
+  await side.getByText('场景图小组').click()
+  await page.getByRole('button', { name: '更早的消息' }).click()
+  await page.getByText('旧消息里的秘密').waitFor()
+  await page.waitForFunction(ch => sockets.at(-1).sent.at(-1)?.channels?.[0].name === ch, 'conversation:' + group)
+  await page.evaluate(([ch, gone]) => sockets.at(-1).onmessage({ data: JSON.stringify({ ch: 'conversation:' + ch, type: 'message.updated',
+    data: { payload: { conversation_id: ch, message_id: gone, status: 'redacted' } } }) }), [group, id(101)])
+  await page.getByText('旧消息里的秘密').waitFor({ state: 'detached' })
+  await page.getByText('撤回了一条消息').waitFor()
 
   // Settings › Bot: filter, pause, search.
   await page.locator('#side .side-foot [data-act=cmdk]').click()

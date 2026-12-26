@@ -124,19 +124,10 @@ export function mountChat(host) {
       if (what === 'redact') {
         if (!confirm('撤回这条消息？群里所有人都不再看到内容。')) return;
         await API.req('DELETE', '/v1/messages/' + button.dataset.id);
-        await needOwn(); mine?.amend(id, { id: button.dataset.id, status: 'redacted', content: [] });
+        LIVE.gone(id, button.dataset.id);
         return void loadMessages(S.ws, cidNow());
       }
-      if (what === 'older') {
-        const ws = S.ws, cid = cidNow(), box = document.getElementById('abody'), first = box.querySelector('[data-m]'), top = first?.getBoundingClientRect().top;
-        button.disabled = true;
-        await needOwn();
-        if (!await mine.older(id, 40)) { button.replaceWith(Object.assign(document.createElement('small'), { className: 'muted', textContent: '没有更早的消息了' })); return }
-        await loadMessages(ws, cid);
-        // The message that was on top stays where it was.
-        if (first?.isConnected) box.scrollTop += first.getBoundingClientRect().top - top;
-        return;
-      }
+      if (what === 'older') { button.disabled = true; await needOwn(); return await mine.earlier(button) }
       // An option of a question kept as words: the answer is a reply.
       if (what === 'tell') {
         button.closest('.cvq').querySelectorAll('button').forEach(b => { b.disabled = true });
@@ -424,10 +415,9 @@ export function mountChat(host) {
     } };
   }
   function pick() {
-    const chooser = Object.assign(document.createElement('input'), { type: 'file', multiple: true });
-    const id = room();
-    chooser.onchange = () => add([...chooser.files], [], id);
-    chooser.click();
+    const f = Object.assign(document.createElement('input'), { type: 'file', multiple: true }), id = room();
+    f.onchange = () => add([...f.files], [], id);
+    f.click();
   }
   // Chosen, dropped or pasted: the same way in (chat-files.js).
   const fileParts = () => import('/studio/chat-files.js?v=__CHAT_FILES_TAG__'), inFiles = () => fileParts().then(m => m.mountFiles({ LIVE, API, files, room, extras, toast, uuid, input }));
@@ -593,7 +583,9 @@ export function mountChat(host) {
       let frame; try { frame = JSON.parse(event.data) } catch { return }
       if (frame?.ch !== channel(following)) return;
       if (frame.op === 'resync') tell('subscribe', following);
-      if (String(frame.type).startsWith('conversation.')) void refreshPeople();
+      const { status, message_id } = frame.data?.payload || {};
+      if (status === 'redacted') LIVE.gone(following, message_id);
+      if (/^conversation\./.test(frame.type)) void refreshPeople();
       if (!frame.op || frame.op === 'resync') hint();
     };
   }
