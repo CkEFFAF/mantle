@@ -254,7 +254,6 @@ function boardLab(ctx, charts) {
     const i = steps.indexOf(nearest(steps, Array.isArray(at) ? at.at(-1) : at ?? steps.at(-1))), left = n => `calc(9px + (100% - 18px) * ${(steps.indexOf(nearest(steps, n)) / (steps.length - 1)).toFixed(4)})`;
     return `<div class="labslide"><span class="labtrack">${marks.map(([n, colour, text]) => `<i style="left:${left(n)};--c:${colour}" title="${esc(text)}"></i>`).join('')}<input type="range" min="0" max="${steps.length - 1}" step="1" value="${i}" data-lab-slide="${name}" data-steps="${steps.join()}" aria-label="${esc(about)}" aria-valuetext="${esc(when(src, steps[i]))}"></span>${live('go-' + name, buttons)}</div>`;
   }
-  const common = (a, b, main) => { const have = new Set(line(b, main).map(p => p[0])); return line(a, main).map(p => p[0]).filter(n => have.has(n)) };
   const top1 = (src, main, steps) => best(line(src, main).filter(p => !steps || steps.includes(p[0])), main)?.[0];
   const goButton = (name, n, text, on) => `<button type="button" class="btn sm2" data-lab-go="${name}" data-n="${n}" aria-pressed="${on}">${text}</button>`;
   function slid(s, name, src, c) {
@@ -262,12 +261,15 @@ function boardLab(ctx, charts) {
     const steps = line(src, c.main).map(p => p[0]), now = name === 'a' ? c.sa : c.sb, peak = top1(src, c.main), last = steps.at(-1);
     return slider(name, src, steps, now, peak == null ? [] : [[peak, `var(--s${name === 'a' ? 1 : 2})`, '最佳 ' + when(src, peak)]], `<b class="num">${esc(when(src, now))}</b>${goButton(name, peak, '最佳', now === peak)}${goButton(name, last, '最新', now === last)}`, name.toUpperCase() + ' 看哪一轮');
   }
-  // 一起滑：另一边跟到最近的一轮，比的始终是同一轮。
+  // 两边默认各滑各的；勾上「一起滑」，另一边跟到最近的一轮。选择记在这台浏览器里。
+  let tied = false;
+  try { tied = localStorage.getItem('mantle.lab.tied') === '1' } catch { /* Private mode. */ }
+  const tie = () => `<label class="labloose small muted"><input type="checkbox" data-lab-tie ${tied ? 'checked' : ''}> 两边一起滑</label>`;
   function goTo(s, name, n) {
-    if (s.mode === 'page') return void (s.ep = n);
-    const all = sources(), other = name === 'a' ? 'b' : 'a', src = all.get(s[other].key);
-    s[name].at = String(n); s[name].auto = false; s.a.set = true;
-    if (!s.loose && src?.kind === 'run') { const main = primary([all.get(s.a.key), all.get(s.b.key)].filter(x => x.kind === 'run')), steps = line(src, main).map(p => p[0]); if (steps.length) { s[other].at = String(nearest(steps, n)); s[other].auto = false } }
+    const all = sources(), other = name === 'a' ? 'b' : 'a', src = all.get(s[other]?.key), page = s.mode === 'page', put = (k, v) => { if (page) (s.ep ??= {})[k] = v; else { s[k].at = String(v); s[k].auto = false; s.a.set = true } };
+    // 另一边还停在「同轮平均」时没有自己的轮次，先停在它自己的最佳，之后各走各的。
+    if (src?.kind === 'run' && (tied || (page ? s.ep?.[other] == null : s[other].at === 'shared'))) { const main = primary([all.get(s.a.key), all.get(s.b.key)].filter(x => x.kind === 'run')), steps = line(src, main).map(p => p[0]); if (steps.length) put(other, tied ? nearest(steps, n) : stepOf(src, 'best', main)) }
+    put(name, n);
   }
 
   function side(s, name, all, c) {
@@ -325,7 +327,7 @@ function boardLab(ctx, charts) {
     const body = view === 'lines' ? curves(s, c) : `<div class="labduel">${view === 'map' ? `<div class="labmapbox">${map(s, c)}</div>` : detail(s, c)}${close(s, c, room)}</div>`;
     return `<div class="labbar labviews"><div class="seg2" role="group" aria-label="怎么看">${VIEWS.map(([k, l]) => `<button type="button" aria-pressed="${view === k}" data-lab-view="${k}">${l}</button>`).join('')}</div><span class="bdgap"></span><input class="field" type="search" data-lab-q placeholder="筛选指标" aria-label="筛选指标" value="${esc(s.q)}">${view === 'table' ? `<button type="button" class="btn sm2" data-lab-by="${s.by === 'gap' ? 'set' : 'gap'}">${s.by === 'gap' ? '按组排' : '按倍数排'}</button><button type="button" class="btn sm2" data-lab-copy>${ic('copy', 14)}复制</button>` : `<button type="button" class="btn sm2" data-lab-early aria-pressed="${!!s.early}" title="前四分之一轮次变化很大，会把后段压平">${s.early ? '放大后段' : '从头看'}</button>`}<button type="button" class="btn sm2" data-lab-png ${c.rows.length ? '' : 'disabled'}>${ic('download', 14)}导出图片</button></div>${s.lv == null ? '' : `<p class="small muted">只看「${lvName(s.lv)}」的指标 <button type="button" class="link" data-lab-lv="${s.lv}">看全部</button></p>`}${body}`;
   }
-  const bar = (s, all, c) => { const apart = c.a.key !== c.b.key && c.a.kind === c.b.kind && c.sa != null && c.sb != null && String(c.sa) !== String(c.sb); return `<div class="labvs">${side(s, 'a', all, c)}<button type="button" class="iconbtn" data-lab-swap aria-label="交换 A 和 B" title="交换">⇄</button>${side(s, 'b', all, c)}</div>${c.a.kind === 'run' && c.b.kind === 'run' && c.a.key !== c.b.key ? `<label class="labloose small muted"><input type="checkbox" data-lab-tie ${s.loose ? '' : 'checked'}> 两边一起滑</label>` : ''}${live('apart', apart ? `<p class="labapart small muted">两边不是同一轮（${esc(when(c.a, c.sa))}，${esc(when(c.b, c.sb))}）<button type="button" class="link" data-lab-same>改看同一轮</button></p>` : '')}` };
+  const bar = (s, all, c) => { const apart = c.a.key !== c.b.key && c.a.kind === c.b.kind && c.sa != null && c.sb != null && String(c.sa) !== String(c.sb); return `<div class="labvs">${side(s, 'a', all, c)}<button type="button" class="iconbtn" data-lab-swap aria-label="交换 A 和 B" title="交换">⇄</button>${side(s, 'b', all, c)}</div>${c.a.kind === 'run' && c.b.kind === 'run' && c.a.key !== c.b.key ? tie() : ''}${live('apart', apart ? `<p class="labapart small muted">两边不是同一轮（${esc(when(c.a, c.sa))}，${esc(when(c.b, c.sb))}）<button type="button" class="link" data-lab-same>改看同一轮</button></p>` : '')}` };
   function duel(s, all) {
     if (!all.size) return empty(s);
     defaults(s, all);
@@ -414,7 +416,7 @@ function boardLab(ctx, charts) {
     host.addEventListener('change', e => {
       const d = e.target.dataset;
       if ('labMain' in d) return void setMain(e.target.value);
-      if ('labTie' in d) { s.loose = !e.target.checked; if (!s.loose) { const all = sources(), a = all.get(s.a.key), n = versus(s, all).sa; if (a.kind === 'run' && Number.isFinite(n)) goTo(s, 'a', n) } return draw(host, s) }
+      if ('labTie' in d) { tied = e.target.checked; try { localStorage.setItem('mantle.lab.tied', tied ? '1' : '0') } catch { /* Private mode. */ } if (tied) { const n = versus(s, sources()).sa; if (Number.isFinite(n)) goTo(s, 'a', n) } for (const [el, x] of hosts) { x.html = null; draw(el, x) } return }
       if (d.labOf) s[d.labOf] = { key: e.target.value, at: 'best' }; else if (d.labAt) { const at = e.target.value; if (at === 'shared') s.a.at = s.b.at = at; else { for (const x of [s.a, s.b]) if (x.at === 'shared') x.at = 'best'; s[d.labAt].at = at } } else return;
       if (d.labOf === 'b' && s.b.key === s.a.key && s.a.at === 'best') s.a.at = 'last';
       for (const side of [s.a, s.b]) if (side) side.auto = false;
@@ -428,7 +430,7 @@ function boardLab(ctx, charts) {
       else if ('labBig' in d) s.big = !s.big;
       else if ('labEarly' in d) s.early = !s.early;
       else if ('labSwap' in d) { [s.a, s.b] = [s.b, s.a]; s.a.auto = s.b.auto = false }
-      else if (d.labGo) { s.lv = null; goTo(s, d.labGo, d.n === 'shared' ? null : Number(d.n)) }
+      else if (d.labGo) { s.lv = null; if (d.labGo !== 'ep') goTo(s, d.labGo, Number(d.n)); else if (d.n === 'shared') s.ep = null; else { const [a, b] = d.n.split(',').map(Number); s.ep = { a, b } } }
       else if (d.labView) s.view = d.labView;
       else if (d.labLv) s.lv = s.lv === +d.labLv ? null : +d.labLv;
       else if (d.rpRun) { s.run = d.rpRun; s.b = null; s.ep = null }
@@ -456,7 +458,8 @@ function boardLab(ctx, charts) {
   // 自己的窗口：从基线、实验档案和队列打开。
   function open({ mode = 'all', a, b, on, title, at = 'best' } = {}) {
     const id = 'lab' + ++serial, box = Object.assign(document.createElement('section'), { className: 'bdwin labwin', id, tabIndex: -1 });
-    const s = { mode, q: '', big: false, a: a && { key: a, at }, b: b && { key: b, at }, on: on && new Set(on), picked: !!on };
+    const [atA, atB = atA] = String(at).split(',');
+    const s = { mode, q: '', big: false, a: a && { key: a, at: atA }, b: b && { key: b, at: atB }, on: on && new Set(on), picked: !!on };
     const head = () => `${ic('chart', 16)}<b>${esc(title || (s.mode === 'pair' ? '两两对比' : '全部指标'))}</b><div class="seg2">${[['all', '全部指标'], ['pair', '两两对比']].map(([k, l]) => `<button type="button" aria-pressed="${s.mode === k}" data-lab-mode="${k}">${l}</button>`).join('')}</div><span class="bdgap"></span><button type="button" class="iconbtn" data-lab-close aria-label="关闭">${ic('x', 16)}</button>`;
     box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', title || '指标对比');
     box.innerHTML = `<header tabindex="0" title="按住拖动">${head()}</header><div class="labbody scroll"><div class="lab"></div></div>`;
@@ -523,11 +526,11 @@ function boardLab(ctx, charts) {
     const r = mine.find(x => x.run_id === s.run) || newest(mine), up = newest(ofVariant(r.parent_id));
     s.at = r;
     const job = ctx.job?.(r.run_id), x = info(r.run_id), snap = r.snapshot || {}, have = data.get(r.run_id), pair = { a: { key: r.key, at: up ? 'shared' : 'last' }, b: { key: up?.key || r.key, at: up ? 'shared' : 'best' } };
-    if (up && s.ep != null) { pair.a.at = String(s.ep); pair.b.at = 'same' }
+    if (up && s.ep) { pair.a.at = String(s.ep.a); pair.b.at = String(s.ep.b) }
     s.a = pair.a; s.b = pair.b; pair.focus = s.focus;
     if (up) info(up.run_id);
     if (have?.keys?.length) { void loadSpec(); if (pageScope !== ctx.scope()) { pageScope = ctx.scope(); void ctx.loadRuns() } }
-    const c = versus(pair, all), points = line(r, c.main), top = best(points, c.main), last = points.at(-1), same = up && shared(r, up, c.main) != null, both = same ? common(r, up, c.main) : [];
+    const c = versus(pair, all), points = line(r, c.main), top = best(points, c.main), last = points.at(-1), same = up && shared(r, up, c.main) != null;
     const began = Date.parse(job?.started_at || x.created_at), over = Date.parse(job?.ended_at || x.finished_at) || (r.live ? Date.now() : Date.parse(r.updated_at)), epochs = job?.epochs || Number(snap.config?.epochs) || null, epoch = job?.epoch ?? (epochs && last && last[0] <= epochs ? last[0] : null);
     const facts = [
       `<span class="rst ${r.live ? 'run' : r.end_reason === 'finished' ? 'ok' : 'warn'}">${r.live ? '运行中' : labEnds[r.end_reason] || '已结束'}</span>${epoch != null ? ` 第 ${epoch}${epochs ? '/' + epochs : ''} 轮` : ''}`,
@@ -538,12 +541,12 @@ function boardLab(ctx, charts) {
     const tabs = mine.length > 1 ? `<div class="labchips" role="group" aria-label="哪一次运行">${mine.map(m => `<button type="button" class="labchip" aria-pressed="${m === r}" data-rp-run="${m.run_id}">${esc(m.run_id.slice(0, 8))}<small>${m.live ? '运行中' : labEnds[m.end_reason] || ''}</small></button>`).join('')}</div>` : '';
     const ready = keysOf(r).length, waiting = have?.failed ? '<p class="small muted">指标没有读到，稍后会重试。</p>' : c.wait ? uiState('loading', '正在读取指标…', { compact: true }) : !ready ? '<p class="small muted">还没有指标。</p>' : '';
     const wide = same && s.room >= 720, f = c.focus, k = f?.k || c.main, mark = Array.isArray(c.sa) ? best(line(r, k), k)?.[0] : c.sa;
-    const chart = waiting || `<div class="rphead" data-rp-curve><b title="${esc(k)}">${esc(nice(k))}</b>${same && f?.lv != null ? `${step(f)}<small class="muted">${fine(f.y)} → ${fine(f.x)}，${esc(why(f))}</small>` : ''}${up ? pairLegend(c) : ''}</div>${charts.plot(up ? pairLines({ ...c, sa: mark, sb: null }, k) : [{ label: r.label, colour: 'var(--s1)', points: line(r, k), mark: best(line(r, k), k)?.[0] }], { x: '步数', px: wide ? s.room * .4 : s.room, tall: wide ? 260 : 150, late: true, name: nice(k) })}`;
-    const open = ready ? up ? `<button type="button" class="btn sm2" data-lab-open="pair" data-at="${s.ep ?? 'shared'}" data-a="${esc(r.key)}" data-b="${esc(up.key)}">更细的对比</button>` : `<button type="button" class="btn sm2" data-lab-open="all" data-on="${esc(r.key)}">看全部指标</button>` : '';
+    const chart = waiting || `<div class="rphead" data-rp-curve><b title="${esc(k)}">${esc(nice(k))}</b>${same && f?.lv != null ? `${step(f)}<small class="muted">${fine(f.y)} → ${fine(f.x)}，${esc(why(f))}</small>` : ''}${up ? pairLegend(c) : ''}</div>${charts.plot(up ? pairLines({ ...c, sa: mark, sb: s.ep ? c.sb : null }, k) : [{ label: r.label, colour: 'var(--s1)', points: line(r, k), mark: best(line(r, k), k)?.[0] }], { x: '步数', px: wide ? s.room * .4 : s.room, tall: wide ? 260 : 150, late: true, name: nice(k) })}`;
+    const open = ready ? up ? `<button type="button" class="btn sm2" data-lab-open="pair" data-at="${s.ep ? s.ep.a + ',' + s.ep.b : 'shared'}" data-a="${esc(r.key)}" data-b="${esc(up.key)}">更细的对比</button>` : `<button type="button" class="btn sm2" data-lab-open="all" data-on="${esc(r.key)}">看全部指标</button>` : '';
     const parts = [['setup', '参数与代码', true], ['probe', '专项检测', told?.probes.length], ['core', '核心代码', told?.core.length], ['said', '分析', told?.analysis || told?.decision || told?.hypothesis]].filter(p => p[2]);
     const part = { probe: probes, core: coreCode, said }[s.view];
-    const mineTop = top1(r, c.main, both), upTop = same ? top1(up, c.main, both) : null;
-    const epochs2 = waiting || !same ? '' : slider('ep', r, both, s.ep ?? c.sa, [[mineTop, 'var(--s1)', '本版最佳 ' + when(r, mineTop)], [upTop, 'var(--s2)', up.slug + ' 最佳 ' + when(up, upTop)]], `<b class="num">${esc(s.ep == null ? '同轮平均' : when(r, s.ep))}</b>${goButton('ep', mineTop, '本版最佳', s.ep === mineTop)}${goButton('ep', upTop, '上一版最佳', s.ep === upTop)}${goButton('ep', 'shared', '同轮平均', s.ep == null)}`, '两边都看哪一轮');
+    const tops = same ? [top1(r, c.main), top1(up, c.main)] : [], lane = (name, src) => `<div class="rplane" style="--c:var(--s${name === 'a' ? 1 : 2})"><b title="${esc(src.label)}">${esc(src.slug)}</b>${slid(s, name, src, c)}</div>`;
+    const epochs2 = waiting || !same ? '' : `<div class="rplanes">${lane('a', r)}${lane('b', up)}<div class="wrap">${tie()}${live('go-ep', goButton('ep', 'shared', '同轮平均', !s.ep) + goButton('ep', tops.join(), '各自最佳', !!s.ep && s.ep.a === tops[0] && s.ep.b === tops[1]) + (s.ep && s.ep.a !== s.ep.b ? '<small class="muted">两边不是同一轮</small>' : ''))}</div></div>`;
     return `${tabs}<div class="rpfacts">${facts}</div>${trend}${expected(told)}${epochs2}${waiting || !same ? chart : `<div data-lab-live="duo" class="rpduo${wide ? ' two' : ''}"><div>${overview(r, up, c)}</div><div>${chart}</div></div>`}<div class="wrap">${open}${parts.map(([k, name]) => `<button type="button" class="btn sm2" data-lab-view="${s.view === k ? 'map' : k}" aria-expanded="${s.view === k}">${name}</button>`).join('')}</div>${part && told ? part(told) : ''}${s.view === 'setup' ? (snap.note ? `<p class="rpwhy">${esc(snap.note)}</p>` : '') + (ctx.place(snap) ? `<p class="small muted">${esc(ctx.place(snap))}</p>` : '') + setup(r, up) : ''}`;
   }
   // 预期写在开跑之前，对照由服务端算（0025）；这里只排版。
@@ -595,7 +598,7 @@ function boardLab(ctx, charts) {
   function overview(r, up, c) {
     const rated = c.test.filter(m => m.lv !== null), by = new Map(rated.map(m => [m.k, m])), count = way => rated.filter(m => Math.sign(m.lv) === way).length;
     const cell = m => `<button type="button" class="lvc ${lvClass(m.lv)}${m === c.focus ? ' sel' : ''}" data-lab-focus="${esc(m.k)}" title="${esc(nice(m.k))}：${fine(m.y)} → ${fine(m.x)}，${lvName(m.lv)} ${pct(m)}。${why(m)}"><small>${esc(/@\d+/.exec(nice(m.k))?.[0] || '')}</small>${gap(m)}</button>`;
-    return !rated.length ? '' : `<div class="rphead"><b>全部指标比 ${esc(up.slug)}</b><span class="up">${count(1)} 升</span><span class="down">${count(-1)} 降</span><span class="muted">${count(0)} 持平</span><small class="muted">${when(r, c.sa)}</small></div>
+    return !rated.length ? '' : `<div class="rphead"><b>全部指标比 ${esc(up.slug)}</b><span class="up">${count(1)} 升</span><span class="down">${count(-1)} 降</span><span class="muted">${count(0)} 持平</span><small class="muted">${String(c.sa) === String(c.sb) ? when(r, c.sa) : `${when(r, c.sa)}，对它的${when(up, c.sb)}`}</small></div>
       <div class="rpmap">${tree([...by.keys()], c.main).map(([at, fs]) => `<section aria-label="${esc(at)}">${fs.map(([name, ks]) => `<div><span title="${esc(name)}">${esc(name.replace('@K', '').trim())}</span><div>${ks.map(k => cell(by.get(k))).join('')}</div></div>`).join('')}</section>`).join('')}</div>`;
   }
   function page(host) {
