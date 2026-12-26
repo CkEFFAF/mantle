@@ -61,6 +61,10 @@ class ResearchConflict(ValueError):
         self.current = current
 
 
+class ResearchInUse(ValueError):
+    """Something still depends on it: ``running``, ``queued`` or ``test_eval``."""
+
+
 class InvalidResearch(ValueError):
     """A value is out of range; the message names the field."""
 
@@ -79,6 +83,11 @@ class Idea:
     version: int = 1
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+
+BRIEF = {"origin": 600, "conclusion": 1000, "change_summary": 400, "result_summary": 800}
+"""How long a bot or a token may write these. What a finding, document or paper already says is
+cited with ``[[F-01]]`` and not copied (0023 §2). The owner's own texts have the wider limits."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +200,11 @@ class ResearchStore(Protocol):
         self, ctx: TenantContext, idea: Idea, now: datetime, *, expected: int | None = None
     ) -> Idea: ...
 
+    async def delete_idea(self, ctx: TenantContext, idea_id: UUID, expected: int) -> None:
+        """With its variants, its notes and every link to them. Runs stay, without a variant.
+        ``ResearchInUse`` while one of them is queued or runs, or has a test evaluation."""
+        ...
+
     async def variants(self, ctx: TenantContext, idea_id: UUID) -> list[Variant]: ...
 
     async def get_variant(self, ctx: TenantContext, variant_id: UUID) -> Variant: ...
@@ -198,6 +212,10 @@ class ResearchStore(Protocol):
     async def save_variant(
         self, ctx: TenantContext, variant: Variant, now: datetime, *, expected: int | None = None
     ) -> Variant: ...
+
+    async def delete_variant(self, ctx: TenantContext, variant_id: UUID, expected: int) -> None:
+        """As ``delete_idea``, for one variant. Those derived from it lose their parent."""
+        ...
 
     async def repos(self, ctx: TenantContext, scope_id: str | None = None) -> list[Repo]: ...
 

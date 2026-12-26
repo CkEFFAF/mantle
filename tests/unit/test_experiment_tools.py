@@ -1,5 +1,6 @@
 """Bots read the owner's experiments through two read tools."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -201,3 +202,37 @@ async def test_deleted_curve_is_an_ordinary_tool_error(monkeypatch: pytest.Monke
         await tools["experiments.curve"].handler(
             _call(ALICE), {"metric": "train/loss", "id": str(base)}
         )
+
+
+async def test_a_research_projects_chat_reads_its_own_runs() -> None:
+    store = InMemoryExperimentStore()
+    base, _, other = await _runs(store)
+    tools = {t.name: t for t in build_experiment_tools(store, analysis=True)}
+    call = _call(ALICE)
+
+    def at(scope: str, *, allowed: bool = True) -> ToolContext:
+        task = SimpleNamespace(scope_id=scope)
+        bot = SimpleNamespace(
+            scope_id=f"user:{ALICE.user_id}/bot:lab", projects=[scope] if allowed else []
+        )
+        return replace(call, task=cast(Any, task), bot=cast(Any, bot))
+
+    root = f"user:{ALICE.user_id}"
+    hub = at(f"{root}/domain:research/project:3dssg")
+    listed = await tools["experiments.list"].handler(hub, {})
+    assert "baseline" in listed.content and "nlp" not in listed.content
+    assert (await tools["experiments.get"].handler(hub, {"id": str(base)})).ok
+    with pytest.raises(ToolError, match="Only the project 3dssg"):
+        await tools["experiments.list"].handler(hub, {"project": "nlp"})
+    with pytest.raises(ToolError, match="Unknown"):
+        await tools["experiments.get"].handler(hub, {"id": str(other)})
+    empty = await tools["experiments.list"].handler(at(f"{root}/domain:research/project:hub"), {})
+    assert empty.ok and empty.content == "No experiments found."
+    for away in (
+        at(f"{root}/domain:research/project:3dssg", allowed=False),
+        at(f"{root}/domain:learning/project:3dssg"),
+        at(f"{root}/domain:research/project:a/project:3dssg"),
+        at(f"user:{BOB.user_id}/domain:research/project:3dssg"),
+    ):
+        with pytest.raises(ToolError, match="no experiment project"):
+            await tools["experiments.list"].handler(away, {})

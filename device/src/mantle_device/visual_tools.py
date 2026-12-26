@@ -1,5 +1,6 @@
 """Session-scoped, device-local diagram authoring (0012 §5)."""
 
+import base64
 import json
 import math
 import os
@@ -11,20 +12,41 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
+from . import browser
 from .quiet import NO_WINDOW
 
 PREFIX = "mantle.learning.visual."
 WRITE = PREFIX + "write"
 SUBMIT = PREFIX + "submit"
 _LOCAL = ("ids", "check", "render", "sheet")
-NAMES = {PREFIX + op for op in _LOCAL} | {SUBMIT}
+SNAPSHOT = PREFIX + "snapshot"
+NAMES = {PREFIX + op for op in _LOCAL} | {SUBMIT, SNAPSHOT}
 _SHARED = ("visuals.js", "check.js", "sheet.js", "recipes.js", "voice.js")
-_RECIPES = ("compare", "pipeline", "treeLookup", "checkEach")
+_RECIPES = (
+    "compare",
+    "pipeline",
+    "treeLookup",
+    "checkEach",
+    "overwrite",
+    "states",
+    "transfer",
+    "substitute",
+    "curve",
+    "zoom",
+    "swap",
+    "accumulate",
+)
+_MAX_TEXT = 512 * 1024
+_MAX_PAGES = 4
+_MAX_FILM = 6 * 1024 * 1024
 _DESCRIPTION = {
     "ids": "List addressable ids, kinds and components. Use spec or recipe + data to expand a recipe into a spec.",
     "check": "Check the diagram and optional explanation locally. Returns up to 32 issues.",
     "render": "Preview one zero-based step locally as SVG text. Defaults to the final step.",
     "sheet": "Preview the captioned contact sheet locally as SVG text.",
+    "snapshot": "Look at the diagram before handing it in: real pictures of every step, in the middle "
+    "of its motion and at rest, at phone size. Compare them with your storyboard, fix what is wrong "
+    "and look again, two rounds at most.",
     "submit": "Send one candidate to visual.write for final checks and owner review.",
 }
 _OBJ = {"type": "object"}
@@ -33,6 +55,7 @@ _FIELDS = {
     "check": {"explanation": _OBJ},
     "render": {"params": _OBJ, "step": {"type": "integer", "minimum": 0, "maximum": 11}},
     "sheet": {"params": _OBJ},
+    "snapshot": {"params": _OBJ},
 }
 
 
@@ -66,7 +89,7 @@ def _node() -> Path:
     raise FileNotFoundError
 
 
-def _run(node: Path, payload: str) -> str:
+def _run(node: Path, payload: str, limit: int = _MAX_TEXT) -> str:
     worker, sources = _assets()
     result = subprocess.run(
         [
@@ -90,7 +113,7 @@ def _run(node: Path, payload: str) -> str:
         check=True,
         creationflags=NO_WINDOW,
     )
-    if not result.stdout or len(result.stdout) > 512 * 1024:
+    if not result.stdout or len(result.stdout) > limit:
         raise ValueError
     return result.stdout.decode()
 
@@ -118,7 +141,9 @@ def augment(catalog: dict[str, dict[str, Any]]) -> None:
             return
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         return
-    for op in (*_LOCAL, "submit"):
+    # Without a browser on this device there are no pictures. The other checks still work.
+    looks = ("snapshot",) if browser.usable() is not None else ()
+    for op in (*_LOCAL, *looks, "submit"):
         inputs = schema
         if op != "submit":
             inputs = {
@@ -140,8 +165,10 @@ def augment(catalog: dict[str, dict[str, Any]]) -> None:
 _SVG = "{http://www.w3.org/2000/svg}"
 _SHAPES = frozenset(
     "svg g path circle ellipse line rect polygon polyline text tspan title desc defs "
-    "marker pattern clipPath mask linearGradient radialGradient stop".split()
+    "marker pattern clipPath mask linearGradient radialGradient stop use animate "
+    "animateTransform animateMotion mpath".split()
 )
+_LINK = "{http://www.w3.org/1999/xlink}href"
 _RENDERED = _SHAPES | {
     "style",
     "filter",
@@ -155,7 +182,8 @@ _UNSAFE = re.compile(r"\\|/\*|@|(?:url\s*\(|javascript:|data:|https?:|asset:)", 
 
 
 def _safe_svg(markup: str, *, generated: bool) -> None:
-    """Check decoded XML on both sides. Only passive shapes and local fragment paint."""
+    """Check decoded XML on both sides. Only passive shapes, their own small animations and
+    references to parts of the same picture."""
     if "<!" in markup or "<?" in markup:
         raise ValueError
     root = ET.fromstring(markup)
@@ -168,7 +196,17 @@ def _safe_svg(markup: str, *, generated: bool) -> None:
         if tag == "style" and (_UNSAFE.search(element.text or "") or len(element)):
             raise ValueError
         for name, value in element.items():
-            if name.lower().startswith(("{", "on")) or name.lower() in {"href", "src"}:
+            if name.lower() == "href" or name == _LINK:
+                if tag not in {"use", "mpath"} or not re.fullmatch(r"#[a-zA-Z][\w-]{0,64}", value):
+                    raise ValueError
+                continue
+            if name.lower() == "attributename" and (
+                not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]*", value)
+                or value.lower().startswith("on")
+                or value.lower() in {"href", "style", "src", "id", "class"}
+            ):
+                raise ValueError
+            if name.lower().startswith(("{", "on")) or name.lower() == "src":
                 raise ValueError
             if _UNSAFE.search(value) and not re.fullmatch(r"url\(#[a-zA-Z][\w-]{0,64}\)", value):
                 raise ValueError
@@ -245,7 +283,30 @@ _HINTS = {
     "steps_mismatch": ("Inconsistent explanation", "Explain each step"),
     "sanitized": ("Unsafe SVG", "Use passive SVG elements and local paint"),
     "long_caption": ("Caption too long", "Keep each caption under 60 characters"),
-    "overlap": ("Overlapping elements", "Adjust the layout"),
+    "overlap": ("Overlapping elements", "Move one, or hide the old one in this step"),
+    "component": (
+        "This component cannot be drawn",
+        "Check the {} expressions and field types. No < > & or quotes inside 'words'",
+    ),
+    "motion": (
+        "Incomplete motion",
+        "send [{from,to,text}], move [{id,to}] or [{id,by}], morph [{from,to}], camera id or all",
+    ),
+    "no_change": ("Nothing changes in this step", "Act it out or merge it with the step before"),
+    "told_not_shown": (
+        "The caption tells of a change that the picture does not show",
+        "Use send, move, morph, hide or a value that follows {step}",
+    ),
+    "jump": ("An element jumps to another place", "Use move, or keep it where it is"),
+    "too_busy": ("Too much moves at once", "Split the step"),
+    "final_camera": ("The last step does not show the whole picture", "Set camera to all"),
+    "slideshow": (
+        "Things only appear and light up",
+        "Act out the key step: who sends what where, what turns into what",
+    ),
+    "story": ("No complete storyboard", "Write spec.story: idea, example, beats"),
+    "story_steps": ("Storyboard and steps differ in number", "One beat for each step"),
+    "small_text": ("Drawn text is too small", "Use font sizes 12 to 15"),
 }
 
 
@@ -276,3 +337,25 @@ def preview(name: str, args: dict[str, Any]) -> str:
         # Recipe titles and IDs are untrusted text, even in a JSON result.
         return raw.replace("<", r"\u003c").replace(">", r"\u003e")
     return raw
+
+
+def snapshot(args: dict[str, Any]) -> list[dict[str, str]]:
+    """Every step as real pictures, as MCP content. They never leave the device."""
+    program = browser.usable()
+    if program is None:
+        raise ValueError
+    pages = json.loads(_run(_node(), _payload("snapshot", args), _MAX_FILM))
+    if not isinstance(pages, list) or not 1 <= len(pages) <= _MAX_PAGES:
+        raise ValueError
+    content = []
+    for number, svg in enumerate(pages, 1):
+        size = re.match(r'<svg [^>]*?width="(\d{1,4})" height="(\d{1,4})"', svg)
+        if size is None:
+            raise ValueError
+        _safe_svg(svg, generated=True)
+        image = browser.picture(program, svg, int(size[1]), int(size[2]))
+        content += [
+            {"type": "text", "text": f"Page {number} of {len(pages)}"},
+            {"type": "image", "data": base64.b64encode(image).decode(), "mimeType": "image/png"},
+        ]
+    return content

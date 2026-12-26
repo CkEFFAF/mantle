@@ -194,6 +194,14 @@ async def test_messages_page_backwards_and_change_safely(world: World) -> None:
     with pytest.raises(ConversationNotFound):
         await world.say(BOB, chat.id, "intruder")
 
+    links = await world.store.sent(ALICE, chat.id, limit=2)
+    assert [(m.id, m.text) for m in links] == [
+        (ids[3], "message 3 vector database"),
+        (ids[4], "message 4 vector database"),
+    ]
+    assert [m.id for m in await world.store.sent(ALICE, chat.id, before=ids[3])] == ids[:3]
+    assert await world.store.sent(BOB, chat.id) == []
+
     content, text = validate_content([{"type": "text", "text": "edited"}])
     edited = await world.store.edit(ALICE, ids[0], content, text, now)
     assert edited.text == "edited" and edited.edited_at is not None

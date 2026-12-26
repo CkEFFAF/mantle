@@ -1,7 +1,7 @@
 // V-07. Only stable references appear in Studio HTML. Each sandbox gets the
 // selected visual, never the chapter, the book, credentials or the user's drafts.
 function visualCard(v,{section,block,caption,skin,sheet=false,compact=false}={}) {
-  if (section && v.status!=='approved') return '';
+  if (section && !figureShown(v,section.blocks[block])) return '';
   const mode = compact?'thumb':sheet?'sheet':'player';
   const title = esc(caption || v.title);
   const where = section ? `data-section="${esc(section.id)}" data-block="${block}" data-revision="${section.revision}"` : '';
@@ -17,10 +17,10 @@ function currentFigure(frame) {
   const v = getLearningVisuals(d.space).find(x=>x.id===d.liveVisual && x.version===Number(d.version));
   if (!v || v.status==='rejected') return;
   if (!d.section) return S.lc===v.space_id ? {v} : null;
-  if (!activeReader(reader) || reader.book.space_id!==v.space_id || v.status!=='approved') return;
+  if (!activeReader(reader) || reader.book.space_id!==v.space_id) return;
   const section = reader.sections?.find(s=>s.id===d.section && s.revision===Number(d.revision));
   const index = Number(d.block), b = section?.blocks[index];
-  if (b?.t==='fig' && [v.id,v.key].includes(b.visual_id)) return {v,section,index,block:b};
+  if (b?.t==='fig' && figureShown(v,b) && [v.id,v.key].includes(b.visual_id)) return {v,section,index,block:b};
 }
 const figurePorts = new WeakMap(), pendingFigureJump = new WeakMap();
 function marksForFigure(frame) {
@@ -114,6 +114,9 @@ window.addEventListener('message',event=>{
   port.onmessage=({data})=>{
     if (!frame.isConnected || owner!==LIVE.uid) { port.close(); return }
     if (mode==='thumb') return;
+    if (data?.zoom===true) return void (document.fullscreenElement===frame?document.exitFullscreen():frame.requestFullscreen()).catch(()=>toast('这个浏览器不能放大'));
+    // What it opens would be hidden behind the enlarged picture.
+    if (document.fullscreenElement===frame && (data?.type||data?.pin!==undefined||data?.askHere!==undefined)) void document.exitFullscreen().catch(()=>{});
     if (item.section && Number.isInteger(data?.askHere) && currentFigure(frame) && !S.readerView &&
         data.askHere>=0 && data.askHere<v.spec.steps.length) {
       const k=reader.sections.indexOf(item.section);
@@ -130,7 +133,8 @@ window.addEventListener('message',event=>{
     if (Number.isFinite(data?.height)) frame.style.height=Math.max(80,Math.min(1800,data.height+2))+'px';
     else if (data?.type) void handleFigure(frame,owner,data).catch(()=>toast('图解操作未完成，请重新打开'));
   };
-  port.postMessage({spec,explanation:v.explanation,mode,canAsk:!!item.section});
+  port.postMessage({spec,explanation:v.explanation,mode,canAsk:!!item.section,canZoom:mode==='player'&&!!document.fullscreenEnabled});
+  if (mode==='player') frame.addEventListener('fullscreenchange',()=>port.postMessage({full:document.fullscreenElement===frame}));
   if (item.section) {
     figurePorts.set(frame,port);
     syncFigurePins(frame);

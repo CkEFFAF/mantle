@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import IO, cast
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -44,6 +45,8 @@ FILES_FEATURE = "files.v2"
 DELETE_FEATURE = "files.delete.v1"
 SMALL = 8 * 1024 * 1024
 """Up to this size a file is brought back whole before it is served."""
+KEPT_SMALL = 20 * 1024 * 1024
+"""Files up to this size stay on the server, so papers and notes open while devices are off."""
 MAX_FILE = 1 << 40
 DISK_RESERVE = 5 * 1024**3
 """Free space the server keeps, whatever the cache size is set to."""
@@ -51,6 +54,8 @@ _EVERY = timedelta(seconds=60)
 _CHECK_AFTER = timedelta(days=7)
 _SETTLE = timedelta(minutes=10)
 """New files stay on the server this long, for the jobs that read them."""
+_IDLE = timedelta(days=30)
+"""A larger file nobody opened for this long is left to the devices."""
 _CALL_S = 60.0
 _HASH_S = 1100.0
 type Bridges = Callable[[], Awaitable[DeviceBridge | None]]
@@ -69,6 +74,13 @@ _READ_ERRORS = (_Refused, MantleError, DeviceOffline)
 
 def free_bytes(root: Path) -> int:
     return shutil.disk_usage(root).free
+
+
+def _trouble(error: TransferFailed) -> HostError:
+    if error.code != "forbidden":
+        return "folder" if error.code == "not_found" else "refused"
+    outside = ("outside", "No folder is allowed")
+    return "outside" if any(word in error.message for word in outside) else "denied"
 
 
 class Spreader:
@@ -170,16 +182,62 @@ class Spreader:
                         break
                     copy = checked
                     continue
-                self._filling(ctx, sha)
-                return self._rest(files, copy, first, start + len(first), start + size)
+                if start == 0 and size == file.size and await self._room(ctx, store, size):
+                    return self._through(ctx, files, copy, file, first)
+                return self._rest(ctx, files, copy, first, start + len(first), start + size)
         return None
 
     async def _rest(
-        self, files: DeviceFileService, copy: Copy, first: bytes, start: int, end: int
+        self,
+        ctx: TenantContext,
+        files: DeviceFileService,
+        copy: Copy,
+        first: bytes,
+        start: int,
+        end: int,
     ) -> AsyncIterator[bytes]:
-        yield first
-        async for chunk in files.stream(copy.path, start, end, copy.file_version):
-            yield chunk
+        try:
+            yield first
+            async for chunk in files.stream(copy.path, start, end, copy.file_version):
+                yield chunk
+        finally:
+            # Only now: the device's upload belongs to the reader first.
+            self._filling(ctx, copy.sha256)
+
+    async def _through(
+        self,
+        ctx: TenantContext,
+        files: DeviceFileService,
+        copy: Copy,
+        file: StoredFile,
+        first: bytes,
+    ) -> AsyncIterator[bytes]:
+        """Hand a whole file on and keep it on the way, so it crosses the device's line once."""
+        handle = await self._part()
+        path, digest, kept = Path(handle.name), hashlib.sha256(), False
+        try:
+            stream = files.stream(copy.path, len(first), file.size, copy.file_version)
+            chunk: bytes | None = first
+            while chunk is not None:
+                digest.update(chunk)
+                await asyncio.to_thread(handle.write, chunk)
+                yield chunk
+                chunk = await anext(stream, None)
+            handle.close()
+            if digest.hexdigest() == file.sha256:
+                async with self._cache:
+                    await self._blobs.put(ctx.user_id, Prepared(path, file.sha256, "", file.size))
+                kept = True
+        finally:
+            handle.close()
+            path.unlink(missing_ok=True)
+            if not kept:
+                self._filling(ctx, file.sha256)
+
+    async def _part(self) -> IO[bytes]:
+        folder = self._blobs.root / "library-parts" / "from-devices"
+        await asyncio.to_thread(folder.mkdir, mode=0o700, parents=True, exist_ok=True)
+        return cast(IO[bytes], NamedTemporaryFile(dir=folder, delete=False))
 
     # The cache ----------------------------------------------------------------------------
 
@@ -214,10 +272,8 @@ class Spreader:
         return False
 
     async def _pull(self, ctx: TenantContext, copy: Copy, file: StoredFile) -> bool:
-        folder = self._blobs.root / "library-parts" / "from-devices"
-        await asyncio.to_thread(folder.mkdir, mode=0o700, parents=True, exist_ok=True)
         digest = hashlib.sha256()
-        with NamedTemporaryFile(dir=folder, delete=False) as handle:
+        with await self._part() as handle:
             path = Path(handle.name)
             try:
                 files = self._files(ctx, copy.device_id)
@@ -256,8 +312,10 @@ class Spreader:
         missing = DISK_RESERVE + extra - await asyncio.to_thread(self._free, self._blobs.root)
         if missing > 0:
             keep = min(keep, max(0, (await store.use(ctx)).cached_bytes - missing))
-        before = self._clock.now() - _SETTLE
-        while files := await store.surplus(ctx, keep, before, 100):
+        now = self._clock.now()
+        while files := await store.surplus(
+            ctx, keep, now - _SETTLE, 100, small=KEPT_SMALL, idle=now - _IDLE
+        ):
             removed = 0
             for file in files:
                 async with self._cache:
@@ -308,7 +366,9 @@ class Spreader:
                     elif error.code in ("storage_unavailable", "device_unavailable"):
                         return None
                     else:
-                        return "folder" if error.code in ("forbidden", "not_found") else "refused"
+                        # A fixed text of the client, which names no path.
+                        _LOG.warning("Device %s refused a copy: %s", device, error.message[:120])
+                        return _trouble(error)
                 found = await files.stat(path, False)
                 now = self._clock.now()
                 return Copy(file.sha256, device, path, found.version, file.size, now)
@@ -336,15 +396,15 @@ class Spreader:
                 tried.add(file.sha256)
                 if not await self.fill(ctx, file.sha256):
                     continue
-                kept = len(hosts.keys() & set(file.holders))
-                # The emptiest device first, so files spread evenly.
+                lacks, backups = plan.missing(file.holders)
+                # The main device, then the emptiest backup, so files spread evenly.
                 choices = sorted(
                     (d for d in ready if d not in out and d not in file.holders),
-                    key=lambda d: used.get(d, 0) / hosts[d].max_bytes,
+                    key=lambda d: (d != plan.main, used.get(d, 0) / hosts[d].max_bytes),
                 )
                 for device in choices:
-                    if kept >= plan.needed():
-                        break
+                    if not (lacks if device == plan.main else backups):
+                        continue
                     if used.get(device, 0) + file.size > hosts[device].max_bytes:
                         await store.host_error(ctx, device, "full")
                         continue
@@ -353,7 +413,7 @@ class Spreader:
                         await store.keep(ctx, result)
                         await store.host_error(ctx, device, None)
                         used[device] = used.get(device, 0) + file.size
-                        kept += 1
+                        backups -= device != plan.main
                         continue
                     if result is not None:
                         await store.host_error(ctx, device, result)
@@ -396,11 +456,21 @@ class Spreader:
             return
         plan = await store.plan(ctx)
         await self._spread(ctx, store, plan)
+        await self._small(ctx, store, plan)
         before = self._clock.now() - _CHECK_AFTER
         for copy in await store.stale(ctx, list(self.online(ctx.user_id)), before, 5):
             await self._verify(ctx, store, copy)
         await self._tidy(ctx, store)
         await self._trim(ctx, store, plan)
+
+    async def _small(self, ctx: TenantContext, store: LibraryCopies, plan: StoragePlan) -> None:
+        """Bring back small files the server lacks, as far as the cache and the disk have room."""
+        room = plan.cache_bytes - (await store.use(ctx)).cached_bytes
+        for file in await store.absent(ctx, list(self.online(ctx.user_id)), KEPT_SMALL, 50):
+            free = await asyncio.to_thread(self._free, self._blobs.root)
+            if file.size > min(room, free - DISK_RESERVE) or not await self.fill(ctx, file.sha256):
+                return
+            room -= file.size
 
     async def _safely(self, ctx: TenantContext, full: bool) -> None:
         try:

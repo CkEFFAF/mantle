@@ -34,8 +34,8 @@ const activity=[
   act(202,5,'handoff',bots[1],'复现 v3','复现 v3，三个 seed\n\n附件原文（用 handoff.read 读取）：\n- 《方案》（9 字）· '+id(777),{from_bot_id:bots[0].id}),
   act(201,3,'event',bots[1],'分析实验结果 edge/v3','运行 12 已结束',{message_id:id(101)}),
 ]
-const mem=(n,m,extra)=>({id:id(n),memory_id:id(n+50),operation:'add',source:'ep1',bot_id:null,by_bot_id:null,personal:false,undone:false,created_at:at(m),...extra})
-const memories=[mem(301,11,{bot_id:bots[1].id}),mem(302,11,{})]
+const mem=(n,m,extra)=>({id:id(n),memory_id:id(n+50),operation:'add',source:'ep1',bot_id:null,by_bot_id:null,personal:false,kind:'fact',tier:'observed',importance:.5,status:'active',undone:false,created_at:at(m),...extra})
+const memories=[mem(301,11,{bot_id:bots[1].id,kind:'procedure',tier:'confirmed'}),mem(302,11,{})]
 const stored=new Map([[id(351),{id:id(351),content:'先跑小样本 <img src=x>',kind:'procedure',tier:'confirmed',status:'active',sensitivity:'normal',version:1,lineage:[{id:id(301)}]}],
   [id(352),{id:id(352),content:'v3 复现 26.4',kind:'fact',tier:'observed',status:'active',sensitivity:'normal',version:1,lineage:[{id:id(302),evidence:[{message_id:id(103),at:at(6),trust:'internal'}]}]}]])
 const memoryCalls=[]
@@ -193,6 +193,47 @@ try {
   await row.getByText('已撤销').waitFor()
   assert.ok(memoryCalls.includes('POST lineage/'+id(302)+'/undo'))
   await detail.locator('[data-mark-back]').click()
+
+  // Many at once: the few that matter come first, the rest is folded by kind and read only when opened.
+  {
+    const batch=[...Array(12)].map((_,i)=>mem(410+i,12,{memory_id:id(510+i),kind:i<2?'decision':'result',tier:i?'tentative':'confirmed',importance:i<2?.9:.5,status:i===11?'archived':'active'}))
+    for (const [i,m] of batch.entries()) stored.set(m.memory_id,{id:m.memory_id,content:`Reported in message ${id(103)}: 第 ${i} 条`,kind:m.kind,tier:m.tier,status:m.status,sensitivity:'normal',version:1,lineage:[{id:m.id}]})
+    memories.splice(0,2,...batch); memoryCalls.length=0
+    await page.evaluate(()=>window.refreshers.forEach(f=>f()))
+    await mark(410).or(mark(421)).first().click()
+    await row.getByText('第 1 条',{exact:true}).waitFor()
+    assert.match(await detail.locator('header').innerText(),/记了 11 条，重点 2 条/)
+    assert.equal(memoryCalls.length,2)
+    const fold=name=>detail.getByRole('button',{name})
+    assert.match(await fold(/结果 9/).innerText(),/待核实，没用上会自动归档/)
+    if (process.env.SHOT) await page.screenshot({path:process.env.SHOT+'-memories.png'})
+    await fold(/结果 9/).click()
+    await row.getByText('第 10 条',{exact:true}).waitFor()
+    assert.equal(memoryCalls.length,11)
+    assert.ok(await fold(/结果 9/).evaluate(e=>e===document.activeElement&&e.getAttribute('aria-expanded')==='true'))
+    await detail.getByRole('button',{name:'多选'}).click()
+    const boxes=detail.getByRole('checkbox',{name:'选中这条'})
+    assert.equal(await boxes.count(),11)
+    await boxes.nth(3).click(); await boxes.nth(4).click()
+    await detail.getByText('已选 2 条').waitFor()
+    if (process.env.SHOT) await page.screenshot({path:process.env.SHOT+'-memories-pick.png'})
+    await detail.getByRole('button',{name:'撤销选中的'}).click()
+    await detail.getByText('记了 9 条，重点 2 条').waitFor()
+    assert.equal(await row.getByText('已撤销').count(),2)
+    await fold(/已归档 1/).click()
+    await row.getByText('恢复',{exact:true}).click()
+    await detail.getByText('记了 10 条，重点 2 条').waitFor()
+    assert.ok(memoryCalls.includes('POST '+id(521)+'/feedback'))
+    await page.setViewportSize({width:390,height:800})
+    assert.deepEqual(await detail.evaluate(e=>[e.offsetWidth,e.offsetHeight,e.querySelector('.abody').scrollWidth<=e.offsetWidth]),[390,800,true])
+    if (process.env.SHOT) await page.screenshot({path:process.env.SHOT+'-memories-phone.png'})
+    await page.setViewportSize({width:1500,height:920})
+    page.once('dialog',d=>{ assert.match(d.message(),/这 10 条都不要/); void d.accept() })
+    await detail.getByRole('button',{name:'这批都不要'}).click()
+    await detail.getByText('记了 0 条').waitFor()
+    assert.equal(memoryCalls.filter(c=>c.endsWith('/undo')).length,12)
+    await detail.locator('[data-mark-back]').click()
+  }
 
   // Picker: filter, keyboard choice, no accidental send.
   const ask=page.locator('#ask'), list=page.locator('#askAt [role=option]')

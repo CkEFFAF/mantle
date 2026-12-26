@@ -29,10 +29,12 @@ const entry = (name, kind, size = 0) => ({ name, kind, size, mtime: 1766000000 }
 const disk = { '/home/me/lab': [entry('notes.txt', 'file', 5), entry('runs', 'dir')], '/home/me/lab/runs': [entry('model.pt', 'file', 3 * 2 ** 30)] }
 const kit = { on: false, own: false, device: 'ready', problem: null, expires_at: null, last_used_at: null }
 const client = { version: '0.3.3', latest: '0.3.4', state: 'available', auto: true, failed: { version: '0.3.4', reason: 'not_connected', needs: null } }
-let changing = 0
+let changing = 0, rights = 'none'
+const runner = { id: bot, name: '实验执行', status: 'active', role: 'research', version: 1, instructions: '', projects: [], runtime: { kind: 'native' }, model_profiles: {}, allowed_devices: [], home_device: null,
+  permission_mode: { preset: 'full_trust', rules: [{ class: 'web.read', decision: 'ask' }] } }
 let stepped = false, deleteAfter = null, lastAdmin = true
 const fixtures = () => ({ '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '/v1/me': { user_id: me, username: 'alice', delete_after: deleteAfter }, '/v1/notifications': { items: [] },
-  '/v1/bots': [{ id: bot, name: '实验执行', status: 'active', role: 'research', version: 1, instructions: '', projects: [], runtime: { kind: 'native' }, model_profiles: {}, allowed_devices: [], home_device: null }],
+  '/v1/bots': [runner], ['/v1/bots/' + bot]: runner,
   '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/scopes': { items: [], next_cursor: null }, '/v1/conversations': [], '/v1/role-templates': [],
   '/v1/devices/overview': { items: cards }, '/v1/me/mfa': mfa, '/v1/me/sessions': sessions,
   ['/v1/devices/' + gpu + '/inventory']: { data: { system: { family: 'linux', hostname: 'lab-1', version: '6.8.0-53-generic', architecture: 'x86_64' }, processor_memory: { model: 'AMD Ryzen 9 5950X', cores: 16, threads: 32, ram_bytes: 64 * 2 ** 30 }, accelerators: { gpus: [{ model: 'RTX 3090', vram_gb: 24 }] },
@@ -90,7 +92,8 @@ try {
       if (verb === 'DELETE') { notes = notes.filter(n => !path.endsWith(n.id)); return route.fulfill({ status: 204 }) }
       notes = notes.map(n => path.endsWith(n.id) ? { ...n, ...body, confirmed: true, version: n.version + 1, checked_at: new Date().toISOString() } : n); return reply(notes[0])
     }
-    if (path.endsWith('/invoke')) return reply({ ok: true, data: { allowed: path.includes(gpu) ? ['/home/me/lab'] : ['D:\\data'] }, logs: [] })
+    if (path.endsWith('/invoke')) return reply({ ok: true, data: { admin: rights, allowed: path.includes(gpu) ? ['/home/me/lab'] : ['D:\\data'] }, logs: [] })
+    if (path === '/v1/bots/' + bot) { Object.assign(runner, body, { version: runner.version + 1 }); return reply(runner) }
     if (path === '/v1/transfers') { transfers = [{ id: id(80), source_device: body.from_device, source_path: body.from_path, dest_device: body.to_device, dest_path: body.to_path, status: 'running', route: 'direct_lan',
       size: 3 * 2 ** 30, bytes_done: 2 ** 30, error_code: null, stale: false, created_at: at, updated_at: at }]; return reply(transfers[0], 202) }
     if (path === '/v1/transfers/' + id(80) + '/pause') { Object.assign(transfers[0], { status: 'paused' }); return reply(transfers[0]) }
@@ -218,6 +221,27 @@ try {
   await conda.getByRole('button', { name: '删除' }).click()
   await conda.waitFor({ state: 'detached' })
   assert.equal(notes.length, 1)
+
+  // Administrator rights: how to open the device for them, then one bot at a time, keeping its other rules.
+  await tab('管理员')
+  await drawer.getByText('这台设备还没有开通').waitFor()
+  assert.match(await drawer.locator('[data-once]').innerText(), /NOPASSWD/)
+  await shot('admin-setup')
+  rights = 'sudo'
+  await drawer.getByRole('button', { name: '重新检查' }).click()
+  await drawer.getByText('可以使用管理员权限').waitFor()
+  await drawer.getByLabel('实验执行 的管理员权限').selectOption('以后都允许')
+  await page.getByText('已允许', { exact: true }).waitFor()
+  assert.deepEqual(wrote('/v1/bots/' + bot)[0][2], { version: 1, permission_mode: { preset: 'full_trust', rules: [{ class: 'web.read', decision: 'ask' }, { class: 'device.admin', device: gpu, decision: 'allow' }] } })
+  await page.waitForFunction(() => document.querySelector('[data-admin-bot]')?.value === 'allow')
+  await shot('admin')
+  await drawer.getByLabel('实验执行 的管理员权限').selectOption('不允许')
+  await page.getByText('不再允许').waitFor()
+  assert.deepEqual(wrote('/v1/bots/' + bot)[1][2].permission_mode.rules, [{ class: 'web.read', decision: 'ask' }, { class: 'device.admin', device: gpu, decision: 'deny' }])
+  await page.waitForFunction(() => document.querySelector('[data-admin-bot]')?.value === 'deny')
+  await drawer.getByLabel('实验执行 的管理员权限').selectOption('需要时问我')
+  await page.getByText('用到时会先问你').waitFor()
+  assert.deepEqual(wrote('/v1/bots/' + bot)[2][2].permission_mode.rules, [{ class: 'web.read', decision: 'ask' }])
 
   await tab('目录')
   await drawer.getByText('读写文件 · 实验执行').waitFor()

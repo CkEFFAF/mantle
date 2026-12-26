@@ -15,7 +15,7 @@ try {
     { id: 'native', name: '教练', status: 'active', runtime: { kind: 'native' }, model_profiles: { chat: [{ model: 'local' }] } },
     { id: 'device', name: '本地搭档', status: 'active', runtime: { kind: 'acp', agent: 'opencode' } },
     { id: 'foreign', name: '其他工作面', status: 'active', runtime: { kind: 'native' } },
-    { id: 'asks', name: '要先问', status: 'active', runtime: { kind: 'acp', agent: 'claude', device_id: 'd1' }, permission_mode: { preset: 'ask_for_risky', rules: [] } },
+    { id: 'asks', name: '要先问', status: 'active', runtime: { kind: 'acp', agent: 'claude', device_id: 'd1', cwd: '/work/asks' }, version: 4, permission_mode: { preset: 'ask_for_risky', rules: [{ class: 'shell', decision: 'deny' }] } },
     { id: 'free', name: '已放行', status: 'active', runtime: { kind: 'acp', agent: 'codex', device_id: 'd1' },
       permission_mode: { preset: 'ask_for_risky', rules: [{ class: 'agent.elevate', decision: 'allow' }] } },
   ]
@@ -33,7 +33,6 @@ try {
     '/v1/workspaces/bootstrap': ['research','daily','learning'].map(key => ({
       key, bot_ids: key === 'learning' ? ['native','device'] : [], scope_id: key, hub_id: key,
     })),
-    '/v1/tasks': ['real','regular'].map(id => ({id, bot_id:'device', title: 'learning.write', status:'done', created_at:'2026-01-01T10:15:00Z'})),
     '/v1/duties': assigned,
     '/v1/duties/tasks/real': task,
     '/v1/learning/spaces': [{ id: 'space', title: '真实空间', kind: 'research' }],
@@ -41,6 +40,12 @@ try {
     '/v1/learning/sources': [{id:'source', title:'真实资料'}],
     '/v1/learning/shelf': books,
   }
+  const workshop = () => ({ book_id: 'book', percent: 0, working: false, can_continue: false, visuals: [], checks: [],
+    steps: ['collect','outline','write','visual','voice','check','questions'].map(role => ({ role, now: [], since: null,
+      state: role === 'outline' && chapter.status === 'outline' ? 'approve' : 'idle', done: 0, total: 1 })),
+    chapters: [{ ...chapter, parts: chapter.outline.parts, missing: [], planned: 1, sections: [] }],
+    log: [{ id: 'real', bot_id: 'device', duty: 'learning.write', status: 'done', text: '写好「<script>untrusted</script>」',
+      created_at: '2026-01-01T10:15:00Z', changed_at: null, chapter_idx: 0, section_id: null, decision: task.feedback?.decision || null }] })
   await page.route('**/*', async route => {
     const req = route.request(), { origin,pathname: path } = new URL(req.url())
     if (origin !== 'https://mantle.invalid') return route.abort()
@@ -51,6 +56,7 @@ try {
     if (path === '/studio/boot.js') return route.fulfill({ body: '', contentType: 'application/javascript' })
     const method = req.method(), body = req.postDataJSON()
     if (method !== 'GET') writes.push({ path, method, body })
+    if (path === '/v1/bots/asks') return route.fulfill({ json: method === 'PATCH' ? { ...bots[3], ...body, version: 5 } : bots[3] })
     if (path.startsWith('/v1/duties/assignments/')) {
       assigned[path.split('/').at(-1)] = body.bot_id
       return route.fulfill({ json: body })
@@ -60,7 +66,7 @@ try {
     if (path === '/v1/duties/tasks/real/reference') return route.fulfill({ json: { bot_id: referenceId, text: '私聊引用' } })
     if (path === '/v1/duties/tasks/real/feedback') task.feedback = body
     if (path === '/v1/learning/chapters/ch/outline/approve') chapter.status = 'writing'
-    if (path === '/v1/duties/tasks/regular') return route.fulfill({ status:404, json:{} })
+    if (path === '/v1/learning/books/book/workshop') return route.fulfill({ json: workshop() })
     return route.fulfill({ json: mocks[path] ?? [] })
   })
   await page.goto('https://mantle.invalid/')
@@ -79,10 +85,26 @@ try {
   const choose = r => page.locator('[data-act="nwAg"][data-r="' + r + '"]')
   assert.match(await choose('outline').textContent(), /OpenCode/)
   assert.match(await choose('outline').textContent(), /内置模型 · local/)
-  // Bots outside the workspace can take a duty too; one that must ask before each start cannot.
+  // Bots outside the workspace can take a duty too; one that must ask before each start settles that when chosen.
   assert.deepEqual(await choose('outline').locator('optgroup').evaluateAll(gs => gs.map(g => [g.label, [...g.children].map(o => [o.value, o.disabled])])), [
-    ['学习成员', [['native',false],['device',false]]], ['本地 Agent', [['asks',true],['free',false]]], ['其他工作面的 Bot', [['foreign',false]]]])
-  assert.match(await page.locator('#lnew').innerText(), /调用设备上的 Agent/)
+    ['学习成员', [['native',false],['device',false]]], ['本地 Agent', [['asks',false],['free',false]]], ['其他工作面的 Bot', [['foreign',false]]]])
+  assert.match(await page.locator('#lnew').innerText(), /请你允许它自动启动/)
+  writes.length = 0
+  // Declined: nothing changes. Allowed: its folder and the start are granted together, then it is chosen.
+  await choose('visual').selectOption('asks')
+  await page.locator('#duty-allow').getByText('取消').click()
+  assert.equal(await choose('visual').inputValue(), '')
+  assert.deepEqual(writes, [])
+  await choose('visual').selectOption('asks')
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/duty-allow.png' })
+  await page.locator('#duty-allow').getByText('允许并选它').click()
+  await page.locator('#duty-allow').waitFor({ state: 'detached' })
+  assert.equal(await choose('visual').inputValue(), 'asks')
+  assert.deepEqual(writes, [
+    { path: '/v1/devices/d1/folder-grants', method: 'POST', body: { root: '/work/asks', op_class: 'agent', bot_id: 'asks' } },
+    { path: '/v1/bots/asks', method: 'PATCH', body: { version: 4, permission_mode: { preset: 'ask_for_risky', rules: [
+      { class: 'shell', decision: 'deny' }, { class: 'agent.elevate', device: 'd1', decision: 'allow' }] } } }])
+  assert.equal(await choose('check').locator('option[data-ask]').count(), 0)
   if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/wizard.png' })
   await choose('outline').selectOption('device')
   await choose('write').selectOption('native')
@@ -100,6 +122,7 @@ try {
   await act('dutyApprove').click()
   await act('dutyApprove').waitFor({state:'hidden'})
   assert.deepEqual(writes.find(w => w.path.endsWith('/outline/approve')).body,{version:3,writer:'native'})
+  await page.locator('.fglog summary').click()
   await page.locator('[data-act="dutyFeedback"][data-decision="reject"]').click()
   await act('dutyFeedback').waitFor({state:'hidden'})
   assert.deepEqual(task.feedback,{decision:'reject',note:''})
@@ -122,9 +145,10 @@ try {
   await page.locator('.shelf .tlc').click()
   const agent = page.locator('[data-act="fgAgent"][data-r="write"]')
   await agent.waitFor()
-  await act('dutyReference').waitFor()
-  page.once('dialog', dialog => dialog.dismiss())
+  await page.locator('.fglog summary').waitFor()
+  const refused = page.waitForEvent('dialog').then(dialog => dialog.dismiss())
   await agent.selectOption('device')
+  await refused // Or the next handler would meet this same question.
   await page.waitForFunction(() => document.querySelector('[data-act="fgAgent"][data-r="write"]').value === 'native')
   assert.equal(assigned['learning.write'],'native')
   page.once('dialog', dialog => dialog.accept())

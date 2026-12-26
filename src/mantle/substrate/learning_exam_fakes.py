@@ -20,6 +20,7 @@ from .learning_exam_protocol import (
 )
 from .learning_practice_fakes import InMemoryPracticeStore
 from .learning_protocol import LearningConflict, LearningNotFound
+from .protocol import UnitOfWork
 
 
 class InMemoryExamStore:
@@ -66,7 +67,13 @@ class InMemoryExamStore:
         return found
 
     async def save_question(
-        self, ctx: TenantContext, question: Question, now: datetime, *, expected: int | None = None
+        self,
+        ctx: TenantContext,
+        question: Question,
+        now: datetime,
+        *,
+        expected: int | None = None,
+        work: UnitOfWork | None = None,
     ) -> Question:
         if (ctx.user_id, question.book_id) not in self.books:
             raise LearningNotFound

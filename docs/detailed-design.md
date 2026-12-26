@@ -535,7 +535,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `comment.suggest` | interactive | 用户在协同文档或当前资料库文本上明确指定机器人。只传引用、前后各 32 字符内的上下文及提问，按根评论去重 | M4 |
 | `office.convert_pdf` | background | 首次请求预览时按文件版本去重，可在未启用 Collabora 时独立运行 | M4 |
 | `attention.digest` | background | 早间与离开后返回 | M5 |
-| `handoff.finished` | interactive | 要求回报的 Bot 交接任务完成或失败时同事务入队，唤醒发起方（[0015](specs/0015-group-collaboration.md)） | M8 |
+| `handoff.finished` | interactive | 要求回报的 Bot 交接任务完成或失败时同事务入队，唤醒发起方（[0015](specs/0015-group-collaboration.md)）；分工合作中取消、等设备或等额度时也入队，由牵头的汇总一次（[0022](specs/0022-teamwork.md)） | M8 |
 | `trigger.tick` | interactive | 后台进程选主，空闲时每 0.5 s 查到期索引，允许误差 5 s | M5 |
 | `workflow.wake` | interactive | 对应运行修订的 `wake_at`，包含最早的节点等待或全局停止检查 | M5-04 |
 | `workflow.exhausted` | interactive | 领导锁 12 下回收已耗尽重试的唤醒，换新作业 ID 并清理对应修订 | M5-04 |
@@ -697,6 +697,7 @@ M3-11 的[旧库记忆核对](development/m3-octopus-migration.md)沿用 0041 �
 | `memory.write` | 写记忆 | allow（自动记忆仍经蒸馏闸门） |
 | `files.write` | 写设备文件、资料库 | ask |
 | `device.exec` | `shell.exec` | ask |
+| `device.admin` | `device.run` 带 `admin`（以 root 运行，0011 §1.4） | ask；任何预设都不放开，`deny` 规则才禁止 |
 | `job.launch` | 提交设备作业 | allow（在限额内） |
 | `job.move` | 迁移运行到其他设备 | allow |
 | `trigger.create` | 创建触发器、工作流 | ask |

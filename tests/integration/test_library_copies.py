@@ -16,7 +16,13 @@ from mantle.core.tenancy import TenantContext
 from mantle.substrate.database import Database
 from mantle.substrate.library_copies import PostgresLibraryCopies
 from mantle.substrate.library_copies_fakes import FakeBlob, InMemoryLibraryCopies
-from mantle.substrate.library_copies_protocol import Copy, Host, HostUnavailable, StoragePlan
+from mantle.substrate.library_copies_protocol import (
+    Copy,
+    Host,
+    HostRole,
+    HostUnavailable,
+    StoragePlan,
+)
 
 ME, OTHER = TenantContext(OWNER), TenantContext(STRANGER)
 LAB, DESK, OLD, THEIRS = (UUID(int=8800 + n) for n in range(4))
@@ -105,8 +111,8 @@ def store(request: pytest.FixtureRequest) -> Store:
     return Store(PostgresLibraryCopies(database), database)
 
 
-def host(device: UUID, most: int = 1000) -> Host:
-    return Host(device, "/data", most)
+def host(device: UUID, most: int = 1000, role: HostRole = "backup") -> Host:
+    return Host(device, "/data", most, role=role)
 
 
 def copy(sha: str, device: UUID, clock: FakeClock, size: int = 10) -> Copy:
@@ -227,3 +233,38 @@ async def test_copies_are_checked_replaced_and_removed(store: Store):
     assert (await subject.file(ME, A)).holders == ()
     await store.remove(A)
     assert [c.device_id for c in await subject.spare(ME, [LAB], 9)] == [LAB]
+
+
+async def test_the_main_device_comes_first_and_small_files_go_last(store: Store):
+    clock, subject = FakeClock(SystemClock().now()), store.subject
+    await store.blob(ME, A, 10, clock)
+    await store.blob(ME, B, 100, clock)
+    hosts = (host(LAB), host(DESK, role="main"), host(OLD))
+    await subject.save_plan(ME, StoragePlan(2, 0, hosts), clock.now())
+    assert (await subject.plan(ME)).main == DESK
+    # One of the two copies belongs to the main device; a second backup does not replace it.
+    await subject.keep(ME, copy(A, LAB, clock))
+    assert [f.sha256 for f in await subject.short(ME, [OLD], 9)] == [B]
+    assert {f.sha256 for f in await subject.short(ME, [DESK], 9)} == {A, B}
+    assert not await subject.evict(ME, A) and (await subject.use(ME)).waiting_files == 2
+    for sha, device in ((A, DESK), (B, DESK), (B, OLD)):
+        await subject.keep(ME, copy(sha, device, clock))
+    assert [c.device_id for c in await subject.copies(ME, A)] == [DESK, LAB]
+    assert (await subject.use(ME)).waiting_files == 0
+
+    clock.advance(timedelta(days=40))
+    now = clock.now()
+    over = await subject.surplus(ME, 10, now, 9, small=10)
+    assert [f.sha256 for f in over] == [B]
+    assert await subject.surplus(ME, 1000, now, 9, small=10) == []
+    idle = await subject.surplus(ME, 1000, now, 9, small=10, idle=now - timedelta(days=30))
+    assert [f.sha256 for f in idle] == [B]
+    assert await subject.absent(ME, [DESK], 10, 9) == []
+    assert await subject.evict(ME, A) and await subject.evict(ME, B)
+    assert [f.sha256 for f in await subject.absent(ME, [DESK], 10, 9)] == [A]
+    assert await subject.absent(ME, [], 10, 9) == await subject.absent(OTHER, [DESK], 10, 9) == []
+    # The duty can move to another device.
+    await subject.save_plan(
+        ME, StoragePlan(2, 0, (host(LAB, role="main"), host(DESK))), clock.now()
+    )
+    assert (await subject.plan(ME)).main == LAB

@@ -253,8 +253,9 @@
 | `research.ideas` / `research.idea` / `research.variant` | read | 树、档案、变体详情 |
 | `research.search` | read | 跨想法、变体、发现、文档、核验的全文检索 |
 | `research.backlinks` | read | |
+| `research.cite` | read | 在来源里逐字找到引文后返回记号 `[^s3]`（0112，[0019 §4](../0019-citations.md)）；随科研项目自动可用，设备文件另按 `device.read` 的授权 |
 | `research.idea.create` / `research.variant.derive` | `research.archive.write` | 派生变体必须写 `change_summary` |
-| `research.finding.add` / `research.finding.update` | `research.finding.write` | 必须至少链接一个变体或运行作为证据 |
+| `research.finding.add` / `research.finding.update` | `research.finding.write` | 必须至少链接一个变体或运行作为证据；`phenomenon`、`problem` 可以改为正文带核对过的引用（0023 §4）。提议随项目自带 |
 | `research.doc.draft` | `research.archive.write` | 起草领域文档或手册（Markdown，≤18,000 字）。随科研项目自动可用；只存为待确认草稿，所有者在研究库或项目群聊里采纳后才建文档并登记（0104）；提交时不因来源再次询问；`POST /v1/research/candidates/{id}/return`（`scope`、`version`、`note`，仅浏览器会话）退回修改 |
 | `research.claim.update` | `research.finding.write` | |
 | `research.queue.submit` | `research.queue.submit` | |
@@ -329,6 +330,7 @@
 
 - 结构字段自动生成 `origin=field` 链接：变体 → 父变体（`derived_from`）、运行 → 变体、基线 → 运行（`baseline_of`）、变体 → 代码（`uses_code`）、发现的证据列表（`evidence`）、草稿嵌入（`embeds`）。
 - 正文提及：保存发现、想法、手册、草稿时解析 `[[…]]`，生成 `origin=mention` 链接（先删后建，同一事务）。
+- 2026-12-23 起，正文提及和指向其他对象的字段在查看时直接从原文读出，双向显示，写法与接口见 [0019 §3](../0019-citations.md)；`origin=mention` 的行只为兼容保留。
 - 反向链接查询按 `dst` 索引一次取回，按 `src_kind` 分组，单组最多 50 条，附总数。
 
 ### 4.8 发现与核验
@@ -813,6 +815,7 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
   - `DELETE` 立即吊销，设备离线也有效；解除配对时一并吊销。
   - `GET` 返回是否启用、有效期、最近使用时间，以及设备用自带 SDK 实际访问服务器的结果（`refused`、`unreachable`、`missing`）。只能经跳板机上网的设备会显示连不上，SDK 在那里不可用。
   - 设备把令牌存在配置目录的 `sdk.key`：Windows 用 DPAPI 加密，其他系统仅本人可读。职能执行拿不到它。
+- **Bot 来要（2026-12-24）**：工具 `device.sdk` 检查这台设备的 SDK 能不能用；没启用时向所有者弹出请求，点「允许」就启用（同样需要近期验证，0011 §1.4）。缺 `MANTLE_TOKEN` 时 Bot 调用它，不再让所有者自己去设置里找。
 - **上下文**：本地 Agent 在科研项目会话中运行时，服务端在 `agent.run` 参数里附 `research {scope, conversation_id, bot_id, task_id}`。设备校验后设成 Agent 进程的环境变量 `MANTLE_SCOPE`、`MANTLE_CONVERSATION_ID`、`MANTLE_BOT_ID`、`MANTLE_TASK_ID`，格式不对就忽略。新会话的提示词前附科研流程说明：先读项目手册（`docs onboarding`），读记录和代码库卡片、实现并推送、派生变体、写依据与预期、关联代码、提交队列、给自己设提醒；多种子、扫参与下一步按手册的规矩做（§0.4）。2026-12-21 曾被改为「只读 + 待确认草稿」，与 §0.4 冲突，已恢复：Bot 自己执行这些 SDK 操作，每一步都有审计、可撤销，所有者随时可在会话中叫停。继续中的会话不再重复。职能任务不带这部分。
 - **登记**：`python -m mantle_sdk variant code-refs <变体> --repo <名称|UUID> --commit HEAD --path … [--lines a-b] [--role impl|config|data]`，同一文件加提交号的引用会被替换。对应 SDK `variant_code_ref`。
 - **提交**：`queue submit` 从环境变量读取会话和 Bot，作为 `reply_to` 发送，也可以显式传入。服务端把它存进队列项的 `submitted_by`。多卡任务用 `--gpus N`，可以用 `--device` 指定设备。不指定设备时，由服务端在允许的设备里挑空闲 GPU，并设置 `CUDA_VISIBLE_DEVICES`。

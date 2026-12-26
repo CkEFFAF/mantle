@@ -34,6 +34,27 @@ function siteBlock(b) {
         siteFields(s,'text','note');
         return siteText(s.text)+('note' in s?`<small class="muted">（${siteText(s.note)}）</small>`:'');
       }).join('')+'</p>';
+    case 'fig':{
+      siteFields(b,'t','n','title','steps');
+      // Inside an image nothing can run or reach the page.
+      const step=(s,i)=>{
+        siteFields(s,'svg','say');
+        if (typeof s.svg!=='string' || !s.svg.startsWith('<svg ')) throw Error();
+        return `<li><img alt="" src="data:image/svg+xml,${esc(encodeURIComponent(s.svg))}"><span>${b.steps.length>1?`<b>${i+1}</b> `:''}${siteText(s.say)}</span></li>`;
+      };
+      return `<figure class="sitefig"><figcaption>${siteText(b.title)}</figcaption><ol>${b.steps.map(step).join('')}</ol></figure>`;
+    }
+    case 'step':
+      siteFields(b,'t','text');
+      return `<h4>${siteText(b.text)}</h4>`;
+    case 'table':{
+      siteFields(b,'t','title','head','rows');
+      const cells=(row,tag)=>'<tr>'+row.map(c=>`<${tag}>${siteText(c)}</${tag}>`).join('')+'</tr>';
+      return `<figure class="btable">${b.title?`<figcaption>${siteText(b.title)}</figcaption>`:''}<div><table><thead>${cells(b.head,'th')}</thead><tbody>${b.rows.map(row=>cells(row,'td')).join('')}</tbody></table></div></figure>`;
+    }
+    case 'code':
+      siteFields(b,'t','title','text');
+      return `<figure class="bcode">${b.title?`<figcaption>${siteText(b.title)}</figcaption>`:''}<pre><code>${siteText(b.text)}</code></pre></figure>`;
     case 'list':
       siteFields(b,'t','items');
       return '<ol>'+b.items.map(item=>`<li>${siteText(item)}</li>`).join('')+'</ol>';
@@ -114,12 +135,13 @@ function paintSite(p) {
           <span class="small muted">当前对外公开 ${p.status.chapters} 章</span>`:''}
         ${p.error?`<p class="small badc" role="alert">${esc(p.error)}</p>`:''}
         ${p.notice?`<p class="small" role="status">${esc(p.notice)}</p>`:''}
-        ${show?`<b>附加内容</b><label class="chk"><input type="checkbox" data-site-notes ${p.notes?'checked':''} ${p.confirm?'disabled':off}> 公开笔记</label>
+        ${show?`<b>附加内容</b><label class="chk"><input type="checkbox" data-site-figures ${p.figures?'checked':''} ${p.confirm?'disabled':off}> 图解（只含已采用的）</label><label class="chk"><input type="checkbox" data-site-notes ${p.notes?'checked':''} ${p.confirm?'disabled':off}> 公开笔记</label>
           <label class="small">知识网 <select class="chip laysel" data-site-map ${p.confirm?'disabled':off}>${
             [['none','不公开'],['partial','只含已公开章节的知识点'],['all','这个学习空间的全部知识点']].map(([v,t])=>
               `<option value="${v}" ${p.map===v?'selected':''}>${t}</option>`).join('')}</select></label>
           <b>发布前检查</b><ul class="small pubchk">
           <li class="ok">定稿章节 ${p.count} 章，已排除标为无出处的句子</li>
+          <li class="ok">${p.figures?`图解 ${p.drawn} 张，访客可以一步步看`:'图解不公开'}</li>
           <li class="ok">${p.notes?'只包含标为「公开」的笔记':'笔记不公开'}，${p.map==='none'?'知识网不公开':'知识网只含名称、一句话含义和已确认的联系'}</li>
           <li class="ok">批注、练习记录和掌握度不公开</li>
           <li>未自动核验版权、引文出处和改写比例。请检查全文，单处引用不超过两句并附原文链接。</li>
@@ -137,8 +159,8 @@ function paintSite(p) {
   if (panel) panel.scrollTop=top;
   p.box.querySelector(p.confirm?'[data-site=cancel]':'[data-site=close]')?.focus({preventScroll:true});
 }
-const sitePick=p=>p.notes || p.map!=='none'?'?notes='+p.notes+'&map='+p.map:'';
-const siteBody=p=>({preview_digest:p.digest,...(p.notes?{notes:true}:{}),...(p.map!=='none'?{map:p.map}:{})});
+const sitePick=p=>p.notes || p.figures || p.map!=='none'?'?notes='+p.notes+'&map='+p.map+(p.figures?'&figures=true':''):'';
+const siteBody=p=>({preview_digest:p.digest,...(p.notes?{notes:true}:{}),...(p.figures?{figures:true}:{}),...(p.map!=='none'?{map:p.map}:{})});
 async function readSite(p) {
   Object.assign(p,{status:null,loading:true,checked:false,published:false,confirm:null,error:'',notice:'',html:'',digest:null});
   paintSite(p);
@@ -150,12 +172,13 @@ async function readSite(p) {
     if (status.status!=='fulfilled' || !siteStatusOk(status.value)) throw Error();
     p.status=status.value;
     if (preview.status==='rejected' && preview.reason?.status===422) {
-      p.error=p.notes?'没有可公开的定稿章节，或内容超过 1 MB。可取消公开笔记后重试。':'还没有可公开的定稿章节，请先定稿。';
+      p.error=preview.reason.details?.reason==='figures'?'图解暂时画不出来。可先取消图解，或稍后重试。':p.notes||p.figures?'没有可公开的定稿章节，或内容超过 1 MB。可取消附加内容后重试。':'还没有可公开的定稿章节，请先定稿。';
       return;
     }
     p.html=sitePreviewHtml(preview.value);
     p.digest=preview.value.preview_digest;
     p.count=preview.value.manifest.chapters.length;
+    p.drawn=preview.value.manifest.chapters.flatMap(c=>c.sections).flatMap(s=>s.blocks).filter(b=>b.t==='fig').length;
   } catch {
     p.error='无法完整读取公开内容，请重新预览。';
   } finally {
@@ -243,12 +266,13 @@ function openLiveSite(bookId) {
   box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.setAttribute('aria-label','公开站');
   const watch=new MutationObserver(()=>{ if (!currentSite(p)) closeLiveSite(p) });
   const p=liveSite={box,watch,reader,book:bookId,owner:LIVE.uid,path:'/v1/learning/books/'+bookId+'/site',
-    origin:document.activeElement,saving:false,notes:false,map:'none'};
+    origin:document.activeElement,saving:false,notes:false,figures:false,map:'none'};
   document.body.appendChild(box);
   watch.observe(document.getElementById('main'),{childList:true,subtree:true});
   box.addEventListener('change',e=>{
-    if (e.target.matches('[data-site-notes],[data-site-map]') && !p.confirm && !p.saving && !p.loading && currentSite(p)) {
+    if (e.target.matches('[data-site-notes],[data-site-figures],[data-site-map]') && !p.confirm && !p.saving && !p.loading && currentSite(p)) {
       if (e.target.matches('[data-site-notes]')) p.notes=e.target.checked;
+      else if (e.target.matches('[data-site-figures]')) p.figures=e.target.checked;
       else p.map=e.target.value;
       return void readSite(p);
     }

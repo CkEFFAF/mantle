@@ -10,6 +10,7 @@ confidence and type meet the user's auto-accept settings, in which case they are
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Protocol
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from mantle.core.protocol import JsonObject
@@ -22,7 +23,7 @@ type MemberState = Literal["todo", "joined"]
 type LinkType = Literal["pre", "cause", "part", "ana", "con", "ex", "undecided"]
 type Origin = Literal["ai", "material", "user"]
 type LinkStatus = Literal["suggested", "accepted", "ignored"]
-type SourceKind = Literal["paste", "conversation", "library", "research", "paper"]
+type SourceKind = Literal["paste", "conversation", "library", "research", "paper", "web"]
 type SourceStatus = Literal["ready", "extracting", "removed"]
 
 SOURCE_TEXT_LIMIT = 200_000
@@ -42,6 +43,10 @@ class LearningConflict(ValueError):
     def __init__(self, current: int) -> None:
         super().__init__("The item changed since it was read")
         self.current = current
+
+
+class SpaceInUse(ValueError):
+    """The space still holds something that must be dealt with first."""
 
 
 class InvalidLearning(ValueError):
@@ -139,6 +144,20 @@ class Source:
     added_nodes: tuple[UUID, ...] = ()
     added_links: tuple[UUID, ...] = ()
     created_at: datetime | None = None
+    url: str = ""
+    """Where a ``web`` source was read. Its text is what the agent copied, not a checked copy."""
+
+
+def web_url(value: str) -> str:
+    """A plain public address: http(s), a host, no account in it."""
+    try:
+        parts = urlsplit(value)
+        known = parts.scheme in ("http", "https") and parts.hostname and parts.username is None
+    except ValueError:
+        known = False
+    if not known or len(value) > 2000 or any(c.isspace() or not c.isprintable() for c in value):
+        raise InvalidLearning("url")
+    return value
 
 
 def _text(name: str, value: str, limit: int, *, required: bool = False) -> None:
@@ -193,6 +212,10 @@ def check_source(source: Source) -> None:
         raise InvalidLearning("text")
     if len(source.sha256) != 64:
         raise InvalidLearning("sha256")
+    if source.kind == "web":
+        web_url(source.url)
+    elif source.url:
+        raise InvalidLearning("url")
 
 
 class LearningStore(Protocol):
@@ -202,8 +225,14 @@ class LearningStore(Protocol):
         self, ctx: TenantContext, space: Space, now: datetime, *, expected: int | None = None
     ) -> Space: ...
 
-    async def delete_space(self, ctx: TenantContext, space_id: UUID) -> None:
-        """Removes the space and its memberships; the points and links stay in the web."""
+    async def delete_space(
+        self, ctx: TenantContext, space_id: UUID, *, only_empty: bool = False
+    ) -> None:
+        """Remove the space with its memberships, deleted books, notes and visuals.
+
+        Points, links and materials stay. A book that is not deleted yet refuses with
+        ``SpaceInUse``; with ``only_empty`` anything at all in the space does.
+        """
         ...
 
     async def nodes(

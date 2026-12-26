@@ -8,7 +8,7 @@ const id = n=>n.toString(16).padStart(8,'0')+'-0000-4000-8000-000000000000'
 const user=id(1), root='user:'+user, domain=root+'/domain:research', hub=domain+'/project:hub', empty=domain+'/project:empty'
 const projects=[hub,empty].map((scope,i)=>({id:scope,kind:'project',parent_id:domain,status:'active',
   owner_id:user,owner_kind:'user',title:i?'空白项目':'调查项目'}))
-const assets=new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css']])
+const assets=new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css'],['/studio/research-record.js','research-record.js']])
 const fixtures={
   '/v1/auth/session':{user_id:user,csrf_token:'fixture'}, '/v1/me':{username:'fixture'},
   '/v1/workspaces/bootstrap':['research','daily','learning'].map(key=>{

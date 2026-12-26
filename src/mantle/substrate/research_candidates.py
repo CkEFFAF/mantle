@@ -24,7 +24,9 @@ from .research_candidates_protocol import (
     check_candidate,
 )
 from .research_changes import ResearchChanges
+from .review_returns import arrived
 
+DOC_DRAFT = "research.doc.draft"
 _FIELDS = "id,scope_id,bot_id,run_id,tool,proposal,created_at,status,version,decided_at"
 _LIVE = """
     SELECT t.id FROM public.bots b
@@ -105,7 +107,7 @@ class PostgresCandidateStore(ResearchChanges):
             conn = unit.connection_for(self._db, ctx)
             # A stale model completion cannot write after cancellation, a lease
             # hand-off, project archival or removal of the bot's project access.
-            await require_research_run(
+            task_id = await require_research_run(
                 conn,
                 ctx,
                 draft.bot_id,
@@ -147,6 +149,15 @@ class PostgresCandidateStore(ResearchChanges):
                 self._db, conn, ctx, "research.candidate.propose", draft.id, draft.scope_id
             )
             await self._changed(ctx, unit, draft.scope_id, "research.candidate.changed", draft.id)
+            if draft.tool == DOC_DRAFT:
+                await arrived(
+                    self._db,
+                    unit,
+                    task_id,
+                    draft.id,
+                    draft.created_at,
+                    title=str(proposal.get("name", "")),
+                )
             return _candidate(row)
 
     @tenant_query

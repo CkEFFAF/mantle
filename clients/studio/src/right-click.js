@@ -52,12 +52,15 @@ export function rightClick({ LIVE, S, WS, BOT, PN, API, esc, ic, toast, save, re
     ['.dvcard', el => { const id = el.querySelector('[data-manage-device]')?.dataset.manageDevice; return id ? device(id) : [] }],
     ['#side [data-act=ws]', el => { const ws = el.dataset.ws, row = LIVE.spaces?.[ws]; return [item('right', '打开', go(ws), S.ws === ws), ...(row?.id ? [item('sliders', '调整 Bot', () => botsAct('members', row)), item('gear', '工作面设置', () => settings('bots', ws)), item('plus', '新建面板', () => { go(ws)(); void deskAct('newPanel') })] : []), item('folder', '新建工作面', () => deskAct('newSpace'))] }],
     ['[data-chat=file]', el => file(el.dataset.device, el.dataset.path, false, [item('folder', '在文件面板中显示', () => LIVE.files(el.dataset.device, el.dataset.path))])],
+    ['[data-plan]', el => LIVE.planMenu?.(el.dataset.plan) || []], ['.km2h', el => LIVE.spaceMenu?.(el.querySelector('[data-space]')?.dataset.space) || []], ['.tli[data-book]', el => LIVE.bookMenu?.(el.dataset.book) || []], ['.navbooks .nb[data-id]', el => LIVE.bookMenu?.(el.dataset.id) || []],
+    ['.cvfc', el => { const b = el.querySelector('[data-chat=lib]'), a = el.querySelector('a[download]'); return !a ? [] : [item('eye', '预览', press(b)), item('download', '下载', press(a)), item('copy', '复制名称', () => copy(a.download))] }],
     ['.fprow', el => { const b = el.querySelector('[data-fp-open],[data-fp-go]'), id = el.closest('[data-files-panel]')?.querySelector('[data-fp-device]')?.value; return !b || !id ? [] : file(id, b.dataset.fpOpen || b.dataset.fpGo, !b.dataset.fpOpen, [item(b.dataset.fpOpen ? 'file' : 'folder', '打开', press(b))]) }],
     ['.prow[data-pa=open]', el => { const id = el.dataset.id, title = el.querySelector('b')?.textContent || '', arxiv = /arXiv:(\S+)/.exec(el.textContent)?.[1]; return [item('book', '阅读', press(el)),
       ...Object.entries(READ).map(([k, name]) => item('check', '标为' + name, () => paper(id, now => API.patch('/v1/papers/' + id, { version: now.version, reading_status: k })))),
       item('copy', '复制标题', () => copy(title)), ...(arxiv ? [item('link', '打开 arXiv 页面', () => open('https://arxiv.org/abs/' + encodeURIComponent(arxiv).replace('%2F', '/'), '_blank', 'noopener'))] : [])] }],
     ['.cvm[data-m],.cvo[data-m]', el => { const text = el.querySelector('.mine,.b')?.innerText; return [...el.querySelectorAll('.cvt button')].map(b => item(icon(plain(b)), plain(b), press(b))).concat(text && !el.querySelector('[data-chat=copy]') ? item('copy', '复制', () => copy(text)) : []) }],
-    ['.botr', inside], ['.item,.main li,.main tr,#mgmt li,#mgmt .setrow,.kbcard', el => { const acts = inside(el); return acts.length > 1 ? acts : [] }],
+    ['.xih,.xv,.xlr,.kbi[data-library-entry]', el => (LIVE.handMenu?.(el) || []).map(a => item(a.icon, a.name, a.run))],
+    ['.botr,[data-job]', inside], ['.item,.main li,.main tr,#mgmt li,#mgmt .setrow,.kbcard', el => { const acts = inside(el); return acts.length > 1 ? acts : [] }],
   ];
   document.addEventListener('contextmenu', e => {
     // Text being edited or selected keeps the browser's menu, with paste, spelling and look-up.

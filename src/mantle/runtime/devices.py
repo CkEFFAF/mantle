@@ -2,6 +2,7 @@
 
 import base64
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from typing import cast
 from uuid import UUID
 
@@ -9,6 +10,12 @@ from pydantic import JsonValue
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.substrate.agents_protocol import AgentMissing, AgentStore
+from mantle.substrate.background_protocol import (
+    MAX_LABEL,
+    BackgroundCommand,
+    BackgroundMissing,
+    BackgroundStore,
+)
 from mantle.substrate.device_access_protocol import (
     OP_CLASSES,
     AccessNotFound,
@@ -22,23 +29,52 @@ from mantle.substrate.device_access_protocol import (
 from mantle.substrate.device_notes_protocol import DeviceNoteStore
 
 from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
+from .background import BACKGROUND, STARTED, build_job_tool
 from .device_notes import Facts, allowed, build_note_tools, find_device
+from .epochs import epochs_of, gpus_of, log_of, place, workdir
+from .experiment_record import (
+    EXPERIMENT_SCHEMA,
+    SAY_WHICH,
+    Recorded,
+    Recorder,
+    Started,
+    code_of,
+    plan_of,
+)
 from .file_changes import changed_file, changed_files
 from .protocol import DeviceBridge as DeviceBridge
 from .protocol import DeviceOffline as DeviceOffline
 from .protocol import DeviceView as DeviceView
 from .protocol import InvokeOutcome as InvokeOutcome
 from .protocol import LogSink as LogSink
-from .tool_permissions import Check, ToolPermissions
+from .sdk_access import build_sdk_tool
+from .tool_permissions import ADMIN_OFF, Check, ToolPermissions
 from .tools import Tool, ToolContext, ToolError, ToolResult
 from .transfer import CheckedBridge, TransferFailed, copy_path
 
 MAX_TEXT = 32_000
+ADMIN = "admin.v1"
+"""A client that can run a command as administrator, and keep the others from becoming one."""
+WHOLE_CHUNK, MAX_WHOLE = 512 * 1024, 4 * 1024 * 1024
+"""How much one request gets from a device, and how long a file may be to be read in one go."""
+
+
+def told(made: Recorded | None) -> str:
+    if made is None:
+        return ""
+    return (
+        f" Its record is {made.ref}, run {made.run_id}."
+        + "".join(f" Missing: {note}." for note in made.notes)
+        + " Its epoch is read from its log. Metrics reach boards when they are logged with the SDK."
+    )
 
 
 def describe(op: str, args: Mapping[str, JsonValue]) -> str:
     if op == "shell.exec":
-        return f"run `{args.get('command')}` in {args.get('cwd')}"
+        how = "run as administrator" if args.get("admin") is True else "run"
+        if args.get("background") is True:
+            how += " in the background"
+        return f"{how} `{args.get('command')}` in {args.get('cwd')}"
     if op == "files.write":
         return f"write {args.get('path')}"
     if op == "agent.run":
@@ -57,6 +93,8 @@ def build_device_tools(
     before_effect: Callable[[ToolContext, UUID, str], Awaitable[None]] | None = None,
     notes: DeviceNoteStore | None = None,
     facts: Facts | None = None,
+    background: BackgroundStore | None = None,
+    recorder: Recorder | None = None,
 ) -> list[Tool]:
     async def find(call: ToolContext, raw: JsonValue) -> DeviceView:
         return await find_device(bridge, call, raw)
@@ -127,8 +165,11 @@ def build_device_tools(
         path_arg: str,
         args: dict[str, JsonValue],
         timeout_s: float,
+        prepare: Callable[[str, str], Awaitable[dict[str, JsonValue]]] | None = None,
     ) -> ToolResult | InvokeOutcome:
-        """Invoke when a grant covers the call; otherwise ask the owner to approve it."""
+        """Invoke when a grant covers the call; otherwise ask the owner to approve it.
+        ``prepare`` gets the path and its granted root once nothing stands in the way, and adds
+        what only the device needs."""
         path = checked(args.get(path_arg))
         args = {**args, path_arg: path}
         op_class = OP_CLASSES[op]
@@ -143,6 +184,8 @@ def build_device_tools(
             except AgentMissing:
                 raise ToolError("Refresh agent inventory and check the policy settings") from None
             args.update(launch_scope(adapter))
+            if permissions and permissions.admin(call, device.id) == "allow":
+                args["admin"] = True
         suffix = launch_description(adapter)
         check = (
             await permissions.device(
@@ -159,6 +202,8 @@ def build_device_tools(
             call.bot.id,
             check.use if check else ApprovalUse(call.task.id, op, operation_fingerprint(args)),
         )
+        if root is None and op == "files.read" and not (check and check.use.explicit):
+            root = await under_agent(call, device, path)
         if root is None:
             return await ask(call, device, op, path, args, context=suffix, check=check)
         if before_effect and op in ("shell.exec", "files.write"):
@@ -181,6 +226,10 @@ def build_device_tools(
                     )
                 except AgentMissing:
                     raise ToolError("Agent session is no longer active") from None
+            if prepare is not None:
+                args = {**args, **await prepare(path, root)}
+            if args.get("whole"):
+                return await whole(call, device, path, root, timeout_s)
             outcome = await bridge.invoke(
                 call.tenant,
                 device.id,
@@ -196,10 +245,68 @@ def build_device_tools(
             raise offline(device) from None
         return outcome
 
+    async def under_agent(call: ToolContext, device: DeviceView, path: str) -> str | None:
+        """A local agent already reads this folder of its own device, so Mantle may for it too."""
+        runtime = call.bot.runtime
+        if runtime.get("kind") not in ("acp", "local_agent") or runtime.get("device_id") != str(
+            device.id
+        ):
+            return None
+        return await access.use(call.tenant, device.id, "agent", path, call.bot.id, consume=False)
+
+    async def whole(
+        call: ToolContext, device: DeviceView, path: str, root: str, timeout_s: float
+    ) -> InvokeOutcome:
+        """A file in several requests under one permission. It must not change in between."""
+        data, version = b"", None
+        while True:
+            request: dict[str, JsonValue] = {
+                "path": path,
+                "offset": len(data),
+                "length": WHOLE_CHUNK,
+                "allowed_root": root,
+                **({"version": version} if version is not None else {}),
+            }
+            outcome = await bridge.invoke(
+                call.tenant,
+                device.id,
+                "files.read",
+                request,
+                run_id=call.run.id,
+                lease_epoch=call.run.lease_epoch
+                if permissions and call.run.lease_expires_at
+                else None,
+                timeout_s=timeout_s,
+            )
+            if not outcome.ok:
+                return outcome
+            part = cast(dict[str, JsonValue], outcome.data)
+            piece = base64.b64decode(str(part.get("data", "")))
+            data, version = data + piece, part.get("version")
+            if part.get("eof") or not piece:
+                return replace(
+                    outcome,
+                    data={"data": base64.b64encode(data).decode("ascii"), "eof": True, "offset": 0},
+                )
+            if len(data) >= MAX_WHOLE:
+                raise ToolError(
+                    f"The file is longer than {MAX_WHOLE // 1024**2} MB. Cite a smaller one, such "
+                    "as the summary computed from it."
+                )
+
     def failed(outcome: InvokeOutcome) -> ToolError:
         return ToolError(
             f"The device refused: {outcome.error or outcome.error_code}", trust="untrusted"
         )
+
+    def administrator(call: ToolContext, device: DeviceView) -> str:
+        if permissions is None or ADMIN not in device.features:
+            return ""
+        return {
+            "allow": "; administrator: allowed, pass admin=true to device.run",
+            "ask": "; administrator: pass admin=true to device.run and the owner is asked",
+            "deny": "; administrator: not allowed by the owner",
+        }[permissions.admin(call, device.id)]
 
     async def list_devices(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         found = allowed(call.bot, list(await bridge.devices(call.tenant)))
@@ -209,6 +316,7 @@ def build_device_tools(
             f"- {d.name} ({d.id}) {'online' if d.online else 'offline'}"
             + ("; preferred, use it unless told otherwise" if d.id == call.bot.home_device else "")
             + (f"; can: {', '.join(sorted(d.features))}" if d.features else "")
+            + administrator(call, d)
             + (f"\n  {about[d.id]}" if about.get(d.id) else "")
             + (f"\n  {noted[d.id]} notes: read them with device.notes" if d.id in noted else "")
             for d in found
@@ -240,6 +348,9 @@ def build_device_tools(
             "offset": args.get("offset", 0),
             "length": MAX_TEXT,
         }
+        if args.get("whole"):
+            # Asked for by ``research.cite`` only: the schema below does not have it.
+            request = {"path": args["path"], "whole": True}
         outcome = await gated(call, device, "files.read", "path", request, 60)
         if isinstance(outcome, ToolResult):
             return outcome
@@ -285,6 +396,17 @@ def build_device_tools(
             "cwd": args["cwd"],
             "timeout_s": timeout,
         }
+        if args.get("admin") is True:
+            if permissions is None:
+                raise ToolError(ADMIN_OFF)
+            if ADMIN not in device.features:
+                raise ToolError(
+                    f"The Mantle client on {device.name} must be updated before a bot can be "
+                    "administrator there"
+                )
+            request["admin"] = True
+        if args.get("background") is True:
+            return await leave_running(call, device, args, request)
         outcome = await gated(call, device, "shell.exec", "cwd", request, timeout + 30)
         if isinstance(outcome, ToolResult):
             return outcome
@@ -303,6 +425,119 @@ def build_device_tools(
             trust="untrusted",
             references=(f"device:{device.id}",),
         )
+
+    async def leave_running(
+        call: ToolContext,
+        device: DeviceView,
+        args: Mapping[str, JsonValue],
+        request: dict[str, JsonValue],
+    ) -> ToolResult:
+        if background is None or call.task.conversation_id is None:
+            raise ToolError("A background command needs a chat to wake you in")
+        if BACKGROUND not in device.features:
+            raise ToolError(
+                f"The Mantle client on {device.name} must be updated before it can keep a command "
+                "running for you"
+            )
+        command = str(args["command"])
+        label = " ".join(str(args.get("label") or command).split())[:MAX_LABEL]
+        minutes = args.get("expected_minutes")
+        key = ids()
+        scope = recorder.project(call) if recorder else None
+        plan = plan_of(args["experiment"]) if args.get("experiment") is not None else None
+        if scope is None and plan is not None:
+            raise ToolError("Only a research project keeps experiment records")
+        if scope is not None and plan is None and args.get("not_experiment") is not True:
+            raise ToolError(SAY_WHICH)
+        if recorder and scope and plan:
+            await recorder.check(call, scope, plan)
+        made: Recorded | None = None
+
+        async def prepare(cwd: str, root: str) -> dict[str, JsonValue]:
+            nonlocal made
+            now = clock.now()
+            if recorder and scope and plan:
+
+                async def look(argv: list[str], folder: str) -> str | None:
+                    return await quietly(call, device, argv, folder, root)
+
+                code = await code_of(look, workdir(command, cwd))
+                made = await recorder.record(
+                    call,
+                    scope,
+                    plan,
+                    Started(label, command, cwd, device, now, code, gpus_of(command)),
+                )
+            # On record before the device starts it, so an answer that gets lost loses nothing.
+            try:
+                await background.start(
+                    call.tenant,
+                    BackgroundCommand(
+                        key,
+                        device.id,
+                        call.bot.id,
+                        call.task.id,
+                        call.task.conversation_id,
+                        call.task.scope_id,
+                        label,
+                        command,
+                        cwd,
+                        now,
+                        admin=request.get("admin") is True,
+                        expected_s=round(60 * minutes)
+                        if isinstance(minutes, int | float) and minutes > 0
+                        else None,
+                        variant_id=made.variant_id if made else None,
+                        run_id=made.run_id if made else None,
+                        log_path=place(workdir(command, cwd), plan.log)
+                        if plan and plan.log
+                        else log_of(command, cwd),
+                        epochs=(plan and plan.epochs) or epochs_of(command),
+                        gpus=gpus_of(command),
+                    ),
+                )
+            except BackgroundMissing:
+                raise ToolError("No such device") from None
+            return {"job_id": str(key)}
+
+        request = {k: v for k, v in request.items() if k != "timeout_s"}
+        request["background"] = True
+        outcome = await gated(call, device, "shell.exec", "cwd", request, 60, prepare)
+        if isinstance(outcome, ToolResult):
+            return outcome
+        if not outcome.ok:
+            if outcome.error_code != "timeout":
+                await background.abandon(call.tenant, key)
+                if recorder and made:
+                    await recorder.drop(call, made.run_id)
+            raise failed(outcome)
+        return ToolResult(
+            f"Started on {device.name} as {key}. {STARTED}{told(made)}",
+            references=(f"device:{device.id}",),
+        )
+
+    async def quietly(
+        call: ToolContext, device: DeviceView, argv: list[str], folder: str, root: str
+    ) -> str | None:
+        """A short read-only program beside a command that was just allowed there."""
+        try:
+            outcome = await bridge.invoke(
+                call.tenant,
+                device.id,
+                "shell.exec",
+                {"argv": [*argv], "cwd": folder, "timeout_s": 15, "allowed_root": root},
+                run_id=call.run.id,
+                lease_epoch=call.run.lease_epoch
+                if permissions and call.run.lease_expires_at
+                else None,
+                timeout_s=20,
+            )
+        except (DeviceOffline, TimeoutError):
+            return None
+        data = outcome.data
+        if not outcome.ok or not isinstance(data, dict) or data.get("exit_code") != 0:
+            return None
+        return str(data.get("stdout_tail") or "")
 
     async def run_agent(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         device = await find(call, args["device"])
@@ -484,7 +719,13 @@ def build_device_tools(
         ),
         Tool(
             "device.run",
-            "Run a shell command in a folder on a device and get its exit code and output tail.",
+            "Run a shell command in a folder on a device and get its exit code and output tail. "
+            "With admin=true all of it runs as root. The owner is asked unless they already decided, "
+            "so just try it when something needs it, and only then. sudo inside an ordinary command does not work. Whatever "
+            "may take more than a few minutes (training, inference, evaluation, big downloads or "
+            "builds) runs with background=true: the call returns at once, the command is not "
+            "bound by timeout_s, and you are woken here when it ends. Do not use nohup or & for "
+            "that, since nobody is told when such a command ends.",
             {
                 "type": "object",
                 "properties": {
@@ -492,6 +733,32 @@ def build_device_tools(
                     "command": {"type": "string", "minLength": 1, "maxLength": 8000},
                     "cwd": path_arg,
                     "timeout_s": {"type": "number", "minimum": 1, "maximum": 86400},
+                    "admin": {"type": "boolean"},
+                    "background": {"type": "boolean"},
+                    "label": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": MAX_LABEL,
+                        "description": "With background: what runs, in the user's language",
+                    },
+                    "expected_minutes": {
+                        "type": "number",
+                        "minimum": 0.5,
+                        "maximum": 43_200,
+                        "description": "With background: how long you expect it to take",
+                    },
+                    **(
+                        {
+                            "experiment": EXPERIMENT_SCHEMA,
+                            "not_experiment": {
+                                "type": "boolean",
+                                "description": "With background in a research project: this is "
+                                "not an experiment, so no record is written",
+                            },
+                        }
+                        if recorder
+                        else {}
+                    ),
                 },
                 "required": ["device", "command", "cwd"],
                 "additionalProperties": False,
@@ -540,6 +807,12 @@ def build_device_tools(
             run_agent,
             resolves_device=permissions is not None,
             timeout_s=3_700,
+        ),
+        *((build_sdk_tool(bridge=bridge, permissions=permissions),) if permissions else ()),
+        *(
+            (build_job_tool(bridge=bridge, store=background, clock=clock, recorder=recorder),)
+            if background
+            else ()
         ),
         *(
             build_note_tools(bridge=bridge, notes=notes, facts=facts, clock=clock, ids=ids)

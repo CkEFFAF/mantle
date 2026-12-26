@@ -1,5 +1,8 @@
 """Owner review of bot proposals, using an in-process gateway and fake store."""
 
+from dataclasses import replace
+from uuid import UUID
+
 import pytest
 
 from mantle.auth.fakes import FakeAuth
@@ -163,7 +166,8 @@ async def test_apply_runs_the_proposal_then_accepts(api, review, monkeypatch):
     store, row = review
     ran = []
 
-    async def fake_apply(request, ctx, candidate):
+    async def fake_apply(request, ctx, candidate, how, seq):
+        assert (how, seq) == ("new", None)
         ran.append(candidate.tool)
         return {"stop_id": "s-1"}
 
@@ -181,12 +185,43 @@ async def test_apply_runs_the_proposal_then_accepts(api, review, monkeypatch):
     assert (await api.client.post(path, json={"scope": SCOPE, "version": 2})).status_code == 409
 
 
+async def test_only_the_owner_sees_which_document_a_draft_replaces(api, review, monkeypatch):
+    from mantle.gateway.routes import research_apply
+
+    store, row = review
+    asked = []
+
+    async def target(request, ctx, candidate):
+        asked.append(candidate.id)
+        return research_apply.SavedDoc(UUID(int=5), "D-02", "脉络", "原文", 3)
+
+    monkeypatch.setattr(research_apply, "draft_target", target)
+    path = f"candidates/{row.id}/target"
+    api.token("experiments.read")
+    assert (await api.client.get(path, params={"scope": SCOPE})).status_code == 401
+    api.browser()
+    # A proposal that is no document has none.
+    assert (await api.client.get(path, params={"scope": SCOPE})).status_code == 404
+    store._candidates[ME.user_id, row.id] = replace(row, tool="research.doc.draft")
+    seen = await api.client.get(path, params={"scope": SCOPE})
+    assert seen.json() == {
+        "doc_id": str(UUID(int=5)),
+        "code": "D-02",
+        "name": "脉络",
+        "text": "原文",
+        "seq": 3,
+    }
+    api.browser(OTHER)
+    assert (await api.client.get(path, params={"scope": SCOPE})).status_code == 404
+    assert asked == [row.id]
+
+
 async def test_apply_failure_keeps_the_candidate_pending(api, review, monkeypatch):
     from mantle.gateway.routes import research_apply
 
     store, row = review
 
-    async def refuse(request, ctx, candidate):
+    async def refuse(request, ctx, candidate, how, seq):
         raise research_apply.NotApplied("对象已被修改")
 
     monkeypatch.setattr(research_apply, "apply_candidate", refuse)

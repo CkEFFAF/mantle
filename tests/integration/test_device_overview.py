@@ -476,6 +476,11 @@ async def test_the_experiment_sdk_is_turned_on_and_off_per_device(
             assert stepped.status_code == 204
             headers[CSRF_HEADER] = stepped.headers[CSRF_HEADER]
 
+        # Offline: the page says so instead of a bare conflict.
+        away = await owner.post(at, headers=mine)
+        assert away.status_code == 409
+        assert away.json()["error"]["details"] == {"reason": "offline"}
+
         class Links:
             features: frozenset[str] | None = None
             held: str | None = None

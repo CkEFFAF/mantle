@@ -16,6 +16,7 @@ from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import TrustLevel
 from mantle.memory.episodes import IDLE_FOR, SYSTEM_PROMPT, EpisodeCutter
+from mantle.models.gateway import CHOSEN_SECONDS
 from mantle.ops.jobs import JobRescheduled, Worker
 from mantle.runtime.model import LocalModelUnavailable, Message, ModelCall, ModelUnavailable
 from mantle.substrate.database import CONNECTION_ERRORS, Database
@@ -66,7 +67,7 @@ def register_episode_closer(
     ids: IdSource = app.state.conversation_ids
     store = PostgresEpisodeStore(database, PostgresEventLog(database, clock))
     router = RouterCaller(process_router(app, database))
-    worker = Worker(queue, clock, execution_seconds=135)
+    worker = Worker(queue, clock, execution_seconds=CHOSEN_SECONDS)
 
     async def generate(
         ctx: TenantContext, batch: EpisodeBatch, transcript: str

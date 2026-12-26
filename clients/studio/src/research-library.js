@@ -148,20 +148,6 @@ async function librarySnapshot(state,row) {
   if (libraryCurrent(state)) libraryPaint();
 }
 
-async function libraryBacklinks(state,row) {
-  row.links = null;
-  try {
-    const operation = 'research.backlinks';
-    const result = await API.post('/v1/research/lookup',{scope:state.scope,operation,kind:row.type,id:row.id});
-    if (!libraryCurrent(state)) return;
-    if (result.operation !== operation || result.scope !== state.scope || !Array.isArray(result.items))
-      throw new Error('links');
-    row.links = result.items.filter(item => researchId(item.id) && libraryTypes.has(item.kind) &&
-      (!item.scope_id || item.scope_id === state.scope));
-  } catch { row.links = false }
-  if (libraryCurrent(state)) libraryPaint();
-}
-
 const libraryTitle = row => libraryDoc(row) ? row.title.replace(/\.md$/i,'') : row.title;
 function libraryChip(row) {
   const style = {claim:'claim',finding:'find',manual:'man',domain:'doc'}[row.group];
@@ -171,7 +157,7 @@ function libraryChip(row) {
 /* The list, the reader and the forms load with the first library panel (library-view.js). */
 let libraryView = null, libraryWait = null, libraryFailed = false;
 function libraryLoad() {
-  libraryWait ??= import('/studio/library-view.js?v=__KB_TAG__').then(m => m.mountLibrary({API,LIVE,S,libraryChip,libraryTitle,esc,ic,hlq,uiState,toast,
+  libraryWait ??= import('/studio/library-view.js?v=__KB_TAG__').then(m => m.mountLibrary({API,LIVE,S,av,draftWindow:openDraftWindow,libraryChip,libraryTitle,esc,ic,hlq,uiState,toast,
     researchId,researchRevision,liveResearchScope,liveResearchVariant,researchProjects,activateLearning,
     library:() => researchLibrary,learning:() => learningRuntime,chaptersPath:learningResearchPath + 'chapters?project_id=',
     libraryKinds,libraryStates,libraryChecks,libraryTypes,libraryCurrent,libraryKey,libraryDoc,libraryRead,libraryFetch,libraryPaint,stepUp:() => stepUp(),variants:() => researchCurrent?.scope===liveResearchScope() ? researchCurrent : null}))
@@ -218,7 +204,7 @@ function liveLibraryBind() {
   }
   if (state.loading) return;
   const row = state.rows.get(state.selected);
-  if (row && row.links === undefined) void libraryBacklinks(state,row);
+  if (row && row.links === undefined) void libraryView?.backlinks(state,row);
   if (row && libraryDoc(row) && !row.reading) { row.reading = true; void librarySnapshot(state,row) }
 }
 

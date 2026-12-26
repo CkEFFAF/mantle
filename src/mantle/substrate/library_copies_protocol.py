@@ -1,6 +1,6 @@
 """Where library files are kept: verified copies on the owner's devices and a server cache."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol
@@ -8,7 +8,9 @@ from uuid import UUID
 
 from mantle.core.tenancy import TenantContext
 
-type HostError = Literal["folder", "full", "refused", "old_client"]
+type HostError = Literal["folder", "outside", "denied", "full", "refused", "old_client"]
+type HostRole = Literal["main", "backup"]
+"""The main device has every file and is read first. A backup catches up whenever it is on."""
 DEFAULT_CACHE_BYTES = 2 * 1024**3
 
 
@@ -22,6 +24,7 @@ class Host:
     folder: str
     max_bytes: int
     error: str | None = None
+    role: HostRole = "backup"
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +32,16 @@ class StoragePlan:
     copies: int = 2
     cache_bytes: int = DEFAULT_CACHE_BYTES
     hosts: tuple[Host, ...] = ()
+
+    @property
+    def main(self) -> UUID | None:
+        return next((host.device_id for host in self.hosts if host.role == "main"), None)
+
+    def missing(self, holders: Collection[UUID]) -> tuple[bool, int]:
+        """Whether the main device lacks a file, and how many backups it still needs."""
+        others = sum(h.device_id in holders for h in self.hosts if h.role != "main")
+        lacks = self.main is not None and self.main not in holders
+        return lacks, max(0, self.needed() - (self.main is not None) - others)
 
     def needed(self) -> int:
         """How many copies a file has once it is safe to drop from the server."""
@@ -83,7 +96,9 @@ class LibraryCopies(Protocol):
     ) -> None: ...
     async def use(self, ctx: TenantContext) -> StorageUse: ...
     async def file(self, ctx: TenantContext, sha: str) -> StoredFile | None: ...
-    async def copies(self, ctx: TenantContext, sha: str) -> list[Copy]: ...
+    async def copies(self, ctx: TenantContext, sha: str) -> list[Copy]:
+        """The one on the main device first."""
+        ...
 
     async def short(
         self, ctx: TenantContext, online: Sequence[UUID], limit: int
@@ -101,9 +116,24 @@ class LibraryCopies(Protocol):
     ) -> list[Copy]: ...
 
     async def surplus(
-        self, ctx: TenantContext, keep_bytes: int, before: datetime, limit: int
+        self,
+        ctx: TenantContext,
+        keep_bytes: int,
+        before: datetime,
+        limit: int,
+        *,
+        small: int = 0,
+        idle: datetime | None = None,
     ) -> list[StoredFile]:
-        """Safe files beyond the cache size, the ones not used for longest first."""
+        """Safe files the cache can do without, the ones not used for longest first: beyond its
+        size, where files up to ``small`` bytes go last, or larger and not used since ``idle``."""
+        ...
+
+    async def absent(
+        self, ctx: TenantContext, online: Sequence[UUID], small: int, limit: int
+    ) -> list[StoredFile]:
+        """Files up to ``small`` bytes the server lacks and an online device has, latest first."""
+        ...
 
     async def evict(self, ctx: TenantContext, sha: str) -> bool:
         """Mark a file as no longer on the server, only while it has enough copies."""

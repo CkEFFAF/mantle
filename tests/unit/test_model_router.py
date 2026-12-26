@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import cast
 from uuid import UUID
 
 import pytest
@@ -14,9 +15,11 @@ from mantle_protocol.model_completion import LocalCompletionResult, model_id_fea
 
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
+from mantle.gateway.model_router import RouterCaller
 from mantle.models.adapters import OpenAICompatibleAdapter, adapter_for
 from mantle.models.gateway import (
     Adapter,
+    Attempt,
     Attribution,
     BackgroundState,
     CatalogEntry,
@@ -24,6 +27,8 @@ from mantle.models.gateway import (
     LocalBackgroundUnavailable,
     ModelRouter,
     NoRouteAvailable,
+    RouteDelta,
+    RoutedResponse,
     RouteRequest,
 )
 from mantle.models.health import HealthBoard
@@ -32,11 +37,13 @@ from mantle.models.protocol import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    ProviderAuthError,
     ProviderRequestError,
     ProviderUnavailable,
     RateLimits,
     ToolSpec,
 )
+from mantle.runtime.model import Message, ModelCall, ModelUnavailable
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.routing_fakes import InMemoryRoutingStore
 from mantle.substrate.usage_fakes import InMemoryUsageStore
@@ -486,9 +493,38 @@ async def test_an_answer_cut_short_is_a_bounded_failure_not_a_wait(
     monkeypatch.setattr(world.router, "_open", cut)
     with pytest.raises(ProviderRequestError):
         await world.router.complete(ALICE, _route("summarize", background=True))
-    # Room for models that reason before they write.
-    assert asked == [8192]
+    # Room for models that reason before they write, and once more when that was not enough.
+    assert asked == [8192, 32_768]
     assert (await world.router.background_state(ALICE, "summarize")).problem == "incomplete"
+
+
+async def test_a_model_that_only_reasoned_is_asked_again_with_more_room(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_devices(world, monkeypatch)
+    await _profile(world, "summarize", (OPENAI, "sim-chat"))
+    asked: list[int | None] = []
+
+    class Thinker:
+        last_limits = RateLimits()
+
+        async def complete(self, request: ModelRequest) -> ModelResponse:
+            asked.append(request.max_output_tokens)
+            if request.max_output_tokens == 8192:
+                return ModelResponse("", 5, 8192, model="sim-chat", finish_reason="length")
+            return ModelResponse("Done", 5, 15_612, model="sim-chat")
+
+    @asynccontextmanager
+    async def thinker(ctx: TenantContext, account: UUID) -> AsyncIterator[Thinker]:
+        yield Thinker()
+
+    monkeypatch.setattr(world.router, "_open", thinker)
+    for _ in range(2):
+        routed = await world.router.complete(ALICE, _route("summarize", background=True))
+        assert routed.response.content == "Done"
+    # Known by now: the second time starts with the room it needs.
+    assert asked == [8192, 32_768, 32_768]
+    assert (await world.router.background_state(ALICE, "summarize")).problem is None
 
 
 async def test_failover_follows_the_profile_and_records_every_attempt(world: World) -> None:
@@ -703,3 +739,49 @@ async def test_layers_override_the_users_profile(world: World) -> None:
     bot_layer = {"chat": [Binding(DEEPSEEK, "sim-chat")]}
     routed = await world.router.complete(ALICE, _route(layers=(bot_layer,)))
     assert routed.account_id == DEEPSEEK
+
+
+@pytest.mark.parametrize(
+    ("finish", "cut"), [("stop", False), ("length", True), ("max_tokens", True)]
+)
+async def test_the_runtime_learns_that_an_answer_was_cut_short(finish: str, cut: bool) -> None:
+    class Router:
+        async def stream(
+            self, ctx: TenantContext, route: RouteRequest
+        ) -> AsyncIterator[RouteDelta]:
+            answer = ModelResponse("Half", 1, 1, finish_reason=finish)
+            yield RouteDelta("done", routed=RoutedResponse(answer, UUID(int=1), "sim", ()))
+
+    caller = RouterCaller(cast(ModelRouter, Router()))
+    call = ModelCall("chat", (Message("user", "Hi"),))
+    (piece,) = [p async for p in caller.stream(TenantContext(UUID(int=9)), call)]
+    assert piece.reply is not None and piece.reply.cut_short is cut
+
+
+@pytest.mark.parametrize(
+    ("error", "transient"),
+    [
+        (NoRouteAvailable([Attempt(OPENAI, "sim", "error")]), True),
+        (NoRouteAvailable([Attempt(OPENAI, "sim", "circuit_open")]), True),
+        (NoRouteAvailable([Attempt(OPENAI, "sim", "credential")]), False),
+        (NoRouteAvailable([Attempt(OPENAI, "sim", "disabled")]), False),
+        (NoRouteAvailable(()), False),
+        (ProviderUnavailable("interrupted"), True),
+        (ProviderAuthError("refused"), False),
+        (ProviderRequestError("rejected"), False),
+    ],
+)
+async def test_the_runtime_learns_whether_asking_again_may_help(
+    error: Exception, transient: bool
+) -> None:
+    class Router:
+        async def stream(
+            self, ctx: TenantContext, route: RouteRequest
+        ) -> AsyncIterator[RouteDelta]:
+            raise error
+            yield
+
+    caller = RouterCaller(cast(ModelRouter, Router()))
+    with pytest.raises(ModelUnavailable) as caught:
+        _ = [p async for p in caller.stream(ALICE, ModelCall("chat", (Message("user", "Hi"),)))]
+    assert caught.value.transient is transient

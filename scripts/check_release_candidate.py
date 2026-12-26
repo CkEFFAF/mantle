@@ -40,6 +40,7 @@ GATEWAY_REQUIRED = {
     "mantle/learning/check.js",
     "mantle/learning/visuals.js",
     "mantle/learning/visual_skill.md",
+    "mantle/learning/visual_bot.md",
 }
 ASSET = re.compile(r"[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\.(?:js|css|html|svg|woff2?)")
 LOCAL_URL = re.compile(r"""['"`](/studio/[^'"\s`<>{}]+)['"`]""")

@@ -22,17 +22,25 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_audit import research_actor
 from mantle.substrate.research_protocol import (
+    BRIEF,
     IdeaStatus,
     InvalidResearch,
     Link,
     Repo,
     ResearchConflict,
+    ResearchInUse,
     ResearchNotFound,
     Variant,
     VariantStatus,
 )
 
-from ..authentication import CurrentPrincipal, authorize_scope, identity_database, require_grant
+from ..authentication import (
+    BrowserPrincipal,
+    CurrentPrincipal,
+    authorize_scope,
+    identity_database,
+    require_grant,
+)
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -61,6 +69,20 @@ def check_scope_owner(principal: Principal, scope: str | None) -> None:
         raise MantleError(ErrorCode.VALIDATION_FAILED, "Invalid scope", status_code=422) from None
     if owner != principal.user_id:
         raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404)
+
+
+def keep_brief(principal: Principal, body: BaseModel) -> None:
+    """What a token writes is short and cites what is on record elsewhere (0023 §2)."""
+    if principal.kind is PrincipalKind.SESSION:
+        return
+    for name, most in BRIEF.items():
+        if name in body.model_fields_set and len(getattr(body, name) or "") > most:
+            raise MantleError(
+                ErrorCode.VALIDATION_FAILED,
+                f"{name} is too long: at most {most} characters. Put the details in a finding or "
+                "document and refer to it, such as [[F-01]] or [[D-04]].",
+                status_code=422,
+            )
 
 
 async def authorize_research_project(
@@ -244,6 +266,13 @@ def _fail(error: Exception) -> NoReturn:
             status_code=409,
             details={"current_version": error.current},
         ) from None
+    if isinstance(error, ResearchInUse):
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT,
+            "Something still depends on it",
+            status_code=409,
+            details={"reason": str(error)},
+        ) from None
     if isinstance(error, InvalidResearch):
         raise MantleError(
             ErrorCode.VALIDATION_FAILED, f"Invalid {error}", status_code=422
@@ -251,7 +280,7 @@ def _fail(error: Exception) -> NoReturn:
     raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404) from None
 
 
-_HANDLED = (ResearchNotFound, ResearchConflict, InvalidResearch)
+_HANDLED = (ResearchNotFound, ResearchConflict, ResearchInUse, InvalidResearch)
 
 
 async def archive(request: Request) -> Archive:
@@ -350,6 +379,7 @@ async def list_ideas(
 @router.post("/ideas", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def create_idea(body: IdeaBody, principal: SdkWriter, service: Service) -> IdeaReply:
     check_scope_owner(principal, body.scope)
+    keep_brief(principal, body)
     source = (body.source_kind, body.source_id) if body.source_kind and body.source_id else None
     try:
         idea = await service.create_idea(
@@ -393,6 +423,7 @@ async def get_idea(
 async def update_idea(
     idea_id: UUID, body: IdeaPatch, principal: SdkWriter, service: Service
 ) -> IdeaReply:
+    keep_brief(principal, body)
     ctx = principal.tenant()
     try:
         idea = await service.store.get_idea(ctx, idea_id)
@@ -406,8 +437,24 @@ async def update_idea(
     return _idea(Tree(saved, variants))
 
 
+@router.delete("/ideas/{idea_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
+async def delete_idea(
+    idea_id: UUID,
+    principal: BrowserPrincipal,
+    service: Service,
+    version: Annotated[int, Query(ge=1, le=2_147_483_647)],
+) -> Response:
+    """With its variants and notes. The runs stay. Only you can do this, not a bot."""
+    try:
+        await service.store.delete_idea(principal.tenant(), idea_id, version)
+    except _HANDLED as error:
+        _fail(error)
+    return Response(status_code=204)
+
+
 @router.post("/variants", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def create_variant(body: VariantBody, principal: SdkWriter, service: Service) -> VariantReply:
+    keep_brief(principal, body)
     try:
         variant = await service.derive(
             principal.tenant(),
@@ -456,6 +503,7 @@ async def update_variant(
     principal: CurrentPrincipal,
     service: Service,
 ) -> VariantReply:
+    keep_brief(principal, body)
     ctx = principal.tenant()
     try:
         variant = await service.store.get_variant(ctx, variant_id)
@@ -472,6 +520,21 @@ async def update_variant(
     except _HANDLED as error:
         _fail(error)
     return _variant(saved)
+
+
+@router.delete("/variants/{variant_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
+async def delete_variant(
+    variant_id: UUID,
+    principal: BrowserPrincipal,
+    service: Service,
+    version: Annotated[int, Query(ge=1, le=2_147_483_647)],
+) -> Response:
+    """Its runs stay without a record. Variants derived from it stay too."""
+    try:
+        await service.store.delete_variant(principal.tenant(), variant_id, version)
+    except _HANDLED as error:
+        _fail(error)
+    return Response(status_code=204)
 
 
 @router.get("/resolve", openapi_extra=_READ, responses=_ERRORS)
@@ -635,6 +698,9 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     from .research_lookup import router as lookup_router
 
     include(lookup_router)
+    from .research_refs import router as refs_router
+
+    include(refs_router)
     from .research_records import router as records_router
 
     include(records_router)

@@ -1,0 +1,173 @@
+"""In-memory commands left running on devices."""
+
+from collections.abc import Callable, Collection
+from dataclasses import replace
+from datetime import datetime
+from uuid import UUID
+
+from mantle.core.tenancy import TenantContext
+
+from .background_protocol import (
+    MAX_TAIL,
+    RECENT,
+    BackgroundCommand,
+    BackgroundMissing,
+    Ending,
+    StoppedBy,
+    Tracking,
+)
+from .protocol import UnitOfWork
+
+
+class InMemoryBackgroundStore:
+    def __init__(self, owns: Callable[[TenantContext, UUID], bool]) -> None:
+        self._owns = owns
+        """Whether the device or task is this owner's."""
+        self.rows: dict[tuple[UUID, UUID], BackgroundCommand] = {}
+
+    def _mine(self, ctx: TenantContext) -> list[BackgroundCommand]:
+        mine = [row for (owner, _), row in self.rows.items() if owner == ctx.user_id]
+        return sorted(mine, key=lambda row: (row.started_at, row.id))
+
+    def _recent(self, rows: list[BackgroundCommand]) -> list[BackgroundCommand]:
+        ordered = sorted(rows, key=lambda r: (-(r.ended_at or r.started_at).timestamp(), r.id))
+        running = [row for row in ordered if row.status == "running"]
+        return running + [row for row in ordered if row.status != "running"][:RECENT]
+
+    async def start(self, ctx: TenantContext, command: BackgroundCommand) -> None:
+        if not self._owns(ctx, command.device_id) or not self._owns(ctx, command.task_id):
+            raise BackgroundMissing
+        self.rows[ctx.user_id, command.id] = command
+
+    async def abandon(self, ctx: TenantContext, command_id: UUID) -> None:
+        found = self.rows.get((ctx.user_id, command_id))
+        if found is not None and found.status == "running":
+            del self.rows[ctx.user_id, command_id]
+
+    async def get(self, ctx: TenantContext, command_id: UUID) -> BackgroundCommand | None:
+        return self.rows.get((ctx.user_id, command_id))
+
+    async def of_bot(self, ctx: TenantContext, bot_id: UUID) -> list[BackgroundCommand]:
+        return self._recent([row for row in self._mine(ctx) if row.bot_id == bot_id])
+
+    async def of_chat(self, ctx: TenantContext, conversation_id: UUID) -> list[BackgroundCommand]:
+        return [
+            row
+            for row in self._mine(ctx)
+            if row.conversation_id == conversation_id and row.told_at is None
+        ]
+
+    async def of_project(self, ctx: TenantContext, scope_id: str) -> list[BackgroundCommand]:
+        return self._recent([row for row in self._mine(ctx) if row.scope_id == scope_id])
+
+    async def open(self, ctx: TenantContext) -> list[BackgroundCommand]:
+        return [row for row in self._mine(ctx) if row.told_at is None]
+
+    async def stopping(self, ctx: TenantContext, command_id: UUID, by: StoppedBy) -> None:
+        found = self.rows.get((ctx.user_id, command_id))
+        if found is not None and found.status == "running" and found.stopped_by is None:
+            self.rows[ctx.user_id, command_id] = replace(found, stopped_by=by)
+
+    async def finish(
+        self, ctx: TenantContext, command_id: UUID, ending: Ending, now: datetime
+    ) -> BackgroundCommand | None:
+        found = self.rows.get((ctx.user_id, command_id))
+        if found is None or found.status != "running":
+            return None
+        over = replace(
+            found,
+            status=ending.status,
+            exit_code=ending.exit_code,
+            log_tail=None if ending.log_tail is None else ending.log_tail[-MAX_TAIL:],
+            ended_at=now,
+        )
+        self.rows[ctx.user_id, command_id] = over
+        return over
+
+    async def track(
+        self, ctx: TenantContext, command_id: UUID, tracking: Tracking
+    ) -> BackgroundCommand | None:
+        found = self.rows.get((ctx.user_id, command_id))
+        if found is None:
+            return None
+        saved = replace(
+            found,
+            variant_id=tracking.variant_id or found.variant_id,
+            run_id=tracking.run_id or found.run_id,
+            log_path=tracking.log_path or found.log_path,
+            epochs=tracking.epochs or found.epochs,
+        )
+        self.rows[ctx.user_id, command_id] = saved
+        return saved
+
+    async def reached(
+        self, ctx: TenantContext, command_id: UUID, epoch: int, epochs: int | None, now: datetime
+    ) -> bool:
+        found = self.rows.get((ctx.user_id, command_id))
+        if (
+            found is None
+            or found.status != "running"
+            or (found.epoch is not None and found.epoch >= epoch)
+        ):
+            return False
+        first = found.first_epoch is None
+        self.rows[ctx.user_id, command_id] = replace(
+            found,
+            epoch=epoch,
+            epochs=epochs or found.epochs,
+            epoch_at=now,
+            first_epoch=epoch if first else found.first_epoch,
+            first_epoch_at=now if first else found.first_epoch_at,
+        )
+        return True
+
+    async def uses(
+        self, ctx: TenantContext, command_id: UUID, gpus: tuple[int, ...], name: str | None
+    ) -> bool:
+        found = self.rows.get((ctx.user_id, command_id))
+        if (
+            found is None
+            or found.status != "running"
+            or (found.gpus, found.gpu_name) == (gpus, name)
+        ):
+            return False
+        self.rows[ctx.user_id, command_id] = replace(found, gpus=gpus, gpu_name=name)
+        return True
+
+    async def tell(
+        self,
+        ctx: TenantContext,
+        ids: Collection[UUID],
+        now: datetime,
+        *,
+        wake: UUID | None = None,
+        work: UnitOfWork | None = None,
+    ) -> list[UUID]:
+        claimed = []
+        for key in ids:
+            found = self.rows.get((ctx.user_id, key))
+            if found is not None and found.ended_at is not None and found.told_at is None:
+                self.rows[ctx.user_id, key] = replace(found, told_at=now, wake_task_id=wake)
+                claimed.append(key)
+        return claimed
+
+    async def checked(
+        self, ctx: TenantContext, command_id: UUID, now: datetime, *, work: UnitOfWork | None = None
+    ) -> bool:
+        found = self.rows.get((ctx.user_id, command_id))
+        if found is None or found.status != "running" or found.checked_at is not None:
+            return False
+        self.rows[ctx.user_id, command_id] = replace(found, checked_at=now)
+        return True
+
+    async def wakes(self, ctx: TenantContext, bot_id: UUID, since: datetime) -> int:
+        return len(
+            {
+                row.wake_task_id
+                for row in self._mine(ctx)
+                if row.bot_id == bot_id
+                and row.wake_task_id
+                and row.told_at is not None
+                and row.told_at > since
+            }
+        )

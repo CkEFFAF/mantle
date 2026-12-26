@@ -7,7 +7,7 @@ from fastapi import APIRouter, FastAPI, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.context.protocol import CompiledContext, ContextBudgetExceeded, KnowledgeBoundary
-from mantle.context.service import ContextCompiler, TokenEstimator
+from mantle.context.service import ContextCompiler, TokenEstimator, output_room
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock
 from mantle.runtime.agent import workspace_profile
@@ -28,7 +28,6 @@ from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from ..authentication import BrowserPrincipal, identity_database
 from ..context_compilation import (
-    CONTEXT_OUTPUT_TOKENS,
     ContextCompilation,
     bot_instructions,
     tool_token_cost,
@@ -115,7 +114,7 @@ async def preview_context(
         instructions=instructions,
         conversation=conversation,
         window_tokens=windows[-1],
-        output_tokens=CONTEXT_OUTPUT_TOKENS,
+        output_tokens=output_room(windows[-1]),
         tool_tokens=tool_token_cost(estimator, tools),
         embedding=embedding,
         include_learning=any(t.name == "learning.explain_from_known" for t in tools),

@@ -96,7 +96,7 @@ async function openLiveChapter(i,editing=null) {
       r.edit = editing;
     initReaderMarks(r);
     void initReaderEdits(r);
-    if (r.sections.some(s=>s.blocks.some(b=>b.t==='fig'))) {
+    if (r.sections.length) {
       // A large gallery or a stalled response must never block the chapter.
       // showApprovedFigures hydrates just the matching placeholders when ready.
       void loadLearningVisuals(r.book.space_id).catch(()=>{});
@@ -203,6 +203,7 @@ function readerBlock(b,r,k,j) {
   switch (b.t) {
     case 'p': return `<p>${b.s.map(({text,cite},n) => {
       const label = readerSentence(r,k,j,n,text);
+      if (cite?.kind === 'reason') return label;
       if (!cite || cite.kind === 'unsourced') return `${label}<span class="nocite-tag">无出处</span>`;
       const i = r.cites.push(cite);
       return `${label}<sup class="cite"><button data-act="readerCite" data-i="${i-1}" aria-label="出处 ${i}">${i}</button></sup>`;
@@ -216,14 +217,18 @@ function readerBlock(b,r,k,j) {
       const side = s => ({h:esc(s.h),steps:s.steps.map(esc),end:esc(s.end)});
       return blockHtml(['cmp',{t:esc(b.title),start:esc(b.start),a:side(b.a),b:side(b.b)}]);
     }
-    case 'fig': {
-      const rows = getLearningVisuals(r.book.space_id);
-      const v = rows.find(x=>x.id===b.visual_id) || rows.find(x=>x.key===b.visual_id);
-      if (!v || v.status!=='approved') return `<figure class="bfig" data-pending-figure="${k}-${j}"><figcaption>${esc(b.caption || '图解')} · 暂无可用图解</figcaption></figure>`;
-      return visualCard(v,{section:r.sections[k], block:j, caption:b.caption});
-    }
+    case 'step': return stepHtml(b,r,k,j);
+    case 'table': return tableHtml(b);
+    case 'code': return codeHtml(b);
+    case 'fig': return figureHtml(b,r,k,j);
     default: return '<p class="small muted">暂不支持显示此内容</p>';
   }
+}
+// Diagrams the owner approved for this chapter's points, unless a section already shows them.
+function chapterFigures(r) {
+  const own = new Set(r.chapter?.node_ids || []), shown = new Set((r.sections||[]).flatMap(s=>s.blocks.filter(b=>b.t==='fig').map(b=>b.visual_id)));
+  const rows = r.sections?.length ? getLearningVisuals(r.book.space_id).filter(v=>v.status==='approved' && !shown.has(v.id) && !shown.has(v.key) && v.node_ids?.some(n=>own.has(n))) : [];
+  return rows.length ? `<section class="bsec"><div class="bsh"><h2>本章图解</h2></div>${rows.slice(0,3).map(v=>visualCard(v,{})).join('')}</section>` : '';
 }
 function showReaderCite(r,button) {
   const cite = r.cites[button.dataset.i];
@@ -236,10 +241,16 @@ function showReaderCite(r,button) {
   document.getElementById('citepop')?.remove();
   pop.id = 'citepop'; pop.className = 'ctxmenu';
   pop.style.cssText = `width:320px;padding:12px;left:${rect.left}px;top:${rect.bottom+6}px`;
-  pop.innerHTML = `<b>${esc(source?.title || kind || '出处')}</b>${cite.kind==='edited'?' · 经你确认，原出处仅供参考':''}<blockquote class="ansq">${esc(ref.quote || ref.expr || '未提供摘录')}</blockquote>`;
+  pop.innerHTML = `<b>${esc(source?.title || kind || '出处')}</b>${cite.kind==='edited'?' · 经你确认，原出处仅供参考':''}<blockquote class="ansq">${esc(ref.quote || ref.expr || '未提供摘录')}</blockquote>${source?webSource(source):''}`;
   if (source?.kind==='research' && readerId(source.id) && ['source','research'].includes(ref.kind))
     addResearchSnapshot(r,button,pop,source.id);
   document.body.appendChild(pop);
+  // The writer may have added this source after the list was read.
+  if (!source && ref.kind==='source' && readerId(ref.source_id)) void API.get('/v1/learning/sources/'+ref.source_id).then(late => {
+    if (!pop.isConnected || !activeReader(r) || late.id!==ref.source_id || late.space_id!==r.book.space_id) return;
+    pop.firstElementChild.textContent=late.title;
+    pop.insertAdjacentHTML('beforeend',webSource(late));
+  }).catch(()=>{});
 }
 function liveReaderHtml() {
   const r = reader;
@@ -270,13 +281,13 @@ function liveReaderHtml() {
       <div class="bkbody">${parts.map((s,k)=>`<section class="bsec${draft?' dsecx '+s.review:''}">
         <div class="bsh${draft?' dsech':''}"><h2>${esc(s.title)}</h2>${listenButton(k)}
         ${draft ? `<span class="pill2 ${s.review==='ok'?'run':s.review==='wrong'?'bad2':''}">${({ok:'已采纳',wrong:'有误',pending:'待审核'})[s.review]}</span>
-          ${s.rewrites?'<span class="pill2 f-open">已按反馈重写</span>':''}` : ''}</div>
+          ${s.rewrites?'<span class="pill2 f-open">已按反馈重写</span>':''}${councilButton(`data-reader-council="${k}" style="margin-left:auto"`)}` : ''}</div>
         ${s.blocks.map((block,j)=>readerEditBlock(r,k,j,readerBlock(block,r,k,j))).join('')}
         <div class="bprov"><span class="small muted">${(s.authors||[]).filter(a=>a.role==='write').map(a=>'写作 · '+esc(a.executor)).join('、')}
           ${draft ? '' : ({ok:'已采纳',wrong:'有误',pending:'未审核'})[s.review]}</span>
           ${readerSectionMarks(r,k)}${readerEditStatus(r,k)}<label class="chk small" style="margin-left:auto"><input type="checkbox" data-act="secRead" data-i="${k}" ${s.read_at?'checked disabled':r.saving?'disabled':''}> ${r.marking===s.id?'保存中…':'读完了'}</label></div>
         ${draft ? reviewControls(r,s,k) : ''}</section>`).join('') ||
-        `<div class="genph">${sections ? '本章暂无正文 '+forge : uiState('loading','正在读取章节…',{lines:5})}</div>`}</div>
+        `<div class="genph">${sections ? '本章暂无正文 '+forge : uiState('loading','正在读取章节…',{lines:5})}</div>`}<div data-chapter-figures>${chapterFigures(r)}</div></div>
       ${draft ? reviewFooter(r) : ''}<section class="bend"><div class="qbox"><div class="qboxh"><h2>${ic('medal',18)} 本章考核</h2><button class="link small" data-reader-exam>考核中心 →</button></div>${parts.length?'<div data-chapter-quiz><button class="btn sm2" data-reader-quiz>查看本章考题与进度</button></div>':''}</div><div class="bnav">${move(i-1)}${nodes.length?'<button class="btn sm2" data-reader-review>进入复习</button>':''}${move(i+1)}</div></section></article>
     <aside class="bkrail">${readerMarkRail(r)}<div class="rcard"><b>本章知识点</b><ul class="rnodes">${nodes.map(n=>`<li>${esc(n.label)}</li>`).join('')||'<li>暂无知识点</li>'}</ul></div>
       <div class="rcard"><b>学习空间资料 ${sources.length}</b>${learningMaterials(b.space_id,sources,'rsrc')}</div>
@@ -287,6 +298,8 @@ PANEL_EXTRA.book = () => LIVE.on ? liveReaderHtml() : sampleBook();
 document.addEventListener('click',e=>{
   if (LIVE.on && S.ws==='learning' && e.target.closest('[data-reader-site]') && activeReader(reader))
     openLiveSite(reader.book.id);
+  const hall = LIVE.on && e.target.closest('[data-reader-council]'), s = hall && activeReader(reader) && reader.sections?.[hall.dataset.readerCouncil];
+  if (s) void councilWindow('learning_section',s.id);
 });
 
 // These three were separate panels in an old layout. Say where the same thing lives now.

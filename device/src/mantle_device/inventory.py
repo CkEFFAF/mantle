@@ -14,7 +14,7 @@ from pathlib import Path
 from mantle_protocol import INVENTORY_CATEGORIES
 from pydantic import JsonValue
 
-from . import VERSION
+from . import VERSION, admin
 from .errors import DeviceError
 from .quiet import NO_WINDOW
 
@@ -59,6 +59,7 @@ def _system() -> JsonObject:
         "time_zone": time.tzname[0],
         "locale": locale.getlocale()[0],
         "client_version": VERSION,
+        "admin": admin.held(fresh=True),
     }
 
 

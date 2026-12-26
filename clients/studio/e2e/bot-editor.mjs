@@ -15,6 +15,8 @@ win.ResizeObserver = class { observe(){} disconnect(){} };
 win.WebSocket = class { send(){} close(){} };
 win.HTMLElement.prototype.scrollIntoView = () => {};
 win.CSS = {escape:s=>s};
+win.CSSStyleSheet = class { replaceSync(){} };
+doc.adoptedStyleSheets = [];
 win.structuredClone = structuredClone;
 win.HTMLCanvasElement.prototype.getContext = () => new Proxy({measureText:()=>({width:12})}, {
   get:(obj,k)=>obj[k] || (()=>{}),

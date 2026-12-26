@@ -1,5 +1,7 @@
 """Tasks and runs (M2-14, m22)."""
 
+from contextlib import suppress
+from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
@@ -13,6 +15,7 @@ from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal, PrincipalKind
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.runtime.placement import DeviceJob
+from mantle.runtime.progress import report_of
 from mantle.runtime.tasks import TaskService
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.devices import PostgresDeviceRegistry
@@ -38,6 +41,7 @@ from mantle.substrate.tasks_protocol import (
     TaskStatus,
     WaitingOn,
 )
+from mantle.substrate.teams_protocol import root_of, team_members
 
 from ..authentication import (
     BrowserPrincipal,
@@ -66,6 +70,27 @@ Description = Annotated[str, StringConstraints(max_length=20000)]
 ScopeId = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 
 
+class StepReply(BaseModel):
+    title: str
+    state: Literal["todo", "doing", "done"]
+
+
+class ProgressReply(BaseModel):
+    """How far a task is, as its bot last reported it (0021)."""
+
+    percent: int | None
+    now: str | None
+    next: str | None
+    steps: list[StepReply]
+    due: datetime | None
+    at: datetime | None
+
+
+def progress_reply(task: Task) -> ProgressReply | None:
+    found = report_of(task.progress)
+    return None if found is None else ProgressReply.model_validate(asdict(found))
+
+
 class TaskReply(BaseModel):
     id: UUID
     bot_id: UUID
@@ -77,6 +102,7 @@ class TaskReply(BaseModel):
     waiting_on: WaitingOn | None
     waiting_reason: str | None
     progress: dict[str, JsonValue]
+    report: ProgressReply | None = None
     priority: int
     parent_id: UUID | None
     version: int
@@ -85,6 +111,8 @@ class TaskReply(BaseModel):
     has_device_job: bool = False
     trigger_id: UUID | None = None
     workflow_run_id: UUID | None = None
+    team: UUID | None = None
+    """The first task of the team it belongs to (0022)."""
 
 
 class RunReply(BaseModel):
@@ -136,6 +164,7 @@ def _task(task: Task) -> TaskReply:
         waiting_on=task.waiting_on,
         waiting_reason=task.waiting_reason,
         progress=task.progress,
+        report=progress_reply(task),
         priority=task.priority,
         parent_id=task.parent_id,
         version=task.version,
@@ -144,6 +173,7 @@ def _task(task: Task) -> TaskReply:
         has_device_job=task.has_device_job,
         trigger_id=task.trigger_id,
         workflow_run_id=task.workflow_run_id,
+        team=root_of(task) if team_members(task) else None,
     )
 
 
@@ -479,6 +509,35 @@ async def resume_task(task_id: UUID, principal: BrowserPrincipal, found: Found) 
 @router.post("/v1/tasks/{task_id}/cancel", openapi_extra=_READ, responses=_ERRORS)
 async def cancel_task(task_id: UUID, principal: BrowserPrincipal, found: Found) -> TaskReply:
     return await _move(found, principal, task_id, "cancel")
+
+
+@router.post(
+    "/v1/tasks/{task_id}/team/stop", status_code=204, openapi_extra=_READ, responses=_ERRORS
+)
+async def stop_team(task_id: UUID, principal: BrowserPrincipal, found: Found) -> Response:
+    """Stop everyone who works on the request that this task started. Nobody is woken to merge."""
+    tenant = principal.tenant()
+    task = await found.store.get(tenant, task_id)
+    if task is None or task.conversation_id is None or not team_members(task):
+        _fail(TaskNotFound())
+    root_id = root_of(task)
+    try:
+        await found.store.stop_team(tenant, root_id, found.clock.now())
+    except TaskNotFound as error:
+        _fail(error)
+    # Marked first: whatever ends from here on wakes nobody. A part handed out in the meantime
+    # is found by the second look.
+    for _ in range(3):
+        rows = await found.store.list_tasks(
+            tenant, TaskFilter(conversation_id=task.conversation_id, active_only=True), limit=200
+        )
+        active = [row for row in rows if team_members(row) and root_of(row) == root_id]
+        if not active:
+            break
+        for row in active:
+            with suppress(TaskConflict, TaskNotFound):
+                await found.service.cancel(tenant, row.id)
+    return Response(status_code=204)
 
 
 @router.get("/v1/tasks/{task_id}/runs", openapi_extra=_PAT_READ, responses=_ERRORS)

@@ -1,5 +1,6 @@
 """Usage records, hourly totals, quota windows and user usage limits (m27 §2, §4.4)."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -268,6 +269,12 @@ class UsageStore(Protocol):
         account_id: UUID | None = None,
     ) -> list[UsageTotal]:
         """Hourly totals with ``start <= hour < end``, grouped and sorted by key."""
+        ...
+
+    async def of_tasks(
+        self, ctx: TenantContext, task_ids: Sequence[UUID], since: datetime
+    ) -> dict[UUID, UsageTotal]:
+        """What each task used from ``since`` on. A task without calls is left out."""
         ...
 
     async def spent(

@@ -1,6 +1,18 @@
 /* Settings › Bot (m35 §4): every bot by workspace with what it is doing, its model and device.
  * Also creating bots, the workspace roster and the settings search. */
+// Describing a new bot. The rest of this page is styled with the chat (group-chat.css).
+const STYLE = `
+[data-build]{display:flex;flex-direction:column;gap:10px}.bbideas,.bbgo{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.bbgo{gap:14px}.bbgo .btn svg,.bbmore .btn svg{vertical-align:-2px}
+.bbhead{display:flex;gap:10px;align-items:center;padding:10px 12px;border-radius:12px;background:var(--accent-soft)}.bbhead small{display:block}.bbrow{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.bbmore{padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-size:13px}.bbmore ul{margin:4px 0 8px;padding-left:18px;color:var(--muted);line-height:1.6}.bbmore>div{display:flex;gap:6px}.bbmore .field{flex:1;min-width:0;height:32px}
+.bbwait{display:flex;flex-direction:column;align-items:center;gap:6px;padding:32px 0}
+@media (max-width:760px){.bbrow{grid-template-columns:1fr}}
+[data-build] textarea.field{height:auto}.bbhead .av{background:var(--surface)}
+`;
 export function mountBots(host) {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(STYLE);
+  document.adoptedStyleSheets.push(sheet);
   const { LIVE, S, WS, BOT, GSEC2, WSEC2, adminGroups, API, esc, ic, av, toast, vModal, mgH, sgroup, srow, automationSlot,
     workspaceSave, reloadWorkspaces, renderMgmt, busy, openChat, stepUp } = host;
   const view = { q: '', state: 'all' };

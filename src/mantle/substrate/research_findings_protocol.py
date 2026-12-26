@@ -148,6 +148,10 @@ class FindingStore(Protocol):
         self, ctx: TenantContext, f: Finding, now: datetime, *, expected: int | None = None
     ) -> Finding: ...
 
+    async def delete_finding(self, ctx: TenantContext, finding_id: UUID, expected: int) -> None:
+        """With every link to it."""
+        ...
+
     async def claims(self, ctx: TenantContext, scope_id: str | None = None) -> list[Claim]: ...
 
     async def get_claim(self, ctx: TenantContext, claim_id: UUID) -> Claim: ...
@@ -155,6 +159,8 @@ class FindingStore(Protocol):
     async def save_claim(
         self, ctx: TenantContext, c: Claim, now: datetime, *, expected: int | None = None
     ) -> Claim: ...
+
+    async def delete_claim(self, ctx: TenantContext, claim_id: UUID, expected: int) -> None: ...
 
     async def baselines(
         self, ctx: TenantContext, scope_id: str | None = None

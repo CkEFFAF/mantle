@@ -39,11 +39,16 @@ function addResearchSnapshot(r,anchor,pop,id) {
   });
 }
 
+// A web page an agent read (0020). The server never opened it, so it is not shown as checked.
+function webSource(s) {
+  let u; try { u=new URL(s.url) } catch { return '' }
+  return s.kind==='web' && /^https?:$/.test(u.protocol) ? `<small class="muted"><a href="${esc(u.href)}" target="_blank" rel="noopener noreferrer">${esc(u.host)}</a> · Agent 摘录，未核对</small>` : '';
+}
 let materialListId=0;
 function learningMaterials(space,sources,css='nwsrc') {
   const id=++materialListId, owner=LIVE.uid;
   const labels=sources.map(s=>`<li>${css==='nwsrc'?ic('book',15):''}<div style="min-width:0;overflow-wrap:anywhere">
-    <b>${esc(s.title)}</b>${s.kind==='research'?'<small class="muted" data-origin>正在核对研究库来源…</small>':''}</div></li>`);
+    <b>${esc(s.title)}</b>${s.kind==='research'?'<small class="muted" data-origin>正在核对研究库来源…</small>':webSource(s)}</div></li>`);
   if (sources.some(s=>s.kind==='research')) queueMicrotask(()=>void materialOrigins(id,space,sources,owner));
   return `<ul class="${css}" data-materials="${id}">${labels.join('')||'<li class="muted small">当前学习空间暂无资料</li>'}</ul>`;
 }

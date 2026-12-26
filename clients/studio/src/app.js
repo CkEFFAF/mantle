@@ -100,7 +100,7 @@ const pendCount = ()=>S.pending.length;
 // Standalone panels can mount the shell without account or GPU services.
 let resourceView = null;
 function renderTop(){
-  const w=WS[S.ws], n=pendCount();
+  const w=WS[S.ws], n=pendCount(), asks=S.tasks.filter(k=>k.ask).length;
   // Learning names the open book; before one is open there is only the workspace.
   if(LIVE.on&&S.ws==='learning') w.title=grps(S.lay.learning).some(g=>g.act==='book')&&LIVE.bookTitle?.()||w.name;
   document.getElementById('top').innerHTML = `
@@ -109,13 +109,19 @@ function renderTop(){
     <button class="chip search" data-act="palette">${ic('search',15)}<span>搜索、打开、运行命令</span><kbd>⌘K</kbd></button>
     <div class="top-right">
       <button class="chip nextchip" data-act="ws" data-ws="daily" hidden></button>
-      ${n?`<button class="chip warn" data-win="pending">${ic('bell',14)}待处理 <b>${n}</b></button>`:''}${S.tasks.length?`<button class="chip" data-win="tasks"><span class="dot-run"></span>进行中 <b>${S.tasks.length}</b></button>`:''}
+      ${n?`<button class="chip warn" data-win="pending">${ic('bell',14)}待处理 <b>${n}</b></button>`:''}${asks?`<button class="chip warn" data-win="tasks">${ic('chat',14)}等你回答 <b>${asks}</b></button>`:''}${running()?`<button class="chip" data-win="tasks"><span class="dot-run"></span>进行中 <b>${running()}</b></button>`:''}
       <span class="toppins">${resourceView?.pins()||''}</span>
       <select id="laySel" class="chip laysel" aria-label="切换布局">${Object.keys(PRESETS[S.ws]).map(n=>`<option ${S.layName[S.ws]===n?'selected':''}>${n}</option>`).join('')}${S.layName[S.ws]==='自定义'?'<option selected>自定义</option>':''}</select>
       <button class="chip" data-act="addPanelTop">${ic('plus',15)}面板</button>
     </div>`;
   desk?.windows.all();
 }
+// One row at any width and zoom: what matters least gives way first, a step at a time, until it fits.
+function fitTop(){
+  const bar=document.getElementById('top');if(!bar) return;
+  let fit='';for(let step=1;step<9;step++){bar.dataset.fit=fit;if(bar.scrollWidth<=bar.clientWidth) break;fit+=' '+step}
+}
+{const bar=document.getElementById('top');new ResizeObserver(fitTop).observe(bar);new MutationObserver(fitTop).observe(bar,{childList:true,subtree:true,attributeFilter:['hidden']})}
 
 /* ---------- 左栏 ---------- */
 // One line per chat or bot. Pinned first, then group chats and bots, each folding on its own.
@@ -184,12 +190,29 @@ function msgHtml(m){
   if(m.me) return `<div class="mine">${esc(m.text)}</div>`;
   return `<div class="msg">${av(m.by)}<div class="b"><div class="h"><b>${esc(m.name || BOT[m.by]?.n || '群聊')}</b>${m.t||''}</div>${m.why?LIVE.acts.whyHtml(m.why):''}<p>${esc(m.text)}</p>${m.card||''}</div></div>`;
 }
-function chatHtml(ws,cid){
+function chatParts(ws,cid){
   const rows=S.msgs[ws][cid];
-  if(rows?.length || !LIVE.uid)return (LIVE.chat && LIVE.oldest[convId(ws,cid)]?'<button class="link small" data-chat="older">更早的消息</button>':'')+(rows||[]).map(msgHtml).join('');
-  if(LIVE.failed[ws+':'+cid])return uiState('error','对话没有加载出来',{action:`<button class="btn sm2" data-act="conv" data-id="${esc(cid)}">重试</button>`});
-  if(!rows)return LIVE.on?uiState('loading','正在读取对话…',{lines:4}):'';
-  return chatBlank(ws,cid);
+  if(rows?.length || !LIVE.uid)return [LIVE.chat && LIVE.oldest[convId(ws,cid)]?'<button class="link small" data-chat="older">更早的消息</button>':'',...(rows||[]).map(msgHtml)];
+  if(LIVE.failed[ws+':'+cid])return [uiState('error','对话没有加载出来',{action:`<button class="btn sm2" data-act="conv" data-id="${esc(cid)}">重试</button>`})];
+  if(!rows)return [LIVE.on?uiState('loading','正在读取对话…',{lines:4}):''];
+  return [chatBlank(ws,cid)];
+}
+// Only what changed is drawn again. A message that reads the same keeps its elements, and with them its place, selection, pictures and icons.
+function chatFill(box,parts){
+  const was=box.parts||[], at=new Map(); let p=0;
+  was.forEach((w,i)=>at.has(w.html)?at.get(w.html).push(i):at.set(w.html,[i]));
+  const drop=to=>{for(;p<to;p++)was[p].nodes.forEach(n=>n.remove())};
+  // A button switched off by a click comes back with the drawing, so such a message is not kept.
+  const good=w=>w.nodes.every(n=>n.parentNode===box&&(w.html.includes('disabled')||!n.disabled&&!n.querySelector?.(':disabled')));
+  box.parts=parts.map(html=>{
+    const i=html&&at.get(html)?.find(i=>i>=p&&good(was[i]));
+    if(i!==undefined&&i!==''){drop(i);p++;return was[i]}
+    const t=document.createElement('template');t.innerHTML=html;
+    const nodes=[...t.content.childNodes], next=was.slice(p).find(w=>w.nodes[0]?.parentNode===box)?.nodes[0]||null;
+    box.insertBefore(t.content,next);
+    return {html,nodes};
+  });
+  drop(was.length);
 }
 // What each of the built-in bots does, and three first things to ask it.
 const SAY={'research-partner':['找方向、读文献、给依据','这个课题最近有哪些新做法？','帮我把现有结果整理成要点','下一步最值得做哪个实验？'],'paper-reader':['解析论文、翻译、标重点','这篇论文的核心创新是什么？','对比最近读的两篇论文','它的实验设置能复现吗？'],
@@ -213,12 +236,24 @@ const labAsk=()=>{const b=LIVE.bots?.find(b=>b.slug==='lab-runner'&&WSB[S.ws]?.i
 const pendBlank=()=>`<div class="abtiles">${[['审批','花钱、改数据、停实验之前','check2'],['审阅','Bot 写好的内容请你过目','pen'],['提问','Bot 拿不准的地方','ask'],['通知','跑完、出错、到期','bell']].map(([n,d,i])=>`<div>${ic(i,16)}<b class="num">0</b><span>${n}</span><small>${d}</small></div>`).join('')}</div>
   <div class="abghost" aria-hidden="true"><span class="av gray sm"></span><i></i><i></i><i></i><u></u><u></u></div><p class="abdone">${ic('check',14,2)}没有需要你处理的事</p>`;
 // Every bot of the workspace has a lane, at work or free.
+const running=()=>S.tasks.filter(k=>!k.you).length;
 function taskLanes(){
   const lane=(k,ws)=>`<li>${av(k,1)}<b>${esc(BOT[k].n)}</b><small>${esc(dutyOf(k)||'空闲')}</small><button data-act="conv" data-id="${k}">交给它</button></li>`;
   const free=(WSB[S.ws]||[]).filter(k=>BOT[k]&&!S.tasks.some(t=>t.by===k));
-  return `${S.tasks.length?'':`<div class="abidle">${ghost('time')}<b>现在没有任务在跑</b></div>`}${free.length?`<div class="group-h">空闲的 Bot</div><ul class="ablanes">${free.map(k=>lane(k)).join('')}</ul>`:''}`;
+  return `${running()?'':`<div class="abidle">${ghost('time')}<b>现在没有任务在跑</b></div>`}${free.length?`<div class="group-h">空闲的 Bot</div><ul class="ablanes">${free.map(k=>lane(k)).join('')}</ul>`:''}`;
+}
+// A reader at the end stays there while pictures, styles or the composer change heights. Only scrolling up leaves it.
+const chatSizes=new ResizeObserver(()=>{const b=document.getElementById('abody');if(b?.stick)b.scrollTop=b.scrollHeight});
+function chatStick(box){
+  if(box.stick===undefined){
+    let last=0; box.stick=true;
+    box.addEventListener('scroll',()=>{const y=box.scrollTop;if(box.scrollHeight-y-box.clientHeight<=80)box.stick=true;else if(y<last-1)box.stick=false;last=y},{passive:true});
+  }
+  chatSizes.disconnect(); [box,...[...box.children].slice(-20)].forEach(e=>chatSizes.observe(e));
 }
 function renderAsst(){
+  if (LIVE.composing?.isConnected) return;
+  const held=LIVE.chat?.hold();
   if (LIVE.on) syncDraftRoom();
   const a=document.getElementById('asst'); a.classList.toggle('closed',!S.asst);
   const inner=document.getElementById('asstInner'), comp=document.getElementById('composer'), sugs=document.getElementById('sugs');
@@ -235,30 +270,30 @@ function renderAsst(){
   const group=LIVE.on && (cid==='g' || !!LIVE.rooms[cid]);
   if(S.atab==='people' && !group) S.atab='chat';
   const old=document.getElementById('abody'), room=S.ws+cid;
-  const stay=old?.dataset.room===room && old.scrollHeight-old.scrollTop-old.clientHeight>80 ? old.scrollTop : null;
+  const stay=old?.dataset.room===room && old.stick===false ? old.scrollTop : null;
   let body='';
   if(S.atab==='people') body=`<div class="abody scroll" data-people>${uiState('loading','正在读取成员…',{lines:4})}</div>`;
   else if(S.atab==='chat'){
     body=`${LIVE.on?'':`<div class="ctx">助手能看到<span>${CTX[S.ws]}<button aria-label="不再共享这项内容" data-act="toast" data-msg="已停止共享当前内容">×</button></span></div>`}
-      <div class="abody scroll" id="abody">${chatHtml(S.ws,cid)}</div>`;
+      <div class="abody scroll" id="abody"></div>`;
   } else if(S.atab==='pending'){
-    const order=[S.ws,...Object.keys(WS).filter(k=>k!==S.ws)];
-    body=`<div class="abody scroll">${S.pending.length?order.map(ws=>{const items=S.pending.filter(p=>p.ws===ws);if(!items.length)return '';
-      return `<div class="group-h">${esc(WS[ws].name)}${ws===S.ws?' · 当前':''}</div>`+LIVE.pendHtml(items)}).join('')
-      :pendBlank()}</div>`;
+    body=`<div class="abody scroll">${S.pending.length?LIVE.pendHtml(S.pending):pendBlank()}</div>`;
   } else {
-    body=`<div class="abody scroll">${S.tasks.map(k=>`<div class="item"><div class="top2">${av(k.by,1)}<b style="flex:1" data-work="${esc(k.title)}" data-by="${k.by}">${esc(k.title)}</b><span class="tag ${k.ws==='research'?'r':k.ws==='learning'?'l':'d'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
-      <span class="small" style="color:var(${k.wait?'--warn':'--muted'})">${esc(k.st)}</span>${k.p?`<div class="bar"><i style="width:${k.p}%"></i></div>`:''}</div>`).join('')}${LIVE.on?taskLanes():''}</div>`;
+    body=`<div class="abody scroll">${LIVE.taskItems?.()||''}${LIVE.on?taskLanes():''}</div>`;
   }
-  inner.innerHTML=`<div class="asst-head">${av(cid)}<div class="who"><b>${esc(c.name)}</b><span>${esc(c.st)}<i data-quota-of="${esc(cid)}">${resourceView?.badge(cid)||''}</i></span></div>
-      <div class="atabs" role="tablist">${t('chat','对话','chat')}${group?t('people','成员','users','<span class="cnt" data-people-count></span>'):''}${t('pending','待处理','bell',pendCount()?`<span class="badge">${pendCount()}</span>`:'')}${t('tasks','进行中','clock',S.tasks.length?`<span class="cnt">${S.tasks.length}</span>`:'')}</div>
-      <button class="iconbtn sm" data-act="asst" aria-label="收起助手" title="收起">${ic('right',16)}</button></div>${body}`;
+  const head=`<div class="asst-head">${av(cid)}<div class="who"><b>${esc(c.name)}</b><span>${esc(c.st)}<i data-quota-of="${esc(cid)}">${resourceView?.badge(cid)||''}</i></span></div>
+      <div class="atabs" role="tablist">${t('chat','对话','chat')}${group?t('people','成员','users','<span class="cnt" data-people-count></span>'):''}${t('pending','待处理','bell',pendCount()?`<span class="badge">${pendCount()}</span>`:'')}${t('tasks','进行中','clock',running()?`<span class="cnt">${running()}</span>`:'')}</div>
+      <button class="iconbtn sm" data-act="asst" aria-label="收起助手" title="收起">${ic('right',16)}</button></div>`;
+  const same=LIVE.on&&S.atab==='chat'&&old?.dataset.room===room&&old.parentNode===inner&&!inner.querySelector('.ctx');
+  if(same){const t=document.createElement('template');t.innerHTML=head;inner.querySelector('.asst-head').replaceWith(t.content)}
+  else inner.innerHTML=head+body;
+  if(S.atab==='chat') chatFill(document.getElementById('abody'),chatParts(S.ws,cid));
   comp.hidden = S.atab!=='chat'; sugs.hidden = S.atab!=='chat' || !!inner.querySelector('.ablank');
   sugs.innerHTML = (LIVE.starters?.[cid]?.map(esc) || SUGS[S.ws]).map(s=>`<button data-act="sug">${s}</button>`).join('');
   document.getElementById('ask').placeholder = cid==='g' || LIVE.rooms[cid] ? '@ 某个 Bot，或直接发言' : `问${c.name}`;
   const at=comp.querySelector('[data-icon=at]'); if(at) at.title=LIVE.on&&!group?'@ 设备':'@ Bot 或设备';
-  const ab=document.getElementById('abody'); if(ab) {ab.dataset.room=room;ab.scrollTop=stay ?? ab.scrollHeight}
-  if(LIVE.chat){LIVE.chat.follow();LIVE.chat.extras();if(S.atab==='people')LIVE.chat.people();else if(S.atab==='chat')LIVE.chat.seen()}
+  const ab=document.getElementById('abody'); if(ab) {ab.dataset.room=room;chatStick(ab);if(stay!==null)ab.stick=false;if(!same||stay===null) ab.scrollTop=stay ?? ab.scrollHeight}
+  if(LIVE.chat){LIVE.chat.follow();LIVE.chat.extras();held?.();if(S.atab==='people')LIVE.chat.people();else if(S.atab==='chat')LIVE.chat.seen()}
   else if(S.atab==='people') chatView().catch(()=>{const box=document.querySelector('[data-people]');if(box)box.innerHTML=uiState('error','成员没有加载出来',{action:'<button class="btn sm2" data-act="atab" data-t="people">重试</button>'})});
 }
 
@@ -1793,16 +1828,16 @@ function openBook(id,ch){const b=bookById(id);if(!b)return;if(b.status==='approv
   S.bk.id=id;S.bk.ch=ch||0;S.lc=b.course;WS.learning.title=b.title;stopTour();openPanel('book');render();const g=document.querySelector('.bk');g&&g.closest('.gbody')&&(g.closest('.gbody').scrollTop=0)}
 
 /* 学习收纳 */
-PANEL_EXTRA.shelf=()=>{const f=S.bk.filter,q=S.bk.q.trim();const shelf=LIVE.on?DUTY.books:BOOKS;const list=shelf.filter(b=>(f==='all'||(f==='gen'?['gen','approve','generating','awaiting_approval'].includes(b.status):b.kind===f))&&(!q||b.title.includes(q)||b.desc.includes(q)));
+PANEL_EXTRA.shelf=()=>{const f=S.bk.filter,q=S.bk.q.trim();const shelf=LIVE.on?DUTY.books:BOOKS,gone=LIVE.on?DUTY.gone:[];const list=(f==='gone'?gone:shelf).filter(b=>(f==='all'||f==='gone'||(f==='gen'?['gen','approve','generating','awaiting_approval'].includes(b.status):b.kind===f))&&(!q||b.title.includes(q)||b.desc.includes(q)));
   let lastMon='';
   return `<div class="shelf"><div class="shh"><div><h2>学习收纳</h2><p class="small muted">想学什么，交给 Bot 团队整理成你自己的教材；读、听、练，知识点自动接进你的知识网。</p></div><button class="btn primary" data-act="lNew">${ic('plus',15)}学一个新东西</button></div>
    ${S.bk.how?`<div class="how"><div><b>① 说想学什么，给资料</b><span>链接、图片、文件、研究库都行</span></div><span class="harr">→</span><div><b>② Bot 团队分工生成</b><span>整理、大纲、写作、动图、配音、审校；关键步骤等你批准</span></div><span class="harr">→</span><div><b>③ 读、听、练</b><span>目录 + 正文 + 动图讲解 + 小测，读完接进知识网</span></div><button class="iconbtn sm" data-act="howX" aria-label="收起说明">${ic('x',13)}</button></div>`:''}
-   <div class="shf"><div class="seg2">${[['all','全部'],['面试','面试'],['科研入门','科研入门'],['兴趣','兴趣'],['gen','生成中']].map(([k,n])=>`<button aria-pressed="${f===k}" data-act="shF" data-f="${k}">${n}${k==='gen'?` <b class="cnt">${shelf.filter(b=>['gen','approve','generating','awaiting_approval'].includes(b.status)).length}</b>`:''}</button>`).join('')}</div><label class="ksearch">${ic('searchS',13)}<span class="sr-only">搜索学习内容</span><input id="shQ" value="${esc(S.bk.q)}" placeholder="搜索" autocomplete="off"></label></div>
-   <ol class="tl">${list.map(b=>{if(LIVE.on)return dutyShelfItem(b);const mon=b.mon!==lastMon?`<li class="tlm">${b.mon}</li>`:'';lastMon=b.mon;const p=bookProg(b),ls=bookLv(b);
+   <div class="shf"><div class="seg2">${[['all','全部'],['面试','面试'],['科研入门','科研入门'],['兴趣','兴趣'],['gen','生成中'],...(gone.length||f==='gone'?[['gone','已删除 '+gone.length]]:[])].map(([k,n])=>`<button aria-pressed="${f===k}" data-act="shF" data-f="${k}">${n}${k==='gen'?` <b class="cnt">${shelf.filter(b=>['gen','approve','generating','awaiting_approval'].includes(b.status)).length}</b>`:''}</button>`).join('')}</div><label class="ksearch">${ic('searchS',13)}<span class="sr-only">搜索学习内容</span><input id="shQ" value="${esc(S.bk.q)}" placeholder="搜索" autocomplete="off"></label></div>
+   ${LIVE.on&&f!=='gone'?shelfPlans():''}<ol class="tl">${list.map(b=>{if(LIVE.on)return dutyShelfItem(b);const mon=b.mon!==lastMon?`<li class="tlm">${b.mon}</li>`:'';lastMon=b.mon;const p=bookProg(b),ls=bookLv(b);
      const st=b.status==='gen'?`<span class="sbadge gen"><span class="dotpulse"></span>${b.badge} ${jobPct(b.id)}%</span>`:b.status==='approve'?`<span class="sbadge appr">${b.badge}</span>`:`<span class="sbadge">${b.badge}</span>`;
      return mon+`<li class="tli"><span class="tld">${b.date}</span><button class="tlc" data-act="bkOpen" data-id="${b.id}" aria-label="打开 ${esc(b.title)}">${coverSvg(b,128)}<span class="tlt"><span class="tlk"><b class="kind k-${b.kind}">${b.kind}</b>${st}</span><span class="tlh">${esc(b.title)}</span><span class="tlx">${esc(b.desc)}</span>
        <span class="tlf">${b.status==='done'||b.status==='gen'?`<span class="small muted">${(CONTENT[b.id]||[]).length} 章 · 读 ${p.r}/${p.all} 节${b.listen?' · 听完约 '+b.listen+' 分钟':''}</span>${ls.length?`<span class="mbar sm">${[0,1,2,3,4].map(l=>{const v=ls.filter(x=>x===l).length;return v?`<span class="lv${l}" style="flex:${v}">${LV[l][0]}</span>`:''}).join('')}</span>`:''}`:`<span class="small muted">大纲 ${COURSES[b.course].trunk.length} 章 · 资料 ${SRCS[b.id].length} 份</span>`}
-       <span class="agrow">${[...new Set(Object.values(b.team))].slice(0,4).map(a=>agentChip(a,1)).join('')}</span></span></span></button></li>`}).join('')||`<li class="ust-li">${uiAuto(LIVE.on&&DUTY.failed?'书架加载失败，请重新打开':LIVE.on&&!DUTY.assigned?'正在读取书架…':'没有符合的内容',{icon:'book'})}</li>`}</ol></div>`};
+       <span class="agrow">${[...new Set(Object.values(b.team))].slice(0,4).map(a=>agentChip(a,1)).join('')}</span></span></span></button></li>`}).join('')||`<li class="ust-li">${uiAuto(LIVE.on&&DUTY.failed?'书架加载失败，请重新打开':LIVE.on&&!DUTY.assigned?'正在读取书架…':f==='gone'?'这里是空的':'没有符合的内容',{icon:'book'})}</li>`}</ol></div>`};
 
 /* 学习内容阅读器 */
 let curSrc=[];
@@ -1932,7 +1967,7 @@ function nwModal(){document.getElementById('lnew')?.remove();if(!nw)return;const
   else if(nw.step===4){const e=nwEst();body=`<div class="nwsum">${coverSvg({...nwBook(),date:'12-18'},110)}<div><h3 style="margin:0 0 6px">${esc(nw.topic)}</h3><p class="small muted" style="margin:0 0 8px">${nw.goal} · ${{quick:'速览',sys:'系统学',deep:'深入'}[nw.depth]} · 资料 ${nw.src.filter(s=>!s.bot||s.ok).length} 份</p>
     <div class="agrow">${ROLES.map(([r,n])=>`<span class="small muted">${n}</span>${agentChip(nw.team[r],1)}`).join('')}</div><p class="small" style="margin:8px 0 0">预计 ${e.m} 分钟，费用约 ¥${e.c}（上限 ¥3，超出会暂停问你）。</p>
     <p class="small muted" style="margin:4px 0 0">会停下来等你：大纲${nw.ap.visual?'、动图':''}${nw.ap.check?'、审校问题':''}。生成过程可以在「生成工坊」看，随时暂停。</p></div></div>`}
-  if(nw.real && nw.step===1)body=body.split('<div class="kbox ok2"')[0];
+  if(nw.real && nw.step===1)body=body.split('<div class="kbox ok2"')[0]+dutyLead();
   d.innerHTML=`<div class="lmbox nwbox"><div class="lmh"><h3>学一个新东西</h3><button class="iconbtn sm" data-act="nwClose" aria-label="关闭">${ic('x',16)}</button></div>
     <ol class="impsteps">${st.map((t,i)=>`<li class="${nw.step===i+1?'on':nw.step>i+1?'done':''}">${i+1}. ${t}</li>`).join('')}</ol>${body}
     <div class="impbtns">${nw.step>1?`<button class="btn sm2" data-act="nwBack">上一步</button>`:''}${nw.step<4?`<button class="btn primary sm2" data-act="nwNext">下一步</button>`:`<button class="btn primary sm2" data-act="nwGo">${ic('wand',14)}${nw.real&&!nw.canCreate?'保存分工':'开始生成'}</button>`}</div></div>`;document.body.appendChild(d)}
@@ -1958,7 +1993,7 @@ learnNav=function(){const k=km(),s=kstats();const shelf=LIVE.on?DUTY.books:BOOKS
     <button data-act="goForge" data-id="${LIVE.on?'awaiting_approval':(BOOKS.find(b=>b.status==='approve')||{}).id||'tf'}">${ic('check2',15)}<span>等你批准</span><em class="${ap?'warn':''}">${ap}</em></button>
     <button data-act="goForge" data-id="${LIVE.on?'generating':(BOOKS.find(b=>b.status==='gen')||{}).id||'tf'}">${ic('wand',15)}<span>生成中</span><em>${gen}</em></button>
     <button data-act="kmIso">${ic('target',15)}<span>孤立的点</span><em class="${s.iso.length?'warn':''}">${LIVE.on&&!realCourse()?'—':s.iso.length}</em></button></div>
-   <div class="sec-label"><span>学习收纳</span><button data-act="bkBack">全部</button></div><div class="navbooks">${shelf.slice(0,5).map(b=>{const p=LIVE.on?null:bookProg(b);return `<button class="nb${S.bk.id===b.id?' on':''}" data-act="bkOpen" data-id="${b.id}">${coverSvg(b,26)}<span><b>${esc(b.title)}</b><small class="muted">${LIVE.on?DUTY_STATE[b.status]:b.status==='done'?`读 ${p.r}/${p.all} 节`:b.badge}</small></span></button>`}).join('')}</div>`};
+   <div class="sec-label"><span>学习收纳</span><button data-act="bkBack">全部</button></div><div class="navbooks">${LIVE.on?navPlans():''}${shelf.slice(0,5).map(b=>{const p=LIVE.on?null:bookProg(b);return `<button class="nb${S.bk.id===b.id?' on':''}" data-act="bkOpen" data-id="${b.id}">${coverSvg(b,26)}<span><b>${esc(b.title)}</b><small class="muted">${LIVE.on?DUTY_STATE[b.status]:b.status==='done'?`读 ${p.r}/${p.all} 节`:b.badge}</small></span></button>`}).join('')}</div>`};
 learnTop=function(){return `<button class="chip primary-chip" data-act="lNew">${ic('plus',14)}学一个新东西</button><button class="iconbtn" data-act="bkBack" aria-label="学习收纳" title="学习收纳">${ic('books',16)}</button><button class="iconbtn" data-act="kmMode" data-m="review" aria-label="复习" title="复习">${ic('repeat',16)}</button>
   ${LIVE.on?`<button class="iconbtn" data-act="lImport" aria-label="导入资料" title="导入资料">${ic('upload',16)}</button>`:''}<button class="iconbtn" data-act="lVoice" aria-label="配音设置" title="配音设置">${ic('speaker',16)}</button><button class="iconbtn" data-act="lMobile" aria-label="手机端预览" title="手机端预览">${ic('phone',16)}</button>`};
 Object.defineProperty(CTX,'learning',{get(){const b=bookById(S.bk.id);return b&&S.bk.id?b.title+' · 第 '+(S.bk.ch+1)+' 章':'学习收纳'},configurable:true});
@@ -2765,7 +2800,6 @@ const OPS=[{id:'ledger',title:'每周台账（在线表格）',dev:'实验室工
   rows:[['12/14','整理 edge-pool-v2 实验记录','4 h'],['12/15','组会汇报长尾结果','2 h'],['12/16','消融实验设计与排队','3 h'],['12/17','论文 §3 修改','5 h']]},
  {id:'reimb',title:'报销单填写（财务系统）',dev:'我的笔记本 · Edge（已登录）',sched:'手动',st:'idle',steps:[['打开财务系统报销页','todo'],['上传发票（资料库 · 发票 3 张）','todo'],['填写事由与金额','todo'],['提交前停下等你确认','todo']]},
  {id:'grade',title:'查本学期成绩并存档',dev:'我的笔记本 · Chrome',sched:'1 月 10 日起每天',st:'idle',steps:[['登录教务系统（已保存会话）','todo'],['导出成绩单 PDF','todo'],['存到资料库并更新个人信息库','todo']]}];
-let opCursor=0;
 PANEL_EXTRA.ops=()=>{const o=OPS.find(x=>x.id===S.life.op);const mode=S.life.opMode;
   return `<div class="pad opsw"><div class="ops"><div class="opl">${OPS.map(x=>`<button class="opi" aria-pressed="${x.id===o.id}" data-act="opSel" data-id="${x.id}">${ic('monitor',15)}<span style="flex:1;min-width:0"><b>${x.title}</b><small class="muted">${x.dev} · ${x.sched}</small></span><span class="pill2 ${x.st==='wait'?'f-open':x.st==='run'?'queue':''}">${x.st==='wait'?'等你确认':x.st==='run'?'进行中':'未开始'}</span></button>`).join('')}<button class="opi add" data-act="toast" data-msg="原型：新建代办：用一句话描述，选设备和浏览器，办事员先给步骤计划，你确认后才执行">${ic('plus',15)}新建代办</button></div>
    <div class="opd"><div class="row"><b style="font-size:16px">${o.title}</b><span class="small muted">${ic('monitor',12)} ${o.dev}</span><span style="margin-left:auto" class="seg2">${[['auto','无人值守'],['watch','看着做'],['step','每步确认']].map(([k,n])=>`<button aria-pressed="${mode===k}" data-act="opMode" data-m="${k}">${n}</button>`).join('')}</span></div>

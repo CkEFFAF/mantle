@@ -92,6 +92,13 @@ async def test_all_duty_methods_isolate_owner_and_hide_unassigned_bot(store: Dut
         await store.get(BOB, TASK)
     with pytest.raises(DutyNotFound):
         await store.claim(BOB, TASK, LEASE, NOW)
+    assert await store.latest(BOB, DUTY, DRAFT.subject) is None
+    assert await store.latest(ALICE, DUTY, {"source_id": "other"}) is None
+    assert await store.latest(ALICE, "learning.check", DRAFT.subject) is None
+    newer = replace(DRAFT, id=UUID(int=0x5E77), created_at=NOW + timedelta(seconds=1))
+    assert await store.latest(ALICE, DUTY, DRAFT.subject) == DRAFT
+    await store.create(ALICE, newer)
+    assert await store.latest(ALICE, DUTY, DRAFT.subject) == newer
     await store.claim(ALICE, TASK, LEASE, NOW)
     with pytest.raises(DutyNotFound):
         await store.check_lease(BOB, TASK, LEASE, NOW)
@@ -100,6 +107,93 @@ async def test_all_duty_methods_isolate_owner_and_hide_unassigned_bot(store: Dut
     await store.finish(ALICE, TASK, LEASE, "done", {}, NOW)
     with pytest.raises(DutyNotFound):
         await store.feedback(BOB, TASK, {}, NOW)
+
+
+async def test_the_newest_task_that_handed_in_a_draft_is_found(store: DutyStore) -> None:
+    draft = UUID(int=0xD4AF7)
+    await store.assign(ALICE, DUTY, BOT, NOW)
+    for n, output in enumerate(
+        ({"draft_id": str(draft)}, {"draft_id": str(draft)}, {"draft_id": None})
+    ):
+        key, lease = UUID(int=0x5E80 + n), UUID(int=0x5E90 + n)
+        at = NOW + timedelta(seconds=n)
+        await store.create(ALICE, replace(DRAFT, id=key, created_at=at))
+        assert await store.made(ALICE, DUTY, draft) is None or n
+        await store.claim(ALICE, key, lease, at)
+        await store.finish(ALICE, key, lease, "done", output, at)
+    found = await store.made(ALICE, DUTY, draft)
+    assert found is not None and found.id == UUID(int=0x5E81)
+    assert await store.made(BOB, DUTY, draft) is None
+    assert await store.made(ALICE, "learning.check", draft) is None
+    assert await store.made(ALICE, DUTY, TASK) is None
+
+
+async def test_tasks_about_a_chapter_are_listed_and_stopped(store: DutyStore) -> None:
+    chapter, section, space = (UUID(int=0xCAFE + n) for n in range(3))
+    kinds = (
+        ({"chapter_id": str(chapter)}, {}),
+        ({"section_id": str(section)}, {}),
+        ({"space_id": str(space)}, {"request": {"chapter_id": str(chapter)}}),
+        ({"space_id": str(space)}, {"request": {}}),
+    )
+    keys = [UUID(int=0x5EA0 + n) for n in range(len(kinds))]
+    await store.assign(ALICE, DUTY, BOT, NOW)
+    for n, (subject, given) in enumerate(kinds):
+        task = replace(DRAFT, id=keys[n], created_at=NOW + timedelta(seconds=n))
+        await store.create(ALICE, replace(task, subject=dict(subject), input=dict(given)))
+    assert [t.id for t in await store.about(ALICE, [chapter])] == [keys[2], keys[0]]
+    assert [t.id for t in await store.about(ALICE, [section, space])] == [keys[3], keys[2], keys[1]]
+    assert [t.id for t in await store.about(ALICE, [chapter], limit=1)] == [keys[2]]
+    assert await store.about(ALICE, []) == [] == await store.about(BOB, [chapter, section, space])
+
+    await store.claim(ALICE, keys[0], LEASE, NOW)
+    await store.claim(ALICE, keys[1], LEASE_2, NOW)
+    await store.finish(ALICE, keys[1], LEASE_2, "done", {}, NOW)
+    assert await store.cancel(BOB, keys, NOW) == 0
+    assert await store.cancel(ALICE, keys[:3], NOW) == 2
+    assert [(await store.get(ALICE, k)).status for k in keys] == [
+        "cancelled",
+        "done",
+        "cancelled",
+        "queued",
+    ]
+    with pytest.raises(DutyConflict):
+        await store.finish(ALICE, keys[0], LEASE, "done", {}, NOW)
+    assert await store.cancel(ALICE, keys[:3], NOW) == 0
+
+
+async def test_unwanted_work_stops_and_an_undecided_result_counts_as_refused(
+    store: DutyStore,
+) -> None:
+    keys = [UUID(int=0x5EB0 + n) for n in range(5)]
+    queued, running, failed, done, adopted = keys
+    await store.assign(ALICE, DUTY, BOT, NOW)
+    for n, key in enumerate(keys):
+        await store.create(ALICE, replace(DRAFT, id=key, created_at=NOW + timedelta(seconds=n)))
+    for key, end in ((running, None), (failed, "failed"), (done, "done"), (adopted, "done")):
+        await store.claim(ALICE, key, LEASE, NOW)
+        if end == "done":
+            await store.finish(ALICE, key, LEASE, "done", {"n": 1}, NOW)
+        elif end:
+            await store.finish(ALICE, key, LEASE, "failed", None, NOW)
+    await store.feedback(ALICE, adopted, {"decision": "adopt"}, NOW)
+    assert [t.id for t in await store.recent(ALICE, DUTY)] == keys[::-1]
+    assert [t.id for t in await store.recent(ALICE, DUTY, limit=2)] == [adopted, done]
+    assert await store.recent(BOB, DUTY) == [] == await store.recent(ALICE, "learning.check")
+    for key in keys:
+        with pytest.raises(DutyNotFound):
+            await store.dismiss(BOB, key, NOW)
+        first = await store.dismiss(ALICE, key, NOW)
+        assert await store.dismiss(ALICE, key, NOW) == first
+    assert [(t.status, t.feedback) for t in (await store.recent(ALICE, DUTY))[::-1]] == [
+        ("cancelled", None),
+        ("cancelled", None),
+        ("cancelled", None),
+        ("done", {"decision": "reject"}),
+        ("done", {"decision": "adopt"}),
+    ]
+    with pytest.raises(DutyConflict):
+        await store.finish(ALICE, running, LEASE, "done", {}, NOW)
 
 
 async def test_first_assignment_and_claim_have_single_winners(store: DutyStore) -> None:

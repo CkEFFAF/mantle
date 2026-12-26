@@ -214,7 +214,7 @@ function liveExamDraft(q) {
     ${parts.map(item=>`<p class="qq">${esc(item.body.q)}</p>${liveQuestionHtml(item,{},true)}
       ${quizRevealHtml(item,{answer:item.answer,explain:item.explain,outcomes:item.body.outcomes,points:item.body.points})}`).join('')}
     ${q.hints?.length?`<p class="small">提示 · ${q.hints.map(esc).join(' → ')}</p>`:''}
-    <div class="qfoot">${examBtn('reject','不采用',q.id)}${examBtn('approve','采用这道题',q.id,'btn primary sm2')}</div></details>`;
+    <div class="qfoot">${councilButton(`data-exam-council="${esc(q.id)}"`)}${examBtn('reject','不采用',q.id)}${examBtn('approve','采用这道题',q.id,'btn primary sm2')}</div></details>`;
 }
 function examChapters(m) {
   const drafts=m.drafts;
@@ -504,6 +504,16 @@ document.addEventListener('change',e=>{
   } else if (key==='hints'||key==='timed') m[key]=el.checked;
   else if (key==='minutes') m.minutes=+el.value;
   else if (['writer','plan','when'].includes(key)) m[key]=el.value;
+});
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-exam-council]'), m=liveExam;
+  if (!b || !examCurrent(m) || !m.drafts?.some(q=>q.id===b.dataset.examCouncil)) return;
+  // Sent back, the draft leaves the list. Its next version comes in as a new one.
+  void councilWindow('learning_question',b.dataset.examCouncil,()=>{
+    if (!examCurrent(m) || !m.drafts) return;
+    m.drafts=m.drafts.filter(q=>q.id!==b.dataset.examCouncil);
+    paintLiveExam(m);
+  });
 });
 document.addEventListener('click',e=>{
   if (!LIVE.on || S.ws!=='learning') return;

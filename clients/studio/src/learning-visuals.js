@@ -1,5 +1,5 @@
 /* V-07. The reader and the gallery share the same owner- and space-bound list.
- * Only the gallery may inspect pending candidates or act on their exact revision. */
+ * A pending candidate shows in the gallery, and in the one place of the text that asked for it. */
 const visualLists = new Map();
 const visualKinds = {flow:'流程动画',lab:'交互实验',structure:'结构图',sequence:'时序图'};
 let visualListOwner, visualListSerial = 0;
@@ -59,9 +59,11 @@ function showApprovedFigures(list) {
   for (const placeholder of document.querySelectorAll('[data-live-book] [data-pending-figure]')) {
     const [k,j] = placeholder.dataset.pendingFigure.split('-').map(Number);
     const block = r.sections?.[k]?.blocks[j];
-    if (block?.t==='fig' && list.rows.some(v=>v.status==='approved' && [v.id,v.key].includes(block.visual_id)))
+    if (block?.t==='fig' && list.rows.some(v=>figureShown(v,block) && [v.id,v.key].includes(block.visual_id)))
       placeholder.outerHTML = readerBlock(block,r,k,j);
   }
+  const own = document.querySelector('[data-live-book] [data-chapter-figures]');
+  if (own && !own.childElementCount) own.innerHTML = chapterFigures(r);
 }
 function repaintVisuals(list) {
   if (S.ws!=='learning' || !currentVisualList(list) || S.lc!==list.space) return;
@@ -111,7 +113,7 @@ function visualTile(list,v,skin,detail=false) {
     <span class="small muted">${esc(meta)}</span></span>
     ${detail?visualCard(v,{skin,sheet:candidate}):`<span class="small vdesc">${esc(v.explanation.what)}</span>`}
     <div style="display:flex;flex-wrap:wrap;gap:6px">
-    ${detail?visualControls(list,v):`<button class="btn sm2" data-vis="preview" ${list.saving?'disabled':''}>${candidate?'预览':'播放'}</button>`}</div></article>`;
+    ${detail?visualControls(list,v)+councilButton(`data-vis="council" ${list.saving?'disabled':''}`):`<button class="btn sm2" data-vis="preview" ${list.saving?'disabled':''}>${candidate?'预览':'播放'}</button>`}</div></article>`;
 }
 function liveVisualsPanel(list) {
   const dark = S.vtheme==='black', skin = dark?'chalk':'studio';
@@ -213,6 +215,7 @@ document.addEventListener('click',e=>{
   else if (vis==='back') list.preview = null;
   else if (!row || row.status==='rejected') return;
   else if (vis==='preview') list.preview = row.id;
+  else if (vis==='council') return void councilWindow('learning_visual',row.id,()=>{ list.preview = null; refreshVisuals(list) });
   else if (vis==='approve' || vis==='reject') return void decideLearningVisual(list,row,vis);
   else if (vis==='reason') { list.reject = row.id; list.reason = '' }
   else if (vis==='cancel') list.reject = list.reason = null;

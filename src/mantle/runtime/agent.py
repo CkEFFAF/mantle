@@ -13,8 +13,9 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Iterable
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -25,6 +26,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel, derive, external_text, known_origin, origin
 from mantle.substrate.bots_protocol import Bot, with_style
 from mantle.substrate.context_protocol import RecallSelection
+from mantle.substrate.run_limits_protocol import RANGES, RunLimitStore
 from mantle.substrate.tasks_protocol import (
     Run,
     RunNotFound,
@@ -49,7 +51,9 @@ from .model import (
     ToolDef,
     UsageLimitHit,
 )
+from .progress import REMINDER, reminder_due
 from .research_policy import is_research_tool
+from .run_room import shorten
 from .skill_tools import SkillRuntime
 from .tasks import TaskService
 from .tool_permissions import ToolPermissions
@@ -81,11 +85,12 @@ type RefitRunPrompt = Callable[
 
 @dataclass(frozen=True, slots=True)
 class Limits:
-    max_turns: int = 30
+    max_turns: int = RANGES["steps"].default
+    """The owner sets it, like ``same_tool_failures`` (``run_limits_protocol``)."""
     max_tool_calls: int = 8
     result_chars: int = 32_000
     """About 8,000 tokens."""
-    same_tool_failures: int = 3
+    same_tool_failures: int = RANGES["tool_failures"].default
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,13 +123,39 @@ class RunPrompt:
     refit: RefitRunPrompt | None = None
     minimum_context_tokens: int | None = None
     routing_profile: str | None = None
+    most_output_tokens: int | None = None
+    """What the run may use once an answer did not fit in ``max_output_tokens``."""
 
 
 class RunPromptUnavailable(ValueError):
     """The requested run cannot be fitted to its model or its source is unavailable."""
 
 
+class RunTooLong(RunPromptUnavailable):
+    """The run's own steps no longer fit beside its context. Fewer of them would."""
+
+
 type PrepareRunPrompt = Callable[[RunHandle, str, tuple[ToolDef, ...]], Awaitable[RunPrompt]]
+
+
+_GO_ONS = 4
+_GO_ON = (
+    "Your answer was cut off because it reached the output limit. Go on from exactly where it "
+    "stopped, mid-word if need be. Do not repeat anything or mention the interruption."
+)
+_DROPPED = (
+    "The connection broke while you were answering. Go on from exactly where the text stopped, "
+    "mid-word if need be; any tool call in that answer was not received, so make it again. "
+    "Do not repeat text or mention the interruption."
+)
+RETRY_AFTER_S = (2.0, 8.0, 20.0, 40.0)
+"""Pauses before asking again when the provider fails. Together they outlast an open breaker."""
+_ANSWER = "Your thinking used the whole output limit. Think briefly and write the answer now."
+_LAST_TURN = (
+    "This is your last step in this run and tools no longer work. Write the user, in their "
+    "language: what you did and its result, what is left, and that replying 「继续」 goes on."
+)
+_UNFINISHED = "\n\n（回答太长，先写到这里。回复「继续」我接着写。）"
 
 
 class _Stopped(Exception):
@@ -240,6 +271,8 @@ _NOT_RUN = "Not run: the user said something first. Decide again with their mess
 _DID = {
     "device.write": "写文件",
     "device.run": "运行命令",
+    "device.job": "看后台命令",
+    "device.sdk": "检查实验 SDK",
     "device.read": "读文件",
     "device.ls": "查看文件夹",
     "device.copy": "复制文件",
@@ -284,6 +317,7 @@ class AgentRuntime:
         prepare_prompt: PrepareRunPrompt | None = None,
         check_recall: Callable[[ToolContext, RecallSelection], Awaitable[bool]] | None = None,
         limits: Limits | None = None,
+        run_limits: RunLimitStore | None = None,
         permissions: ToolPermissions | None = None,
         read_external: ReadExternal | None = None,
         skills: SkillRuntime | None = None,
@@ -304,6 +338,7 @@ class AgentRuntime:
         self._prepare_prompt = prepare_prompt
         self._check_recall = check_recall
         self._limits = limits or Limits()
+        self._run_limits = run_limits
         self._cancelled: set[UUID] = set()
 
     def cancel(self, run_id: UUID) -> None:
@@ -544,6 +579,11 @@ class AgentRuntime:
     async def _execute(self, handle: RunHandle) -> AsyncGenerator[RunEvent, None]:
         ctx, bot, task, run = handle.tenant, handle.bot, handle.task, handle.run
         limits = self._limits
+        if self._run_limits is not None:
+            chosen = await self._run_limits.get(ctx)
+            limits = replace(
+                limits, max_turns=chosen.steps, same_tool_failures=chosen.tool_failures
+            )
         if connector_in_progress(run) or "acp_connector" in run.checkpoint:
             raise _connector_stop()
         connectors: dict[str, NativeConnector] = {}
@@ -640,6 +680,7 @@ class AgentRuntime:
         task_ref = f"task:{task.id}"
         output_tokens = None
         minimum_context_tokens = None
+        most_output_tokens = None
         report_use = None
         routing_profile = native_profile(bot)
         refit = None
@@ -717,6 +758,7 @@ class AgentRuntime:
             tainted.update(prompt.tainted_by)
             output_tokens = prompt.max_output_tokens
             minimum_context_tokens = prompt.minimum_context_tokens
+            most_output_tokens = prompt.most_output_tokens
             report_use = prompt.report_use
             refit = prompt.refit
         # Routing copies the first user turn into the task, which outlives the chat page.
@@ -770,6 +812,10 @@ class AgentRuntime:
         if isinstance(resume, str):
             checkpoint.update({"approval_id": resume, "native_pending": True})
         failures: dict[str, int] = {}
+        reminded: datetime | None = None
+        written: list[str] = []  # One answer, so far, that the model's output room cut into parts.
+        go_ons = 0
+        drops = 0
         for turn in range(limits.max_turns):
             checkpoint["turn"] = turn
             checkpoint["messages"] = len(messages)
@@ -777,12 +823,27 @@ class AgentRuntime:
             progress = {} if current is None else dict(current.progress)
             progress.update({"stage": "generating", "turn": turn})
             await self._safe_point(handle, messages, checkpoint, tainted, progress)
+            now = self._clock.now()
+            if "tasks.update" in tools and reminder_due(progress, run.started_at, reminded, now):
+                reminded = now
+                messages.append(Message("user", REMINDER, trust="internal"))
+            last = 0 < turn == limits.max_turns - 1
+            if last:
+                messages.append(Message("user", _LAST_TURN, trust="internal"))
             turn_refs = tuple(sorted(tainted))
             trust: TrustLevel = "untrusted" if turn_refs else "internal"
             outgoing = tuple(messages)
             if refit is not None:
                 try:
-                    outgoing = await refit(previous_tools, tuple(messages[prefix_count:]))
+                    while True:
+                        try:
+                            outgoing = await refit(previous_tools, tuple(messages[prefix_count:]))
+                            break
+                        except RunTooLong:
+                            shorter = shorten(messages[prefix_count:])
+                            if shorter is None:
+                                raise
+                            messages[prefix_count:] = shorter
                 except RunPromptUnavailable:
                     yield RunEvent(
                         "error",
@@ -876,8 +937,32 @@ class AgentRuntime:
                             yield RunEvent(
                                 piece.kind, piece.text, trust=trust, provenance=provenance
                             )
-            except ModelUnavailable:
-                yield RunEvent("error", "No model could answer", {"code": "model_unavailable"})
+            except ModelUnavailable as error:
+                if error.transient and drops < len(RETRY_AFTER_S) and not last:
+                    # One failed call must not throw away the steps before it. No tool of this
+                    # answer has run, so asking again repeats no side effect.
+                    if said := "".join(partial):
+                        written.append(said)
+                        if self._prepare_prompt is not None:
+                            said = external_text(
+                                said, trust, turn_refs[0] if turn_refs else run_ref
+                            )
+                        messages.append(
+                            Message("assistant", said, trust=trust, references=turn_refs)
+                        )
+                        messages.append(Message("user", _DROPPED, trust="internal"))
+                    with suppress(TimeoutError):
+                        async with asyncio.timeout(RETRY_AFTER_S[drops]):
+                            await owner_spoke(self._tasks, ctx, run.id)
+                    drops += 1
+                    continue
+                yield RunEvent(
+                    "error",
+                    "The model service is not answering"
+                    if error.transient
+                    else "No model could answer",
+                    {"code": "model_unavailable"},
+                )
                 await self._end(
                     handle,
                     Transition(
@@ -891,14 +976,18 @@ class AgentRuntime:
                 return
             if reply is None and await self._tasks.owner_waits(ctx, run.id):
                 # Think again with what the owner just said. The part already shown stays.
-                if text := "".join(partial).strip():
-                    said = text
+                if text := "".join((*written, *partial)).strip():
+                    said = "".join(partial)
                     if self._prepare_prompt is not None:
                         said = external_text(said, trust, turn_refs[0] if turn_refs else run_ref)
-                    messages.append(Message("assistant", said, trust=trust, references=turn_refs))
+                    if partial:
+                        messages.append(
+                            Message("assistant", said, trust=trust, references=turn_refs)
+                        )
                     yield RunEvent(
                         "message", text, {"turn": turn, "cut_short": True}, trust, provenance
                     )
+                written, go_ons = [], 0
                 continue
             if reply is None:
                 yield RunEvent(
@@ -906,6 +995,7 @@ class AgentRuntime:
                 )
                 await self._end(handle, Transition("failed", error_code="model_unavailable"))
                 return
+            drops = 0
             calls = reply.tool_calls
             steering: list[Message] = []
             await self._safe_point(handle, steering, checkpoint, tainted)
@@ -918,12 +1008,33 @@ class AgentRuntime:
                 replace(ref, arguments="{}") if ref.name.startswith(CONNECTOR_PREFIX) else ref
                 for ref in calls
             )
-            messages.append(
-                Message("assistant", replayed, replay_calls, trust=trust, references=turn_refs)
-            )
+            if reply.content or calls:
+                messages.append(
+                    Message("assistant", replayed, replay_calls, trust=trust, references=turn_refs)
+                )
+            written.append(reply.content)
+            text = "".join(written)
+            if reply.cut_short:
+                output_tokens = most_output_tokens or output_tokens
+                if not calls and not steering and go_ons < _GO_ONS:
+                    # The same answer goes on in the same message, so nothing is published yet.
+                    go_ons += 1
+                    messages.append(Message("user", _GO_ON if text else _ANSWER, trust="internal"))
+                    continue
+                if not calls and not text.strip():
+                    yield RunEvent(
+                        "error",
+                        "The model used all its room thinking and wrote no answer",
+                        {"code": "model_unavailable"},
+                    )
+                    await self._end(handle, Transition("failed", error_code="model_unavailable"))
+                    return
+                if not calls and not steering:
+                    text += _UNFINISHED
+            written, go_ons = [], 0
             yield RunEvent(
                 "message",
-                reply.content,
+                text,
                 {"model": reply.model, "turn": turn, **({} if calls else {"final": True})},
                 trust,
                 provenance,
@@ -933,9 +1044,11 @@ class AgentRuntime:
                 if steering:
                     messages.extend(steering)
                     continue
-                await self._end(handle, Transition("done", summary=reply.content[:4000] or None))
+                await self._end(handle, Transition("done", summary=text[:4000] or None))
                 yield RunEvent("done", data={"status": "done"})
                 return
+            if last:
+                break
             for index, ref in enumerate(calls):
                 await _verify_connectors(used)
                 external = ref.name.startswith(CONNECTOR_PREFIX)

@@ -321,7 +321,7 @@ function baselineContent() {
     const step=b?b.step:run.step;
     const origin=b?.citation || (b?.run_id || run?.run_id || '').slice(0,8);
     return `<tr class="${id===current?'sel':''}"><td><input type="checkbox" data-base-row="${id}" ${selected.some(r=>r.id===id)?'checked':''} aria-label="导出 ${esc(label)}"></td>
-      <th scope="row">${b?`<span class="kbid">${esc(b.code)}</span> ${esc(b.method)}`:esc(label)+(run.end_reason==='finished'?'':' <span class="small muted">未跑完</span>')}</th>
+      <th scope="row">${b?`<button type="button" class="kbid" data-ref="${esc(b.code)}" data-kind="baseline" data-id="${b.id}">${esc(b.code)}</button> ${esc(b.method)}`:esc(label)+(run.end_reason==='finished'?'':' <span class="small muted">未跑完</span>')}</th>
       <td><span class="pill2 ${!b?'bot':b.source==='reported'?'':'run'}">${kind}</span></td>
       <td class="small">${esc(b?.split || '—')}</td><td class="small">${Number.isSafeInteger(step)?'第 '+step+' 轮':rule} · ${b?.eval_set==='test'?'测试集':'验证集'}</td>
       ${keys.map(k=>`<td class="r num">${Number.isFinite(values[k])?fmtN(values[k],2):'—'}</td>`).join('')}

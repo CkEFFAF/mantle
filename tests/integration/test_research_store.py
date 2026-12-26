@@ -22,6 +22,7 @@ from mantle.substrate.research_protocol import (
     Link,
     Repo,
     ResearchConflict,
+    ResearchInUse,
     ResearchNotFound,
     ResearchStore,
     Variant,
@@ -97,6 +98,43 @@ async def test_archive_edit_links_and_isolation(archive: ResearchStore) -> None:
         await archive.delete_link(THEM, link.id)
     await archive.delete_link(ME, link.id)
     assert await archive.links(ME, src_id=v.id) == []
+
+
+async def test_deleting_takes_links_along_and_leaves_what_was_derived(
+    archive: ResearchStore,
+) -> None:
+    idea = await archive.save_idea(ME, Idea(uid(21), SCOPE, "drop", "Drop"), NOW)
+    first = await archive.save_variant(ME, Variant(uid(22), idea.id, "v1", "One"), NOW)
+    child = await archive.save_variant(
+        ME, Variant(uid(23), idea.id, "v2", "Two", parent_id=first.id), NOW
+    )
+    await archive.add_link(
+        ME, Link(uid(24), "variant", first.id, "idea", "source", dst_id=idea.id), NOW
+    )
+    for call in (archive.delete_variant(THEM, first.id, 1), archive.delete_idea(THEM, idea.id, 1)):
+        with pytest.raises(ResearchNotFound):
+            await call
+    for call in (archive.delete_variant(ME, first.id, 9), archive.delete_idea(ME, idea.id, 9)):
+        with pytest.raises(ResearchConflict):
+            await call
+    await archive.delete_variant(ME, first.id, 1)
+    with pytest.raises(ResearchNotFound):
+        await archive.get_variant(ME, first.id)
+    assert await archive.links(ME, dst_id=idea.id) == []
+    left = await archive.get_variant(ME, child.id)
+    assert left.parent_id is None
+    busy = await archive.save_variant(
+        ME, replace(left, status="queued"), NOW, expected=left.version
+    )
+    with pytest.raises(ResearchInUse):
+        await archive.delete_variant(ME, busy.id, busy.version)
+    with pytest.raises(ResearchInUse):
+        await archive.delete_idea(ME, idea.id, 1)
+    free = await archive.save_variant(ME, replace(busy, status="done"), NOW, expected=busy.version)
+    await archive.delete_idea(ME, idea.id, 1)
+    assert await archive.ideas(ME, SCOPE) == [] and await archive.variants(ME, idea.id) == []
+    with pytest.raises(ResearchNotFound):
+        await archive.get_variant(ME, free.id)
 
 
 async def test_numbering_is_atomic_per_project_kind_and_owner(archive: ResearchStore) -> None:

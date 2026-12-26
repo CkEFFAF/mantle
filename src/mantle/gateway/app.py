@@ -44,6 +44,7 @@ from .routes import (
     actions,
     admin,
     agents,
+    background,
     bot_connectors,
     bots,
     channels,
@@ -94,8 +95,10 @@ from .routes import (
     refs,
     registration,
     research,
+    reviews,
     rooms,
     routing,
+    run_limits,
     scopes,
     search,
     settings_summary,
@@ -381,6 +384,8 @@ def create_app(
         app.include_router(device_overview.router)
         app.include_router(device_client.router)
         app.include_router(device_sdk.router)
+        app.include_router(background.router)
+        app.include_router(run_limits.router)
         app.include_router(device_notes.router)
         devices.install(app, config, clock, next_id)
         sharing.install(app)
@@ -424,6 +429,7 @@ def create_app(
             learning.install(app, clock=clock, ids=next_id)
             app.include_router(duties.router)
             research.install(app, clock=clock, ids=next_id)
+            app.include_router(reviews.router)
             papers.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
                 episodes.install(app)

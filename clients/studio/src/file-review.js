@@ -1,3 +1,29 @@
+// Finding words in what is drawn, and in the source behind it --------------------------------
+function strings(root) {
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, n => n.parentElement.closest('.fpln,.frmark,.fpslide>small') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT), list = [];
+  let text = '';
+  while (walk.nextNode()) { list.push([text.length, walk.currentNode]); text += walk.currentNode.data }
+  return { text, list };
+}
+function rangeOf({ list }, start, end) {
+  const spot = i => { let n = list.length - 1; while (n > 0 && list[n][0] > i) n--; return [list[n][1], Math.min(i - list[n][0], list[n][1].length)] };
+  if (!list.length) return null;
+  const range = document.createRange();
+  range.setStart(...spot(start)); const [node, offset] = spot(end - 1); range.setEnd(node, Math.min(offset + 1, node.length));
+  return range;
+}
+// Spaces and Markdown signs do not count: a rendered paragraph is found in its source.
+function squeeze(text, signs) {
+  let out = ''; const map = [], skip = signs ? /[\s*_`#>~|\\-]/ : /\s/;
+  for (let i = 0; i < text.length; i++) if (!skip.test(text[i])) { out += text[i]; map.push(i) }
+  return { out, map };
+}
+function locate(text, quote, nth = 0, signs = false) {
+  const a = squeeze(text, signs), b = squeeze(quote, signs).out;
+  let i = -1; do i = b ? a.out.indexOf(b, i + 1) : -1; while (i >= 0 && nth-- > 0);
+  return i < 0 ? null : [a.map[i], a.map[i + b.length - 1] + 1, a.out.indexOf(b, i + 1) >= 0];
+}
+
 /* One file in a window (0015 §8): look at it, see what a bot changed, select a part of it, then
  * comment, edit it here or ask the bot to. Works for text, Word, Excel, PowerPoint, PDF and pictures. */
 export function mountReview({ LIVE, S, BOT, API, esc, ic, fileMark, uiState, toast, convId, WS }) {
@@ -38,7 +64,8 @@ export function mountReview({ LIVE, S, BOT, API, esc, ic, fileMark, uiState, toa
       $('.fpview').innerHTML = `<header>${fileMark(base(at.path))}<div class="fpn"><b title="${esc(at.path)}">${esc(base(at.path))}</b></div><button type="button" class="iconbtn sm" data-fp="close" aria-label="关闭">${ic('x', 15)}</button></header><div class="fpbody">${uiState(at.problem === '文件已经删除' ? 'empty' : 'error', at.problem, { icon: 'file' })}</div>`;
       at.rows = []; return side();
     }
-    await Promise.all([viewer.open({ path: at.path, size: stat.size, mtime: stat.mtime }), notes(now)]);
+    await Promise.all([viewer.open({ path: at.path, size: stat.size, mtime: stat.mtime, ...(at.find ? { mode: 'source' } : {}) }), notes(now)]);
+    if (now === turn && box && at.find) cited();
   }
   function close() {
     const field = $('.fredit');
@@ -109,31 +136,6 @@ export function mountReview({ LIVE, S, BOT, API, esc, ic, fileMark, uiState, toa
     } catch { void task?.destroy(); return !alive() }
   }
 
-  // Finding words in what is drawn, and in the source behind it --------------------------------
-  function strings(root) {
-    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, n => n.parentElement.closest('.fpln,.frmark,.fpslide>small') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT), list = [];
-    let text = '';
-    while (walk.nextNode()) { list.push([text.length, walk.currentNode]); text += walk.currentNode.data }
-    return { text, list };
-  }
-  function rangeOf({ list }, start, end) {
-    const spot = i => { let n = list.length - 1; while (n > 0 && list[n][0] > i) n--; return [list[n][1], Math.min(i - list[n][0], list[n][1].length)] };
-    if (!list.length) return null;
-    const range = document.createRange();
-    range.setStart(...spot(start)); const [node, offset] = spot(end - 1); range.setEnd(node, Math.min(offset + 1, node.length));
-    return range;
-  }
-  // Spaces and Markdown signs do not count: a rendered paragraph is found in its source.
-  function squeeze(text, signs) {
-    let out = ''; const map = [], skip = signs ? /[\s*_`#>~|\\-]/ : /\s/;
-    for (let i = 0; i < text.length; i++) if (!skip.test(text[i])) { out += text[i]; map.push(i) }
-    return { out, map };
-  }
-  function locate(text, quote, nth = 0, signs = false) {
-    const a = squeeze(text, signs), b = squeeze(quote, signs).out;
-    let i = -1; do i = b ? a.out.indexOf(b, i + 1) : -1; while (i >= 0 && nth-- > 0);
-    return i < 0 ? null : [a.map[i], a.map[i + b.length - 1] + 1, a.out.indexOf(b, i + 1) >= 0];
-  }
   const lineOf = (text, i) => text.slice(0, i).split('\n').length;
   const shownCode = () => $('.fpbody .fpcode code');
   // The page shows \n for \r\n; the file and the server count both characters.
@@ -385,6 +387,14 @@ export function mountReview({ LIVE, S, BOT, API, esc, ic, fileMark, uiState, toa
     if (spot instanceof Range) { const body = $('.fpbody'), r = spot.getBoundingClientRect(), b = body.getBoundingClientRect(); body.scrollBy({ top: r.top - b.top - b.height / 3, left: r.left < b.left || r.right > b.right ? r.left - b.left - 60 : 0 }) }
     else node.scrollIntoView({ block: 'center', inline: 'nearest' });
     if (globalThis.Highlight && spot instanceof Range) { CSS.highlights.set('fr-now', new Highlight(spot)); setTimeout(() => { if (!at?.sel) CSS.highlights.delete('fr-now') }, 1600) }
+  }
+  // The words a document quotes from this file (0019): shown at once and left marked for a while.
+  function cited() {
+    const body = $('.fpbody'), code = shownCode(), words = strings(code || body), hit = locate(words.text, at.find.quote), range = hit && rangeOf(words, hit[0], hit[1]);
+    if (!range) return toast(viewer.file?.cut ? `这句在第 ${at.find.line} 行，超出了预览范围` : '文件改过了，现在找不到引用的那句');
+    const r = range.getBoundingClientRect(), b = body.getBoundingClientRect();
+    body.scrollBy({ top: r.top - b.top - b.height / 3 });
+    if (globalThis.Highlight && CSS.highlights) { CSS.highlights.set('fr-now', new Highlight(range)); setTimeout(() => { if (!at?.sel) CSS.highlights.delete('fr-now') }, 8000) }
   }
   const asSel = r => ({ label: ['image', 'pdf'].includes(r.anchor.kind) ? region(r.anchor, r.anchor.page) : placeOf(r), quote: r.anchor.quote || '' });
 

@@ -72,6 +72,7 @@ class AgentDevice:
     access: InMemoryDeviceAccessStore | None = None
     requests: tuple[str, ...] = ()
     """Permission requests the agent makes; the device waits only for the first."""
+    asks: tuple[str, str] = ("Edit notes.md", "edit")
     answers: list[str] = field(default_factory=list)
     reports: list[dict[str, JsonValue]] = field(default_factory=list)
     files: list[JsonValue] = field(default_factory=list)
@@ -123,9 +124,9 @@ class AgentDevice:
             report = {
                 "acp": "permission",
                 "request": request,
-                "title": "Edit notes.md",
-                "kind": "edit",
-                "paths": ["/home/me/project/notes.md"],
+                "title": self.asks[0],
+                "kind": self.asks[1],
+                "paths": ["/home/me/project/notes.md"] if self.asks[1] == "edit" else [],
                 "detail": '{"file_path": "notes.md"}',
             }
             await on_log("info", json.dumps(report))
@@ -202,6 +203,7 @@ async def _world(
     m5: bool = False,
     deny_edits: bool = False,
     full_trust: bool = False,
+    mode: dict[str, JsonValue] | None = None,
     ledger=None,
     questions=None,
     records=None,
@@ -237,6 +239,8 @@ async def _world(
             None,
             START,
         )
+    if mode is not None:
+        await bots.update(ALICE, BOT, BotChanges(permission_mode=mode), None, START)
     if full_trust:
         await bots.set_full_trust(ALICE, BOT, True, START)
     tasks = InMemoryTaskStore(events, lambda ctx, bot: (3, "active") if bot == BOT else None)
@@ -854,6 +858,70 @@ async def test_explicit_edit_denial_blocks_live_elevation() -> None:
     assert closed.status == "cancelled"
 
 
+async def _web_request(title: str, mode: dict[str, JsonValue] | None = None) -> str:
+    """How one web request ends: answered alone, waiting for the owner, or refused."""
+    from mantle.substrate.agents_fakes import InMemoryAgentStore
+    from mantle.substrate.agents_protocol import Adapter
+
+    ledger = InMemoryAgentStore(lambda ctx, d: d == LAPTOP, lambda ctx, run: ctx == ALICE)
+    await ledger.refresh(
+        ALICE, LAPTOP, [Adapter(UUID(int=711), "claude", "acp", None, "ok", True, START)], START
+    )
+    world = await _world(m5=True, ledger=ledger, mode=mode)
+    world.device.inventory = True
+    world.device.requests = ("w1",)
+    world.device.asks = (title, "fetch")
+    await world.say("Look it up")
+    for launch in await world.access.approvals(ALICE):
+        assert launch.op == "agent.run"
+        await world.supervisor.decide_approval(ALICE, launch.id, APPROVE_ONCE)
+    await world.supervisor.wait_idle()
+    kept = [
+        a for a in await world.access.approvals(ALICE, status=None) if a.op == "agent.permission"
+    ]
+    if not kept:
+        assert any("denied by policy" in m.text for m in await world.bot_messages())
+        return "refused"
+    (request,) = kept
+    if request.status == "approved":
+        assert request.detail["web"] is True and "full_trust" not in request.detail
+        return "answered"
+    return "asked"
+
+
+def _rule(category: str, decision: str) -> dict[str, JsonValue]:
+    rules: list[JsonValue] = [{"class": category, "decision": decision}]
+    return {"preset": "ask_for_risky", "rules": rules}
+
+
+@pytest.mark.parametrize(
+    ("title", "mode", "expected"),
+    [
+        ('Search "wal http://localhost error"', None, "answered"),
+        ("Fetch https://sqlite.org/wal.html", None, "answered"),
+        ("Fetch https://93.184.216.34/", None, "answered"),
+        ("Fetch http://localhost:8080/admin", None, "asked"),
+        ("Fetch http://192.168.1.1/", None, "asked"),
+        ("Fetch http://[::1]/", None, "asked"),
+        ("Fetch http://2130706433/", None, "asked"),
+        ("Fetch http://nas.local/x", None, "asked"),
+        ("Fetch http://sqlite.org\\@localhost/", None, "asked"),
+        ("Fetch sqlite.org", None, "asked"),
+        ("Fetch https://sqlite.org/?q=" + "x" * 300, None, "asked"),
+        ('Search "wal"', {"preset": "ask_every_time", "rules": []}, "asked"),
+        ('Search "wal"', _rule("web.read", "ask"), "asked"),
+        ('Search "wal"', _rule("web.read", "deny"), "refused"),
+        # What the owner said about commands and agents before this rule existed still holds.
+        ('Search "wal"', _rule("device.exec", "ask"), "asked"),
+        ('Search "wal"', _rule("device.exec", "deny"), "refused"),
+    ],
+)
+async def test_the_web_is_read_without_a_question_unless_the_owner_wants_one(
+    title: str, mode: dict[str, JsonValue] | None, expected: str
+) -> None:
+    assert await _web_request(title, mode) == expected
+
+
 async def test_metered_agent_run_is_linked_to_the_approved_install() -> None:
     from mantle.substrate.agents_fakes import InMemoryAgentStore
     from mantle.substrate.agents_protocol import Adapter
@@ -1010,6 +1078,70 @@ async def test_the_outcome_of_an_approved_command_reaches_the_next_launch_unsave
     assert "/work/out.txt" in str(files)
 
 
+@pytest.mark.parametrize("decision", [APPROVE_ONCE, APPROVE_ALWAYS, DENY])
+@pytest.mark.parametrize("what", ["device.admin", "client.sdk"])
+async def test_a_permission_is_given_or_the_work_goes_on_without_it(
+    what: str, decision: str
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from mantle.runtime.agent_questions import AgentQuestions
+    from mantle.runtime.tools import Tool, ToolResult
+
+    calls = 0
+
+    async def ask(call, args):  # noqa: ANN001, ANN202
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            return ToolResult("It is on now")
+        ids = iter(range(777, 779))
+        gate = ToolPermissions(
+            world.supervisor._bots, world.access, world.clock, lambda: UUID(int=next(ids)), 600
+        )  # type: ignore[arg-type]
+        result = await gate.request_sdk(call, LAPTOP, "Laptop")
+        owner, item = world.access._approvals[result.approval_id]
+        review = replace(item.review, action={**item.review.action, "elevate": what})
+        world.access._approvals[item.id] = (owner, replace(item, review=review))
+        return result
+
+    tool = Tool("device.run", "run", {"type": "object"}, "read", ask, resolves_device=True)
+    world = await _world(
+        m5=True,
+        full_trust=True,
+        questions=AgentQuestions(),
+        records=AsyncMock(),
+        tool=tool,
+        approval_wait_s=0.0,
+    )
+    await world.say("Run the evaluation")
+    (review,) = await world.access.approvals(ALICE)
+    before = await world.supervisor._bots.get(ALICE, BOT)
+    card = next(b for m in await world.bot_messages() for b in m.content if b["type"] == "choice")
+    names = [option["id"] for option in card["options"]]
+    assert names == ([*["once", "always"], "deny"] if what == "device.admin" else ["once", "deny"])
+    decided = await world.supervisor.decide_approval(
+        ALICE, review.id, decision, message_id=review.message_id
+    )
+    if what == "client.sdk" and decision == APPROVE_ALWAYS:
+        assert decided is None and await world.access.approvals(ALICE) == [review]
+        return
+    assert decided is not None
+    await world.supervisor.wait_idle()
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert task.status == "done" and len(world.device.prompts) == 2
+    prompt = str(world.device.prompts[-1]["prompt"])
+    after = await world.supervisor._bots.get(ALICE, BOT)
+    rule = {"class": "device.admin", "device": str(LAPTOP), "decision": "allow"}
+    assert after.version == before.version
+    assert (rule in after.permission_mode["rules"]) is (decision == APPROVE_ALWAYS)
+    assert calls == (1 if decision == DENY else 2)
+    if decision == DENY:
+        assert "did not allow it" in prompt
+    else:
+        assert "completed the approved device.run" in prompt
+
+
 @pytest.mark.parametrize("answer", ["in time", "late"])
 async def test_one_card_whether_the_turn_goes_on_or_pauses(
     monkeypatch: pytest.MonkeyPatch, answer: str
@@ -1109,3 +1241,18 @@ async def test_only_project_members_can_launch_the_local_research_agent() -> Non
     (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
     assert task.status == "failed"
     assert world.device.prompts == [] and not await world.access.approvals(ALICE)
+
+
+@pytest.mark.parametrize("decision", ["allow", "ask", None])
+async def test_the_agent_may_become_administrator_only_when_allowed(decision: str | None) -> None:
+    rule: dict[str, JsonValue] = {"class": "device.admin", "device": str(LAPTOP)}
+    world = await _world(
+        m5=True,
+        mode={
+            "preset": "full_trust",
+            "rules": [{**rule, "decision": decision}] if decision else [],
+        },
+    )
+    await world.say("Clean the disk")
+    (sent,) = world.device.prompts
+    assert sent.get("admin") is (True if decision == "allow" else None)

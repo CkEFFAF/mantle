@@ -1,11 +1,12 @@
 """In-memory role templates and bots."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
 from uuid import UUID
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .bots_protocol import (
@@ -16,6 +17,7 @@ from .bots_protocol import (
     BotNotFound,
     RoleTemplate,
     TemplateNotFound,
+    admin_mode,
     apply_changes,
     bot_event,
     bot_scope,
@@ -138,11 +140,25 @@ class InMemoryBotStore:
     async def set_full_trust(
         self, ctx: TenantContext, bot_id: UUID, on: bool, now: datetime
     ) -> Bot:
+        return await self._remode(ctx, bot_id, lambda mode: trust_mode(mode, on), now)
+
+    async def allow_admin(
+        self, ctx: TenantContext, bot_id: UUID, device_id: UUID, now: datetime
+    ) -> Bot:
+        return await self._remode(ctx, bot_id, lambda mode: admin_mode(mode, device_id), now)
+
+    async def _remode(
+        self,
+        ctx: TenantContext,
+        bot_id: UUID,
+        change: Callable[[JsonObject], JsonObject],
+        now: datetime,
+    ) -> Bot:
         async with self._work(ctx, None) as unit:
             current = await self.get(ctx, bot_id, work=unit)
             if current is None:
                 raise BotNotFound
-            mode = trust_mode(current.permission_mode, on)
+            mode = change(current.permission_mode)
             if mode == current.permission_mode:
                 return current
             bot = replace(current, permission_mode=mode, updated_at=now)

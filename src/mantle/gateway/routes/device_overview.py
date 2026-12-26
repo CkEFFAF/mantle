@@ -58,6 +58,14 @@ class GpuModel(BaseModel):
     vram_gb: float | None
 
 
+_ADMIN: tuple[Literal["root", "sudo", "none", "unsupported"], ...] = (
+    "root",
+    "sudo",
+    "none",
+    "unsupported",
+)
+
+
 class InventorySummary(BaseModel):
     family: str | None = None
     os_version: str | None = None
@@ -66,6 +74,8 @@ class InventorySummary(BaseModel):
     ram_bytes: int | None = None
     cpu_model: str | None = None
     agents: list[str] = []
+    admin: Literal["root", "sudo", "none", "unsupported"] | None = None
+    """What the client's own account may do there. Older clients do not say."""
 
 
 class WorkView(BaseModel):
@@ -155,7 +165,15 @@ def summarize(data: JsonObject, excluded: tuple[str, ...]) -> InventorySummary:
         ram_bytes=None if ram is None else int(ram),
         cpu_model=_text(processor.get("model")),
         agents=[name for name in ("claude", "codex", "ollama") if agents.get(name) is True],
+        admin=_admin(system.get("admin")),
     )
+
+
+def _admin(value: object) -> Literal["root", "sudo", "none", "unsupported"] | None:
+    for known in _ADMIN:
+        if value == known:
+            return known
+    return None
 
 
 def work_view(work: DeviceWork) -> WorkView:

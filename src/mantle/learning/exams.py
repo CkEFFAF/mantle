@@ -31,6 +31,7 @@ from mantle.substrate.learning_exam_protocol import (
 )
 from mantle.substrate.learning_practice_protocol import Evidence, ReviewState
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
+from mantle.substrate.protocol import UnitOfWork
 
 from .grading import TYPES, check_question, grade, score
 from .practice import Practice, Rating, angles_of, schedule
@@ -211,12 +212,18 @@ class Exams:
         )
 
     async def set_status(
-        self, ctx: TenantContext, question_id: UUID, approved: bool, expected: int
+        self,
+        ctx: TenantContext,
+        question_id: UUID,
+        approved: bool,
+        expected: int,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Question:
         question = await self.store.get_question(ctx, question_id)
         status: Literal["approved", "retired"] = "approved" if approved else "retired"
         saved = await self.store.save_question(
-            ctx, replace(question, status=status), self._now(), expected=expected
+            ctx, replace(question, status=status), self._now(), expected=expected, work=work
         )
         old = question.source.get("replaces")
         if approved and isinstance(old, str):

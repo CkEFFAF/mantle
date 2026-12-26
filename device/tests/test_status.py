@@ -1,5 +1,8 @@
 """The device reports how busy it is, and leaves out what it cannot read."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -26,3 +29,34 @@ async def test_status_reads_this_machine(tmp_path: Path, monkeypatch: pytest.Mon
 def test_a_machine_without_nvidia_has_no_gpus(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(status, "_run", lambda *_: "")
     assert status.gpus() == []
+
+
+CARDS = "0, GPU-aa, NVIDIA RTX 3090\n1, GPU-bb, NVIDIA RTX 3090\n"
+
+
+def test_the_gpus_of_a_command_are_those_its_processes_are_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    child = subprocess.Popen(
+        [sys.executable, "-c", "print(1, flush=True); import time; time.sleep(30)"],
+        stdout=subprocess.PIPE,
+        env={**os.environ, "CUDA_VISIBLE_DEVICES": "0"},
+    )
+    try:
+        assert child.stdout is not None
+        child.stdout.readline()
+        apps = f"GPU-bb, {child.pid}\nGPU-aa, 1\n"
+        monkeypatch.setattr(
+            status, "_run", lambda _, query, *__: apps if "compute-apps" in query else CARDS
+        )
+        card = {"index": 1, "name": "NVIDIA RTX 3090"}
+        assert status.gpus_of(os.getpid()) == [card]
+        # The driver does not know its number (a container): what it was given counts.
+        apps = "GPU-bb, 1\n"
+        assert status.gpus_of(os.getpid()) == [{**card, "index": 0}]
+        assert status.gpus_of(2**22 + 5) == []
+        monkeypatch.setattr(status, "_run", lambda *_: "")
+        assert status.gpus_of(os.getpid()) == []
+    finally:
+        child.kill()
+        child.wait()

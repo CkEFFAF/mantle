@@ -36,7 +36,9 @@ class _OneAnswer:
         self._text = text
 
     async def stream(self, ctx: object, route: object) -> AsyncIterator[SimpleNamespace]:
-        response = SimpleNamespace(content=self._text, tool_calls=(), reasoning="")
+        response = SimpleNamespace(
+            content=self._text, tool_calls=(), reasoning="", finish_reason="stop"
+        )
         routed = SimpleNamespace(response=response, model="sim", trust="internal")
         yield SimpleNamespace(kind="done", text="", routed=routed)
 

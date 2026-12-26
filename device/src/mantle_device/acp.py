@@ -14,6 +14,7 @@ import json
 import os
 import secrets
 import shutil
+import subprocess
 import sys
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack, suppress
@@ -22,6 +23,7 @@ from itertools import count
 from pathlib import Path
 from typing import Any
 
+from .admin import stop_rest, without
 from .brief import brief_prompt
 from .changes import ChangeLog, read_text
 from .errors import DeviceError
@@ -41,6 +43,17 @@ PERMISSION_WAIT_S = 900.0
 CANCEL_WAIT_S = 5.0
 UNKNOWN_LIMIT = 15
 """Polls without an approval on the server before the device declines on its own."""
+
+WEB_SESSION: dict[str, Any] = {
+    "claudeCode": {
+        "options": {
+            "tools": ["WebSearch", "WebFetch"],
+            "allowedTools": ["WebSearch", "WebFetch", "mcp__mantle"],
+        }
+    }
+}
+"""A duty that may use the web (0020 §3): Claude Code gets its web tools and this task's Mantle
+tools, and has none for files or commands. Other agents ignore this and use their own search."""
 
 type Emit = Callable[[str, str], Awaitable[None]]
 type Inside = Callable[[object], Path]
@@ -325,8 +338,12 @@ class _Client:
                 ),
             )
         elif kind == "plan":
-            entries = [str(e.get("content", ""))[:200] for e in update.get("entries") or []][:20]
-            await self.emit("info", json.dumps({"acp": "plan", "entries": entries}))
+            listed = [e for e in update.get("entries") or [] if isinstance(e, dict)][:20]
+            entries = [str(e.get("content", ""))[:200] for e in listed]
+            states = [str(e.get("status", ""))[:20] for e in listed]
+            await self.emit(
+                "info", json.dumps({"acp": "plan", "entries": entries, "states": states})
+            )
 
 
 _RESEARCH_CONTEXT = frozenset(
@@ -353,8 +370,10 @@ async def stop_agent(process: asyncio.subprocess.Process, reader: asyncio.Task[N
     """End the agent with everything it started, then its reader."""
     try:
         if sys.platform != "win32":
-            with suppress(ProcessLookupError):
+            with suppress(ProcessLookupError, PermissionError):
                 os.killpg(process.pid, 9)
+            with suppress(OSError, subprocess.SubprocessError):
+                await asyncio.to_thread(stop_rest, process.pid)
         elif process.returncode is None:
             import psutil
 
@@ -390,9 +409,11 @@ async def run_agent(
     duty: bool = False,
     extra_env: dict[str, str] | None = None,
     sdk_env: dict[str, str] | None = None,
+    web: bool = False,
     track: bool = True,
     model: str | None = None,
     effort: str | None = None,
+    admin: bool = False,
 ) -> dict[str, object]:
     """Run one prompt turn and return the stop reason, the reply text and the session id."""
     from .agent_models import choose
@@ -400,6 +421,8 @@ async def run_agent(
     resolved = agent_command(command)
     if resolved is None:
         raise AgentError("not_found", f"{command[0]} is not installed on this device")
+    if not admin:
+        resolved = await asyncio.to_thread(without, resolved)
     process = await asyncio.create_subprocess_exec(
         *resolved,
         cwd=cwd,
@@ -459,7 +482,12 @@ async def run_agent(
             resumed = session is not None
             if session is None:
                 opened = await client.request(
-                    "session/new", {"cwd": str(cwd), "mcpServers": servers}
+                    "session/new",
+                    {
+                        "cwd": str(cwd),
+                        "mcpServers": servers,
+                        **({"_meta": WEB_SESSION} if duty and web else {}),
+                    },
                 )
                 session = (opened or {}).get("sessionId")
                 if not isinstance(session, str) or not session:

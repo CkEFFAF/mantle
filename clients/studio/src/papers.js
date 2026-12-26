@@ -458,7 +458,7 @@ function readerFrame(d, body) {
       ${original(p) ? `<a href="${original(p)}" target="_blank" rel="noopener">${ic('eye', 13)}查看原 PDF</a>` : ''}${btn('auto', view.auto ? 'check' : 'lang', view.auto ? '读到哪译到哪：开' : '读到哪译到哪：关')}${btn('move', 'layers', '归入项目…')}${btn('reparse', 'refresh', '重新解析')}${btn('delete', 'x', '删除论文')}</div></details>` : ''}</span>
     <div class="rprog"><i></i></div></div>
     <div class="rbody">${ready ? `<aside class="rside" aria-label="阅读侧栏"><div class="stabs" role="tablist">${tab('toc', '目录')}${tab('figs', '图表', d.data.artifacts.filter(b => b.kind !== 'equation').length)}${tab('keys', '重点', d.keys?.length)}${tab('marks', '批注', d.comments?.length)}</div><div class="slist">${sideHtml(d)}</div></aside>` : ''}
-      <div class="rmain"><article class="paper2">${body}</article></div></div></div>`;
+      <div class="rmain"><article class="paper2" ${p ? `data-cites="${p.id}"` : ''}>${body}</article></div></div></div>`;
 }
 // Formulas of a PDF are pictures until a recognition service has read them (0013 §4.4).
 const readFormulas = d => d.data.paper.parse_attempts?.findLast?.(a => a.route === 'formulas');
@@ -640,7 +640,7 @@ function selectionBar() {
   quiet(true);
   const bar = document.createElement('div');
   bar.id = 'ppick'; bar.className = 'selbar'; bar.setAttribute('role', 'toolbar'); bar.setAttribute('aria-label', '选中文字的操作');
-  bar.innerHTML = `<button class="primary" data-v="ask">${ic('ask', 14)}问</button><button data-v="explain">解释</button><button data-v="comment">${ic('comment', 14)}批注</button>${p.loose ? '' : '<button data-v="highlight">高亮</button><button data-v="key">重点</button>'}<button data-v="learn">加入学习</button>`;
+  bar.innerHTML = `<button class="primary" data-v="ask">${ic('ask', 14)}问</button><button data-v="explain">解释</button><button data-v="comment">${ic('comment', 14)}批注</button>${p.loose ? '' : '<button data-v="highlight">高亮</button><button data-v="key">重点</button>'}<button data-v="learn">加入学习</button><button data-v="note">${ic('bulb', 14)}记进研究库</button><button data-v="ref" title="复制引用，粘贴到任意正文里">复制引用</button>`;
   document.body.append(bar);
   const above = p.rect.top - 48, top = above > 60 ? above : Math.min(innerHeight - 48, p.rect.bottom + 8);
   bar.style.cssText = `position:fixed;margin:0;z-index:80;left:${Math.max(8, Math.min(innerWidth - bar.offsetWidth - 8, p.rect.left))}px;top:${top}px`;
@@ -656,6 +656,8 @@ function selectionBar() {
     if (v === 'highlight') void addMark({...part, kind:'highlight'});
     if (v === 'key') chooseKey(part);
     if (v === 'learn') void toLearning([part]);
+    if (v === 'note') toLibrary(part);
+    if (v === 'ref') void navigator.clipboard?.writeText(`[[paper:${doc().data.paper.id}#${part.anchor}]]`).then(() => toast('已复制引用，粘贴到文档、发现或对话里就会连到这一段'), () => toast('没能复制'));
     getSelection().removeAllRanges();
   };
 }
@@ -1049,6 +1051,27 @@ async function toLearning(parts, extra = '') {
     b.disabled = true;
     try { await API.post('/v1/learning/sources', {title:('论文 · ' + p.title).slice(0, 200), text:f.text.value, kind:'paper', space_id:f.space.value}); el.close(); toast('已加入学习材料') }
     catch { b.disabled = false; toast('没有加入，请重试') }
+  });
+}
+// What was read becomes a finding or a claim to check, linked to its paragraph from the start.
+function toLibrary(part) {
+  const p = doc().data.paper, own = p.scope_id || project(), quote = part.quote.slice(0, 600);
+  if (!projects.size) return toast('还没有科研项目，先新建一个');
+  dialog('记进研究库', `<blockquote class="nq">${esc(quote.slice(0, 240))}</blockquote>
+    <label>记为<select class="field" name="kind"><option value="phenomenon">发现 · 现象</option><option value="result">发现 · 结果</option><option value="problem">发现 · 问题</option><option value="conclusion">发现 · 结论</option><option value="claim">论文结论，等我核验</option></select></label>
+    <label>科研项目<select class="field" name="scope">${[...projects].map(([id, n]) => `<option value="${esc(id)}" ${id === own ? 'selected' : ''} ${p.scope_id && id !== p.scope_id ? 'disabled' : ''}>${esc(n)}</option>`).join('')}</select></label>
+    <label>一句话<input class="field" name="title" maxlength="200" required autocomplete="off" placeholder="这段说明了什么"></label>
+    <label>我的想法<textarea class="cmta" name="note" rows="3" maxlength="3000" placeholder="可选。输入 [[ 可以引用想法、实验和文档"></textarea></label><footer><button class="btn primary">保存</button></footer>`, async el => {
+    const f = el.querySelector('form').elements, b = el.querySelector('footer button'), title = f.title.value.trim(), note = f.note.value.trim(), scope = f.scope.value;
+    if (!title) return;
+    b.disabled = true;
+    try {
+      const made = f.kind.value === 'claim' ? await API.post('/v1/research/claims', {scope, paper_kind:'record', paper_id:p.id, anchor:part.anchor, statement:(title + '\n原文：' + quote).slice(0, 1000)})
+        : await API.post('/v1/research/findings', {scope, kind:f.kind.value, title, body:`${note ? note + '\n\n' : ''}> ${quote.replace(/\n+/g, ' ')}\n\n出处：[[paper:${p.id}#${part.anchor}]]`});
+      // The claim is kept even when my note to it is not.
+      if (f.kind.value === 'claim' && note) await API.patch('/v1/research/claims/' + made.id, {version:made.version, status:made.status, note}).catch(() => toast('结论已保存，说明没有存上，请到研究库里补'));
+      el.close(); toast(`已记为 ${made.code || '研究库条目'}`); LIVE.refsChanged?.();
+    } catch { b.disabled = false; toast('没有保存，请重试') }
   });
 }
 async function toClaims(list) {

@@ -75,6 +75,9 @@ try {
       if (pathname===root+'/preview') queries.push(searchParams.toString())
       if (pathname===root+'/preview' && searchParams.get('notes')==='true') return route.fulfill({json:{preview_digest:'c'.repeat(64),manifest:{...preview.manifest,
         notes:[{title:'公开笔记'+attack,body:'正文'}],map:{nodes:[{label:'索引',sense:'目录'},{label:'树',sense:''}],links:[{src:1,dst:0,type:'part'}]}}}})
+      if (pathname===root+'/preview' && searchParams.get('figures')==='true') return route.fulfill({json:{preview_digest:'d'.repeat(64),manifest:{...preview.manifest,chapters:[
+        {title:'上册',sections:[{title:'节一',blocks:[{t:'fig',n:1,title:'拆成两页'+attack,steps:['先满了','移过去'+attack].map((say,i)=>({say,
+          svg:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><script>throw Error(2)</script><rect x="40" y="40" width="'+(200+i*200)+'" height="200" fill="#3B57C4"/><text x="60" y="300" font-size="28">"第\'步</text></svg>'}))}]}]}]}}})
       if (pathname===root+'/preview') return route.fulfill({json:bad?
         {...preview,manifest:{...preview.manifest,unexpected:'do-not-leak'}}:preview})
       if (pathname===api+'b/site') return route.fulfill({json:{live:false}})
@@ -167,6 +170,20 @@ try {
   assert.equal(await modal.locator('img,script').count(),0)
   assert.ok(!(await review.isChecked()))
   await review.check()
+  // Approved figures are one more choice; every step is there to check, as pictures that cannot run anything.
+  await modal.locator('[data-site-notes]').uncheck()
+  await review.waitFor()
+  await modal.locator('[data-site-figures]').check()
+  await modal.getByText('图解 1 张').waitFor()
+  assert.equal(await modal.locator('.sitefig img').count(),2)
+  await page.waitForFunction(()=>[...document.querySelectorAll('.sitefig img')].every(x=>x.complete && x.naturalWidth>0))
+  assert.match(await modal.locator('.sitefig').innerText(),/移过去<img/)
+  if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS+'/site-figures.png'})
+  await modal.locator('[data-site-figures]').uncheck()
+  await review.waitFor()
+  await modal.locator('[data-site-notes]').check()
+  await modal.getByText('公开笔记 1 条').waitFor()
+  await review.check()
   const saved=page.waitForEvent('download')
   await act('export').click()
   assert.equal((await saved).suggestedFilename(),'mantle-site.zip')
@@ -176,7 +193,7 @@ try {
   await review.waitFor()
   await modal.locator('[data-site-map]').selectOption('none')
   await review.waitFor()
-  assert.deepEqual([...new Set(queries)],['','notes=false&map=all','notes=true&map=all'])
+  assert.deepEqual([...new Set(queries)],['','notes=false&map=all','notes=true&map=all','notes=false&map=all&figures=true'])
   await ask()
   await act('cancel').click()
   assert.deepEqual(writes,[])

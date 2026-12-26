@@ -8,6 +8,7 @@ from mantle.core.tenancy import TenantContext
 
 from .learning_protocol import LearningConflict, LearningNotFound
 from .learning_visuals_protocol import Lesson, Visual, VisualStatus
+from .protocol import UnitOfWork
 
 
 class InMemoryVisualStore:
@@ -43,7 +44,13 @@ class InMemoryVisualStore:
         return found
 
     async def save_visual(
-        self, ctx: TenantContext, visual: Visual, now: datetime, *, expected: int | None = None
+        self,
+        ctx: TenantContext,
+        visual: Visual,
+        now: datetime,
+        *,
+        expected: int | None = None,
+        work: UnitOfWork | None = None,
     ) -> Visual:
         if (ctx.user_id, visual.space_id) not in self.spaces:
             raise LearningNotFound

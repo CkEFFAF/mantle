@@ -106,6 +106,7 @@ async def test_books_chapters_sections_revisions_and_isolation(
         content.revisions(THEM, section.id),
         content.save_book(THEM, Book(uid(6), space.id, "借用空间"), NOW),
         content.save_book(THEM, replace(book, title="x"), NOW, expected=1),
+        content.delete_book(THEM, book.id),
         content.save_chapter(THEM, Chapter(uid(7), book.id, 1, "x"), NOW),
         content.save_section(THEM, Section(uid(8), chapter.id, 1, "x", (BLOCK,)), NOW),
     ):
@@ -153,6 +154,35 @@ async def test_shelf_tracks_concurrent_chapters_and_preserves_archives(
         ME, replace(archived, status="awaiting_approval"), NOW, expected=6
     )
     assert unarchived.status == "done"
+
+
+async def test_only_a_book_that_was_put_away_is_deleted_with_everything_in_it(
+    stores: tuple[ContentStore, LearningStore],
+) -> None:
+    content, web = stores
+    space = await web.save_space(ME, Space(uid(1), "MySQL", "interview"), NOW)
+    book = await content.save_book(ME, Book(uid(2), space.id, "课程"), NOW)
+    kept = await content.save_book(ME, Book(uid(3), space.id, "另一本"), NOW)
+    chapter = await content.save_chapter(ME, Chapter(uid(4), book.id, 0, "索引"), NOW)
+    section = await content.save_section(ME, Section(uid(5), chapter.id, 0, "主键", (BLOCK,)), NOW)
+    with pytest.raises(LearningConflict):
+        await content.delete_book(ME, book.id)
+    now = await content.get_book(ME, book.id)
+    await content.save_book(ME, replace(now, status="archived"), NOW, expected=now.version)
+    with pytest.raises(LearningNotFound):
+        await content.delete_book(THEM, book.id)
+    assert (await content.get_section(ME, section.id)).id == section.id
+    await content.delete_book(ME, book.id)
+    for gone in (
+        content.get_book(ME, book.id),
+        content.get_chapter(ME, chapter.id),
+        content.get_section(ME, section.id),
+        content.delete_book(ME, book.id),
+    ):
+        with pytest.raises(LearningNotFound):
+            await gone
+    assert [b.id for b in await content.books(ME)] == [kept.id]
+    assert [s.id for s in await web.spaces(ME)] == [space.id]
 
 
 async def test_finalization_pins_all_sections_and_preserves_read_progress(

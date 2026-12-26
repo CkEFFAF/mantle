@@ -23,7 +23,14 @@ from mantle.substrate.inbox_protocol import (
 )
 from mantle.substrate.inbox_protocol import quiet_until as quiet_until
 from mantle.substrate.jobs_protocol import Job
-from mantle.substrate.tasks_protocol import HANDOFF_SOURCE, TaskStore
+from mantle.substrate.tasks_protocol import (
+    HANDOFF_SOURCE,
+    REPLY_ID,
+    Task,
+    TaskFilter,
+    TaskStore,
+)
+from mantle.substrate.teams_protocol import team_members, team_of
 
 _LABELS: dict[NoticeKind, tuple[Priority, str]] = {
     "task.done": ("normal", "Task completed"),
@@ -36,8 +43,23 @@ _LABELS: dict[NoticeKind, tuple[Priority, str]] = {
     "research.notice": ("normal", "Research update"),
     "connector.tools_changed": ("normal", "Connector tools changed"),
     "learning.exam.due": ("normal", "A practice quiz is ready"),
+    "review.done": ("normal", "Review finished"),
+    "review.redone": ("normal", "A new version is ready"),
+    "review.redo_failed": ("high", "The requested changes were not made"),
+    "learning.plan.ready": ("normal", "A learning plan is ready"),
     "trigger.disabled": ("high", "Trigger disabled after five failures"),
 }
+
+
+async def _left_to_team(tasks: TaskStore, ctx: TenantContext, task: Task) -> bool:
+    """Not news yet: a member's part goes to the lead, and the lead still waits for others."""
+    if not team_members(task) or task.conversation_id is None:
+        return False
+    rows = await tasks.list_tasks(ctx, TaskFilter(conversation_id=task.conversation_id), limit=200)
+    team = team_of(rows, task)
+    if team is None or team.stopped:
+        return False
+    return task.bot_id != team.lead or (team.open and task.status == "done")
 
 
 def night_until(now: datetime, hours: QuietHours, policy: NightPolicy) -> datetime | None:
@@ -176,9 +198,11 @@ class Attention:
                 or task.waiting_on != job.payload.get("waiting_on")
             ):
                 return False
+            if task.status in ("done", "failed") and await _left_to_team(tasks, ctx, task):
+                return False
             if task.status == "done":
                 made = task.created_by
-                if made.get("source") == HANDOFF_SOURCE and made.get("reply_task_id"):
+                if made.get("source") == HANDOFF_SOURCE and made.get(REPLY_ID):
                     # A part one bot did for another, who reports the whole. Without a report
                     # back nobody else would say that it is done.
                     return False
@@ -227,6 +251,16 @@ class Attention:
         elif entity == "learning":
             kind = "learning.exam.due"
             source = NoticeSource(exam_plan_id=target, event_id=event_id)
+        elif entity == "review":
+            kind = "review.done"
+            source = NoticeSource(review_id=target)
+        elif entity == "redone":
+            failed = job.payload.get("status") == "failed"
+            kind = "review.redo_failed" if failed else "review.redone"
+            source = NoticeSource(review_id=UUID(job.payload["review"]))
+        elif entity == "plan":
+            kind = "learning.plan.ready"
+            source = NoticeSource(task_id=target)
         elif entity == "research":
             kind = "research.notice"
             body = "A research rule has an update. Review it in your research workspace."

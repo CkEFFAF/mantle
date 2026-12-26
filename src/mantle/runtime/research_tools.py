@@ -18,20 +18,28 @@ from pydantic import JsonValue
 from mantle.core.protocol import JsonObject
 from mantle.substrate.reminders_protocol import REMIND
 from mantle.substrate.research_boards_protocol import SnapshotKind
+from mantle.substrate.research_citations_protocol import MAX_QUOTE, marks_in
 from mantle.substrate.research_findings_protocol import (
     BaselineSource,
     ClaimStatus,
     FindingKind,
     FindingStatus,
 )
-from mantle.substrate.research_protocol import IDEA_SLUG, VARIANT_SLUG
+from mantle.substrate.research_protocol import BRIEF, IDEA_SLUG, VARIANT_SLUG, IdeaStatus
 
+from .research_policy import (
+    CITE,
+    from_own_device,
+    research_category,
+    research_granted,
+    research_project,
+)
 from .research_policy import RESEARCH_READS as RESEARCH_READS
 from .research_policy import RESEARCH_WRITES as RESEARCH_WRITES
-from .research_policy import from_own_device, research_category, research_granted, research_project
 from .tools import ActionClass, Tool, ToolContext, ToolError, ToolResult, check_arguments
 
 type ResearchCall = Callable[[ToolContext, str, str, JsonObject], Awaitable[str]]
+type ResearchCite = Callable[[ToolContext, str, JsonObject], Awaitable[ToolResult]]
 
 
 def _text(limit: int) -> JsonObject:
@@ -78,35 +86,103 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
     "research.ideas": ("List the current project's ideas.", _object()),
     "research.idea": ("Read an idea.", _object(id=_ID)),
     "research.variant": ("Read a variant.", _object(id=_ID)),
-    "research.search": ("Search this project's research archive.", _object(q=_text(200))),
-    "research.backlinks": ("Read backlinks to an archive entry.", _object(id=_ID)),
+    "research.search": (
+        "Search this project's research archive, papers included.",
+        _object(q=_text(200)),
+    ),
+    "research.backlinks": (
+        "Read what refers to an archive entry, in texts and by link.",
+        _object(id=_ID),
+    ),
     "research.codebase": (
         "Read this project's base codebase cards: overview, frameworks, datasets, models and "
         "losses (names and structure; read code excerpts with the SDK on a device).",
         _object(),
     ),
+    "research.read": (
+        "Read one archive entry in full, with its id and version, by ref: D-01 or M-01 "
+        "(document), F-01 (finding), C-01 (paper claim), B-01, an idea or idea/variant, board:ID. "
+        "Read it before you suggest a change to it. The ref boards lists the boards, what is "
+        "logged to draw from, and how a board is written.",
+        _object(ref=_text(160)),
+    ),
+    CITE: (
+        "Cite a source. The server looks the quote up in the source, word for word, and returns a "
+        "mark such as [^s3] to put right after the statement it supports; the reader sees a small "
+        "number that opens the source. Give either ref or path. ref is what goes between double "
+        "brackets: F-01, D-01, B-01, idea/variant, run:ID or paper:ID#anchor. path is a text file "
+        "on a device, with device as its name or id (your own device when left out): cite the "
+        "script that computed a number and the file it wrote, not only the conclusion. quote is "
+        "copied exactly from the source, short but enough to find; for a measured value give its "
+        "name, such as val/mR, or val/mR = 0.412. Write your own inference as [^推论:s3,s5] with "
+        "the marks it rests on. For a web page use an ordinary Markdown link instead.",
+        _object(
+            optional=("ref", "device", "path"),
+            ref=_text(160),
+            device=_text(100),
+            path=_text(1024),
+            quote=_text(MAX_QUOTE),
+        ),
+    ),
     "research.idea.create": (
-        "Suggest an idea.",
+        "Suggest an idea. origin says in a sentence or two what was observed and what is to be "
+        "tried, with [[F-01]] or [[D-04]] for the rest; do not copy what those already say.",
         _object(
             optional=("origin",),
             slug={**_text(48), "pattern": f"^{IDEA_SLUG.pattern}$"},
             title=_text(120),
-            origin=_text(8000),
+            origin=_text(BRIEF["origin"]),
+        ),
+    ),
+    "research.idea.update": (
+        "Suggest a new text for an idea: read it with research.read first, then give its id and "
+        "version and only the fields that change, each as the whole new Markdown. origin says "
+        "in a sentence or two what was observed and what is to be tried. Refer to what a finding, "
+        "document or paper already says with [[F-01]] or [[D-04]] instead of copying it; what is "
+        "nowhere else yet and needs room goes into a finding or document first. Progress and "
+        "results belong to the variants and to conclusion.",
+        _object(
+            optional=("title", "origin", "conclusion", "status", "tags"),
+            idea_id=_ID,
+            version=_VERSION,
+            title=_text(120),
+            origin=_text(BRIEF["origin"]),
+            conclusion=_text(BRIEF["conclusion"]),
+            status=_enum(*get_args(IdeaStatus.__value__)),
+            tags={"type": "array", "maxItems": 16, "uniqueItems": True, "items": _text(40)},
+        ),
+    ),
+    "research.variant.update": (
+        "Suggest a new text for a variant: read it with research.read first, then give its id and "
+        "version and only the fields that change. change_summary says what differs from its "
+        "parent in one line; result_summary gives the main numbers of its runs in a sentence or "
+        "two. Refer to longer analysis with [[F-01]].",
+        _object(
+            optional=("title", "change_summary", "result_summary", "status"),
+            variant_id=_ID,
+            version=_VERSION,
+            title=_text(120),
+            change_summary=_text(BRIEF["change_summary"]),
+            result_summary=_text(BRIEF["result_summary"]),
+            status=_enum("idea", "ready", "done", "abandoned"),
         ),
     ),
     "research.variant.derive": (
-        "Suggest a child variant and describe the change.",
+        "Suggest a variant and say in one line what changes. Leave parent_id out for the first of an idea.",
         _object(
+            optional=("parent_id",),
             idea_id=_ID,
             parent_id=_ID,
             slug={**_text(48), "pattern": f"^{VARIANT_SLUG.pattern}$"},
             title=_text(120),
-            change_summary=_text(2000),
+            change_summary=_text(BRIEF["change_summary"]),
         ),
     ),
     "research.finding.add": (
-        "Suggest a finding with run or variant evidence.",
+        "Suggest a finding with run or variant evidence. A phenomenon or problem seen before any "
+        "experiment needs none, but its body cites where it was seen, with research.cite.",
         _object(
+            optional=("evidence",),
             kind=_enum(*get_args(FindingKind.__value__)),
             title=_text(200),
             body=_text(20000),
@@ -116,9 +192,16 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
     "research.doc.draft": (
         "Draft a project document in Markdown for the research library: kind domain explains the "
         "field, a dataset or a method; kind manual describes how to do something here. Formulas "
-        "go between dollar signs; refer to archive entries by code, like [[F-01]]. State only "
-        "what you have read, and say where it comes from. At most 18000 characters.",
+        "go between dollar signs. State only what you have read. Cite each fact with research.cite "
+        "and put the mark it returns, such as [^s3], after the statement; [^推论:s3,s5] marks your "
+        "own inference and what it rests on. To mention an object without citing it write "
+        "[[F-01]], [[idea/variant]], [[run:ID]] or [[paper:ID#anchor]]. A draft with other marks, "
+        "such as 〔引〕, 【引】 or [^1], is refused. At most 18000 characters. To revise a saved "
+        "document give its code, such as D-02, in updates and hand in the whole new text: the "
+        "owner sees what changed and it becomes that document's next version.",
         _object(
+            optional=("updates",),
+            updates={"type": "string", "pattern": "^[DM]-[0-9]{2,4}$"},
             kind=_enum("domain", "manual"),
             name=_text(200),
             summary=_text(1000),
@@ -126,10 +209,15 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
         ),
     ),
     "research.finding.update": (
-        "Suggest an evidence-backed finding status.",
+        "Suggest a change to a finding: a status with the run or variant that supports it, or a "
+        "better title or body, given whole. Read it with research.read first.",
         _object(
+            optional=("status", "evidence", "kind", "title", "body"),
             finding_id=_ID,
             version=_VERSION,
+            kind=_enum(*get_args(FindingKind.__value__)),
+            title=_text(200),
+            body=_text(20000),
             status=_enum(*get_args(FindingStatus.__value__)),
             evidence=_EVIDENCE,
         ),
@@ -165,7 +253,10 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
         _object(run_id=_ID, reason=_text(1000)),
     ),
     "research.baseline.register": (
-        "Suggest a baseline. Cite reported values. For reproduced metrics supply a validation run or test evaluation.",
+        "Suggest a baseline, one call for each method. Numbers written down somewhere (paper, "
+        "document, log of an earlier evaluation) are source reported: put all their metrics in "
+        "metrics and in citation where they are written, such as [[D-03]] or the file. For "
+        "source reproduced supply a validation run or test evaluation of this project.",
         _object(
             optional=("run_id", "citation", "test_eval_id"),
             method=_text(120),
@@ -187,14 +278,29 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
         _object(variant_id=_ID, run_id=_ID, reason=_text(1000)),
     ),
     "research.board.design": (
-        "Suggest a board definition.",
-        _object(board_id=_ID, version=_VERSION, definition=_DATA),
+        "Suggest a board: a new one with name, or a change to one with its board_id and version. "
+        "research.read with the ref boards first: it shows how one is written and which metrics "
+        "there are. When a run has no metrics yet, load them from its log with the SDK first.",
+        _object(
+            optional=("board_id", "version", "name"),
+            board_id=_ID,
+            version=_VERSION,
+            name=_text(120),
+            definition=_DATA,
+        ),
     ),
     "research.snapshot.create": (
         "Suggest a snapshot specification.",
         _object(kind=_enum(*get_args(SnapshotKind.__value__)), spec=_DATA),
     ),
 }
+
+_CHANGES = {
+    "research.idea.update": {"title", "origin", "conclusion", "status", "tags"},
+    "research.variant.update": {"title", "change_summary", "result_summary", "status"},
+    "research.finding.update": {"status", "kind", "title", "body"},
+}
+"""What an update may change; it has to change something."""
 
 
 def _uuid(value: object) -> bool:
@@ -218,6 +324,9 @@ def _valid(name: str, args: JsonObject) -> bool:
                 return False
         if key in {"definition", "spec", "item_ids", "evidence", "metrics"} and not value:
             return False
+    if name == CITE:
+        # One source: an object by reference, or a file by its place.
+        return ("ref" in args) != ("path" in args) and not ("ref" in args and "device" in args)
     if name == REMIND:
         if ("at" in args) == ("after" in args):
             return False
@@ -238,6 +347,16 @@ def _valid(name: str, args: JsonObject) -> bool:
             and all(_uuid(i) for i in refs)
             and len(set(refs)) == len(refs)
             and len(str(args["note"]).encode()) <= 1800
+        )
+    if name in _CHANGES and not _CHANGES[name] & args.keys():
+        return False
+    if name == "research.finding.update" and "status" in args and "evidence" not in args:
+        return False
+    if name == "research.finding.add" and "evidence" not in args:
+        return args["kind"] in ("phenomenon", "problem") and bool(marks_in(str(args["body"])))
+    if name == "research.board.design":
+        return ("board_id" in args) == ("version" in args) and (
+            "board_id" in args or "name" in args
         )
     evidence = args.get("evidence")
     if isinstance(evidence, list):
@@ -308,8 +427,21 @@ def _tool(name: str, callback: ResearchCall) -> Tool:
     return Tool(name, description, deepcopy(schema), cast(ActionClass, category), handle)
 
 
-def build_research_tools(read: ResearchCall, propose: ResearchCall | None = None) -> list[Tool]:
+def _cite_tool(callback: ResearchCite) -> Tool:
+    description, schema = _SCHEMAS[CITE]
+
+    async def handle(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        return await callback(call, validate_research(call, CITE, args), dict(args))
+
+    return Tool(CITE, description, deepcopy(schema), "read", handle, timeout_s=90)
+
+
+def build_research_tools(
+    read: ResearchCall, propose: ResearchCall | None = None, cite: ResearchCite | None = None
+) -> list[Tool]:
     tools = [_tool(name, read) for name in sorted(RESEARCH_READS)]
     if propose is not None:
         tools.extend(_tool(name, propose) for name in RESEARCH_WRITES)
+    if cite is not None:
+        tools.append(_cite_tool(cite))
     return tools

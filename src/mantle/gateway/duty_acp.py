@@ -15,10 +15,17 @@ from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.learning.duties import DUTIES, validate_output
-from mantle.learning.visual_checker import CheckerUnavailable, InvalidVisual, check_frames
-from mantle.learning.visuals import check_visual
+from mantle.learning.visual_checker import (
+    CheckerUnavailable,
+    InvalidVisual,
+    check_frames,
+    worth_a_round,
+)
+from mantle.learning.visuals import HINTS, check_visual
+from mantle.review.opinions import check as check_opinions
 from mantle.runtime.duties import FallbackReason, UnavailableBeforeDispatch
-from mantle.runtime.duty_tools import DutyTools
+from mantle.runtime.duty_tools import SUBMIT_PLAN, SUBMIT_SECTION, DutyTools
+from mantle.runtime.paper_tools import paper_reading
 from mantle.runtime.permissions import ActionRequest, PermissionEngine, evaluate
 from mantle.runtime.protocol import DeviceOffline
 from mantle.runtime.tools import ToolError
@@ -29,13 +36,20 @@ from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.device_access_protocol import normal_path
 from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.duties import PostgresDutyStore
-from mantle.substrate.duties_protocol import DutyTask
+from mantle.substrate.duties_protocol import OPINION, DutyTask
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.learning_protocol import InvalidLearning
+from mantle.substrate.papers import PostgresPaperStore
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 from mantle.substrate.workspaces_protocol import bot_workspace_domains
 
 from .agent_quotas import plan_used_up
+from .learning_duties import LearningDuties
 from .routes.agents import Discovery
+
+WEB_FEATURE = "duty.web.v1"
+WEB_RUN_S = 1150.0
+_FENCED = re.compile(r"\s*```(?:json)?\s*\n(.*)\n\s*```\s*", re.S)
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,11 +90,21 @@ async def dispatch_duty_call(
         return CallResultPayload(
             ok=False,
             error=json.dumps(
-                {"issues": [asdict(issue) for issue in error.issues[:8]]}, ensure_ascii=False
+                {
+                    "issues": [asdict(issue) for issue in error.issues[:12]],
+                    # Its own ids, so a wrong reference is put right in one go.
+                    "ids": list(error.ids),
+                },
+                ensure_ascii=False,
             ),
         )
     except CheckerUnavailable:
         return CallResultPayload(ok=False, error="Visual checker unavailable")
+    except InvalidLearning as error:
+        # Only the place, never the text: the agent knows what it wrote there.
+        where = str(error)[:80]
+        hint = HINTS.get(where, "") if tool == "mantle.learning.visual.write" else ""
+        return CallResultPayload(ok=False, error=f"没有收下，请改好再交：{where}。{hint}")
     except (PermissionError, ValueError, LookupError, ToolError, OverflowError, RecursionError):
         return denied
 
@@ -144,7 +168,10 @@ async def run_acp(
     cwd = normal_path(path)
     if not may_launch(runtime, device, bot.home_device, bot.allowed_devices):
         raise PermissionError
-    fallback = runtime.get("fallback") == "native" and task.executor is None
+    spec = DUTIES.get(task.duty)
+    must_search = spec is not None and spec.web
+    # Nobody else can search the web for this one, so it waits for its device.
+    fallback = runtime.get("fallback") == "native" and task.executor is None and not must_search
     links: DeviceLinks | None = getattr(app.state, "device_links", None)
     if links is None:
         raise DeviceOffline
@@ -154,6 +181,17 @@ async def run_acp(
             raise DeviceOffline
     elif not {"acp", "invoke.v1", "call.v1", "duty.v1"}.issubset(features):
         raise DeviceOffline
+    elif must_search and WEB_FEATURE not in features:
+        # An older client would run it in the agent's folder, with its files in reach.
+        raise DeviceOffline
+    # Writing searches when its device can, and goes on with the given materials when it cannot.
+    web = must_search or (
+        spec is not None
+        and bool(spec.searches)
+        and task.input.get("web") is True
+        and features is not None
+        and WEB_FEATURE in features
+    )
     ids: IdSource = app.state.device_ids
     run_id = ids()
     duties = PostgresDutyStore(database)
@@ -163,8 +201,13 @@ async def run_acp(
     # The adapter and directory come exclusively from the owner's bot configuration.
     # The untrusted prompt cannot add arguments, resume a session or invoke other tools.
     action = ActionRequest(bot.id, run_id, "agent.elevate", task.scope_id or bot.scope_id, device)
+    # The owner names the bots of a council one by one and starts it, which answers the question a
+    # bot would otherwise have to ask (0018 §4). A refusal still holds.
+    chosen = task.duty == OPINION
+    # A learning plan is likewise started by hand for one named bot (0020 §3).
+    allowed = ("allow", "ask") if chosen or must_search else ("allow",)
     decision = await PermissionEngine(bots, events, clock).decide(ctx, action, version=bot.version)
-    if decision.result != "allow":
+    if decision.result not in allowed:
         raise PermissionError
     root = await access.use(ctx, device, "agent", cwd, bot.id, consume=False)
     if root is None:
@@ -177,8 +220,9 @@ async def run_acp(
             or current.version != bot.version
             or current.runtime != runtime
             or not may_launch(current.runtime, device, current.home_device, current.allowed_devices)
-            or evaluate(current, action, clock.now()).result != "allow"
-            or (await duties.assignments(ctx)).get(task.duty) != bot.id
+            or evaluate(current, action, clock.now()).result not in allowed
+            or not chosen
+            and (await duties.assignments(ctx)).get(task.duty) != bot.id
             or (
                 task.duty == "learning.rewrite"
                 and "block" in task.input
@@ -206,10 +250,13 @@ async def run_acp(
             raise PermissionError
 
     def validate(draft: JsonObject) -> None:
+        if chosen:
+            return check_opinions(task.input, draft)
+        if draft.get("found") and not web:
+            raise InvalidLearning("found")
         validate_output(task.duty, task.subject, task.input, draft)
 
-    spec = DUTIES.get(task.duty)
-    if spec is None:
+    if spec is None and not chosen:
         raise PermissionError
     if fallback:
         await verify()
@@ -236,7 +283,7 @@ async def run_acp(
                 raise DeviceOffline
             raise UnavailableBeforeDispatch(reason)
 
-    async def inspect_visual(draft: JsonObject) -> None:
+    async def inspect_visual(draft: JsonObject) -> list[JsonObject]:
         spec_data, about = draft.get("spec"), draft.get("explanation")
         if (
             task.duty != "learning.visual"
@@ -245,13 +292,36 @@ async def run_acp(
         ):
             raise PermissionError
         # This is the submit boundary. Device previews never call this checker.
-        await check_frames(*check_visual(spec_data, about))
+        issues = await check_frames(*check_visual(spec_data, about))
         await verify()
         if _active(app).get(run_id) is not turn:
             raise PermissionError
+        return worth_a_round(issues)
 
-    tools = DutyTools(ctx, bot, task.input, spec.tools, validate, inspect_visual=inspect_visual)
-    timeout = min(3600.0, (task.lease_until - clock.now()).total_seconds())
+    async def accept(draft: JsonObject) -> None:
+        learning = LearningDuties(database, clock, ids)
+        check = learning.resolve_plan if must_search else learning.resolve_section
+        await check(ctx, task.input, draft)
+        await verify()
+
+    offered = spec.tools if spec else ()
+    if web and spec and spec.searches:
+        prompt = f"{spec.searches}\n{prompt}"
+        # The usual tool has no place for new sources.
+        offered = tuple(name for name in offered if name != "learning.section.write")
+    tools = DutyTools(
+        ctx,
+        bot,
+        task.input,
+        offered,
+        validate,
+        inspect_visual=inspect_visual,
+        library=paper_reading(PostgresPaperStore(database, events)) if web else (),
+        submit=(SUBMIT_PLAN if must_search else SUBMIT_SECTION, accept) if web else None,
+    )
+    timeout = min(
+        3600.0 if not web else WEB_RUN_S, (task.lease_until - clock.now()).total_seconds()
+    )
     if timeout <= 0:
         raise PermissionError
     turns = _active(app)
@@ -273,6 +343,7 @@ async def run_acp(
                 "allowed_root": root,
                 "prompt": prompt,
                 "timeout_s": timeout,
+                **({"web": True} if web else {}),
                 **agent_choice(bot.runtime),
             },
             run_id=run_id,
@@ -306,10 +377,12 @@ async def run_acp(
     raw = result.data.get("text")
     if not isinstance(raw, str) or len(raw) > 131072:
         raise ValueError("Invalid duty response")
+    if fenced := _FENCED.fullmatch(raw):
+        raw = fenced[1]
     try:
         output = json.loads(raw)
     except (RecursionError, ValueError):
         raise ValueError("Invalid duty response") from None
-    if not isinstance(output, dict):
+    if not isinstance(output, dict) or (output.get("found") and not web):
         raise ValueError("Invalid duty response")
     return output

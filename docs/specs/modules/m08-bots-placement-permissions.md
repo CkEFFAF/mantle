@@ -46,6 +46,8 @@ HTTP：`/v1/bots`（列表、创建、修改、暂停）、`GET /v1/role-templat
 
 类别与“询问高风险”默认值见系统设计 §5.3 与技术设计“Action classes”表。预设：`ask_every_time`、`ask_for_risky`（默认）、`autopilot_within_limits`（需要 GPU 小时/日、费用/日、允许设备、安静时段四个限额）、`full_trust`（操作放权，什么都不问，见 [0011 §1.3](../0011-bot-model.md)）、`custom`。
 
+`web.read`（上网搜索和看公开网页）默认允许，`ask_every_time` 时询问；它只用于本地 Agent 的联网请求，判定见 [0020 §7](../0020-agent-led-learning.md)。
+
 只批准一次的写入，授权范围恰好是那个路径。设备端不允许写授权边界本身，所以服务端把该路径所在文件系统的顶层作为边界发给设备（`device_root`）；路径已在服务端匹配，设备仍检查自己的允许范围和符号链接。
 
 规则形式：`{class, scope?, device?, limit?: {unit, per, amount}, decision}`。判定：最具体的规则胜出（有 device 的胜过无 device 的；有 scope 的胜过无 scope 的；更深的 scope 胜过更浅的）；无规则时用预设默认值。叠加约束（任何一个都可以把结果收紧，不能放宽）：

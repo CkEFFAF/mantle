@@ -11,7 +11,9 @@ const PRESETS = { view: '只看状态', use: '可以运行任务', full: '完全
 const GRANTS = { pending_confirmation: '等你确认', active: '有效', rejected: '已拒绝', revoking: '正在收回', revoked: '已收回', expired: '已到期' };
 const PERMISSIONS = { 'device.view': '查看', 'files.read': '读文件', 'files.write': '写文件', exec: '运行命令', relay: '中继', 'device.manage': '管理' };
 const NOTES = { software: '软件位置', environment: '环境用法', storage: '数据与磁盘', network: '网络', issue: '已知问题', other: '其他' };
-const TABS = [['info', '概览'], ['files', '文件'], ['able', '能力'], ['notes', '档案'], ['folders', '目录'], ['share', '共享'], ['work', '活动']];
+const ADMIN = [['', '需要时问我'], ['allow', '以后都允许'], ['deny', '不允许']];
+const SUDO = 'echo "$(id -un) ALL=(ALL:ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/mantle && sudo chmod 440 /etc/sudoers.d/mantle';
+const TABS = [['info', '概览'], ['files', '文件'], ['able', '能力'], ['notes', '档案'], ['folders', '目录'], ['admin', '管理员'], ['share', '共享'], ['work', '活动']];
 
 export const volume = bytes => bytes >= 2 ** 30 ? (bytes / 2 ** 30).toFixed(1) + ' GB' : bytes >= 2 ** 20 ? Math.round(bytes / 2 ** 20) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
 export const duration = (from, to) => {
@@ -275,6 +277,24 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
             <div class="amrow">${select('允许做什么', 'op', Object.entries(OPS))}${select('哪个 Bot', 'bot', [['', '所有 Bot'], ...who.map(b => [b.id, b.name])])}</div>
             <div><button class="btn primary sm2">添加</button></div></form>`;
       },
+      // Which bots may be administrator here. It is kept in each bot's own permissions.
+      async admin() {
+        const [rows, info, seen] = await Promise.all([API.get('/v1/bots'), API.post(path + '/invoke', { op: 'system.info', args: {}, timeout_s: 20 }).catch(() => null),
+          API.get(path + '/inventory').catch(() => null)]);
+        const held = info?.data?.admin || seen?.data?.system?.admin;
+        const say = { root: ['客户端以 root 身份运行', '所有 Bot 在这台设备上的命令都已经是管理员权限，这里关不掉。想由你来控制，请改用普通账号运行客户端。'],
+          sudo: ['可以使用管理员权限', '选「需要时问我」的 Bot 用到时会弹出请求，你点了才执行。命令里自己写 sudo 不会生效。'],
+          none: ['这台设备还没有开通', '在设备上用运行客户端的账号执行一次下面的命令，再回来点「重新检查」。它让这个账号不输密码就能用 sudo。'],
+          unsupported: ['这种系统暂不支持', '目前只支持 Linux 设备。'] }[held] || ['还不知道能不能用', row.status === 'online' ? '请先在「概览」里更新客户端。' : '设备不在线，连上后再看。'];
+        const right = b => (b.permission_mode?.rules || []).find(r => r.class === 'device.admin' && r.device === row.id && r.scope == null)?.decision.replace('ask', '') || '';
+        const usable = rows.filter(b => right(b) || !(b.allowed_devices || []).length || b.allowed_devices.includes(row.id) || b.home_device === row.id)
+          .sort((a, b) => !!right(b) - !!right(a) || a.name.localeCompare(b.name, 'zh-CN'));
+        return `<h4>${say[0]}</h4>${none(say[1])}` +
+          (held === 'none' ? `<div class="amcode"><code data-once>${esc(SUDO)}</code><div class="amrow"><button type="button" class="btn sm2" data-copy>复制命令</button><button type="button" class="btn sm2" data-admin-again>重新检查</button></div></div>` : '') +
+          (held === 'root' || held === 'unsupported' ? '' : '<h4>哪些 Bot 可以用</h4>' + list(usable.map(b => `<li><i class="amico">${ic('user', 16)}</i><div>${esc(b.name)}</div>
+            <select class="field" style="width:auto" data-admin-bot="${esc(b.id)}" aria-label="${esc(b.name)} 的管理员权限">${ADMIN.map(([v, t]) => `<option value="${v}" ${v === right(b) ? 'selected' : ''}>${t}</option>`).join('')}</select></li>`), '没有能使用这台设备的 Bot。') +
+            none('允许后，这个 Bot 能以 root 身份运行任何命令，包括删除系统文件和重启服务。它读到的网页或文件里的恶意内容也可能误导它，所以只给需要的 Bot。「操作放权」不包含这一项。'));
+      },
       async share() {
         const grants = await API.get(path + '/grants');
         const box = once; once = '';
@@ -295,6 +315,18 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
     const ui = open(row.name, anchor, mine ? TABS : TABS.filter(([key]) => key === 'info' || key === 'able'), (_, key) => views[key]());
     ui.body.addEventListener('change', async e => {
       if (ui.tab === 'files') return void await (await files).change(e);
+      if (e.target.matches('[data-admin-bot]')) {
+        const bot = '/v1/bots/' + e.target.dataset.adminBot, decision = e.target.value;
+        const done = await ui.act(async () => {
+          const now = await API.get(bot), mode = now.permission_mode || { preset: 'ask_for_risky' };
+          const rules = (mode.rules || []).filter(r => r.class !== 'device.admin' || r.device !== row.id || r.scope != null);
+          if (decision) rules.push({ class: 'device.admin', device: row.id, decision });
+          return API.patch(bot, { version: now.version, permission_mode: { ...mode, rules } });
+        }, { 409: '这个 Bot 刚被改过，请再选一次。' });
+        if (done) toast(decision === 'allow' ? '已允许' : decision ? '不再允许' : '用到时会先问你');
+        if (ui.alive() && ui.tab === 'admin') void ui.load();
+        return;
+      }
       if (!e.target.matches('[data-client-auto]')) return;
       const auto = e.target.checked;
       const done = await ui.act(() => API.patch(path + '/client', { auto }), { 409: '设备不在线，连上后再试。', 503: '设备没有回答，稍后再试。' });
@@ -337,6 +369,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
       if (ui.tab === 'files') { if (b.type === 'button') await (await files).click(b); return }
       const d = b.dataset, reload = done => { if (done !== undefined && ui.alive()) void ui.load() };
       if ('copy' in d) return copy(ui);
+      if ('adminAgain' in d) return void ui.load();
       if (d.copyText) return void await navigator.clipboard.writeText(d.copyText).then(() => toast('已复制'), () => toast('复制失败，请手动选中'));
       const way = ways.find(w => w.link.id === (d.relink || d.unlink));
       if (way && d.relink) { b.disabled = true; await reconnect(way); if (b.isConnected) b.disabled = false; return }

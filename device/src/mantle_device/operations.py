@@ -13,19 +13,22 @@ import os
 import platform
 import re
 import socket
+import subprocess
 import sys
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import UUID
 
-from . import direct, files, guest, jobs, proxy, proxy_socket, relay, remote, sdk, status
+from . import admin, direct, files, guest, jobs, proxy, proxy_socket, relay, remote, sdk, status
 from .acp import AgentError, agent_settings, available_agents, run_agent
 from .agent_models import read_models
 from .agents import catalog, patch, sandbox
+from .background import Background
 from .brief import BriefUnavailable
 from .connector_stdio import StdioServers
 from .errors import OperationError as OperationError
@@ -101,6 +104,7 @@ class Operations:
     sockets: proxy_socket.Sockets = field(init=False)
     _proxy: proxy.LocalProxy = field(init=False)
     remotes: remote.Remotes = field(init=False)
+    background: Background = field(init=False)
 
     def __post_init__(self) -> None:
         self._files = files.DeviceFiles(self.directory)
@@ -109,6 +113,7 @@ class Operations:
         self.sockets = proxy_socket.Sockets(self.directory)
         self._proxy = proxy.LocalProxy(self.directory)
         self.remotes = remote.Remotes(self.directory)
+        self.background = Background(self.directory)
 
     def features(self) -> tuple[str, ...]:
         return advertised_features(self.local_model)
@@ -195,6 +200,8 @@ class Operations:
             return await self._direct.run(op, args, emit)
         if op.startswith("guest."):
             return await self._guests.run(op, args)
+        if op.startswith("background."):
+            return await self.background.run(op, args)
         if op.startswith("relay."):
             return await self.relays.run(op, args)
         if op.startswith("remote."):
@@ -255,6 +262,7 @@ class Operations:
             "home": os.path.realpath(Path.home()),
             "file_service": "files.v2",
             "agents": available_agents(self.directory),
+            "admin": await asyncio.to_thread(admin.held, fresh=True),
         }
 
     async def agent(self, args: dict[str, Any], emit: Emit, call: ToolCall | None = None) -> object:
@@ -292,6 +300,9 @@ class Operations:
                 "duty",
                 "expected_tier",
                 "timeout_s",
+                "web",
+                "model",
+                "effort",
             }:
                 raise OperationError("forbidden", "A duty must use a fresh session")
 
@@ -361,8 +372,13 @@ class Operations:
                 )
             result["delivery"] = await workspace.finish()
             return result
+        web = duty and args.get("web") is True
         try:
             async with AsyncExitStack() as stack:
+                if web:
+                    # What the agent reads on the web must not reach the owner's files (0020 §3).
+                    empty = TemporaryDirectory(prefix="mantle-web-", ignore_cleanup_errors=True)
+                    cwd = Path(stack.enter_context(empty))
                 servers: list[dict[str, object]] = []
                 if mcp and call is not None:
                     relay = await stack.enter_async_context(ToolRelay(call))
@@ -386,10 +402,12 @@ class Operations:
                     via_file=not mcp,
                     ask=None if duty else ask,
                     duty=duty,
+                    web=web,
                     model=_choice(args.get("model")),
                     effort=_choice(args.get("effort")),
                     # A patch run works in a throwaway copy and delivers its own diff.
                     track=workspace is None,
+                    admin=args.get("admin") is True and not duty,
                 )
                 if duty:
                     return {"text": reply.get("text"), "stop_reason": reply.get("stop_reason")}
@@ -439,20 +457,36 @@ class Operations:
         argv = args.get("argv")
         command = args.get("command")
         env = {**os.environ, **{str(k): str(v) for k, v in (args.get("env") or {}).items()}}
-        if isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv):
+        root = args.get("admin") is True
+        rights = await asyncio.to_thread(admin.held, fresh=root)
+        if root and rights not in ("root", "sudo"):
+            raise OperationError(
+                "forbidden", "This device's account cannot become administrator without a password"
+            )
+        if not (isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv)):
+            argv = None
+            if (root or rights == "sudo") and isinstance(command, str) and command.strip():
+                argv = ["/bin/sh", "-c", command]
+        if argv and root:
+            argv = admin.as_root(argv)
+        elif argv:
+            argv = admin.without(argv)
+        elif not (isinstance(command, str) and command.strip()):
+            raise OperationError("validation_failed", "Give argv (a list) or a command")
+        if args.get("background") is True:
+            return await self.background.start(args.get("job_id"), argv or str(command), cwd, env)
+        if argv:
             process = await asyncio.create_subprocess_exec(
                 *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 start_new_session=sys.platform != "win32", creationflags=NO_WINDOW,
             )  # fmt: skip
-        elif isinstance(command, str) and command.strip():
+        else:
             process = await asyncio.create_subprocess_shell(
-                command, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
+                str(command), cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 start_new_session=sys.platform != "win32", creationflags=NO_WINDOW,
             )  # fmt: skip
-        else:
-            raise OperationError("validation_failed", "Give argv (a list) or a command")
         return await stream_process(process, emit, timeout)
 
 
@@ -545,3 +579,7 @@ async def _stop(process: asyncio.subprocess.Process) -> None:
             process.kill()
     except ProcessLookupError:
         pass
+    except PermissionError:
+        pass
+    with suppress(OSError, subprocess.SubprocessError):
+        await asyncio.to_thread(admin.stop_rest, process.pid)

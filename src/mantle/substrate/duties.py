@@ -1,6 +1,7 @@
 """Tenant-owned bot assignments and lease-fenced conversation-free tasks (0072)."""
 
 import json
+from collections.abc import Collection
 from datetime import datetime
 from typing import cast
 from uuid import UUID
@@ -16,7 +17,10 @@ from .duties_protocol import (
     DIAGNOSIS_COOLDOWN,
     DIAGNOSIS_WINDOW,
     DUTY_RUN,
+    PLAN,
+    REDOES,
     REMIND,
+    REWRITE,
     DutyConflict,
     DutyNotFound,
     DutyResult,
@@ -33,11 +37,13 @@ from .duties_protocol import (
     reviewed,
     verify_lease,
 )
+from .inbox_delivery import schedule_notice
 from .jobs import PostgresJobQueue
-from .jobs_protocol import JobDraft
+from .jobs_protocol import JobDraft, Lane
 from .protocol import UnitOfWork
 from .registry import tenant_query
 from .research_changes import ResearchChanges
+from .review_returns import arrived
 
 _INSERT = """
     INSERT INTO public.bot_duties(owner_kind,owner_id,duty,bot_id,updated_at)
@@ -58,11 +64,40 @@ _CREATE = """
 """
 _ROWS = """
     SELECT id,bot_id,duty,subject,input,created_at,scope_id,status,output,duty_lease_id,
-           duty_lease_until,duty_feedback,duty_attempt,description, progress->'duty_executor' AS executor
+           duty_lease_until,duty_feedback,duty_attempt,description, progress->'duty_executor' AS executor,
+           updated_at
     FROM public.tasks WHERE owner_id=$1 AND kind='duty'
 """
 _GET = _ROWS + " AND id=$2"
 _LOCK = _GET + " FOR NO KEY UPDATE"
+_LATEST = _ROWS + " AND duty=$2 AND subject=$3::jsonb ORDER BY created_at DESC, id DESC LIMIT 1"
+_RECENT = _ROWS + " AND duty=$2 ORDER BY created_at DESC, id DESC LIMIT $3"
+_MADE = _ROWS + " AND duty=$2 AND output->>'draft_id'=$3 ORDER BY created_at DESC, id DESC LIMIT 1"
+_ABOUT = (
+    _ROWS
+    + """
+    AND duty LIKE 'learning.%'
+    AND (subject->>'section_id'=ANY($2::text[]) OR subject->>'chapter_id'=ANY($2::text[])
+        OR subject->>'space_id'=ANY($2::text[]) OR input->'request'->>'chapter_id'=ANY($2::text[]))
+    ORDER BY created_at DESC, id DESC LIMIT $3
+"""
+)
+_STOP = """
+    UPDATE public.tasks SET status='cancelled',duty_lease_id=NULL,duty_lease_until=NULL,
+        waiting_on=NULL,waiting_reason=NULL,version=version+1,transition_version=version+1,
+        updated_at=$3
+    WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND kind='duty'
+      AND status IN ('queued','running','waiting') RETURNING id
+"""
+_DISMISS = """
+    UPDATE public.tasks SET status=CASE WHEN status='done' THEN status ELSE 'cancelled' END,
+        duty_lease_id=NULL,duty_lease_until=NULL,waiting_on=NULL,waiting_reason=NULL,
+        duty_feedback=CASE WHEN status='done' THEN coalesce(duty_feedback,$3::jsonb) END,
+        version=version+1,transition_version=version+1,updated_at=$4
+    WHERE owner_id=$1 AND id=$2 AND kind='duty'
+      AND (status IN ('queued','running','waiting','failed')
+        OR status='done' AND duty_feedback IS NULL)
+"""
 _DIAGNOSES = (
     _ROWS
     + """
@@ -103,6 +138,14 @@ def _json(value: object) -> JsonObject:
     return cast(JsonObject, json.loads(value) if isinstance(value, str) else value)
 
 
+def made_of(task: DutyTask) -> UUID | None:
+    """The content a finished duty changed or made. A rewrite only suggests, for the same section."""
+    if task.status != "done" or task.output is None:
+        return None
+    key = task.subject.get("section_id") if task.duty == REWRITE else task.output.get("draft_id")
+    return UUID(str(key)) if key else None
+
+
 async def _read(
     conn: Connection, ctx: TenantContext, task_id: UUID, *, lock: bool = False
 ) -> DutyTask:
@@ -129,6 +172,7 @@ def _task(row: asyncpg.Record) -> DutyTask:
         attempt=row["duty_attempt"],
         description=row["description"],
         executor=_json(row["executor"]) if row["executor"] is not None else None,
+        changed_at=row["updated_at"],
     )
 
 
@@ -174,7 +218,13 @@ async def _reserve(
 
 
 async def _enqueue_task(
-    database: Database, ctx: TenantContext, unit: DatabaseUnitOfWork, task: DutyTask
+    database: Database,
+    ctx: TenantContext,
+    unit: DatabaseUnitOfWork,
+    task: DutyTask,
+    *,
+    kind: str = DUTY_RUN,
+    lane: Lane = "background",
 ) -> None:
     conn = unit.connection_for(database, ctx)
     try:
@@ -196,10 +246,10 @@ async def _enqueue_task(
         raise DutyConflict from None
     await PostgresJobQueue(database).enqueue(
         JobDraft(
-            "background",
-            DUTY_RUN,
+            lane,
+            kind,
             task.created_at,
-            f"duty.run:{task.id}",
+            f"{kind}:{task.id}",
             ctx.user_id,
             {"task_id": str(task.id)},
         ),
@@ -218,9 +268,11 @@ class PostgresDutyStore(ResearchChanges):
         now: datetime,
         *,
         only_if_empty: bool = False,
+        work: UnitOfWork | None = None,
     ) -> None:
         check_duty(duty)
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._db, ctx)
             if bot_id is not None:
                 found = await conn.fetchval(
                     "SELECT id FROM public.bots WHERE owner_id=$1 AND id=$2 FOR KEY SHARE",
@@ -260,9 +312,11 @@ class PostgresDutyStore(ResearchChanges):
         return {r["duty"]: r["bot_id"] for r in rows}
 
     @tenant_query
-    async def create(self, ctx: TenantContext, task: DutyTask) -> DutyTask:
+    async def create(
+        self, ctx: TenantContext, task: DutyTask, *, work: UnitOfWork | None = None
+    ) -> DutyTask:
         check_new(task)
-        async with self._db.unit_of_work(ctx) as unit:
+        async with self._db.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._db, ctx)
             if await conn.fetchval(_BINDING, ctx.user_id, task.duty) != task.bot_id:
                 raise DutyNotFound
@@ -304,6 +358,45 @@ class PostgresDutyStore(ResearchChanges):
     @tenant_query
     async def get(self, ctx: TenantContext, task_id: UUID) -> DutyTask:
         async with self._db.tenant_transaction(ctx) as conn:
+            return await _read(conn, ctx, task_id)
+
+    @tenant_query
+    async def recent(self, ctx: TenantContext, duty: str, *, limit: int = 50) -> list[DutyTask]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_RECENT, ctx.user_id, duty, max(1, min(limit, 200)))
+        return [_task(row) for row in rows]
+
+    @tenant_query
+    async def made(self, ctx: TenantContext, duty: str, draft_id: UUID) -> DutyTask | None:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_MADE, ctx.user_id, duty, str(draft_id))
+        return None if row is None else _task(row)
+
+    @tenant_query
+    async def latest(self, ctx: TenantContext, duty: str, subject: JsonObject) -> DutyTask | None:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_LATEST, ctx.user_id, duty, subject)
+        return None if row is None else _task(row)
+
+    @tenant_query
+    async def about(
+        self, ctx: TenantContext, targets: Collection[UUID], *, limit: int = 200
+    ) -> list[DutyTask]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(
+                _ABOUT, ctx.user_id, [str(t) for t in targets], max(1, min(limit, 500))
+            )
+        return [_task(row) for row in rows]
+
+    @tenant_query
+    async def cancel(self, ctx: TenantContext, task_ids: Collection[UUID], now: datetime) -> int:
+        async with self._db.tenant_transaction(ctx) as conn:
+            return len(await conn.fetch(_STOP, ctx.user_id, [*task_ids], now))
+
+    @tenant_query
+    async def dismiss(self, ctx: TenantContext, task_id: UUID, now: datetime) -> DutyTask:
+        async with self._db.tenant_transaction(ctx) as conn:
+            await conn.execute(_DISMISS, ctx.user_id, task_id, {"decision": "reject"}, now)
             return await _read(conn, ctx, task_id)
 
     @tenant_query
@@ -365,6 +458,10 @@ class PostgresDutyStore(ResearchChanges):
                     "research.reminder.changed",
                     UUID(str(task.subject["reminder_id"])),
                 )
+            if task.duty in REDOES and status in ("done", "failed"):
+                await arrived(self._db, unit, task_id, made_of(saved), now)
+            if task.duty == PLAN and status in ("done", "failed"):
+                await schedule_notice(self._db, unit, now, "plan", task_id)
             return saved
 
     @tenant_query

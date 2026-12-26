@@ -38,7 +38,7 @@ const tag = createHash('sha256').update(code).digest('hex').slice(0,12)
 const html = start
   .replace("script-src 'unsafe-inline'", "script-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'")
   .replace('media-src blob: data: https:', "media-src 'none'")
-  .replace('</style>','main{padding:0;margin:0 auto}body{background:transparent;overflow-wrap:anywhere}#wrap{min-width:0}.bfctl,.figtools{flex-wrap:wrap}.panel svg{max-width:100%;height:auto}</style>')
+  .replace('</style>','main{padding:0;margin:0 auto}body{background:transparent;overflow-wrap:anywhere}#wrap{min-width:0}@media(max-width:400px){#wrap{min-width:460px}}body.full{background:var(--bg)}body.full .bfcap{font-size:18px}body.full main{max-width:min(1240px,calc((100vh - 230px)*1.78));padding:20px 16px}.bfctl,.figtools{flex-wrap:wrap}.panel svg{max-width:100%;height:auto}</style>')
   + '<script src="./visual-player.js?v='+tag+'"></script>'+end
 if (html.includes("script-src 'unsafe-inline'") || html.includes('<script>')) throw Error('Unsafe player template')
 writeFileSync(new URL('./dist/visual-player.html',import.meta.url),html)

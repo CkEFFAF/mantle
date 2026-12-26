@@ -3,7 +3,7 @@ const transports={email:'电子邮件',web_push:'浏览器推送',telegram:'Tele
 const priorities={normal:'普通',high:'高',urgent:'紧急'};
 const events={'task.done':'任务完成','task.failed':'任务失败','task.waiting':'任务等你处理','message.question':'Bot 提问',
   'approval.requested':'审批请求','memory.question':'记忆冲突','workflow.notice':'工作流通知','research.notice':'科研规则',
-  'learning.exam.due':'练习测验','trigger.disabled':'触发器停用','connector.tools_changed':'外部工具变化','digest.ready':'每日摘要'};
+  'learning.exam.due':'练习测验','review.done':'审议院审完','review.redone':'退回的内容改好了','review.redo_failed':'退回的内容没有改成','learning.plan.ready':'学习方案有结果','trigger.disabled':'触发器停用','connector.tools_changed':'外部工具变化','digest.ready':'每日摘要'};
 const senders={email:'inbox',web_push:'bell',telegram:'send',qq:'chat',webhook:'plug'};
 const endpoint='/v1/notification-channels',preferences='/v1/notification-settings';
 const validId=s=>typeof s==='string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(s);

@@ -36,13 +36,16 @@ const messages = { [group]: [
 ] }
 const draft = (n, name) => ({ id: id(n), scope_id: spaces[0].hub_id, bot_id: bots[1].id, run_id: id(400), tool: 'research.doc.draft', created_at: at(20), status: 'pending', version: 1, decided_at: null,
   proposal: { kind: 'domain', name, summary: '类别、谓词与划分的统计 <img src=x>', text: '# ' + name + '\n\n设备上没有 /SSG。\n\n<img src=x onerror=alert(1)>\n\n' + '每类样本数见下表。\n\n'.repeat(40) } })
-const drafts = [], work = {}
+const drafts = [], work = {}, reads = []
+const library = { [id(801)]: { name: '方案 <v2>.md', type: 'text/plain', body: Buffer.from('# 方案\n\n**正文**') },
+  [id(802)]: { name: '截图.png', type: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64') } }
+let away = 0, lost = false, ending = 'cancelled'
 let invites = [{ id: id(90), title: '周末读书', host_name: 'carol', invitee_name: 'alice', created_at: at(0), expires_at: '2027-01-01T00:00:00Z', max_uses: 1, uses: 0, code: null }]
 const fixtures = { '/v1/auth/session': { user_id: me, csrf_token: 'fixture' }, '/v1/me': { username: 'alice' }, '/v1/bots': bots, '/v1/notifications': { items: [] },
   '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/scopes': { items: [], next_cursor: null }, '/v1/conversations': chats,
   '/v1/role-templates': [{ id: 'research', name: '研究员', instructions: '' }] }
 const origin = 'https://mantle.invalid'
-const files = new Map([['/', 'index.html'], ['/studio/boot.js', 'boot.js'], ['/studio/app.js', 'app.js'], ['/studio/app.css', 'app.css'], ['/studio/library-view.js', 'library-view.js'], ['/studio/library-view.css', 'library-view.css'], ['/studio/chat-activity.js', 'chat-activity.js'], ['/studio/desk-windows.js', 'desk-windows.js'], ['/studio/papers.js', 'papers.js'], ['/studio/papers.css', 'papers.css']])
+const files = new Map([['/', 'index.html'], ['/studio/boot.js', 'boot.js'], ['/studio/app.js', 'app.js'], ['/studio/app.css', 'app.css'], ['/studio/library-view.js', 'library-view.js'], ['/studio/library-view.css', 'library-view.css'], ['/studio/chat-activity.js', 'chat-activity.js'], ['/studio/desk-windows.js', 'desk-windows.js'], ['/studio/chat-files.js', 'chat-files.js'], ['/studio/files-panel.js', 'files-panel.js'], ['/studio/files-panel.css', 'files-panel.css'], ['/studio/papers.js', 'papers.js'], ['/studio/papers.css', 'papers.css']])
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
 const shots = process.env.SHOTS
 if (shots) mkdirSync(shots, { recursive: true })
@@ -67,10 +70,20 @@ try {
     const reply = (json, status = 200) => route.fulfill({ json, status })
     if (path === '/v1/workspaces/bootstrap' || path === '/v1/workspaces') return reply(spaces)
     const [, , kind, key, part, sub] = path.split('/')
+    if (part === 'work' && lost) return route.fulfill({ status: 503 })
+    if (path === '/v1/tasks/' + id(610)) return reply({ id: id(610), status: ending })
     if (kind === 'conversations' && key && verb === 'GET') return reply(part === 'members' ? members[key] : part === 'messages' ? (url.searchParams.get('before') ? [] : messages[key] || []) : part === 'work' ? work[key] || [] : part ? [] : chats.find(c => c.id === key))
     if (path === '/v1/conversation-invitations') return reply(invites)
     if (path === '/v1/research/candidates') return reply(drafts.filter(d => d.scope_id === url.searchParams.get('scope') && d.status === 'pending').map(({ proposal, ...d }) => d))
+    if (path.endsWith(id(401)) && verb === 'GET' && away && away--) return route.fulfill({ status: 502 })
     if (path.startsWith('/v1/research/candidates/') && verb === 'GET') return reply(drafts.find(d => path.endsWith(d.id)))
+    if (kind === 'library' && verb === 'GET') {
+      const f = library[key]
+      if (!f) return reply({ error: { code: 'not_found' } }, 404)
+      if (part === 'versions') return reply({ items: [{ id: id(900), size: f.body.length, created_at: at(1) }], next_cursor: null })
+      if (part === 'content') { reads.push(path + url.search); return route.fulfill({ body: f.body, contentType: f.type }) }
+      return reply({ id: key, name: f.name, current_version_id: id(900), updated_at: at(1) })
+    }
     if (verb === 'GET') return reply(fixtures[path] ?? [])
     const body = request.postDataJSON()
     writes.push({ verb, path, body })
@@ -80,6 +93,7 @@ try {
       draft.status = path.endsWith('/apply') ? 'accepted' : 'rejected'
       return reply(path.endsWith('/apply') ? { candidate: draft, applied: { doc_id: id(500), code: 'D-07' } } : draft)
     }
+    if (kind === 'messages' && verb === 'PATCH') { const m = messages[group].find(m => m.id === key); Object.assign(m, { content: body.content, edited_at: at(30) }); return reply(m) }
     if (kind === 'runs') { work[group] = []; return route.fulfill({ status: 202 }) }
     if (kind === 'messages' && part === 'choose') { const block = messages[group].find(m => m.id === key).content[0]; block.answered = body.option_id }
     if (kind === 'conversations' && part === 'messages') { const made = say(next++, 'user', me, body.content, { reply_to: body.reply_to ?? null }); (messages[key] ||= []).push(made); return reply(made, 201) }
@@ -193,8 +207,12 @@ try {
   assert.match(await tray.innerText(), /等你审阅[\s\S]*1 \/ 2[\s\S]*写作助手 写好了一份领域文档草稿/)
   if (await tray.getByText('谓词表').count()) await tray.getByRole('button', { name: '下一项' }).click()
   if (shots) await asst.screenshot({ path: shots + '/draft-tray.png' })
+  // The server restarts just then: the window waits for it and then shows the text by itself.
+  away = 1
   await tray.getByRole('button', { name: '看全文' }).click()
   const reader = page.getByRole('dialog', { name: '文档草稿' })
+  await reader.getByText('暂时连不上，正在重新连接…').waitFor()
+  assert.equal(await reader.getByText('草稿没有读到').count(), 0)
   await reader.getByText('设备上没有 /SSG。').waitFor()
   assert.equal(await reader.locator('img').count(), 0)
   await reader.getByRole('button', { name: '退回修改' }).click()
@@ -220,12 +238,54 @@ try {
   // Work under way: who does what, whether it read my words, something separate, and stop.
   {
     const strip = page.locator('#askWork'), box = page.locator('#ask')
-    const running = (unread = []) => [{ task_id: id(610), bot_id: bots[1].id, title: '写周报 <img src=x>', status: 'running', waiting_on: null, run_id: id(611), unread }]
+    const running = (unread = []) => [{ task_id: id(610), bot_id: bots[1].id, title: '写周报 <img src=x>', status: 'running', waiting_on: null, run_id: id(611), started_at: new Date(Date.now() - 252e3).toISOString(), unread }]
     const look = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
     assert.equal(await strip.count(), 0)
     work[group] = running(); await look()
     await strip.waitFor()
     assert.match(await strip.innerText(), /写作助手 正在做 写周报 <img src=x>/)
+    // It turns and counts, in the strip and at the end of what is being written.
+    messages[group].push({ ...say(39, 'bot', bots[1].id, [{ type: 'text', text: '先看数据' }], { task_id: id(610) }), status: 'streaming' }); await look()
+    const busy = asst.locator('.cvbusy')
+    await busy.waitFor()
+    for (const at of [strip, busy]) {
+      assert.ok(await at.locator('.spin').isVisible())
+      const first = await at.locator('time').innerText()
+      assert.match(first, /^4 分 \d+ 秒$/)
+      await page.waitForFunction(([css, was]) => document.querySelector(css + ' time').textContent !== was, [at === strip ? '#askWork' : '.cvbusy', first])
+    }
+    // How far it is: before a report it says there is none; then the step, what is being done, when it will be done, and every step on demand.
+    await strip.getByText('还没有汇报进度').waitFor({ state: 'detached' })
+    const report = (left, states, now = null) => ({ percent: 33, now, next: null, due: new Date(Date.now() + left * 6e4 - 5e3).toISOString(), at: new Date().toISOString(), steps: ['读数据', '改正文 <img src=x>', '核对引用'].map((title, i) => ({ title, state: states[i] })) })
+    work[group] = [{ ...running()[0], report: report(12, ['done', 'doing', 'todo'], '改正文 <img src=x>') }]; await look()
+    await strip.getByText('第 2/3 步 · 改正文 <img src=x>').waitFor()
+    assert.equal(await strip.locator('[data-due]').innerText(), '约 12 分钟后完成')
+    assert.deepEqual(await strip.locator('.farb i').evaluateAll(all => all.map(i => i.className)), ['s-done', 's-doing', 's-todo'])
+    assert.ok(await strip.locator('.farb i').evaluateAll(all => all.every(i => i.offsetHeight === 5)))
+    assert.equal(await strip.locator('[role=progressbar]').getAttribute('aria-valuenow'), '33')
+    await strip.getByRole('button', { name: '看全部步骤' }).press('Enter')
+    await strip.locator('.fars li').nth(2).waitFor()
+    assert.deepEqual(await strip.locator('.fars li').allInnerTexts(), ['读数据', '改正文 <img src=x>', '核对引用'])
+    assert.equal(await strip.locator('img').count(), 0)
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.workSteps), id(610))
+    if (shots) await page.locator('#asst').screenshot({ path: shots + '/progress.png' })
+    // Late is said, and so is a long silence. An estimate from before the last pause is not shown.
+    work[group] = [{ ...running()[0], report: report(-7, ['done', 'done', 'doing']) }]; await look()
+    await strip.getByText('比预计晚了 7 分钟').waitFor()
+    await strip.getByRole('button', { name: '收起步骤' }).click(); assert.equal(await strip.locator('.fars').count(), 0)
+    const old = new Date(Date.now() - 23 * 6e4 - 5e3).toISOString()
+    work[group] = [{ ...running()[0], started_at: old, report: { ...report(9, ['done', 'doing', 'todo']), at: old } }]; await look()
+    await strip.getByText('23 分钟没有新的进度').waitFor()
+    work[group] = [{ ...running()[0], report: { ...report(9, ['done', 'doing', 'todo']), at: old } }]; await look()
+    await strip.locator('[data-due]').waitFor({ state: 'detached' })
+    work[group] = [{ ...running()[0], started_at: old }]; await look()
+    await strip.getByText('还没有汇报进度').waitFor()
+    work[group] = running(); await look(); await strip.getByText('还没有汇报进度').waitFor({ state: 'detached' })
+    if (shots) await page.locator('#asst').screenshot({ path: shots + '/busy.png' })
+    // Without an answer from the server it does not pretend to know.
+    lost = true; await strip.getByText('暂时连不上，状态可能不是最新的').waitFor()
+    lost = false; await strip.getByText('暂时连不上').waitFor({ state: 'detached' })
+    messages[group].pop(); await look(); await busy.waitFor({ state: 'detached' })
     await box.fill('只写三点'); await box.press('Enter')
     await page.getByText('只写三点', { exact: true }).waitFor()
     const mine = messages[group].at(-1)
@@ -244,8 +304,16 @@ try {
     assert.equal(writes.at(-1).body.new_topic, true)
     assert.equal(await strip.locator('[data-work-apart]').getAttribute('aria-pressed'), 'false')
     await strip.getByText('停止').click()
-    await strip.waitFor({ state: 'hidden' })
+    // How it ended stays until it is closed, or something else is said.
+    await strip.getByText(/^写作助手 已停止，用时 4 分 \d+ 秒/).waitFor()
+    assert.equal(await strip.locator('.spin').count(), 0)
     assert.equal(writes.at(-1).path, `/v1/runs/${id(611)}/interrupt`)
+    if (shots) await page.locator('#asst').screenshot({ path: shots + '/ended.png' })
+    await strip.getByLabel('知道了').click()
+    await strip.waitFor({ state: 'hidden' })
+    work[group] = running(); await look(); await strip.locator('.spin').waitFor()
+    ending = 'done'; work[group] = []; await strip.getByText(/^写作助手 做完了，用时/).waitFor()
+    await strip.getByLabel('知道了').click(); await strip.waitFor({ state: 'hidden' })
     messages[group].splice(-2); await look()
   }
   // A bot's own question: whole in the chat, its answers over the composer, one tap or my own words.
@@ -303,8 +371,99 @@ try {
   await (await chooser).setFiles({ name: '数据.csv', mimeType: 'text/csv', buffer: Buffer.from('a,b\n1,2') })
   await page.locator('#askExtras').getByText('数据.csv').waitFor()
   await ask.press('Enter')
-  await asst.locator('.mine details').waitFor()
+  // A file is a card. It opens in a window here, with nothing fetched or downloaded; downloading is a button of its own.
+  const sentCard = asst.locator('.mine .cvfc', { hasText: '数据.csv' })
+  await sentCard.locator('.cvfn small', { hasText: 'CSV · 7 B' }).waitFor()
+  await sentCard.locator('button').click()
+  const win = page.locator('.libwin')
+  await win.locator('.fpgrid td', { hasText: '2' }).waitFor()
+  await page.keyboard.press('Escape')
+  await win.waitFor({ state: 'detached' })
   assert.deepEqual(writes.at(-1).body, { content: [{ type: 'code', language: '数据.csv', text: 'a,b\n1,2' }] })
+  // Changing one of my messages: the words wait through a redraw; saving changes it in place, sending again is a new message.
+  const first = asst.locator(`[data-m="${id(201)}"]`)
+  await first.hover()
+  await first.getByRole('button', { name: '修改' }).click()
+  const area = first.getByRole('textbox', { name: '修改消息' })
+  assert.equal(await area.inputValue(), '先看第三节')
+  assert.equal(await first.getByRole('button', { name: '保存' }).isDisabled(), true)
+  await area.pressSequentially('和第四节')
+  messages[group].push(say(14, 'user', bob, '又来一条', { author_name: 'bob', author_of: 'bob' }))
+  const arrive = () => page.evaluate(ch => sockets.at(-1).onmessage({ data: JSON.stringify({ ch, type: 'message.created' }) }), 'conversation:' + group)
+  await arrive()
+  await asst.getByText('又来一条').waitFor()
+  assert.equal(await area.inputValue(), '先看第三节和第四节')
+  assert.ok(await area.evaluate(a => a === document.activeElement && a.selectionStart === a.value.length), 'typing goes on after a redraw')
+  await shot('change')
+  await area.press('Escape')
+  await area.waitFor({ state: 'detached' })
+  assert.equal(await first.locator('.mine').innerText(), '先看第三节')
+  await first.getByRole('button', { name: '修改' }).click()
+  await area.fill('先看第四节')
+  await first.getByRole('button', { name: '保存' }).click()
+  await first.getByText('已修改').waitFor()
+  assert.deepEqual(writes.at(-1), { verb: 'PATCH', path: '/v1/messages/' + id(201), body: { content: [{ type: 'text', text: '先看第四节' }] } })
+  await first.getByRole('button', { name: '修改' }).click()
+  await area.fill('先看第五节')
+  await area.press('Control+Enter')
+  await asst.locator('.mine', { hasText: '先看第五节' }).waitFor()
+  assert.deepEqual(writes.at(-1), { verb: 'POST', path: `/v1/conversations/${group}/messages`, body: { content: [{ type: 'text', text: '先看第五节' }] } })
+  assert.equal(await first.locator('.mine').innerText(), '先看第四节')
+  // Files of the library: name, type and size on the card, pictures drawn, and a plain word when it cannot be opened.
+  const downloads = []
+  page.on('download', d => downloads.push(d.suggestedFilename()))
+  messages[group].push(say(15, 'user', me, [{ type: 'text', text: '@研究伙伴 核验资料' }, ...[id(801), id(802), id(803)].map(library_item_id => ({ type: 'attachment', library_item_id }))]))
+  await page.evaluate(ch => sockets.at(-1).onmessage({ data: JSON.stringify({ ch, type: 'message.created' }) }), 'conversation:' + group)
+  const sent = asst.locator(`[data-m="${id(215)}"]`), note = sent.locator('.cvfc', { hasText: '方案 <v2>.md' }), picture = sent.locator('.cvfc.pic')
+  await note.locator('small', { hasText: 'MD · ' }).waitFor()
+  await sent.locator('.cvfc.off', { hasText: '文件打不开' }).waitFor()
+  assert.ok(await picture.locator('img').evaluate(async i => { i.scrollIntoView(); await i.decode(); return i.naturalWidth > 0 }))
+  assert.equal(await sent.locator('.cvat .av svg').count(), 1, 'a mention carries the face of the bot')
+  await shot('attachments')
+  await note.locator('button').click()
+  await win.locator('.fpdoc b').getByText('正文').waitFor()
+  await shot('attachment-open')
+  await page.keyboard.press('Escape')
+  await picture.locator('button').click()
+  await win.locator('.fpmedia img').waitFor()
+  await page.keyboard.press('Escape')
+  await win.waitFor({ state: 'detached' })
+  assert.deepEqual(downloads, [])
+  const saved = page.waitForEvent('download')
+  await note.getByRole('link', { name: '下载' }).click()
+  assert.equal((await saved).suggestedFilename().slice(0, 2), '方案')
+  // Files dropped on the chat, or pasted, go in the same way. A folder does not, and a miss never leaves the page.
+  const drag = (css, on, names, folder = false) => page.evaluate(([css, on, names, folder]) => {
+    const d = new DataTransfer(); for (const n of names) d.items.add(new File(['内容 ' + n], n))
+    const e = new DragEvent(on, { dataTransfer: d, bubbles: true, cancelable: true })
+    if (folder) for (const i of d.items) i.constructor.prototype.webkitGetAsEntry = () => ({ isDirectory: true })
+    return document.querySelector(css).dispatchEvent(e)
+  }, [css, on, names, folder])
+  const extra = page.locator('#askExtras')
+  assert.equal(await drag('#abody', 'dragover', ['a.md']), false)
+  await page.locator('#asst.dropping').waitFor()
+  if (shots) await page.locator('#asst').screenshot({ path: shots + '/dropping.png' })
+  assert.equal(await drag('#abody', 'drop', ['a.md', 'b.txt']), false)
+  await extra.getByText('a.md').waitFor(); await extra.getByText('b.txt').waitFor()
+  assert.equal(await page.locator('#asst.dropping').count(), 0)
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'ask')
+  assert.equal(await drag('#main', 'drop', ['c.md']), false)
+  await drag('#abody', 'drop', Array.from({ length: 12 }, (_, i) => 'n' + i + '.md'))
+  await page.getByText('一次最多附 10 个文件，只附了前 10 个').waitFor()
+  assert.equal(await extra.locator('.cvx').count(), 12)
+  while (await extra.locator('[data-chat=unfile]').count()) await extra.locator('[data-chat=unfile]').first().click()
+  const paste = (name, text) => page.evaluate(([name, text]) => {
+    const d = new DataTransfer(); d.items.add(new File(['x'], name)); if (text) d.setData('text/plain', text)
+    return document.getElementById('ask').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }))
+  }, [name, text])
+  assert.equal(await paste('表格.md', '从表格复制的字'), true)
+  assert.equal(await paste('截图.md'), false)
+  await extra.getByText('截图.md').waitFor()
+  assert.equal(await extra.locator('.cvx').count(), 1)
+  await extra.locator('[data-chat=unfile]').click()
+  await drag('#abody', 'drop', ['夹'], true)
+  await page.getByText('文件夹不能直接附上').waitFor()
+  assert.equal(await extra.isVisible(), false)
 
   // A message from someone else appears on its own.
   assert.deepEqual(await page.evaluate(() => sockets.at(-1).sent.at(-1)), { op: 'subscribe', channels: [{ name: 'conversation:' + group }] })

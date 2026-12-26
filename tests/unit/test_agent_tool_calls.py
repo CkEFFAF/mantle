@@ -322,7 +322,11 @@ async def test_m6_catalog_requires_live_session_and_writes_under_lease() -> None
     assert records.create.await_args.args[1].trust == "untrusted"
     updated = await invoke("tasks.update", {"progress": {"percent": 48}})
     task = await tasks.get(ALICE, run.task_id)
-    assert updated.ok and task and task.progress == {"percent": 48}
+    assert (
+        updated.ok
+        and task
+        and task.progress == {"report": {"percent": 48, "at": START.isoformat()}}
+    )
     transfer = {"from_device": str(LAPTOP), "to_device": str(UUID(int=582))}
     for changes in (
         {"overwrite": True},

@@ -28,6 +28,7 @@ from mantle.substrate.memory_writer_protocol import (
     MemoryWriterStore,
     WriteAction,
     WriterCommit,
+    asks_to_keep,
     writable_scopes,
 )
 from mantle.substrate.memory_writer_protocol import ProposedWrite as ProposedWrite
@@ -100,6 +101,18 @@ private memory of that bot.
 Example: the user tells 实验员 "以后先跑小样本" =>
 {"edits":[{"action":"add","kind":"procedure","scope":"bot","messages":[1],"text":1,"confidence":0.95}]}
 """
+_VALUE_RULES = """
+Few and useful beats complete. Ask of each candidate: will it change or inform work next month?
+Give every add, update and supersede an "importance":
+3 = a rule or decision by the user, or a finding that changes how later work must be done.
+2 = a stable fact worth looking up again, such as a location, an entry point or a measured size.
+1 = everything else. Omit those edits: plans, progress, requests, questions, drafts under review,
+approvals, failed commands, what a tool lacks today, what someone is about to do or just did.
+Write one edit per subject: join details of one subject in one statement, never one per sentence.
+At most 5 add edits. When existing already covers a subject, use reinforce, update or supersede.
+When the user states a rule or decision, copy that sentence exactly, without changing a word.
+"""
+_MAX_NEW = 5
 _PRIVATE_KINDS = ("procedure", "preference", "decision")
 _PRIVATE_BOTS = 4
 _EVIDENCE_BYTES = 8_000 * 3
@@ -115,6 +128,10 @@ _PRESENT = re.compile(
     r"|现在|目前|如今|即日起|从今天起|改为|改成|今后",
     re.IGNORECASE,
 )
+_ADDRESSED = re.compile(r"^(?:@\S+\s+)+")
+_SENTENCES = re.compile(r"(?<=[。！？!?；;])|(?<=\.)\s|\n")
+_SENTENCE = 6
+_TYPED = 400
 type Distill = Callable[[TenantContext, Episode, str, str], Awaitable[tuple[str, TrustLevel]]]
 type QueryVector = Callable[[TenantContext, str], Awaitable[Embedding | None]]
 
@@ -142,6 +159,7 @@ class _Edit(BaseModel):
     confidence: float
     valid_until: AwareDatetime | None = None
     scope: Literal["bot"] | None = None
+    importance: int | None = Field(default=None, ge=1, le=3)
 
     def resolve(
         self,
@@ -179,6 +197,7 @@ class _Edit(BaseModel):
             confidence=self.confidence,
             valid_until=self.valid_until,
             scope=self.scope,
+            importance=self.importance,
         )
 
 
@@ -209,7 +228,7 @@ def parse_proposals(
 
 def _statement(text: str) -> str:
     """Normalize punctuation and conventional requests to remember a statement."""
-    value = " ".join(text.split()).strip(" .!?。！？,，:：")
+    value = _ADDRESSED.sub("", " ".join(text.split())).strip(" .!?。！？,，:：")
     for phrase in ("请记住", "记住", "please remember", "remember that", "remember"):
         if value.casefold().startswith(phrase):
             value = value[len(phrase) :].strip(" .!?。！？,，:：")
@@ -219,6 +238,25 @@ def _statement(text: str) -> str:
             value = value[: -len(phrase)].strip(" .!?。！？,，:：")
             break
     return value
+
+
+def _own_words(row: EpisodeEvidence, statement: str) -> bool:
+    """The user's message, or one whole sentence of a short one.
+
+    Part of a sentence may mean the opposite, and a long message is often pasted from elsewhere.
+    """
+    if row.role != "user" or row.trust != "trusted" or not statement:
+        return False
+    if _statement(row.text) == statement:
+        return True
+    return (
+        _SENTENCE <= len(statement)
+        and len(row.text) <= _TYPED
+        and any(
+            not sentence.rstrip().endswith(("?", "？")) and _statement(sentence) == statement
+            for sentence in _SENTENCES.split(row.text)
+        )
+    )
 
 
 def _statement_evidence(
@@ -233,7 +271,9 @@ def _statement_evidence(
         )
     if proposal.text is not None:
         statement = _statement(proposal.text)
-        matching = tuple(row for row in cited if _statement(row.text) == statement)
+        matching = tuple(
+            row for row in cited if _statement(row.text) == statement or _own_words(row, statement)
+        )
         if matching:
             return (max(matching, key=lambda row: row.at),)
     return cited
@@ -245,10 +285,7 @@ def _tier(
     if trust == "untrusted":
         return "tentative"
     statement = "" if proposal.text is None else _statement(proposal.text)
-    if statement and any(
-        row.role == "user" and row.trust == "trusted" and _statement(row.text) == statement
-        for row in evidence
-    ):
+    if any(_own_words(row, statement) for row in evidence):
         return "confirmed"
     return "observed"
 
@@ -259,6 +296,19 @@ def _private_scope(proposal: ProposedWrite, cited: tuple[EpisodeEvidence, ...]) 
         return None
     scopes = {row.bot_scope for row in cited}
     return scopes.pop() if len(scopes) == 1 else None
+
+
+def _reinforced(proposal: ProposedWrite, target: MemoryItem, trust: TrustLevel) -> WriteDecision:
+    changes = {"action": "reinforce", "target_id": target.id, "text": None, "kind": target.kind}
+    return WriteDecision(
+        proposal.model_copy(update=changes),
+        target.scope_id,
+        target.kind,
+        target.tier,
+        trust,
+        "commit",
+        target.version,
+    )
 
 
 def _existing(
@@ -277,12 +327,14 @@ def _existing(
     if proposal.text is not None and _statement(proposal.text) == _statement(target.content):
         proposal = proposal.model_copy(update={"action": "reinforce", "text": None})
     if proposal.action == "reinforce":
-        return WriteDecision(
-            proposal, target.scope_id, target.kind, target.tier, trust, "commit", target.version
-        )
-    if trust == "untrusted" or min(row.at for row in evidence) <= (
-        target.statement_at or target.updated_at
-    ):
+        return _reinforced(proposal, target, trust)
+    # Outside text may refine only what is itself unverified outside text.
+    outside = target.tier == "tentative" and (
+        content_trust(target.trust, target.provenance, reader=target.owner.id) == "untrusted"
+    )
+    if trust == "untrusted" and not (outside and proposal.action in ("update", "supersede")):
+        return None
+    if min(row.at for row in evidence) <= (target.statement_at or target.updated_at):
         return None
     asks = target.tier == "confirmed"
     personal = target.scope_id == f"user:{target.owner.id}"
@@ -345,6 +397,12 @@ def decide_writes(
         basis = _statement_evidence(proposal, cited)
         if not basis:
             continue
+        # The user's own words, copied exactly, stay theirs even if outside text was read alongside.
+        own = proposal.text is not None and all(
+            _own_words(row, _statement(proposal.text)) for row in basis
+        )
+        if own and trust == "untrusted":
+            trust = "internal"
         if len(basis) == 1 and len(cited) > 1 and proposal.text is not None:
             proposal = proposal.model_copy(update={"quoted_id": basis[0].message_id})
         tier = _tier(proposal, basis, trust)
@@ -355,16 +413,30 @@ def decide_writes(
             if scope == personal and not own_preference:
                 continue
             assert proposal.text is not None
+            if proposal.importance == 1 and not (own and any(asks_to_keep(r) for r in basis)):
+                continue
+            known = next(
+                (
+                    item
+                    for item in existing.values()
+                    if item.scope_id == scope
+                    and item.status == "active"
+                    and _statement(item.content) == _statement(proposal.text)
+                    and (tier != "confirmed" or item.tier == "confirmed")
+                ),
+                None,
+            )
+            if known is not None:
+                if known.id not in targeted and known.owner == episode.owner:
+                    targeted.add(known.id)
+                    decisions.append(_reinforced(proposal, known, trust))
+                continue
             kind: MemoryKind = "result" if trust == "untrusted" else proposal.kind
             key = (scope, kind, proposal.text.strip())
             rank = (_TIER_RANK[tier], max(row.at for row in basis))
             previous = additions.get(key)
             if previous is not None and previous[1] >= rank:
                 continue
-            if trust == "untrusted":
-                source = next((row for row in basis if row.trust == "untrusted"), basis[0])
-                text = f"Reported in message {source.message_id}: {proposal.text}"
-                proposal = proposal.model_copy(update={"text": text[:MAX_CONTENT]})
             addition = WriteDecision(proposal, scope, kind, tier, trust, "commit")
             if previous is None:
                 additions[key] = (len(decisions), rank)
@@ -392,7 +464,20 @@ def decide_writes(
         if decision is not None:
             decisions.append(decision)
             targeted.add(target.id)
-    return tuple(decisions)
+    return _few(decisions)
+
+
+def _few(decisions: Sequence[WriteDecision]) -> tuple[WriteDecision, ...]:
+    """Keep the user's own statements, every change to a known item and the best new ones."""
+    new = [
+        index
+        for index, decision in enumerate(decisions)
+        if decision.proposal.action == "add" and decision.tier != "confirmed"
+    ]
+    # Sorting is stable, so the writer's own order decides between equals.
+    ranked = sorted(new, key=lambda index: -(decisions[index].proposal.importance or 2))
+    dropped = frozenset(ranked[_MAX_NEW:])
+    return tuple(row for index, row in enumerate(decisions) if index not in dropped)
 
 
 def _transcript(
@@ -497,7 +582,7 @@ def writer_prompt(
     )
     instructions = WRITER_INSTRUCTIONS if candidates else _WRITER_ADD_INSTRUCTIONS
     if any("speaker" in row or "to" in row for row in rows):
-        instructions += _SPEAKER_RULES
+        instructions += _SPEAKER_RULES + _VALUE_RULES
     if owners:
         instructions += _PRIVATE_RULES
     return instructions, payload, derive(levels.values())
@@ -525,7 +610,8 @@ class MemoryWriter:
         if episode is None or episode.owner != Owner.user(ctx.user_id):
             return False
         evidence = await self._episodes.evidence(ctx, episode_id)
-        rows, retained = _transcript(evidence)
+        seen = await self._store.read_elsewhere(ctx, episode)
+        rows, retained = _transcript(tuple(row for row in evidence if row.message_id not in seen))
         decisions: tuple[WriteDecision, ...] = ()
         if rows:
             vector = await self._embed(ctx, episode.summary)
@@ -536,7 +622,7 @@ class MemoryWriter:
             }
             bots = dict(list(bots.items())[:_PRIVATE_BOTS])
             existing: dict[UUID, MemoryItem] = {}
-            for scope, limit in ((episode.scope_id, 10), *((private, 5) for private in bots)):
+            for scope, limit in ((episode.scope_id, 20), *((private, 5) for private in bots)):
                 hits = await self._memory.recall(
                     ctx,
                     RecallQuery(

@@ -51,8 +51,9 @@ export function mountBoards(ctx) {
       ${now.designed_by?.kind === 'bot' ? '<span class="chip">Bot 设计</span>' : ''}<span class="bdgap"></span>
       <label class="bdbase" title="选中后，指标会显示相对这条基线的差">${ic('flag', 14)}<span>对比</span><select aria-label="选择对比基线" data-board-base ${lock || state.error || !base ? 'disabled' : ''}><option value="">${chosen && !list.some(b => b.id === chosen) ? '当前基线不可用' : '不使用基线'}</option>${base}</select></label>
       <button type="button" class="iconbtn" data-board-refresh ${off} aria-label="刷新" title="${state.updated ? '更新于 ' + esc(state.updated) + ' · ' : ''}点击重新读取运行数据">${ic('refresh', 16)}</button>
-      <button type="button" class="btn sm2" data-board-edit ${off} aria-label="编辑">${ic('pen', 14)}<span>编辑</span></button><button type="button" class="btn sm2" data-board-new ${off} aria-label="新建">${ic('plus', 14)}<span>新建</span></button>
+      <button type="button" class="btn sm2" data-hand="board:${now.id}" aria-label="叫 Bot 做">${ic('chat', 14)}<span>叫 Bot 做</span></button><button type="button" class="btn sm2" data-board-edit ${off} aria-label="编辑">${ic('pen', 14)}<span>编辑</span></button><button type="button" class="btn sm2" data-board-new ${off} aria-label="新建">${ic('plus', 14)}<span>新建</span></button>
       <button type="button" class="iconbtn" data-board-menu aria-haspopup="menu" aria-label="看板操作" title="更多">${'<b aria-hidden="true">⋯</b>'}</button></header>
+      <div class="kbasks" data-asks-of="board:${now.id} board:new"></div>
       ${undo && undo.scope === state.scope ? `<p class="bdundo" role="status">${esc(undo.text)}<button type="button" class="link" data-board-undo>撤销</button></p>` : ''}
       ${state.error ? `<p class="bwarn" role="alert">${esc(state.error)}</p>` : ''}
       ${state.widgets ? `<div class="bdgrid">${cards || uiState('empty', '这个看板还没有部件', { icon: 'chart', action: `<button type="button" class="btn sm2" data-board-edit>${ic('plus', 14)}添加部件</button>` })}</div>` : state.error ? '' : uiState('loading', '正在读取指标…', { lines: 4 })}

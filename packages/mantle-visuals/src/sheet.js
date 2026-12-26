@@ -1,6 +1,6 @@
 // Contact sheet and standalone player (docs/specs/0012 §5, §8a).
 
-import { H, W, finalFrames, render } from "./visuals.js";
+import { H, W, finalFrames, render, timeline } from "./visuals.js";
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -8,6 +8,31 @@ function fit(text, px) {
   let w = 0, out = "";
   for (const ch of String(text)) { w += /[\u2e80-\uffff]/.test(ch) ? 12 : 7; if (w > px) return out + "…"; out += ch; }
   return out;
+}
+
+// A frame inside a larger drawing. Its class names carry its style: without them everything turns black.
+function nested(svg, x, y, w, h) {
+  return svg.replace(/^<svg[^>]*>/, (tag) => `<svg class="${(tag.match(/class="([^"]*)"/) || [])[1] || "mv"}" x="${x}" y="${y}" width="${w}" height="${h}" viewBox="0 0 ${W} ${H}">`);
+}
+
+// What its author looks at before handing it in: each step while it moves and when it has settled,
+// at the size it has on a phone. Pages of six cells, so a model still sees the detail.
+export function filmSvgs(spec, opts = {}) {
+  const fw = 460, fh = Math.round(fw * H / W), gap = 14, cap = 26, { starts } = timeline(spec);
+  const cells = (spec.steps || []).flatMap((s, k) => {
+    const { svg: end, half } = render(spec, { ...opts, step: k }), mid = render(spec, { ...opts, t: starts[k] + half }).svg;
+    const busy = ["send", "move", "morph", "camera", "grow", "hide"].some((key) => s[key]);
+    return [...(busy ? [[mid, `第 ${k + 1} 步 · 过程中`]] : []), [end, `第 ${k + 1} 步 · ${s.say || s.caption || ""}`]];
+  });
+  const pages = [];
+  for (let i = 0; i < cells.length; i += 6) {
+    const part = cells.slice(i, i + 6), width = 2 * fw + 3 * gap, height = Math.ceil(part.length / 2) * (fh + cap + gap) + gap;
+    pages.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="#fff"/>${part.map(([svg, text], n) => {
+      const x = gap + (n % 2) * (fw + gap), y = gap + Math.floor(n / 2) * (fh + cap + gap);
+      return `${nested(svg, x, y, fw, fh)}<rect x="${x}" y="${y}" width="${fw}" height="${fh}" fill="none" stroke="#c9ccd1"/><text x="${x}" y="${y + fh + 17}" font-size="13" font-family="system-ui, sans-serif" fill="#333">${esc(fit(text, fw - 20))}</text>`;
+    }).join("")}</svg>`);
+  }
+  return pages;
 }
 
 // Every step's final frame in reading order with its caption: what an author (or a multimodal
@@ -23,9 +48,8 @@ export function sheetSvg(spec, opts = {}) {
   const parts = frames.map((f, k) => {
     const x = gap + (k % cols) * (fw + gap);
     const y = 36 + gap + Math.floor(k / cols) * (fh + cap + gap);
-    const inner = f.svg.replace(/^<svg[^>]*>/, "").replace(/<\/svg>$/, "");
     const say = (spec.steps[k] && (spec.steps[k].say || spec.steps[k].caption)) || "";
-    return `<svg class="mv" x="${x}" y="${y}" width="${fw}" height="${fh}" viewBox="0 0 ${W} ${H}">${inner}</svg>` +
+    return nested(f.svg, x, y, fw, fh) +
       `<rect x="${x}" y="${y}" width="${fw}" height="${fh}" fill="none" stroke="#c9ccd1"/>` +
       `<text x="${x}" y="${y + fh + 16}" font-size="12" font-family="system-ui, sans-serif" fill="#333">${k + 1}. ${esc(fit(say, fw - 20))}</text>`;
   });

@@ -1,4 +1,4 @@
-"""Tenant and object guards for all twelve research proposals; no operation is executed."""
+"""Tenant and object guards for all research proposals; no operation is executed."""
 
 from dataclasses import replace
 
@@ -43,6 +43,8 @@ EVAL = Evaluation(uid(956), VARIANT, RUN, {"rule": "last"})
 def _tools() -> dict[str, JsonObject]:
     return {
         "research.idea.create": {"slug": "tail-new", "title": "Extend tail metrics"},
+        "research.idea.update": {"idea_id": str(IDEA), "version": 1, "origin": "## 现象"},
+        "research.variant.update": {"variant_id": str(VARIANT), "version": 1, "title": "Base"},
         "research.variant.derive": {
             "idea_id": str(IDEA),
             "parent_id": str(VARIANT),
@@ -203,12 +205,48 @@ async def test_every_referenced_object_requires_owner_and_identical_project(db: 
             await _validate(db, name, {**_tools()["research." + name], **changes})
 
 
+async def test_a_draft_can_only_revise_a_document_of_its_project(db: Database) -> None:
+    entry, doc = uid(960), uid(961)
+    async with db.tenant_transaction(ME) as conn:
+        await conn.execute(
+            """INSERT INTO public.library_items(id,owner_kind,owner_id,scope_id,name,kind,
+                tags,provenance,trust,version,created_at,updated_at)
+            VALUES ($1,'user',$2,$3,'脉络.md','folder','{}','{"source":"test"}','untrusted',1,$4,$4)""",
+            entry,
+            ME.user_id,
+            SCOPE,
+            NOW,
+        )
+        await conn.execute(
+            """INSERT INTO public.research_docs(owner_kind,owner_id,id,scope_id,entry_id,code,kind,
+                revised_at,created_at) VALUES ('user',$1,$2,$3,$4,'D-02','domain',$5,$5)""",
+            ME.user_id,
+            doc,
+            SCOPE,
+            entry,
+            NOW,
+        )
+    draft = _tools()["research.doc.draft"]
+    await _validate(db, "doc.draft", {**draft, "updates": "D-02"})
+    for args, scope in (({"updates": "D-03"}, SCOPE), ({"updates": "D-02"}, OTHER)):
+        with pytest.raises(CandidateNotFound):
+            await _validate(db, "doc.draft", {**draft, **args}, scope=scope)
+    async with db.tenant_transaction(ME) as conn:
+        await conn.execute(
+            "UPDATE public.library_items SET deleted_at=$2,trash_root=id WHERE id=$1", entry, NOW
+        )
+    with pytest.raises(CandidateNotFound):
+        await _validate(db, "doc.draft", {**draft, "updates": "D-02"})
+
+
 async def test_stale_versions_duplicate_slugs_and_ended_runs_cannot_be_proposed(
     db: Database,
 ) -> None:
     for tool in (
         "claim.update",
         "finding.update",
+        "idea.update",
+        "variant.update",
         "board.design",
         "queue.reorder",
         "idea.create",
@@ -230,6 +268,21 @@ async def test_stale_versions_duplicate_slugs_and_ended_runs_cannot_be_proposed(
         )
     with pytest.raises(InvalidCandidate):
         await _validate(db, "run.stop", _tools()["research.run.stop"])
+
+
+async def test_first_variants_new_boards_and_texts_need_less(db: Database) -> None:
+    derive = {k: v for k, v in _tools()["research.variant.derive"].items() if k != "parent_id"}
+    await _validate(db, "variant.derive", derive)
+    with pytest.raises(CandidateNotFound):
+        await _validate(db, "variant.derive", {**derive, "idea_id": str(FOREIGN_IDEA.id)})
+    texts: JsonObject = {"finding_id": str(FIND.id), "version": 1, "body": "Rewritten"}
+    await _validate(db, "finding.update", texts)
+    with pytest.raises(InvalidCandidate):
+        await _validate(db, "finding.update", {**texts, "version": 2})
+    query: JsonObject = {"widgets": [{"type": "query", "title": "All", "metrics": ["m"]}]}
+    await _validate(db, "board.design", {"name": "对比", "definition": query})
+    with pytest.raises(InvalidCandidate):
+        await _validate(db, "board.design", {"name": " ", "definition": query})
 
 
 async def test_names_nested_references_and_metric_keys_are_checked(db: Database) -> None:

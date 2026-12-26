@@ -28,6 +28,7 @@ from mantle.substrate.learning_protocol import (
     Node,
     Settings,
     Space,
+    SpaceInUse,
 )
 
 ME, THEM = TenantContext(OWNER), TenantContext(STRANGER)
@@ -105,6 +106,19 @@ async def test_spaces_nodes_memberships_and_isolation(store: LearningStore) -> N
     # Deleting a space keeps the points.
     await store.delete_space(ME, space.id)
     assert len(await store.nodes(ME)) == 3 and await store.memberships(ME) == []
+
+
+async def test_only_an_empty_space_goes_when_that_is_asked(store: LearningStore) -> None:
+    space = await store.save_space(ME, Space(uid(400), "空的"), NOW)
+    node = await store.save_node(ME, Node(uid(401), "点"), NOW)
+    await store.set_membership(ME, Membership(space.id, node.id), NOW)
+    with pytest.raises(SpaceInUse):
+        await store.delete_space(ME, space.id, only_empty=True)
+    await store.remove_membership(ME, space.id, node.id)
+    with pytest.raises(LearningNotFound):
+        await store.delete_space(THEM, space.id, only_empty=True)
+    await store.delete_space(ME, space.id, only_empty=True)
+    assert await store.spaces(ME) == []
 
 
 async def test_links_statuses_uniqueness_and_cascade(store: LearningStore) -> None:
@@ -330,5 +344,17 @@ async def test_sources_dedupe_additions_and_isolation(store: LearningStore) -> N
     assert await store.sources(ME) == []
     with pytest.raises(LearningNotFound):
         await store.get_source(ME, made.id)
+    page = Source(uid(48), "WAL", "web", "abc", "c" * 64, url="https://sqlite.org/wal.html")
+    assert (await store.add_source(ME, page, NOW)).url == page.url
+    assert (await store.sources(ME))[0].url == page.url
+    for bad in (
+        Source(uid(49), "WAL", "web", "abc", "d" * 64),
+        Source(uid(49), "WAL", "web", "abc", "d" * 64, url="javascript:alert(1)"),
+        Source(uid(49), "WAL", "web", "abc", "d" * 64, url="https://me:pw@example.com/"),
+        Source(uid(49), "WAL", "paste", "abc", "d" * 64, url="https://example.com/"),
+    ):
+        with pytest.raises(InvalidLearning):
+            await store.add_source(ME, bad, NOW)
+    await store.mark_source(ME, page.id, "removed", NOW)
     # A removed source frees its hash.
     await store.add_source(ME, Source(uid(47), "再导入", "paste", "B+ 树……", sha), NOW)

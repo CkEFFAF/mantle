@@ -25,6 +25,7 @@ from mantle.substrate.actions_protocol import ActionUnavailable
 from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.device_access_protocol import (
+    SDK_ACCESS,
     AccessNotFound,
     Approval,
     ApprovalClass,
@@ -44,6 +45,7 @@ from mantle.substrate.sync_protocol import Dispatch
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.tasks_protocol import owns_run_lease
 
+from .access_grants import grant_access
 from .authentication import BrowserPrincipal, identity_database, require_step_up
 
 router = APIRouter(tags=["device work"])
@@ -686,6 +688,9 @@ async def reply_to_approvals(
     if intent is None:
         return ReplyOutcome(result="clarify")
     target = (await selected())[intent.target - 1]
+    if intent.decision != "deny" and target.review and target.review.elevate == SDK_ACCESS:
+        # This hands out access, so it needs the button and a recent sign-in.
+        return ReplyOutcome(result="clarify")
     decided = await service.decide_approval(
         ctx, target.id, intent.decision, message_id=body.message_id, via_reply=True
     )
@@ -708,6 +713,7 @@ async def decide(
         await require_step_up(request, principal)
     if request.app.state.action_permissions:
         await _lookup(request, principal, approval_id)
+        await grant_access(request, principal, approval_id, body.decision)
     decided = await (await supervisor(request)).decide_approval(
         principal.tenant(), approval_id, body.decision
     )

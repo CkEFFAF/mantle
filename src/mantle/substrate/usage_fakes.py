@@ -1,5 +1,6 @@
 """In-memory usage records, totals, quota windows and limits."""
 
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -55,6 +56,26 @@ def _matches(entry: UsageEntry, target: dict[str, str]) -> bool:
         or (key == "model" and entry.model == value)
         for key, value in target.items()
     )
+
+
+def _merged(entries: Iterable[tuple[str | None, UsageEntry]]) -> list[UsageTotal]:
+    merged: dict[str | None, UsageTotal] = {}
+    for key, entry in entries:
+        before = merged.get(key) or UsageTotal(key, 0, 0, 0, 0, 0, 0, {})
+        cost = dict(before.cost)
+        if entry.currency is not None and entry.cost is not None:
+            cost[entry.currency] = cost.get(entry.currency, Decimal(0)) + entry.cost
+        merged[key] = UsageTotal(
+            key,
+            before.input_tokens + entry.input_tokens,
+            before.cached_tokens + entry.cached_tokens,
+            before.output_tokens + entry.output_tokens,
+            before.reasoning_tokens + entry.reasoning_tokens,
+            before.requests + 1,
+            before.errors + (entry.outcome != "ok"),
+            cost,
+        )
+    return sorted(merged.values(), key=lambda total: total.key or "")
 
 
 class InMemoryUsageStore:
@@ -200,26 +221,21 @@ class InMemoryUsageStore:
         *,
         account_id: UUID | None = None,
     ) -> list[UsageTotal]:
-        merged: dict[str | None, UsageTotal] = {}
-        for entry in self._own(ctx, start, end):
-            if account_id is not None and entry.account_id != account_id:
-                continue
-            key = _key(entry, group_by)
-            before = merged.get(key) or UsageTotal(key, 0, 0, 0, 0, 0, 0, {})
-            cost = dict(before.cost)
-            if entry.currency is not None and entry.cost is not None:
-                cost[entry.currency] = cost.get(entry.currency, Decimal(0)) + entry.cost
-            merged[key] = UsageTotal(
-                key,
-                before.input_tokens + entry.input_tokens,
-                before.cached_tokens + entry.cached_tokens,
-                before.output_tokens + entry.output_tokens,
-                before.reasoning_tokens + entry.reasoning_tokens,
-                before.requests + 1,
-                before.errors + (entry.outcome != "ok"),
-                cost,
-            )
-        return sorted(merged.values(), key=lambda total: total.key or "")
+        return _merged(
+            (_key(entry, group_by), entry)
+            for entry in self._own(ctx, start, end)
+            if account_id is None or entry.account_id == account_id
+        )
+
+    async def of_tasks(
+        self, ctx: TenantContext, task_ids: Sequence[UUID], since: datetime
+    ) -> dict[UUID, UsageTotal]:
+        found = _merged(
+            (str(entry.task_id), entry)
+            for owner, entry in self._entries
+            if owner == ctx.user_id and entry.ts >= since and entry.task_id in task_ids
+        )
+        return {UUID(total.key): total for total in found if total.key}
 
     async def spent(
         self,

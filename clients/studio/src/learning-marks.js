@@ -126,6 +126,7 @@ function readerMarkButton(r) {
 function historyBlock(b) {
   const parts = b.t==='p' ? b.s.map(s=>s.text) : b.t==='list' ? b.items :
     b.t==='flow' ? [b.title,...b.steps.flat()] : b.t==='cmp' ? [b.title,b.start,b.a.h,...b.a.steps,b.a.end,b.b.h,...b.b.steps,b.b.end] :
+    b.t==='table' ? [b.title,...b.head,...b.rows.flat()].filter(Boolean) : b.t==='code' ? [b.title,b.text].filter(Boolean) :
     [b.t==='fig'?'图解 · '+b.caption:b.text||'暂不支持此内容'];
   return `<p class="cmt">${parts.map(readerText).join(b.t==='p'?'':' · ')}</p>`;
 }

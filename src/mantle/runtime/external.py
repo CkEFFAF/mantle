@@ -17,7 +17,9 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from ipaddress import ip_address
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -38,10 +40,12 @@ from mantle.substrate.device_access_protocol import (
     normal_path,
     operation_fingerprint,
 )
+from mantle.substrate.run_limits_protocol import RunLimits, RunLimitStore
 from mantle.substrate.tasks_protocol import (
     Run,
     RunNotFound,
     Task,
+    TaskChanges,
     TaskConflict,
     TaskFilter,
     TaskNotFound,
@@ -69,16 +73,17 @@ from .devices import DeviceBridge, DeviceOffline, DeviceView, InvokeOutcome
 from .file_changes import changed_files
 from .followups import lineage, placed
 from .model import Message
+from .progress import NOTE as PROGRESS_NOTE
+from .progress import planned
 from .research_context import agent_research_context, is_research_project
 from .research_policy import research_project
 from .tasks import TaskService
 from .tool_permissions import ToolPermissions
-from .tools import NOTE_DELIVERY, ToolContext, ToolError, ToolResult
+from .tools import NOTE_DELIVERY, ToolContext, ToolError, ToolResult, switched_off
 
 if TYPE_CHECKING:
     from .agent_tools import AgentToolCalls
 
-AGENT_TIMEOUT_S = 3600.0
 _SESSION = "acp_session"
 _PENDING_SESSION = "acp_pending_session"
 _DONE = object()
@@ -106,10 +111,13 @@ _STEERED = "acp_steered"
 _PLACE = "acp_place"
 """Device and folder of a session the user moved with ``@``; absent for the bot's own."""
 _MAX_SENT = 1024
-MAX_PERMISSION_REQUESTS = 50
 MAX_TRUSTED_REQUESTS = 2000
 """With full trust nobody is asked, so a long task may make many more requests."""
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_ADDRESS = re.compile(r"[a-z][a-z0-9+.-]*://[^\s\"'<>`]*", re.I)
+_SEARCHING = re.compile(r"(?:web )?search\b", re.I)
+_PUBLIC_NAME = re.compile(r"(?:[a-z0-9_-]+\.)+[a-z][a-z0-9-]*[a-z0-9]", re.I)
+_LOCAL = (".local", ".internal", ".lan", ".home", ".localhost", ".home.arpa", ".intranet", ".corp")
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -134,6 +142,29 @@ class _Permission:
             str(update.get("kind") or "")[:40],
             tuple(str(p)[:500] for p in paths[:5]) if isinstance(paths, list) else (),
         )
+
+    def web(self) -> bool:
+        """A web search, or a public page whose whole address the request shows (0020 §7)."""
+        if self.kind != "fetch" or self.paths or len(self.title) >= 300:
+            return False
+        if _SEARCHING.match(self.title):
+            return True
+        addresses = _ADDRESS.findall(self.title)
+        for address in addresses:
+            if "\\" in address:
+                return False  # Browsers and this parser disagree about what follows.
+            try:
+                host = (urlsplit(address).hostname or "").rstrip(".")
+            except ValueError:
+                return False
+            with suppress(ValueError):
+                if not ip_address(host).is_global:
+                    return False
+                continue
+            # A bare name or a local suffix is a machine on the owner's own network.
+            if not _PUBLIC_NAME.fullmatch(host) or host.endswith(_LOCAL):
+                return False
+        return bool(addresses)
 
     def question(self, agent: str, device: str) -> str:
         lines = [f"The {agent} agent on {device} asks to: {self.title}"]
@@ -211,7 +242,9 @@ class ExternalRuntime:
         confirm_absence: Callable[[TenantContext, UUID, str, bool], Awaitable[bool]] | None = None,
         used_up: Callable[[TenantContext, UUID, str, str], Awaitable[bool]] | None = None,
         resume_mcp: Callable[[TenantContext, UUID, Run, UUID], Awaitable[ToolResult]] | None = None,
+        run_limits: RunLimitStore | None = None,
     ) -> None:
+        self._run_limits = run_limits
         self._questions = questions
         self._agent_tools = agent_tools
         self._confirm_absence = confirm_absence
@@ -242,6 +275,20 @@ class ExternalRuntime:
         )
         stop = any(item.kind == "interrupt" for item in taken)
         return stop, [str(item.message_id) for item in taken if item.message_id is not None]
+
+    async def _planned(self, handle: RunHandle, plan: JsonObject) -> None:
+        """Show the agent's own plan as the task's steps. Losing one update is harmless."""
+        titles, states = plan.get("titles"), plan.get("states")
+        task = await self._tasks.get(handle.tenant, handle.task.id)
+        if task is None or not isinstance(titles, list) or not isinstance(states, list):
+            return
+        now = self._clock.now()
+        if (progress := planned(task.progress, titles, states, now)) is None:
+            return
+        with suppress(TaskConflict, TaskNotFound):
+            await self._tasks.update(
+                handle.tenant, task.id, TaskChanges(progress=progress), task.version, now
+            )
 
     async def _listen(self, handle: RunHandle, updates: "asyncio.Queue[Any]") -> None:
         while True:
@@ -972,12 +1019,13 @@ class ExternalRuntime:
             prompt = f"{_STEER_NOTE}\n\n{prompt}"
         # The work this follows up. Its session, when there is one, already holds these turns.
         before = await history(handle.task, self._followed) if self._followed else []
+        limits = await self._run_limits.get(ctx) if self._run_limits else RunLimits()
         args: dict[str, JsonValue] = {
             "agent": agent,
             "cwd": cwd,
             "allowed_root": root,
             "prompt": prompt,
-            "timeout_s": AGENT_TIMEOUT_S,
+            "timeout_s": 60.0 * limits.agent_minutes,
             **agent_choice(spec),
             **scope,
         }
@@ -1032,6 +1080,10 @@ class ExternalRuntime:
                     ),
                     device_id,
                 )
+                if reads and not switched_off(bot, "tasks.update"):
+                    for field in ("prompt", "fallback_prompt"):
+                        if field in args:
+                            args[field] = f"{PROGRESS_NOTE}\n\n{args[field]}"
                 if reads and reads.skills:
                     skill_note = await reads.skills.prompt()
                     sources.update(skill_note.references)
@@ -1155,6 +1207,12 @@ class ExternalRuntime:
             await self._end(handle, Transition("failed", error_code="agent_access"))
             return
         args["allowed_root"] = live_root
+        if self._permissions is not None:
+            rights = self._permissions.admin(
+                ToolContext(ctx, bot, handle.task, handle.run), device_id
+            )
+            if rights == "allow":
+                args["admin"] = True
         updates: asyncio.Queue[Any] = asyncio.Queue()
 
         async def relay(level: str, message: str) -> None:
@@ -1190,7 +1248,7 @@ class ExternalRuntime:
                     handle.run,
                     self._clock,
                     self._ids,
-                    timeout_s=AGENT_TIMEOUT_S + 60,
+                    timeout_s=60.0 * limits.agent_minutes + 60,
                     on_log=relay,
                 )
             except AgentMissing:
@@ -1279,7 +1337,7 @@ class ExternalRuntime:
                 if isinstance(event, _Permission):
                     # Agent output is untrusted, so every request it makes goes to the owner.
                     asked += 1
-                    if asked - unasked > MAX_PERMISSION_REQUESTS or event.request in requests:
+                    if asked - unasked > limits.agent_requests or event.request in requests:
                         yield RunEvent("error", "Invalid agent request", {"code": "forbidden"})
                         await self._end(handle, Transition("failed", error_code="agent_forbidden"))
                         return
@@ -1312,6 +1370,7 @@ class ExternalRuntime:
                                 event.request,
                                 event.kind,
                                 question,
+                                web=event.web(),
                             )
                         except ToolError:
                             yield RunEvent(
@@ -1342,7 +1401,11 @@ class ExternalRuntime:
                                 "kind": event.kind,
                                 "device_name": device.name,
                                 "lease_epoch": handle.run.lease_epoch,
-                                **({"full_trust": True} if trusted else {}),
+                                **(
+                                    {"web" if event.web() else "full_trust": True}
+                                    if trusted
+                                    else {}
+                                ),
                             },
                             review,
                         ),
@@ -1363,6 +1426,8 @@ class ExternalRuntime:
                         provenance,
                     )
                     continue
+                if isinstance(plan := event.data.get("plan"), dict):
+                    await self._planned(handle, plan)
                 if event.kind == "question":
                     shown.add(event.data.get("approval_id"))
                 yield RunEvent(event.kind, event.text, event.data, "untrusted", provenance)
@@ -1478,7 +1543,13 @@ async def _events(
         elif kind == "permission" and (request := _Permission.parse(update)) is not None:
             yield request
         elif kind == "plan" and isinstance(update.get("entries"), list):
-            yield RunEvent("progress", "\n".join(str(e) for e in update["entries"]))
+            states = update.get("states")
+            plan: JsonObject = {"titles": update["entries"], "states": states}
+            yield RunEvent(
+                "progress",
+                "\n".join(str(e) for e in update["entries"]),
+                {"plan": plan} if isinstance(states, list) else {},
+            )
 
 
 class RuntimeSelector:

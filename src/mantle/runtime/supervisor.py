@@ -40,7 +40,9 @@ from mantle.substrate.conversations_protocol import (
     validate_content,
 )
 from mantle.substrate.device_access_protocol import (
+    ADMIN_ACCESS,
     AGENT_PERMISSION,
+    SDK_ACCESS,
     AccessNotFound,
     Approval,
     DeviceAccessStore,
@@ -48,6 +50,7 @@ from mantle.substrate.device_access_protocol import (
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.tasks_protocol import (
     CONTINUES,
+    TEAM,
     TERMINAL,
     Run,
     RunNotFound,
@@ -60,6 +63,7 @@ from mantle.substrate.tasks_protocol import (
     Transition,
     owns_run_lease,
 )
+from mantle.substrate.teams_protocol import Team, team_members, team_of, teams_in
 from mantle.substrate.wake_protocol import WakePacket
 
 from .agent import AgentRuntime, RunEvent, RunHandle, stopped_note
@@ -73,6 +77,8 @@ from .model import Message as ModelMessage
 from .model import ModelCall, ModelCaller
 from .research_context import is_research_project
 from .tasks import TaskService
+from .teamwork import team_note, wants_team
+from .tool_permissions import REFUSED
 
 CONFIDENT = 0.75
 CLASSIFY_TIMEOUT_S = 10.0
@@ -104,6 +110,10 @@ class RouteDecision:
     """With ``ask``: the members to choose from when the named one is unknown."""
     continues: UUID | None = None
     """With ``new_task``: the finished task it follows up. ``None`` opens a new topic."""
+    team: tuple[UUID, ...] = ()
+    """With ``new_task``: the bots that do it together, the lead first (0022)."""
+    team_root: UUID | None = None
+    """With ``new_task``: the first task of the open team that it belongs to."""
 
 
 @dataclass(slots=True)
@@ -503,8 +513,12 @@ class Supervisor:
             if task.conversation_id is not None:
                 chat = await self._conversations.get(ctx, task.conversation_id)
                 if chat is not None and len(chat.bot_ids) > 1:
-                    members = [await self._bots.get(ctx, key) for key in chat.bot_ids]
-                    note = roster_note(bot, [member for member in members if member])
+                    found = [await self._bots.get(ctx, key) for key in chat.bot_ids]
+                    members = [member for member in found if member]
+                    note = roster_note(bot, members)
+                    if team_members(task) and (team := await self._team_of(ctx, task)):
+                        told = team_note(bot, team, task, members, self._clock.now())
+                        note = "\n\n".join(part for part in (note, told) if part)
                     instructions = "\n\n".join(part for part in (instructions, note) if part)
             if self._opening is not None and (note := await self._opening(ctx, bot)):
                 instructions = "\n\n".join(part for part in (instructions, note) if part)
@@ -807,7 +821,11 @@ class Supervisor:
                 # An agent's own request is once-only: "always" would widen its folder grant.
                 if item is None or item.op != AGENT_PERMISSION:
                     options.append({"id": APPROVE_ALWAYS, "label": "Always allow in this folder"})
-            elif review.tainted_by:
+            elif review.elevate == ADMIN_ACCESS:
+                options.append({"id": APPROVE_ALWAYS, "label": "Always allow"})
+            elif review.elevate == SDK_ACCESS:
+                options = [{"id": APPROVE_ONCE, "label": "Turn on"}]
+            if review is not None and review.tainted_by:
                 prompt += "\nUntrusted sources: " + ", ".join(review.tainted_by)[:370]
             options.append({"id": DENY, "label": "Deny"})
             blocks = [
@@ -976,20 +994,24 @@ class Supervisor:
         """Record the owner's decision, tell the bot in the chat and resume its task."""
         if self._access is None or decision not in (APPROVE_ONCE, APPROVE_ALWAYS, DENY):
             return None
-        if message_id is not None:
-            original = await self._access.get(ctx, approval_id)
-            if (
-                original is None
-                or original.message_id != message_id
-                or (original.review and decision == APPROVE_ALWAYS)
-            ):
-                return None
+        original = await self._access.get(ctx, approval_id)
+        elevate = original.review.elevate if original and original.review else None
+        # "Always" for administrator rights is this one time and a rule for the times after it.
+        standing = decision == APPROVE_ALWAYS and elevate == ADMIN_ACCESS
+        if elevate == SDK_ACCESS and decision == APPROVE_ALWAYS:
+            return None
+        if message_id is not None and (
+            original is None
+            or original.message_id != message_id
+            or (original.review and decision == APPROVE_ALWAYS and not standing)
+        ):
+            return None
         try:
             decided = await self._access.decide(
                 ctx,
                 approval_id,
                 decision != DENY,
-                decision == APPROVE_ALWAYS,
+                decision == APPROVE_ALWAYS and not standing,
                 self._ids(),
                 self._clock.now(),
                 via_reply=via_reply,
@@ -997,15 +1019,22 @@ class Supervisor:
             )
         except AccessNotFound:
             return None
-        await self._apply_approval(ctx, decided)
+        if standing:
+            device = UUID(str(decided.review.action["device"])) if decided.review else None
+            if device is not None:
+                await self._bots.allow_admin(ctx, decided.bot_id, device, self._clock.now())
+        await self._apply_approval(ctx, decided, standing=standing)
         return decided
 
-    async def _apply_approval(self, ctx: TenantContext, decided: Approval) -> None:
+    async def _apply_approval(
+        self, ctx: TenantContext, decided: Approval, *, standing: bool = False
+    ) -> None:
+        elevate = decided.review.elevate if decided.review else None
         decision = (
             DENY
             if decided.status != "approved"
             else APPROVE_ALWAYS
-            if decided.remember
+            if decided.remember or standing
             else APPROVE_ONCE
         )
         if decided.message_id is not None and await self._conversations.mark_answered(
@@ -1020,8 +1049,10 @@ class Supervisor:
                 }[decision]
                 if decided.review and decision == APPROVE_ONCE:
                     outcome = "Approved once. Resuming the requested operation."
-                if decided.review and decided.remember:
+                if decided.review and decision == APPROVE_ALWAYS:
                     outcome = "Approved. A rule for this action was saved."
+                if elevate and decision == DENY:
+                    outcome = "Not allowed. The bot goes on without it."
                 if decided.op == AGENT_PERMISSION:
                     outcome = (
                         "Approved once. The agent continues."
@@ -1067,6 +1098,9 @@ class Supervisor:
                     ):
                         return
                 with suppress(TaskConflict, TaskNotFound, RunNotFound):
+                    if elevate and decision == DENY:
+                        await self._go_without(ctx, task)
+                        return
                     if decided.review is not None and decision == DENY:
                         await self._service.move(
                             ctx,
@@ -1087,6 +1121,27 @@ class Supervisor:
                             return
                     await self._service.move(ctx, task.id, Transition("running"), task.version)
                     await self.start_after_route(ctx, RouteDecision("answer", task.bot_id, task.id))
+
+    async def _go_without(self, ctx: TenantContext, task: Task) -> None:
+        """A permission was not given: the bot hears it and does what it can without it."""
+        runs = await self._tasks.runs(ctx, task.id)
+        run = next((run for run in reversed(runs) if run.status == "waiting"), None)
+        if run is None:
+            return
+        done = run.checkpoint.get("completed_tools")
+        note: JsonObject = {
+            # A local agent reads the first, a built-in bot the second.
+            "mcp_completed": REFUSED,
+            "completed_tools": [
+                *(done if isinstance(done, list) else [])[-7:],
+                f"Permission request: {REFUSED}",
+            ],
+        }
+        # In one step: the answer is also applied by a job, and whichever comes second must not
+        # write over a run that already goes on.
+        move = Transition("running", set_aside=True, note=note)
+        await self._service.move(ctx, task.id, move, task.version)
+        await self.start_after_route(ctx, RouteDecision("answer", task.bot_id, task.id))
 
     # Routing ---------------------------------------------------------------------------
 
@@ -1209,14 +1264,23 @@ class Supervisor:
     async def route(
         self, ctx: TenantContext, conversation: Conversation, message: Message
     ) -> tuple[RouteDecision, ...]:
-        """One decision, or a new task for each of several named members."""
+        """One decision, or a new task for each of several members that answer side by side."""
+        decisions = await self._route(ctx, conversation, message)
+        if len(decisions) > 1 or message.provenance.get(NEW_TOPIC) is True:
+            return decisions
+        return (await self._with_team(ctx, conversation, decisions[0]),)
+
+    async def _route(
+        self, ctx: TenantContext, conversation: Conversation, message: Message
+    ) -> tuple[RouteDecision, ...]:
         members = [b for b in [await self._bots.get(ctx, i) for i in conversation.bot_ids] if b]
         me = next(
             (m.get("name") for m in conversation.members if m.get("user_id") == str(ctx.user_id)),
             None,
         )
+        words = _spoken(message)
         asked = find_mentions(
-            _spoken(message),
+            words,
             members,
             me=me if isinstance(me, str) else None,
             everyone=not conversation.shared,
@@ -1231,6 +1295,9 @@ class Supervisor:
                     named = await latest_of_topic(self._tasks, ctx, named)
                 return (_to_task(named),)
         if len(asked.bots) > 1:
+            able = [b for b in asked.bots if _can_work(b, conversation)]
+            if len(able) > 1 and wants_team(message, asked, words):
+                return (await self._as_team(ctx, conversation, message, able),)
             return tuple(
                 await asyncio.gather(
                     *(self._follow_up(ctx, conversation, message, bot) for bot in asked.bots)
@@ -1249,6 +1316,8 @@ class Supervisor:
                 ),
             )
         able = [b for b in members if _can_work(b, conversation)] or members
+        if not fresh and (midway := await self._to_open_team(ctx, conversation, able)):
+            return (midway,)
         last = await self._last_at_work(ctx, conversation, message, able)
         if last is None or last.id == able[0].id:
             return (await self._route_to_bot(ctx, conversation, message, able[0]),)
@@ -1257,6 +1326,83 @@ class Supervisor:
             # Something new is for the lead, like any first request.
             decision = RouteDecision("new_task", able[0].id)
         return (decision,)
+
+    async def _chat_tasks(self, ctx: TenantContext, conversation_id: UUID) -> list[Task]:
+        return await self._tasks.list_tasks(
+            ctx, TaskFilter(conversation_id=conversation_id), limit=200
+        )
+
+    async def _team_of(self, ctx: TenantContext, task: Task) -> Team | None:
+        if task.conversation_id is None:
+            return None
+        return team_of(await self._chat_tasks(ctx, task.conversation_id), task)
+
+    async def _as_team(
+        self, ctx: TenantContext, conversation: Conversation, message: Message, asked: list[Bot]
+    ) -> RouteDecision:
+        """The first named bot leads. Its open team may be what the message is about."""
+        lead, everyone = asked[0], tuple(bot.id for bot in asked)
+        teams = teams_in(await self._chat_tasks(ctx, conversation.id))
+        mine = [team for team in teams if team.open and team.lead == lead.id]
+        if not mine:
+            decision = await self._follow_up(ctx, conversation, message, lead)
+        else:
+            decision = await self._route_to_bot(ctx, conversation, message, lead)
+        known = {task.id for team in mine for task in team.rows}
+        if decision.decision in ("steer", "answer") and decision.task_id in known:
+            return decision
+        if decision.decision != "new_task":
+            decision = RouteDecision("new_task", lead.id)
+        return replace(decision, team=everyone)
+
+    async def _to_open_team(
+        self, ctx: TenantContext, conversation: Conversation, able: list[Bot]
+    ) -> RouteDecision | None:
+        """Words without a name while a team works are for its lead, unless the user has since
+        started something else that still runs."""
+        rows = await self._chat_tasks(ctx, conversation.id)
+        leads = {bot.id for bot in able}
+        team = next((t for t in reversed(teams_in(rows)) if t.open and t.lead in leads), None)
+        if team is None or any(
+            _active(task)
+            and task.created_by.get("kind") == "user"
+            and not team_members(task)
+            and task.workflow_run_id is None
+            and task.created_at > team.root.created_at
+            for task in rows
+        ):
+            return None
+        asking = [t for t in team.active if (t.status, t.waiting_on) == ("waiting", "user")]
+        if asking:  # Most likely the answer to what one of them asked last.
+            return _to_task(max(asking, key=lambda task: (task.updated_at, task.id)))
+        for task in reversed(team.leading):
+            if task.status in ("queued", "running", "waiting"):
+                return _to_task(task)
+        return RouteDecision("new_task", team.lead, continues=team.leading[-1].id)
+
+    async def _with_team(
+        self, ctx: TenantContext, conversation: Conversation, decision: RouteDecision
+    ) -> RouteDecision:
+        """What follows up a team's work stays with the team while it is open, and may be shared
+        out again afterwards."""
+        if decision.decision != "new_task" or decision.continues is None:
+            return decision
+        before = await self._tasks.get(ctx, decision.continues)
+        if before is None or not team_members(before):
+            return decision
+        team = await self._team_of(ctx, before)
+        if team is None or team.lead != decision.bot_id:
+            return decision
+        members = tuple(
+            key
+            for key in dict.fromkeys((team.lead, *decision.team, *team.members))
+            if key in conversation.bot_ids
+        )
+        if team.open:
+            return replace(decision, team=members, team_root=team.root.id)
+        if decision.team or len(members) < 2:
+            return decision
+        return replace(decision, team=members)
 
     async def _last_at_work(
         self, ctx: TenantContext, conversation: Conversation, message: Message, able: list[Bot]
@@ -1375,6 +1521,8 @@ class Supervisor:
                     "trust": message.trust_for(ctx.user_id),
                     **_place(message),
                     CONTINUES: None if decision.continues is None else str(decision.continues),
+                    **({TEAM: [str(key) for key in decision.team]} if decision.team else {}),
+                    **({"root": str(decision.team_root)} if decision.team_root else {}),
                 },
                 message.text[:20000],
                 scope_id=None if root else conversation.scope_id,

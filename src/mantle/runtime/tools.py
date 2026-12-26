@@ -62,6 +62,8 @@ HANDOFF = "bots.handoff"
 HANDOFF_READ = "handoff.read"
 DEVICE_NOTES = "device.notes"
 DEVICE_NOTE = "device.note"
+DEVICE_JOB = "device.job"
+DEVICE_SDK = "device.sdk"
 NOTE_DELIVERY = "agent.note"
 """What an approved call returned, sealed with the approval of the launch that delivers it."""
 SWITCHED_OFF = "-"
@@ -87,6 +89,8 @@ ALWAYS_AVAILABLE = frozenset(
         "device.copy",
         DEVICE_NOTES,
         DEVICE_NOTE,
+        DEVICE_JOB,
+        DEVICE_SDK,
         "experiments.list",
         "experiments.get",
         "bots.list",
@@ -264,7 +268,7 @@ def check_arguments(schema: Mapping[str, JsonValue], value: object, path: str = 
         if isinstance(low, int) and len(value) < low:
             return f"{where} is too short"
         if isinstance(high, int) and len(value) > high:
-            return f"{where} is too long"
+            return f"{where} is too long: at most {high} characters"
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         low, high = schema.get("minimum"), schema.get("maximum")
         if isinstance(low, (int, float)) and value < low:

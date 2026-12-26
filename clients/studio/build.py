@@ -85,6 +85,7 @@ def main() -> None:
         "research-auto.js",
         "research-stops.js",
         "research-knowledge.js",
+        "research-refs-loader.js",
         "research-audit.js",
         "research-permissions.js",
         "research-candidates.js",
@@ -94,7 +95,7 @@ def main() -> None:
         "research-library.js",
         "research-draft.js",
         "research-code.js",
-        "research-record.js",
+        "research-record-fold.js",
         "research-edit.js",
         "research-evaluations.js",
         "research-board.js",
@@ -112,6 +113,9 @@ def main() -> None:
     learning_layers = (
         "learning-reader.js",
         "learning-visuals.js",
+        "learning-figures.js",
+        "learning-shelf.js",
+        "learning-workshop.js",
         "learning-player.js",
         "learning-notes.js",
         "learning-marks.js",
@@ -146,7 +150,9 @@ def main() -> None:
     (DIST / "memory-access.js").write_text(access, encoding="utf-8", newline="\n")
     moving = (ROOT / "src/desk-windows.js").read_text(encoding="utf-8")
     chat = (ROOT / "src/chat-activity.js").read_text(encoding="utf-8")
-    chat = chat.replace("__WINDOWS_TAG__", tag(moving))
+    for part in ("chat-team.js", "chat-jobs.js"):
+        chat += "\n" + (ROOT / "src" / part).read_text(encoding="utf-8")
+    chat = lean(chat.replace("__WINDOWS_TAG__", tag(moving)))
     (DIST / "chat-activity.js").write_text(chat, encoding="utf-8", newline="\n")
     live = live.replace("__ACTS_TAG__", tag(chat))
     channels = "\n".join(
@@ -185,21 +191,74 @@ def main() -> None:
     pages_css = (ROOT / "src/settings-pages.css").read_text(encoding="utf-8")
     (DIST / "settings-pages.css").write_text(pages_css, encoding="utf-8", newline="\n")
     live = live.replace("__PAGES_CSS__", tag(pages_css))
+    plan = lean((ROOT / "src/learning-plan.js").read_text(encoding="utf-8"))
+    plan = plan.replace("__WINDOWS_TAG__", tag(moving))
+    (DIST / "learning-plan.js").write_text(plan, encoding="utf-8", newline="\n")
+    live = live.replace("__PLAN_TAG__", tag(plan))
+    council = lean((ROOT / "src/review-council.js").read_text(encoding="utf-8"))
+    (DIST / "review-council.js").write_text(council, encoding="utf-8", newline="\n")
+    markdown = (ROOT / "src/markdown.js").read_text(encoding="utf-8")
+    kb_css = (ROOT / "src/library-view.css").read_text(encoding="utf-8")
+    chat_md = (ROOT / "src/chat-markdown.js").read_text(encoding="utf-8")
+    chat_md = lean(chat_md.replace("/*@MARKDOWN@*/", markdown).replace("__KATEX__", KATEX))
+    study = lean((ROOT / "src/learning-council.js").read_text(encoding="utf-8"))
+    for mark, text in (
+        ("__WINDOWS_TAG__", moving),
+        ("__COUNCIL_TAG__", council),
+        ("__CHAT_MD_TAG__", chat_md),
+        ("__KB_CSS__", kb_css),
+        ("__VISUAL_TAG__", frame),
+    ):
+        study = study.replace(mark, tag(text))
+    (DIST / "learning-council.js").write_text(study, encoding="utf-8", newline="\n")
+    live = live.replace("__LEARN_COUNCIL_TAG__", tag(study))
     notices = (ROOT / "src/notices.js").read_text(encoding="utf-8")
+    notices = notices.replace("__LEARN_COUNCIL_TAG__", tag(study))
+    notices = lean(notices.replace("__PLAN_TAG__", tag(plan)))
     (DIST / "notices.js").write_text(notices, encoding="utf-8", newline="\n")
     live = live.replace("__NOTICES_TAG__", tag(notices))
     marks = (ROOT / "src/marks.js").read_text(encoding="utf-8")
+    # The names of the tools are kept once, with the switches that turn them on.
+    tools = re.search(
+        r"^const toolGroups = \[\n.*?^\];$",
+        (ROOT / "src/bot-controls.js").read_text(encoding="utf-8"),
+        flags=re.S | re.M,
+    )
+    if tools is None:
+        raise SystemExit("src/bot-controls.js lost toolGroups")
+    marks = lean(marks.replace("/*@TOOLS@*/", tools.group()))
     (DIST / "marks.js").write_text(marks, encoding="utf-8", newline="\n")
     live = live.replace("__MARKS_TAG__", tag(marks))
+    refs = (ROOT / "src/research-refs.js").read_text(encoding="utf-8")
+    diff = (ROOT / "src/line-diff.js").read_text(encoding="utf-8")
+    hand = (ROOT / "src/research-hand.js").read_text(encoding="utf-8").replace("/*@DIFF@*/", diff)
+    refs = refs.replace("/*@MARKDOWN@*/", markdown).replace("/*@HAND@*/", hand)
+    moving = (ROOT / "src/desk-windows.js").read_text(encoding="utf-8")
+    cites = lean((ROOT / "src/research-cites.js").read_text(encoding="utf-8"))
+    (DIST / "research-cites.js").write_text(cites, encoding="utf-8", newline="\n")
+    refs = refs.replace("__CITES_TAG__", tag(cites))
+    refs = lean(refs.replace("__KATEX__", KATEX).replace("__WINDOWS_TAG__", tag(moving)))
+    (DIST / "research-refs.js").write_text(refs, encoding="utf-8", newline="\n")
+    live = live.replace("__REFS_TAG__", tag(refs))
+    record = (ROOT / "src/research-record.js").read_text(encoding="utf-8")
+    record = lean(
+        "export function mountRecord({API,esc,ic,toast,uiState,stepUp,researchId,boardColor,"
+        "boardCurve,boardNumber,loadRecord,grantBot}) {\n"
+        + record
+        + "\nreturn {recordDetail,recordAttachments,recordOpen,recordFile};\n}\n"
+    )
+    (DIST / "research-record.js").write_text(record, encoding="utf-8", newline="\n")
+    live = live.replace("__RECORD_TAG__", tag(record))
     chat_css = (ROOT / "src/group-chat.css").read_text(encoding="utf-8")
     chat_css = re.sub(r"/\*.*?\*/\n?", "", chat_css, flags=re.S)
-    markdown = (ROOT / "src/markdown.js").read_text(encoding="utf-8")
     for name, mark in (("group-chat.js", "__CHAT_TAG__"), ("bots-page.js", "__BOTS_TAG__")):
         text = (ROOT / "src" / name).read_text(encoding="utf-8")
         if name == "group-chat.js":
             for part, spot in (
                 ("chat-asks.js", "__ASKS_TAG__"),
+                ("chat-files.js", "__CHAT_FILES_TAG__"),
                 ("chat-markdown.js", "__CHAT_MD_TAG__"),
+                ("chat-own.js", "__OWN_TAG__"),
             ):
                 piece = (ROOT / "src" / part).read_text(encoding="utf-8")
                 piece = lean(piece.replace("/*@MARKDOWN@*/", markdown).replace("__KATEX__", KATEX))
@@ -211,7 +270,6 @@ def main() -> None:
                 text += "\n" + (ROOT / "src" / part).read_text(encoding="utf-8")
         (DIST / name).write_text(text, encoding="utf-8", newline="\n")
         live = live.replace(mark, tag(text))
-    kb_css = (ROOT / "src/library-view.css").read_text(encoding="utf-8")
     kb = (ROOT / "src/library-view.js").read_text(encoding="utf-8")
     office = lean((ROOT / "src/office.js").read_text(encoding="utf-8"))
     (DIST / "office.js").write_text(office, encoding="utf-8", newline="\n")
@@ -263,8 +321,9 @@ def main() -> None:
         library = library.replace(mark, tag(text))
     (DIST / "library-settings.js").write_text(library, encoding="utf-8", newline="\n")
     live = live.replace("__LIBRARY_TAG__", tag(library))
-    kb = kb.replace("/*@MARKDOWN@*/", markdown)
+    kb = kb.replace("/*@MARKDOWN@*/", markdown).replace("/*@DIFF@*/", diff)
     kb = lean(kb.replace("__KATEX__", KATEX).replace("__KB_CSS__", tag(kb_css)))
+    kb = kb.replace("__COUNCIL_TAG__", tag(council))
     (DIST / "library-view.js").write_text(kb, encoding="utf-8", newline="\n")
     (DIST / "library-view.css").write_text(kb_css, encoding="utf-8", newline="\n")
     live = live.replace("__KB_TAG__", tag(kb))
@@ -307,6 +366,7 @@ def main() -> None:
     (DIST / "model-settings.js").write_text(models, encoding="utf-8", newline="\n")
     live = live.replace("__MODEL_SETTINGS_TAG__", tag(models))
     papers_css = (ROOT / "src/papers.css").read_text(encoding="utf-8")
+    papers_css = re.sub(r"/\*.*?\*/\s*", "", papers_css, flags=re.S)
     papers = (ROOT / "src/papers.js").read_text(encoding="utf-8")
     papers = papers.replace("__KATEX__", KATEX).replace("__PAPERS_CSS__", tag(papers_css))
     papers = lean(papers)

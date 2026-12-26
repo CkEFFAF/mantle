@@ -1,32 +1,53 @@
 """Wire scoped runtime tools to the archive and the candidate inbox, never the executor."""
 
+import re
 from uuid import UUID
+
+from pydantic import ValidationError
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.research.board_query import Query
 from mantle.research.boards import Definition, Spec
+from mantle.research.citations import Citations, NoSource, NotQuoted
 from mantle.research.records import card_lines
 from mantle.research.reminders import Reminders
-from mantle.runtime.research_policy import RESEARCH_WRITES, offered_research_tools
+from mantle.runtime.device_notes import find_device
+from mantle.runtime.protocol import DeviceBridge
+from mantle.runtime.research_policy import RESEARCH_WRITES, REVIEWED, offered_research_tools
 from mantle.runtime.research_tools import build_research_tools
-from mantle.runtime.tools import Tool, ToolContext, ToolError
+from mantle.runtime.tools import Handler, Tool, ToolContext, ToolError, ToolResult
 from mantle.substrate.bots_protocol import BotStore
 from mantle.substrate.database import Database, DatabaseUnitOfWork
+from mantle.substrate.device_access_protocol import InvalidPath, normal_path
 from mantle.substrate.duties_protocol import DutyNotFound
 from mantle.substrate.events_protocol import EventLog
+from mantle.substrate.papers_protocol import arxiv_id
 from mantle.substrate.reminders import PostgresReminderStore
 from mantle.substrate.reminders_protocol import REMIND
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_audit import research_actor
+from mantle.substrate.research_boards_protocol import Board, InvalidBoard
 from mantle.substrate.research_candidates import PostgresCandidateStore, require_research_run
-from mantle.substrate.research_candidates_protocol import Candidate, CandidateNotFound
+from mantle.substrate.research_candidates_protocol import (
+    Candidate,
+    CandidateNotFound,
+    InvalidCandidate,
+)
+from mantle.substrate.research_citations import PostgresCitationStore
+from mantle.substrate.research_citations_protocol import Citation
 from mantle.substrate.research_code import PostgresCodeCardStore
 from mantle.substrate.research_code_protocol import CodeCardNotFound
 from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_lookup_protocol import ResearchEntry
 from mantle.substrate.research_proposals import validate_proposal
-from mantle.substrate.research_protocol import ResearchNotFound
+from mantle.substrate.research_protocol import InvalidResearch, ResearchNotFound
 from mantle.substrate.tasks_protocol import TaskStore
+
+from .research_reading import ResearchReading
+from .routes.research_boards import build_boards
+
+_FINDINGS = ("research.finding.add", "research.finding.update")
 
 
 def _inspection(rows: list[ResearchEntry]) -> str:
@@ -44,6 +65,26 @@ def _inspection(rows: list[ResearchEntry]) -> str:
     return "\n".join(lines) or "No matching research entries."
 
 
+def _cited(saved: Citation) -> ToolResult:
+    where = f", line {saved.line}" if saved.line else ""
+    return ToolResult(
+        f"[^s{saved.number}] stands for this quote{where}. Put it right after the statement it "
+        "supports; use the same mark again for the same source."
+        + (_PAPER if saved.path and _paper_name(saved.path) else "")
+    )
+
+
+_PAPER = (
+    " This file looks like the text of an arXiv paper. If paper.search finds that paper, cite "
+    "paper:ID instead of this file and leave this mark out: a reader can open the paper."
+)
+
+
+def _paper_name(path: str) -> bool:
+    stem = re.split(r"[\\/]", path)[-1].rpartition(".")[0]
+    return arxiv_id(stem) is not None
+
+
 def project_tools(
     database: Database,
     clock: Clock,
@@ -53,7 +94,10 @@ def project_tools(
     tasks: TaskStore,
     *,
     proposals: bool,
+    devices: DeviceBridge,
+    read_file: Handler,
 ) -> list[Tool]:
+    """``read_file`` is ``device.read``: quoting a file passes the same grants as reading it."""
     lookup = PostgresResearchLookup(database)
     candidates = PostgresCandidateStore(database, events)
     reminders = Reminders(PostgresReminderStore(database, events), clock, ids)
@@ -69,6 +113,27 @@ def project_tools(
             except CodeCardNotFound:
                 continue
         return "\n".join(lines).strip() or "No codebase card in this project yet."
+
+    texts = PostgresCitationStore(database)
+    citations = Citations(texts, clock, ids)
+    boards = build_boards(database, ids, clock)
+    reading = ResearchReading(boards, texts)
+
+    async def draw(ctx: TenantContext, scope: str, args: JsonObject) -> None:
+        """A board that cannot be drawn is refused now, with the reason, not when it is kept."""
+        definition = Definition.model_validate(args["definition"])
+        for widget in definition.widgets:
+            if widget.type == "query":
+                Query.model_validate(widget.model_dump())
+        try:
+            await boards.refresh(
+                ctx,
+                Board(ids(), scope, "draft", definition.model_dump(mode="json", exclude_none=True)),
+            )
+        except LookupError:
+            raise ToolError(
+                "The board names an idea, variant, run or baseline this project does not have."
+            ) from None
 
     async def check_live(call: ToolContext, scope: str, unit: DatabaseUnitOfWork) -> None:
         ctx = call.tenant
@@ -109,7 +174,7 @@ def project_tools(
             ):
                 raise CandidateNotFound
             if name == "research.board.design":
-                Definition.model_validate(args["definition"])
+                await draw(ctx, scope, args)
             elif name == "research.snapshot.create":
                 Spec.model_validate(args["spec"])
             async with database.unit_of_work(ctx, call.work) as unit:
@@ -132,6 +197,12 @@ def project_tools(
                         f"{reminder.due_at.isoformat()}. You will be woken in this chat then."
                     )
                 elif name in RESEARCH_WRITES:
+                    for field in ("text", *(("body",) if name in _FINDINGS else ())):
+                        said = args.get(field) if name in REVIEWED else None
+                        if isinstance(said, str) and (
+                            problem := await citations.problem(ctx, scope, said, unit)
+                        ):
+                            raise ToolError(problem)
                     await validate_proposal(
                         unit.connection_for(database, ctx), ctx, scope, name, args
                     )
@@ -147,6 +218,8 @@ def project_tools(
                             work=unit,
                         )
                     result = f"Candidate {saved.id} ({saved.status}). No research action executed."
+                elif name == "research.read":
+                    result = await reading.read(ctx, scope, str(args["ref"]))
                 elif name == "research.codebase":
                     result = await _codebase(ctx, scope)
                 else:
@@ -163,6 +236,20 @@ def project_tools(
                 if not await tasks.check_lease(ctx, call.run, clock.now(), work=unit):
                     raise CandidateNotFound
                 return result
+        except ValidationError as error:
+            first = error.errors(include_input=False, include_url=False)[0]
+            where = ".".join(str(part) for part in first["loc"])[:200]
+            raise ToolError(f"Not accepted: {where or name}: {first['msg'][:200]}") from None
+        except (InvalidBoard, InvalidCandidate) as error:
+            # These name the field only.
+            raise ToolError(
+                f"Not accepted: {error}. "
+                + (
+                    "It changed since you read it: read it again and start from that."
+                    if str(error) in ("version", "revision")
+                    else "Check that field against what research.read shows."
+                )
+            ) from None
         except (
             CandidateNotFound,
             ResearchNotFound,
@@ -174,4 +261,57 @@ def project_tools(
         ):
             raise ToolError("Research tool unavailable.") from None
 
-    return build_research_tools(dispatch, dispatch if proposals else None)
+    async def cite(call: ToolContext, scope: str, args: JsonObject) -> ToolResult:
+        ctx, quote = call.tenant, str(args["quote"])
+        try:
+            if not call.permission_checked:
+                raise CandidateNotFound
+            async with database.unit_of_work(ctx, call.work) as unit:
+                await check_live(call, scope, unit)
+                if "ref" in args:
+                    saved = await citations.quote_object(
+                        ctx, scope, call.bot.id, str(args["ref"]), quote, unit
+                    )
+                    return _cited(saved)
+            named = args.get("device") or call.bot.runtime.get("device_id") or call.bot.home_device
+            if named is None:
+                raise ToolError("Say which device the file is on.")
+            device = await find_device(devices, call, str(named))
+            path = normal_path(str(args["path"]))
+            found = await read_file(call, {"device": str(device.id), "path": path, "whole": True})
+            if found.question is not None or not found.ok:
+                return found
+            async with database.unit_of_work(ctx, call.work) as unit:
+                await check_live(call, scope, unit)
+                saved = await citations.quote_file(
+                    ctx,
+                    scope,
+                    call.bot.id,
+                    (device.id, device.name),
+                    path,
+                    found.content,
+                    quote,
+                    unit,
+                )
+            return _cited(saved)
+        except NoSource:
+            raise ToolError(
+                "This project has nothing with that ref. Use research.search or paper.search."
+            ) from None
+        except NotQuoted as error:
+            near = f" The closest there is:\n{error.near}" if error.near else ""
+            return ToolResult(
+                "The source does not contain this quote word for word, so there is no mark. Copy "
+                f"the words exactly as they stand, or cite another source.{near}",
+                ok=False,
+                trust="untrusted" if near else "internal",
+                references=(f"task:{call.task.id}",),
+            )
+        except InvalidPath as error:
+            raise ToolError(str(error)) from None
+        except (CandidateNotFound, ResearchNotFound, InvalidResearch):
+            raise ToolError("Research tool unavailable.") from None
+
+    return build_research_tools(
+        dispatch, dispatch if proposals else None, cite if proposals else None
+    )

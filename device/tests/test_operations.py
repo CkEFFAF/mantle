@@ -407,6 +407,13 @@ async def test_agent_permission_requests_wait_for_the_owner(
     assert report["paths"] == [str(target)] and str(target) in report["detail"]
     assert all("must-stay-local" not in e for e in events)
     assert {call["request"] for call in asked} == {report["request"]}
+    assert [json.loads(e) for e in events if '"acp": "plan"' in e] == [
+        {
+            "acp": "plan",
+            "entries": ["Read notes", "Edit notes"],
+            "states": ["completed", "in_progress"],
+        }
+    ]
     done = [json.loads(e) for e in events if '"permission_done"' in e]
     assert done == [
         {"acp": "permission_done", "request": report["request"], "approved": chosen == "yes"}

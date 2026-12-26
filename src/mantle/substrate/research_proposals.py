@@ -35,8 +35,17 @@ _DERIVE = """
 _CHILD = (
     "SELECT 1 FROM public.research_variants WHERE owner_id=$1 AND idea_id=$2 AND slug=$3 FOR SHARE"
 )
+_IDEA_AT = "SELECT version FROM public.research_ideas WHERE owner_id=$1 AND scope_id=$2 AND id=$3 FOR SHARE"
+_VARIANT_AT = """
+    SELECT v.version FROM public.research_variants v
+    JOIN public.research_ideas i ON i.owner_id=v.owner_id AND i.id=v.idea_id
+    WHERE v.owner_id=$1 AND i.scope_id=$2 AND v.id=$3 FOR SHARE OF v,i
+"""
 _FINDING = "SELECT version FROM public.research_findings WHERE owner_id=$1 AND scope_id=$2 AND id=$3 FOR SHARE"
 _CLAIM = "SELECT version FROM public.research_claims WHERE owner_id=$1 AND scope_id=$2 AND id=$3 FOR SHARE"
+_DOC = """SELECT EXISTS (SELECT FROM public.research_docs d JOIN public.library_items i
+    ON i.owner_id=d.owner_id AND i.id=d.entry_id
+    WHERE d.owner_id=$1 AND d.scope_id=$2 AND d.code=$3 AND i.deleted_at IS NULL)"""
 _BOARD = "SELECT version,baseline_id FROM public.research_boards WHERE owner_id=$1 AND scope_id=$2 AND id=$3 FOR SHARE"
 _QUEUE = "SELECT revision FROM public.research_queues WHERE owner_id=$1 AND scope_id=$2 FOR SHARE"
 _ITEMS = """
@@ -210,6 +219,8 @@ def _board(refs: _References, args: JsonObject) -> None:
         if not isinstance(widget, dict):
             raise InvalidCandidate("widget")
         kind = widget.get("type")
+        if kind == "query":
+            continue  # Checked by drawing it (0023 §4).
         if kind == "tile":
             refs.ref(widget.get("run"))
         else:
@@ -318,14 +329,22 @@ async def validate_proposal(
             raise InvalidCandidate("slug")
     elif tool == "research.variant.derive":
         idea = _id(args.get("idea_id"))
-        if not await conn.fetchval(_DERIVE, owner, scope, _id(args.get("parent_id")), idea):
+        if "parent_id" in args:
+            if not await conn.fetchval(_DERIVE, owner, scope, _id(args["parent_id"]), idea):
+                raise CandidateNotFound
+        elif not await conn.fetchval(_IDEA_AT, owner, scope, idea):
             raise CandidateNotFound
         if await conn.fetchval(_CHILD, owner, idea, args.get("slug")):
             raise InvalidCandidate("slug")
+    elif tool == "research.idea.update":
+        _version(await conn.fetchrow(_IDEA_AT, owner, scope, _id(args.get("idea_id"))), args)
+    elif tool == "research.variant.update":
+        _version(await conn.fetchrow(_VARIANT_AT, owner, scope, _id(args.get("variant_id"))), args)
     elif tool in ("research.finding.add", "research.finding.update"):
         if tool == "research.finding.update":
             _version(await conn.fetchrow(_FINDING, owner, scope, _id(args.get("finding_id"))), args)
-        refs.rows(args.get("evidence"))
+        if "evidence" in args or not ({"title", "body", "kind"} & args.keys()):
+            refs.rows(args.get("evidence"))
     elif tool == "research.claim.update":
         _version(await conn.fetchrow(_CLAIM, owner, scope, _id(args.get("claim_id"))), args)
     elif tool == "research.queue.submit":
@@ -356,12 +375,15 @@ async def validate_proposal(
         if await conn.fetchval(_LIVE_EVAL, owner, variant):
             raise InvalidCandidate("test_eval")
     elif tool == "research.board.design":
-        board = await conn.fetchrow(_BOARD, owner, scope, _id(args.get("board_id")))
-        if board is None:
-            raise CandidateNotFound
-        _version(board, args)
-        if board["baseline_id"] is not None:
-            refs.baselines.add(board["baseline_id"])
+        if "board_id" in args:
+            board = await conn.fetchrow(_BOARD, owner, scope, _id(args["board_id"]))
+            if board is None:
+                raise CandidateNotFound
+            _version(board, args)
+            if board["baseline_id"] is not None:
+                refs.baselines.add(board["baseline_id"])
+        else:
+            _text(args.get("name"))
         _board(refs, args)
     elif tool == "research.snapshot.create":
         _snapshot(refs, args)
@@ -370,6 +392,8 @@ async def validate_proposal(
             raise InvalidCandidate("kind")
         for key in ("name", "summary", "text"):
             _text(args.get(key))
+        if "updates" in args and not await conn.fetchval(_DOC, owner, scope, str(args["updates"])):
+            raise CandidateNotFound
     else:
         raise InvalidCandidate("tool")
     await refs.verify(conn, owner, scope)

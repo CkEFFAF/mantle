@@ -11,7 +11,7 @@ from pydantic import TypeAdapter
 from mantle.core.protocol import IdSource, JsonObject
 from mantle.core.sensitivity import classify
 from mantle.core.tenancy import TenantContext
-from mantle.core.trust import origin
+from mantle.core.trust import content_trust, origin
 
 from .actions import acknowledge_memory_undo, record_action
 from .conversations import PostgresConversationStore
@@ -30,6 +30,7 @@ from .memory_access_record import record_access
 from .memory_lineage import append_lineage, load_snapshot, snapshot
 from .memory_policy import policy_for_work
 from .memory_protocol import (
+    IMPORTANT,
     MemoryDraft,
     MemoryForbidden,
     MemoryItem,
@@ -120,6 +121,7 @@ _WRITTEN_IN = """
     )
     SELECT l.id, l.op, l.episode_id, l.created_at, l.undone_by IS NOT NULL AS undone,
       COALESCE((l.after->'replacement'->>'id')::uuid, l.memory_id) AS memory_id, m.scope_id,
+      m.kind, m.importance, m.status, m.tier, m.trust, m.provenance,
       own.id AS bot_id, (l.actor->>'bot_id')::uuid AS by_bot_id,
       l.after->'provenance'->>'ref' AS ref
     FROM changes JOIN public.memory_lineage AS l ON l.id = changes.id
@@ -127,6 +129,16 @@ _WRITTEN_IN = """
     LEFT JOIN public.bots AS own ON (own.owner_id, own.owner_kind, own.scope_id) = (m.owner_id, m.owner_kind, m.scope_id)
     WHERE l.owner_kind = 'user' AND l.owner_id = $1
     ORDER BY l.created_at DESC, l.id DESC LIMIT $3
+"""
+# A chat and the agent session or run inside it hold the same messages. Whichever is distilled
+# first speaks for them, also when the user has undone what came of it.
+_READ_ELSEWHERE = """
+    SELECT DISTINCT m.id FROM public.episodes AS e, pg_catalog.unnest(e.message_ids) AS m(id)
+    WHERE e.owner_kind = 'user' AND e.owner_id = $1 AND e.id <> $2 AND e.message_ids && $3::uuid[]
+      AND m.id = ANY($3::uuid[]) AND EXISTS (
+        SELECT 1 FROM public.memory_lineage AS l
+        WHERE (l.owner_id, l.owner_kind, l.episode_id) = (e.owner_id, e.owner_kind, e.id)
+          AND l.actor->>'kind' = 'writer')
 """
 _LOCK_LINEAGES: dict[UndoTarget, str] = {
     "change": """
@@ -199,6 +211,7 @@ _QUESTIONS_TODAY = """
     SELECT pg_catalog.count(*) FROM public.memory_questions WHERE owner_id = $1
       AND created_at >= $2 AND created_at < $3 AND message_id IS NOT NULL
 """
+_IMPORTANCE = {None: 0.5, 1: 0.2, 2: 0.5, 3: IMPORTANT}
 _DECISION = TypeAdapter(WriteDecision)
 _QUESTION_REASON = "Changing this confirmed memory requires your decision."
 _QUESTION_LIFETIME = timedelta(days=14)
@@ -290,6 +303,14 @@ class PostgresMemoryWriterStore:
         return True
 
     @tenant_query
+    async def read_elsewhere(self, ctx: TenantContext, episode: Episode) -> frozenset[UUID]:
+        async with self._database.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(
+                _READ_ELSEWHERE, ctx.user_id, episode.id, list(episode.message_ids)
+            )
+        return frozenset(row["id"] for row in rows)
+
+    @tenant_query
     async def postpone(
         self, ctx: TenantContext, job: Job, episode_id: UUID, now: datetime, run_after: datetime
     ) -> bool:
@@ -369,6 +390,13 @@ class PostgresMemoryWriterStore:
                 row["bot_id"],
                 row["by_bot_id"],
                 row["scope_id"] == f"user:{ctx.user_id}",
+                row["kind"],
+                "tentative"
+                if content_trust(row["trust"], _object(row["provenance"]), reader=ctx.user_id)
+                == "untrusted"
+                else row["tier"],
+                round(row["importance"], 3),  # single precision in the database
+                row["status"],
                 row["undone"],
                 row["created_at"],
             )
@@ -772,6 +800,7 @@ class PostgresMemoryWriterStore:
                 proposal.text.strip(),
                 trust=decision.trust,
                 provenance=_source(ctx, episode, user),
+                importance=_IMPORTANCE[proposal.importance],
                 confidence=proposal.confidence,
                 valid_until=proposal.valid_until,
                 tier=decision.tier,
@@ -816,6 +845,7 @@ class PostgresMemoryWriterStore:
                     tier=decision.tier,
                     trust=decision.trust,
                     provenance=_source(ctx, episode, user),
+                    importance=max(current.importance, _IMPORTANCE[proposal.importance]),
                     confidence=proposal.confidence,
                     episode_id=episode.id,
                     valid_until=proposal.valid_until or current.valid_until,

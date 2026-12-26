@@ -24,6 +24,9 @@ async def schedule_notice(
         "research",
         "connector",
         "learning",
+        "review",
+        "redone",
+        "plan",
     ],
     target: UUID,
     event_id: int | None = None,
@@ -33,6 +36,7 @@ async def schedule_notice(
     status: str | None = None,
     waiting_on: str | None = None,
     transition_version: int | None = None,
+    review: UUID | None = None,
 ) -> None:
     # A notify node is an explicit durable delivery request. Keep it queued
     # while the inbox consumer is offline, just like other pending work.
@@ -50,9 +54,13 @@ async def schedule_notice(
         payload["transition_version"] = str(transition_version)
     if waiting_on:
         payload["waiting_on"] = waiting_on
+    if review:
+        payload["review"] = str(review)
     if closed:
         payload["closed"] = "yes"
     key = f"notice:{tenant.user_id}:{source}:{target}:{event_id or 0}:{int(closed)}"
+    if review:
+        key += f":{review}"
     if run_after:
         key += ":expiry"
     await PostgresJobQueue(db).enqueue(

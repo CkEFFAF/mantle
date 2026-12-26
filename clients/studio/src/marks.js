@@ -6,6 +6,9 @@ const CSS = `
 .wki{display:inline-grid;place-items:center;flex:none;width:18px;height:18px;margin-right:6px;border-radius:5px;vertical-align:-3px;background:var(--gray-soft);color:var(--fg)}
 .wki.accent{background:var(--accent-soft);color:var(--accent)} .wki.teal{background:var(--teal-soft);color:var(--teal)} .wki.amber{background:var(--amber-soft);color:var(--amber)} .wki.violet{background:var(--violet-soft);color:var(--violet)} .wki.rose{background:var(--rose-soft);color:var(--rose)}
 .wki.bare{width:auto;height:auto;margin-right:4px;background:none;color:inherit;vertical-align:-2px}
+.idn{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:0 6px 0 3px;border-radius:6px;background:var(--gray-soft);font-size:.93em;font-weight:500;line-height:1.55;vertical-align:-3px;overflow-wrap:anywhere}
+.idn>svg{flex:none;color:var(--muted)} .idn>.av.av{width:18px;height:18px;border-radius:5px;outline:0;box-shadow:none;flex:none} .idn>.av svg{width:13px;height:13px} .idn[data-studio-bot]{cursor:pointer}
+.atn>.av.av{width:16px;height:16px;margin-right:3px;border-radius:5px;vertical-align:-3px;outline:0;box-shadow:none} .atn>.av svg{width:12px;height:12px} .atn .agm{display:none}
 .btn>svg.wkb{flex:none;opacity:.85}
 select.fsel.fsel{padding-left:34px!important;background-image:var(--face),linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(-45deg,transparent 50%,var(--muted) 50%)!important;background-size:20px 20px,5px 5px,5px 5px!important;background-position:left 8px center,right 14px center,right 9px center!important}
 #botpick{position:fixed;z-index:400;margin:0;padding:6px;overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--fg);box-shadow:0 14px 44px var(--shadow);outline:0;font-size:14px}
@@ -64,7 +67,14 @@ const PRESS = [
   ['cal', /排进/], ['ask', /^请 Bot 回答$|^解释$|^再问一次$/], ['book', /阅读|^去读$/], ['download', /^导出|^下载/], ['upload', /^导入|^上传/],
   ['send', /^发送|^发到|^现在发送$/], ['db', /存到|存进|入库/], ['refresh', /^刷新|^重新(生成|查询|抽取|加载|读取)$/], ['pause', /^暂停$/], ['trash', /^删除/], ['check', /^(批准|采纳|采用|同意|定稿|只采纳)/],
 ];
-export function mountMarks({ LIVE, BOT, P, ic, esc, av }) {
+/*@TOOLS@*/
+const TOOL_ICON = ['chat', 'brain', 'monitor', 'flask', 'users', 'book', 'cap', 'cal'];
+const TOOL = new Map(toolGroups.flatMap(([, names], i) => Object.entries(names).map(([key, name]) => [key, [name, TOOL_ICON[i]]])));
+// Ids are read only where people read what bots say, never in commands, code, links or fields.
+const TALK = '#abody,#askTray,#mdet,.fwin,#xmWin', RAW = 'pre,a,textarea,input,select,svg,.idn,.dvt,.cvat,.atn,[contenteditable],[data-chat=file]';
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const CODE = new RegExp(`user:${UUID}/domain:[\\w-]+(?:/project:[\\w-]+)?|(?:(?:device|bot|user|conversation|chat):)?${UUID}|\\b[a-z]+(?:\\.[a-z_]+)+\\b|\\bask_user\\b`, 'g');
+export function mountMarks({ LIVE, WS, BOT, API, P, ic, esc, av }) {
   for (const [name, d] of Object.entries(DRAWN)) P[name] ||= d;
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(CSS);
@@ -88,6 +98,98 @@ export function mountMarks({ LIVE, BOT, P, ic, esc, av }) {
     if (!text || text.length > 16 || /[？?]$/.test(text) || b.querySelector('svg,img')) return;
     const icon = PRESS.find(p => p[1].test(text))?.[0];
     if (icon && P[icon]) { b.insertAdjacentHTML('afterbegin', ic(icon, 14)); b.firstElementChild.classList.add('wkb') }
+  }
+
+  /* ---- ids and code names as what they stand for ---- */
+  const tag = (icon, name, raw) => `<span class="idn" title="${esc(raw)}">${icon}${esc(name)}</span>`;
+  function chatName(match) {
+    const room = Object.keys(LIVE.rooms || {}).find(cid => match(LIVE.rooms[cid]));
+    return room && (BOT[room]?.n || LIVE.rooms[room].title) || '';
+  }
+  function named(raw, plain) {
+    const tool = TOOL.get(raw);
+    if (tool) return tag(ic(tool[1], 12, 2), tool[0], raw);
+    const scope = /^user:[^/]+\/domain:([\w-]+)(?:\/project:([\w-]+))?$/.exec(raw);
+    if (scope) {
+      const ws = Object.keys(WS).find(k => LIVE.scope?.[k] === raw.split('/project:')[0]);
+      if (!ws) return '';
+      const chat = scope[2] && scope[2] !== 'hub' && chatName(r => r.scope_id === raw);
+      return !scope[2] || scope[2] === 'hub' ? tag(ic('grid', 12, 2), WS[ws].name, raw) : chat ? tag(ic('chat', 12, 2), chat, raw) : '';
+    }
+    const id = raw.replace(/^[a-z]+:/, ''), key = LIVE.keyOf[id] || (plain ? '' : LIVE.keyOf[LIVE.bots.find(b => b.slug === raw)?.id]);
+    if (key && BOT[key]) return tag(av(key, 1), BOT[key].n, raw);
+    if (LIVE.hosts?.[id]) return LIVE.dev(id, LIVE.hosts[id]).replace('<span ', `<span title="${esc(raw)}" `);
+    if (id === LIVE.uid) return tag(ic('users', 12, 2), '你', raw);
+    const ws = Object.keys(LIVE.group || {}).find(k => LIVE.group[k] === id), chat = ws ? (WS[ws]?.name || '') + '群聊' : chatName(r => r.id === id);
+    if (chat) return tag(ic('chat', 12, 2), chat, raw);
+    const direct = Object.keys(LIVE.direct || {}).find(b => LIVE.direct[b] === id), one = direct && LIVE.keyOf[direct];
+    return one ? tag(av(one, 1), '与 ' + BOT[one].n + ' 的单聊', raw) : '';
+  }
+  // Devices are read once, when an id is not something else.
+  let hosts = null;
+  function askHosts() {
+    if (hosts || LIVE.hosts) return;
+    hosts = API.get('/v1/devices').then(list => { LIVE.hosts ||= Object.fromEntries((list?.items || []).map(d => [d.id, d.name])); document.querySelectorAll(TALK).forEach(names) }).catch(() => { setTimeout(() => { hosts = null }, 60000) });
+  }
+  const BEFORE = /(?:\b[iI][dD]|编号|代号)\s*[:：=]?\s*$/;
+  function chipOf(raw, plain, el) {
+    const html = named(raw, plain);
+    if (!html) { if (new RegExp(UUID).test(raw)) askHosts(); return null }
+    const box = document.createElement('template');
+    box.innerHTML = html;
+    // The whole chip opens the bot's card, except on something that is a button already.
+    const chip = box.content.firstChild, face = chip.querySelector('[data-studio-bot]');
+    if (face && !el.closest('button')) chip.dataset.studioBot = face.dataset.studioBot;
+    face?.removeAttribute('data-studio-bot');
+    return chip;
+  }
+  function names(root) {
+    const texts = [], walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) { const n = walk.currentNode; if (n.data.length > 2 && !n.parentElement.closest(RAW)) texts.push(n) }
+    for (const n of texts) {
+      const code = n.parentElement.closest('code');
+      if (code) {
+        // In code only a whole name counts: part of a command stays as it was written.
+        const chip = code.childNodes.length === 1 && chipOf(n.data.trim(), false, code), last = code.previousSibling;
+        if (!chip) continue;
+        if (last?.nodeType === 3 && !TOOL.has(n.data.trim())) last.data = last.data.replace(BEFORE, '');
+        code.replaceWith(chip);
+        continue;
+      }
+      const parts = []; let at = 0;
+      for (const m of n.data.matchAll(CODE)) {
+        const chip = chipOf(m[0], true, n.parentElement);
+        if (!chip) continue;
+        const before = n.data.slice(at, m.index);
+        parts.push(TOOL.has(m[0]) ? before : before.replace(BEFORE, ''), chip);
+        at = m.index + m[0].length;
+      }
+      if (parts.length) n.replaceWith(...parts, n.data.slice(at));
+    }
+  }
+
+  /* ---- @name with the face of the bot, in titles and wherever bots talk ---- */
+  let atWords = null, atFor = '';
+  function mentions(root) {
+    if (!/[@＠]/.test(root.textContent)) return;
+    const list = LIVE.bots.map(b => b.name).filter(Boolean).sort((a, b) => b.length - a.length), key = list.join('\n');
+    if (!list.length) return;
+    // Not inside an e-mail address, and not the start of a longer word.
+    if (key !== atFor) { atFor = key; atWords = new RegExp(`(?<![A-Za-z0-9._%+@＠-])[@＠](${list.map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\w/])`, 'gi') }
+    const texts = [], walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) { const n = walk.currentNode; if (/[@＠]/.test(n.data) && !n.parentElement.closest(RAW + ',code')) texts.push(n) }
+    for (const n of texts) {
+      const parts = []; let at = 0;
+      for (const m of n.data.matchAll(atWords)) {
+        const bot = LIVE.keyOf[LIVE.bots.find(b => b.name.toLowerCase() === m[1].toLowerCase())?.id];
+        if (!bot || !BOT[bot]) continue;
+        const span = document.createElement('span');
+        span.className = 'atn'; span.innerHTML = av(bot, 1); span.append(m[0]);
+        if (n.parentElement.closest('button')) span.firstChild.removeAttribute('data-studio-bot');
+        parts.push(n.data.slice(at, m.index), span); at = m.index + m[0].length;
+      }
+      if (parts.length) n.replaceWith(...parts, n.data.slice(at));
+    }
   }
 
   /* ---- drop-downs of bots ---- */
@@ -212,6 +314,9 @@ export function mountMarks({ LIVE, BOT, P, ic, esc, av }) {
       if (d) mark(el, d[0], 'gray', d[1]);
     });
     each(root, 'button.btn,a.btn', press);
+    const read = el => { names(el); mentions(el) };
+    if (root.closest(TALK)) read(root); else root.querySelectorAll(TALK).forEach(read);
+    each(root, '[data-work]', mentions);
   }
   new MutationObserver(all => {
     const seen = new Set();
@@ -220,6 +325,7 @@ export function mountMarks({ LIVE, BOT, P, ic, esc, av }) {
       if (open?.box.contains(m.target)) continue;
       const b = m.target.closest?.('button.btn,a.btn'); if (b) seen.add(b);
       if (m.target.closest?.('select')) lists = true;
+      if (m.target.nodeType === 1 && m.target.closest(TALK) && [...m.addedNodes].some(n => n.nodeType === 3)) seen.add(m.target);
       for (const n of m.addedNodes) if (n.nodeType === 1 && n.id !== 'botpick') { seen.add(n); lists ||= n.localName === 'select' || !!n.querySelector('select') }
     }
     for (const n of seen) if (n.isConnected) look(n);

@@ -82,17 +82,19 @@ try {
   await page.goto(origin+'/',{waitUntil:'networkidle'})
   await page.locator('[data-rules-view="perm"]').click()
   const panel=page.locator('[data-live-permissions]')
-  const tool='research.idea.create'
+  const tool='research.queue.reorder'
   const field=panel.locator('[data-grant-tool="'+tool+'"]')
   const save=panel.locator('[data-grant-save]')
   await field.waitFor()
-  assert.equal(await panel.locator('select[data-grant-tool^="research."]').count(),12)
-  assert.equal(await panel.locator('select[data-grant-tool]').count(),13)
+  assert.equal(await panel.locator('select[data-grant-tool^="research."]').count(),4)
+  // What the owner reads before it is kept comes with the project.
+  assert.equal(await panel.locator('[data-grant-given]').count(),11)
+  assert.match(await panel.locator('[data-grant-given="research.idea.update"]').innerText(),/你采纳后生效/)
   // One Bot at a time; every member of the project can be picked and nobody else.
   const pick=panel.locator('[data-grant-pick]')
   assert.deepEqual(await pick.locator('option').allTextContents(),['主实验员 <img src=x>','代理','暂停成员（已暂停）'])
   assert.equal(await pick.inputValue(),active.id)
-  assert.equal(await panel.locator('select[data-grant-tool="bot.remind"]').inputValue(),'deny')
+  assert.equal(await panel.locator('[data-grant-given="bot.remind"]').innerText(),'随项目自带')
   assert.equal(await panel.locator('img').count(),0)
   assert.equal(await panel.locator('[data-grant-fallback]').count(),0)
   await pick.selectOption(paused.id)
@@ -100,7 +102,7 @@ try {
   assert.equal(await panel.locator('[data-grant-tool]').count(),0)
   await pick.selectOption(local.id)
   // A Bot run by an agent on a device takes the same permissions as a built-in one.
-  assert.equal(await panel.locator('select[data-grant-tool]').count(),13)
+  assert.equal(await panel.locator('select[data-grant-tool]').count(),4)
   assert.doesNotMatch(await panel.innerText(),/只读/)
   const spare=panel.locator('[data-grant-fallback]')
   assert.equal(await spare.inputValue(),'wait')
@@ -116,7 +118,7 @@ try {
   await save.click()
   await panel.getByText(/已更新 代理/).waitFor()
   assert.equal(await field.inputValue(),'ask')
-  assert.deepEqual(grants,[{version:2,research_tools:['research.idea.create','research.ideas','research.queue.submit']}])
+  assert.deepEqual(grants,[{version:2,research_tools:['research.ideas','research.queue.reorder','research.queue.submit']}])
   if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS+'/perm-local.png'})
   await page.reload({waitUntil:'networkidle'})  // The last Bot looked at is remembered.
   await page.locator('[data-rules-view="perm"]').click()
@@ -130,7 +132,7 @@ try {
   assert.equal(await field.inputValue(),'deny')
   await panel.locator('[data-grant-preview="'+tool+'"]').click()
   await panel.getByText(/需审批/).waitFor()
-  assert.deepEqual(previews,[{action:'research.archive.write',scope:hub}])
+  assert.deepEqual(previews,[{action:'research.queue.reorder',scope:hub}])
   await field.selectOption('ask')
   assert.match(await panel.innerText(),/全部项目（2 个）/)
   await panel.locator('[data-grant-cancel]').click()
@@ -141,7 +143,7 @@ try {
   await page.locator('#vstep').click({position:{x:2,y:2}})
   await save.waitFor({state:'hidden'})
   assert.equal(await field.inputValue(),'deny')
-  const proposal={version:1,research_tools:['research.idea.create','research.ideas','research.queue.submit']}
+  const proposal={version:1,research_tools:['research.ideas','research.queue.reorder','research.queue.submit']}
   assert.deepEqual(patches,[proposal])
   mode='ok'
   await field.selectOption('ask')

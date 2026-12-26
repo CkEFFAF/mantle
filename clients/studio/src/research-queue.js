@@ -60,6 +60,8 @@ async function liveQueueLoad(scope) {
     if (rq.revision !== null) { Object.assign(rq,{error:'',blocked:false,previous:null,drag:null}); rqPaint() }
   }
   const q = rq;
+  // What the bots run on devices without the GPU queue (chat-jobs.js).
+  if (typeof actsView === 'function') void actsView().then(() => LIVE.jobs.project(scope, rqPaint)).catch(() => {});
   if (q.saving) return;
   const request = ++q.request;
   if (q.revision === null) { q.error = ''; rqPaint() }
@@ -153,6 +155,7 @@ function liveQueuePanel() {
     ${q?.error ? `<div class="qgrp" role="alert">${esc(q.error)}</div>` : ''}${html}</div>`;
   if (!q || q.revision === null) return shell(q?.error ? '' :
     `<div style="padding:0 14px">${liveResearchScope()?uiState('loading','正在读取队列…',{lines:4}):uiState('pick','请选择科研项目',{icon:'flask'})}</div>`);
+  const bg = LIVE.jobs?.lanes(q.scope) || {n:0,m:0,run:'',done:''};
   const changed = rqChanged(q), lock = q.saving || q.blocked || !!q.previous;
   const count = new Map();
   for (const row of q.queued) count.set(row.variant, (count.get(row.variant) || 0) + 1);
@@ -186,10 +189,10 @@ function liveQueuePanel() {
   };
   const ended = { done: '已完成', failed_to_start: '启动失败', cancelled: '已取消' };
   const recent = q.recent.map(row => `<button class="lk lk-var" data-rq="open" data-variant="${esc(row.variant)}">
-    ${ic('history',14)}<span class="lsub">${label(row)} · ${ended[row.state] || '已结束'}</span></button>`).join('');
+    ${ic('history',14)}<span class="lsub">${label(row)} · ${ended[row.state] || '已结束'}</span></button>`).join('')+bg.done;
   const order = (q.previous || q.draft).map((row,i) => `${i+1}. ${label(row)}${positions.has(row.id)?'':'（已离队）'}`).join('　');
   const slot = (text, mark) => `<div class="qslot">${mark === 'ring' ? '<span class="qring" style="--p:0"></span>' : mark ? `<span class="qpos num">${mark}</span>` : ic('history',16)}<span>${text}<i></i></span></div>`;
-  return shell(`<div class="qlanes${q.running.length||q.draft.length||q.recent.length?'':' none'}"><section><div class="qgrp">运行中 <span class="num">${q.running.length}</span></div><div role="list">${q.running.map(runRow).join('') || slot('没有在跑的实验','ring')}</div></section>
+  return shell(`<div class="qlanes${q.running.length+q.draft.length+q.recent.length+bg.n+bg.m?'':' none'}"><section><div class="qgrp">运行中 <span class="num">${q.running.length+bg.n}</span></div><div role="list">${q.running.map(runRow).join('')+bg.run || slot('没有在跑的实验','ring')}</div></section>
     <section><div class="qgrp">排队 <span class="num">${q.draft.length}</span>${changed||q.previous?'<span class="qdirty">未提交</span>':''}</div>
     <div role="list">${q.draft.map(queuedRow).join('') || slot('下一个会排在这里','1') + slot('','2')}</div></section>
     ${changed||q.previous?`<div class="qbar" role="status"><span style="max-height:6em;overflow:auto;overflow-wrap:anywhere">

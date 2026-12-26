@@ -71,6 +71,7 @@ try {
   await scopes.selectOption(hub)
   await page.locator('[data-act=actTab][data-pid=exp]').click()
 
+  assert.ok(await panel.locator('[data-hand="board:new"]').waitFor().then(() => true))
   // An empty project leads to the window, with a name ready and pictures to choose from.
   await panel.getByRole('button', { name: '新建看板' }).click()
   await win.waitFor()

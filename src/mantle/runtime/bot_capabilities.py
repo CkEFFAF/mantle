@@ -28,11 +28,13 @@ type ConnectorLookup = Callable[
 ]
 _PREVIEWS: tuple[ActionClass, ...] = (
     "read",
+    "web.read",
     "memory.write",
     "record.write",
     "files.write",
     "external.send",
     "device.exec",
+    "device.admin",
     "job.launch",
     "job.move",
     "trigger.create",

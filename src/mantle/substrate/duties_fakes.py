@@ -1,5 +1,6 @@
 """Single-loop duty store. Never expose mutable references to a stored task."""
 
+from collections.abc import Collection
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
@@ -52,6 +53,7 @@ class InMemoryDutyStore:
         now: datetime,
         *,
         only_if_empty: bool = False,
+        work: UnitOfWork | None = None,
     ) -> None:
         check_duty(duty)
         if bot_id is not None and bot_id not in self._bots.get(ctx.user_id, set()):
@@ -81,7 +83,9 @@ class InMemoryDutyStore:
     async def assignments(self, ctx: TenantContext) -> dict[str, UUID]:
         return {key: bot for (owner, key), bot in self._bindings.items() if owner == ctx.user_id}
 
-    async def create(self, ctx: TenantContext, task: DutyTask) -> DutyTask:
+    async def create(
+        self, ctx: TenantContext, task: DutyTask, *, work: UnitOfWork | None = None
+    ) -> DutyTask:
         check_new(task)
         if self._bindings.get((ctx.user_id, task.duty)) != task.bot_id:
             raise DutyNotFound
@@ -155,6 +159,66 @@ class InMemoryDutyStore:
         if found is None or found[0] != ctx.user_id:
             raise DutyNotFound
         return deepcopy(found[1])
+
+    async def latest(self, ctx: TenantContext, duty: str, subject: JsonObject) -> DutyTask | None:
+        rows = [
+            task
+            for owner, task in self._tasks.values()
+            if owner == ctx.user_id and task.duty == duty and task.subject == subject
+        ]
+        return deepcopy(max(rows, key=lambda t: (t.created_at, t.id), default=None))
+
+    async def recent(self, ctx: TenantContext, duty: str, *, limit: int = 50) -> list[DutyTask]:
+        rows = [t for owner, t in self._tasks.values() if owner == ctx.user_id and t.duty == duty]
+        rows.sort(key=lambda t: (t.created_at, t.id), reverse=True)
+        return deepcopy(rows[: max(1, min(limit, 200))])
+
+    async def made(self, ctx: TenantContext, duty: str, draft_id: UUID) -> DutyTask | None:
+        rows = [
+            task
+            for owner, task in self._tasks.values()
+            if owner == ctx.user_id
+            and task.duty == duty
+            and task.output is not None
+            and task.output.get("draft_id") == str(draft_id)
+        ]
+        return deepcopy(max(rows, key=lambda t: (t.created_at, t.id), default=None))
+
+    async def about(
+        self, ctx: TenantContext, targets: Collection[UUID], *, limit: int = 200
+    ) -> list[DutyTask]:
+        wanted = {str(t) for t in targets}
+
+        def matches(task: DutyTask) -> bool:
+            asked = task.input.get("request")
+            chapter = asked.get("chapter_id") if isinstance(asked, dict) else None
+            keys = [task.subject.get(k) for k in ("section_id", "chapter_id", "space_id")]
+            return task.duty.startswith("learning.") and bool(
+                wanted & {*map(str, keys), str(chapter)}
+            )
+
+        rows = [t for owner, t in self._tasks.values() if owner == ctx.user_id and matches(t)]
+        rows.sort(key=lambda t: (t.created_at, t.id), reverse=True)
+        return deepcopy(rows[:limit])
+
+    async def cancel(self, ctx: TenantContext, task_ids: Collection[UUID], now: datetime) -> int:
+        stopped = 0
+        for key in task_ids:
+            owner, task = self._tasks.get(key, (None, None))
+            if (
+                owner == ctx.user_id
+                and task is not None
+                and task.status in ("queued", "running", "waiting")
+            ):
+                self._save(ctx, replace(task, status="cancelled", lease_id=None, lease_until=None))
+                stopped += 1
+        return stopped
+
+    async def dismiss(self, ctx: TenantContext, task_id: UUID, now: datetime) -> DutyTask:
+        task = await self.get(ctx, task_id)
+        if task.status == "done":
+            return self._save(ctx, replace(task, feedback=task.feedback or {"decision": "reject"}))
+        return self._save(ctx, replace(task, status="cancelled", lease_id=None, lease_until=None))
 
     async def claim(
         self, ctx: TenantContext, task_id: UUID, lease_id: UUID, now: datetime

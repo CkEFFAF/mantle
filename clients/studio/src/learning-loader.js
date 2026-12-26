@@ -26,8 +26,8 @@ function loadLearning() {
     learningLoad = import(attempt ? path + '?retry=' + attempt : path).then(({installLearning}) => {
       learningRuntime = installLearning({
         S, WS, CTX, SUGS, LEARN, LIVE, API, PANEL_EXTRA, BOTN, KEY,
-        BOT, esc, ic, lk, uid, agentAt, render, renderMain, renderSide, openPanel, toast, uiState, uiAuto,
-        syncDraftRoom, loadMessages, textOf, stepped, researchId, researchProjects,
+        BOT, av, esc, ic, lk, uid, agentAt, render, renderMain, renderSide, openPanel, toast, uiState, uiAuto,
+        syncDraftRoom, loadMessages, textOf, stepped, vModal, researchId, researchProjects,
         learningResearchPath, researchRevision, ent, goKey, answerFor, openAnswer,
         fillAns, renderAns, answerState,
       });

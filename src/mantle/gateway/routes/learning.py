@@ -38,6 +38,7 @@ from mantle.substrate.learning_protocol import (
     Source,
     SourceKind,
     Space,
+    SpaceInUse,
     SpaceKind,
 )
 
@@ -333,6 +334,13 @@ async def update_space(
 async def delete_space(space_id: UUID, principal: BrowserPrincipal, service: Service) -> Response:
     try:
         await service.store.delete_space(principal.tenant(), space_id)
+    except SpaceInUse:
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT,
+            "Delete the books in this space first",
+            status_code=409,
+            details={"reason": "books"},
+        ) from None
     except _HANDLED as error:
         _fail(error)
     return Response(status_code=204)
@@ -560,6 +568,7 @@ class SourceReply(_Body):
     added_links: int
     created_at: datetime | None
     text: str | None = None
+    url: str = ""
 
 
 class SourceBody(_Body):
@@ -593,6 +602,7 @@ def _source(s: Source, *, text: bool = False) -> SourceReply:
         added_links=len(s.added_links),
         created_at=s.created_at,
         text=s.text if text else None,
+        url=s.url,
     )
 
 
@@ -757,6 +767,9 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     from .learning_content import router as content_router
 
     app.include_router(content_router)
+    from .learning_plans import router as plans_router
+
+    app.include_router(plans_router)
     from .learning_practice import router as practice_router
 
     app.include_router(practice_router)
@@ -777,6 +790,9 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     from .learning_sites import router as sites_router
 
     app.include_router(sites_router)
+    from .learning_workshop import router as workshop_router
+
+    app.include_router(workshop_router)
     from .learning_research import router as research_sources_router
 
     app.include_router(research_sources_router)

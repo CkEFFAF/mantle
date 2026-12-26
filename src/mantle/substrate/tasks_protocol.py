@@ -78,9 +78,15 @@ class InvalidTask(ValueError):
 
 HANDOFF_SOURCE = "bot_handoff"
 HANDOFF_REPLY_SOURCE = "bot_handoff_reply"
+REPLY_ID = "reply_task_id"
+"""``created_by`` key of a handoff: the id of the task that will bring the result back."""
+TEAM = "team"
+"""``created_by`` key: the bots asked to do one thing together, the lead first (0022)."""
+TEAM_STOPPED = "team_stopped"
+"""``created_by`` key of a team's first task: the user stopped the whole team."""
 CONTINUES = "continues"
 """``created_by`` key: the finished task a new one follows up, or null for a new topic."""
-MACHINE_PROMPTS = ("research.reminder", "research.run.report")
+MACHINE_PROMPTS = ("research.reminder", "research.run.report", "device.background")
 """Task sources whose chat message the system wrote in the user's name (0016 §2)."""
 HANDOFF_FINISHED = "handoff.finished"
 """Job: wake the bot that handed work over (0015 §4)."""
@@ -114,6 +120,8 @@ class Task:
     has_device_job: bool = False
     trigger_id: UUID | None = None
     workflow_run_id: UUID | None = None
+    background: bool = False
+    """Commands it left running will wake its bot to go on (0011 §4.6)."""
 
     @property
     def untrusted_handoff(self) -> bool:
@@ -270,6 +278,8 @@ class Transition:
     lost: bool = False
     set_aside: bool = False
     """Go on without the action that waited for approval: the user said something first."""
+    note: JsonObject = field(default_factory=dict)
+    """Written into the run's checkpoint in the same step, so a late caller cannot undo it."""
 
     def __post_init__(self) -> None:
         if (self.to == "waiting") != (self.waiting_on is not None) or (
@@ -303,6 +313,10 @@ class ChatWork:
     task: Task
     run_id: UUID | None
     unread: tuple[UUID, ...] = ()
+    started_at: datetime | None = None
+    """Moved on by the time the run waited, so that the time since then is the time it worked."""
+    resumed_at: datetime | None = None
+    """When it last went on after waiting; ``None`` if it never waited."""
 
 
 def task_event(ctx: TenantContext, task: Task, event_type: str) -> EventDraft:
@@ -386,6 +400,10 @@ class TaskStore(Protocol):
         lease: Run | None = None,
     ) -> Task:
         """Move the task and its active run; disallowed moves raise ``TaskConflict``."""
+        ...
+
+    async def stop_team(self, ctx: TenantContext, root_id: UUID, now: datetime) -> Task:
+        """Mark a team's first task so that nobody is woken to merge; else ``TaskNotFound``."""
         ...
 
     async def start_next(

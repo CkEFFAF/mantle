@@ -12,6 +12,8 @@ from uuid import UUID
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
+from .protocol import UnitOfWork
+
 type VisualKind = Literal["flow", "lab", "structure", "sequence"]
 type VisualStatus = Literal["candidate", "approved", "rejected"]
 
@@ -57,7 +59,13 @@ class VisualStore(Protocol):
     async def get_visual(self, ctx: TenantContext, visual_id: UUID) -> Visual: ...
 
     async def save_visual(
-        self, ctx: TenantContext, visual: Visual, now: datetime, *, expected: int | None = None
+        self,
+        ctx: TenantContext,
+        visual: Visual,
+        now: datetime,
+        *,
+        expected: int | None = None,
+        work: UnitOfWork | None = None,
     ) -> Visual: ...
 
     async def replace_visual(

@@ -45,6 +45,9 @@ _BOOK_SET = (
     'UPDATE public.learn_books SET title=$3,goal=$4,depth=$5,"desc"=$6,status=$7,updated_at=$8,'
     "version=version+1 WHERE owner_id=$1 AND id=$2 AND version=$9 RETURNING " + _BOOK
 )
+_BOOK_DEL = (
+    "DELETE FROM public.learn_books WHERE owner_id=$1 AND id=$2 AND status='archived' RETURNING id"
+)
 _BOOK_VERSION = "SELECT version FROM public.learn_books WHERE owner_id=$1 AND id=$2"
 
 _CHAPTER = "id,book_id,idx,title,node_ids,status,outline,read_minutes,finalized_snapshot,version"
@@ -258,6 +261,12 @@ class PostgresContentStore:
                 raise LearningNotFound from None
         assert row is not None
         return _book(row)
+
+    @tenant_query
+    async def delete_book(self, ctx: TenantContext, book_id: UUID) -> None:
+        async with self._db.tenant_transaction(ctx) as conn:
+            if await conn.fetchval(_BOOK_DEL, ctx.user_id, book_id) is None:
+                raise await _conflict(conn, _BOOK_VERSION, ctx.user_id, book_id)
 
     @tenant_query
     async def chapters(self, ctx: TenantContext, book_id: UUID) -> list[Chapter]:

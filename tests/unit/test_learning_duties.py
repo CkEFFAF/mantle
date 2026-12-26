@@ -3,7 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import Mock
 from uuid import UUID
 
@@ -18,13 +18,15 @@ from mantle.core.secrets import KeyRing
 from mantle.core.tenancy import TenantContext
 from mantle.gateway.learning_duties import LearningDrafts
 from mantle.gateway.routes import duties as routes
-from mantle.learning.content import Library
+from mantle.learning.content import Library, validate_blocks
 from mantle.learning.duties import DUTIES, validate_input, validate_output
 from mantle.learning.exams import Exams
 from mantle.learning.marks import Marks
 from mantle.learning.practice import Practice
+from mantle.learning.reading import section_text
 from mantle.learning.sources import Sources
 from mantle.learning.visuals import Visuals
+from mantle.learning.workshop import figures_of, next_of
 from mantle.substrate.auth_fakes import InMemoryAuthStore
 from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
 from mantle.substrate.bots_protocol import BotChanges, BotDraft
@@ -37,12 +39,14 @@ from mantle.substrate.learning_fakes import InMemoryLearningStore
 from mantle.substrate.learning_marks_fakes import InMemoryMarkStore
 from mantle.substrate.learning_practice_fakes import InMemoryPracticeStore
 from mantle.substrate.learning_protocol import (
+    Evidence,
     InvalidLearning,
     LearningConflict,
     LearningNotFound,
     Link,
     Membership,
     Node,
+    Source,
     Space,
 )
 from mantle.substrate.learning_visuals_fakes import InMemoryVisualStore
@@ -122,7 +126,12 @@ def _section(source: UUID, **extra: object) -> JsonObject:
                         },
                     }
                 ],
-            }
+            },
+            {"t": "step", "text": "How does one pass go?"},
+            {"t": "flow", "title": "One pass", "steps": [["Compare", "two"], ["Swap", "them"]]},
+            {"t": "step", "text": "So when is it sorted?"},
+            {"t": "note", "text": "One pass is not enough."},
+            {"t": "sum", "text": "Neighbors are compared."},
         ],
     }
 
@@ -365,6 +374,144 @@ async def test_question_and_visual_check_ownership_and_stay_candidates() -> None
     assert saved.status == "candidate"
 
 
+async def test_a_section_follows_its_part_and_is_more_than_paragraphs() -> None:
+    service, source, _ = await _setup()
+    content, duty = service.library.content, "learning.write"
+    chapter = await content.get_chapter(ME, CHAPTER)
+    parts: list[JsonValue] = [
+        {"kind": "part", "heading": h, "labels": ["sort"]} for h in ("Why", "How")
+    ]
+    await content.save_chapter(
+        ME, replace(chapter, outline={"parts": parts}), NOW, expected=chapter.version
+    )
+    book = await content.get_book(ME, BOOK)
+    await content.save_book(ME, replace(book, goal="interview"), NOW, expected=book.version)
+    data = await service.prepare(ME, duty, CHAPTER_TARGET, {})
+    asked = cast(JsonObject, data["section"])
+    assert (asked["part"], asked["number"], asked["of"], asked["last"]) == (parts[0], 1, 2, False)
+    draft = _section(source)
+    blocks = cast(list[JsonObject], draft["blocks"])
+    opening, step, flow, second, note, end = blocks
+    for kept, missing in (
+        ([opening], "流程"),
+        ([step, flow, second, note, end], "先用一段话"),
+        ([opening, step, flow, end], "2 个步骤"),
+        ([opening, step, second, flow, end], "后面要有"),
+        ([opening, step, flow, second], "后面要有"),
+        ([opening, step, flow, second, note], "sum"),
+    ):
+        with pytest.raises(InvalidLearning, match=missing):
+            validate_output(duty, CHAPTER_TARGET, data, {**draft, "blocks": [*kept]})
+    # A task from before sections followed the outline is judged by the old rule.
+    old = {k: v for k, v in data.items() if k != "section"}
+    validate_output(duty, CHAPTER_TARGET, old, {**draft, "blocks": blocks[:1]})
+    await service.write(ME, duty, CHAPTER_TARGET, data, draft, "Writer")
+
+    data = await service.prepare(ME, duty, CHAPTER_TARGET, {})
+    asked = cast(JsonObject, data["section"])
+    assert (asked["part"], asked["last"]) == (parts[1], True)
+    (before,) = cast(list[JsonObject], asked["before"])
+    assert (before["title"], before["sum"]) == ("Adjacent pairs", "Neighbors are compared.")
+    # The next section goes on from the last step, with the same example.
+    assert before["steps"] == ["How does one pass go?", "So when is it sorted?"]
+    assert str(before["text"]).startswith("Compare neighbors.\n【How does one pass go?】")
+    draft = {**draft, "idx": 1}
+    with pytest.raises(InvalidLearning, match="ans30"):
+        validate_output(duty, CHAPTER_TARGET, data, draft)
+    answer: JsonObject = {"t": "ans30", "text": "Compare and swap."}
+    validate_output(duty, CHAPTER_TARGET, data, {**draft, "blocks": [*blocks, answer]})
+
+
+def _with_figure(source: UUID, **fig: object) -> JsonObject:
+    draft = _section(source)
+    blocks = cast(list[JsonValue], draft["blocks"])
+    return {**draft, "blocks": [*blocks[:2], cast(JsonObject, {"t": "fig", **fig}), *blocks[2:]]}
+
+
+async def test_the_writer_asks_for_a_diagram_and_it_is_drawn_for_that_place() -> None:
+    service, source, _ = await _setup()
+    content = service.library.content
+    data = await service.prepare(ME, WRITE, CHAPTER_TARGET, {})
+    for fig in ({"caption": "One pass"}, {"idea": "Draw it"}, {"visual_id": "somebody-elses"}):
+        with pytest.raises(InvalidLearning, match="fig"):
+            validate_output(WRITE, CHAPTER_TARGET, data, _with_figure(source, **fig))
+    many = _with_figure(source, caption="One pass", idea="Two cards swap")
+    figures = [b for b in cast(list[JsonObject], many["blocks"]) if b["t"] == "fig"] * 4
+    with pytest.raises(InvalidLearning, match="图解超过"):
+        validate_output(WRITE, CHAPTER_TARGET, data, {**many, "blocks": [*figures]})
+    draft = _with_figure(source, caption="One pass", idea="Cards 5 3 8: 5 and 3 swap")
+    made = await service.write(ME, WRITE, CHAPTER_TARGET, data, draft, "Writer")
+    section = await content.get_section(ME, UUID(str(made["draft_id"])))
+    (key,) = figures_of(section)
+    assert key.startswith("fig-")
+
+    chapter = await content.get_chapter(ME, CHAPTER)
+    step = next(s for s in next_of(chapter, [section], [], SPACE) if s.duty == "learning.visual")
+    assert (step.section_id, step.figure) == (section.id, key)
+    asked: JsonObject = {
+        "chapter_id": str(CHAPTER),
+        "section_id": str(section.id),
+        "figure": key,
+    }
+    for wrong in ({"figure": "fig-other"}, {"section_id": str(UUID(int=404))}):
+        with pytest.raises(LearningNotFound):
+            await service.prepare(ME, "learning.visual", SPACE_TARGET, {**asked, **wrong})
+    with pytest.raises(LearningNotFound):
+        await service.prepare(OTHER, "learning.visual", SPACE_TARGET, asked)
+    for bad in ({"figure": key}, {"section_id": str(section.id)}):
+        with pytest.raises(InvalidLearning):
+            validate_input("learning.visual", SPACE_TARGET, cast(JsonObject, bad))
+    todo = await service.prepare(ME, "learning.visual", SPACE_TARGET, asked)
+    place = cast(JsonObject, todo["place"])
+    assert (place["key"], place["idea"]) == (key, "Cards 5 3 8: 5 and 3 swap")
+    assert "〔图：One pass〕" in str(place["text"])
+    # Whatever key the bot gives it, it lands where the text has its place.
+    nodes = [str(n["id"]) for n in cast(list[JsonObject], todo["nodes"])][:1]
+    drawing: JsonObject = {**VISUAL, "key": "mine", "node_ids": [*nodes]}
+    drawn = await service.write(ME, "learning.visual", SPACE_TARGET, todo, drawing, "Artist")
+    visual = await service.visuals.store.get_visual(ME, UUID(str(drawn["draft_id"])))
+    assert (visual.key, visual.status) == (key, "candidate")
+
+    # Written anew, the section may keep its diagram but not borrow one.
+    again = await service.prepare(ME, WRITE, CHAPTER_TARGET, {"section_id": str(section.id)})
+    kept = _with_figure(source, visual_id=key, caption="One pass", idea="Cards")
+    validate_output(WRITE, CHAPTER_TARGET, again, kept)
+
+
+async def test_tables_and_code_are_blocks_of_their_own() -> None:
+    table: JsonObject = {"t": "table", "title": "orders", "head": ["id", "user"]}
+    good: list[JsonValue] = [["1", "7"], ["2", ""]]
+    code: JsonObject = {"t": "code", "lang": "sql", "text": "SELECT 1;\nSELECT 2;"}
+    clean = validate_blocks([{**table, "rows": good}, code, {"t": "step", "text": "Why?"}], set())
+    assert clean[0]["rows"] == good and clean[1]["title"] == ""
+    text = section_text(Section(UUID(int=1), CHAPTER, 0, "T", clean), {})
+    assert "| id | user |\n| --- | --- |\n| 1 | 7 |" in text
+    assert "```\nSELECT 1;\nSELECT 2;\n```" in text and "### Why?" in text
+    for bad in (
+        {**table, "rows": [["1"]]},
+        {**table, "rows": []},
+        {**table, "rows": [["1", "x" * 81]]},
+        {**table, "rows": [["1", f"[[{OUTSIDE}|x]]"]]},
+        {**table, "head": ["id"], "rows": [["1"]]},
+        {**code, "text": "x\n" * 41},
+        {"t": "step", "text": "x" * 41},
+    ):
+        with pytest.raises(InvalidLearning):
+            validate_blocks([bad], set())
+
+
+async def test_a_diagram_for_a_chapter_shows_its_points() -> None:
+    service, _, _ = await _setup()
+    asked: JsonObject = {"chapter_id": str(CHAPTER)}
+    data = await service.prepare(ME, "learning.visual", SPACE_TARGET, asked)
+    assert cast(JsonObject, data["chapter"])["title"] == "Algorithms"
+    with pytest.raises(LearningNotFound):
+        other: JsonObject = {"space_id": str(OTHER_SPACE)}
+        await service.prepare(ME, "learning.visual", other, asked)
+    with pytest.raises(InvalidLearning):
+        validate_input("learning.write", CHAPTER_TARGET, asked)
+
+
 async def test_selected_material_and_node_scope_are_not_expandable_by_a_draft() -> None:
     service, source, _ = await _setup()
     duty = "learning.write"
@@ -380,7 +527,14 @@ async def test_selected_material_and_node_scope_are_not_expandable_by_a_draft() 
             **CHAPTER_TARGET,
             "idx": 0,
             "title": "Example",
-            "blocks": [{"t": "p", "s": [{"sid": "s_12", "text": text, "cite": cite}]}],
+            "blocks": [
+                {"t": "p", "s": [{"sid": "s_12", "text": text, "cite": cite}]},
+                {"t": "step", "text": "first"},
+                {"t": "list", "items": ["one", "two"]},
+                {"t": "step", "text": "then"},
+                {"t": "note", "text": "careful"},
+                {"t": "sum", "text": "both"},
+            ],
         }
 
     validate_output(duty, CHAPTER_TARGET, data, linked(valid))
@@ -643,3 +797,170 @@ async def test_feedback_on_a_section_may_change_other_blocks_too() -> None:
         (0, "Zero", "pending"),
         (1, "One", "pending"),
     }
+
+
+WRITE = "learning.write"
+
+
+async def test_a_long_paragraph_is_measured_sentence_by_sentence() -> None:
+    """The editor takes eight sentences of 300 characters; a bot's draft gets the same room."""
+    service, source, _ = await _setup()
+    made = await service.library.write_section(
+        ME, CHAPTER, 0, "T", cast(list[JsonObject], _section(source)["blocks"]), "Writer"
+    )
+    target: JsonObject = {"section_id": str(made.id)}
+    data = await service.prepare(ME, _REWRITE, target, {"instruction": "写细", "source_ids": []})
+    line = "长" * 300
+    for edited, good in (
+        ("\n".join([line] * 3), True),
+        (line + "长", False),
+        ("\n".join(["短"] * 9), False),
+        ("一\n\n二", False),
+    ):
+        draft: JsonObject = {**target, "block_idx": 0, "edited": edited}
+        if good:
+            validate_output(_REWRITE, target, data, draft)
+        else:
+            with pytest.raises(InvalidLearning):
+                validate_output(_REWRITE, target, data, draft)
+
+
+def test_only_a_change_the_owner_sent_back_carries_a_letter() -> None:
+    key = str(N1)
+    for duty in ("learning.rewrite", "learning.visual", "learning.questions"):
+        subject: JsonObject = {DUTIES[duty].subject_key: key}
+        assert validate_input(duty, subject, {"letter": "改" * 40_000}).letter
+        with pytest.raises(InvalidLearning):
+            validate_input(duty, subject, {"letter": "改" * 40_001})
+        assert "request.letter" in DUTIES[duty].instruction
+    with pytest.raises(InvalidLearning):
+        validate_input("learning.write", {"chapter_id": key}, {"letter": "改"})
+    with pytest.raises(InvalidLearning):
+        validate_input("learning.rewrite", {"section_id": key}, {"letter": "改", **_PIN})
+
+
+def _found(**change: object) -> dict[str, object]:
+    return {
+        "key": "w1",
+        "title": "Docs",
+        "url": "https://example.org/sort",
+        "excerpt": "Swap adjacent pairs until sorted.",
+        **change,
+    }
+
+
+def _searched(*found: dict[str, object], cite: str = "w1") -> JsonObject:
+    section = _section(SPACE)
+    sentence = cast(Any, section)["blocks"][0]["s"][0]
+    sentence["cite"] = {"kind": "source", "source_id": cite, "quote": "adjacent pairs"}
+    return {**section, "found": cast(JsonValue, list(found))}
+
+
+async def test_a_writer_that_searched_brings_only_the_sources_it_cites() -> None:
+    drafts, _, _ = await _setup()
+    data = await drafts.prepare(ME, WRITE, CHAPTER_TARGET, {})
+    assert data["web"] is True
+    unused = _found(key="w2", title="Unused", url="https://example.org/unused")
+    output = _searched(_found(), unused)
+    # A material that arrives while the bot writes must not throw its work away.
+    after = NOW + timedelta(minutes=5)
+    late = await Sources(drafts.library.web, lambda: UUID(int=5000), lambda: after).add(
+        ME, "Late", "Something new", space_id=SPACE
+    )
+    with pytest.raises(LearningConflict):
+        await drafts.write(ME, WRITE, CHAPTER_TARGET, data, output, "Claude")
+    saved = await drafts.write(ME, WRITE, CHAPTER_TARGET, data, output, "Claude", asked_at=NOW)
+    section = await drafts.library.content.get_section(ME, UUID(str(saved["draft_id"])))
+    cite = cast(Any, section.blocks)[0]["s"][0]["cite"]
+    kept = await drafts.library.web.get_source(ME, UUID(cite["source_id"]))
+    assert (kept.kind, kept.url, kept.space_id) == ("web", "https://example.org/sort", SPACE)
+    assert kept.text == "Swap adjacent pairs until sorted."
+    titles = {s.title for s in await drafts.library.web.sources(ME, SPACE)}
+    assert titles == {"Lecture", "Late", "Docs"} and late.title in titles
+    # Checking and the next section start from what the text cites.
+    for duty, target in (
+        ("learning.check", {"section_id": str(section.id)}),
+        (WRITE, CHAPTER_TARGET),
+    ):
+        again = await drafts.prepare(ME, duty, cast(JsonObject, target), {})
+        assert cast(Any, again)["sources"][0]["id"] == str(kept.id)
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        [],
+        [_found(key="other")],
+        [_found(excerpt="Nothing of the kind.")],
+        [_found(excerpt="")],
+        [_found(url="ftp://example.org/x")],
+        [_found(url="")],
+        [_found(source_id=str(SPACE))],
+        [_found(paper_id=str(SPACE), anchors=["s-1"])],
+        [_found(), _found()],
+        [_found(key=f"w{i}") for i in range(1, 6)],
+    ],
+)
+async def test_a_found_source_must_say_what_is_quoted(found: list[dict[str, object]]) -> None:
+    drafts, _, _ = await _setup()
+    data = await drafts.prepare(ME, WRITE, CHAPTER_TARGET, {})
+    with pytest.raises(InvalidLearning):
+        await drafts.write(ME, WRITE, CHAPTER_TARGET, data, _searched(*found), "Claude")
+    assert not await drafts.library.content.sections(ME, CHAPTER)
+    assert len(await drafts.library.web.sources(ME, SPACE)) == 1
+
+
+async def test_a_paper_passage_is_read_by_the_server_and_other_papers_are_refused() -> None:
+    from test_learning_plans import PAPER, PAPERS
+
+    drafts, _, _ = await _setup()
+    drafts.papers = PAPERS
+    data = await drafts.prepare(ME, WRITE, CHAPTER_TARGET, {})
+    paper = _found(url="", paper_id=str(PAPER), anchors=["s-1"], excerpt="adjacent pairs, made up")
+    # The agent's own copy of the passage never counts.
+    with pytest.raises(InvalidLearning):
+        await drafts.write(ME, WRITE, CHAPTER_TARGET, data, _searched(paper), "Claude")
+    output = _searched(paper)
+    cast(Any, output)["blocks"][0]["s"][0]["cite"]["quote"] = "Repeating history"
+    with pytest.raises(InvalidLearning):  # Not in the copy it handed in either.
+        validate_output(WRITE, CHAPTER_TARGET, data, output)
+    cast(Any, output)["found"][0]["excerpt"] = ""
+    saved = await drafts.write(ME, WRITE, CHAPTER_TARGET, data, output, "Claude")
+    assert saved["draft_id"]
+    (kept,) = [s for s in await drafts.library.web.sources(ME, SPACE) if s.kind == "paper"]
+    full = await drafts.library.web.get_source(ME, kept.id)
+    assert full.text == "Repeating history on restart."
+
+
+async def test_a_space_with_research_copies_is_written_without_the_web() -> None:
+    drafts, own, _ = await _setup()
+    web = drafts.library.web
+    before = await drafts.prepare(ME, WRITE, CHAPTER_TARGET, {})
+    held = Source(UUID(int=77), "Lab", "research", "adjacent pairs", "f" * 64, OTHER_SPACE)
+    await web.add_source(ME, held, NOW)
+    assert await drafts.prepare(ME, WRITE, CHAPTER_TARGET, {}) == before
+    # A link of this chapter that was drawn from that copy counts as well.
+    evidence = (Evidence("adjacent pairs", held.id),)
+    await web.save_link(ME, Link(UUID(int=78), N1, N2, "cause", evidence=evidence), NOW)
+    data = await drafts.prepare(ME, WRITE, CHAPTER_TARGET, {})
+    assert "web" not in data
+    with pytest.raises(InvalidLearning, match="found"):
+        await drafts.write(ME, WRITE, CHAPTER_TARGET, data, _searched(_found()), "Claude")
+    assert (await drafts.write(ME, WRITE, CHAPTER_TARGET, data, _section(own), "Claude"))[
+        "draft_id"
+    ]
+
+
+async def test_a_wrong_quote_names_its_sentence() -> None:
+    drafts, own, _ = await _setup()
+    data = await drafts.prepare(ME, WRITE, CHAPTER_TARGET, {})
+    for quote in ("not there", "x" * 121):
+        section = _section(own)
+        cast(Any, section)["blocks"][0]["s"][0]["cite"] = {
+            "kind": "source",
+            "source_id": str(own),
+            "quote": quote,
+        }
+        with pytest.raises(InvalidLearning, match=r"^s_ab\.quote$"):
+            validate_output(WRITE, CHAPTER_TARGET, data, section)
+    assert "120" in DUTIES[WRITE].instruction

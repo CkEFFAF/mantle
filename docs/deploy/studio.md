@@ -46,9 +46,14 @@ handle_path /studio/* {
 }
 redir @workspace_page /studio/ 302
 handle {
-    reverse_proxy 127.0.0.1:18780
+    reverse_proxy 127.0.0.1:18780 {
+        lb_try_duration 30s
+        lb_try_interval 500ms
+    }
 }
 ```
+
+发版会重启服务约 20 秒。`lb_try_duration` 让代理在这段时间等住请求，服务恢复后再送达。请求已送出后连接断开时，只重发 GET，不重发写操作。
 
 `style-src 'unsafe-inline'` 只用于 `/studio/`：原型大量使用行内样式属性；脚本仍只允许同源文件。随着各面板改为组件渲染，逐步收紧。
 回滚：恢复 `/etc/caddy/Caddyfile.bak.<时间>` 并 `systemctl reload caddy`；React 端回滚见 `snapshots/web-before-<时间>.tgz`。

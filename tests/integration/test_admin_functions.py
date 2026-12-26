@@ -23,6 +23,7 @@ APP_ADMIN_FUNCTIONS = {
     "advance_trigger_position",
     "recover_workflow_wakes",
     "advance_cursor",
+    "background_owners",
     "claim_first_admin",
     "claim_jobs",
     "claim_jobs_for",

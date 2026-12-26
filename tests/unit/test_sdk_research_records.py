@@ -350,3 +350,29 @@ def test_record_target_and_version_must_be_unambiguous(send):
         )
         with pytest.raises(sdk.MantleError):
             client.record_template(variant_id=V)
+
+
+def test_texts_are_changed_from_files_at_the_version_that_was_read(send, capsys, tmp_path):
+    text = tmp_path / "origin.md"
+    text.write_text("## 现象\n尾部召回低", encoding="utf-8")
+    send.return_value = 200, {"id": IDEA, "version": 3}
+    argv = ["idea", "update", IDEA, "--version", "2", "--origin-file", str(text), "--tag", "ssg"]
+    assert entry.main(argv) == 0
+    send.assert_called_once_with(
+        "PATCH", IDEA_PATH, {"version": 2, "origin": "## 现象\n尾部召回低", "tags": ["ssg"]}
+    )
+    send.reset_mock()
+    argv = ["variant", "update", V, "--version", "1", "--result-file", str(text)]
+    assert entry.main([*argv, "--status", "done"]) == 0
+    send.assert_called_once_with(
+        "PATCH",
+        VARIANT_PATH,
+        {"version": 1, "result_summary": "## 现象\n尾部召回低", "status": "done"},
+    )
+    send.reset_mock()
+    capsys.readouterr()
+    assert entry.main(["idea", "update", IDEA, "--version", "2"]) == 1
+    missing = str(tmp_path / "none.md")
+    assert entry.main(["idea", "update", IDEA, "--version", "2", "--origin-file", missing]) == 1
+    assert "none.md" not in capsys.readouterr().err
+    send.assert_not_called()

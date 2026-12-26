@@ -57,8 +57,10 @@ function noticesPaint() {
 // How a notice reads, where it leads and how the list looks load with the first one (notices.js, 0015 §5.3).
 let noticeWait=null, noticeKit=null;
 const noticeView=()=>noticeWait ??= import('/studio/notices.js?v=__NOTICES_TAG__')
-  .then(m=>noticeKit=m.mountNotices({LIVE,S,WS,BOT,API,esc,av,toast,hhmm,convId,sideGo,spaceOfScope,researchId,liveInbox,noticesPaint,closeXm:()=>{ if (S.xmWin) { S.xmWin=null; renderXm() } }}))
-  .catch(()=>{noticeWait=null});
+  .then(m=>noticeKit=m.mountNotices({LIVE,S,WS,BOT,API,esc,ic,av,uiState,toast,hhmm,convId,sideGo,spaceOfScope,researchId,liveInbox,noticesPaint,chatView,openDraft:openDraftWindow,closeXm:()=>{ if (S.xmWin) { S.xmWin=null; renderXm() } }}))
+  .then(()=>{ desk?.windows.redraw('tasks'); renderTop(); if (S.asst && S.atab==='tasks') renderAsst() }).catch(()=>{noticeWait=null});
+LIVE.taskItems = () => !S.tasks.length ? '' : noticeKit ? noticeKit.tasks() : uiState('loading','正在读取…',{lines:2});
+document.addEventListener('click',e=>{ const b=e.target.closest?.('[data-task-go]'); if (b) void noticeView().then(()=>{ if (!noticeKit) toast('没有打开，请重试'); else if (noticeKit.task(b.dataset.taskGo)) desk?.windows.close('tasks') }) });
 LIVE.pendHtml = items => !items.length ? '' : noticeKit ? noticeKit.html(items) : uiState('error','没有加载出来，稍后会自动重试');
 async function noticeDetails(context) {
   const revision = ++context.revision;
@@ -115,12 +117,12 @@ async function liveNoticesLoad() {
       const rows = await API.get('/v1/notifications/tasks').catch(()=>[]);
       if (Array.isArray(rows)) about = new Map(rows.map(t=>[t.notice_id,t]));
     }
-    if (notes.value?.items?.length || appr.value?.length) await noticeView();
+    if (notes.value?.items?.length || appr.value?.length || S.tasks.length) await noticeView();
     if (version!==liveInbox.version || owner!==LIVE.uid) return;
     if (appr.status==='fulfilled' && Array.isArray(appr.value)) {
       liveInbox.approvals = appr.value.filter(a=>researchId(a?.id)).map(a=>({
-        id:'a:'+a.id,real:a.id,type:'approval',kind:'appr',k:'审批',by:LIVE.keyOf[a.bot_id] || 'g',ws:S.ws,
-        title:LIVE.plain?.(a.summary) || a.summary || a.op,body:[a.op_class,a.path].filter(Boolean).join(' · '),
+        id:'a:'+a.id,real:a.id,type:'approval',kind:'appr',k:'等你批准',by:LIVE.keyOf[a.bot_id] || 'g',ws:S.ws,
+        title:a.summary || a.op,path:a.path,at:a.created_at,task:a.task_id,
         acts:[['允许一次','primary','已允许'],['拒绝','','已拒绝']],
       }));
     } else if (appr.reason?.status===403) liveInbox.approvals=[];
@@ -143,7 +145,7 @@ async function liveNoticesResolve(p,i) {
       await API.post('/v1/notifications/read',{ids:[p.real]});
       liveInbox.items = liveInbox.items.filter(n=>n.real!==p.real);
     } else if (p.type==='approval') {
-      await API.post('/v1/approvals/'+p.real+(i===0?'/approve':'/deny'),i===0?{remember:false}:{});
+      await stepped(()=>API.post('/v1/approvals/'+p.real+(i===0?'/approve':'/deny'),i===0?{remember:false}:{}));
       liveInbox.approvals = liveInbox.approvals.filter(a=>a.real!==p.real);
     } else return;
     // A poll begun before this acknowledgement must not restore the old row.
@@ -151,6 +153,9 @@ async function liveNoticesResolve(p,i) {
     noticesPaint();
     if (p.open && i===0) location.hash = p.open;
     if (p.go && i===0) return noticeKit.go(p.go);
+    if (p.resend && i===0) return noticeKit.resend(p.resend);
+    if (p.review && i===0) return noticeKit.review(p.review);
+    if (p.plan && i===0) return noticeKit.plan(p.plan);
     if (!p.firing || project===noticeProject) toast(p.acts[i][2]);
   } catch (err) {
     if (!p.firing || project===noticeProject)

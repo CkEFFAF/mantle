@@ -145,6 +145,7 @@ function liveBoardPanel() {
   const state = liveBoard, current = state?.current, lock = state?.saving || state?.busy;
   const shell = content => `<div class="pad" data-live-board>${content}</div>`;
   const make = icon => `<button class="btn ${icon} sm2" data-board-new>${ic('plus',14)}新建看板</button>`;
+  const bot = kind => `<button type="button" class="btn ${kind} sm2" data-hand="board:new">${ic('chat',14)}叫 Bot 做</button>`;
   if (current) {
     if (boardView) return shell(boardView.panel(state,lock));
     if (!boardFailed) void boardViews().then(liveBoardPaint,liveBoardPaint);
@@ -153,7 +154,7 @@ function liveBoardPanel() {
   return shell(!liveResearchScope() ? uiState('pick','请选择科研项目',{icon:'flask'}) :
     !state || state.busy && !state.widgets ? uiState('loading','正在读取看板…',{lines:4}) :
     state.error ? uiState('error',state.error,{action:'<button class="btn sm2" data-board-refresh>重试</button>'}) :
-    uiState('empty','这个项目还没有看板',{icon:'chart',hint:'把对比表、训练曲线和指标卡放在一起，数据随实验自动更新。',action:make('primary')}));
+    uiState('empty','这个项目还没有看板',{icon:'chart',hint:'把对比表、训练曲线和指标卡放在一起，数据随实验自动更新。说一句想看什么，Bot 就能搭好。',action:`<span class="wrap">${bot('primary')}${make('')}</span>`}) + '<div data-asks-of="board:new"></div>');
 }
 function liveBoardBind() {
   if (document.querySelector('[data-live-board]') && !liveBoard) void boardOpen();

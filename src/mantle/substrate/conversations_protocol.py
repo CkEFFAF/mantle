@@ -377,6 +377,15 @@ SUMMARY_BATCH_SIZE = 32
 
 
 @dataclass(frozen=True, slots=True)
+class SentMessage:
+    """One of the user's own messages as a link: enough to recognise it by."""
+
+    id: UUID
+    text: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class Summary:
     id: UUID
     conversation_id: UUID
@@ -604,6 +613,20 @@ class ConversationStore(Protocol):
         """Up to ``limit`` messages older than ``before``, oldest first.
 
         ``also_tasks`` widens ``task_id`` to the messages of those tasks as well.
+        """
+        ...
+
+    async def sent(
+        self,
+        ctx: TenantContext,
+        conversation_id: UUID,
+        *,
+        before: UUID | None = None,
+        limit: int = 200,
+    ) -> list[SentMessage]:
+        """The user's own messages older than ``before``, oldest first, each cut to 160 characters.
+
+        Withdrawn messages are left out.
         """
         ...
 

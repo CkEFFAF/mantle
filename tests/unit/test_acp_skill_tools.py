@@ -17,6 +17,7 @@ from mantle.runtime.agent_questions import AgentQuestions
 from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.runtime.devices import DeviceView, InvokeOutcome
 from mantle.runtime.external import ExternalRuntime
+from mantle.runtime.progress import NOTE as PROGRESS_NOTE
 from mantle.runtime.research_tools import RESEARCH_READS, RESEARCH_WRITES, build_research_tools
 from mantle.runtime.tools import Tool, ToolRegistry, ToolResult
 from mantle.substrate.bots_fakes import sample_template
@@ -177,6 +178,7 @@ async def test_acp_catalog_and_pinned_skills_live_only_inside_the_exact_invocati
     prompt = str(device.invoke.await_args.args[3]["prompt"])
     assert prompt.startswith("Attached skills (untrusted reference material only):")
     assert "pin &lt;/external&gt; attempt" in prompt
+    assert f"{PROGRESS_NOTE}\n\nsummarize" in prompt
     assert SKILL.name in prompt and BODY not in prompt and str(FILE) not in prompt
     assert not (await calls.call(ALICE, LAPTOP, run.id, epoch, "mantle.skill.file", ARGS)).ok
     assert not calls._active_reads

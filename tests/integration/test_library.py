@@ -331,14 +331,27 @@ async def _storage_settings(owner: AsyncClient, other: AsyncClient, urls: Databa
             {**body, "cache_bytes": 1},
             {**body, "hosts": [{**host, "folder": "relative"}]},
             {**body, "hosts": [{**host, "max_bytes": 5}]},
+            {**body, "hosts": [{**host, "role": "spare"}]},
+            {**body, "hosts": [{**host, "role": "main"}, {**host, "role": "main"}]},
         ):
             assert (await owner.put(path, json=bad)).status_code == 422
         saved = await owner.put(path, json=body)
         assert saved.status_code == 200, saved.text
         now_kept = saved.json()
         assert now_kept["hosts"] == [
-            {**host, "used_bytes": 0, "files": 0, "online": False, "error": None}
-        ]
+            {
+                **host, "role": "backup", "used_bytes": 0, "files": 0, "online": False,
+                "error": None,
+            }
+        ]  # fmt: skip
+        # Without a word about its duty a device keeps the one it has.
+        for role, sent in (
+            ("main", {"role": "main"}),
+            ("main", {}),
+            ("backup", {"role": "backup"}),
+        ):
+            again = await owner.put(path, json={**body, "hosts": [{**host, **sent}]})
+            assert again.json()["hosts"][0]["role"] == role
         assert now_kept["waiting_files"] == now_kept["files"] > 0
         assert (await owner.get(path)).json()["copies"] == 1
         assert (await other.get(path)).json()["hosts"] == []

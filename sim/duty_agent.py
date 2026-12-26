@@ -16,6 +16,7 @@ class DutyAgent:
         self.features = frozenset({"invoke.v1", "duty.v1", "call.v1", "acp"})
         self.script = script
         self.runs: list[UUID] = []
+        self.args: list[JsonObject] = []
 
     def online(self, _owner: UUID, _device: UUID) -> frozenset[str]:
         return self.features
@@ -37,5 +38,6 @@ class DutyAgent:
         assert "session_id" not in args and "allowed_root" in args
         await before_send()
         self.runs.append(run_id)
+        self.args.append(args)
         reply = await self.script(run_id, lease_epoch)
         return ResultPayload(ok=True, data={"text": json.dumps(reply), "stop_reason": "end_turn"})

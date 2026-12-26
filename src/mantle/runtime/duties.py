@@ -1,8 +1,10 @@
 """Conversation-free work. Execution produces untrusted data, never a chat turn."""
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Literal
 
 from pydantic import TypeAdapter
@@ -11,6 +13,7 @@ from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.bots_protocol import Bot, BotStore
 from mantle.substrate.duties_protocol import DutyConflict, DutyNotFound, DutyStore, DutyTask
+from mantle.substrate.learning_protocol import InvalidLearning
 from mantle.substrate.memory_protocol import MemoryStore
 from mantle.substrate.reminders_protocol import REMIND
 from mantle.substrate.skills_protocol import Skill
@@ -36,6 +39,27 @@ class Plan:
     budget: int | None = None
     guidance: tuple[Skill, ...] = ()
     workspace: str | None = None
+    place: str | None = None
+    """The project the material belongs to, when that is not where the bot lives."""
+    inspect: Callable[[JsonObject], Awaitable[tuple[JsonObject, ...]]] | None = None
+    """A closer look at a valid draft. Gives what could be better, or raises ``Unfit``."""
+
+
+class Unfit(ValueError):
+    """A draft that cannot be saved, with what to put right."""
+
+    def __init__(self, review: JsonObject) -> None:
+        super().__init__("draft")
+        self.review = review
+
+
+ADVICE_ROUNDS = 2
+"""How often a draft that could already be saved is handed back to be made better."""
+ADVICE_WAIT = timedelta(seconds=240)
+"""No further advice after this long, and no longer than this for one better version."""
+_REVISE = (
+    "\n上次交的稿在 draft，检查意见在 review。只改意见指出的地方，其余保持不变，交回完整的 JSON。"
+)
 
 
 type DeviceCall = Callable[[TenantContext, Bot, DutyTask, str], Awaitable[JsonObject]]
@@ -104,7 +128,7 @@ class DutyRunner:
             (Message("system", instruction), Message("user", data, trust="untrusted")),
             bot_profiles=bot.model_profiles,
             bot_id=bot.id,
-            scope_id=plan.project or bot.scope_id,
+            scope_id=plan.project or plan.place or bot.scope_id,
             task_id=task.id,
             response_format="json_object",
             max_output_tokens=plan.max_output,
@@ -199,10 +223,18 @@ class DutyRunner:
                 kind != "acp" or task.executor.get("kind") != "local_agent"
             ):
                 raise PermissionError
+            started = self.clock.now()
+            kept: tuple[JsonObject, tuple[JsonObject, ...]] | None = None
+            revise: JsonObject = {}
+            asked = instruction
+            advised = 0
             for attempt in range(plan.attempts):
                 if await verify() != bot:
                     raise PermissionError
                 data = await authorized_context()
+                if revise:
+                    data = _encode({**_JSON.validate_json(data), **revise})
+                notes: tuple[JsonObject, ...] = ()
                 try:
                     if kind == "acp":
                         try:
@@ -226,21 +258,52 @@ class DutyRunner:
                             data = await authorized_context()
                             raw = await self._native(ctx, bot, task, instruction, data, plan)
                     elif kind == "native":
-                        raw = await self._native(ctx, bot, task, instruction, data, plan)
+                        # A better version must not cost the good one that is already there.
+                        wait = None if kept is None else ADVICE_WAIT.total_seconds()
+                        async with asyncio.timeout(wait):
+                            raw = await self._native(ctx, bot, task, instruction, data, plan)
                     else:
                         raise PermissionError
                     plan.validate(raw)
+                    if plan.inspect is not None:
+                        notes = await plan.inspect(raw)
                 except DutyConflict:
                     raise
-                except ValueError:
-                    if attempt + 1 >= plan.attempts:
+                except (ModelUnavailable, UsageLimitHit, TimeoutError):
+                    if kept is None:
+                        raise
+                    break
+                except ValueError as error:
+                    # An agent on a device was told by its own tool while it worked.
+                    if attempt + 1 >= (min(plan.attempts, 2) if kind == "acp" else plan.attempts):
                         break
+                    if isinstance(error, Unfit):
+                        instruction = asked + _REVISE
+                        revise = {"draft": raw, "review": error.review}
+                        continue
                     instruction += "\n上次草稿未通过校验。请核对目标、格式和原文出处。"
+                    if isinstance(error, InvalidLearning):
+                        # It names the place, never the text.
+                        instruction += f"不合格的地方：{str(error)[:80]}。"
                     continue
+                if kept is None or len(notes) <= len(kept[1]):
+                    kept = raw, notes
+                if (
+                    not notes
+                    or kind != "native"
+                    or advised >= ADVICE_ROUNDS
+                    or attempt + 1 >= plan.attempts
+                    or self.clock.now() - started > ADVICE_WAIT
+                ):
+                    break
+                advised += 1
+                instruction = asked + _REVISE
+                revise = {"draft": kept[0], "review": {"advice": list(kept[1])}}
+            if kept is not None:
                 if await verify() != bot:
                     raise PermissionError
                 # Never replay a write when its commit outcome is unknown.
-                result = await plan.write(raw, bot.name)
+                result = await plan.write(kept[0], bot.name)
                 return await self.tasks.finish(
                     ctx, task.id, lease, "done", result, self.clock.now()
                 )

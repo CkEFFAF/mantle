@@ -29,9 +29,11 @@ from mantle.substrate.learning_content_protocol import (
     Section,
 )
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
+from mantle.substrate.learning_sites import PostgresSiteStore
 
 from ..authentication import BrowserPrincipal, identity_database
-from .duties import preflight, submit_learning
+from ..learning_pipeline import Pipeline
+from .duties import preflight, services, submit_learning
 
 router = APIRouter(prefix="/v1/learning", tags=["learning"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -316,8 +318,13 @@ async def get_book(
 
 @router.patch("/books/{book_id}", openapi_extra=_WRITE, responses=_ERRORS)
 async def update_book(
-    book_id: UUID, body: BookPatch, principal: BrowserPrincipal, service: Service
+    book_id: UUID,
+    body: BookPatch,
+    request: Request,
+    principal: BrowserPrincipal,
+    service: Service,
 ) -> BookReply:
+    """Rename, put away or bring back. Putting a book away stops its work and its public page."""
     ctx = principal.tenant()
     try:
         current = await service.content.get_book(ctx, book_id)
@@ -326,11 +333,25 @@ async def update_book(
         if body.archived is not None:
             status = "archived" if body.archived else "awaiting_approval"
         changed = replace(current, title=body.title or current.title, status=status)
-        return _book(
-            await service.content.save_book(ctx, changed, service.now(), expected=body.version)
-        )
+        saved = await service.content.save_book(ctx, changed, service.now(), expected=body.version)
+        if body.archived:
+            await Pipeline(await services(request)).pause(ctx, book_id)
+            await PostgresSiteStore(await identity_database(request)).revoke(
+                ctx, book_id, service.now()
+            )
+        return _book(saved)
     except _HANDLED as error:
         _fail(error)
+
+
+@router.delete("/books/{book_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
+async def delete_book(book_id: UUID, principal: BrowserPrincipal, service: Service) -> Response:
+    """For good, with its chapters, marks and exams. Only a book that was put away first."""
+    try:
+        await service.content.delete_book(principal.tenant(), book_id)
+    except _HANDLED as error:
+        _fail(error)
+    return Response(status_code=204)
 
 
 @router.get("/chapters/{chapter_id}", openapi_extra=_READ, responses=_ERRORS)

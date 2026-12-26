@@ -85,6 +85,24 @@ class InMemoryContentStore:
             }
         )
 
+    async def delete_book(self, ctx: TenantContext, book_id: UUID) -> None:
+        book = await self.get_book(ctx, book_id)
+        if book.status != "archived":
+            raise LearningConflict(book.version)
+        owner = ctx.user_id
+        chapters = {k for k, c in self._chapters.items() if k[0] == owner and c.book_id == book_id}
+        inside = {
+            k
+            for k, s in self._sections.items()
+            if k[0] == owner and (owner, s.chapter_id) in chapters
+        }
+        for key in inside:
+            del self._sections[key]
+            self._revisions.pop(key, None)
+        for key in chapters:
+            del self._chapters[key]
+        del self._books[owner, book_id]
+
     async def chapters(self, ctx: TenantContext, book_id: UUID) -> list[Chapter]:
         await self.get_book(ctx, book_id)
         found = [

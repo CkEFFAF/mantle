@@ -4,13 +4,16 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from typing import cast
 from uuid import UUID
 
 from pydantic import JsonValue
 
-from mantle.core.permissions import ActionClass
-from mantle.core.protocol import Clock, IdSource
+from mantle.core.permissions import ActionClass, Verdict
+from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.substrate.device_access_protocol import (
+    ADMIN_ACCESS,
+    SDK_ACCESS,
     ApprovalDraft,
     ApprovalUse,
     DeviceAccessStore,
@@ -24,8 +27,8 @@ from mantle.substrate.workspaces_protocol import WorkspaceStore
 
 from .memory_defaults import bind_memory
 from .model import CallRef
-from .permissions import ActionRequest, PermissionEngine
-from .research_policy import DOC_DRAFT, RESEARCH_WRITES, is_research_tool, research_category
+from .permissions import ActionRequest, PermissionEngine, evaluate
+from .research_policy import RESEARCH_WRITES, REVIEWED, is_research_tool, research_category
 from .research_tools import validate_research
 from .shared_memory_policy import PROPOSE_SHARED, shared_project
 from .tools import DEVICE_NOTE, Tool, ToolContext, ToolError, ToolResult
@@ -47,6 +50,17 @@ _DEVICE: dict[str, ActionClass] = {
     "shell.exec": "device.exec",
     "agent.run": "agent.elevate",
 }
+
+
+ADMIN_OFF = (
+    "The owner does not allow you administrator rights on this device. Do not look for a way "
+    "around it. If the work needs them, say so and tell the owner where to turn them on: "
+    "设置 › Bot › 能力与权限 › 管理员权限."
+)
+REFUSED = (
+    "The owner was asked for this during the task and did not allow it. Do not ask again and do "
+    "not look for a way around it. Do what is possible without it, and say what is left."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,9 +199,20 @@ class ToolPermissions:
         return Check(use, review, trusted=decision.reason == "full_trust")
 
     async def elevation(
-        self, call: ToolContext, device: UUID, request: str, kind: str, description: str
+        self,
+        call: ToolContext,
+        device: UUID,
+        request: str,
+        kind: str,
+        description: str,
+        *,
+        web: bool = False,
     ) -> Check:
-        """An untrusted request needs both the agent policy and its action policy."""
+        """An untrusted request needs both the agent policy and its action policy.
+
+        ``web`` is a search or a public page: the bot's own rule for the web decides, without a
+        question each time (0020 §7). A rule of the owner's about agents or commands still holds.
+        """
         scope = call.task.scope_id or call.bot.scope_id
         args: dict[str, JsonValue] = {"request": request, "kind": kind}
         basic = await self._check(
@@ -210,6 +235,16 @@ class ToolPermissions:
             description,
             irreversible=kind == "delete",
         )
+        if web:
+            reading = await self._check(
+                call, "web.read", scope, device, "agent.permission", args, description
+            )
+            rules = cast(list[JsonObject], call.bot.permission_mode.get("rules") or [])
+            asked = reading.use.explicit or any(
+                isinstance(at := c.review.action["rule"], int) and rules[at]["decision"] == "ask"
+                for c in (basic, action)
+            )
+            return replace(basic, trusted=not asked)
         return replace(basic, trusted=basic.trusted and action.trusted)
 
     async def job(
@@ -266,6 +301,12 @@ class ToolPermissions:
         )
         return Check(replace(check.use, explicit=explicit or check.use.explicit), check.review)
 
+    def admin(self, call: ToolContext, device: UUID) -> Verdict:
+        """What the owner's settings say about this bot being administrator on the device."""
+        scope = call.task.scope_id or call.bot.scope_id
+        action = ActionRequest(call.bot.id, call.run.id, "device.admin", scope, device)
+        return evaluate(call.bot, action, self._clock.now()).result
+
     async def device(
         self,
         call: ToolContext,
@@ -286,9 +327,80 @@ class ToolPermissions:
             and (args.get("mode") == "overwrite" or args.get("overwrite") is True),
         )
 
+        if op == "shell.exec" and args.get("admin") is True:
+            decision = await self._engine.decide(
+                call.tenant,
+                ActionRequest(
+                    call.bot.id,
+                    call.run.id,
+                    "device.admin",
+                    call.task.scope_id or call.bot.scope_id,
+                    device,
+                    tainted_by=call.run.tainted_by,
+                ),
+                version=call.bot.version,
+            )
+            if decision.result == "deny":
+                raise ToolError(ADMIN_OFF)
+            if decision.result == "ask":
+                await self._not_refused(call, device, ADMIN_ACCESS)
+                action = {**check.review.action, "elevate": ADMIN_ACCESS}
+                return Check(
+                    replace(check.use, explicit=True), replace(check.review, action=action)
+                )
         if op == "agent.run" and args.get("expected_tier") in ("cli", "terminal"):
             return replace(check, use=replace(check.use, explicit=True))
         return check
+
+    async def _not_refused(self, call: ToolContext, device: UUID, what: str) -> None:
+        """One refusal holds for the rest of the task, as on a phone."""
+        for status in ("denied", "expired"):
+            for item in await self._access.approvals(call.tenant, status=status, limit=200):
+                if (
+                    item.task_id == call.task.id
+                    and item.review is not None
+                    and item.review.elevate == what
+                    and item.review.action.get("device") == str(device)
+                ):
+                    raise ToolError(REFUSED)
+
+    async def request_sdk(self, call: ToolContext, device: UUID, name: str) -> ToolResult:
+        """Ask the owner to turn on the experiment SDK there. Their yes turns it on (m32 §4.18)."""
+        await self._not_refused(call, device, SDK_ACCESS)
+        now, scope = self._clock.now(), call.task.scope_id or call.bot.scope_id
+        question = f"May {call.bot.name} use the experiment SDK on {name}?"
+        approval = await self._access.request(
+            call.tenant,
+            ApprovalDraft(
+                self._ids(),
+                None,
+                call.bot.id,
+                "tool.execute",
+                scope,
+                call.task.id,
+                call.run.id,
+                {"lease_epoch": call.run.lease_epoch},
+                Review(
+                    {
+                        "scope": scope,
+                        "device": str(device),
+                        "operation": SDK_ACCESS,
+                        "elevate": SDK_ACCESS,
+                        "bot_version": call.bot.version,
+                    },
+                    question,
+                    now + timedelta(seconds=self._lifetime),
+                ),
+                call.invocation,
+            ),
+            now,
+        )
+        return ToolResult(
+            "Waiting for the owner's approval.",
+            question=question,
+            wait_on="approval",
+            approval_id=approval.id,
+        )
 
     async def before(
         self,
@@ -403,11 +515,16 @@ class ToolPermissions:
         for key in ("id", "version", "type", "kind", *named):
             if args.get(key) is not None:
                 summary_parts.append(f"{key}={str(args[key])[:80]}")
-        if tool.name in (DEVICE_NOTE, DOC_DRAFT):
+        if (
+            tool.name == DEVICE_NOTE
+            or tool.name in REVIEWED
+            or (tool.name == "tasks.update" and set(args) == {"progress"})
+        ):
             # Notes about a device always come from looking at it. They are kept as external
             # text whatever the bot says, so the source is not a reason to ask each time. A
-            # document draft only waits for the owner, who reads all of it before it is kept;
-            # a question before that would show less. The owner's own rules still apply.
+            # suggestion for the archive only waits for the owner, who reads it before it is kept;
+            # a question before that would show less. How far the bot's own task is only tells the
+            # owner something. The owner's own rules still apply.
             call = replace(
                 call, trust="internal", tainted_by=(), run=replace(call.run, tainted_by=())
             )

@@ -6,6 +6,7 @@ const sideTools=()=>sideLoading ??= import('/studio/side-tools.js?v=__SIDE_TAG__
     loadMessages,reloadWorkspaces,workspaceSave,sidePins,botsAct,chatView,sideGo,deskAct,renderSide:()=>renderSide(),renderAsst:()=>renderAsst()});
 }).catch(err=>{sideLoading=null;throw err});
 const sideTool=(name,...args)=>sideTools().then(t=>t[name](...args)).catch(()=>toast('没有加载出来，请重试'));
+LIVE.drop=(...args)=>void sideTool('drop',...args);
 function sideGo(ws,cid,tab='chat') {
   S.mg.s=null; renderMgmt();
   Object.assign(S,{ws,fs:null,maxG:null,asst:true,atab:tab});

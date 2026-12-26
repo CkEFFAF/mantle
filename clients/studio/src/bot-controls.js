@@ -9,7 +9,7 @@ const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 async function ownHosts(API) {
   const overview = await API.get('/v1/devices/overview').catch(() => null);
   const hosts = (overview?.items || []).filter(i => i.device && !i.device.shared_by && !i.device.revoked_at)
-    .map(i => ({id:i.device.id,name:i.device.name,online:i.device.status === 'online'}))
+    .map(i => ({id:i.device.id,name:i.device.name,online:i.device.status === 'online',admin:i.inventory_summary?.admin || null}))
     .sort((a, b) => b.online - a.online || a.name.localeCompare(b.name, 'zh'));
   const agents = (await Promise.all(hosts.filter(h => h.online).map(h => API.get('/v1/devices/' + h.id + '/agents').then(r => (r.items || [])
     .filter(a => a.tier === 'acp' && a.available && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(a.adapter))
@@ -159,19 +159,24 @@ function devicePicker(target, bot, {hosts}, {esc, changed, runsOn}) {
 }
 
 const modeNames = {ask_every_time:'每一步都先问我',ask_for_risky:'有风险的先问我',autopilot_within_limits:'限额内自动做，不问',full_trust:'操作放权：做事不再问我'};
-const modeNotes = {ask_every_time:'没有单独设成「允许」的动作都会先问你。',ask_for_risky:'读取和做记录直接进行；写文件、运行命令、对外发送、花钱、删除先问你。',
+const modeNotes = {ask_every_time:'没有单独设成「允许」的动作都会先问你。',ask_for_risky:'读取、上网搜索和做记录直接进行；写文件、运行命令、对外发送、花钱、删除先问你。',
   autopilot_within_limits:'每天的花费和 GPU 时间到上限就停；安静时段不对外发送。',
   full_trust:'写文件、运行命令、对外发送、花钱、删除都不再问你，没有额度上限。下面单独设成「先问我」或「禁止」的动作仍然有效。内容审核是另一回事：草稿、提案、图解和题目照旧由你审。'};
 // The classes the server asks about in the middle mode.
 const riskyClasses = new Set(['files.write','device.exec','trigger.create','agent.elevate','external.send','spend','delete','share.outside_project']);
-const policyClasses = ['read','memory.write','record.write','files.write','device.exec','agent.elevate','job.launch','job.move','trigger.create','external.send','share.outside_project','spend','delete'];
+const policyClasses = ['read','web.read','memory.write','record.write','files.write','device.exec','agent.elevate','job.launch','job.move','trigger.create','external.send','share.outside_project','spend','delete'];
 const flipHour = (time, sign) => { // The server keeps quiet hours in UTC.
   const [h, m] = time.split(':').map(Number), at = (h * 60 + m + sign * new Date().getTimezoneOffset() + 2880) % 1440;
   return String(Math.floor(at / 60)).padStart(2,'0') + ':' + String(at % 60).padStart(2,'0');
 };
+// Administrator rights: the owner is asked where they are needed, unless a rule for that device decides.
+const adminNames = {'':'需要时问我',allow:'以后都允许',deny:'不允许'};
+const adminWhy = {root:'客户端本身就以 root 运行，Bot 在这台上的命令都是管理员权限，这里关不掉',none:'这台设备的账号还不能免密提权，到「账号与设备」打开这台设备的「管理员」页看怎么开通',unsupported:'这种系统暂不支持',null:'客户端更新后才能使用'};
+const isAdminRule = r => r.class === 'device.admin' && r.device && r.scope == null;
+
 function policyPicker(target, bot, {labels, esc, changed, allowed}) {
   const mode = bot.permission_mode || {}, plain = r => r.class && r.scope == null && r.device == null && r.action == null && r.limit == null;
-  const rules = mode.rules || [], special = rules.filter(r => !plain(r)), general = {};
+  const rules = mode.rules || [], special = rules.filter(r => !plain(r) && !isAdminRule(r)), admin = Object.fromEntries(rules.filter(isAdminRule).filter(r => adminNames[r.decision]).map(r => [r.device,r.decision])), general = {};
   const strict = ['allow','ask','deny'];
   for (const r of rules.filter(plain)) if (strict.indexOf(r.decision) > strict.indexOf(general[r.class])) general[r.class] = r.decision;
   const limits = mode.limits || {usd_per_day:5,gpu_hours_per_day:8,quiet_hours:null};
@@ -180,6 +185,7 @@ function policyPicker(target, bot, {labels, esc, changed, allowed}) {
     <div class="v5row2" data-limits><label class="v5f"><span>每天最多花费（美元）</span><input class="field" name="usd" type="number" min="0" step="any" value="${esc(String(limits.usd_per_day))}"></label>
       <label class="v5f"><span>每天最多 GPU 小时</span><input class="field" name="gpu" type="number" min="0" step="any" value="${esc(String(limits.gpu_hours_per_day))}"></label>
       <label class="v5f"><span>安静时段从</span><input class="field" name="from" type="time" value="${from}"></label><label class="v5f"><span>到</span><input class="field" name="to" type="time" value="${to}"></label></div>
+    <div class="v5f" data-admin hidden><span>管理员权限</span><div data-admin-rows></div><small class="muted">选「需要时问我」，它用到时会弹出请求。允许后，它能在那台设备上以 root 身份运行命令，包括删除系统文件和重启服务。操作放权不包含这一项。</small></div>
     <details class="v5f" data-classes><summary>逐项设置</summary>${policyClasses.map(k => `<label class="v5perm small"><span>${esc(labels[k] || k)}</span><select class="field" data-class="${k}"><option value=""></option><option value="allow">允许</option><option value="ask">先问我</option><option value="deny">禁止</option></select></label>`).join('')}
       ${special.length ? `<small class="muted">另有 ${special.length} 条针对项目、设备或科研动作的规则，照常保留。</small>` : ''}</details>`;
   const q = s => target.querySelector(s), select = q('[name=mode]'), rows = [...target.querySelectorAll('[data-class]')];
@@ -191,17 +197,27 @@ function policyPicker(target, bot, {labels, esc, changed, allowed}) {
     q('[data-limits]').hidden = select.value !== 'autopilot_within_limits';
     for (const row of rows) row.options[0].textContent = '按模式：' + (select.value === 'ask_every_time' || select.value === 'ask_for_risky' && riskyClasses.has(row.dataset.class) ? '先问我' : '允许');
   };
+  const admins = () => Object.entries(admin).filter(([, decision]) => decision).sort().map(([device, decision]) => ({class:'device.admin',device,decision}));
   const value = () => {
     const chosen = rows.filter(r => r.value).map(r => ({class:r.dataset.class,decision:r.value}));
-    return {preset:select.value,rules:[...special,...chosen],
+    return {preset:select.value,rules:[...special,...admins(),...chosen],
       ...(select.value === 'autopilot_within_limits' ? {limits:{usd_per_day:Number(q('[name=usd]').value),gpu_hours_per_day:Number(q('[name=gpu]').value),
         allowed_devices:allowed(),quiet_hours:[flipHour(q('[name=from]').value || '23:00',1),flipHour(q('[name=to]').value || '07:00',1)]}} : {})};
   };
   target.oninput = target.onchange = () => { paint(); changed() };
   paint();
   const saved = value();
+  let locked = false;
   return {
-    lock(on) { for (const el of target.querySelectorAll('select,input')) el.disabled = on },
+    lock(on) { locked = on; for (const el of target.querySelectorAll('select,input')) el.disabled = on || 'fixed' in el.dataset },
+    // The devices are read after the card is drawn.
+    hosts(list) {
+      const box = q('[data-admin]'), shown = list.filter(h => h.admin !== 'unsupported' || admin[h.id]);
+      box.hidden = !shown.length;
+      q('[data-admin-rows]').innerHTML = shown.map(h => { const fixed = h.admin === 'root'; return `<label class="v5perm small"><span>${esc(h.name)}${adminWhy[h.admin] ? `<small class="muted" style="display:block">${adminWhy[h.admin]}</small>` : ''}</span><select class="field" data-admin-of="${esc(h.id)}" ${fixed ? 'data-fixed disabled' : ''}>${fixed ? '<option>一直有</option>' : Object.entries(adminNames).map(([k, n]) => `<option value="${k}" ${k === (admin[h.id] || '') ? 'selected' : ''}>${n}</option>`).join('')}</select></label>` }).join('');
+      if (locked) this.lock(true);
+      box.onchange = e => { const id = e.target.dataset.adminOf; if (id) admin[id] = e.target.value };
+    },
     bad() {
       if (select.value !== 'autopilot_within_limits') return '';
       if (['usd','gpu'].some(n => q(`[name=${n}]`).value === '' || !(Number(q(`[name=${n}]`).value) >= 0))) return '请填写每天的花费和 GPU 上限，可以是 0。';
@@ -222,6 +238,7 @@ const toolGroups = [
   ['实验',{'experiments.list':'列出实验','experiments.get':'看实验详情','experiments.compare':'对比实验','experiments.best':'找最好结果','experiments.curve':'看曲线'}],
   ['Bot 与群聊',{'bots.list':'查看 Bot','bots.create':'新建 Bot','bots.update':'修改 Bot','bots.handoff':'交接给其他 Bot','handoff.read':'读取交接附件','chats.list':'查看群聊','chats.create':'新建群聊','chats.update':'修改群聊'}],
   ['论文',{'paper.search':'找论文','paper.read':'读论文','paper.key_points':'读重点和批注','paper.mark':'标重点','paper.translate':'存译文'}],
+  ['研究库',{'research.ideas':'列出想法','research.idea':'看想法','research.variant':'看变体','research.search':'搜研究库','research.read':'通读条目','research.backlinks':'查谁引用了它','research.codebase':'看代码库卡片','research.cite':'核对原句并引用','research.doc.draft':'起草文档','research.idea.create':'提议新想法','research.idea.update':'提议修改想法','research.variant.derive':'提议新变体','research.variant.update':'提议修改变体','research.finding.add':'提议新发现','research.finding.update':'提议修改发现','research.claim.update':'提议更新核验','research.queue.submit':'提议排队','research.queue.reorder':'提议调整队列','research.run.stop':'提议停止运行','research.baseline.register':'提议登记基线','research.test_eval.request':'申请测试集评测','research.board.design':'提议看板设计','research.snapshot.create':'提议图表快照','bot.remind':'给自己设提醒'}],
   ['学习',{'learning.graph':'看知识图谱','learning.suggest':'提图谱建议','learning.chapter':'读章节','learning.section.write':'写小节','learning.question.write':'出题','learning.edit.suggest':'提修改建议','learning.visual.write':'做图解','learning.explain_from_known':'从已知讲解'}],
   ['日常',{'daily.capture':'记到收件箱','daily.inbox.list':'看收件箱','daily.calendar.list':'看日历','daily.todos.list':'看待办','daily.collection.query':'查表格'}],
 ];

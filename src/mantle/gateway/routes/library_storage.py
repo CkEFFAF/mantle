@@ -1,11 +1,11 @@
 """Where the library is kept: devices, number of copies and the size of the server's cache."""
 
 import asyncio
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.tenancy import TenantContext
@@ -14,6 +14,7 @@ from mantle.files.spread import SpreadBlobs
 from mantle.substrate.library_copies import PostgresLibraryCopies
 from mantle.substrate.library_copies_protocol import (
     Host,
+    HostRole,
     HostUnavailable,
     HostUse,
     StoragePlan,
@@ -35,6 +36,7 @@ _MAX_BYTES = 1 << 50
 class HostReply(BaseModel):
     device_id: UUID
     folder: str
+    role: HostRole
     max_bytes: int
     used_bytes: int
     files: int
@@ -65,6 +67,8 @@ class HostBody(BaseModel):
     device_id: UUID
     folder: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
     max_bytes: int = Field(ge=_MIN_CACHE, le=_MAX_BYTES)
+    role: HostRole | None = None
+    """Left out, it stays what it was."""
 
 
 class LibraryStorageBody(BaseModel):
@@ -73,6 +77,12 @@ class LibraryStorageBody(BaseModel):
     copies: Literal[1, 2, 3]
     cache_bytes: int = Field(ge=_MIN_CACHE, le=_MAX_BYTES)
     hosts: list[HostBody] = Field(max_length=20)
+
+    @model_validator(mode="after")
+    def one_main(self) -> Self:
+        if sum(host.role == "main" for host in self.hosts) > 1:
+            raise ValueError("Only one device is the main one")
+        return self
 
 
 async def _reply(request: Request, ctx: TenantContext) -> LibraryStorageReply:
@@ -103,6 +113,7 @@ async def _reply(request: Request, ctx: TenantContext) -> LibraryStorageReply:
             HostReply(
                 device_id=host.device_id,
                 folder=host.folder,
+                role=host.role,
                 max_bytes=host.max_bytes,
                 used_bytes=(held := use.hosts.get(host.device_id, HostUse())).bytes,
                 files=held.files,
@@ -134,8 +145,22 @@ async def save_library_storage(
         raise MantleError(
             ErrorCode.STATE_CONFLICT, "The library uses an object store", status_code=409
         )
-    hosts = tuple(Host(h.device_id, h.folder, h.max_bytes) for h in body.hosts)
     store = PostgresLibraryCopies(await identity_database(request))
+    main = next((h.device_id for h in body.hosts if h.role == "main"), None)
+    if main is None:
+        old = (await store.plan(ctx)).main
+        main = next(
+            (h.device_id for h in body.hosts if h.role is None and h.device_id == old), None
+        )
+    hosts = tuple(
+        Host(
+            h.device_id,
+            h.folder,
+            h.max_bytes,
+            role="main" if h.device_id == main else "backup",
+        )
+        for h in body.hosts
+    )
     try:
         await store.save_plan(
             ctx,

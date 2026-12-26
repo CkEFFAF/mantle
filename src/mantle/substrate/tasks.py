@@ -31,7 +31,10 @@ from .tasks_protocol import (
     DEVICE_RECHECK,
     HANDOFF_FINISHED,
     PENDING_ACTION,
+    REPLY_ID,
     RUN_LEASE_SECONDS,
+    TEAM,
+    TERMINAL,
     TRANSITIONS,
     ChatWork,
     InvalidTask,
@@ -55,12 +58,16 @@ from .tasks_protocol import (
     task_event,
     wake_checkpoint,
 )
+from .teams_protocol import HELD_UP, LATE_AFTER
 from .wake import snapshot
 from .wake_protocol import WakeFacts, WakePacket
 
 _TASK = """id, bot_id, scope_id, conversation_id, title, description, status, waiting_on,
       waiting_reason, progress, priority, parent_id, created_by, version, created_at,
-      updated_at, (device_job IS NOT NULL) AS has_device_job, trigger_id, workflow_run_id"""
+      updated_at, (device_job IS NOT NULL) AS has_device_job, trigger_id, workflow_run_id,
+      EXISTS (SELECT 1 FROM public.background_commands AS c
+              WHERE c.owner_id = tasks.owner_id AND c.task_id = tasks.id
+                AND c.told_at IS NULL) AS background"""
 _RUN = """id, task_id, bot_id, attempt, status, lease_epoch, checkpoint, summary, error_code,
       started_at, ended_at, lease_expires_at, tainted_by, device_id"""
 _INSERT = f"""
@@ -89,6 +96,12 @@ _UPDATE = f"""
     WHERE id = $1 AND version = $2
     RETURNING {_TASK}
 """
+_STOP_TEAM = f"""
+    UPDATE public.tasks SET created_by = created_by || '{{"team_stopped": true}}'::jsonb,
+      version = version + 1, updated_at = $2
+    WHERE id = $1 AND kind = 'regular' AND created_by ? 'team'
+    RETURNING {_TASK}
+"""
 _VERSION = "SELECT version FROM public.tasks WHERE id = $1"
 _MOVE = f"""
     UPDATE public.tasks SET status = $2, waiting_on = $3, waiting_reason = $4,
@@ -103,6 +116,11 @@ _ACTIVE_RUN = f"""
 _END_RUN = f"""
     UPDATE public.runs SET status = $2, checkpoint = (checkpoint - $7::text[]) || $6::jsonb,
       ended_at = CASE WHEN $2 IN ('running', 'waiting') THEN NULL ELSE $3::timestamptz END,
+      worked = worked + CASE WHEN status = 'running' AND $2 = 'waiting'
+        THEN GREATEST($3::timestamptz - COALESCE(resumed_at, started_at), '0'::interval)
+        ELSE '0'::interval END,
+      resumed_at = CASE WHEN status = 'waiting' AND $2 = 'running' THEN $3::timestamptz
+                        ELSE resumed_at END,
       summary = COALESCE($4, summary), error_code = COALESCE($5, error_code),
       lease_expires_at = CASE WHEN $2 = 'waiting' THEN lease_expires_at ELSE NULL END,
       lease_epoch = CASE WHEN status = 'waiting' AND $2 = 'running'
@@ -191,13 +209,14 @@ _OWNER_WAITS = """
     )
 """
 _CHAT_WORK = """
-    SELECT r.task_id, r.id, COALESCE(
+    SELECT r.task_id, r.id, r.resumed_at,
+      COALESCE(r.resumed_at, r.started_at) - r.worked AS started_at, COALESCE(
         array_agg(s.message_id ORDER BY s.created_at, s.id)
           FILTER (WHERE s.message_id IS NOT NULL AND s.delivered_at IS NULL), '{}'
     ) AS unread
     FROM public.runs AS r LEFT JOIN public.steering_messages AS s ON s.run_id = r.id
     WHERE r.task_id = ANY($1::uuid[]) AND r.status IN ('running', 'waiting')
-    GROUP BY r.task_id, r.id
+    GROUP BY r.task_id, r.id, r.started_at, r.resumed_at, r.worked
 """
 
 
@@ -226,6 +245,7 @@ def _task(row: asyncpg.Record) -> Task:
         has_device_job=row["has_device_job"],
         trigger_id=row["trigger_id"],
         workflow_run_id=row["workflow_run_id"],
+        background=row["background"],
     )
 
 
@@ -457,13 +477,30 @@ class PostgresTaskStore:
                     waiting_on=task.waiting_on,
                     transition_version=task.version,
                 )
-            if task.status in ("done", "failed") and "reply_task_id" in task.created_by:
+            in_team = TEAM in task.created_by
+            if (task.status in ("done", "failed") and REPLY_ID in task.created_by) or (
+                in_team and task.status in TERMINAL
+            ):
                 await PostgresJobQueue(self._database).enqueue(
                     JobDraft(
                         "interactive",
                         HANDOFF_FINISHED,
                         now,
                         f"{HANDOFF_FINISHED}:{task.id}",
+                        ctx.user_id,
+                        {"task_id": str(task.id)},
+                    ),
+                    now,
+                    work=unit,
+                )
+            if in_team and task.waiting_on in HELD_UP:
+                # The others may be done long before the device is back.
+                await PostgresJobQueue(self._database).enqueue(
+                    JobDraft(
+                        "interactive",
+                        HANDOFF_FINISHED,
+                        now + LATE_AFTER,
+                        f"handoff.late:{task.id}:{task.version}",
                         ctx.user_id,
                         {"task_id": str(task.id)},
                     ),
@@ -479,7 +516,7 @@ class PostgresTaskStore:
                     now,
                     change.summary,
                     change.error_code,
-                    resume_marker(current, run_status),
+                    {**change.note, **resume_marker(current, run_status)},
                     [*PENDING_ACTION] if change.set_aside else [],
                 )
                 assert ended is not None
@@ -530,6 +567,17 @@ class PostgresTaskStore:
                                 draft, run_after=now + timedelta(seconds=EPISODE_IDLE_SECONDS)
                             )
                         await self._episode_jobs.enqueue(draft, now, work=unit)
+            return task
+
+    @tenant_query
+    async def stop_team(self, ctx: TenantContext, root_id: UUID, now: datetime) -> Task:
+        async with self._database.unit_of_work(ctx, None) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            row = await conn.fetchrow(_STOP_TEAM, root_id, now)
+            if row is None:
+                raise TaskNotFound
+            task = _task(row)
+            await self._events.append(ctx, task_event(ctx, task, "task.updated"), uow=unit)
             return task
 
     @tenant_query
@@ -770,6 +818,8 @@ class PostgresTaskStore:
                 task,
                 runs[task.id]["id"] if task.id in runs else None,
                 tuple(runs[task.id]["unread"]) if task.id in runs else (),
+                runs[task.id]["started_at"] if task.id in runs else None,
+                runs[task.id]["resumed_at"] if task.id in runs else None,
             )
             for task in sorted(tasks, key=lambda task: (task.created_at, task.id))
         ]

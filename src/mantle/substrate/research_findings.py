@@ -55,7 +55,9 @@ _LIBRARY_PAPER = """
     FOR SHARE
 """
 _RECORD_PAPER = """
-    SELECT id FROM public.records WHERE owner_id=$1 AND scope_id=$2 AND id=$3 FOR SHARE
+    SELECT id FROM public.records WHERE owner_id=$1 AND scope_id=$2 AND id=$3
+    UNION ALL SELECT id FROM public.papers
+    WHERE owner_id=$1 AND (scope_id IS NULL OR scope_id=$2) AND id=$3
 """
 _C_LOCK = _C_GET + " FOR NO KEY UPDATE"
 _C_NEW = (
@@ -131,6 +133,10 @@ _T_SET = (
     " RETURNING " + _T
 )
 _T_VER = "SELECT version FROM public.research_test_evals WHERE owner_id=$1 AND id=$2"
+
+_F_DEL = "DELETE FROM public.research_findings WHERE owner_id=$1 AND id=$2"
+_C_DEL = "DELETE FROM public.research_claims WHERE owner_id=$1 AND id=$2"
+_LINKS_OF = "DELETE FROM public.research_links WHERE owner_id=$1 AND (src_id=$2 OR dst_id=$2)"
 
 
 def _json(value: Any) -> Any:
@@ -293,6 +299,38 @@ class PostgresFindingStore(ResearchChanges):
             )
             await self._changed(ctx, unit, row["scope_id"], "research.finding.changed", row["id"])
         return _finding(row)
+
+    async def _delete(
+        self, ctx: TenantContext, kind: str, lock: str, delete: str, key: UUID, expected: int
+    ) -> None:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
+            row = await conn.fetchrow(lock, ctx.user_id, key)
+            if row is None:
+                raise FindingNotFound
+            if row["version"] != expected:
+                raise FindingConflict(row["version"])
+            await conn.execute(_LINKS_OF, ctx.user_id, key)
+            await conn.execute(delete, ctx.user_id, key)
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                f"research.{kind}.delete",
+                key,
+                row["scope_id"],
+                before=expected,
+                after=0,
+            )
+            await self._changed(ctx, unit, row["scope_id"], f"research.{kind}.changed", key)
+
+    @tenant_query
+    async def delete_finding(self, ctx: TenantContext, finding_id: UUID, expected: int) -> None:
+        await self._delete(ctx, "finding", _F_LOCK, _F_DEL, finding_id, expected)
+
+    @tenant_query
+    async def delete_claim(self, ctx: TenantContext, claim_id: UUID, expected: int) -> None:
+        await self._delete(ctx, "claim", _C_LOCK, _C_DEL, claim_id, expected)
 
     @tenant_query
     async def claims(self, ctx: TenantContext, scope_id: str | None = None) -> list[Claim]:

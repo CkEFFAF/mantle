@@ -3,7 +3,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
@@ -17,7 +17,12 @@ from pydantic import JsonValue
 from mantle.auth.principal import background_principal
 from mantle.context.protocol import CompileRequest, ContextBudgetExceeded, KnowledgeBoundary
 from mantle.context.scoring import referenced_pieces
-from mantle.context.service import ContextCompiler, TokenEstimator
+from mantle.context.service import (
+    ContextCompiler,
+    TokenEstimator,
+    most_output_room,
+    output_room,
+)
 from mantle.convo.rooms import RoomRelay
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
@@ -27,11 +32,14 @@ from mantle.fabric.bot_connectors import BotConnectorService
 from mantle.fabric.connector_stdio import DeviceConnectors
 from mantle.files.objects import LocalBlobs, object_key
 from mantle.ops.jobs import Worker
+from mantle.research.archive import Archive
+from mantle.research.runs import Runs
 from mantle.runtime.agent import (
     AgentRuntime,
     RunHandle,
     RunPrompt,
     RunPromptUnavailable,
+    RunTooLong,
     workspace_profile,
 )
 from mantle.runtime.agent_questions import AgentQuestions
@@ -66,6 +74,7 @@ from mantle.runtime.tools import ToolContext, ToolError, ToolRegistry, ToolResul
 from mantle.substrate.actions import device_action
 from mantle.substrate.actions_protocol import ActionUnavailable
 from mantle.substrate.agents import PostgresAgentStore
+from mantle.substrate.background import PostgresBackgroundStore
 from mantle.substrate.bot_connectors import PostgresBotConnectorStore
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.bots_protocol import Bot, TemplateNotFound
@@ -103,9 +112,12 @@ from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_code import PostgresCodeCardStore
 from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_queue import PostgresQueueStore
+from mantle.substrate.research_refs import PostgresResearchRefs
 from mantle.substrate.research_rules import PostgresRuleStore
 from mantle.substrate.research_rules_protocol import BotRead, RuleNotFound
+from mantle.substrate.research_runs import PostgresRunInfoStore
 from mantle.substrate.rooms import PostgresRoomStore
+from mantle.substrate.run_limits import PostgresRunLimitStore
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.skills import PostgresSkillStore
 from mantle.substrate.tasks import PostgresSupervisionWork, PostgresTaskStore
@@ -123,10 +135,10 @@ from mantle.substrate.workspaces import PostgresWorkspaceStore
 from .agent_briefs import AgentBriefs
 from .agent_quotas import plan_used_up
 from .authentication import identity_database
+from .background_work import follow_background
 from .comment_jobs import follow_comments
 from .connector_calls import ConnectorCalls, usage_budget
 from .context_compilation import (
-    CONTEXT_OUTPUT_TOKENS,
     ContextCompilation,
     bot_instructions,
     tool_token_cost,
@@ -136,6 +148,7 @@ from .device_facts import device_facts
 from .device_work import LinkBridge
 from .duty_acp import missing_agent
 from .duty_jobs import duty_worker
+from .experiment_records import ExperimentRecords
 from .learning_context import scoped_explanation
 from .model_router import RouterCaller, process_router, query_embedding
 from .paper_jobs import follow_papers
@@ -145,6 +158,7 @@ from .readiness import DatabaseProvider
 from .report_jobs import ReportWake, follow_reports
 from .research_context import ResearchSources
 from .research_tools import project_tools
+from .review_jobs import plan_worker, review_worker
 from .routes.daily import build_inbox
 from .routes.learning import bot_callables as learning_callables
 from .routes.learning_content import content_callables
@@ -283,6 +297,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         workspaces=memory_settings,
     )
     handed = PostgresHandoffDocumentStore(database)
+    run_limits = PostgresRunLimitStore(database)
     core += [
         build_handoff_tool(
             tasks=tasks,
@@ -292,6 +307,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             clock=clock,
             documents=handed,
             transaction=database.unit_of_work,
+            run_limits=run_limits,
         ),
         build_handoff_reader(tasks=tasks, documents=handed),
     ]
@@ -307,6 +323,33 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
 
         core = [replace(tool, handler=recall) if tool is legacy else tool for tool in core]
 
+    background_commands = PostgresBackgroundStore(database)
+    device_tools = build_device_tools(
+        bridge=devices,
+        access=access,
+        clock=clock,
+        ids=ids,
+        before_effect=record_effect,
+        ledger=PostgresAgentStore(database)
+        if getattr(app.state, "agent_inventory", False)
+        else None,
+        permissions=permissions,
+        notes=device_notes,
+        background=background_commands,
+        recorder=ExperimentRecords(
+            Archive(PostgresResearchStore(database, events), ids, clock.now),
+            Runs(
+                PostgresRunInfoStore(database, events),
+                PostgresResearchStore(database, events),
+                clock.now,
+            ),
+            PostgresExperimentStore(database),
+            PostgresResearchRefs(database),
+            clock,
+            ids,
+        ),
+        facts=partial(device_facts, PostgresDeviceRegistry(database, events)),
+    )
     registry = ToolRegistry(
         [
             *(
@@ -325,19 +368,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 else []
             ),
             *core,
-            *build_device_tools(
-                bridge=devices,
-                access=access,
-                clock=clock,
-                ids=ids,
-                before_effect=record_effect,
-                ledger=PostgresAgentStore(database)
-                if getattr(app.state, "agent_inventory", False)
-                else None,
-                permissions=permissions,
-                notes=device_notes,
-                facts=partial(device_facts, PostgresDeviceRegistry(database, events)),
-            ),
+            *device_tools,
             *build_daily_tools(
                 submit=submit_capture,
                 ids=ids,
@@ -370,7 +401,15 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 untranslated=paper_service.untranslated,
             ),
             *project_tools(
-                database, clock, ids, events, bot_store, tasks, proposals=permissions is not None
+                database,
+                clock,
+                ids,
+                events,
+                bot_store,
+                tasks,
+                proposals=permissions is not None,
+                devices=devices,
+                read_file=next(t.handler for t in device_tools if t.name == "device.read"),
             ),
             *build_experiment_tools(
                 PostgresExperimentStore(database),
@@ -671,7 +710,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 query=query,
                 instructions=bot_instructions(bot, handle.instructions),
                 window_tokens=windows[-1],
-                output_tokens=CONTEXT_OUTPUT_TOKENS,
+                output_tokens=output_room(windows[-1]),
                 tool_tokens=tool_tokens,
                 conversation=conversation,
                 scope_id=task.scope_id,
@@ -885,7 +924,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                     )
                 )
             except ContextBudgetExceeded:
-                raise RunPromptUnavailable from None
+                raise RunTooLong from None
             messages = tuple(Message(message.role, message.text) for message in adjusted.messages)
             sources = {
                 item.id: available[item.id]
@@ -912,11 +951,12 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         return RunPrompt(
             initial,
             result.tainted_by,
-            CONTEXT_OUTPUT_TOKENS,
+            output_room(window),
             report,
             refit,
             window,
             routing_profile=routing_profile,
+            most_output_tokens=most_output_room(window),
         )
 
     runtime = AgentRuntime(
@@ -934,6 +974,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         siblings=siblings,
         prepare_prompt=prepare_prompt if app.state.local_background_models else None,
         check_recall=recall_service.legacy_visible,
+        run_limits=run_limits,
     )
 
     async def confirm_absence(ctx: TenantContext, device: UUID, agent: str, offline: bool) -> bool:
@@ -972,6 +1013,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         history=history,
         followed=followed,
         background=background,
+        run_limits=run_limits,
         read_external=reader.read if reader else None,
         prepare_briefs=AgentBriefs(
             compilation,
@@ -1178,6 +1220,8 @@ def on_event(app: FastAPI, stream: StreamEvent) -> None:
         app.state.report_wake.receive(stream)
     if event.type in ("task.created", "task.updated", "run.ended"):
         app.state.supervision_run_wake.set()
+    if event.type == "run.ended":
+        app.state.background_wake.set()
     if event.type == "run.ended" and event.payload.get("status") in ("cancelled", "paused", "lost"):
         found: Supervisor | None = getattr(app.state, "supervisor", None)
         run_id = event.payload.get("run_id")
@@ -1211,13 +1255,15 @@ async def run_supervision(app: FastAPI, config: Settings) -> AsyncIterator[None]
             with suppress(TimeoutError):
                 await asyncio.wait_for(wake.wait(), POLL_INTERVAL)
 
-    async def follow_duties() -> None:
+    async def follow_duties(
+        build: Callable[[FastAPI, Database], Worker] = duty_worker,
+    ) -> None:
         worker: Worker | None = None
         while True:
             try:
                 database = await provider.get()
                 if worker is None and database is not None and await database.schema_ready():
-                    worker = duty_worker(app, database)
+                    worker = build(app, database)
                 if worker is not None and await worker.run_once():
                     continue
             except* CONNECTION_ERRORS:
@@ -1257,6 +1303,9 @@ async def run_supervision(app: FastAPI, config: Settings) -> AsyncIterator[None]
     followers = [routes, runs, asyncio.create_task(follow_reports(app), name="mantle-reports")]
     if getattr(app.state, "run_bots", True):
         followers.append(asyncio.create_task(follow_duties(), name="mantle-duties"))
+        followers.append(asyncio.create_task(follow_duties(plan_worker), name="mantle-councils"))
+        followers.append(asyncio.create_task(follow_duties(review_worker), name="mantle-reviews"))
+    followers.append(asyncio.create_task(follow_background(app), name="mantle-background"))
     followers.append(
         asyncio.create_task(
             follow_papers(app, lambda db: RouterCaller(process_router(app, db))),
@@ -1284,3 +1333,4 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     app.state.supervision_wake = asyncio.Event()
     app.state.report_wake = ReportWake()
     app.state.supervision_run_wake = asyncio.Event()
+    app.state.background_wake = asyncio.Event()

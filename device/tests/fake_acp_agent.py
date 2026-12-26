@@ -9,6 +9,7 @@ from pathlib import Path
 
 ids = count(100)
 servers: list[dict[str, object]] = []
+opened: dict[str, object] = {}
 
 
 def use_mantle_tools(*, remember: bool = False, visual: bool = False) -> str:
@@ -139,6 +140,7 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": message["id"], "result": None})
     elif method == "session/new":
         servers[:] = params.get("mcpServers") or []
+        opened.update(meta=params.get("_meta"), cwd=params["cwd"], files=os.listdir(params["cwd"]))
         send({"jsonrpc": "2.0", "id": message["id"], "result": {"sessionId": "s-1"}})
     elif method == "session/prompt":
         session = params["sessionId"]
@@ -183,6 +185,17 @@ for line in sys.stdin:
             )
             send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
             continue
+        if prompt.startswith("w|"):
+            update(
+                session,
+                {
+                    "sessionUpdate": "plan",
+                    "entries": [
+                        {"content": "Read notes", "priority": "high", "status": "completed"},
+                        {"content": "Edit notes", "priority": "high", "status": "in_progress"},
+                    ],
+                },
+            )
         update(
             session,
             {
@@ -228,6 +241,7 @@ for line in sys.stdin:
                     "read_denied": "error" in read,
                     "write_denied": "error" in written,
                     "mcp": bool(servers),
+                    **(opened if prompt.endswith("|session") else {}),
                 }
             )
             update(

@@ -47,6 +47,7 @@ from .protocol import (
     ChatApi,
     ModelRequest,
     ModelResponse,
+    ProviderAuthError,
     ProviderError,
     ProviderRateLimited,
     ProviderRequestError,
@@ -66,8 +67,10 @@ from .routing import (
 )
 
 _DEFAULT_OUTPUT = 1024
-_CHOSEN_OUTPUT = 8192
-_CUT_SHORT = frozenset({"length", "max_tokens"})
+_ROOMS = (8192, 32_768)
+CHOSEN_SECONDS = 330
+"""Enough for one answer that was cut short and the longer one asked for after it."""
+CUT_SHORT = frozenset({"length", "max_tokens"})
 _DEFAULT_CONTEXT_WINDOW = (
     16_384  # What a model without a stated window is taken to hold; the tools alone need 3,000.
 )
@@ -149,10 +152,18 @@ class RoutedResponse:
     trust: TrustLevel = "internal"
 
 
+_PASSING = frozenset({"error", "rate_limited", "circuit_open", "empty_stream"})
+"""Attempts that failed for a reason that usually goes away without a change in Settings."""
+
+
 class NoRouteAvailable(RuntimeError):
     def __init__(self, attempts: Sequence[Attempt]) -> None:
         super().__init__("No model binding could serve the request")
         self.attempts = tuple(attempts)
+
+    @property
+    def transient(self) -> bool:
+        return any(attempt.outcome in _PASSING for attempt in self.attempts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,6 +297,7 @@ class ModelRouter:
             raise ValueError("Hosted completions require an account opener and reservation IDs")
         self._sticky: dict[tuple[UUID, str], tuple[UUID, str]] = {}
         self._stalled: dict[tuple[UUID, str], str] = {}
+        self._roomy: set[tuple[UUID, str]] = set()  # Chosen models known to need more.
         self._calibration: dict[UUID, tuple[datetime, dict[str, float]]] = {}
         self._reserved: dict[_HoldKey, Decimal] = {}
         self._locks: dict[UUID, asyncio.Lock] = {}
@@ -652,28 +664,33 @@ class ModelRouter:
         """
         key = ctx.user_id, route.profile
         request = route.request
-        # Models that reason first spend the same allowance on it.
-        room = max(request.max_output_tokens or 0, _CHOSEN_OUTPUT)
-        route = replace(route, request=replace(request, max_output_tokens=room))
+        # Models that reason first spend the same allowance on it, some of them all of it.
+        rooms = [max(request.max_output_tokens or 0, size) for size in _ROOMS]
         attempts: list[Attempt] = []
         final: RoutedResponse | None = None
-        try:
-            async for delta in self._try_profile(
-                ctx, route, route.profile, attempts, streaming=False
-            ):
-                final = delta.routed
-        except (LimitReached, _Switch):
-            self._stalled[key] = "limit"
-            raise LocalBackgroundUnavailable(attempts) from None
-        except NoRouteAvailable as error:
-            self._stalled[key] = error.attempts[-1].outcome if error.attempts else "unavailable"
-            raise LocalBackgroundUnavailable(error.attempts) from None
-        assert final is not None
-        answer = final.response
-        if not answer.content.strip() or answer.finish_reason in _CUT_SHORT:
+        for room in dict.fromkeys(rooms[-1:] if key in self._roomy else rooms):
+            route = replace(route, request=replace(request, max_output_tokens=room))
+            try:
+                async for delta in self._try_profile(
+                    ctx, route, route.profile, attempts, streaming=False
+                ):
+                    final = delta.routed
+            except (LimitReached, _Switch):
+                self._stalled[key] = "limit"
+                raise LocalBackgroundUnavailable(attempts) from None
+            except NoRouteAvailable as error:
+                self._stalled[key] = error.attempts[-1].outcome if error.attempts else "unavailable"
+                raise LocalBackgroundUnavailable(error.attempts) from None
+            assert final is not None
+            answer = final.response
+            if answer.content.strip() and answer.finish_reason not in CUT_SHORT:
+                break
+            self._roomy.add(key)
+        else:
             # Paid for but unusable: an ordinary failure, so that retries stay bounded.
             self._stalled[key] = "incomplete"
             raise ProviderRequestError("The background model's answer is incomplete")
+        assert final is not None
         self._stalled.pop(key, None)
         return final
 
@@ -894,7 +911,8 @@ class ModelRouter:
                 if isinstance(error, ProviderRateLimited):
                     bucket.observe(0, error.retry_after_s)
                 await self._record(ctx, route, entry, started, outcome, None, held=held)
-                attempts.append(Attempt(binding.account_id, binding.model, outcome))
+                reason = "credential" if isinstance(error, ProviderAuthError) else outcome
+                attempts.append(Attempt(binding.account_id, binding.model, reason))
                 if emitted or not error.retryable:
                     raise
                 continue

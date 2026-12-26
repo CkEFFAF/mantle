@@ -11,10 +11,12 @@ from pydantic_core import PydanticCustomError
 
 type ActionClass = Literal[
     "read",
+    "web.read",
     "record.write",
     "memory.write",
     "files.write",
     "device.exec",
+    "device.admin",
     "job.launch",
     "job.move",
     "trigger.create",

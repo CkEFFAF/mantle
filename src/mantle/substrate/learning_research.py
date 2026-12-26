@@ -246,6 +246,7 @@ class PostgresLearningResearchStore:
                     source.sha256,
                     source.status,
                     now,
+                    source.url,
                 )
                 await conn.execute(
                     _SAVE,

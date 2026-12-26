@@ -29,7 +29,10 @@ END_REASONS = (
 )
 SECRET_KEY = re.compile(r"(?i)(token|secret|password|passwd|api[_-]?key|credential)")
 SNAPSHOT_KEYS = frozenset(
-    {"config", "seed", "data", "env", "host", "git", "checkpoints", "command", "resumed_from"}
+    {
+        *("config", "seed", "data", "env", "host", "git", "checkpoints", "command"),
+        *("resumed_from", "note", "gpus", "gpu_name"),
+    }
 )
 CHECKPOINT_KINDS = ("best_val", "last", "periodic", "resume_from")
 MAX_SNAPSHOT = 256 * 1024

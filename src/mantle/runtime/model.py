@@ -67,6 +67,8 @@ class ModelReply:
     model: str
     reasoning: str = ""
     trust: TrustLevel = "internal"
+    cut_short: bool = False
+    """The model ran out of output room, thinking included, before it was finished."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +79,11 @@ class ModelPiece:
 
 
 class ModelUnavailable(RuntimeError):
-    """No binding could answer."""
+    """No binding could answer; ``transient`` says the same call may work a little later."""
+
+    def __init__(self, *args: object, transient: bool = False) -> None:
+        super().__init__(*args)
+        self.transient = transient
 
 
 class LocalModelUnavailable(ModelUnavailable):

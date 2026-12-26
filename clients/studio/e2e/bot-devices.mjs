@@ -21,7 +21,7 @@ const efforts = ['low', 'medium', 'high', 'max'].map(level => ({ id: level, name
 const models = { models: [{ id: 'gpt-6-codex', name: 'GPT-6 Codex', about: '最擅长写代码', efforts }, { id: 'gpt-6-mini', name: 'GPT-6 mini', about: '更快更省', efforts }], current: 'gpt-6-codex', effort: 'medium', pending: false, trouble: null }
 const report = b => ({ bot_id: b.id, version: 1, status: 'active', workspaces: [{ id: id(20), title: '科研', primary: true }], executor: { kind: 'local_agent', agent: b.runtime.agent, device_id: b.runtime.device_id, fallback: 'wait' },
   devices: [], tools: [{ name: 'read', source: 'explicit', action_class: 'read' }], switches: [], skills: [], connectors: [], permissions: { read: 'allow' }, memory: { private_count: 0, recent: [], scopes: [] }, recent_tasks: [], pending: 0, running: 0, automation_count: 0, duties: [] })
-const editing = path => bots.find(b => path === '/v1/bots/' + b.id) || (path === `/v1/bots/${id(10)}/capabilities` ? report(bots[0]) : null) || (path === `/v1/devices/${id(70)}/agents/codex-local/models` ? models : path === '/v1/connectors' ? { items: [] } : path === '/v1/devices/overview' ? { items: machines.map(device => ({ device })) } :
+const editing = path => bots.find(b => path === '/v1/bots/' + b.id) || (path === `/v1/bots/${id(10)}/capabilities` ? report(bots[0]) : null) || (path === `/v1/devices/${id(70)}/agents/codex-local/models` ? models : path === '/v1/connectors' ? { items: [] } : path === '/v1/devices/overview' ? { items: machines.map((device, i) => ({ device, inventory_summary: { admin: ['none', 'sudo', 'root', null, 'unsupported', 'unsupported'][i] } })) } :
   path === `/v1/devices/${id(70)}/agents` ? { items: [{ adapter: 'codex-local', tier: 'acp', available: true, auth_status: 'ok' }], sessions: [] } : null)
 const reply = path => path === '/v1/auth/session' ? { user_id: me, csrf_token: 'fixture' } : path === '/v1/me' ? { user_id: me, username: 'fixture' } :
   path === '/v1/workspaces/bootstrap' || path === '/v1/workspaces' ? spaces : path === '/v1/bots' ? bots : path === '/v1/conversations' ? chats : path === '/v1/devices' ? { items: machines } :
@@ -72,6 +72,14 @@ try {
   await pop.locator('[name=agentEffort]').selectOption('high')
   await pop.locator('[name=agentModel]').scrollIntoViewIfNeeded()
   await shot('bot-models')
+  // Administrator rights, one device at a time.
+  await pop.getByRole('tab', { name: '能力与权限' }).click()
+  const admin = pop.locator('[data-admin]')
+  assert.deepEqual(await admin.locator('select').evaluateAll(all => all.map(s => [s.closest('label').querySelector('span').firstChild.data, s.disabled])),
+    [['3090GPU服务器2', false], ['云服务器', false], ['SSG3090 GPU', true], ['VPS服务器', false]])
+  await admin.locator('label', { hasText: '云服务器' }).locator('select').selectOption('allow')
+  await admin.scrollIntoViewIfNeeded()
+  await shot('bot-admin')
   // The same colours after a reload.
   await page.reload()
   await side.locator('[data-side-devices] .sdr').first().waitFor()

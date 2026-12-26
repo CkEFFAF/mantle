@@ -225,11 +225,23 @@ async def test_same_validation_drafts_and_review_boundary(
                 ],
             }
 
-        section = {**target, "title": "Pairs", "idx": 0, "blocks": [paragraph("adjacent pairs")]}
+        more = [
+            {"t": "step", "text": "How does it start?"},
+            {"t": "list", "items": ["compare", "swap"]},
+            {"t": "step", "text": "When does it end?"},
+            {"t": "note", "text": "One pass is not enough."},
+            {"t": "sum", "text": "One pass."},
+        ]
+        section = {
+            **target,
+            "title": "Pairs",
+            "idx": 0,
+            "blocks": [paragraph("adjacent pairs"), *more],
+        }
         section_id = await submit(
             "learning.write",
             chapter.id,
-            {**section, "blocks": [paragraph("invented citation")]},
+            {**section, "blocks": [paragraph("invented citation"), *more]},
             section,
         )
         [saved] = await library.content.sections(ALICE, chapter.id)

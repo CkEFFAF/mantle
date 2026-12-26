@@ -28,6 +28,7 @@ from mantle.substrate.actions import PostgresActionStore
 from mantle.substrate.agents import PostgresAgentStore
 from mantle.substrate.auth import PostgresTokenStore
 from mantle.substrate.automation_overview import PostgresAutomationOverviewStore
+from mantle.substrate.background import PostgresBackgroundStore
 from mantle.substrate.bot_connectors import PostgresBotConnectorStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.calendar_feeds import PostgresFeedStore
@@ -93,16 +94,19 @@ from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_auto import PostgresAutoStore
 from mantle.substrate.research_boards import PostgresBoardStore
 from mantle.substrate.research_candidates import PostgresCandidateStore
+from mantle.substrate.research_citations import PostgresCitationStore
 from mantle.substrate.research_code import PostgresCodeCardStore
 from mantle.substrate.research_events import PostgresEventStore
 from mantle.substrate.research_findings import PostgresFindingStore
 from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_queue import PostgresQueueStore
 from mantle.substrate.research_records import PostgresExpRecordStore
+from mantle.substrate.research_refs import PostgresResearchRefs
 from mantle.substrate.research_reports import PostgresReportStore
 from mantle.substrate.research_results import PostgresResultStore
 from mantle.substrate.research_rules import PostgresRuleStore
 from mantle.substrate.research_runs import PostgresRunInfoStore
+from mantle.substrate.reviews import PostgresReviewStore
 from mantle.substrate.rooms import PostgresRoomStore
 from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.scopes import PostgresScopeStore
@@ -151,6 +155,22 @@ TENANT_DEVICE_QUERIES = {
     "PostgresHandoffDocumentStore.add",  # test_handoff_documents.py
     "PostgresHandoffDocumentStore.get",
     "PostgresHandoffDocumentStore.of_task",
+    *(
+        f"PostgresReviewStore.{name}"  # test_review_store.py
+        for name in (
+            *("open", "get", "latest", "planned", "replan", "start", "retry", "settle"),
+            *("stop", "adopt", "history", "lenses", "keep", "forget", "answered", "handed"),
+        )
+    ),
+    "PostgresRunLimitStore.get",  # test_run_limits.py
+    "PostgresRunLimitStore.save",
+    *(
+        f"PostgresBackgroundStore.{name}"  # test_background_store.py
+        for name in (
+            *("start", "abandon", "get", "of_bot", "of_chat", "of_project", "open"),
+            *("stopping", "finish", "tell", "checked", "wakes", "track", "reached", "uses"),
+        )
+    ),
     *(
         f"PostgresDeviceNoteStore.{name}"  # test_device_note_store.py
         for name in ("of_device", "counts", "confirmed", "observe", "add", "edit", "remove")
@@ -265,7 +285,16 @@ TENANT_EPISODE_QUERIES = {
 }
 TENANT_MEMORY_WRITER_QUERIES = {
     f"PostgresMemoryWriterStore.{name}"
-    for name in ("finish", "postpone", "questions", "answer", "lineage", "undo", "written_in")
+    for name in (
+        "finish",
+        "postpone",
+        "questions",
+        "answer",
+        "lineage",
+        "undo",
+        "written_in",
+        "read_elsewhere",
+    )
 }
 # See test_personal_evaluations.py for the owner and stranger contract.
 TENANT_IMPORT_QUERIES = {
@@ -339,6 +368,7 @@ TENANT_LIBRARY_COPY_QUERIES = {
         "spare",
         "stale",
         "surplus",
+        "absent",
         "evict",
         "restored",
         "want",
@@ -383,6 +413,7 @@ TENANT_CONVERSATION_QUERIES = {
         "update",
         "post",
         "messages",
+        "sent",
         "mirror",
         "get_message",
         "claim_routing",
@@ -441,6 +472,7 @@ TENANT_TASK_QUERIES = {
         "list_tasks",
         "update",
         "transition",
+        "stop_team",
         "start_next",
         "checkpoint",
         "wake_facts",
@@ -460,7 +492,7 @@ TENANT_TASK_QUERIES = {
 # The fake/PostgreSQL cases for these methods live in test_bot_store.py.
 TENANT_BOT_QUERIES = {
     f"PostgresBotStore.{name}"
-    for name in ("create", "list_bots", "get", "update", "set_full_trust")
+    for name in ("create", "list_bots", "get", "update", "set_full_trust", "allow_admin")
 }
 # The fake/PostgreSQL cases for these methods live in test_routing_store.py.
 # The fake/PostgreSQL cases for these methods live in test_device_access_store.py.
@@ -512,6 +544,7 @@ TENANT_USAGE_QUERIES = {
         "prompt_calibration",
         "daily_usage",
         "totals",
+        "of_tasks",
         "spent",
         "windows",
         "observe",
@@ -591,6 +624,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         for cls in scope_classes
         | {
             PostgresEventLog,
+            PostgresBackgroundStore,
             PostgresBotConnectorStore,
             PostgresConnectorStore,
             PostgresTokenStore,
@@ -601,6 +635,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresExamPlanStore,
             PostgresAgentStore,
             PostgresHandoffDocumentStore,
+            PostgresReviewStore,
             PostgresDeviceNoteStore,
             PostgresDeviceSync,
             PostgresTransferStore,
@@ -636,6 +671,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresSiteStore,
             PostgresResearchStore,
             PostgresResearchLookup,
+            PostgresResearchRefs,
+            PostgresCitationStore,
             PostgresRunInfoStore,
             PostgresExpRecordStore,
             PostgresCodeCardStore,
@@ -842,6 +879,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "books",
                 "get_book",
                 "save_book",
+                "delete_book",
                 "chapters",
                 "get_chapter",
                 "save_chapter",
@@ -974,6 +1012,12 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             f"PostgresSiteStore.{op}" for op in ("sites", "publication", "publish", "revoke")
         }
         | {"PostgresResearchLookup.lookup"}  # test_research_lookup.py
+        | {  # test_research_citations.py
+            f"PostgresCitationStore.{op}" for op in ("material", "keep", "numbered", "copy")
+        }
+        | {  # test_research_refs.py
+            f"PostgresResearchRefs.{op}" for op in ("search", "resolve", "card")
+        }
         | {  # test_research_store.py
             f"PostgresResearchStore.{op}"
             for op in (
@@ -988,6 +1032,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "links",
                 "add_link",
                 "delete_link",
+                "delete_idea",
+                "delete_variant",
                 "next_code",
             )
         }
@@ -1024,6 +1070,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "claims",
                 "get_claim",
                 "save_claim",
+                "delete_finding",
+                "delete_claim",
                 "baselines",
                 "get_baseline",
                 "save_baseline",
@@ -1073,6 +1121,12 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "create",
                 "diagnoses",
                 "get",
+                "latest",
+                "recent",
+                "made",
+                "about",
+                "cancel",
+                "dismiss",
                 "claim",
                 "check_lease",
                 "record_execution",

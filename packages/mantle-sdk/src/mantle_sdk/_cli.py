@@ -226,10 +226,30 @@ def _parser() -> argparse.ArgumentParser:
     ic = i.add_parser("create")
     ic.add_argument("slug")
     ic.add_argument("title")
-    ic.add_argument("--origin", default="")
+    ic.add_argument(
+        "--origin",
+        default="",
+        help="one or two sentences; cite what is on record, such as [[F-01]] or [[D-04]]",
+    )
     ic.add_argument("--tag", action="append", default=[])
 
+    iu = i.add_parser("update", help="Change an idea's texts; files are Markdown in UTF-8")
+    iu.add_argument("idea_id")
+    iu.add_argument("--version", type=int, required=True, help="the version you read")
+    iu.add_argument("--title")
+    iu.add_argument("--origin-file", type=Path)
+    iu.add_argument("--conclusion-file", type=Path)
+    iu.add_argument("--status", choices=("idea", "active", "concluded", "abandoned"))
+    iu.add_argument("--tag", action="append")
+
     v = g.add_parser("variant").add_subparsers(dest="action", required=True)
+    vu = v.add_parser("update", help="Change a variant's texts; files are Markdown in UTF-8")
+    vu.add_argument("variant_id")
+    vu.add_argument("--version", type=int, required=True, help="the version you read")
+    vu.add_argument("--title")
+    vu.add_argument("--change-file", type=Path)
+    vu.add_argument("--result-file", type=Path)
+    vu.add_argument("--status", choices=("idea", "ready", "done", "abandoned"))
     v.add_parser("show").add_argument("variant_id")
     v.add_parser("resolve").add_argument("ref")
     vc = v.add_parser("code-refs", help="link a committed file to a variant")
@@ -667,6 +687,21 @@ def _record(args: argparse.Namespace, client: Client) -> dict[str, Any]:
     raise MantleError("Unknown experiment record command")
 
 
+def _changes(**given: Any) -> dict[str, Any]:
+    """What an update changes; a file stands for the text in it."""
+    try:
+        found = {
+            key: value.read_text(encoding="utf-8") if isinstance(value, Path) else value
+            for key, value in given.items()
+            if value is not None
+        }
+    except (OSError, UnicodeError):
+        raise MantleError("Cannot read the text file") from None
+    if not found:
+        raise MantleError("Say what to change")
+    return found
+
+
 def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911, PLR0912
     g, a = args.group, getattr(args, "action", None)
     if g == "record":
@@ -792,10 +827,33 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
             return client.ideas(q=args.q, status=args.status)
         if a == "show":
             return client.idea(args.idea_id)
+        if a == "update":
+            return client.idea_update(
+                args.idea_id,
+                args.version,
+                **_changes(
+                    title=args.title,
+                    origin=args.origin_file,
+                    conclusion=args.conclusion_file,
+                    status=args.status,
+                    tags=args.tag,
+                ),
+            )
         return client.idea_create(args.slug, args.title, origin=args.origin, tags=args.tag)
     if g == "variant":
         if a == "show":
             return client.variant(args.variant_id)
+        if a == "update":
+            return client.variant_update(
+                args.variant_id,
+                args.version,
+                **_changes(
+                    title=args.title,
+                    change_summary=args.change_file,
+                    result_summary=args.result_file,
+                    status=args.status,
+                ),
+            )
         if a == "resolve":
             return client.resolve(args.ref)
         if a == "code-refs":

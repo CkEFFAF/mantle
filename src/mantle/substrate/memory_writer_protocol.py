@@ -15,7 +15,7 @@ from mantle.core.trust import TrustLevel
 
 from .episodes_protocol import Episode, EpisodeEvidence
 from .jobs_protocol import Job, JobDraft
-from .memory_protocol import MAX_CONTENT, MemoryKind, MemoryTier
+from .memory_protocol import MAX_CONTENT, MemoryKind, MemoryStatus, MemoryTier
 
 WRITE_MEMORY = "memory.write"
 _REMEMBER = re.compile(
@@ -45,6 +45,8 @@ class ProposedWrite(BaseModel):
     quoted_id: UUID | None = None
     confidence: float = Field(ge=0, le=1, allow_inf_nan=False)
     valid_until: AwareDatetime | None = None
+    importance: int | None = Field(default=None, ge=1, le=3)
+    """1 passes with the day, 2 is worth looking up, 3 changes later work (0016 §8)."""
 
     @model_validator(mode="after")
     def check_action(self) -> Self:
@@ -124,6 +126,10 @@ class WrittenMemory:
     by_bot_id: UUID | None
     """The bot that wrote it itself. Unset for background extraction."""
     personal: bool
+    kind: MemoryKind
+    tier: MemoryTier
+    importance: float
+    status: MemoryStatus
     undone: bool
     created_at: datetime
 
@@ -135,11 +141,14 @@ def writable_scopes(episode: Episode, evidence: Sequence[EpisodeEvidence]) -> fr
     )
 
 
+def asks_to_keep(row: EpisodeEvidence) -> bool:
+    """The user said to remember it."""
+    return row.role == "user" and row.trust == "trusted" and bool(_REMEMBER.search(row.text))
+
+
 def eligible_for_writing(evidence: Sequence[EpisodeEvidence]) -> bool:
     user_turns = [row for row in evidence if row.role == "user" and row.message_id is not None]
-    return len(user_turns) >= 3 or any(
-        row.trust == "trusted" and _REMEMBER.search(row.text) for row in user_turns
-    )
+    return len(user_turns) >= 3 or any(asks_to_keep(row) for row in user_turns)
 
 
 def memory_write_job(episode: Episode, now: datetime) -> JobDraft:
@@ -154,6 +163,9 @@ def memory_write_job(episode: Episode, now: datetime) -> JobDraft:
 
 
 class MemoryWriterStore(Protocol):
+    async def read_elsewhere(self, ctx: TenantContext, episode: Episode) -> frozenset[UUID]:
+        """Messages of this episode that already taught something through another one."""
+
     async def finish(self, ctx: TenantContext, batch: WriterCommit, now: datetime) -> bool:
         """Complete the job and commit eligible effects in the same transaction."""
 

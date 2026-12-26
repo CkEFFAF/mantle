@@ -70,6 +70,24 @@ async def test_findings_and_claims_preserve_identity_and_check_versions(
         await store.save_claim(THEM, claim, NOW, expected=2)
 
 
+async def test_deleting_needs_the_owner_and_the_version_that_was_read(store: FindingStore) -> None:
+    finding = await store.save_finding(
+        ME, Finding(uid(13), SCOPE, "F-07", "problem", "Open question"), NOW
+    )
+    claim = await store.save_claim(
+        ME, Claim(uid(14), SCOPE, "C-07", "library", "article", "", "Says so"), NOW
+    )
+    for call in (store.delete_finding(THEM, finding.id, 1), store.delete_claim(THEM, claim.id, 1)):
+        with pytest.raises(FindingNotFound):
+            await call
+    for call in (store.delete_finding(ME, finding.id, 2), store.delete_claim(ME, claim.id, 2)):
+        with pytest.raises(FindingConflict):
+            await call
+    await store.delete_finding(ME, finding.id, 1)
+    await store.delete_claim(ME, claim.id, 1)
+    assert await store.findings(ME, SCOPE) == await store.claims(ME, SCOPE) == []
+
+
 async def test_baselines_require_owned_evidence(store: FindingStore) -> None:
     b = Baseline(
         uid(20), SCOPE, "B-01", "Method", "reported", "fold", "val", metrics={"recall": 0.9}

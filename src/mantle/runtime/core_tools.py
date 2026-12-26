@@ -36,6 +36,7 @@ from mantle.substrate.tasks_protocol import TaskChanges, TaskConflict, TaskStore
 from mantle.substrate.workspaces_protocol import WorkspaceStore
 
 from .memory_defaults import bind_memory, verify_memory
+from .progress import MAX_MINUTES, MAX_STEPS, reported
 from .tools import Tool, ToolContext, ToolError, ToolResult
 
 _UUID: dict[str, JsonValue] = {"type": "string", "minLength": 36, "maxLength": 36}
@@ -336,7 +337,9 @@ def build_core_tools(
         changes = TaskChanges(
             title=str(args["title"]) if args.get("title") else None,
             description=str(args["description"]) if args.get("description") else None,
-            progress=progress if isinstance(progress, dict) else None,
+            progress=reported(current.progress, progress, clock.now())
+            if isinstance(progress, dict)
+            else None,
         )
         try:
             await tasks.update(
@@ -473,7 +476,10 @@ def build_core_tools(
         ),
         Tool(
             "tasks.update",
-            "Update this task's title, description or progress (percent, stage, next step).",
+            "Tell the user how far this task is and when it will be done; they see it live. For work"
+            " longer than about two minutes, call it first with the steps and minutes_left, then"
+            " whenever a step ends or the estimate changes. Send the whole list of steps each time,"
+            " one of them doing, in the user's language. Can also change the title or description.",
             {
                 "type": "object",
                 "properties": {
@@ -485,6 +491,31 @@ def build_core_tools(
                             "percent": {"type": "integer", "minimum": 0, "maximum": 100},
                             "stage": {"type": "string", "maxLength": 200},
                             "next": {"type": "string", "maxLength": 500},
+                            "steps": {
+                                "type": "array",
+                                "maxItems": MAX_STEPS,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "title": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 200,
+                                        },
+                                        "state": {
+                                            "type": "string",
+                                            "enum": ["todo", "doing", "done"],
+                                        },
+                                    },
+                                    "required": ["title", "state"],
+                                    "additionalProperties": False,
+                                },
+                            },
+                            "minutes_left": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": MAX_MINUTES,
+                            },
                         },
                         "additionalProperties": False,
                     },

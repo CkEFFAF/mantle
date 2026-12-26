@@ -26,8 +26,20 @@ const month={...stats,period:'month',total:blank,month:blank,
   workspaces:[],bots:[],models:[],days:[{...blank,key:'2026-12-01'}]};
 const limit={label:'<button>example</button>',unit:'usd',amount:'10.20',spent:'0.000001',period:'month',action:'ask'};
 let actor=uid,hold,fail=false,limitFail=false,limits=0,scoped=false,badScope=false,report=stats;
-const reads=[];
-const API={async get(path) {
+const reads=[],saves=[];
+const span=(value,least,most)=>({value,default:value,least,most});
+const runs={version:0,limits:{steps:span(10000,10,100000),tool_failures:span(3,2,100),agent_minutes:span(60,5,1440),
+  agent_requests:span(50,10,2000),handoffs:span(12,1,60),wakes:span(48,1,1000)}};
+let refuse=0;
+const API={async req(method,path,body) {
+  assert.equal(method+' '+path,'PUT /v1/run-limits');
+  saves.push(JSON.parse(JSON.stringify(body)));
+  if (refuse) throw {status:refuse};
+  runs.version++;
+  for (const [k,l] of Object.entries(runs.limits)) l.value=body.values[k]??l.default;
+  return structuredClone(runs);
+},async get(path) {
+  if (path==='/v1/run-limits') return structuredClone(runs);
   reads.push(path);
   if (path==='/v1/auth/session') return {user_id:actor,csrf_token:'in-memory'};
   if (path==='/v1/usage/limits') {
@@ -60,9 +72,54 @@ assert.equal(all('svg.ubar').length,2);
 assert.equal(all('svg rect').length,28);
 assert.ok(has('$0.000001 · ¥10') && has('1 次未计价') && has('总计只算一次'));
 assert.ok(has('155') && has('$10.2') && has('询问') && has('暂停') && has('5 次'));
-assert.ok(has('<script>unsafe</script>') && has('<img src=x>') && !q('script,img,button'));
+assert.ok(has('<script>unsafe</script>') && has('<img src=x>') && !q('script,img,[data-figures] button'));
 assert.ok(!q('.rbar span i'));
 assert.equal(all('tbody tr').length,2);
+
+// How far one task may go: a slider and a number for each limit, saved together, nothing outside a range is sent.
+const run=name=>q(`.runlim [name=${name}]`),slide=name=>q(`[data-run=${name}] [type=range]`),bar=()=>q('.rlact');
+const submit=async()=>{q('.runlim').dispatchEvent(new win.Event('submit',{bubbles:true,cancelable:true}));await settle()};
+const type=(name,value,done=true)=>{run(name).value=value;for (const kind of ['input',...(done?['change']:[])]) run(name).dispatchEvent(new win.Event(kind,{bubbles:true}))};
+const said=()=>q('.rlsay').textContent;
+assert.equal(all('.runlim [type=range]').length,6);
+assert.equal(q('[data-run=steps] .rle').textContent,'10到100,000');
+assert.equal(run('steps').value,'10,000');
+assert.ok(bar().hidden && q('[data-run-reset]').hidden && q('[data-run=steps] [data-run-default]').disabled);
+await submit();
+assert.equal(saves.length,0);
+type('steps','100001');
+assert.ok(q('[data-run=steps]').classList.contains('bad') && q('[data-run-save]').disabled);
+await submit();
+assert.equal(saves.length,0);
+assert.match(said(),/内置 Bot 步数要填 10–100,000 的整数/);
+// No number: the saved one comes back. Commas and a keyboard step work.
+type('steps','abc',false);assert.ok(q('[data-run-save]').disabled);
+type('steps','abc');assert.equal(run('steps').value,'10,000');assert.ok(bar().hidden);
+type('wakes','1，000');assert.equal(run('wakes').value,'1,000');
+run('wakes').dispatchEvent(new win.KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));assert.equal(run('wakes').value,'1,000');
+run('wakes').dispatchEvent(new win.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));assert.equal(run('wakes').value,'999');
+// The slider covers the whole range on round numbers.
+slide('steps').value=slide('steps').max;slide('steps').dispatchEvent(new win.Event('input',{bubbles:true}));
+assert.equal(run('steps').value,'100,000');
+slide('steps').value=slide('steps').max-1;slide('steps').dispatchEvent(new win.Event('input',{bubbles:true}));
+assert.equal(run('steps').value,'80,000');assert.equal(slide('steps').getAttribute('aria-valuetext'),'80,000 步');
+assert.ok(!bar().hidden);assert.equal(q('[data-run-count]').textContent,'2 项改动还没保存');
+q('[data-run-undo]').click();
+assert.ok(bar().hidden);assert.equal(run('steps').value,'10,000');
+type('steps','50000');
+await submit();
+// What stays at its default is not pinned.
+assert.deepEqual(saves[0],{version:0,values:{steps:50000}});
+assert.equal(run('steps').value,'50,000');assert.ok(bar().hidden);assert.match(said(),/已保存/);
+refuse=409;type('steps','20');
+await submit();await settle();
+assert.equal(run('steps').value,'50,000');assert.match(said(),/别处刚改过/);
+refuse=0;q('[data-run=steps] [data-run-default]').click();
+assert.equal(run('steps').value,'10,000');
+type('wakes','5');q('[data-run-reset]').click();
+assert.equal(run('wakes').value,'48');
+await submit();
+assert.deepEqual(saves.at(-1),{version:1,values:{}});assert.equal(run('steps').value,'10,000');
 hold=true;
 await change('month');
 const release=hold;

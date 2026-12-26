@@ -4,6 +4,7 @@ The live page is one document. The export is the same content as files that open
 """
 
 import io
+from base64 import b64encode
 from datetime import UTC, datetime
 from html import escape
 from typing import Any
@@ -15,6 +16,14 @@ _STYLE = (
     "body{color:#1f2c4b;font:17px/1.82 system-ui;max-width:44rem;margin:auto;"
     "padding:2rem 5vw;overflow-wrap:anywhere}h2{border-top:1px solid #d6e1fa;padding-top:1em}"
     "small{color:#58678d}h1,h2,h3{line-height:1.4}.pre{white-space:pre-wrap}"
+    "pre,table{display:block;overflow-x:auto}pre{padding:1em;background:#f4f6fb;font-size:.85em}"
+    "td,th{padding:.4em .8em;border:1px solid #d6e1fa;text-align:left}"
+    ".fig{margin:1.5em 0;padding:1em;border:1px solid #ecd9b4;border-radius:14px;background:#fbefd8}"
+    ".fig figcaption{font-weight:700}.fig input{margin:.6em .5em .6em 0;width:1.1em;height:1.1em}"
+    ".fig img{display:block;width:100%;background:#fff;border-radius:10px}.fig p{margin:.6em 0 0}"
+    ".fig input~div{display:none}"
+    + ",".join(f".fig input:nth-of-type({i}):checked~div:nth-of-type({i})" for i in range(1, 13))
+    + "{display:block}"
 )
 _LINK = {
     "pre": "前置",
@@ -24,6 +33,28 @@ _LINK = {
     "con": "对立",
     "ex": "举例",
 }
+
+
+def _figure(block: Any) -> str:
+    """One picture per step, chosen with plain radio buttons.
+
+    A picture inside ``img`` cannot run anything or reach the page around it.
+    """
+    group, steps = f"f{block['n']}", block["steps"]
+    dots = "".join(
+        f'<input type="radio" name="{group}" aria-label="第 {i} 步"{" checked" if i == 1 else ""}>'
+        for i in range(1, len(steps) + 1)
+    )
+    shown = "".join(
+        f'<div><img alt="" src="data:image/svg+xml;base64,{b64encode(s["svg"].encode()).decode()}">'
+        f"<p>{f'<b>{i}/{len(steps)}</b> ' if len(steps) > 1 else ''}{escape(s['say'])}</p></div>"
+        for i, s in enumerate(steps, 1)
+    )
+    title = escape(block["title"])
+    return (
+        f'<figure class="fig"><figcaption>{title}</figcaption>'
+        f"{dots if len(steps) > 1 else ''}{shown}</figure>"
+    )
 
 
 def _block(block: Any) -> str:
@@ -39,6 +70,21 @@ def _block(block: Any) -> str:
         )
     if kind in ("sum", "note", "ans30"):
         return "<p>" + escape(block["text"]) + "</p>"
+    if kind == "fig":
+        return _figure(block)
+    if kind == "step":
+        return "<h4>" + escape(block["text"]) + "</h4>"
+    if kind == "table":
+        head = "".join(f"<th>{escape(cell)}</th>" for cell in block["head"])
+        rows = "".join(
+            "<tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in row) + "</tr>"
+            for row in block["rows"]
+        )
+        title = f"<b>{escape(block['title'])}</b>" if block["title"] else ""
+        return f"{title}<table><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table>"
+    if kind == "code":
+        title = f"<b>{escape(block['title'])}</b>" if block["title"] else ""
+        return f"{title}<pre>{escape(block['text'])}</pre>"
     if kind == "list":
         return "<ul>" + "".join(f"<li>{escape(i)}</li>" for i in block["items"]) + "</ul>"
     if kind == "flow":
@@ -123,7 +169,7 @@ def static_site(manifest: JsonObject, exported_at: datetime) -> bytes:
     book: Any = manifest
     head = (
         '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
-        "style-src 'self'; base-uri 'none'; form-action 'none'\">"
+        "style-src 'self'; img-src data:; base-uri 'none'; form-action 'none'\">"
         '<link rel="stylesheet" href="style.css">'
     )
     pages = [

@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from uuid import UUID
 
@@ -33,6 +33,7 @@ from mantle.substrate.tasks_protocol import (
     TaskStore,
     Transition,
 )
+from mantle.substrate.teams_protocol import LATE_AFTER
 
 ALICE = TenantContext(UUID(int=3101))
 BOB = TenantContext(UUID(int=3102))
@@ -494,6 +495,7 @@ async def test_the_owner_is_heard_at_once_and_the_chat_shows_what_is_unread(worl
     task = await world.tasks.create(ALICE, draft, now())
     (queued,) = await world.tasks.work_in(ALICE, chat.id)
     assert (queued.task.id, queued.run_id, queued.unread) == (task.id, None, ())
+    assert queued.started_at is None
     (run,) = await TaskService(world.tasks, world.clock, world.id).fill(ALICE, bot)
 
     async def said(kind, author):
@@ -511,6 +513,7 @@ async def test_the_owner_is_heard_at_once_and_the_chat_shows_what_is_unread(worl
     assert not await world.tasks.owner_waits(BOB, run.id)
     (work,) = await world.tasks.work_in(ALICE, chat.id)
     assert (work.run_id, work.unread) == (run.id, (from_bot, mine))
+    assert work.started_at == run.started_at
     assert await world.tasks.work_in(BOB, chat.id) == []
     await world.tasks.take_steering(ALICE, run.id, now())
     assert not await world.tasks.owner_waits(ALICE, run.id)
@@ -518,6 +521,19 @@ async def test_the_owner_is_heard_at_once_and_the_chat_shows_what_is_unread(worl
     assert work.unread == ()
     await world.tasks.steer(ALICE, world.id(), run.id, "interrupt", None, now())
     assert await world.tasks.owner_waits(ALICE, run.id)
+    # An hour spent waiting for the owner, twice, is not time the bot worked.
+    worked = now() - run.started_at
+    for _ in range(2):
+        world.clock.advance(timedelta(minutes=3))
+        worked += timedelta(minutes=3)
+        await world.tasks.transition(
+            ALICE, task.id, Transition("waiting", "user", "Which one?"), None, now()
+        )
+        world.clock.advance(timedelta(hours=1))
+        await world.tasks.transition(ALICE, task.id, Transition("running"), None, now())
+        (work,) = await world.tasks.work_in(ALICE, chat.id)
+        assert now() - work.started_at == worked
+        assert work.resumed_at == now()
     await world.tasks.transition(ALICE, task.id, Transition("done"), None, now())
     assert await world.tasks.work_in(ALICE, chat.id) == []
 
@@ -531,10 +547,17 @@ async def test_setting_a_request_aside_keeps_the_work_but_not_the_pending_action
     await world.tasks.checkpoint(ALICE, run.id, saved, None)
     waiting = Transition("waiting", "approval", "May I?")
     await world.tasks.transition(ALICE, task_id, waiting, None, now)
-    await world.tasks.transition(ALICE, task_id, Transition("running", set_aside=True), None, now)
+    seen = (await world.tasks.get(ALICE, task_id)).version
+    move = Transition("running", set_aside=True, note={"mcp_completed": "No"})
+    await world.tasks.transition(ALICE, task_id, move, seen, now)
     after = await world.tasks.get_run(ALICE, run.id)
     assert after.status == "running" and after.checkpoint["completed_tools"] == ["a"]
+    assert after.checkpoint["mcp_completed"] == "No"
     assert not {"approval_id", "native_pending"} & after.checkpoint.keys()
+    # The same answer applied a second time changes nothing.
+    with pytest.raises(TaskConflict):
+        await world.tasks.transition(ALICE, task_id, replace(move, note={"late": 1}), seen, now)
+    assert await world.tasks.get_run(ALICE, run.id) == after
 
 
 async def test_scopeless_wake_only_counts_its_own_conversation(world, request):
@@ -648,3 +671,50 @@ async def test_finished_handoff_queues_one_durable_reply(
         conn.execute(f"DELETE {query}", (ALICE.user_id,))
     # Cancelling is the user's decision, so nobody is woken to carry on.
     assert {row[0] for row in rows} == {str(ids["done"]), str(ids["failed"])}
+
+
+async def test_only_a_teams_first_task_can_be_marked_stopped(world: World) -> None:
+    bot = await world.bot(ALICE, "lead")
+    team, plain = world.id(), await world.task(ALICE, bot, "plain")
+    created = {**CREATOR, "team": [str(bot)]}
+    await world.tasks.create(ALICE, TaskDraft(team, bot, "team", created), world.clock.now())
+    for ctx, key in ((BOB, team), (ALICE, plain), (ALICE, world.id())):
+        with pytest.raises(TaskNotFound):
+            await world.tasks.stop_team(ctx, key, world.clock.now())
+    stopped = await world.tasks.stop_team(ALICE, team, world.clock.now())
+    assert stopped.created_by == {**created, "team_stopped": True} and stopped.version == 2
+    kept = await world.tasks.get(ALICE, team)
+    assert kept is not None and kept.created_by == stopped.created_by
+
+
+@pytest.mark.integration
+async def test_every_end_and_every_long_wait_in_a_team_queues_a_look(
+    task_db: Database, migrated_database: DatabaseUrls
+) -> None:
+    clock = FakeClock(SystemClock().now())
+    events = PostgresEventLog(task_db, clock)
+    world = World(
+        PostgresTaskStore(task_db, events), PostgresBotStore(task_db, events), events, clock
+    )
+    bot, ids = await world.bot(ALICE, "member"), {}
+    moves = {
+        "done": Transition("done"),
+        "cancelled": Transition("cancelled"),
+        "device": Transition("waiting", "device", "offline"),
+        "user": Transition("waiting", "user", "which one?"),
+    }
+    for name, move in moves.items():
+        ids[name] = world.id()
+        draft = TaskDraft(ids[name], bot, name, {"team": [str(bot)]})
+        await world.tasks.create(ALICE, draft, clock.now())
+        assert await world.tasks.start_next(ALICE, bot, world.id(), clock.now(), user_limit=10)
+        await world.tasks.transition(ALICE, ids[name], move, None, clock.now())
+    with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+        query = "FROM admin.jobs WHERE kind = 'handoff.finished' AND owner_id = %s"
+        rows = conn.execute(
+            f"SELECT payload->>'task_id', run_after {query}", (ALICE.user_id,)
+        ).fetchall()
+        conn.execute(f"DELETE {query}", (ALICE.user_id,))
+    due = {key: at - clock.now() for key, at in rows}
+    assert set(due) == {str(ids[name]) for name in ("done", "cancelled", "device")}
+    assert due[str(ids["device"])] == LATE_AFTER and due[str(ids["done"])] <= timedelta()

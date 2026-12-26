@@ -25,7 +25,7 @@ const priority = ['urgent', 'high', 'normal', 'low']
 const icons = {
   'task.done': CircleCheck, 'task.failed': CircleAlert, 'task.waiting': BellRing,
   'message.question': MessageCircleQuestion, 'approval.requested': ShieldCheck, 'memory.question': ListChecks,
-  'digest.ready': Inbox, 'trigger.disabled': ShieldCheck, 'workflow.notice': ListChecks, 'research.notice': FlaskConical, 'connector.tools_changed': ListChecks, 'learning.exam.due': ListChecks,
+  'digest.ready': Inbox, 'trigger.disabled': ShieldCheck, 'workflow.notice': ListChecks, 'research.notice': FlaskConical, 'connector.tools_changed': ListChecks, 'learning.exam.due': ListChecks, 'review.done': ListChecks, 'review.redone': ListChecks, 'review.redo_failed': ListChecks, 'learning.plan.ready': ListChecks,
 }
 
 function Destination({ row }: { row: Notice }) {

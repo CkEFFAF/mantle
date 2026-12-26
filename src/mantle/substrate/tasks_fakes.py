@@ -20,6 +20,8 @@ from .tasks_protocol import (
     ACTIVE_RUN,
     PENDING_ACTION,
     RUN_LEASE_SECONDS,
+    TEAM,
+    TEAM_STOPPED,
     TRANSITIONS,
     ChatWork,
     Run,
@@ -56,6 +58,8 @@ class InMemoryTaskStore:
         self._tasks: dict[UUID, tuple[UUID, Task]] = {}
         self._device_jobs: dict[UUID, JsonObject] = {}
         self._runs: dict[UUID, tuple[UUID, Run]] = {}
+        # When each run last went on after waiting, and how long it had worked before.
+        self._timing: dict[UUID, tuple[datetime | None, timedelta]] = {}
         self.wake_metadata: dict[UUID, WakeFacts] = {}
         self.conversations: InMemoryConversationStore | None = None
         self._steering: dict[UUID, tuple[UUID, Steering, bool]] = {}
@@ -241,6 +245,7 @@ class InMemoryTaskStore:
                         for key, value in active.checkpoint.items()
                         if not (change.set_aside and key in PENDING_ACTION)
                     },
+                    **change.note,
                     **resume_marker(current, run_status),
                 },
                 ended_at=None if run_status in ACTIVE_RUN else now,
@@ -254,10 +259,33 @@ class InMemoryTaskStore:
                     and active.lease_expires_at is not None
                 ),
             )
+            resumed, worked = timing = self._timing.get(run.id, (None, timedelta()))
+            if (active.status, run_status) == ("running", "waiting"):
+                worked += max(now - (resumed or active.started_at), timedelta())
+            elif (active.status, run_status) == ("waiting", "running"):
+                resumed = now
+            self._timing[run.id] = (resumed, worked)
+            unit.undo.append(lambda: self._timing.__setitem__(active.id, timing))
             self._runs[run.id] = (ctx.user_id, run)
             unit.undo.append(lambda: self._runs.__setitem__(active.id, (ctx.user_id, active)))
             if run.status not in ACTIVE_RUN:
                 await self._events.append(ctx, run_event(ctx, run, "run.ended"), uow=unit)
+        return task
+
+    async def stop_team(self, ctx: TenantContext, root_id: UUID, now: datetime) -> Task:
+        async with self._work(ctx, None) as unit:
+            current = self._mine(ctx, root_id)
+            if current is None or TEAM not in current.created_by:
+                raise TaskNotFound
+            task = replace(
+                current,
+                created_by={**current.created_by, TEAM_STOPPED: True},
+                version=current.version + 1,
+                updated_at=now,
+            )
+            await self._events.append(ctx, task_event(ctx, task, "task.updated"), uow=unit)
+            self._tasks[root_id] = (ctx.user_id, task)
+            unit.undo.append(lambda: self._tasks.__setitem__(root_id, (ctx.user_id, current)))
         return task
 
     async def start_next(
@@ -617,5 +645,10 @@ class InMemoryTaskStore:
                     s.message_id for s in self._untaken(ctx, run.id) if s.message_id is not None
                 )
             )
-            found.append(ChatWork(task, None if run is None else run.id, unread))
+            resumed, worked = self._timing.get(run.id if run else task.id, (None, timedelta()))
+            found.append(
+                ChatWork(task, run.id, unread, (resumed or run.started_at) - worked, resumed)
+                if run is not None
+                else ChatWork(task, None)
+            )
         return sorted(found, key=lambda work: (work.task.created_at, work.task.id))

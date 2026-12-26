@@ -47,7 +47,7 @@ const background = ['summarize','distill'];
 const stalls = {
   limit:'已暂停：到达用量上限', quota:'已暂停：供应商额度用完', rate_limited:'供应商限流，稍后自动重试',
   capability:'已暂停：所选模型不支持 JSON 输出', incomplete:'上次回复不完整，会再试几次',
-  unavailable:'已暂停：所选模型不可用',
+  unavailable:'已暂停：所选模型不可用', credential:'密钥被供应商拒绝，请更换密钥',
 };
 function working(state) {
   if (!state) return null;

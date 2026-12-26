@@ -16,6 +16,7 @@ from uuid import UUID
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.experiments_protocol import ExperimentStore
+from mantle.substrate.research_citations_protocol import marks_in
 from mantle.substrate.research_findings_protocol import (
     Baseline,
     BaselineSource,
@@ -110,7 +111,9 @@ class Findings:
         if any(k not in EVIDENCE_KINDS for k, _ in evidence) or len(evidence) > 20:
             raise InvalidFinding("evidence")
         by = created_by or {"kind": "user"}
-        if by.get("kind") == "bot" and not evidence:
+        # A phenomenon or problem comes before any experiment; it says where it was seen (0023 §4).
+        seen = kind in ("phenomenon", "problem") and marks_in(body)
+        if by.get("kind") == "bot" and not evidence and not seen:
             raise InvalidFinding("evidence")
         for k, target in evidence:
             if k == "variant":

@@ -12,6 +12,7 @@ from .research_protocol import (
     Link,
     Repo,
     ResearchConflict,
+    ResearchInUse,
     ResearchNotFound,
     Variant,
     check_idea,
@@ -72,6 +73,35 @@ class InMemoryResearchStore:
         )
         self._ideas[key] = saved
         return saved
+
+    def _forget(self, ctx: TenantContext, gone: set[UUID]) -> None:
+        for key, link in list(self._links.items()):
+            if key[0] == ctx.user_id and (link.src_id in gone or link.dst_id in gone):
+                del self._links[key]
+
+    async def delete_idea(self, ctx: TenantContext, idea_id: UUID, expected: int) -> None:
+        idea = await self.get_idea(ctx, idea_id)
+        if idea.version != expected:
+            raise ResearchConflict(idea.version)
+        own = await self.variants(ctx, idea_id)
+        if any(v.status in ("queued", "running") for v in own):
+            raise ResearchInUse("running")
+        self._forget(ctx, {idea_id, *(v.id for v in own)})
+        for v in own:
+            del self._variants[(ctx.user_id, v.id)]
+        del self._ideas[(ctx.user_id, idea_id)]
+
+    async def delete_variant(self, ctx: TenantContext, variant_id: UUID, expected: int) -> None:
+        variant = await self.get_variant(ctx, variant_id)
+        if variant.version != expected:
+            raise ResearchConflict(variant.version)
+        if variant.status in ("queued", "running"):
+            raise ResearchInUse("running")
+        self._forget(ctx, {variant_id})
+        del self._variants[(ctx.user_id, variant_id)]
+        for key, child in self._variants.items():
+            if key[0] == ctx.user_id and child.parent_id == variant_id:
+                self._variants[key] = replace(child, parent_id=None)
 
     async def variants(self, ctx: TenantContext, idea_id: UUID) -> list[Variant]:
         rows = [

@@ -277,7 +277,8 @@ def build_learning_tools(
                     "learning.section.write",
                     "Write (or rewrite) one section of an approved chapter. Every sentence needs a"
                     " cite: {kind:'source', source_id, quote} | {kind:'link', link_id, quote} |"
-                    " {kind:'calc', expr} | {kind:'unsourced'}.",
+                    " {kind:'calc', expr} | {kind:'reason'} (a question, a step of the reasoning or an example) |"
+                    " {kind:'unsourced'}.",
                     {
                         "type": "object",
                         "properties": {
@@ -358,9 +359,10 @@ def build_learning_tools(
                 define(
                     "learning.visual.write",
                     "Propose a diagram for the user's library: a component spec (m31a §3: components of"
-                    " types tokens/vector/matrix/heatmap/pagetree/chain/lanes/numberline/bars/flowbox/box/"
+                    " types tokens/vector/matrix/heatmap/pagetree/chain/lanes/numberline/bars/plot/flowbox/box/"
                     "arrow/label/bitmap/pictogram/svg/image, unique ids, steps with say or caption,"
-                    " legend variables only, safe SVG or image prompts) and its explanation (what,"
+                    " legend variables only, safe SVG or image prompts; steps act things out with send, move,"
+                    " morph, hide, camera and {step} values) and its explanation (what,"
                     " legend, steps — one per spec step, ≥ 2 myths, remember, quiz {q, a}). It waits as a"
                     " candidate until the user approves.",
                     {

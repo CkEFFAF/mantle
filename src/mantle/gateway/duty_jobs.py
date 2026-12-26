@@ -1,8 +1,12 @@
 """Dispatch private duty jobs separately from low-latency chat routing."""
 
 import asyncio
+import logging
+from collections.abc import Coroutine
 from contextlib import suppress
+from dataclasses import asdict
 from datetime import timedelta
+from typing import Any, cast
 from uuid import UUID
 
 from fastapi import FastAPI
@@ -12,10 +16,12 @@ from mantle.core.permissions import ResearchAction
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.learning.duties import COACH_DUTIES, DUTIES, validate_output
+from mantle.learning.visual_checker import InvalidVisual, check_frames, worth_a_round
+from mantle.learning.visuals import check_visual
 from mantle.ops.jobs import Worker
 from mantle.research import duties as diagnostic
 from mantle.research import reminders
-from mantle.runtime.duties import DutyRunner, Plan
+from mantle.runtime.duties import DutyRunner, Plan, Unfit
 from mantle.runtime.followups import topic_at
 from mantle.runtime.permissions import ActionRequest, evaluate
 from mantle.substrate.bots import PostgresBotStore
@@ -29,6 +35,7 @@ from mantle.substrate.duties_protocol import (
     DUTY_RUN,
     DutyConflict,
     DutyNotFound,
+    DutyStore,
     DutyTask,
     check_project,
     diagnosis_request,
@@ -37,7 +44,7 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job, JobDraft
 from mantle.substrate.learning_exam_plans_protocol import EXAM_DUE
-from mantle.substrate.learning_protocol import LearningConflict, LearningNotFound
+from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.reminders import PostgresReminderStore
@@ -54,9 +61,62 @@ from mantle.substrate.tasks_protocol import CONTINUES, TaskDraft, TaskNotFound
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from .learning_duties import LearningDuties
+from .learning_pipeline import Pipeline
 from .model_router import RouterCaller, process_router
+from .routes.duties import Duties
 from .routes.learning_exam_plans import build_plans
 from .skills import duty_guidance
+
+_log = logging.getLogger(__name__)
+STOP_CHECK_S = 3.0
+"""How soon running work notices that the owner stopped it."""
+WEB_SECONDS = 1200
+"""Searching, reading several pages and planning takes an agent longer than one draft."""
+
+
+def _seconds(task: DutyTask) -> int:
+    if task.duty == "learning.interview":
+        return 120
+    searches = task.input.get("web") is True or (task.duty in DUTIES and DUTIES[task.duty].web)
+    return WEB_SECONDS if searches else 600
+
+
+async def inspect_visual(draft: JsonObject) -> tuple[JsonObject, ...]:
+    """Draw every step of a diagram and say what is wrong with it. A bot without tools of its own
+    learns only this way what a draft looks like (0012 §5)."""
+    spec, about = cast(JsonObject, draft["spec"]), cast(JsonObject, draft["explanation"])
+    try:
+        return tuple(worth_a_round(await check_frames(*check_visual(spec, about))))
+    except InvalidVisual as error:
+        raise Unfit(
+            {
+                "issues": [cast(JsonObject, asdict(issue)) for issue in error.issues[:12]],
+                "ids": list(error.ids),
+            }
+        ) from None
+
+
+async def _unless_stopped[T](
+    store: DutyStore, ctx: TenantContext, task_id: UUID, work: Coroutine[Any, Any, T]
+) -> T:
+    """Run ``work`` until the owner stops the task. An agent on a device is then stopped as well."""
+    running = asyncio.ensure_future(work)
+    try:
+        while not (await asyncio.wait({running}, timeout=STOP_CHECK_S))[0]:
+            try:
+                stopped = (await store.get(ctx, task_id)).status == "cancelled"
+            except DutyNotFound:
+                stopped = True
+            except Exception:  # noqa: BLE001 - one failed look must not end long work.
+                _log.warning("Could not see whether a duty was stopped")
+                continue
+            if stopped:
+                raise DutyConflict
+        return running.result()
+    finally:
+        if not running.done():
+            running.cancel()
+            await asyncio.wait({running})
 
 
 def duty_worker(app: FastAPI, database: Database) -> Worker:
@@ -65,7 +125,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
     events = PostgresEventLog(database, clock)
     jobs = PostgresJobQueue(database, kinds=(DUTY_RUN, REMINDER_WAKE, EXAM_DUE))
     store = PostgresDutyStore(database, events)
-    worker = Worker(jobs, clock, execution_seconds=630)
+    worker = Worker(jobs, clock, execution_seconds=WEB_SECONDS + 30)
 
     async def device(ctx: TenantContext, bot: Bot, task: DutyTask, prompt: str) -> JsonObject:
         from .duty_acp import run_acp
@@ -75,6 +135,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
     conversations = PostgresConversationStore(database, events)
     tasks = PostgresTaskStore(database, events)
     reminder_bots = PostgresBotStore(database, events)
+    pipeline = Pipeline(Duties(database, clock, ids))
 
     @worker.job_handler(EXAM_DUE)
     async def exam_due(job: Job) -> None:
@@ -212,11 +273,14 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
             except (LearningConflict, LearningNotFound):
                 return
 
+        on_device = False
         try:
             task = await store.get(ctx, task_id)
             if task.status in ("cancelled", "done", "failed"):
                 if task.status != "done":
                     await interview_fallback(task)
+                else:
+                    await pipeline.advance(ctx, task)  # Stopped right after the last section.
                 return
             if task.status == "running":
                 # Recovery after an interrupted job. A domain write may already
@@ -266,18 +330,45 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
 
                     async def write(output: JsonObject, author: str) -> JsonObject:
                         return await learning.write(
-                            ctx, task.duty, task.subject, task.input, output, author
+                            ctx,
+                            task.duty,
+                            task.subject,
+                            task.input,
+                            output,
+                            author,
+                            asked_at=task.created_at,
                         )
 
+                    def validate(raw: JsonObject) -> None:
+                        if raw.get("found") and not on_device:
+                            # Only a session that searched can have found anything (0020 §4).
+                            raise InvalidLearning("found")
+                        validate_output(task.duty, task.subject, task.input, raw)
+
+                    visual = task.duty == "learning.visual"
                     plan = Plan(
                         spec.version,
                         spec.instruction,
                         spec.schema,
-                        lambda raw: validate_output(task.duty, task.subject, task.input, raw),
+                        validate,
                         write,
+                        # A diagram is drawn, checked and put right, so it gets more rounds and
+                        # room for the storyboard, the picture and the explanation.
+                        attempts=4 if visual else 2,
+                        max_output=16384 if visual else 8192,
+                        inspect=inspect_visual if visual else None,
                         guidance=duty_guidance(task.duty),
                         workspace="learning" if task.duty in COACH_DUTIES else None,
                     )
+
+                async def call(
+                    ctx: TenantContext, bot: Bot, task: DutyTask, prompt: str
+                ) -> JsonObject:
+                    nonlocal on_device
+                    raw = await device(ctx, bot, task, prompt)
+                    on_device = True
+                    return raw
+
                 runner = DutyRunner(
                     store,
                     PostgresBotStore(database, events),
@@ -285,18 +376,21 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                     clock,
                     ids,
                     RouterCaller(process_router(app, database)),
-                    device,
+                    call,
                     workspaces=PostgresWorkspaceStore(database),
                 )
                 try:
-                    async with asyncio.timeout(120 if task.duty == "learning.interview" else 600):
-                        result = await runner.execute(ctx, task, plan)
+                    async with asyncio.timeout(_seconds(task)):
+                        result = await _unless_stopped(
+                            store, ctx, task_id, runner.execute(ctx, task, plan)
+                        )
                 except TimeoutError:
                     await interview_fallback(task)
                     raise
                 if result.status == "failed":
                     await interview_fallback(result)
                 if result.status != "waiting":
+                    await pipeline.advance(ctx, result)
                     return
                 await interview_fallback(result)
                 after = clock.now() + timedelta(seconds=30)

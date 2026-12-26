@@ -23,6 +23,7 @@ from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
 from mantle.models.embedding import Embedder, EmbeddingGateway, EmbeddingUnavailable
 from mantle.models.gateway import (
+    CUT_SHORT,
     Adapter,
     Attribution,
     CatalogEntry,
@@ -39,6 +40,7 @@ from mantle.models.local_completion import LocalCandidate, LocalCompletion
 from mantle.models.protocol import (
     ModelMessage,
     ModelRequest,
+    ProviderAuthError,
     ProviderError,
     ProviderUnavailable,
     ToolCall,
@@ -280,6 +282,7 @@ class RouterCaller:
                         delta.routed.model,
                         response.reasoning,
                         trust=delta.routed.trust,
+                        cut_short=response.finish_reason in CUT_SHORT,
                     ),
                 )
         except LocalBackgroundUnavailable:
@@ -293,6 +296,11 @@ class RouterCaller:
                 type(error).__name__,
                 ", ".join(f"{a.model} {a.outcome}" for a in tried),
             )
-            raise ModelUnavailable from None
+            passing = (
+                error.transient
+                if isinstance(error, NoRouteAvailable)
+                else error.retryable and not isinstance(error, ProviderAuthError)
+            )
+            raise ModelUnavailable(transient=passing) from None
         except LimitReached:
             raise UsageLimitHit from None

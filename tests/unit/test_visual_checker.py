@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,6 +20,7 @@ from mantle.gateway.app import create_app
 from mantle.gateway.fakes import FakeReadiness
 from mantle.gateway.routes import learning_visuals
 from mantle.learning import visual_checker as checker
+from mantle.learning.visual_checker import draw_stills
 from mantle.learning.visuals import Visuals, check_visual
 from mantle.substrate.learning_fakes import InMemoryLearningStore
 from mantle.substrate.learning_protocol import (
@@ -108,6 +110,45 @@ async def test_step_and_cue_issues_are_structured_and_never_echo_values(service)
     assert "wrong-target" not in repr(err.value.issues)
     assert "not-spoken" not in repr(err.value.issues)
     assert not await service.store.visuals(ME)
+
+
+async def test_motions_are_checked_with_places_and_static_advice():
+    box = {"type": "box", "at": [40, 40, 90, 40]}
+    parts = [{**box, "id": "a"}, {**box, "id": "b", "at": [300, 40, 90, 40], "size": 16}]
+    wrong = {
+        "components": parts,
+        "steps": [{"say": "甲"}, {"say": "乙", "send": [{"from": "a", "to": "private"}]}],
+    }
+    with pytest.raises(checker.InvalidVisual) as err:
+        await checker.check_frames(*check_visual(wrong, explanation(2)))
+    found = {(i.code, i.path) for i in err.value.issues}
+    assert ("missing_id", "steps[1].send[0].to") in found
+    assert err.value.ids == ("a", "b") and "private" not in repr(err.value.issues)
+
+    unread = {"components": [{**box, "id": "a", "text": "{step < 2 ? '<60' : 'b'}"}]}
+    unread["steps"] = [{"say": "甲"}, {"say": "乙"}]
+    with pytest.raises(checker.InvalidVisual) as err:
+        await checker.check_frames(*check_visual(unread, explanation(2)))
+    assert [(i.code, i.path) for i in err.value.issues][0] == ("component", "components[0]")
+
+    flat = {"components": parts, "steps": [{"say": "甲"}, {"say": "把 1 改成 2", "hi": ["a"]}]}
+    advice = checker.worth_a_round(await checker.check_frames(*check_visual(flat, explanation(2))))
+    codes = {i["code"]: i for i in advice}
+    assert set(codes) == {"story", "told_not_shown"}
+    crowded = {**flat, "steps": [{"say": "甲", "show": ["a"], "hi": ["a", "b"]}, {"say": "乙"}]}
+    remarks = await checker.check_frames(*check_visual(crowded, explanation(2)))
+    assert ("many_focus", "steps[0].hi") in {(i.code, i.path) for i in remarks}
+    assert codes["story"]["path"] == "story" and "send" in str(codes["told_not_shown"]["hint"])
+
+
+async def test_every_remark_of_the_checker_has_an_answer_for_the_author():
+    source = (EXAMPLES.parent / "src/check.js").read_text(encoding="utf-8")
+    # The storyboard file has its own command and never reaches the server.
+    source = source[: source.index("export function checkStoryboard")]
+    codes = set(re.findall(r'"(?:error|warn)"\)?, [^;]*?, "([a-z_]+)", ', source))
+    assert len(codes) > 40
+    silent = {"image_src", "image_empty", "unsafe_text", "too_big", "hotspot", "components", "spec"}
+    assert codes - silent - set(checker._MESSAGES) == set()
 
 
 async def test_free_form_quality_issues_are_advisory_and_approval_still_required(service):
@@ -303,3 +344,15 @@ async def test_browser_submission_issues_access_and_availability(service, monkey
         saved = await client.post(url, json={**body, "spec": prompt})
         assert saved.status_code == 201
         assert saved.json()["warnings"][0]["code"] == "needs_generation"
+
+
+async def test_every_step_becomes_a_picture_and_a_broken_visual_gives_none() -> None:
+    guide = Path(__file__).parents[2] / "packages/mantle-visuals/skill/BOT.md"
+    example = re.findall(r"```json\n([\s\S]*?)\n```", guide.read_text(encoding="utf-8"))[0]
+    spec = json.loads(example)["spec"]
+    pictures, broken = await draw_stills([spec, {"steps": 3}])
+    assert len(pictures) == len(spec["steps"]) and broken == []
+    assert all(x.startswith("<svg ") and x.endswith("</svg>") for x in pictures)
+    assert len(set(pictures)) == len(pictures)
+    assert await draw_stills([spec]) == [pictures]
+    assert await draw_stills([]) == []

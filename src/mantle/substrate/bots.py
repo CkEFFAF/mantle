@@ -1,6 +1,7 @@
 """PostgreSQL role templates (admin functions) and personal bots."""
 
 import json
+from collections.abc import Callable
 from dataclasses import fields, replace
 from datetime import datetime
 from typing import cast
@@ -22,6 +23,7 @@ from .bots_protocol import (
     BotNotFound,
     RoleTemplate,
     TemplateNotFound,
+    admin_mode,
     apply_changes,
     bot_event,
     bot_scope,
@@ -247,6 +249,21 @@ class PostgresBotStore:
     async def set_full_trust(
         self, ctx: TenantContext, bot_id: UUID, on: bool, now: datetime
     ) -> Bot:
+        return await self._remode(ctx, bot_id, lambda mode: trust_mode(mode, on), now)
+
+    @tenant_query
+    async def allow_admin(
+        self, ctx: TenantContext, bot_id: UUID, device_id: UUID, now: datetime
+    ) -> Bot:
+        return await self._remode(ctx, bot_id, lambda mode: admin_mode(mode, device_id), now)
+
+    async def _remode(
+        self,
+        ctx: TenantContext,
+        bot_id: UUID,
+        change: Callable[[JsonObject], JsonObject],
+        now: datetime,
+    ) -> Bot:
         async with self._database.unit_of_work(ctx) as unit:
             conn = unit.connection_for(self._database, ctx)
             row = await conn.fetchrow(
@@ -255,7 +272,7 @@ class PostgresBotStore:
             if row is None:
                 raise BotNotFound
             current = _bot(row)
-            mode = trust_mode(current.permission_mode, on)
+            mode = change(current.permission_mode)
             if mode != current.permission_mode:
                 await conn.execute(_TRUST, bot_id, mode, now)
                 await self._events.append(ctx, bot_event(ctx, bot_id, "bot.updated"), uow=unit)

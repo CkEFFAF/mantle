@@ -2,13 +2,19 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass, replace
+from functools import partial
 from itertools import count
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID
 
+import psycopg
 import pytest
+from conftest import DatabaseUrls, psycopg_url
+from pydantic import JsonValue
 from research_fixtures import NOW, uid
 from test_research_candidates_store import BOT, EXPIRES, NESTED, NESTED_RUN, PROJECT
 from test_research_candidates_store import candidate_db as candidate_db
@@ -21,6 +27,7 @@ from mantle.gateway.research_tools import project_tools
 from mantle.runtime.agent import AgentRuntime, RunHandle
 from mantle.runtime.agent_questions import AgentQuestions
 from mantle.runtime.agent_tools import AgentToolCalls
+from mantle.runtime.devices import DeviceView
 from mantle.runtime.fakes import ScriptedModel
 from mantle.runtime.model import CallRef
 from mantle.runtime.permissions import PermissionEngine
@@ -55,6 +62,7 @@ class Project:
     tools: dict[str, Tool]
     ctx: ToolContext
     runtime: AgentRuntime
+    pages: dict[str, str]
 
     async def invoke(self, name: str, args: JsonObject) -> ToolResult:
         ctx = self.ctx
@@ -90,10 +98,22 @@ async def project(candidate_db: Database) -> AsyncIterator[Project]:
     task = await tasks.get(ALICE, run.task_id)
     assert task
     ctx = ToolContext(ALICE, bot, task, run)
-    tools = project_tools(db, clock, ids, events, bots, tasks, proposals=True)
-    assert {
-        t.name for t in project_tools(db, clock, ids, events, bots, tasks, proposals=False)
-    } == RESEARCH_READS
+    pages: dict[str, str] = {}
+
+    async def read_file(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        assert args["whole"] is True and args["device"] == str(uid(889))
+        if args["path"] == "/ask":
+            return ToolResult("Waiting", question="May I?", approval_id=uid(888))
+        return ToolResult(pages[str(args["path"])], trust="untrusted")
+
+    bridge = SimpleNamespace(
+        devices=AsyncMock(return_value=[DeviceView(uid(889), "GPU", True, frozenset())])
+    )
+    build = partial(
+        project_tools, db, clock, ids, events, bots, tasks, devices=bridge, read_file=read_file
+    )
+    tools = build(proposals=True)
+    assert {t.name for t in build(proposals=False)} == RESEARCH_READS
     guard = ToolPermissions(
         PermissionEngine(bots, events, clock), PostgresDeviceAccessStore(db, clock), clock, ids, 60
     )
@@ -106,7 +126,7 @@ async def project(candidate_db: Database) -> AsyncIterator[Project]:
         permissions=guard,
     )
     try:
-        yield Project(db, clock, bots, events, {t.name: t for t in tools}, ctx, runtime)
+        yield Project(db, clock, bots, events, {t.name: t for t in tools}, ctx, runtime, pages)
     finally:
         async with db.tenant_transaction(ALICE) as conn:
             await conn.execute(
@@ -160,6 +180,68 @@ async def test_inspection_limits_results_to_the_actual_task_project(project: Pro
         assert "hidden" not in result.content
     denied = await project.invoke("research.idea", {"id": str(uid(881))})
     assert not denied.ok and denied.content == "Research tool unavailable."
+
+
+@pytest.fixture
+def gpu(migrated_database: DatabaseUrls) -> Iterator[None]:
+    """A device needs a real owner."""
+    admin = psycopg_url(migrated_database.admin)
+    with psycopg.connect(admin) as conn:
+        conn.execute(
+            "INSERT INTO auth.users(id,username,email,password_hash,status,created_at)"
+            " VALUES (%s,'quoter','quoter@example.test','fixture-only','active',%s)",
+            (ALICE.user_id, NOW),
+        )
+        conn.execute(
+            """INSERT INTO public.devices (
+                id,owner_kind,owner_id,name,labels,projects,inventory,inventory_hash,excluded,
+                public_key,cert_serial,cert_expires_at,enrolled_at,last_inventory_at,
+                protocol_version,client_version
+            ) VALUES (%s,'user',%s,'GPU','{}','{}','{}',%s,'{}',%s,'cd89',%s,%s,%s,4,'0.1.0')""",
+            (uid(889), ALICE.user_id, b"h" * 32, b"m" * 32, NOW, NOW, NOW),
+        )
+    yield
+    with psycopg.connect(admin) as conn:
+        conn.execute("DELETE FROM public.research_citations WHERE owner_id=%s", (ALICE.user_id,))
+        conn.execute("DELETE FROM public.devices WHERE id=%s", (uid(889),))
+        conn.execute("DELETE FROM auth.users WHERE id=%s", (ALICE.user_id,))
+
+
+@pytest.mark.usefixtures("gpu")
+async def test_a_quote_is_checked_and_a_draft_takes_no_other_marks(project: Project) -> None:
+    archive = PostgresResearchStore(project.database)
+    await archive.save_idea(
+        ALICE, Idea(uid(880), NESTED, "one", "Published idea", "召回下降 3 点"), NOW
+    )
+    cite, draft = "research.cite", "research.doc.draft"
+    found = await project.invoke(cite, {"ref": "one", "quote": "召回下降 3 点"})
+    assert found.ok and found.content.startswith("[^s1]") and found.trust == "internal"
+    wrong = await project.invoke(cite, {"ref": "one", "quote": "召回下降 5 点"})
+    assert not wrong.ok and "召回下降 3 点" in wrong.content and wrong.trust == "untrusted"
+    unknown = await project.invoke(cite, {"ref": "two", "quote": "x"})
+    assert not unknown.ok and "nothing with that ref" in unknown.content
+    project.pages["/work/count.py"] = "a\nscenes = 1335\n"
+    place: JsonObject = {"device": "gpu", "path": "/work/count.py"}
+    file = await project.invoke(cite, {**place, "quote": "scenes = 1335"})
+    assert file.ok and "[^s2]" in file.content and "line 2" in file.content
+    assert not (await project.invoke(cite, {**place, "quote": "scenes = 7"})).ok
+    asked = await project.invoke(cite, {"device": "GPU", "path": "/ask", "quote": "x"})
+    assert asked.approval_id == uid(888)
+    for args in ({"path": "/work/count.py", "quote": "a"}, {**place, "path": "../x", "quote": "a"}):
+        assert not (await project.invoke(cite, args)).ok
+
+    async def hand_in(text: str) -> ToolResult:
+        body: JsonObject = {"kind": "domain", "name": "n", "summary": "s", "text": text}
+        return await project.invoke(draft, body)
+
+    store = PostgresCandidateStore(project.database)
+    for text in ("场景数〔引〕", "场景数[^1]", "场景数[^s9]"):
+        refused = await hand_in(text)
+        assert not refused.ok and "research.cite" in refused.content
+    assert not await store.candidates(ALICE, NESTED)
+    assert (await hand_in("场景数 1335[^s2]，所以[^推论:s1,s2]。")).ok
+    project.clock.advance(EXPIRES - NOW)
+    assert not (await project.invoke(cite, {"ref": "one", "quote": "召回下降"})).ok
 
 
 async def test_no_use_after_revocation_or_lease_change(project: Project) -> None:
@@ -273,6 +355,11 @@ async def test_a_local_agent_leaves_one_candidate_after_the_owner_agrees(
         BotChanges(
             allowed_devices=(device,),
             runtime={"kind": "acp", "device_id": str(device), "agent": "codex", "cwd": "/work"},
+            # Suggestions are not asked about by default (0023 §4); this owner wants to be.
+            permission_mode={
+                "preset": "custom",
+                "rules": [{"class": "record.write", "decision": "ask"}],
+            },
         ),
         ctx.bot.version,
         NOW,

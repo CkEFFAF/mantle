@@ -50,10 +50,10 @@ _CANDIDATES = r"""
           WHERE (m.scope_id, m.owner_id, m.owner_kind) = (s.id, s.owner_id, s.owner_kind)
           OFFSET 0
         )
-    ), episode_visible AS NOT MATERIALIZED (
-      SELECT e.* FROM public.episodes AS e
+    ), episode_open AS NOT MATERIALIZED (
+      -- Everything but the reading policy, which costs a millisecond or more for each row.
+      SELECT e.*, e AS item FROM public.episodes AS e
       WHERE (e.status = 'active' OR ($8 AND e.status = 'archived'))
-        AND public.memory_episode_readable(e,$13,$14)
         AND (pg_catalog.cardinality($9) = 0 OR 'episode' = ANY($9))
         AND ($10 IS NULL OR e.ended_at >= $10) AND ($11 IS NULL OR e.ended_at < $11)
         AND EXISTS (
@@ -61,6 +61,8 @@ _CANDIDATES = r"""
           WHERE (e.scope_id, e.owner_id, e.owner_kind) = (s.id, s.owner_id, s.owner_kind)
           OFFSET 0
         )
+    ), episode_visible AS NOT MATERIALIZED (
+      SELECT e.* FROM episode_open AS e WHERE public.memory_episode_readable(e.item,$13,$14)
     ), query AS MATERIALIZED (
       SELECT public.mantle_search_query($3::text) AS text
     ), lexical_query AS MATERIALIZED (
@@ -103,9 +105,13 @@ _CANDIDATES = r"""
       SELECT 'memory' AS domain, id, strength FROM memory_text_matches
       ORDER BY strength DESC, id LIMIT 40
     ), episode_text AS (
-      SELECT 'episode' AS domain, e.id, pg_catalog.ts_rank_cd(e.search, q.text) AS strength
-      FROM episode_visible AS e CROSS JOIN query AS q WHERE e.search @@ q.text
-      ORDER BY strength DESC, e.id LIMIT 40
+      -- Match and rank first: the policy then runs from the best match down until 40 pass.
+      SELECT 'episode' AS domain, ranked.id, ranked.strength FROM (
+        SELECT e.id, e.item, pg_catalog.ts_rank_cd(e.search, q.text) AS strength
+        FROM episode_open AS e CROSS JOIN query AS q WHERE e.search @@ q.text
+        ORDER BY strength DESC, e.id OFFSET 0
+      ) AS ranked WHERE public.memory_episode_readable(ranked.item,$13,$14)
+      ORDER BY ranked.strength DESC, ranked.id LIMIT 40
     ), lexical AS (
       SELECT domain, id, pg_catalog.row_number() OVER (ORDER BY strength DESC, domain, id) AS text_rank
       FROM (SELECT * FROM memory_text UNION ALL SELECT * FROM episode_text) AS raw
@@ -158,10 +164,11 @@ _CANDIDATES = r"""
     )
     SELECT c.*, m.scope_id, m.kind, m.content AS body, m.trust::text, m.provenance,
       m.updated_at AS observed_at, m.valid_until, m.tier, m.owner_kind, m.owner_id, m.sensitivity
-    FROM candidates AS c JOIN memory_visible AS m ON c.domain = 'memory' AND c.id = m.id
+    -- Every candidate passed the policies above in this same snapshot.
+    FROM candidates AS c JOIN public.memory_items AS m ON c.domain = 'memory' AND c.id = m.id
     UNION ALL
     SELECT c.*, e.scope_id, 'episode', e.summary, e.trust::text, e.provenance, e.ended_at, NULL, NULL, NULL, NULL, NULL
-    FROM candidates AS c JOIN episode_visible AS e ON c.domain = 'episode' AND c.id = e.id
+    FROM candidates AS c JOIN public.episodes AS e ON c.domain = 'episode' AND c.id = e.id
 """
 
 
@@ -217,13 +224,19 @@ _EARLIER = """
     ORDER BY e.ended_at DESC, e.id DESC LIMIT 20
 """
 
+# The scope is looked up per item, not joined: a join ran the policy once for every pair of
+# item and scope, over a second for the few dozen items a run checks before each model call.
 _VISIBLE_PIECES = """
     SELECT m.id, m.scope_id, m.kind, m.content AS body, m.trust::text, m.provenance,
       m.updated_at AS observed_at, 'memory' AS domain, m.valid_until,
       NULL AS text_rank, NULL AS vector_rank, NULL AS similarity, m.tier, m.owner_kind, m.owner_id, m.sensitivity
-    FROM public.memory_items AS m JOIN public.scopes AS s
-      ON (m.scope_id, m.owner_id, m.owner_kind) = (s.id, s.owner_id, s.owner_kind)
-    WHERE m.id = ANY($1::uuid[]) AND s.status = 'active'
+    FROM public.memory_items AS m
+    WHERE m.id = ANY($1::uuid[]) AND EXISTS (
+        SELECT FROM public.scopes AS s
+        WHERE (s.id, s.owner_id, s.owner_kind) = (m.scope_id, m.owner_id, m.owner_kind)
+          AND s.status = 'active'
+        OFFSET 0
+      )
       AND ($7::text IS NULL OR (m.owner_kind='group' AND m.scope_id=$7))
       AND public.memory_bot_readable(m, $5::uuid, $6::uuid)
       AND ((m.status = 'active' AND (m.valid_until IS NULL OR m.valid_until > $3))
@@ -231,9 +244,13 @@ _VISIBLE_PIECES = """
     UNION ALL
     SELECT e.id, e.scope_id, 'episode', e.summary, e.trust::text, e.provenance,
       e.ended_at, 'episode', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
-    FROM public.episodes AS e JOIN public.scopes AS s
-      ON (e.scope_id, e.owner_id, e.owner_kind) = (s.id, s.owner_id, s.owner_kind)
-    WHERE e.id = ANY($2::uuid[]) AND s.status = 'active'
+    FROM public.episodes AS e
+    WHERE e.id = ANY($2::uuid[]) AND EXISTS (
+        SELECT FROM public.scopes AS s
+        WHERE (s.id, s.owner_id, s.owner_kind) = (e.scope_id, e.owner_id, e.owner_kind)
+          AND s.status = 'active'
+        OFFSET 0
+      )
       AND $7::text IS NULL
       AND public.memory_episode_readable(e,$5,$6)
       AND (e.status = 'active' OR ($4 AND e.status = 'archived'))

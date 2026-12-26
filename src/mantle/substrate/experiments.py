@@ -137,6 +137,9 @@ _STALE = """
     UPDATE public.experiments
     SET status = 'crashed', finished_at = $2, updated_at = $2
     WHERE status = 'running' AND last_seen_at < $1
+        AND NOT EXISTS (SELECT 1 FROM public.background_commands b
+            WHERE b.owner_id = experiments.owner_id AND b.run_id = experiments.id
+                AND b.status = 'running')
 """
 
 

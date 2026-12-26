@@ -9,6 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 
+from mantle.auth.tokens import TokenService
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
 from mantle.core.principal import Grant, Principal
@@ -133,10 +134,23 @@ async def enable_device_sdk(
 ) -> SdkReply:
     """Make a token for experiments only and hand it to the device. It replaces the last one."""
     response.headers["Cache-Control"] = "no-store"
+    return await turn_on(request, principal, store, service, device_id)
+
+
+async def turn_on(
+    request: Request,
+    principal: Principal,
+    store: PostgresDeviceRegistry,
+    service: TokenService,
+    device_id: UUID,
+) -> SdkReply:
+    """The caller has checked that the owner verified who they are a short time ago."""
     name, device = await _checked(request, store, principal, device_id)
     if (reach := device.reach()) != "ready":
         text = "The device is offline" if reach == "offline" else "Update this client first"
-        raise MantleError(ErrorCode.STATE_CONFLICT, text, status_code=409)
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT, text, status_code=409, details={"reason": reach}
+        )
     clock: Clock = request.app.state.device_clock
     before = await device_tokens(service, principal, device_id, clock.now())
     issued = await service.create(

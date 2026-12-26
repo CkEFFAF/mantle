@@ -11,12 +11,20 @@ export const H = 360;
 export const STEP_S = 3.2;
 export const DRAW_S = 0.9;
 export const FADE_S = 0.6;
+export const MOVE_S = 0.9; // move, morph and camera
+const SEND_AT = 0.25; // a sent value leaves…
+const ARRIVE_S = 1.2; // …and arrives: what it changes changes now
 export const ROLES = ["q", "k", "v", "o", "hi", "x", "mut", "fg", "surface", "line", "teal", "note"];
 
 // ---------------------------------------------------------------- small helpers
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const r1 = (v) => Math.round(v * 10) / 10;
+const ease = (u) => { const v = clamp(u); return v < 0.5 ? 4 * v ** 3 : 1 - (-2 * v + 2) ** 3 / 2; };
+const easeOut = (u) => 1 - (1 - clamp(u)) ** 2;
+const lerp = (a, b, u) => a + (b - a) * u;
+const lerpBox = (a, b, u) => a.map((v, i) => lerp(v, b[i], u));
+const inkOf = (role, other = "hi") => (ROLES.includes(role) ? role : other); // never put a free string into a style
 function hash(str) {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619);
@@ -29,9 +37,9 @@ function textWidth(text, size) {
 }
 
 // ---------------------------------------------------------------- safe expressions
-// {…} inside strings and ids: numbers, params, + - * / %, comparisons, ?:, and component functions.
+// {…} inside strings and ids: numbers, 'words', params, + - * / %, comparisons, ?:, and functions.
 export function evaluate(src, scope) {
-  const toks = String(src).match(/\s*(\d+(?:\.\d+)?|[A-Za-z_][A-Za-z0-9_]*|>=|<=|==|!=|&&|\|\||[-+*/%()<>?:,!])/g);
+  const toks = String(src).match(/\s*(\d+(?:\.\d+)?|'[^'"<>&{}\\]*'|[A-Za-z_][A-Za-z0-9_]*|>=|<=|==|!=|&&|\|\||[-+*/%()<>?:,!])/g);
   if (!toks || toks.join("").replace(/\s+/g, "") !== String(src).replace(/\s+/g, "")) throw new Error(`bad expression: ${src}`);
   const t = toks.map((x) => x.trim());
   let i = 0;
@@ -42,7 +50,9 @@ export function evaluate(src, scope) {
     if (tok === "(") { const v = ternary(); take(")"); return v; }
     if (tok === "-") return -primary();
     if (tok === "!") return primary() ? 0 : 1;
+    if (tok === undefined) throw new Error(`unfinished ${src}`);
     if (/^\d/.test(tok)) return parseFloat(tok);
+    if (tok[0] === "'") return tok.slice(1, -1);
     if (/^[A-Za-z_]/.test(tok)) {
       if (peek() === "(") {
         take("(");
@@ -70,11 +80,29 @@ export function evaluate(src, scope) {
   return out;
 }
 
+const places = (v) => (String(v).split(".")[1] || "").length;
+const round2 = (v) => (Number.isInteger(v) ? v : Math.round(v * 100) / 100);
+// While a step begins, components get scope.tw = {step, u}: values that differ from the step before
+// run from the old one to the new one. Selectors never do, they always mean the current step.
+function pass(e, scope, smooth = false) {
+  const now = evaluate(e, scope);
+  if (!scope.tw || scope.tw.u >= 1) return now;
+  const was = evaluate(e, { ...scope, vars: { ...scope.vars, step: scope.tw.step } });
+  if (was === now) return now;
+  const u = ease(scope.tw.u);
+  if (typeof was !== "number" || typeof now !== "number") return u < 0.5 ? was : now;
+  if (smooth) return lerp(was, now, u);
+  const d = Math.min(2, Math.max(places(round2(was)), places(round2(now))));
+  // A long way is counted through; a small step (10 → 9) simply turns over.
+  return Math.abs(now - was) * 10 ** d >= 5 ? Number(lerp(was, now, u).toFixed(d)) : u < 0.5 ? was : now;
+}
 function interpolate(text, scope) {
-  return String(text).replace(/\{([^{}]+)\}/g, (_, e) => {
-    const v = evaluate(e, scope);
-    return Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100);
-  });
+  return String(text).replace(/\{([^{}]+)\}/g, (_, e) => { const v = pass(e, scope); return typeof v === "string" ? v : String(round2(v)); });
+}
+// A number that may be written as "{expression}"; it glides when it changes with the step.
+function num(v, scope) {
+  const m = typeof v === "string" && v.match(/^\{([^{}]+)\}$/);
+  return Number(m ? pass(m[1], scope, true) : v) || 0;
 }
 
 // ---------------------------------------------------------------- skins
@@ -157,7 +185,7 @@ function styleBlock(th, chalk) {
   return rawStyle(th, chalk, s).replace(/\.mv(?=[\s.{\[,:>])/g, `.mv.${SCOPE}`);
 }
 function rawStyle(th, chalk, s) {
-  const vars = [...ROLES, "heat", "cell"].map((r) => `--${r}:${s[r] || (r === "heat" ? s.hi : r === "cell" ? s.surface : s.fg)}`).join(";");
+  const vars = [...ROLES, "heat", "cell"].map((r) => `--${r}:${s[r] || (r === "heat" ? s.hi : r === "cell" ? s.surface : s.fg)}`).join(";") + `;--paper:${/^(transparent|none)$/.test(s.bg) ? s.surface : s.bg}`;
   return `<style>.mv{${vars};font-family:${s.font}}` +
     `.mv text{fill:var(--fg);font-size:14px;dominant-baseline:middle}` +
     `.mv .s{fill:var(--surface);stroke:var(--line);stroke-width:${s.stroke}}` +
@@ -166,6 +194,8 @@ function rawStyle(th, chalk, s) {
     `.mv .r-o{stroke:var(--o)!important}.mv .r-x{stroke:var(--x)!important}` +
     `.mv text.r-hi{fill:var(--hi);stroke:none!important;font-weight:600}.mv text.r-o{fill:var(--o);stroke:none!important}.mv text.r-x{fill:var(--x);stroke:none!important}` +
     `.mv .flow{fill:none;stroke:var(--hi);stroke-width:${s.stroke + 1.4};stroke-dasharray:8 10;stroke-linecap:round}` +
+    `.mv .trail{fill:none;stroke-width:1.5;stroke-dasharray:3 5;stroke-linecap:round;opacity:.6}.mv .halo{fill:none;stroke:var(--hi);stroke-width:2.5}` +
+    `.mv .sent rect{fill:var(--paper);stroke-width:1.6}.mv .sent text{font-size:13px;font-weight:700}` +
     `.mv .probe{fill:var(--hi)}.mv .cap{font-size:15px}` +
     `.mv .selbox{fill:none;stroke:var(--q);stroke-width:2;stroke-dasharray:5 4;pointer-events:none}` +
     `.mv.pick [data-id]{cursor:pointer}.mv.pick [data-id]:hover>*{opacity:.85}` +
@@ -234,6 +264,11 @@ export function sanitizeSvg(markup) {
   s = s.replace(/url\(\s*['"]?\s*(?!#)[^)]*\)/gi, "none");
   s = s.replace(/javascript:/gi, "");
   return s;
+}
+
+// Inside JSON many authors write id='page'. Everything below reads attributes in double quotes.
+export function plainQuotes(markup) {
+  return String(markup).replace(/<[A-Za-z][^<>]*>/g, (tag) => tag.replace(/(\s[\w:-]+)\s*=\s*'([^'"]*)'/g, '$1="$2"'));
 }
 
 // ---------------------------------------------------------------- element model
@@ -344,7 +379,7 @@ function fitBox(b, cw, ch) {
 // shown as a soft outline (hand-drawn styles get teacher's marks instead).
 function partSvg(e, st, ctx, sized) {
   const [x, y, w, h] = e.box;
-  const outline = st.role && sized && ctx.skin !== "hand" ? `<rect x="${r1(x - 3)}" y="${r1(y - 3)}" width="${r1(w + 6)}" height="${r1(h + 6)}" rx="6" style="fill:var(--${st.role});fill-opacity:.12;stroke:var(--${st.role});stroke-width:2"/>` : "";
+  const outline = st.role && sized && ctx.skin !== "hand" ? `<rect x="${r1(x - 3)}" y="${r1(y - 3)}" width="${r1(w + 6)}" height="${r1(h + 6)}" rx="6" style="fill:var(--${st.role});fill-opacity:${w * h > 12000 ? ".03" : ".12"};stroke:var(--${st.role});stroke-width:2"/>` : ""; // a wide tint would lie over what is drawn inside
   return `${outline}<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" fill="transparent"/>`;
 }
 
@@ -363,7 +398,7 @@ const COMPONENTS = {
   },
   box(c, b, scope, ctx) {
     const text = interpolate(c.text ?? "", scope);
-    return [el(c.id, "shape", b, (st, e) => boxSvg(e, st, text, ctx, { fill: c.fill }), { text })];
+    return [el(c.id, "shape", b, (st, e) => boxSvg(e, st, text, ctx, { fill: c.fill, size: typeof c.size === "number" ? Math.min(c.size, Math.max(9, (b[2] - 8) / Math.max(1, textWidth(text, 1)))) : undefined }), { text })];
   },
   pictogram(c, b, scope, ctx) {
     const d = PICTOGRAMS[c.name];
@@ -392,8 +427,8 @@ const COMPONENTS = {
     const n = vals.length || 1;
     const size = Math.min(b[3], (b[2] - (n - 1) * 3) / n, 40);
     const x0 = b[0] + (b[2] - (size * n + 3 * (n - 1))) / 2;
-    const max = Math.max(1e-9, ...vals.map((v) => Math.abs(Number(v) || 0)));
-    return vals.map((v, i) => el(`${c.id}[${i}]`, "shape", [x0 + i * (size + 3), b[1] + (b[3] - size) / 2, size, size], (st, e) => boxSvg(e, st, c.show_values === false ? "" : String(v), ctx, { rx: 3, fill: c.role || "q", fillOpacity: 0.12 + 0.6 * Math.abs(Number(v) || 0) / max * st.grow }), { text: String(v) }));
+    const max = Math.max(1e-9, ...vals.map((v) => Math.abs(num(v, scope))));
+    return vals.map((v, i) => el(`${c.id}[${i}]`, "shape", [x0 + i * (size + 3), b[1] + (b[3] - size) / 2, size, size], (st, e) => boxSvg(e, st, c.show_values === false ? "" : interpolate(v, scope), ctx, { rx: 3, fill: c.role || "q", fillOpacity: 0.12 + 0.6 * Math.abs(num(v, scope)) / max * st.grow }), { text: interpolate(v, scope) }));
   },
   matrix(c, b, scope, ctx, heat = false) {
     const vals = c.values || [];
@@ -403,25 +438,25 @@ const COMPONENTS = {
     const ch = cw / (c.aspect || 1);
     const x0 = b[0] + lw + (b[2] - lw - cw * cols) / 2;
     const y0 = c.title ? b[1] + th : b[1] + th + (b[3] - th - bh - ch * rows) / 2; // titled grids line up at the top
-    const flat = vals.flat().map((v) => Number(v) || 0);
+    const flat = vals.flat().map((v) => num(v, scope));
     const max = c.max || Math.max(1e-9, ...flat.map(Math.abs)); // share `max` across panels to keep one scale
     const board = ctx.skin === "hand" || ctx.gridMatrix;
     const out = [];
     for (let r = 0; r < rows; r++) for (let q = 0; q < cols; q++) {
       const v = vals[r] ? vals[r][q] : "";
       const box = [x0 + q * cw, y0 + r * ch, cw, ch];
-      const label = heat || c.show_values === false ? "" : String(v ?? "");
+      const label = heat || c.show_values === false ? "" : typeof v === "string" ? interpolate(v, scope) : String(v ?? "");
       if (board) {
         out.push(el(`${c.id}.r${r}c${q}`, "shape", box, (st) => {
-          const share = Math.abs(Number(v) || 0) / max;
+          const share = Math.abs(num(v, scope)) / max;
           const inset = Math.min(cw, ch) * 0.16;
           let svg = heat || c.fill ? `<rect x="${r1(box[0] + inset)}" y="${r1(box[1] + inset)}" width="${r1(cw - 2 * inset)}" height="${r1(ch - 2 * inset)}" rx="3" style="fill:var(--cell);opacity:.95"/>` +
             `<rect x="${r1(box[0] + inset)}" y="${r1(box[1] + inset)}" width="${r1(cw - 2 * inset)}" height="${r1(ch - 2 * inset)}" rx="3" style="fill:${c.role ? `var(--${c.role})` : "var(--heat)"};opacity:${r1(Math.pow(share, 1.4) * st.grow * 100) / 100}"/>` : "";
           if (label) svg += `<text class="${roleClass(st).trim()}" x="${r1(box[0] + cw / 2)}" y="${r1(box[1] + ch / 2)}" text-anchor="middle" style="font-size:${r1(Math.min(15, ch * 0.5))}px">${esc(label)}</text>`;
           return svg;
-        }, { text: String(v ?? ""), owner: `${c.id}.grid` }));
+        }, { text: interpolate(v ?? "", scope), owner: `${c.id}.grid` }));
       } else {
-        out.push(el(`${c.id}.r${r}c${q}`, "shape", box, (st, e) => boxSvg(e, st, label, ctx, { rx: 2, fill: c.role || "q", fillOpacity: heat ? (0.08 + 0.8 * Math.abs(Number(v) || 0) / max) * st.grow : 0.06 }), { text: String(v ?? "") }));
+        out.push(el(`${c.id}.r${r}c${q}`, "shape", box, (st, e) => boxSvg(e, st, label, ctx, { rx: 2, fill: c.role || "q", fillOpacity: heat ? (0.08 + 0.8 * Math.abs(num(v, scope)) / max) * st.grow : 0.06 }), { text: interpolate(v ?? "", scope) }));
       }
     }
     if (board) {
@@ -446,19 +481,19 @@ const COMPONENTS = {
   bars(c, b, scope, ctx) {
     const items = c.items || [];
     const n = items.length || 1;
-    const max = c.max || Math.max(1e-9, ...items.map((i) => Number(i.value) || 0));
+    const max = c.max || Math.max(1e-9, ...items.map((i) => num(i.value, scope)));
     const bw = Math.min(56, (b[2] - (n - 1) * 12) / n);
     const x0 = b[0] + (b[2] - (bw * n + 12 * (n - 1))) / 2;
     const base = b[1] + b[3] - 18;
     return items.map((it, i) => {
-      const full = (b[3] - 40) * (Number(it.value) || 0) / max;
+      const full = (b[3] - 40) * num(it.value, scope) / max;
       const x = x0 + i * (bw + 12);
       return el(`${c.id}[${i}]`, "shape", [x, base - full, bw, full], (st) => {
         const h = full * st.grow;
         return `<rect class="s${roleClass(st)}" x="${r1(x)}" y="${r1(base - h)}" width="${r1(bw)}" height="${r1(h)}" rx="3" style="fill:var(--${it.role || c.role || "q"});fill-opacity:.35"${chalkAttr(c.id + i, full, ctx.skin, ctx.chalk)}/>` +
           `<text x="${r1(x + bw / 2)}" y="${r1(base + 10)}" text-anchor="middle" style="font-size:12px">${esc(it.label)}</text>` +
-          (st.grow > 0.95 ? `<text x="${r1(x + bw / 2)}" y="${r1(base - h - 9)}" text-anchor="middle" style="font-size:12px">${esc(it.value)}</text>` : "");
-      }, { text: String(it.label) });
+          (st.grow > 0.95 ? `<text x="${r1(x + bw / 2)}" y="${r1(base - h - 9)}" text-anchor="middle" style="font-size:12px">${esc(interpolate(it.value, scope))}</text>` : "");
+      }, { text: String(it.label), value: interpolate(it.value, scope) });
     });
   },
   flowbox(c, b, scope, ctx) {
@@ -550,14 +585,18 @@ const COMPONENTS = {
     const n = lanes.length || 1;
     const lh = b[3] / n;
     const tmax = Math.max(1, ...(c.events || []).map((e) => Number(e.t) || 0));
+    // The lane's name comes first; events start and end half a pill inside the line.
+    const name = Math.min(b[2] / 3, Math.max(60, ...lanes.map((n) => textWidth(n, 13))) + 10);
+    const half = Math.max(15, ...(c.events || []).map((e) => textWidth(e.label || "", 12) / 2 + 6)) + 4;
     const out = [];
-    lanes.forEach((name, i) => {
+    lanes.forEach((lane, i) => {
       const y = b[1] + i * lh + lh / 2;
-      out.push(el(`${c.id}.${name}`, "line", [b[0] + 70, y - 1, b[2] - 70, 2], (st) => `<text x="${r1(b[0])}" y="${r1(y)}" style="font-size:13px">${esc(name)}</text>` + lineSvg(`${c.id}.${name}`, [[b[0] + 70, y], [b[0] + b[2], y]], st, ctx).svg, { len: b[2] - 70, text: name }));
+      out.push(el(`${c.id}.${lane}`, "line", [b[0] + name, y - 1, b[2] - name, 2], (st) => `<text x="${r1(b[0])}" y="${r1(y)}" style="font-size:13px">${esc(lane)}</text>` + lineSvg(`${c.id}.${lane}`, [[b[0] + name, y], [b[0] + b[2], y]], st, ctx).svg, { len: b[2] - name, text: lane }));
     });
-    (c.events || []).forEach((ev, j) => {
+    (c.events || []).forEach((raw, j) => {
+      const ev = { ...raw, label: interpolate(raw.label || "", scope) };
       const i = Math.max(0, lanes.indexOf(ev.lane));
-      const x = b[0] + 70 + (b[2] - 90) * (Number(ev.t) || 0) / tmax;
+      const x = b[0] + name + half + (b[2] - name - 2 * half) * (Number(ev.t) || 0) / tmax;
       const y = b[1] + i * lh + lh / 2;
       const w = Math.max(30, textWidth(ev.label || "", 12) + 12);
       out.push(el(`${c.id}.${ev.lane}.e${j}`, "shape", [x - w / 2, y - 12, w, 24], (st, e) => boxSvg(e, st, ev.label || "", ctx, { rx: 12, size: 12 }), { text: ev.label || "" }));
@@ -565,12 +604,12 @@ const COMPONENTS = {
     return out;
   },
   numberline(c, b, scope, ctx) {
-    const recs = c.records || [];
+    const recs = (c.records || []).map((v) => num(v, scope));
     const lo = c.min ?? Math.min(0, ...recs), hi = c.max ?? Math.max(1, ...recs);
     const y = b[1] + b[3] / 2;
     const X = (v) => b[0] + 10 + (b[2] - 20) * (v - lo) / (hi - lo || 1);
     const out = [el(`${c.id}.axis`, "line", [b[0], y - 1, b[2], 2], (st) => lineSvg(`${c.id}.axis`, [[b[0], y], [b[0] + b[2], y]], st, ctx, "ln", true).svg, { len: b[2] })];
-    recs.forEach((v, i) => out.push(el(`${c.id}[${i}]`, "shape", [X(v) - 9, y - 9, 18, 18], (st) => `<circle class="s${roleClass(st)}" cx="${r1(X(v))}" cy="${r1(y)}" r="7"/><text x="${r1(X(v))}" y="${r1(y + 20)}" text-anchor="middle" style="font-size:12px">${esc(v)}</text>`, { text: String(v) })));
+    recs.forEach((v, i) => out.push(el(`${c.id}[${i}]`, "shape", [X(v) - 9, y - 9, 18, 18], (st) => `<circle class="s${roleClass(st)}" cx="${r1(X(v))}" cy="${r1(y)}" r="7"/><text x="${r1(X(v))}" y="${r1(y + 20)}" text-anchor="middle" style="font-size:12px">${esc(round2(v))}</text>`, { text: String(round2(v)) })));
     if (c.gaps) for (let i = 0; i <= recs.length; i++) {
       const a = i ? X(recs[i - 1]) + 9 : b[0] + 10, z = i < recs.length ? X(recs[i]) - 9 : b[0] + b[2] - 10;
       out.push(el(`${c.id}.gap${i}`, "shape", [a, y - 14, Math.max(2, z - a), 28], (st) => `<rect class="${roleClass(st).trim()}" x="${r1(a)}" y="${r1(y - 14)}" width="${r1(Math.max(2, z - a))}" height="28" rx="4" style="fill:var(--x);fill-opacity:${st.role ? 0.22 : 0};stroke:none"/>`));
@@ -593,7 +632,7 @@ const COMPONENTS = {
     // Agent-made SVG (may carry its own SMIL animation). Elements with an id inside it become
     // addressable parts "<component>.<id>": steps can show / highlight / dim them, learners can
     // pick them to ask. `parts` may give their boxes in the SVG's own coordinates for marks and picking.
-    const raw = sanitizeSvg(c.markup || "");
+    const raw = plainQuotes(sanitizeSvg(c.markup || ""));
     const vb = ((raw.match(/viewBox\s*=\s*"([^"]+)"/i) || [])[1] || `0 0 ${b[2]} ${b[3]}`).trim().split(/[\s,]+/).map(Number);
     const ns = `${c.id}--`;
     let inner = raw.replace(/^[\s\S]*?<svg\b[^>]*>/i, "").replace(/<\/svg>\s*$/i, "");
@@ -607,6 +646,10 @@ const COMPONENTS = {
         const ps = ctx.partStates && ctx.partStates.get(`${c.id}.${iid}`);
         if (!ps) continue;
         const style = [ps.visible ? `opacity:${r1(ps.opacity * 100) / 100}` : "opacity:0", ps.role ? `filter:drop-shadow(0 0 3px var(--${ps.role})) drop-shadow(0 0 1px var(--${ps.role}))` : ""].filter(Boolean).join(";");
+        if (ps.dx || ps.dy) {
+          const by = `translate(${r1(ps.dx / fit[4])} ${r1(ps.dy / fit[4])})`;
+          markup = markup.replace(new RegExp(`<[A-Za-z]+\\b[^>]*\\bid="${ns}${iid}"[^>]*>`), (tag) => (/\stransform="/.test(tag) ? tag.replace(/\stransform="/, ` transform="${by} `) : tag.replace(/(\/?>)$/, ` transform="${by}"$1`)));
+        }
         markup = markup.replace(new RegExp(`(<[A-Za-z]+\\b[^>]*\\bid="${ns}${iid}")([^>]*?)(\\/?>)`), (m0, head, rest, end) => (/\sstyle="/.test(rest) ? `${head}${rest.replace(/\sstyle="/, ` style="${style};`)}${end}` : `${head}${rest} style="${style}"${end}`));
       }
       return `<svg x="${r1(fit[0])}" y="${r1(fit[1])}" width="${r1(fit[2])}" height="${r1(fit[3])}" viewBox="${vb.map((v) => r1(v || 0)).join(" ")}" preserveAspectRatio="xMidYMid meet">${markup}</svg>`;
@@ -642,6 +685,51 @@ const COMPONENTS = {
       const box = [fit[0] + r[0] * k[0], fit[1] + r[1] * k[1], r[2] * k[0], r[3] * k[1]];
       out.push(el(`${c.id}.${name}`, "part", box, (st, e) => partSvg(e, st, ctx, true), { owner: c.id, text: (c.labels || {})[name] || name, sized: true }));
     }
+    return out;
+  },
+  plot(c, b, scope, ctx) {
+    // Curves over one variable x, with points that sit on them. Expressions may use params and step,
+    // so a slider bends the curve and a step lets a point travel along it.
+    const pair = (v, d) => (Array.isArray(v) && v.length === 2 && v.every((n) => typeof n === "number") && v[0] < v[1] ? v : d);
+    const [x0, x1] = pair(c.x, [0, 10]), [y0, y1] = pair(c.y, [0, 10]);
+    const f = [b[0] + 30, b[1] + 14, b[2] - 44, b[3] - 40];
+    const X = (v) => f[0] + f[2] * (v - x0) / (x1 - x0), Y = (v) => f[1] + f[3] * (1 - (v - y0) / (y1 - y0));
+    const at = (expr, x) => pass(String(expr), { ...scope, vars: { ...scope.vars, x } }, true);
+    const base = f[1] + f[3], small = (x, y, t, a) => `<text x="${r1(x)}" y="${r1(y)}" text-anchor="${a}" style="font-size:12px;fill:var(--mut)">${esc(t)}</text>`;
+    const out = [el(`${c.id}.axes`, "line", [f[0], f[1], f[2], f[3]], (st) => lineSvg(`${c.id}.ax`, [[f[0], base], [f[0] + f[2] + 8, base]], st, ctx, "ln", true).svg + lineSvg(`${c.id}.ay`, [[f[0], base], [f[0], f[1] - 8]], st, ctx, "ln", true).svg +
+      small(f[0], base + 12, x0, "middle") + small(f[0] + f[2], base + 12, x1, "middle") + small(f[0] - 6, base - 6, y0, "end") + small(f[0] - 6, f[1] + 4, y1, "end") +
+      (c.x_label ? small(f[0] + f[2] / 2, base + 14, interpolate(c.x_label, scope), "middle") : "") + (c.y_label ? small(f[0] + 8, f[1] - 4, interpolate(c.y_label, scope), "start") : ""), { len: f[2] + f[3] })];
+    (c.curves || []).forEach((q, i) => {
+      const role = inkOf(q.role, "q"), runs = [[]];
+      for (let k = 0; k <= 72; k++) {
+        const x = x0 + (x1 - x0) * k / 72, y = at(q.expr, x);
+        if (Number.isFinite(y) && y >= y0 && y <= y1) runs[runs.length - 1].push([X(x), Y(y)]);
+        else if (runs[runs.length - 1].length) runs.push([]);
+      }
+      const pts = runs.flat(), end = pts[pts.length - 1];
+      const box = pts.length ? [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])) - Math.min(...pts.map((p) => p[0])), Math.max(2, Math.max(...pts.map((p) => p[1])) - Math.min(...pts.map((p) => p[1])))] : [f[0], base, f[2], 2];
+      const label = q.label ? interpolate(q.label, scope) : "";
+      out.push(el(`${c.id}.c${i}`, "line", box, (st) => runs.filter((r) => r.length > 1).map((r) => `<path class="ln" style="stroke:var(--${inkOf(st.role, role)});stroke-width:2.4" d="M${r.map((p) => `${r1(p[0])} ${r1(p[1])}`).join(" L")}"${dash(st, f[2])}/>`).join("") +
+        (label && end ? `<text x="${r1(Math.min(end[0], f[0] + f[2] - 4))}" y="${r1(Math.max(f[1] + 4, end[1] - 12))}" text-anchor="end" style="font-size:13px;fill:var(--${role})">${esc(label)}</text>` : ""), { len: f[2], text: label }));
+    });
+    (c.points || []).forEach((p, i) => {
+      const role = inkOf(p.role, "hi"), x = num(p.x, scope);
+      const spot = (sc) => {
+        const x = num(p.x, sc), y = p.y !== undefined ? num(p.y, sc) : c.curves && c.curves[0] ? pass(String(c.curves[0].expr), { ...sc, vars: { ...sc.vars, x } }, true) : 0;
+        return [X(clamp(x, x0, x1)), Y(clamp(y, y0, y1)), x, y];
+      };
+      const [px, py, , y] = spot(scope), label = p.label ? interpolate(p.label, scope) : "";
+      const left = px > f[0] + f[2] * 0.7;
+      // Where it has been. The last picture alone then tells how it got there.
+      const been = [];
+      for (let k = 1; p.trail !== false && k < (Number(scope.vars.step) || 1); k++) {
+        const q = spot({ ...scope, tw: null, vars: { ...scope.vars, step: k } }), was = been[been.length - 1];
+        if (!was || Math.hypot(q[0] - was[0], q[1] - was[1]) > 1) been.push(q);
+      }
+      const trail = been.length && (been.length > 1 || Math.hypot(px - been[0][0], py - been[0][1]) > 1) ? `<path d="M${[...been, [px, py]].map((q) => `${r1(q[0])} ${r1(q[1])}`).join(" L")}" style="stroke:var(--${role});stroke-width:1.6;fill:none;opacity:.45"/>` + been.map((q) => `<circle cx="${r1(q[0])}" cy="${r1(q[1])}" r="3.5" style="fill:var(--${role});opacity:.5"/>`).join("") : "";
+      out.push(el(`${c.id}.p${i}`, "shape", [px - 8, py - 8, 16, 16], (st) => `${trail}<path d="M${r1(px)} ${r1(py)} V${r1(base)}" style="stroke:var(--${role});stroke-width:1.2;stroke-dasharray:3 4;fill:none;opacity:.6"/><circle cx="${r1(px)}" cy="${r1(py)}" r="6" style="fill:var(--${inkOf(st.role, role)})"/>` +
+        (label ? `<text x="${r1(px + (left ? -11 : 11))}" y="${r1(py - 12)}" text-anchor="${left ? "end" : "start"}" style="font-size:13px;font-weight:600">${esc(label)}</text>` : ""), { at: `${round2(x)},${round2(y)}` }));
+    });
     return out;
   },
   arrow(c, b, scope, ctx, all) {
@@ -717,10 +805,15 @@ function covers(sel, id, strict = false) {
 }
 
 // ---------------------------------------------------------------- timeline
+export const moves = (s) => !!(s && (["send", "move", "morph"].some((k) => Array.isArray(s[k]) && s[k].length) || s.camera));
+// Long enough to watch the motion and then read the caption.
+export function stepLength(s) {
+  return Math.max(STEP_S, [...String(s.say || s.caption || "")].length / 7 + 0.8 + (moves(s) ? 1 : 0)) * (s.pause ? 2 : 1);
+}
 export function timeline(spec) {
   const starts = [];
   let t = 0;
-  for (const s of spec.steps || []) { starts.push(t); t += STEP_S * (s.pause ? 2 : 1); }
+  for (const s of spec.steps || []) { starts.push(t); t += stepLength(s); }
   return { starts, duration: t };
 }
 function stepAt(spec, t, tl = null) {
@@ -737,7 +830,7 @@ export function scopeFor(spec, params = {}) {
   for (const p of spec.params || []) vars[p.id] = p.id in params ? params[p.id] : p.default;
   for (const [k, v] of Object.entries(params)) if (!(k in vars)) vars[k] = v;
   if (!("step" in vars)) vars.step = 1;
-  const fns = { min: Math.min, max: Math.max, abs: Math.abs, floor: Math.floor, ceil: Math.ceil, round: Math.round };
+  const fns = { min: Math.min, max: Math.max, abs: Math.abs, floor: Math.floor, ceil: Math.ceil, round: Math.round, sqrt: Math.sqrt, exp: Math.exp, log: Math.log, sin: Math.sin, cos: Math.cos, pow: Math.pow };
   const leaves = [];
   for (const c of spec.components || []) if (c.type === "pagetree" && c.levels && c.levels.length) {
     const lv = c.levels;
@@ -777,6 +870,23 @@ export function render(spec, opts = {}) {
   if (withhold) local = Infinity;
   scope.vars.step = step + 1; // the current step (1-based) is available in {expressions}
 
+  // What moves while this step begins. It has all arrived when local is Infinity.
+  const steps = spec.steps || [];
+  const list = (v) => (Array.isArray(v) ? v.filter((m) => m && typeof m === "object") : []);
+  const now = steps[step] || {};
+  const sends = withhold ? [] : list(now.send);
+  const settled = local === Infinity;
+  // A value leaves once the things that appear with it are there to be seen.
+  const wait = sends.length && (!step || (now.show || []).some((sel) => !sends.some((m) => m.to === sel))) ? 0.5 : 0;
+  const leave = SEND_AT + wait, arrive = ARRIVE_S + wait;
+  const inside = (sel, c) => { try { return expand(sel, scope, []).some((one) => one === c.id || covers(c.id, one)); } catch { return false; } };
+  const tweened = (c) => {
+    if (settled || !step) return scope;
+    // What the value changes changes when it lands; the sender's own numbers change before it leaves.
+    const [from, takes] = !sends.length ? [0.3, 0.6] : sends.some((m) => inside(m.to, c)) ? [arrive - 0.1, 0.5] : [0, 0.4];
+    return { ...scope, tw: { step, u: (local - from) / takes } };
+  };
+
   // build elements
   const elements = [];
   const pendingArrows = [];
@@ -785,17 +895,44 @@ export function render(spec, opts = {}) {
     if (!fn) { warnings.push(`unknown component ${c.type}`); continue; }
     const box = boxes[c.id] || [PAD, PAD, 100, 40];
     try {
-      for (const e of fn(c, box, scope, ctx)) (e.pending ? pendingArrows : elements).push(e);
+      for (const e of fn(c, box, tweened(c), ctx)) (e.pending ? pendingArrows : elements).push(e);
     } catch (err) { warnings.push(`${c.id}: ${err.message}`); }
   }
   const byId = new Map(elements.map((e) => [e.id, e]));
+  // Moves shift elements away from where they were laid out; everything below asks B(e) for the place.
+  const shift = new Map();
+  const B = (e) => { const d = shift.get(e.id); return d ? [e.box[0] + d[0], e.box[1] + d[1], e.box[2], e.box[3]] : e.box; };
   const groupBox = (sel) => {
     const hit = elements.filter((e) => covers(sel, e.id));
     if (!hit.length) return null;
-    const x0 = Math.min(...hit.map((e) => e.box[0])), y0 = Math.min(...hit.map((e) => e.box[1]));
-    const x1 = Math.max(...hit.map((e) => e.box[0] + e.box[2])), y1 = Math.max(...hit.map((e) => e.box[1] + e.box[3]));
+    const bs = hit.map(B);
+    const x0 = Math.min(...bs.map((b) => b[0])), y0 = Math.min(...bs.map((b) => b[1]));
+    const x1 = Math.max(...bs.map((b) => b[0] + b[2])), y1 = Math.max(...bs.map((b) => b[1] + b[3]));
     return [x0, y0, x1 - x0, y1 - y0];
   };
+  const known = [...elements, ...pendingArrows].map((e) => e.id);
+  const place = (to) => (typeof to === "string" ? expand(to, scope, known).map(groupBox).find(Boolean) || null
+    : Array.isArray(to) && to.length === 2 && to.every((n) => typeof n === "number") ? [to[0], to[1], 0, 0] : null);
+  // An element, with what sits on it (the keys of a page).
+  const owns = (sel, e) => covers(sel, e.id) || !!(e.owner && covers(sel, e.owner));
+  const moving = new Set();
+  steps.slice(0, step + 1).forEach((s, k) => {
+    if (withhold && k === step) return;
+    for (const m of list(s.move)) for (const one of expand(m.id, scope, known)) {
+      const was = groupBox(one), to = place(m.to);
+      const by = Array.isArray(m.by) && m.by.length === 2 && m.by.every((n) => typeof n === "number") ? m.by : null;
+      if (!was || (!to && !by)) { warnings.push(`move ${one}: 缺少能找到的 id 和 to / by`); continue; }
+      const d = by || [to[0] + to[2] / 2 - was[0] - was[2] / 2, to[1] + to[3] / 2 - was[1] - was[3] / 2];
+      const u = k === step ? ease(local / MOVE_S) : 1;
+      for (const e of elements) if (owns(one, e)) {
+        const at = shift.get(e.id) || [0, 0];
+        // Two that change places go around each other, not through.
+        const len = Math.hypot(d[0], d[1]) || 1, bow = u > 0 && u < 1 && list(s.move).length > 1 ? Math.sin(Math.PI * u) * Math.min(46, len * 0.6) : 0;
+        shift.set(e.id, [at[0] + d[0] * u - d[1] / len * bow, at[1] + d[1] * u + d[0] / len * bow]);
+        if (u < 1) moving.add(e.id);
+      }
+    }
+  });
   for (const a of pendingArrows) {
     const c = a.pending;
     const fb = typeof c.from === "string" ? groupBox(interpolate(c.from, scope)) : [c.from[0], c.from[1], 0, 0];
@@ -817,13 +954,12 @@ export function render(spec, opts = {}) {
   const ids = elements.map((e) => e.id);
 
   // when does each element first appear?
-  const steps = spec.steps || [];
   // When does each element appear? The most specific selector that names it decides (so showing a
   // whole picture does not reveal parts that a later step shows on their own); ties go to the earliest.
   const firstShow = new Map();
   const spec_ = new Map();
   steps.forEach((s, k) => {
-    for (const sel of [...(s.show || []), ...(s.cues || []).flatMap((c) => c.show || [])]) for (const one of expand(sel, scope, ids)) {
+    for (const sel of [...(s.show || []), ...list(s.morph).map((m) => m.to), ...(s.cues || []).flatMap((c) => c.show || [])]) for (const one of expand(sel, scope, ids)) {
       for (const e of elements) if (covers(one, e.id)) {
         const prev = spec_.get(e.id);
         if (prev === undefined || one.length > prev || (one.length === prev && k < firstShow.get(e.id))) { spec_.set(e.id, one.length); firstShow.set(e.id, k); }
@@ -863,12 +999,59 @@ export function render(spec, opts = {}) {
     for (const sel of c.show || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id) && firstShow.get(e.id) === step) pending.add(e.id);
   }
 
+  // Taken away before it is ever shown: then it was there from the start, and show brings it back.
+  steps.forEach((s, k) => {
+    for (const sel of [...(s.hide || []), ...list(s.morph).map((m) => m.from)]) for (const one of expand(sel, scope, ids)) for (const e of elements) if (owns(one, e) && firstShow.get(e.id) > k) firstShow.delete(e.id);
+  });
+  // hidden: taken away by hide or by turning into something else, until a later step shows it again
+  const hiddenAt = new Map(), backAt = new Map();
+  steps.slice(0, step + 1).forEach((s, k) => {
+    if (withhold && k === step) return;
+    const each = (sels, act) => { for (const sel of sels) for (const one of expand(sel, scope, ids)) for (const e of elements) if (owns(one, e)) act(e); };
+    each([...(s.show || []), ...list(s.morph).map((m) => m.to)], (e) => { if (hiddenAt.delete(e.id)) backAt.set(e.id, k); });
+    each([...(s.hide || []), ...list(s.morph).map((m) => m.from)], (e) => hiddenAt.set(e.id, k));
+  });
+  // When does the news reach an element? With the value sent to it, or once it has moved.
+  const target = (e) => sends.some((m) => typeof m.to === "string" && expand(m.to, scope, ids).some((one) => owns(one, e)));
+  const due = (e) => (target(e) ? arrive : 0);
+  const leaves = (e) => {
+    const c = [B(e)[0] + B(e)[2] / 2, B(e)[1] + B(e)[3] / 2];
+    return sends.some((m) => { const b = place(m.to); return b && c[0] >= b[0] && c[0] <= b[0] + b[2] && c[1] >= b[1] && c[1] <= b[1] + b[3]; }) ? arrive : 0;
+  };
+  // Something turning into something else: both drawn between the two places, one fading into the other.
+  const shaped = new Map();
+  if (!settled && !withhold) for (const m of list(now.morph)) for (const [a, z] of [[m.from, m.to]]) {
+    const from = place(a), to = place(z);
+    if (!from || !to) continue;
+    const u = ease(local / MOVE_S), at = lerpBox(from, to, u);
+    const map = (own, o) => ({ o, t: `translate(${r1(at[0])} ${r1(at[1])}) scale(${Math.round(1000 * at[2] / (own[2] || 1)) / 1000} ${Math.round(1000 * at[3] / (own[3] || 1)) / 1000}) translate(${r1(-own[0])} ${r1(-own[1])})` });
+    for (const e of elements) {
+      if (expand(a, scope, ids).some((one) => owns(one, e))) shaped.set(e.id, map(from, 1 - clamp((u - 0.35) / 0.4)));
+      if (expand(z, scope, ids).some((one) => owns(one, e))) shaped.set(e.id, map(to, clamp((u - 0.35) / 0.4)));
+    }
+  }
+  for (const m of steps.slice(0, step + 1).flatMap((s) => list(s.morph))) if (!place(m.from) || !place(m.to)) warnings.push("morph: 找不到 from 或 to");
+  // Sharing a place with a sent value: where is it now, how much of it is there to see?
+  const seen = (e) => {
+    const first = firstShow.has(e.id) ? firstShow.get(e.id) : -1;
+    if (first > step || pending.has(e.id)) return null;
+    if (shaped.has(e.id)) return { o: shaped.get(e.id).o, l: Infinity, since: first };
+    if (hiddenAt.has(e.id)) {
+      const gone = hiddenAt.get(e.id) === step && first < step ? 1 - clamp((local - leaves(e)) / 0.35) : 0;
+      return gone > 0 ? { o: gone, l: Infinity, since: first } : null;
+    }
+    const since = Math.max(first, backAt.has(e.id) ? backAt.get(e.id) : -1);
+    if (since !== step || settled) return { o: 1, l: Infinity, since };
+    const l = local - due(e);
+    return l < 0 ? null : { o: 1, l, since };
+  };
+
   // state per element at (step, local)
-  const roles = new Map(), dims = new Set(), grows = new Map();
+  const roles = new Map(), dims = new Set(), grows = new Map(), faded = new Set();
   for (let k = 0; k <= step && k < steps.length; k++) {
     const s = eff[k];
-    if (!(withhold && k === step)) for (const role of ["o", "x"]) for (const sel of s[role] || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id, true)) roles.set(e.id, role);
-    for (const sel of s.dim || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id, true)) dims.add(e.id);
+    if (!(withhold && k === step)) for (const role of ["o", "x"]) for (const sel of s[role] || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id, true) && !(k === step && local < due(e))) roles.set(e.id, role);
+    for (const sel of s.dim || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id, true)) { if (k === step && !dims.has(e.id)) faded.add(e.id); dims.add(e.id); }
     for (const sel of s.show || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id)) dims.delete(e.id);
     for (const sel of s.grow || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id)) grows.set(e.id, k);
   }
@@ -903,24 +1086,30 @@ export function render(spec, opts = {}) {
   // free-form parts: their parent markup needs to know visibility and emphasis before it is drawn
   ctx.partStates = new Map();
   for (const e of elements) if (e.kind === "part") {
-    const first = firstShow.has(e.id) ? firstShow.get(e.id) : -1;
-    const fresh = first === step && local !== Infinity;
+    const v = seen(e), up = shift.get(e.owner) || [0, 0], d = shift.get(e.id) || up;
     let role = roles.get(e.id) || null;
     if (hiSet.has(e.id)) role = "hi";
     const dim = dims.has(e.id) && !hiSet.has(e.id);
-    ctx.partStates.set(e.id, { visible: first <= step && !pending.has(e.id), opacity: dim ? 0.18 : fresh ? clamp(local / FADE_S) : 1, role: th.marks === "teacher" && e.sized ? (["hi", "o", "x"].includes(role) ? null : role) : role });
+    ctx.partStates.set(e.id, { visible: !!v, opacity: !v ? 0 : Math.min(v.o, dim ? (faded.has(e.id) ? lerp(1, 0.18, easeOut(local / 0.4)) : 0.18) : easeOut(v.l / FADE_S)), dx: d[0] - up[0], dy: d[1] - up[1], role: (th.marks === "teacher" || th.badge) && e.sized ? (["hi", "o", "x"].includes(role) ? null : role) : role });
   }
 
-  const parts = [];
+  // What reads differently than one step ago is pointed out when it changes.
+  const before = new Map();
+  if (!settled && step && local < 2.2) for (const c of spec.components || []) if (COMPONENTS[c.type] && c.type !== "arrow") {
+    try {
+      for (const e of COMPONENTS[c.type](c, boxes[c.id] || [PAD, PAD, 100, 40], { ...scope, vars: { ...scope.vars, step } }, { ...ctx, generate: [] })) before.set(e.id, `${e.text}|${e.value}`);
+      for (const e of COMPONENTS[c.type](c, boxes[c.id] || [PAD, PAD, 100, 40], scope, { ...ctx, generate: [] })) if (before.get(e.id) === `${e.text}|${e.value}`) before.delete(e.id);
+    } catch { /* reported above */ }
+  }
+  const parts = [], front = [];
   for (const e of elements) {
-    const first = firstShow.has(e.id) ? firstShow.get(e.id) : -1;
-    if (first > step || pending.has(e.id)) continue;
-    const fresh = first === step;
+    const v = seen(e);
+    if (!v) continue;
     const st = { draw: 1, role: null, grow: 1 };
-    let opacity = 1, dy = 0;
-    if (fresh && local !== Infinity) {
-      st.draw = clamp(local / DRAW_S);
-      opacity = clamp(local / FADE_S);
+    let opacity = v.o, dy = 0;
+    if (v.l !== Infinity) {
+      st.draw = easeOut(v.l / DRAW_S);
+      opacity = easeOut(v.l / FADE_S);
       dy = (1 - opacity) * 6;
     }
     if (grows.has(e.id)) st.grow = grows.get(e.id) === step && local !== Infinity ? clamp(local / 0.8) : 1;
@@ -933,32 +1122,63 @@ export function render(spec, opts = {}) {
         if (lit) st.role = "hi";
       }
     }
-    if (dims.has(e.id) && !hiSet.has(e.id)) opacity = Math.min(opacity, 0.15);
+    if (dims.has(e.id) && !hiSet.has(e.id)) opacity = Math.min(opacity, faded.has(e.id) ? lerp(1, 0.15, easeOut(local / 0.4)) : 0.15);
     let svg = e.draw(st, e);
     if (!svg) continue;
     const smudged = th.hand && dims.has(e.id) && !hiSet.has(e.id);
+    const form = shaped.get(e.id);
+    if (form) svg = `<g transform="${form.t}">${svg}</g>`;
     if (opacity < 1 || dy || smudged) svg = `<g opacity="${r1((smudged ? 0.24 : opacity) * 100) / 100}" transform="translate(0 ${r1(dy)})"${smudged ? ' filter="url(#${fid("smudge")})"' : ""}>${svg}</g>`;
     const mr = (e.kind === "part" && !e.sized ? null : markRole.get(e.id)) || (scanOrder.length && st.role === "hi" && scanOrder.includes(e.id) ? "hi" : null);
     if (board && mr) {
-      const p = local === Infinity ? 1 : mr === "hi" ? clamp(local / 0.7) : freshRole.has(e.id) || [...freshRole].some((f) => e.id === f + ".grid") ? clamp(local / 0.6) : 1;
+      const p = settled ? 1 : mr === "hi" ? clamp(local / 0.7) : local < due(e) ? 0 : freshRole.has(e.id) || [...freshRole].some((f) => e.id === f + ".grid") ? clamp((local - due(e)) / 0.6) : 1;
       svg += teacherMark(e.id, e.box, mr, p, chalk);
     }
     const tip = tips[e.id] ? `<title>${esc(interpolate(tips[e.id], scope))}</title>` : "";
-    parts.push(`<g data-id="${esc(e.id)}">${tip}${svg}</g>`);
-    if (selected.has(e.id)) { const [x, y, w, h] = e.box; parts.push(`<rect class="selbox" x="${r1(x - 4)}" y="${r1(y - 4)}" width="${r1(w + 8)}" height="${r1(h + 8)}" rx="6"/>`); }
+    const d = shift.get(e.id);
+    const glow = !settled && (before.has(e.id) || (target(e) && e.kind !== "line" && e.kind !== "group")) ? clamp((local - (target(e) ? arrive : 0.6)) / 0.7) : 0;
+    if (glow > 0 && glow < 1) { const [x, y, w, h] = e.box, g = 2 + glow * 8; svg += `<rect class="halo" x="${r1(x - g)}" y="${r1(y - g)}" width="${r1(w + 2 * g)}" height="${r1(h + 2 * g)}" rx="${r1(5 + g)}" opacity="${r1((1 - glow) * 80) / 100}"/>`; }
+    (moving.has(e.id) || form ? front : parts).push(`<g data-id="${esc(e.id)}"${d && (d[0] || d[1]) ? ` transform="translate(${r1(d[0])} ${r1(d[1])})"` : ""}>${tip}${svg}</g>`);
+    if (selected.has(e.id)) { const [x, y, w, h] = B(e); parts.push(`<rect class="selbox" x="${r1(x - 4)}" y="${r1(y - 4)}" width="${r1(w + 8)}" height="${r1(h + 8)}" rx="6"/>`); }
+  }
+
+  parts.push(...front); // what moves passes over what stays
+
+  // send: a value on its way from one place to another. Its trail stays, so a still picture tells it too.
+  for (const m of sends) {
+    const from = place(typeof m.from === "string" ? m.from : null) || place(m.from), to = place(m.to);
+    if (!from || !to) { warnings.push("send: 找不到 from 或 to"); continue; }
+    const role = inkOf(m.role), mid = (b) => [b[0] + b[2] / 2, b[1] + b[3] / 2], a = mid(from), z = mid(to);
+    const len = Math.hypot(z[0] - a[0], z[1] - a[1]) || 1, bow = Math.min(34, len * 0.16) * (z[0] < a[0] ? -1 : 1);
+    const c = [(a[0] + z[0]) / 2 + (z[1] - a[1]) / len * bow, (a[1] + z[1]) / 2 - (z[0] - a[0]) / len * bow];
+    const p0 = from[2] ? edgePoint(from, c) : a, p1 = to[2] ? edgePoint(to, c) : z;
+    const u = settled ? 1 : ease((local - leave) / (arrive - leave));
+    const ang = Math.atan2(p1[1] - c[1], p1[0] - c[0]), tip = (k) => `${r1(p1[0] - 8 * Math.cos(ang + k))} ${r1(p1[1] - 8 * Math.sin(ang + k))}`;
+    if ((settled || local > arrive) && Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 16) parts.push(`<g class="trail" style="stroke:var(--${role})"><path d="M${r1(p0[0])} ${r1(p0[1])} Q${r1(c[0])} ${r1(c[1])} ${r1(p1[0])} ${r1(p1[1])}"/><path style="stroke-dasharray:none" d="M${tip(0.45)} L${r1(p1[0])} ${r1(p1[1])} L${tip(-0.45)}"/></g>`);
+    if (!settled && local > leave - 0.2 && local < arrive + 0.2) {
+      const near = elements.find((e) => typeof m.from === "string" && covers(expand(m.from, scope, ids)[0] || "", e.id) && e.text);
+      const text = m.text !== undefined ? interpolate(m.text, scope) : near ? near.text : "";
+      const at = [0, 1].map((i) => (1 - u) ** 2 * a[i] + 2 * (1 - u) * u * c[i] + u * u * z[i]);
+      const w = Math.max(22, textWidth(text, 13) + 16), o = Math.min(clamp((local - leave + 0.2) / 0.2), 1 - clamp((local - arrive) / 0.2));
+      parts.push(`<g class="sent" opacity="${r1(o * 100) / 100}"><rect x="${r1(at[0] - w / 2)}" y="${r1(at[1] - 12)}" width="${r1(w)}" height="24" rx="12" style="stroke:var(--${role})"/><text x="${r1(at[0])}" y="${r1(at[1])}" text-anchor="middle">${esc(text)}</text></g>`);
+    }
   }
 
   // path: flowing highlight + probe
   if (cur.path && cur.path.length) {
-    const pts = [];
+    const pts = [], stops = [];
     for (const sel of cur.path) {
       if (sel === "…" || sel === "...") continue;
       for (const one of expand(sel, scope, ids)) {
-        const b = byId.get(one) ? byId.get(one).box : groupBox(one);
-        if (b) pts.push([b[0] + b[2] / 2, b[1] + b[3] / 2]);
+        const e = byId.get(one), b = e ? B(e) : groupBox(one);
+        if (b) { pts.push([b[0] + b[2] / 2, b[1] + b[3] / 2]); stops.push(e && e.kind === "shape" && e.text ? b : null); }
         else warnings.push(`path ${one} not found`);
       }
     }
+    // It starts and ends at the edge of a box, so it does not strike through the words in it.
+    const n = pts.length - 1, ends = [stops[0], pts[1], stops[n], pts[n - 1]];
+    if (n > 0 && ends[0]) pts[0] = edgePoint(ends[0], ends[1]);
+    if (n > 0 && ends[2]) pts[n] = edgePoint(ends[2], ends[3]);
     if (pts.length > 1) {
       const u = local === Infinity ? 0 : local;
       const { svg, len } = lineSvg("path", pts, { draw: 1, role: null }, ctx, "flow");
@@ -974,14 +1194,48 @@ export function render(spec, opts = {}) {
     }
   }
 
+  // camera: lean in on a part of the picture. Titles, badge and caption stay outside of it.
+  const all = [0, 0, W, H];
+  const frame = (k) => {
+    let at = all;
+    for (const s of steps.slice(0, k + 1)) if (s.camera) {
+      if (s.camera === "all") { at = all; continue; }
+      const b = Array.isArray(s.camera) && s.camera.length === 4 && s.camera.every((n) => typeof n === "number") ? s.camera : typeof s.camera === "string" ? place(s.camera) : null;
+      if (!b) { warnings.push("camera: 找不到要看的地方"); continue; }
+      const w = clamp(Math.max(b[2] + 60, (b[3] + 60) * W / H), W / 2.6, W), h = w * H / W;
+      at = [clamp(b[0] + b[2] / 2 - w / 2, 0, W - w), clamp(b[1] + b[3] / 2 - h / 2, 0, H - h), w, h];
+    }
+    return at;
+  };
+  const cam = opts.camera === false ? all : lerpBox(step ? frame(step - 1) : all, frame(step), settled ? 1 : ease(local / MOVE_S));
+  const zoom = W / cam[2];
+  const onScreen = (b) => (zoom === 1 ? b : [(b[0] - cam[0]) * zoom, (b[1] - cam[1]) * zoom, b[2] * zoom, b[3] * zoom]);
+  const drawn = parts.join("");
+  if (zoom !== 1) parts.splice(0, parts.length, `<g transform="scale(${Math.round(zoom * 1000) / 1000}) translate(${r1(-cam[0])} ${r1(-cam[1])})">${drawn}</g>`);
+
   // caption
   // studio: the card around the figure shows "2/4 caption" and a numbered badge marks the focus
   if (th.badge && !withhold && steps.length) {
     const focus = [...hiSet].map((id) => byId.get(id)).filter((e) => e && e.kind !== "line" && e.kind !== "group" && !(e.owner && hiSet.has(e.owner)));
-    if (focus.length) {
-      const x0 = Math.min(...focus.map((e) => e.box[0])), x1 = Math.max(...focus.map((e) => e.box[0] + e.box[2])), y0 = Math.min(...focus.map((e) => e.box[1]));
-      const cx = (x0 + x1) / 2, cy = Math.max(12, y0 - 14);
-      parts.push(`<g class="badge"><path d="M${r1(cx - 5)} ${r1(cy + 7)} L${r1(cx)} ${r1(cy + 14)} L${r1(cx + 5)} ${r1(cy + 7)}" style="fill:var(--hi)"/><circle cx="${r1(cx)}" cy="${r1(cy)}" r="10"/><text x="${r1(cx)}" y="${r1(cy + 0.5)}" text-anchor="middle">${step + 1}</text></g>`);
+    if (focus.length && focus.some(seen)) {
+      // Two that stand far apart have nothing between them to point at: then it marks the first.
+      let bs = focus.map((e) => onScreen(B(e)));
+      const mid = (Math.min(...bs.map((b) => b[0])) + Math.max(...bs.map((b) => b[0] + b[2]))) / 2, top = Math.min(...bs.map((b) => b[1]));
+      if (!bs.some((b) => b[1] < top + 24 && mid > b[0] - 16 && mid < b[0] + b[2] + 16)) bs = bs.slice(0, 1);
+      const x0 = Math.min(...bs.map((b) => b[0])), x1 = Math.max(...bs.map((b) => b[0] + b[2])), y0 = Math.min(...bs.map((b) => b[1]));
+      // Above the focus, or at a corner when words stand there.
+      const words = elements.filter((e) => e.text && !focus.includes(e) && seen(e)).map((e) => {
+        const q = onScreen(B(e)), w = Math.min(q[2], textWidth(e.text, 14) * zoom), h = Math.min(q[3], 16 * zoom);
+        return [q[0] + (q[2] - w) / 2, q[1] + (q[3] - h) / 2, w, h];
+      });
+      for (const m of sends) { // nor where a value arrives
+        const to = place(m.to);
+        if (to) words.push(onScreen([to[0] - 30, to[1] - 14, 40, to[3] + 28]));
+      }
+      const free = ([px, py]) => px > 10 && px < W - 10 && py > 10 && !words.some((q) => px + 11 > q[0] && px - 11 < q[0] + q[2] && py + 11 > q[1] && py - 11 < q[1] + q[3]);
+      const above = [(x0 + x1) / 2, Math.max(12, y0 - 14)], [cx, cy] = [above, [x0, y0], [x1, y0], [x0 - 14, y0 + 14]].find(free) || above;
+      const tail = cx === above[0] && cy === above[1] ? `<path d="M${r1(cx - 5)} ${r1(cy + 7)} L${r1(cx)} ${r1(cy + 14)} L${r1(cx + 5)} ${r1(cy + 7)}" style="fill:var(--hi)"/>` : "";
+      parts.push(`<g class="badge">${tail}<circle cx="${r1(cx)}" cy="${r1(cy)}" r="10"/><text x="${r1(cx)}" y="${r1(cy + 0.5)}" text-anchor="middle">${step + 1}</text></g>`);
     }
   }
   const say = cur.say || cur.caption;
@@ -997,8 +1251,8 @@ export function render(spec, opts = {}) {
   const cls = ["mv", SCOPE, `theme-${th.base}`, board ? "teacher" : "", th.slots ? "slots" : "", th.hand ? "hand" : "", opts.interactive ? "pick" : ""].filter(Boolean).join(" ");
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" class="${cls}" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${styleBlock(th, chalk)}${back}${content}</svg>`;
   const { duration } = tl;
-  const visible = [...parts.join("").matchAll(/data-id="([^"]+)"/g)].map((m) => m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
-  return { svg, ids, visible, generate: ctx.generate, boxes: Object.fromEntries(elements.map((e) => [e.id, e.box.map(r1)])), elements: elements.map((e) => ({ id: e.id, kind: e.kind, text: e.text })), warnings, steps: steps.length, duration, step };
+  const visible = [...drawn.matchAll(/data-id="([^"]+)"/g)].map((m) => m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
+  return { svg, ids, visible, generate: ctx.generate, boxes: Object.fromEntries(elements.map((e) => [e.id, onScreen(B(e)).map(r1)])), elements: elements.map((e) => ({ id: e.id, kind: e.kind, text: e.text, value: e.value ?? e.at })), warnings, steps: steps.length, duration, step, half: sends.length ? (leave + arrive) / 2 : MOVE_S / 2 };
 }
 
 // ---------------------------------------------------------------- Mantle 黑板: board and chalk ledge

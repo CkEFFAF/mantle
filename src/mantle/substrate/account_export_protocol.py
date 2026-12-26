@@ -23,13 +23,13 @@ EXPORTED: Mapping[str, str] = MappingProxyType(
         ),
         "bots": (
             "bots bot_connectors bot_duties bot_reminders bot_reminder_refs bot_skills skills "
-            "skill_files tasks handoff_documents runs approvals action_log agent_installs agent_sessions "
+            "skill_files tasks handoff_documents review_councils review_seats review_lenses runs approvals action_log agent_installs agent_sessions "
             "triggers trigger_fires workflows workflow_runs workflow_steps templates "
             "template_instances eval_cases eval_runs"
         ),
         "research": (
             "research_records research_events research_results research_findings research_claims "
-            "research_ideas research_links research_docs research_reports research_runs "
+            "research_ideas research_links research_citations research_cited_files research_docs research_reports research_runs "
             "research_queues research_queue_items research_baselines research_boards "
             "research_bot_reads research_candidates research_code_cards research_repos "
             "research_error_classes research_snapshots research_stale_snapshots "
@@ -52,7 +52,7 @@ EXPORTED: Mapping[str, str] = MappingProxyType(
             "record_links"
         ),
         "devices": (
-            "devices device_notes capability_ads device_folder_grants device_grants device_links "
+            "devices device_notes background_commands run_limits capability_ads device_folder_grants device_grants device_links "
             "device_gpu_status device_handoffs transfers"
         ),
         "settings": (

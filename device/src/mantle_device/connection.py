@@ -174,6 +174,7 @@ class _Wire:
         self.sent: tuple[int, asyncio.Future[OutboxAck]] | None = None
         self.negotiated: frozenset[str] = frozenset()
         self.calls: dict[int, asyncio.Future[CallResultPayload]] = {}
+        self.waits: set[int] = set()
 
     async def flush(self, journal: "Outbox") -> None:
         while True:
@@ -345,7 +346,9 @@ async def _session(
     updates = operations.updates if isinstance(operations, _ConnectionOperations) else None
 
     def busy() -> bool:
-        return bool(running or (wire.journal and wire.journal.detached))
+        # Waiting for background commands is not work: they go on without this client.
+        working = running.keys() - wire.waits
+        return bool(working or (wire.journal and wire.journal.detached))
 
     change = asyncio.create_task(updates.changeover(busy)) if updates else None
     try:
@@ -432,6 +435,9 @@ async def _loop(
                 job.add_done_callback(wire.journal.detached.discard)
             running[frame.id] = job
             job.add_done_callback(lambda _, key=frame.id: running.pop(key, None))
+            if frame.p.op == "background.wait":
+                wire.waits.add(frame.id)
+                job.add_done_callback(lambda _, key=frame.id: wire.waits.discard(key))
         elif isinstance(frame, CallResultFrame):
             waiting = wire.calls.get(frame.re)
             if waiting is not None and not waiting.done():

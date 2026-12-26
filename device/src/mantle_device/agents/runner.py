@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from ..admin import without
 from ..files import OperationError
 from ..quiet import NO_WINDOW
 
@@ -49,7 +50,7 @@ async def run(
         master, slave = os.openpty()
     try:
         process = await asyncio.create_subprocess_exec(
-            *command,
+            *await asyncio.to_thread(without, command),
             cwd=root,
             stdin=asyncio.subprocess.PIPE,
             stdout=slave if slave is not None else asyncio.subprocess.PIPE,

@@ -27,6 +27,7 @@ const tasks=[about(301,'眼前的事',id(30),id(101),'眼前的结果',{scope_id
   about(302,'复现 v3 <img src=x>',id(32),id(102),'## 结果\n\nv3 复现出 **26.4**，比基线高 2.4。\n\n下一步补 seed。'),
   about(304,'整理数据',id(32),id(104),'要用哪份数据？'),
   about(305,'抓取论文',null,null,null,{conversation_title:'已归档的对话'})]
+const approvals=[{id:id(500),bot_id:bots[0].id,task_id:id(210),op:'shell.exec',op_class:'shell',path:'/work',created_at:at,summary:'May 研究伙伴 run `python train.py --seed 1` in /work on gpu?'}]
 let failKit=true, denyRead=false
 const reads=[], errors=[]
 const fixtures={'/v1/auth/session':{user_id:owner,csrf_token:'fixture'},'/v1/me':{username:'fixture'},'/v1/bots':bots,
@@ -35,7 +36,7 @@ const fixtures={'/v1/auth/session':{user_id:owner,csrf_token:'fixture'},'/v1/me'
   '/v1/tasks':[{id:id(210),bot_id:bots[0].id,scope_id:prefix+'research',title:'读论文',status:'running'},
     {id:id(204),bot_id:bots[2].id,scope_id:prefix+'daily',title:'整理数据',status:'waiting',waiting_on:'user'}]}
 const origin='https://mantle.invalid'
-const files=new Map([['/','index.html'],...['boot.js','app.js','app.css','notices.js','desk.js','desk.css','chat-activity.js','desk-windows.js','chat-asks.js','chat-markdown.js','group-chat.js','group-chat.css'].map(f=>['/studio/'+f,f])])
+const files=new Map([['/','index.html'],...['boot.js','app.js','app.css','notices.js','desk.js','desk.css','chat-activity.js','marks.js','desk-windows.js','chat-asks.js','chat-markdown.js','group-chat.js','group-chat.css'].map(f=>['/studio/'+f,f])])
 const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true})
 try {
   const context=await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:1500,height:920},colorScheme:process.env.DARK?'dark':'light'})
@@ -52,6 +53,7 @@ try {
     if (files.has(path)) return route.fulfill({body:readFileSync(new URL('../dist/'+files.get(path),import.meta.url)),
       headers:path==='/'?{'content-security-policy':"script-src 'self'"}:{},
       contentType:path==='/'?'text/html; charset=utf-8':path.endsWith('.css')?'text/css':'application/javascript'})
+    if (path==='/v1/approvals') return route.fulfill({json:approvals})
     if (path in fixtures) return route.fulfill({json:fixtures[path]})
     if (path==='/v1/notifications') return route.fulfill({json:{items:rows,next_cursor:null,unread_count:rows.length}})
     if (path==='/v1/notifications/tasks') return route.fulfill({json:tasks})
@@ -87,18 +89,26 @@ try {
   assert.deepEqual(await Promise.all(bots.map(b=>side(b).evaluate(e=>['run','wait'].filter(c=>e.classList.contains(c)).join()))),['run','','wait'])
 
   await page.locator('#asst [data-act="atab"][data-t="pending"],#asst [data-act="openPending"]').first().click()
-  const list=page.locator('#asst .abody'), row=n=>list.locator(`.pdl [data-id="n:${id(n)}"]`)
+  const list=page.locator('#asst .abody'), row=n=>list.locator(`.item[data-id="n:${id(n)}"]`)
   await row(302).waitFor()
   if (process.env.SHOT) await page.screenshot({path:process.env.SHOT+'-list.png'})
   // The headline is the result; below it the task, the chat and the time.
   assert.equal(await row(302).locator('b').innerText(),'v3 复现出 26.4，比基线高 2.4')
-  assert.match(await row(302).locator('small').innerText(),/^复现 v3 <img src=x> · .+ · [\d:/]+$/)
+  assert.match(await row(302).locator('small').innerText(),/^复现 v3 <img src=x> · .+$/)
+  assert.match(await row(302).locator('time').innerText(),/^[\d:/]+$/)
   // Without details it still says it in the reader's language.
   assert.match(await row(303).innerText(),/有一个任务完成了/)
   assert.equal(await list.locator('img').count(),0)
   assert.doesNotMatch(await list.innerText(),/Task|Trigger|undefined|\*\*|##/)
   // What needs an answer comes first, with a button that leads there.
-  const card=text=>list.locator('.item.needs',{hasText:text})
+  const card=text=>list.locator('.needs .item',{hasText:text})
+  // A request for permission: the action is the headline, the command stands apart, and nothing is in the server's English.
+  assert.ok(await list.locator('.nlist').evaluateAll(all=>all.every(e=>e.scrollWidth<=e.clientWidth)))
+  const wants=card('执行命令')
+  await wants.waitFor()
+  assert.equal(await wants.locator('b').innerText(),'想在「gpu」的 /work 执行命令')
+  assert.equal(await wants.locator('code').innerText(),'python train.py --seed 1')
+  assert.match(await wants.innerText(),/研究伙伴\s*等你批准[\s\S]*任务：读论文\s*允许一次\s*拒绝/)
   assert.match(await card('整理数据').innerText(),/等你处理[\s\S]*要用哪份数据？[\s\S]*去处理[\s\S]*知道了/)
   const failed=await card('抓取论文').innerText()
   assert.match(failed,/没有完成[\s\S]*已归档的对话/); assert.doesNotMatch(failed,/看对话/)
@@ -120,7 +130,7 @@ try {
   await list.locator('[data-act=readAll]').click()
   await row(303).waitFor({state:'detached'})
   assert.deepEqual(reads.at(-1),[id(303)])
-  assert.equal(await list.locator('.item.needs').count(),2)
+  assert.equal(await list.locator('.needs .item').count(),3)
   assert.deepEqual(errors,[])
   console.log('notices ok')
 } finally { await browser.close() }

@@ -31,6 +31,7 @@ def invoke(relay: Mock, op: str, args: dict) -> dict:
 
 
 def test_only_the_live_duty_can_offer_and_call_previews(monkeypatch):
+    monkeypatch.setattr(local.browser, "usable", lambda: Path("/browser"))
     relay = Mock(spec=mcp._RelayClient)
     relay.call.return_value = TOOLS
     watch = mcp._Watch(initialized=True, ready=True)
@@ -42,7 +43,7 @@ def test_only_the_live_duty_can_offer_and_call_previews(monkeypatch):
     relay.call.return_value = True, json.dumps([GRAPH, {"name": local.SUBMIT}])
     preview = Mock()
     monkeypatch.setattr(local, "preview", preview)
-    for op in ("ids", "sheet", "check", "render", "submit"):
+    for op in ("ids", "sheet", "check", "render", "snapshot", "submit"):
         result = invoke(relay, op, {"spec": SPEC})
         assert result["isError"]
     preview.assert_not_called()
@@ -60,6 +61,90 @@ def test_revocation_during_preview_withholds_output(monkeypatch):
     assert result["isError"] and "sensitive" not in str(result)
     preview.assert_called_once()
     assert relay.call.call_args_list == [call(mcp.CATALOG, {}), call(mcp.CATALOG, {})]
+
+
+def test_pictures_need_a_browser_and_a_live_duty(monkeypatch):
+    relay = Mock(spec=mcp._RelayClient)
+    relay.call.return_value = TOOLS
+    monkeypatch.setattr(local.browser, "usable", lambda: None)
+    names = {t["name"] for t in json.loads(mcp.handle(relay, LIST))["result"]["tools"]}
+    assert local.SNAPSHOT not in names and local.PREFIX + "sheet" in names
+    assert invoke(relay, "snapshot", {"spec": SPEC})["isError"]
+    # A duty that ended while the browser was at work gets nothing.
+    monkeypatch.setattr(local.browser, "usable", lambda: Path("/browser"))
+    picture = Mock(return_value=b"secret-picture")
+    monkeypatch.setattr(local.browser, "picture", picture)
+    relay.call.side_effect = [TOOLS, (True, "[]")]
+    result = invoke(relay, "snapshot", {"spec": SPEC})
+    assert result["isError"] and [c["type"] for c in result["content"]] == ["text"]
+    relay.call.side_effect = None
+    shown = invoke(relay, "snapshot", {"spec": SPEC})
+    assert not shown["isError"] and [c["type"] for c in shown["content"]] == ["text", "image"]
+    program, svg, width, height = picture.call_args.args
+    assert program == Path("/browser") and svg.startswith("<svg ") and "乙" in svg
+    assert 0 < width < 1200 and 0 < height < 1200
+
+
+def test_a_browser_in_the_project_is_never_started(tmp_path, monkeypatch):
+    tool = tmp_path / "google-chrome"
+    tool.write_text("untrusted")
+    tool.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert local.browser.find() == tool
+    monkeypatch.chdir(tmp_path)
+    assert local.browser.find() is None
+    monkeypatch.setenv("PATH", ".")
+    assert local.browser.find() is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a shell script stands in for the browser")
+def test_the_browser_gets_no_network_scripts_secrets_or_profile(tmp_path, monkeypatch):
+    monkeypatch.setenv(mcp.TOKEN_ENV, "private")
+    log = tmp_path / "log"
+    tool = tmp_path / "browser"
+    tool.write_text(
+        f"""#!/bin/sh
+env > {log}; echo "$@" >> {log}
+for last; do :; done
+cat "${{last#file://}}" >> {log}
+for a; do case $a in --screenshot=*) printf '\\211PNG\\r\\n\\032\\n' > "${{a#*=}}";; esac; done
+sleep 30 &
+"""
+    )
+    tool.chmod(0o700)
+    assert local.browser.picture(tool, "<svg/>", 40, 30) == b"\x89PNG\r\n\x1a\n"
+    seen = log.read_text()
+    assert "private" not in seen and mcp.TOKEN_ENV not in seen
+    assert "MAP * ~NOTFOUND" in seen and "default-src 'none'" in seen
+    profile = seen.split("--user-data-dir=")[1].split()[0]
+    assert "mantle-look-" in profile and not Path(profile).parent.exists()
+    tool.write_text("#!/bin/sh\nexit 1\n")
+    with pytest.raises(OSError):
+        local.browser.picture(tool, "<svg/>", 40, 30)
+
+
+def test_own_animations_and_references_can_be_previewed_and_nothing_active():
+    def show(inner: str) -> str:
+        markup = f'<svg viewBox="0 0 40 40">{inner}</svg>'
+        part = {"id": "pic", "type": "svg", "markup": markup}
+        spec = {"components": [part], "steps": [{"say": "甲"}]}
+        return local.preview(local.PREFIX + "render", {"spec": spec})
+
+    blink = '<animate attributeName="opacity" values="0;1" dur="1s" repeatCount="indefinite"/>'
+    assert "<animate " in show(f'<circle id="dot" r="4">{blink}</circle><use href="#dot" x="9"/>')
+    for bad in (
+        '<use href="https://private/#a"/>',
+        '<use href="//private#a"/>',
+        '<path href="#a"/>',
+        '<circle r="4"><animate attributeName="href" values="#a"/></circle>',
+        '<circle r="4"><animate attributeName="onclick" values="a"/></circle>',
+        '<circle r="4"><animate attributeName="fill" values="url(//private)"/></circle>',
+        '<set attributeName="x" to="1"/>',
+        "<script>1</script>",
+    ):
+        with pytest.raises((ValueError, subprocess.SubprocessError)):
+            show(bad)
 
 
 def test_missing_node_does_not_remove_gateway_tools(monkeypatch):

@@ -29,6 +29,9 @@ function ensurePractice() {
 }
 function practiceTitle(c) {
   ensurePractice();
+  return spaceName(c)+`<button class="iconbtn sm" data-act="spMore" data-space="${esc(c.id)}" aria-haspopup="menu" aria-expanded="false" aria-label="${esc(c.title)}：更多操作" title="更多操作">⋯</button>`;
+}
+function spaceName(c) {
   const list=Object.values(COURSES).filter(x=>x._real);
   return list.length<2?'<b class="km2t">'+esc(c.title)+'</b>':
     '<select class="chip laysel" data-act="lcSelect" aria-label="切换学习空间">'+list.map(x=>

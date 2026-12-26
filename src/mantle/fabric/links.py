@@ -243,6 +243,9 @@ class _Session:
     calls: set["asyncio.Task[None]"] = field(default_factory=set)
 
 
+_NOT_WORK = ("relay.probe", "system.status", "client.status", "client.sdk", "background.wait")
+
+
 class DeviceLinks:
     def __init__(
         self, authority: DeviceAuthority, clock: Clock, ids: IdSource, *, heartbeat_s: int = 25
@@ -386,7 +389,7 @@ class DeviceLinks:
                 if self.on_call is None or INVOKE_FEATURE not in features:
                     features = features.difference({CALL_FEATURE})
                 if CALL_FEATURE not in features or "acp" not in features:
-                    features = features.difference({BRIEF_FEATURE, "duty.v1"})
+                    features = features.difference({BRIEF_FEATURE, "duty.v1", "duty.web.v1"})
                 session = _Session(wire, store, link, identity, features=features)
                 previous = self._active.get(device_id)
                 self._active[device_id] = session
@@ -404,6 +407,7 @@ class DeviceLinks:
                                 INVOKE_FEATURE,
                                 CALL_FEATURE,
                                 "duty.v1",
+                                "duty.web.v1",
                                 BRIEF_FEATURE,
                                 "files.v2",
                                 "files.links.v1",
@@ -706,6 +710,8 @@ class DeviceLinks:
             or self._active.get(device_id) is not session
         ):
             raise DeviceUnavailable("The device cannot copy directly")
+        if op.startswith("background.") and "background.v1" not in session.features:
+            raise DeviceUnavailable("The device client cannot keep commands running")
         if op == "system.status" and "system.status.v1" not in session.features:
             raise DeviceUnavailable("The device client cannot report its status")
         if op == "agent.quota" and "agent.quota.v1" not in session.features:
@@ -744,7 +750,7 @@ class DeviceLinks:
             run_id,
             lease_epoch if op == "agent.run" else None,
         )
-        if op not in ("relay.probe", "system.status", "client.status", "client.sdk"):
+        if op not in _NOT_WORK:
             session.last_work = self._clock.now()
         frame_id = -1
 

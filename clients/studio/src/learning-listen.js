@@ -64,6 +64,7 @@ function sectionLines(r,k) {
   r.sections[k].blocks.forEach((b,j)=>{
     const at='[data-eblock="'+k+':'+j+'"]';
     if (b.t==='p') b.s.forEach((s,n)=>lines.push({text:s.text,on:'[data-msentence="'+[k,j,n].join(':')+'"]'}));
+    else if (b.t==='step') lines.push({text:b.text+'。',on:at});
     else if (b.t==='list') lines.push({text:b.items.join('。'),on:at});
     else if (b.t==='flow') lines.push({text:b.title+'。'+b.steps.map(x=>x.join('，')).join('。'),on:at});
     else if (['sum','note','ans30'].includes(b.t))

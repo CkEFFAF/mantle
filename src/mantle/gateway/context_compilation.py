@@ -32,13 +32,14 @@ from .learning_context import learning_known
 from .research_context import ResearchSources, research_pieces
 
 _RECENT_MESSAGES = 32
-CONTEXT_OUTPUT_TOKENS = 1024
 
 
 def bot_instructions(bot: Bot, role_instructions: str) -> str:
     rules = (
         "Use tools to read and write the user's records and memory. Ask the user with "
-        "ask_user when you need a decision."
+        "ask_user when you need a decision. Call several tools in one answer when none of them "
+        "needs another's result. Before you hand work in, compare it with every point the user "
+        "asked for; do not leave one out without asking first."
     )
     return "\n\n".join(
         part

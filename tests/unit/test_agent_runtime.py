@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,11 +14,20 @@ from pydantic import JsonValue
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import origin
-from mantle.runtime.agent import AgentRuntime, Limits, RunEvent, RunHandle
+from mantle.runtime import agent as agent_module
+from mantle.runtime.agent import AgentRuntime, Limits, RunEvent, RunHandle, RunPrompt
 from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.external import ExternalRuntime
 from mantle.runtime.fakes import ScriptedModel
-from mantle.runtime.model import CallRef, ModelReply
+from mantle.runtime.model import (
+    CallRef,
+    Message,
+    ModelCall,
+    ModelPiece,
+    ModelReply,
+    ModelUnavailable,
+    ToolDef,
+)
 from mantle.runtime.permissions import PermissionEngine
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tool_permissions import ToolPermissions
@@ -33,6 +42,8 @@ from mantle.substrate.protocol import Owner
 from mantle.substrate.records_fakes import InMemoryRecordStore
 from mantle.substrate.records_protocol import RecordDraft
 from mantle.substrate.refs_fakes import InMemoryRefStore
+from mantle.substrate.run_limits_fakes import InMemoryRunLimitStore
+from mantle.substrate.run_limits_protocol import RunLimits
 from mantle.substrate.scopes_fakes import InMemoryScopeStore
 from mantle.substrate.scopes_protocol import Scope
 from mantle.substrate.tasks_fakes import InMemoryTaskStore
@@ -333,13 +344,36 @@ async def test_cancel_and_limits_and_model_failure() -> None:
             cancelled.runtime.cancel(cancelled.handle.run.id)
     assert await _status(cancelled) == ("cancelled", "cancelled")
     task = await cancelled.tasks.get(ALICE, cancelled.handle.task.id)
-    assert task is not None and task.progress == {"percent": 50}
+    # What the bot said is kept beside the loop's own keys, which change every turn.
+    assert task is not None and task.progress == {
+        "stage": "generating",
+        "turn": 0,
+        "report": {"percent": 50, "at": START.isoformat()},
+    }
 
     loop = ("memory.recall", {"query": "x"})
     limited = await _world([_reply("", loop), _reply("", loop)], limits=Limits(max_turns=2))
     events = await _run(limited)
     assert events[-1].data["code"] == "turn_limit"
     assert await _status(limited) == ("failed", "failed")
+
+    # The last step is for telling the user, so long work does not end without a word.
+    long = await _world(
+        [_reply("", loop), _reply("Two done, one left.")], limits=Limits(max_turns=2)
+    )
+    events = await _run(long)
+    assert "last step" not in str(long.model.calls[0].messages)
+    assert "last step" in long.model.calls[1].messages[-1].content
+    assert await _status(long) == ("done", "done")
+    assert any(event.text == "Two done, one left." for event in events)
+
+    # What the owner chose in Settings is read when the run starts.
+    chosen = InMemoryRunLimitStore()
+    await chosen.save(ALICE, RunLimits(steps=10), START)
+    short = await _world([_reply("", loop)] * 10)
+    short.runtime._run_limits = chosen
+    events = await _run(short)
+    assert events[-1].data["code"] == "turn_limit" and len(short.model.calls) == 10
 
     broken = await _world([None])
     events = await _run(broken)
@@ -363,7 +397,9 @@ def test_argument_checks_cover_the_supported_schema() -> None:
     assert check_arguments(schema, {"n": True}) == "arguments.n must be integer"
     assert check_arguments(schema, {"n": 9}) == "arguments.n is above 3"
     assert check_arguments(schema, {"n": 1, "x": 1}) == "arguments has unknown field x"
-    assert check_arguments(schema, {"n": 1, "tags": ["abcd"]}) == "arguments.tags[0] is too long"
+    assert check_arguments(schema, {"n": 1, "tags": ["abcd"]}) == (
+        "arguments.tags[0] is too long: at most 3 characters"
+    )
     assert check_arguments(schema, {"n": 1, "tags": ["a", "b", "c"]}) == (
         "arguments.tags has too many items"
     )
@@ -488,3 +524,143 @@ async def test_unscoped_retrieval_checks_all_project_rules(
     events = await _run(world)
     assert any("bot policy does not allow" in event.text for event in events)
     assert not await world.access.approvals(ALICE)
+
+
+def _cut(content: str, *calls: tuple[str, Mapping[str, JsonValue]]) -> ModelReply:
+    return replace(_reply(content, *calls), cut_short=True)
+
+
+def _with_room(world: World) -> None:
+    async def prepare(handle: RunHandle, query: str, tools: tuple[ToolDef, ...]) -> RunPrompt:
+        return RunPrompt((Message("user", query),), max_output_tokens=100, most_output_tokens=300)
+
+    world.runtime._prepare_prompt = prepare
+
+
+async def test_an_answer_cut_by_the_output_limit_goes_on_in_the_same_message() -> None:
+    world = await _world([_cut("First cla"), _cut("rify two "), _reply("things.")])
+    _with_room(world)
+    events = await _run(world)
+    (said,) = [event for event in events if event.kind == "message"]
+    assert said.text == "First clarify two things." and said.data["final"] is True
+    assert await _status(world) == ("done", "done")
+    (run,) = await world.tasks.runs(ALICE, world.handle.task.id)
+    assert run.summary == said.text
+    assert [call.max_output_tokens for call in world.model.calls] == [100, 300, 300]
+    shown, go_on = world.model.calls[1].messages[-2:]
+    assert (shown.role, go_on.role) == ("assistant", "user")
+    assert "First cla" in shown.content and "cut off" in go_on.content
+
+
+async def test_thinking_that_used_all_the_room_is_asked_for_the_answer() -> None:
+    world = await _world([_cut(""), _reply("Short answer.")])
+    _with_room(world)
+    events = await _run(world)
+    assert [e.text for e in events if e.kind == "message"] == ["Short answer."]
+    again = world.model.calls[1]
+    assert again.max_output_tokens == 300
+    assert [m.role for m in again.messages] == ["user", "user"]
+
+
+class _Flaky(ScriptedModel):
+    """A string in the script is what gets out before the provider breaks off."""
+
+    def __init__(self, script: list[ModelReply | str]) -> None:
+        super().__init__([item for item in script if isinstance(item, ModelReply)])
+        self._script = list(script)
+        self.asked: list[ModelCall] = []
+
+    async def stream(self, ctx: TenantContext, call: ModelCall) -> AsyncIterator[ModelPiece]:
+        self.asked.append(call)
+        item = self._script.pop(0)
+        if isinstance(item, str):
+            if item:
+                yield ModelPiece("token", item)
+            raise ModelUnavailable(transient=True)
+        async for piece in super().stream(ctx, call):
+            yield piece
+
+
+async def _flaky(
+    monkeypatch: pytest.MonkeyPatch, script: list[ModelReply | str], pause: float = 0.0
+) -> tuple[World, _Flaky]:
+    monkeypatch.setattr(agent_module, "RETRY_AFTER_S", (pause,) * 4)
+    world, model = await _world([]), _Flaky(script)
+    world.runtime._model = model
+    return world, model
+
+
+async def test_a_passing_provider_failure_does_not_end_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    look = ("memory.recall", {"query": "x"})
+    # Each success starts the count again: five failures in all, never more than four in a row.
+    world, model = await _flaky(
+        monkeypatch, ["", "", "", _reply("", look), "", "", _reply("Finished.")]
+    )
+    events = await _run(world)
+    assert not [event for event in events if event.kind == "error"]
+    assert [event.text for event in events if event.kind == "tool_call"] == ["memory.recall"]
+    assert [e.text for e in events if e.kind == "message" and e.text] == ["Finished."]
+    assert await _status(world) == ("done", "done")
+    assert model.asked[0].messages == model.asked[1].messages
+
+
+async def test_an_answer_broken_off_midway_goes_on_in_the_same_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world, model = await _flaky(monkeypatch, ["First cla", _reply("rify things.")])
+    events = await _run(world)
+    assert [e.text for e in events if e.kind == "message"] == ["First clarify things."]
+    shown, go_on = model.asked[1].messages[-2:]
+    assert (shown.role, shown.content, go_on.role) == ("assistant", "First cla", "user")
+    assert "connection broke" in go_on.content
+
+
+async def test_a_provider_that_stays_down_ends_the_run_with_its_own_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world, model = await _flaky(monkeypatch, [""] * 5)
+    events = await _run(world)
+    assert events[-1].text == "The model service is not answering"
+    assert events[-1].data["code"] == "model_unavailable"
+    assert len(model.asked) == 5 and await _status(world) == ("failed", "failed")
+
+
+async def test_the_owner_ends_the_pause_before_a_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    world, model = await _flaky(monkeypatch, ["", _reply("Yes.")], pause=60.0)
+    listens = 0
+
+    async def spoke(tasks: object, ctx: TenantContext, run_id: UUID) -> None:
+        nonlocal listens
+        listens += 1
+        if listens != 2:  # The first and last listen beside an answer, the second in the pause.
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(agent_module, "owner_spoke", spoke)
+    async with asyncio.timeout(10):
+        await _run(world)
+    assert len(model.asked) == 2 and await _status(world) == ("done", "done")
+
+
+async def test_an_answer_that_never_ends_says_it_is_unfinished() -> None:
+    world = await _world([_cut("more ")] * 5)
+    events = await _run(world)
+    (said,) = [event for event in events if event.kind == "message"]
+    assert said.text.startswith("more " * 5) and "继续" in said.text
+    assert await _status(world) == ("done", "done")
+
+
+async def test_only_thinking_and_never_an_answer_is_a_failure() -> None:
+    world = await _world([_cut("")] * 5)
+    events = await _run(world)
+    assert events[-1].kind == "error" and not [e for e in events if e.kind == "message"]
+    assert (await _status(world))[1] == "failed"
+
+
+async def test_a_cut_reply_with_tool_calls_still_runs_them() -> None:
+    call = ("records.query", {"type": "note"})
+    world = await _world([_cut("Look"), _cut("ing.", call), _reply("Nothing there.")])
+    events = await _run(world)
+    assert [e.text for e in events if e.kind == "message"] == ["Looking.", "Nothing there."]
+    assert [e.kind for e in events].count("tool_call") == 1

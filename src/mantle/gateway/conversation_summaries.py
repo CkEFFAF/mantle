@@ -24,6 +24,7 @@ from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import TrustLevel
+from mantle.models.gateway import CHOSEN_SECONDS
 from mantle.ops.jobs import JobRescheduled, Worker
 from mantle.runtime.model import LocalModelUnavailable, Message, ModelCall, ModelUnavailable
 from mantle.substrate.conversations import PostgresConversationStore, PostgresSummaryDiscovery
@@ -58,11 +59,7 @@ def _worker(app: FastAPI, database: Database, queue: PostgresJobQueue) -> Worker
     ids: IdSource = app.state.conversation_ids
     store = PostgresConversationStore(database, PostgresEventLog(database, clock))
     model = RouterCaller(process_router(app, database))
-    worker = (
-        Worker(queue, clock, execution_seconds=135)
-        if app.state.local_background_models
-        else (Worker(queue, clock))
-    )
+    worker = Worker(queue, clock, execution_seconds=CHOSEN_SECONDS)
 
     async def summarize(
         ctx: TenantContext, scope_id: str, transcript: str, *, conversation_id: UUID

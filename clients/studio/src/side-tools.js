@@ -33,7 +33,7 @@ export function mountSide(host) {
     return `<li><button class="sdr" data-side="device" data-id="${d.id}" aria-expanded="${is}" title="${esc(d.name)} · ${STATE[d.health]}"><i class="sdi dvh${d.health === 'offline' ? ' off' : ''}" style="--h:${LIVE.hue(d.id)}">${ic('monitor', 12)}<i class="sdot ${d.health}"></i></i><span class="sdn">${esc(d.name)}</span>${right}</button>${is ? detail(d) : ''}</li>`;
   }
   function deviceHtml() {
-    const on = items?.filter(d => d.health !== 'offline').length, active = S.tasks.length;
+    const on = items?.filter(d => d.health !== 'offline').length, active = S.tasks.filter(k => !k.you).length;
     const list = !items ? `<p class="sdnote">${failed ? '设备状态没有读到，稍后自动重试' : '正在读取设备…'}</p>`
       : items.length ? `<ul class="sdl">${items.map(deviceRow).join('')}</ul>`
         : `<button class="sdr" data-act="mOpen" data-s="account">${ic('plus', 14)}<span class="sdn">连接电脑或服务器</span></button>`;
@@ -170,8 +170,13 @@ export function mountSide(host) {
     box.id = 'sidemenu'; box.className = 'sdmenu'; box.setAttribute('role', 'menu'); box.setAttribute('aria-label', button.getAttribute('aria-label') || '操作');
     box.innerHTML = acts.map((a, i) => `<button role="menuitem" data-i="${i}"${a.off ? ' disabled' : ''}>${ic(a.icon, 15)}${a.name}</button>`).join('');
     document.body.appendChild(box);
-    box.style.left = Math.min(at.left, innerWidth - box.offsetWidth - 8) + 'px';
-    box.style.top = Math.max(8, Math.min(at.bottom + 4, innerHeight - box.offsetHeight - 8)) + 'px';
+    const place = () => {
+      box.style.left = Math.max(8, Math.min(at.left, innerWidth - box.offsetWidth - 8)) + 'px';
+      box.style.top = Math.max(8, Math.min(at.bottom + 4, innerHeight - box.offsetHeight - 8)) + 'px';
+    };
+    place();
+    // The first menu can come before its own styles, when its size is not known yet.
+    if (getComputedStyle(box).position !== 'fixed') document.querySelector('link[href*="/side-tools.css"]')?.addEventListener('load', place, { once: true });
     if (had) button.setAttribute('aria-expanded', 'true');
     const close = () => { box.remove(); if (had) button.setAttribute('aria-expanded', 'false'); removeEventListener('pointerdown', away, true) };
     const away = event => { if (!box.contains(event.target)) close() };
@@ -311,5 +316,5 @@ export function mountSide(host) {
   }
   void import('/studio/right-click.js?v=__RIGHT_TAG__').then(m => m.rightClick({ ...host, drop, rowActs, devices: () => items || [], settings, until }), () => {});
   paintDevices(); void readDevices();
-  return { act, slash, palette, devices: () => { paintDevices(); if (!FOLD.dev) void readDevices() } };
+  return { act, slash, palette, drop, devices: () => { paintDevices(); if (!FOLD.dev) void readDevices() } };
 }

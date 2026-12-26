@@ -36,7 +36,7 @@ from mantle.substrate.research_records import PostgresExpRecordStore
 from mantle.substrate.research_records_protocol import ExpRecordConflict, InvalidExpRecord
 
 from ..authentication import CurrentPrincipal, RecentPrincipal, identity_database, require_grant
-from .research import authorize_research_project, check_scope_owner
+from .research import authorize_research_project, check_scope_owner, keep_brief
 from .research_boards import build_boards
 
 
@@ -214,6 +214,7 @@ async def derive(
     service: Service,
 ) -> dict[str, Any]:
     """Derive a variant that inherits its parent's config and stores only what changes."""
+    keep_brief(principal, body)
     try:
         ctx = principal.tenant()
         idea = await service.archive.store.get_idea(ctx, body.idea_id)
