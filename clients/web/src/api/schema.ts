@@ -2650,6 +2650,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/devices/{device_id}/files/folder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Device Folder Make
+         * @description One empty folder inside a folder that exists. Nothing on the device is replaced.
+         */
+        post: operations["device_folder_make_v1_devices__device_id__files_folder_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/devices/{device_id}/files/search": {
         parameters: {
             query?: never;
@@ -7500,7 +7520,8 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        /** Delete Claim */
+        delete: operations["delete_claim_v1_research_claims__claim_id__delete"];
         options?: never;
         head?: never;
         /** Check Claim */
@@ -7658,7 +7679,11 @@ export interface paths {
         get: operations["get_finding_v1_research_findings__finding_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Finding
+         * @description With every link to it. Only you can do this, not a bot.
+         */
+        delete: operations["delete_finding_v1_research_findings__finding_id__delete"];
         options?: never;
         head?: never;
         /** Update Finding */
@@ -7728,7 +7753,11 @@ export interface paths {
         get: operations["get_idea_v1_research_ideas__idea_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Idea
+         * @description With its variants and notes. The runs stay. Only you can do this, not a bot.
+         */
+        delete: operations["delete_idea_v1_research_ideas__idea_id__delete"];
         options?: never;
         head?: never;
         /** Update Idea */
@@ -8871,7 +8900,11 @@ export interface paths {
         get: operations["get_variant_v1_research_variants__variant_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Variant
+         * @description Its runs stay without a record. Variants derived from it stay too.
+         */
+        delete: operations["delete_variant_v1_research_variants__variant_id__delete"];
         options?: never;
         head?: never;
         /** Update Variant */
@@ -12320,6 +12353,8 @@ export interface components {
              */
             bot_id: string;
             report?: components["schemas"]["mantle__gateway__routes__tasks__ProgressReply"] | null;
+            /** Resumed At */
+            resumed_at?: string | null;
             /** Run Id */
             run_id: string | null;
             /** Started At */
@@ -13802,6 +13837,22 @@ export interface components {
             trust: "untrusted";
             /** Version */
             version: string;
+        };
+        /** DeviceFolderBody */
+        DeviceFolderBody: {
+            /**
+             * Confirm
+             * @description The person asked for this folder
+             * @default false
+             */
+            confirm: boolean;
+            /** Path */
+            path: string;
+        };
+        /** DeviceFolderMade */
+        DeviceFolderMade: {
+            /** Path */
+            path: string;
         };
         /** DeviceInventoryReply */
         DeviceInventoryReply: {
@@ -15933,6 +15984,7 @@ export interface components {
             folder: string;
             /** Max Bytes */
             max_bytes: number;
+            role?: components["schemas"]["HostRole"] | null;
         };
         /** HostReply */
         HostReply: {
@@ -15951,9 +16003,12 @@ export interface components {
             max_bytes: number;
             /** Online */
             online: boolean;
+            role: components["schemas"]["HostRole"];
             /** Used Bytes */
             used_bytes: number;
         };
+        /** @enum {string} */
+        HostRole: "main" | "backup";
         /** HostSummary */
         HostSummary: {
             /** Allowed */
@@ -23504,8 +23559,19 @@ export interface components {
             due_at: string | null;
             /** Ended At */
             ended_at: string | null;
+            /** Epoch */
+            epoch?: number | null;
+            /** Epochs */
+            epochs?: number | null;
             /** Exit Code */
             exit_code: number | null;
+            /** Gpu Name */
+            gpu_name?: string | null;
+            /**
+             * Gpus
+             * @default []
+             */
+            gpus: number[];
             /**
              * Id
              * Format: uuid
@@ -23514,6 +23580,8 @@ export interface components {
             /** Label */
             label: string;
             report?: components["schemas"]["mantle__gateway__routes__tasks__ProgressReply"] | null;
+            /** Run Id */
+            run_id?: string | null;
             /**
              * Started At
              * Format: date-time
@@ -23526,6 +23594,8 @@ export interface components {
              * Format: uuid
              */
             task_id: string;
+            /** Variant Id */
+            variant_id?: string | null;
             /** Waking */
             waking: boolean;
         };
@@ -24107,11 +24177,8 @@ export interface components {
             instruction: string;
             /** Previous Id */
             previous_id?: string | null;
-            /**
-             * Space Id
-             * Format: uuid
-             */
-            space_id: string;
+            /** Space Id */
+            space_id?: string | null;
             /** Topic */
             topic: string;
         };
@@ -24952,6 +25019,8 @@ export interface components {
             source: "chosen" | "device" | "hosted" | "none";
             /** Waiting */
             waiting?: number | null;
+            /** Waiting Memories */
+            waiting_memories?: number | null;
         };
         /**
          * ProgressReply
@@ -25163,6 +25232,8 @@ export interface components {
             /** Scope Id */
             scope_id: string;
             status: components["schemas"]["CandidateStatus"];
+            /** Target */
+            target: string;
             /** Tool */
             tool: string;
             /** Version */
@@ -25195,6 +25266,8 @@ export interface components {
             /** Scope Id */
             scope_id: string;
             status: components["schemas"]["CandidateStatus"];
+            /** Target */
+            target: string;
             /** Tool */
             tool: string;
             /** Version */
@@ -38721,6 +38794,131 @@ export interface operations {
                 };
                 content: {
                     "application/octet-stream": string;
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Insufficient grant, CSRF or confirmation */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device or file unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device version or file conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Write exceeds 4 MiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Offset past end */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device transfer limit */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Malformed device reply */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device offline */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    device_folder_make_v1_devices__device_id__files_folder_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceFolderBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceFolderMade"];
                 };
             };
             /** @description Authentication required */
@@ -64390,6 +64588,73 @@ export interface operations {
             };
         };
     };
+    delete_claim_v1_research_claims__claim_id__delete: {
+        parameters: {
+            query: {
+                version: number;
+            };
+            header?: never;
+            path: {
+                claim_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden or step-up required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Changed, exists or wrong state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     check_claim_v1_research_claims__claim_id__patch: {
         parameters: {
             query?: never;
@@ -65295,6 +65560,73 @@ export interface operations {
             };
         };
     };
+    delete_finding_v1_research_findings__finding_id__delete: {
+        parameters: {
+            query: {
+                version: number;
+            };
+            header?: never;
+            path: {
+                finding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden or step-up required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Changed, exists or wrong state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     update_finding_v1_research_findings__finding_id__patch: {
         parameters: {
             query?: never;
@@ -65663,6 +65995,73 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["IdeaDetail"];
                 };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The item changed since it was read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_idea_v1_research_ideas__idea_id__delete: {
+        parameters: {
+            query: {
+                version: number;
+            };
+            header?: never;
+            path: {
+                idea_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Authentication required */
             401: {
@@ -70593,6 +70992,73 @@ export interface operations {
             };
         };
     };
+    delete_variant_v1_research_variants__variant_id__delete: {
+        parameters: {
+            query: {
+                version: number;
+            };
+            header?: never;
+            path: {
+                variant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The item changed since it was read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     update_variant_v1_research_variants__variant_id__patch: {
         parameters: {
             query?: never;
@@ -73888,6 +74354,9 @@ export interface operations {
                 status?: components["schemas"]["TaskStatus"] | null;
                 scope?: string | null;
                 conversation?: string | null;
+                active_only?: boolean;
+                /** @description Last task's created_at and id joined by _ */
+                cursor?: string | null;
                 limit?: number;
             };
             header?: never;
