@@ -1,0 +1,4 @@
+# Historical test fixture: deliberate dummy input rejected by device note filtering.
+426e18adc0da991b529bb5c1a7f231876dea3725:tests/unit/test_device_notes.py:generic-api-key:169
+# Test helper default references an ephemeral Ed25519 key generated at runtime.
+226879f3a643f4679f3270cab152e943314fd468:device/tests/test_update.py:generic-api-key:45
