@@ -133,10 +133,17 @@ _END_RUN = f"""
 _BOT = "SELECT max_concurrent_runs, status FROM public.bots WHERE id = $1 FOR UPDATE"
 _USER_LOCK = "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1::text, 7))"
 _BOT_ACTIVE = """
-    SELECT pg_catalog.count(*) FROM public.runs
-    WHERE bot_id = $1 AND status IN ('running', 'waiting')
+    SELECT pg_catalog.count(*) FROM public.runs AS r JOIN public.tasks AS t
+      ON (t.id, t.owner_id) = (r.task_id, r.owner_id)
+    WHERE r.bot_id = $1 AND r.status IN ('running', 'waiting')
+      AND (r.status = 'running' OR t.waiting_on IS DISTINCT FROM 'user')
 """
-_USER_ACTIVE = "SELECT pg_catalog.count(*) FROM public.runs WHERE status IN ('running', 'waiting')"
+_USER_ACTIVE = """
+    SELECT pg_catalog.count(*) FROM public.runs AS r JOIN public.tasks AS t
+      ON (t.id, t.owner_id) = (r.task_id, r.owner_id)
+    WHERE r.status IN ('running', 'waiting')
+      AND (r.status = 'running' OR t.waiting_on IS DISTINCT FROM 'user')
+"""
 _NEXT = f"""
     SELECT {_TASK} FROM public.tasks
     WHERE bot_id = $1 AND status = 'queued' AND kind = 'regular'

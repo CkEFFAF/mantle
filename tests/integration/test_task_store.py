@@ -190,6 +190,39 @@ async def test_concurrency_limits_queue_extra_tasks_by_priority(world: World) ->
     assert await capped.fill(ALICE, other) == []  # The user already has two running.
 
 
+async def test_a_question_to_the_owner_leaves_its_place_to_the_next_task(world: World) -> None:
+    bot = await world.bot(ALICE, "asking", limit=1)
+    asked = await world.task(ALICE, bot, "Asked")
+    following = await world.task(ALICE, bot, "Next")
+    last = await world.task(ALICE, bot, "Last")
+    service = TaskService(world.tasks, world.clock, world.id, user_limit=1)
+    (run,) = await service.fill(ALICE, bot)
+    now = world.clock.now()
+    # What waits for anything else comes back by itself and keeps its place.
+    await world.tasks.transition(
+        ALICE, asked, Transition("waiting", "device", "Offline"), None, now
+    )
+    assert await service.fill(ALICE, bot) == []
+    # The supervisor asks the database which bots have a place left.
+    found = world.tasks if isinstance(world.tasks, PostgresTaskStore) else None
+    assert found is None or (ALICE.user_id, bot) not in await found.queued_bots(1)
+    await world.tasks.transition(ALICE, asked, Transition("running"), None, now)
+    await world.tasks.transition(
+        ALICE, asked, Transition("waiting", "user", "Which one?"), None, now
+    )
+    assert found is None or (ALICE.user_id, bot) in await found.queued_bots(1)
+    (second,) = await service.fill(ALICE, bot)
+    assert second.task_id == following
+    assert await service.fill(ALICE, bot) == []
+    # An answer lets it go on at once, although the next one is still at work.
+    await world.tasks.transition(ALICE, asked, Transition("running"), None, now)
+    resumed = await world.tasks.get_run(ALICE, run.id)
+    assert resumed is not None and resumed.status == "running"
+    await service.cancel(ALICE, following)
+    waiting = await world.tasks.get(ALICE, last)
+    assert waiting is not None and waiting.status == "queued"
+
+
 async def test_state_machine_moves_task_and_run_together(world: World) -> None:
     bot = await world.bot(ALICE, "worker")
     task_id = await world.task(ALICE, bot, "Long job")

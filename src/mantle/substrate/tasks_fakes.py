@@ -295,7 +295,12 @@ class InMemoryTaskStore:
         bot = self._bots(ctx, bot_id)
         if bot is None or bot[1] != "active":
             return None
-        active = [r for r in self._own_runs(ctx) if r.status in ACTIVE_RUN]
+        active = [
+            r
+            for r in self._own_runs(ctx)
+            if r.status == "running"
+            or (r.status == "waiting" and self._tasks[r.task_id][1].waiting_on != "user")
+        ]
         if sum(r.bot_id == bot_id for r in active) >= bot[0] or len(active) >= user_limit:
             return None
         queued = [
