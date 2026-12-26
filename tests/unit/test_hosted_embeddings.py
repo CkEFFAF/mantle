@@ -86,7 +86,8 @@ async def test_nightly_backfill_uses_only_the_owners_eligible_account() -> None:
         patch.object(worker, "maintain", new_callable=AsyncMock) as maintain,
     ):
         runner = worker.night_worker(MagicMock(), Settings(embedding_model=QWEN), world.clock)
-        assert await runner.run_once() == 2
+        processed = await runner.run_once()
+        assert processed == 2
     assert {call.args[1].user_id: call.args[-1] for call in maintain.await_args_list} == {
         ALICE.user_id: QWEN,
         BOB.user_id: None,

@@ -366,11 +366,14 @@ async def test_a_space_opened_for_a_plan_goes_with_it_and_one_in_use_stays(web: 
     assert created.status_code == 201
     assert await titles() == {"数据库", "WAL 为什么快", "索引"}
     for key in (elsewhere, first, created.json()["id"]):
-        assert (await owner.delete(f"{BASE}/{key}", headers=mine)).status_code == 204
-        assert (await owner.delete(f"{BASE}/{key}", headers=mine)).status_code == 204
+        dropped = await owner.delete(f"{BASE}/{key}", headers=mine)
+        assert dropped.status_code == 204
+        repeated = await owner.delete(f"{BASE}/{key}", headers=mine)
+        assert repeated.status_code == 204
     # The matching title belongs to a user-created space.
     assert await titles() == {"数据库", "WAL 为什么快"}
-    assert (await owner.delete(f"/v1/learning/spaces/{own}", headers=mine)).status_code == 204
+    removed = await owner.delete(f"/v1/learning/spaces/{own}", headers=mine)
+    assert removed.status_code == 204
     assert await titles() == {"数据库"}
 
     # A plan has nowhere to go once its space is deleted.
