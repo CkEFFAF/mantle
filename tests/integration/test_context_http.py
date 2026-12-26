@@ -27,6 +27,7 @@ from mantle.core.trust import TrustLevel, origin
 from mantle.gateway.app import create_app
 from mantle.gateway.context_recall import ContextRecall
 from mantle.gateway.model_router import RouterCaller
+from mantle.runtime.long_results import LongResults
 from mantle.runtime.model import CallRef, LocalModelUnavailable, ModelCall, ModelPiece, ModelReply
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.bots import PostgresBotStore
@@ -275,6 +276,14 @@ async def test_preview_and_native_task_share_the_context_boundary(
                 return await refresh(self, tenant, boundary, selection)
 
             monkeypatch.setattr(ContextRecall, "refresh", withdraw_before_use)
+            forgotten: set[str] = set()
+            withdraw = LongResults.withdraw
+
+            def forget(self: LongResults, live: set[str], given: list[str]) -> None:
+                forgotten.update(set(given) - live)
+                withdraw(self, live, given)
+
+            monkeypatch.setattr(LongResults, "withdraw", forget)
             task = await owner.post(
                 "/v1/tasks",
                 json={"bot_id": str(BOT_ID), "title": "Nebula"},
@@ -346,6 +355,8 @@ async def test_preview_and_native_task_share_the_context_boundary(
                     "material scheduled for withdrawal" not in entry.content
                     for entry in after_archive.messages
                 )
+                # Nor can the run read on in a copy of it.
+                assert forgotten == ({f"memory:{WITHDRAWN}"} if m5 else set())
                 while True:
                     async with group_db.tenant_transaction(ctx) as conn:
                         run = await conn.fetchrow(

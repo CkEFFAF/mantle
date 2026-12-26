@@ -1,5 +1,6 @@
 """Stateless background model adapter and per-run material selection."""
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import replace
 from uuid import UUID
@@ -7,6 +8,7 @@ from uuid import UUID
 from mantle.context.protocol import CompileRequest
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
+from mantle.runtime.long_results import RAW_BYTES, LongResults, marked
 from mantle.runtime.model import Message, ModelCall, ModelCaller, ModelUnavailable
 from mantle.runtime.permissions import ActionRequest, evaluate
 from mantle.substrate.bots_protocol import Bot
@@ -69,33 +71,57 @@ async def isolate_selected(
     request: CompileRequest,
     selected: set[UUID],
     query_sources: tuple[str, ...] = (),
+    long: LongResults | None = None,
+    most: int = RAW_BYTES,
 ) -> tuple[CompileRequest, dict[UUID, ContextPiece]]:
-    """Only send material that the compiler selected within the bot's knowledge boundary."""
+    """Only send material that the compiler selected within the bot's knowledge boundary.
+
+    With ``long``, long text from the user's own chats and records is given as it was written, its
+    beginning and end first (0011 §4.8). What came from the web, mail or a connector is read in
+    isolation, several at a time.
+    """
+    slots = asyncio.Semaphore(4)
+
+    async def outside(text: str, refs: tuple[str, ...]) -> str:
+        if long is not None and not marked(refs):
+            text = long.give(text, refs, most)
+        async with slots:
+            return await reader.read(ctx, text, refs, question)
+
     originals: dict[UUID, ContextPiece] = {}
     question = request.query if request.query_trust == "trusted" else "Extract relevant facts."
 
     async def pieces(rows: tuple[ContextPiece, ...]) -> tuple[ContextPiece, ...]:
-        result = []
-        for item in rows:
-            if item.id not in selected:
-                continue
-            originals[item.id] = item
-            if item.trust == "untrusted":
-                refs = (item.source, *item.external_sources)
-                text = await reader.read(ctx, item.text, refs, question)
-                item = replace(item, text=text)
-            result.append(item)
-        return tuple(result)
+        async def one(item: ContextPiece) -> ContextPiece:
+            if item.trust != "untrusted":
+                return item
+            return replace(
+                item, text=await outside(item.text, (item.source, *item.external_sources))
+            )
 
-    query = request.query
-    if request.query_trust == "untrusted":
-        query = await reader.read(ctx, query, (request.query_source, *query_sources), question)
+        chosen = [item for item in rows if item.id in selected]
+        originals.update((item.id, item) for item in chosen)
+        return tuple(await asyncio.gather(*(one(item) for item in chosen)))
+
+    async def asked() -> str:
+        if request.query_trust != "untrusted":
+            return request.query
+        return await outside(request.query, (request.query_source, *query_sources))
+
+    query, profile, pins, candidates, earlier, recent = await asyncio.gather(
+        asked(),
+        pieces(request.profile),
+        pieces(request.pins),
+        pieces(request.candidates),
+        pieces(request.earlier),
+        pieces(request.recent),
+    )
     return replace(
         request,
         query=query,
-        profile=await pieces(request.profile),
-        pins=await pieces(request.pins),
-        candidates=await pieces(request.candidates),
-        earlier=await pieces(request.earlier),
-        recent=await pieces(request.recent),
+        profile=profile,
+        pins=pins,
+        candidates=candidates,
+        earlier=earlier,
+        recent=recent,
     ), originals

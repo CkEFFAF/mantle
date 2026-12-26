@@ -40,7 +40,7 @@ from mantle.substrate.wake_protocol import WakePacket
 from mantle.substrate.workspaces_protocol import WorkspaceStore
 
 from .connector_permissions import CONNECTOR_PREFIX, ConnectorCatalog, NativeConnector
-from .long_results import LongResults, pageable
+from .long_results import LongResults, marked, pageable
 from .model import (
     CallRef,
     Message,
@@ -58,6 +58,7 @@ from .run_room import shorten
 from .skill_tools import SkillRuntime
 from .tasks import TaskService
 from .tool_permissions import ToolPermissions
+from .tool_times import TOOL_TIMES, ToolTimes
 from .tools import Tool, ToolContext, ToolError, ToolRegistry, ToolResult, check_arguments
 
 _LOGGER = logging.getLogger(__name__)
@@ -113,6 +114,8 @@ class RunHandle:
     """The role template's instructions; the bot's own are added after them."""
     wake: WakePacket | None = None
     skill_note: Message | None = field(default=None, repr=False)
+    long: LongResults | None = field(default=None, repr=False)
+    """Where the rest of long text is kept for ``result.more``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -438,11 +441,11 @@ class AgentRuntime:
                 if message is not None and message.content:
                     content = message.content
                     if self._read_external is not None and message.trust == "untrusted":
+                        refs = (*message.references, *message.external_sources)
+                        if handle.long is not None and not marked(refs):
+                            content = handle.long.give(content, refs)
                         content = await self._read_external(
-                            ctx,
-                            content,
-                            (*message.references, *message.external_sources),
-                            "Extract relevant facts.",
+                            ctx, content, refs, "Extract relevant facts."
                         )
                     if self._prepare_prompt is not None or self._read_external is not None:
                         content = external_text(
@@ -728,6 +731,7 @@ class AgentRuntime:
         long = LongResults() if self._read_external is not None else None
         if long and any(not tool.name.startswith("skill.") for tool in available):
             available.append(long.tool())
+            handle = replace(handle, long=long)
         tools = {tool.name: tool for tool in available}
         definitions = tuple(tool.definition() for tool in tools.values()) + tuple(
             connector.definition for connector in connectors.values()
@@ -864,6 +868,9 @@ class AgentRuntime:
         prefix_count = len(messages)
         messages.extend(restored)
         checkpoint: JsonObject = {"completed_tools": [*completed], "tool_results_classified": True}
+        times = ToolTimes(run.checkpoint.get(TOOL_TIMES))
+        if TOOL_TIMES in run.checkpoint:
+            checkpoint[TOOL_TIMES] = times.saved()
         if "executor_fallback" in run.checkpoint:
             checkpoint["executor_fallback"] = run.checkpoint["executor_fallback"]
         if summaries_only:
@@ -1165,6 +1172,7 @@ class AgentRuntime:
                     trust,
                     provenance,
                 )
+                started = self._clock.now()
                 if external:
                     connector = connectors[ref.name]
                     result = await self._connector_call(handle, connector, tainted, ref.arguments)
@@ -1178,6 +1186,10 @@ class AgentRuntime:
                     )
                 else:
                     result = await self._call_tool(handle, tools, ref, trust, tainted)
+                known_name = "connector" if external else ref.name if ref.name in tools else ""
+                if known_name and result.question is None:
+                    times.add(known_name, started, self._clock.now())
+                    checkpoint[TOOL_TIMES] = times.saved()
                 if (
                     long
                     and not external

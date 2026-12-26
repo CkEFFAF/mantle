@@ -133,6 +133,7 @@ from mantle.substrate.triggers import PostgresTriggerStore
 from mantle.substrate.usage import PostgresUsageStore
 from mantle.substrate.workflows import PostgresWorkflowStore
 from mantle.substrate.workspaces import PostgresWorkspaceStore
+from mantle.trust.reader import RAW_TOKENS
 
 from .agent_briefs import AgentBriefs
 from .agent_quotas import plan_used_up
@@ -767,6 +768,9 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                     prepared,
                     {item.id for item in result.included},
                     external_sources(current_message.provenance) if current_message else (),
+                    handle.long,
+                    # The reader's own limit, in bytes as this model counts them.
+                    int((RAW_TOKENS - estimator.message_overhead) * estimator.bytes_per_token),
                 )
                 result, window = compiler.fit(prepared, windows)
         except ContextBudgetExceeded:
@@ -864,6 +868,11 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 piece.id: piece for piece in (*profile, *pins, *candidates, *earlier, *recent)
             }
             withdrew = not originals.keys() <= available.keys()
+            if withdrew and handle.long is not None:
+                handle.long.withdraw(
+                    {piece.source for piece in available.values()},
+                    [piece.source for piece in originals.values()],
+                )
             explicit: dict[UUID, ContextPiece] = {}
             replay = []
             for message in suffix:

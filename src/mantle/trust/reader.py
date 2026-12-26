@@ -10,6 +10,8 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import external_text
 
 type Extract = Callable[[TenantContext, str, str], Awaitable[str]]
+RAW_TOKENS = 2000
+"""How much text from the user's own machines and chats is passed on as it is."""
 OMITTED = "[External material omitted; isolated extraction unavailable.]"
 
 
@@ -31,7 +33,7 @@ class QuarantinedReader:
         """The result retains the input's untrusted label and original references at the call site."""
         if (
             not any(source.startswith(("web:", "email:", "connector:")) for source in sources)
-            and self._count(content) <= 2000
+            and self._count(content) <= RAW_TOKENS
         ):
             return content
         if len(content) > 64_000:

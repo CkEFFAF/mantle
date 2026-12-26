@@ -9,9 +9,9 @@ from pydantic import JsonValue
 
 from mantle.context.service import TokenEstimator
 from mantle.core.tenancy import TenantContext
-from mantle.runtime.long_results import KEPT, LongResults, pageable
+from mantle.runtime.long_results import KEPT, RAW_BYTES, LongResults, pageable
 from mantle.runtime.tools import Tool, ToolContext, ToolError, ToolResult
-from mantle.trust.reader import QuarantinedReader
+from mantle.trust.reader import RAW_TOKENS, QuarantinedReader
 from tests.unit.test_agent_runtime import _reply, _run, _world
 
 DEVICE = "device:01a2b1f0-293f-7645-8376-f8cbc55bd45b"
@@ -106,3 +106,11 @@ async def test_a_run_reads_on_without_a_second_model(source: str) -> None:
         assert text[3_000:5_000] in more
     run = await world.tasks.get_run(world.handle.tenant, world.handle.run.id)
     assert run and source in run.tainted_by and "line 0" not in json.dumps(run.checkpoint)
+
+
+def test_only_text_the_reader_would_not_pass_is_cut() -> None:
+    count, long = TokenEstimator().count, LongResults()
+    whole, longer = _result("x" * RAW_BYTES), _result("x" * (RAW_BYTES + 1))
+    assert count(whole.content) <= RAW_TOKENS < count(longer.content)
+    assert long.shorten(whole) is whole
+    assert count(long.shorten(longer).content) <= RAW_TOKENS

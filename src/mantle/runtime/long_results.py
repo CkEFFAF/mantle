@@ -6,23 +6,31 @@ Nobody retells it, so nothing is lost or waited for. Web pages, mail and connect
 handled here: they still go through the isolated reader, whatever their length.
 """
 
-from collections.abc import Mapping
+from collections.abc import Container, Iterable, Mapping
 from dataclasses import replace
 from typing import cast
 
 from pydantic import JsonValue
 
+from mantle.core.trust import RefId
+
 from .tools import Tool, ToolContext, ToolError, ToolResult
 
 RESULT_MORE = "result.more"
-RAW_BYTES = 5_900
-"""Just under the 2,000 tokens the reader lets through, at its 3 bytes per token."""
+RAW_BYTES = 5_988
+"""Exactly what the reader lets through as 2,000 tokens, at its 3 bytes per token. Any less would
+cut text that may stay whole."""
 _NOTE_BYTES = 200
 _HEAD = 3
 """One part in so many shows the beginning; commands say what matters at the end."""
 KEPT = 16
 KEPT_CHARS = 400_000
 _MARKED = ("web:", "email:", "connector:")
+
+
+def marked(sources: Iterable[str]) -> bool:
+    """Whether it came from outside the user's own machines and chats."""
+    return any(source.startswith(_MARKED) for source in sources)
 
 
 def pageable(name: str, result: ToolResult) -> bool:
@@ -33,7 +41,7 @@ def pageable(name: str, result: ToolResult) -> bool:
         and result.recall is None
         and not name.startswith(("skill.", "memory."))
         and name != "refs.open"
-        and not any(source.startswith(_MARKED) for source in result.isolation_sources())
+        and not marked(result.isolation_sources())
     )
 
 
@@ -42,19 +50,37 @@ class LongResults:
 
     def __init__(self) -> None:
         self._kept: dict[str, ToolResult] = {}
+        self._given: dict[str, ToolResult] = {}
+        """What the run began with. It stays until it is withdrawn."""
         self._next = 1
 
+    def give(self, text: str, references: tuple[RefId, ...], most: int = RAW_BYTES) -> str:
+        """A message or note the run begins with, or is sent while it works."""
+        result = ToolResult(text, trust="untrusted", references=references)
+        return self._fit(result, self._given, min(most, RAW_BYTES)).content
+
+    def withdraw(self, live: Container[RefId], given: Iterable[RefId]) -> None:
+        """Forget what the run was given from sources that are no longer there."""
+        gone = {ref for ref in given if ref not in live}
+        self._given = {
+            key: kept for key, kept in self._given.items() if not gone.intersection(kept.references)
+        }
+
     def shorten(self, result: ToolResult) -> ToolResult:
+        short = self._fit(result, self._kept, RAW_BYTES)
+        while len(self._kept) > KEPT:
+            del self._kept[next(iter(self._kept))]
+        return short
+
+    def _fit(self, result: ToolResult, kept: dict[str, ToolResult], most: int) -> ToolResult:
         text = result.content.encode("utf-8", "replace").decode()
-        if len(text.encode()) <= RAW_BYTES:
+        if len(text.encode()) <= most:
             return result
-        room = RAW_BYTES - _NOTE_BYTES
+        room = most - _NOTE_BYTES
         head = _cut(text, room // _HEAD)
         tail = _cut(text[::-1], room - room // _HEAD)[::-1]
         key, self._next = f"r{self._next}", self._next + 1
-        self._kept[key] = replace(result, content=text[:KEPT_CHARS], files=())
-        while len(self._kept) > KEPT:
-            del self._kept[next(iter(self._kept))]
+        kept[key] = replace(result, content=text[:KEPT_CHARS], files=())
         start, end = len(head), len(text) - len(tail)
         note = (
             f"\n[characters {start}-{end} of {len(text)} are left out here; "
@@ -63,7 +89,8 @@ class LongResults:
         return replace(result, content=head + note + tail)
 
     async def more(self, call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
-        kept = self._kept.get(str(args["id"]))
+        key = str(args["id"])
+        kept = self._kept.get(key) or self._given.get(key)
         if kept is None:
             raise ToolError("That output is no longer kept. Run the tool again.")
         text, offset = kept.content, cast(int, args.get("offset", 0))
@@ -77,7 +104,8 @@ class LongResults:
     def tool(self) -> Tool:
         return Tool(
             RESULT_MORE,
-            "Read on in a long tool result of this run without running that tool again.",
+            "Read on in a long tool result or message of this run where characters are left out, "
+            "without running a tool again.",
             {
                 "type": "object",
                 "properties": {
