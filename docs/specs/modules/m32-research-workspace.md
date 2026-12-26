@@ -301,7 +301,7 @@
 {"op": "below_baseline", "metric": "val/mR@50", "at_step": 15, "baseline": "B-02", "same_step": true}
 {"op": "nonfinite", "metric": "train/loss"}
 {"op": "no_improve", "metric": "val/mR@50", "patience": 10, "and_below_parent_same_step": true}
-{"op": "overfit", "metric": "primary", "patience": 5, "drop": 0.005, "then": "stop"}   // 服务端判断，见 0024 §4
+{"op": "overfit", "metric": "primary", "patience": 5, "drop": 0, "then": "stop"}   // 服务端判断，见 0024 §4
 {"op": "below_value", "metric": "val/mR@50", "at_step": 20, "value": 18.0}
 ```
 
@@ -791,7 +791,7 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
 
 ### 4.16a 记录界面：分级样式、分析与讨论（2026-12-20 所有者）
 
-- 指标变化按优化方向计算后分级：`flat` 持平，`up1..up4` 为略有提升、较高、高、非常高，`down1..down4` 为略有降低、较低、很低、非常低。Studio 每级使用不同样式：提升用绿色，降低从琥珀到红色，等级越高颜色越深，箭头越多（↑ ↑↑ ↑↑↑，→ 表示持平）。表头附九级图例。未知等级按持平显示，不解析为 HTML。
+- 指标变化按优化方向计算后分级：`flat` 持平，`up1..up4` 为略有提升、较高、高、非常高，`down1..down4` 为略有降低、较低、很低、非常低。Studio 每级使用不同样式：提升用绿色，降低从琥珀到红色，等级越高颜色越深，箭头越多（↑ ↑↑ ↑↑↑，→ 表示持平）。表头附九级图例。未知等级按持平显示，不解析为 HTML。 2026-12-26 起分级按每个指标自己的平时波动，降低统一用红色，见 [0024](../0024-training-watch-and-comparison.md) §2。
 - 每个变体显示依据（通常来自之前的分析或讨论）、假设、分析，以及服务端判定的符合预期、部分符合预期或不符合预期。
 - 记录工具栏有「与 Bot 讨论」。可选择本项目已启用的 Bot，以及这个 Bot 所在的未归档项目会话，填写问题后提交 `POST /ideas/{id}/discuss`。提供分析、创新、核查三个预设问题。服务器要求近期二次验证时先完成验证再重试一次，取消即停止。没有可用会话时不发送，并提示先建会话。
 - 全屏查看记录时点击代码引用，代码面板也以全屏打开，并提供「返回」回到原来的全屏面板。源码在覆盖层内显示，按 Esc 关闭，不再打开在全屏层后面的小分组里。

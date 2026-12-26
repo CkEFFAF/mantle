@@ -253,7 +253,7 @@ function researchLineage(idea,selected) {
     if (visited.has(v.id)) continue;
     visited.add(v.id);
     const metric = v.key_metric;
-    rows += `<button class="xlr${selected === v.id?' on':''}" data-research-variant="${v.id}" style="--d:${Math.min(depth,10)}"><span class="xlrn"><span class="sd ${researchState(v.status)}"></span><b>${esc(v.slug)}</b> ${esc(v.title)}</span><span class="xlrd">${esc(v.change_summary)}</span>${researchStatus(v.status)}<span class="num xlrm">${Number.isFinite(metric?.value)?esc(metric.key || '') + ' ' + metric.value:'—'}</span></button>`;
+    rows += `<button class="xlr${selected === v.id?' on':''}" data-research-variant="${v.id}" style="--d:${Math.min(depth,10)}"><span class="xlrn"><span class="sd ${researchState(v.status)}"></span><b>${esc(v.slug)}</b> ${esc(v.title)}</span><span class="xlrd">${esc(v.change_summary)}</span>${researchStatus(v.status)}<span class="num xlrm" data-lab-best="${v.id}">${Number.isFinite(metric?.value)?esc(metric.key || '') + ' ' + metric.value:'—'}</span></button>`;
     for (const child of [...(children.get(v.id) || [])].reverse()) stack.push([child,depth+1]);
   }
   return rows || '<p class="small muted">还没有变体</p>';
@@ -297,11 +297,11 @@ function researchArchive() {
     <section><h3>变体谱系 <span class="muted num small">${idea.variants.length}</span> ${researchEditButton('variant-new',v?'派生变体':'新建变体','plus')}</h3><div class="xline">${researchLineage(idea,v?.id)}</div></section>
     ${v ? `<div class="xvd" id="xvd"><div class="xvdh"><span class="sd ${researchState(v.status)}"></span><b>${esc(idea.slug)} / ${esc(v.slug)}</b><span>${esc(v.title)}</span>${researchStatus(v.status)}${researchHand('variant:'+v.id)}${researchEditButton('variant','编辑')}${researchDelete('variant:'+v.id)}</div>
       <div data-asks-of="variant:${v.id}"></div>
-      <dl class="xdl"><dt>上一版</dt><dd>${parent && parent.idea_id === idea.id ? `<button class="lk" data-research-variant="${parent.id}">${esc(parent.slug)}</button>` : '—'}</dd>
-      <dt>来源</dt><dd data-refs-of="variant:${v.id}" data-rel="source"><span class="muted">—</span></dd>
-      <dt>改动</dt><dd>${researchProse(state,'change:'+v.id,v.change_summary,'—')}</dd><dt>结果</dt><dd>${researchProse(state,'result:'+v.id,v.result_summary,'还没有结果')}</dd>
-      ${v.code_refs?.length ? `<dt>代码</dt><dd data-code-chips="${v.id}">${researchCodeChips(v)}</dd>` : ''}</dl></div>
+      <dl class="xdl"><dt>改动</dt><dd>${researchProse(state,'change:'+v.id,v.change_summary,'—')}</dd><dt>结果</dt><dd>${researchProse(state,'result:'+v.id,v.result_summary,'还没有结果')}</dd></dl></div>
       <section class="rp" data-run-page="${v.id}">${uiState('loading','正在读取运行…',{lines:4})}</section>
+      <div class="xvd xvdplain"><dl class="xdl"><dt>上一版</dt><dd>${parent && parent.idea_id === idea.id ? `<button class="lk" data-research-variant="${parent.id}">${esc(parent.slug)}</button>` : '—'}</dd>
+      <dt>来源</dt><dd data-refs-of="variant:${v.id}" data-rel="source"><span class="muted">—</span></dd>
+      ${v.code_refs?.length ? `<dt>代码</dt><dd data-code-chips="${v.id}">${researchCodeChips(v)}</dd>` : ''}</dl></div>
       ${recordFold(v)}
       <section class="rruns" data-live-runs>${researchRuns(state,v.id)}</section>` : ''}
     <section><h3>结论与下一步</h3>${researchProse(state,'conclusion:'+idea.id,idea.conclusion,'还没有结论。')}</section>

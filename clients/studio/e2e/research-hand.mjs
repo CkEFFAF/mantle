@@ -1,4 +1,5 @@
 // Handing research objects to a Bot, reading what Bots suggest, keeping or refusing it, and deleting (0023 §4–§5).
+import { acceptAsks } from './asks.mjs'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -117,7 +118,7 @@ try {
   await shot('entry')
 
   // Deleting asks first and says why when it cannot.
-  page.on('dialog', d => void d.accept())
+  page.on('dialog', d => void d.accept()); await acceptAsks(page)
   await library.locator('[data-del="finding:' + id(6) + '"]').click()
   await page.getByText('已删除').waitFor()
   assert.deepEqual(sent.at(-1), ['delete', `/v1/research/findings/${id(6)}?version=2`])

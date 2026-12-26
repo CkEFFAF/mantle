@@ -30,18 +30,18 @@ function readerFailure(r) {
   closeReader(); render();
   toast('学习内容不可用，请重新打开');
 }
-function leaveReview() {
+function leaveReview(again) {
   if (!activeReader(reader)) return true;
-  if (!leaveReaderEdit(reader)) return false;
+  if (!leaveReaderEdit(reader,again)) return false;
   if (reader.marks?.busy) { toast('标注正在保存，请稍后再试'); return false }
-  if (reader.marks?.form?.text && !confirm('批注还未保存。要放弃当前输入吗？')) return false;
+  if (reader.marks?.form?.text && !uiGuard('放弃没有保存的批注？','放弃修改',again)) return false;
   if (!reader.edit) return true;
   const {id,text} = reader.edit;
   const saved = reader.sections.find(s=>s.id===id)?.feedback || '';
-  return text===saved || confirm('本节反馈还未保存。要放弃当前输入吗？');
+  return text===saved || uiGuard('放弃没有保存的本节反馈？','放弃修改',again);
 }
 async function openLiveBook(book,chapterIdx=null,chapterId=null) {
-  if (!readerId(book.id) || !LIVE.uid || !leaveReview()) return;
+  if (!readerId(book.id) || !LIVE.uid || !leaveReview(()=>void openLiveBook(book,chapterIdx,chapterId))) return;
   closeReader();
   if (COURSES[book.space_id]?._real) S.lc=book.space_id;
   const r = reader = {owner:LIVE.uid, book, chapters:[], sections:null};
@@ -67,7 +67,7 @@ async function openLiveBook(book,chapterIdx=null,chapterId=null) {
 }
 async function openLiveChapter(i,editing=null) {
   if (!activeReader(reader) || !reader.chapters[i]) return;
-  if (!editing && !leaveReview()) { renderMain(); return }
+  if (!editing && !leaveReview(()=>void openLiveChapter(i))) { renderMain(); return }
   closeReaderPop();
   closeReaderMarks();
   stopListening(); closeBoard();

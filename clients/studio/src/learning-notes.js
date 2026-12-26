@@ -32,7 +32,7 @@ function leaveNotes() {
   if (!n.edit) return true;
   const old = n.items.get(n.edit.id);
   return n.edit.title===(old?.title || '') && n.edit.body===(old?.body || '') ||
-    confirm('笔记还未保存。要放弃当前输入吗？');
+    uiGuard('放弃没有保存的笔记？');
 }
 function openLiveNote(spaceId,text,origin='reading') {
   if (!LIVE.on || !LIVE.uid || !noteSpace(spaceId) || typeof origin!=='string' || !Object.hasOwn(noteOrigins,origin) ||
@@ -84,9 +84,9 @@ async function writeNote(n,remove=false) {
   if (!remove && (!title || [...title].length>120 || [...body].length>20000)) {
     toast('请输入 1 至 120 字的标题，正文最多 20000 字'); return;
   }
-  if (remove && !confirm('确定删除这条学习笔记吗？此操作无法撤销。')) return;
-  if (!remove && old && edit.public && !confirm(old.public?'这是公开笔记，确认保存修改吗？':
-    '标为公开后，发布公开站时可以选择带上这条笔记。确认吗？')) return;
+  if (remove && !await uiAsk('删除这条学习笔记？删除后不能恢复。', '删除', true)) return;
+  if (!remove && old && edit.public && !await uiAsk(old.public?'保存对公开笔记的修改？':
+    '把这条笔记标为公开？以后发布公开站时可以选择带上它。', '保存')) return;
   n.busy = n.saving = true; n.error = '';
   paintNotes(n);
   try {

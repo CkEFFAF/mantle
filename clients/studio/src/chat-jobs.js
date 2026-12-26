@@ -134,7 +134,8 @@ function mountJobs({ LIVE, S, API, esc, ic, nameOf, spent, since, far, dueText, 
   }
   function close() { const from = view?.from; view = null; clearTimeout(timer); document.getElementById('mjob')?.remove(); if (from?.isConnected) from.focus?.() }
   async function stop(id, analyse) {
-    if (STOPS.has(id) || !confirm(analyse ? `停止这次训练，并让 ${nameOf(KNOWN.get(id)?.bot_id)} 分析结果？已写出的检查点和指标都保留。` : '停止这个命令？它启动的进程会一起结束，已写出的文件保留。')) return;
+    const j = KNOWN.get(id), best = j?.trend && j.after_best ? `现在第 ${j.epoch ?? '—'} 轮，${at(j)}最佳，之后 ${j.after_best} 次验证没有超过。\n` : '';
+    if (STOPS.has(id) || !await uiAsk(analyse ? `停止「${j?.label || '这次训练'}」并分析？\n${best}先让代码保存，再由 ${nameOf(j?.bot_id)} 对比上一版和基线，写出结论。检查点和指标都保留。` : `停止「${j?.label || '这个命令'}」？它启动的进程会一起结束，已写出的文件保留。`, analyse ? '停止并分析' : '停止', !analyse) || STOPS.has(id)) return;
     const paint = () => { redraw(); draw(); queue() };
     STOPS.add(id); paint();
     try {

@@ -256,7 +256,7 @@ document.addEventListener('change',e=>{
   if (!ctx) return;
   const {p,mode,d}=ctx, id=e.target.value;
   if (id===d.node || !drillNodes(p).some(n=>n.id===id)) return;
-  if (d.draft.trim() && d.draft.trim()!==d.checked && !confirm('切换知识点会放弃当前输入，继续吗？')) {
+  if (d.draft.trim() && d.draft.trim()!==d.checked && !uiGuard('换一个知识点？当前写的内容会放弃。','换')) {
     e.target.value=d.node; return;
   }
   newDrill(p,mode,id); paintPractice(p);

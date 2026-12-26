@@ -56,10 +56,10 @@ async function initReaderEdits(r) {
   m.loading=false;
   paintEdits(r,m);
 }
-function leaveReaderEdit(r) {
+function leaveReaderEdit(r,again) {
   const m=r?.edits;
   if (m?.busy) { toast('修改正在保存，请稍后再试'); return false }
-  return !m?.form || m.form.text===m.form.initial || confirm('要放弃未保存的修改或补充吗？');
+  return !m?.form || m.form.text===m.form.initial || uiGuard('放弃没有保存的修改或补充？','放弃修改',again);
 }
 function paintEdits(r,m) {
   if (!editCurrent(r,m) || S.readerView || S.ws!=='learning') return;
@@ -221,7 +221,7 @@ async function writeEdit(r,m,k,j,act,id) {
     const x=group.additions.find(row=>row.id===id && row.state==='draft');
     if (!x) return;
     if (act==='delete') {
-      if (!confirm('删除这条补充草稿吗？')) return;
+      if (!await uiAsk('删除这条补充草稿吗？', '删除', true)) return;
       path=`additions/${id}`;
     } else {
       if (!['body','note'].includes(act) || (change && (x.section_revision!==revision ||

@@ -226,7 +226,7 @@ function mayAddMark(m) {
 }
 function markForm(m,anchor,text='',reply=null,edit=null) {
   if (reader?.edits?.busy || reader?.edits?.form) return toast('请先处理当前修改或补充');
-  if (m.busy || (m.form?.text && !confirm('放弃尚未保存的批注内容？'))) return;
+  if (m.busy || (m.form?.text && !uiGuard('放弃没有保存的批注？'))) return;
   m.form={anchor,text,reply,edit};
   updateMarkViews(reader); scrollMark('[data-mform]');
   document.querySelector('[data-live-book] [data-mform] textarea')?.focus({preventScroll:true});
@@ -384,7 +384,7 @@ document.addEventListener('click',e=>{
       else if (x?.pos) scrollMark(`[data-msentence="${x.k}:${x.pos.j}:${x.pos.n}"]`);
       return;
     case 'reload':
-      if (!m.loading && !m.busy && (!m.form?.text || confirm('放弃尚未保存的批注内容？'))) { initReaderMarks(r); updateMarkViews(reader) }
+      if (!m.loading && !m.busy && (!m.form?.text || uiGuard('放弃没有保存的批注？'))) { initReaderMarks(r); updateMarkViews(reader) }
       return;
     case 'reply': if (x?.num) markForm(m,x.a.anchor,'',x.a); return;
     case 'rewrite': if (x?.num) markForm(m,x.a.anchor,x.a.body,null,x.a); return;
@@ -392,6 +392,6 @@ document.addEventListener('click',e=>{
     case 'cancel': if (!m.busy) { m.form=null; updateMarkViews(reader) } return;
     case 'save': if (m.form) void writeReaderMark(r,m,m.form); return;
     case 'delete':
-      if (x && !m.busy && confirm('删除这条标注及其回复？')) void writeReaderMark(r,m,{anchor:x.a.anchor,remove:x.a});
+      if (x && !m.busy) void uiAsk('删除这条标注及其回复？','删除',true).then(yes=>{ if (yes && markCurrent(r,m) && !m.busy) void writeReaderMark(r,m,{anchor:x.a.anchor,remove:x.a}) });
   }
 });

@@ -374,7 +374,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
       const way = ways.find(w => w.link.id === (d.relink || d.unlink));
       if (way && d.relink) { b.disabled = true; await reconnect(way); if (b.isConnected) b.disabled = false; return }
       if (way) {
-        if (!confirm('移除这条内网接入？经它连接的设备会断开，再用时需要重新接入。')) return;
+        if (!await uiAsk('移除这条内网接入？经它连接的设备会断开，再用时需要重新接入。', '移除', true)) return;
         if (await ui.act(async () => { await API.req('DELETE', '/v1/devices/' + way.from.row.id + '/links/' + way.link.id); return true },
           { 503: '中转设备没有确认断开，请稍后再试。' }) && ui.alive()) { ways.splice(ways.indexOf(way), 1); toast('已移除'); refresh(); void ui.load() }
         return;
@@ -392,7 +392,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
         return reload(await ui.act(() => API.req('PUT', path + '/notes/' + note.id, { title, kind, text, version }), { 409: '这条记录刚被改过，请重新打开后再看。', 422: '这条内容像是带有密码或令牌，请先修改。' }));
       }
       if (note && 'noteDrop' in d) {
-        if (!confirm('删除「' + note.title + '」？')) return;
+        if (!await uiAsk('删除「' + note.title + '」？', '删除', true)) return;
         if (writing?.id === note.id) writing = null;
         return reload(await ui.act(async () => { await API.req('DELETE', path + '/notes/' + note.id); return true }));
       }
@@ -435,7 +435,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
       const invitation = d.confirmGrant || d.rejectGrant;
       if (invitation) return reload(await ui.act(() => API.post('/v1/invitations/' + invitation + '/confirm', { approve: !!d.confirmGrant, grantee_id: d.who })));
       if ('unpair' in d) {
-        if (!confirm(`解除「${row.name}」的配对？正在这台设备上运行的任务会中断。`)) return;
+        if (!await uiAsk(`解除「${row.name}」的配对？正在这台设备上运行的任务会中断。`, '解除配对', true)) return;
         if (await ui.act(async () => { await API.post(path + '/revoke'); return true }) && ui.alive()) { close(); toast('已解除配对'); refresh() }
       }
     });
@@ -531,7 +531,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
       const b = e.target.closest('button');
       if (!b || b.form) return;
       const d = b.dataset, remove = async (path, ask, table) => {
-        if (ask && !confirm(ask)) return;
+        if (ask && !await uiAsk(ask, '确定', true)) return;
         if (await ui.act(async () => { await API.req('DELETE', path); return true }, table) && ui.alive()) { LIVE.csrf = null; refresh(); void ui.load() }
       };
       if ('copy' in d) return copy(ui);

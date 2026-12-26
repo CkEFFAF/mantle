@@ -142,8 +142,7 @@ try {
   assert.equal(calls.length,2)
   const explanation='触发条件。'+privateText
   await editor.fill(explanation)
-  page.once('dialog',d=>d.dismiss())
-  await picker.selectOption('source')
+  await Promise.all([page.waitForEvent('dialog').then(d => d.dismiss()), picker.selectOption('source')])
   assert.equal(await picker.inputValue(),'target')
   assert.equal(await editor.inputValue(),explanation)
   await double('answer','feynman/task/attempts')

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import UUID
@@ -27,6 +28,7 @@ from mantle.substrate.research_runs_protocol import RunInfo, RunInfoStore
 
 from .archive import Archive
 from .metric_names import value_of
+from .noise import usual_step
 
 if TYPE_CHECKING:
     from mantle.substrate.research_results_protocol import ResultStore
@@ -154,6 +156,17 @@ class Boards:
     ids: IdSource
     clock: Clock
     results: "ResultStore | None" = None
+
+    async def usual_steps(
+        self, ctx: TenantContext, runs: Iterable[UUID], keys: list[str]
+    ) -> dict[str, float]:
+        """How far each metric usually moves between two evaluations of these runs."""
+        curves: dict[str, list[list[tuple[int, float]]]] = {}
+        for run in list(dict.fromkeys(runs))[:12]:
+            for key, line in (await self.experiments.series(ctx, run, keys[:60], 1000)).items():
+                curves.setdefault(key, []).append([(p.step, p.value) for p in line])
+        found = {key: usual_step(lines) for key, lines in curves.items()}
+        return {key: step for key, step in found.items() if step}
 
     async def _run(self, ctx: TenantContext, scope: str, row: Row) -> RunInfo | None:
         if row.kind == "run":

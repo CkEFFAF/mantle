@@ -134,7 +134,7 @@ export function mountSide(host) {
   }
   async function leave(cid) {
     const row = space(), bot = botOf(cid);
-    if (!confirm(`把「${bot.name}」移出「${row.title}」？Bot 和对话都会保留。`)) return;
+    if (!await uiAsk(`把「${bot.name}」移出「${row.title}」？Bot 和对话都会保留。`, '移出')) return;
     try { await workspaceSave('PUT', '/' + row.id + '/bots', { if_version: row.version, bots: row.bots.filter(b => b.bot_id !== bot.id).map(({ bot_id, primary }) => ({ bot_id, primary })) }) }
     catch (error) { toast(error.message) }
   }

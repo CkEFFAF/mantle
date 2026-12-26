@@ -112,8 +112,7 @@ try {
   await action('edit').click()
   assert.equal(await body.inputValue(),raw)
   await body.fill('未提交'+raw)
-  page.once('dialog',d=>d.dismiss())
-  await space.selectOption('b')
+  await Promise.all([page.waitForEvent('dialog').then(d => d.dismiss()), space.selectOption('b')])
   assert.equal(await space.inputValue(),'a')
   fail = 409
   note.version++; note.body = '其他标签已修改'
@@ -136,19 +135,16 @@ try {
   await action('delete').waitFor()
   assert.deepEqual(writes.at(-1).body,{version:3,title:'改后标题',body:'改后正文'})
   assert.equal(writes.at(-1).method,'PATCH')
-  page.once('dialog',d=>d.dismiss())
-  await action('delete').click()
+  await Promise.all([page.waitForEvent('dialog').then(d => d.dismiss()), action('delete').click()])
   assert.equal(writes.length,3)
   fail = 409
   note.version++; note.body = '其他人更新的正文'
-  page.once('dialog',d=>d.accept())
-  await action('delete').click()
+  await Promise.all([page.waitForEvent('dialog').then(d => d.accept()), action('delete').click()])
   await alert.waitFor()
   assert.equal(writes.at(-1).version,'4')
   assert.equal(await panel.locator('.chb').innerText(),note.body)
   fail = 0
-  page.once('dialog',d=>d.accept())
-  await action('delete').click()
+  await Promise.all([page.waitForEvent('dialog').then(d => d.accept()), action('delete').click()])
   await action('new').waitFor()
   assert.equal(writes.at(-1).version,'5')
   assert.equal(writes.at(-1).method,'DELETE')

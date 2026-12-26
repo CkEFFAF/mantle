@@ -1,5 +1,6 @@
 // The account page's side drawer in the real shell, offline: devices, sharing, sign-in methods and sessions.
 import { fulfillLearningAsset } from './learning-asset.mjs'
+import { acceptAsks } from './asks.mjs'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -53,7 +54,7 @@ try {
   page.setDefaultTimeout(5000)
   const errors = [], writes = []
   page.on('pageerror', error => errors.push(error.message))
-  page.on('dialog', dialog => dialog.accept())
+  page.on('dialog', dialog => dialog.accept()); await acceptAsks(page)
   await page.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname, verb = request.method()
     if (url.origin !== origin) return route.abort()

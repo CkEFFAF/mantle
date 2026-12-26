@@ -395,7 +395,13 @@ def main() -> None:
         learning, encoding="utf-8", newline="\n"
     )
     js = js.replace("/*@LIVE@*/", live.replace("__LEARNING_TAG__", learning_tag), 1)
-    js = js.replace("__MEMORY_TAG__", tag(access)).replace("__CONNECTOR_TAG__", tag(connectors))
+    asking = lean((ROOT / "src/ask.js").read_text(encoding="utf-8"))
+    (DIST / "ask.js").write_text(asking, encoding="utf-8", newline="\n")
+    js = (
+        js.replace("__ASK_TAG__", tag(asking))
+        .replace("__MEMORY_TAG__", tag(access))
+        .replace("__CONNECTOR_TAG__", tag(connectors))
+    )
     (DIST / "app.css").write_text(css, encoding="utf-8")
     (DIST / "app.js").write_text(lean(js), encoding="utf-8")
     (DIST / "boot.js").write_text((ROOT / "boot.js").read_text(encoding="utf-8"), encoding="utf-8")

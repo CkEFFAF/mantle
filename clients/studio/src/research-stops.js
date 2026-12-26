@@ -101,7 +101,7 @@ function stopEdit(s,row) {
   const target = !a.ideas?.length && !a.variants?.length ? 'all' : 'existing';
   s.draft = {
     row, target, op:r.op || 'nonfinite', metric:r.metric || '', step:r.at_step ?? '', value:r.value ?? '',
-    patience:r.patience ?? (r.op==='overfit'||row===undefined?5:10), then:r.then || 'stop', drop:Math.round((r.drop ?? .005)*1e4)/100, goal:r.goal || '', baseline:r.baseline || '', sameStep:r.same_step!==false,
+    patience:r.patience ?? (r.op==='overfit'||row===undefined?5:10), then:r.then || 'stop', drop:Math.round((r.drop ?? 0)*1e4)/100, goal:r.goal || '', baseline:r.baseline || '', sameStep:r.same_step!==false,
     parent:!!r.and_below_parent_same_step, derived:!!a.derived_only, enabled:row?.enabled ?? false,
   };
   s.notice = '';
@@ -126,7 +126,7 @@ function stopForm(s) {
       <label style="display:grid;min-width:0">指标<input class="field" name="metric" maxlength="128" placeholder="${d.op==='overfit'?'primary 表示项目主指标':'例如 val/accuracy'}" value="${esc(d.metric)}" required></label>
       ${baseline || d.op==='below_value' ? number('step','判断步数','min="0" step="1"') : ''}
       ${d.op==='below_value' ? number('value','阈值','step="any"') : ''}
-      ${d.op==='overfit' ? number('patience','最佳之后再看几次验证','min="2" max="1000" step="1"')+number('drop','比最佳低多少（%）','min="0" max="99" step="any"')+
+      ${d.op==='overfit' ? number('patience','最佳之后再看几次验证','min="2" max="1000" step="1"')+number('drop','至少比最佳低（%，0 表示只看平时波动）','min="0" max="99" step="any"')+
         `<label style="display:grid;min-width:0">满足后<select class="field" name="then">${select('stop','停训并叫 Bot 分析',d.then)}${select('tell','只提醒 Bot',d.then)}</select></label>
          <label style="display:grid;min-width:0">方向<select class="field" name="goal">${select('','跟主指标设置',d.goal)}${select('max','越高越好',d.goal)}${select('min','越低越好',d.goal)}</select></label>` : ''}
       ${d.op==='no_improve' ? number('patience','连续记录次数','min="1" max="10000" step="1"') : ''}
@@ -171,7 +171,7 @@ function liveStopsPanel() {
       <button class="btn sm2" data-stop-action="refresh" ${busy?'disabled':''}>${ic('refresh',14)}刷新</button>
       ${s.draft?'':`<button class="btn sm2 primary" data-stop-action="add" ${busy||s.failed?'disabled':''}>新建规则</button>`}
     </div>
-    ${s.loading || s.failed || s.draft || s.rows.some(r=>r.rule.op==='overfit')?'':`<div class="aud" style="flex-wrap:wrap"><div class="audm" style="flex:1 1 155px"><b>过拟合自动停 · 默认开</b><span>主指标过了最佳点，之后 5 次验证更差且还在下降时，停训并叫 Bot 分析</span><span class="small muted">主指标在「实验看板 → 全部指标」里选</span></div><div class="bopts"><button class="link" data-stop-action="overfit" ${busy?'disabled':''}>修改或关闭</button></div></div>`}
+    ${s.loading || s.failed || s.draft || s.rows.some(r=>r.rule.op==='overfit')?'':`<div class="aud" style="flex-wrap:wrap"><div class="audm" style="flex:1 1 155px"><b>过拟合自动停 · 默认开</b><span>主指标过了最佳点，之后 5 次验证更差、差得比平时波动明显、还在下降时，停训并叫 Bot 分析</span><span class="small muted">主指标在「实验看板 → 全部指标」里选</span></div><div class="bopts"><button class="link" data-stop-action="overfit" ${busy?'disabled':''}>修改或关闭</button></div></div>`}
     <span class="small muted">过拟合由服务端每分钟按验证曲线判断，改完马上生效。其余规则由 SDK 在训练启动时读取，下次启动生效。</span>
     ${s.notice?`<div class="bwarn" role="status">${esc(s.notice)}</div>`:''}
     ${s.draft ? stopForm(s) : ''}

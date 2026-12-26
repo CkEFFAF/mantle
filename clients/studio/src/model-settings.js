@@ -478,7 +478,7 @@ export function mountModels(ctx) {
       if (!own || !active() || drawer?.el !== el) return;
       if (requested && requested !== action) { clearProof(); return say('请重新确认本次操作。') }
       const remove = action==='revoke';
-      if (remove && (!existing || (!requested && !confirm('确认撤销此供应商账号？相关模型将不再可用。')))) return;
+      if (remove && (!existing || (!requested && !await uiAsk('撤销这个供应商账号？相关模型将不再可用。', '撤销账号', true)))) return;
       const edit = remove ? {} : edits();
       const budget = remove ? {} : limitEdit(limit,field('amount')?.value);
       if (edit.error || budget.error) return say(edit.error || budget.error);

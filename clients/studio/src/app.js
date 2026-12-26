@@ -3355,6 +3355,14 @@ document.addEventListener('keydown',e=>{
 
 function render(){renderTop();renderSide();renderMain();renderAsst();renderXm()}
 let toastTimer=null;
+// 确认小窗（ask.js）在第一次要问时加载，弹在刚点的地方旁边；加载不到时退回浏览器自带的。
+let uiAt=null,uiPass=0;addEventListener('pointerdown',e=>{uiAt=[e.clientX,e.clientY]},true);
+globalThis.uiGuard=uiGuard;globalThis.uiAsk=(text,ok='确定',bad)=>import('/studio/ask.js?v=__ASK_TAG__').then(m=>m.ask(text,ok,bad,uiAt,ic,esc),()=>confirm(text));
+// 离开前的检查是同步的：先拦下，同意后把刚才那一下重做一遍。
+function uiGuard(text,ok='放弃修改',again){if(performance.now()<uiPass)return true;
+  const e=window.event,el=e?.target?.closest?.('button,a,select,[data-act]')||e?.target,value=el?.value,kind=e?.type;
+  const same=()=>el?.isConnected?el:el&&document.querySelector(el.localName+[...el.attributes].filter(a=>a.name.startsWith('data-')).map(a=>`[${a.name}="${CSS.escape(a.value)}"]`).join(''));
+  void uiAsk(text,ok,true).then(yes=>{if(yes&&again){uiPass=performance.now()+800;return again()}const to=yes&&same();if(!to)return;uiPass=performance.now()+800;if(kind==='change'){to.value=value;to.dispatchEvent(new Event('change',{bubbles:true}))}else to.click()});return false}
 function toast(msg,undo){const el=document.getElementById('toast');el.innerHTML=`<span>${esc(msg)}</span>${undo?'<button data-act="undo">撤销</button>':''}`;el.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>{el.hidden=true},4000)}
 let lastResolved=null;
 

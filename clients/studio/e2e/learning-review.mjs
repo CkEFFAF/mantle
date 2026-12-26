@@ -95,8 +95,7 @@ try {
   assert.deepEqual(writes,[])
   const note = '原文 <img src=x onerror="throw Error(1)">有误'
   await feedback.fill(note)
-  page.once('dialog',dialog=>dialog.dismiss())
-  await page.locator('.bnav button').click()
+  await Promise.all([page.waitForEvent('dialog').then(d => d.dismiss()), page.locator('.bnav button').click()])
   assert.equal(await feedback.inputValue(),note)
   await btn('bkFs','[data-d="1"]').click()
   assert.equal(await feedback.inputValue(),note)

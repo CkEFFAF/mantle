@@ -429,10 +429,12 @@ document.addEventListener('click', e => {
     dailyThen(API.req('PUT', '/v1/daily/day-marks/' + d, { labels: has ? [] : [label] }));
   } else if (act === 'gAdd') { e.stopImmediatePropagation(); newGoal() }
 }, true);
+// A few lines to fill in, in the form window every other edit uses.
+const askForm = (title, fields, ok, done) => vModal(title, fields.map(([name, label, hint, max, more = '', value = '']) =>
+  `<label class="dfield">${esc(label)}<input class="field" name="${name}" maxlength="${max}" placeholder="${esc(hint)}" value="${esc(value)}" ${more}></label>`).join(''), ok, form => { void done(Object.fromEntries(fields.map(([name]) => [name, form.elements[name].value.trim()]))) });
 function newGoal() {
-  const title = (prompt('新目标：一句话写清楚（例如：2027 年秋招拿到研究岗 offer）') || '').trim(); if (!title) return;
-  const why = (prompt('为什么想做到？（可空）') || '').trim().slice(0, 300);
-  dailyThen(API.post('/v1/daily/goals', { title: title.slice(0, 120), why }), '已建目标；可以在目标页加里程碑');
+  askForm('新目标', [['title', '目标', '例如：2027 年秋招拿到研究岗 offer', 120, 'required'], ['why', '为什么', '为什么想做到，可以不填', 300]], '建目标', v =>
+    dailyThen(API.post('/v1/daily/goals', { title: v.title, why: v.why }), '已建目标；可以在目标页加里程碑'));
 }
 // Until the person's own data has been read, signed-in pages say so instead of showing the samples.
 const dailyUnread = () => LIVE.on && !DAILY.on;
@@ -607,8 +609,8 @@ function rowModal(c, row) {
       } catch (x) { throw new Error(x.status === 409 ? '这一行刚被改过，关掉重开再改' : x.status === 422 ? '有一项格式不对：' + (x.message || '') : '没成功：' + (x.code || x.message)) }
       toast(row ? '已保存' : '已加入「' + c.name + '」'); await liveDaily();
     });
-  document.querySelector('#vmodal [data-vdel]')?.addEventListener('click', () => {
-    if (!confirm('删除这一行？')) return;
+  document.querySelector('#vmodal [data-vdel]')?.addEventListener('click', async () => {
+    if (!await uiAsk('删除这一行？', '删除', true)) return;
     document.getElementById('vmodal')?.remove();
     dailyThen(API.req('DELETE', '/v1/daily/rows/' + row.id), '已删除');
   });
@@ -738,14 +740,13 @@ document.addEventListener('click', e => {
   const daily = LIVE.spaces?.daily;
   const bot = LIVE.bots.find(x => x.slug === 'archivist' && daily?.bot_ids.includes(x.id)) || LIVE.bots.find(x => daily?.bot_ids.includes(x.id));
   if (!daily?.group_id || !bot) { toast('日常群聊还没准备好，稍后再试'); return }
-  const extra = (prompt('还有什么要求？（可空，例如：突出科研经历、控制在一页）') ?? null);
-  if (extra === null) return;
-  API.post('/v1/daily/doc-jobs', { template: S.life.pfT || '简历', instructions: extra.slice(0, 1000), collection_ids: picked, row_ids: rowIds, bot_id: bot.id, conversation_id: daily.group_id })
+  askForm('还有什么要求？', [['extra', '要求', '可以不填，例如：突出科研经历、控制在一页', 1000]], '开始生成', ({ extra }) =>
+  API.post('/v1/daily/doc-jobs', { template: S.life.pfT || '简历', instructions: extra, collection_ids: picked, row_ids: rowIds, bot_id: bot.id, conversation_id: daily.group_id })
     .then(r => {
       document.getElementById('pfgen')?.remove();
       toast(`已交给${bot.name}：用 ${r.used_rows} 条数据写「${S.life.pfT || '简历'}」，写好会出现在日常群聊`);
       if (typeof refreshChat === 'function') refreshChat();
-    }, x => toast(x.status === 422 ? '选中的数据里没有已确认的条目' : '没交出去：' + (x.code || x.message)));
+    }, x => toast(x.status === 422 ? '选中的数据里没有已确认的条目' : '没交出去：' + (x.code || x.message))));
 }, true);
 /* ---------- 真实数据层 · 第 5 期：例程（D-07 / D-08）----------
  * 例程 = M5 定时触发器：时间 + 专职 Bot + 要求，结果发到日常群聊。改动、运行都要近期确认过密码（和触发器一致）。
@@ -953,7 +954,7 @@ document.addEventListener('click', e => {
     const v = document.getElementById('rtNl')?.value.trim(); if (!v) { toast('先说一句：什么时候、让谁做什么'); return }
     API.post('/v1/daily/routines/parse', { text: v }).then(d => {
       const bot = botBySlug(d.bot_slug) || botBySlug('scheduler');
-      if (confirm(`建这个例程？\n\n${d.when} · ${bot ? bot.name : '日程助手'}\n${d.instructions}\n\n结果会发到日常群聊。`)) createRoutine(d);
+      void uiAsk(`建这个例程？\n${d.when} · ${bot ? bot.name : '日程助手'}\n${d.instructions}\n结果会发到日常群聊。`, '建例程').then(yes => { if (yes) createRoutine(d) });
     }, () => toast('没看懂时间：试试「每天早上 8 点…」「每周五下午 4 点半…」「每月 1 号…」'));
     return;
   }
@@ -971,8 +972,7 @@ document.addEventListener('click', e => {
     stepped(() => API.post(`/v1/triggers/${t.id}/fire`)).then(() => { toast('已开始运行，结果会发到日常群聊'); ROUTINE.fires.delete(t.id); liveDaily() }, x => { if (x.code !== 'cancelled') toast('没运行：' + (x.code || x.message)) });
   } else if (act === 'rtDel') {
     e.stopImmediatePropagation();
-    if (!confirm(`删除例程「${t.name}」？`)) return;
-    stepped(() => API.req('DELETE', `/v1/triggers/${t.id}?version=${t.version}`)).then(() => { toast('已删除'); S.life.rt = null; liveDaily() }, x => { if (x.code !== 'cancelled') toast('没删掉：' + (x.code || x.message)) });
+    void uiAsk(`删除例程「${t.name}」？`, '删除', true).then(yes => yes && stepped(() => API.req('DELETE', `/v1/triggers/${t.id}?version=${t.version}`)).then(() => { toast('已删除'); S.life.rt = null; liveDaily() }, x => { if (x.code !== 'cancelled') toast('没删掉：' + (x.code || x.message)) }));
   }
 }, true);
 (function kickRoutines(tries) {
@@ -998,7 +998,7 @@ async function syncModal() {
     catch (x) { if (x.code !== 'cancelled') toast('没生成：' + (x.code || x.message)) }
   });
   d.querySelector('[data-feedrm]')?.addEventListener('click', async () => {
-    if (!confirm('关闭订阅？已经加到手机里的日历会停止更新。')) return;
+    if (!await uiAsk('关闭订阅？已经加到手机里的日历会停止更新。', '关闭订阅', true)) return;
     try { await stepped(() => API.req('DELETE', '/v1/daily/calendar-feed')); toast('已关闭订阅'); d.remove() } catch (x) { if (x.code !== 'cancelled') toast('没关掉：' + (x.code || x.message)) }
   });
   d.querySelector('[data-icsfile]').addEventListener('change', async e => {
@@ -1059,13 +1059,13 @@ document.addEventListener('click', e => {
   if (act === 'gSplit' && stone?._id) askScheduler(real.id, 'split', { milestone_id: stone._id });
   else if (act === 'gPlan') askScheduler(real.id, 'plan');
   else if (act === 'gMs') {
-    const title = (prompt('里程碑：一句话（例如：完成消融实验）') || '').trim(); if (!title) return;
-    const due = (prompt('截止日期（YYYY-MM-DD，可空）') || '').trim();
-    dailyThen(API.post(`/v1/daily/goals/${real.id}/milestones`, { title: title.slice(0, 120), ...(/^\d{4}-\d{2}-\d{2}$/.test(due) ? { due } : {}) }), '已加里程碑');
+    askForm('加里程碑', [['title', '里程碑', '例如：完成消融实验', 120, 'required'], ['due', '截止日期', '', 10, 'type="date"']], '加上', v =>
+      dailyThen(API.post(`/v1/daily/goals/${real.id}/milestones`, { title: v.title, ...(v.due ? { due: v.due } : {}) }), '已加里程碑'));
   } else if (act === 'gMsEdit' && stone?._id) {
-    const v = prompt(`「${stone.t}」进度（0–100）`, String(Math.round(stone.p * 100))); if (v === null) return;
-    const n = Math.max(0, Math.min(100, Number(v))); if (Number.isNaN(n)) return;
-    dailyThen(API.patch('/v1/daily/milestones/' + stone._id, { version: stone._ver, progress: n / 100, ...(n >= 100 ? { state: 'done' } : n > 0 ? { state: 'run' } : {}) }), '已更新进度');
+    askForm(`「${stone.t}」做到多少了`, [['n', '进度（%）', '0–100', 3, 'type="number" min="0" max="100" required', String(Math.round(stone.p * 100))]], '更新', v => {
+      const n = Math.max(0, Math.min(100, Number(v.n)));
+      return dailyThen(API.patch('/v1/daily/milestones/' + stone._id, { version: stone._ver, progress: n / 100, ...(n >= 100 ? { state: 'done' } : n > 0 ? { state: 'run' } : {}) }), '已更新进度');
+    });
   } else if (act === 'gWeek') {
     const text = document.getElementById('wkIn')?.value.trim();
     if (!text) { askScheduler(real.id, 'weekly'); return }
@@ -1169,7 +1169,7 @@ async function assignDuties(team, original) {
   const changed = Object.keys(team).filter(r => team[r] !== original[r]);
   if (!changed.length && !team.outline) return true;
   if (!changed.every(r => Object.hasOwn(DUTY_ROLES,r) && (!team[r] || dutyBot(team[r])?.status === 'active'))) throw Error();
-  if (changed.some(r => original[r]) && !confirm('替换或移除专职 Bot 会影响所有学习空间，并取消原 Bot 的待执行职能任务。确定更改？')) return false;
+  if (changed.some(r => original[r]) && !await uiAsk('更改专职 Bot？所有学习空间都会受影响，原来的 Bot 还没做的任务会取消。', '更改', true)) return false;
   const current = await API.get('/v1/duties');
   if (Object.keys(team).some(r => (current[DUTY_ROLES[r]] || '') !== original[r])) throw Error();
   for (const r of changed) {
@@ -1280,9 +1280,10 @@ async function dutyReference(task) {
 }
 async function dutyFeedback(task, decision) {
   if (!task || task.status !== 'done' || task.decision) return;
-  const note = decision === 'modify' ? prompt('修改意见会记入这个 Bot 的记忆（最多 500 字）') : '';
-  if (note === null) return;
-  if (decision === 'modify' && (!note.trim() || note.length > 500)) return toast('请填写 1 至 500 字的修改意见');
+  const note = decision !== 'modify' ? '' : await new Promise(done => {
+    askForm('哪里要改', [['note', '修改意见', '会记入这个 Bot 的记忆，以后都照着做', 500, 'required']], '记下', v => done(v.note)).addEventListener('click', e => { if (!e.currentTarget.isConnected) done(null) });
+  });
+  if (!note && decision === 'modify') return;
   await API.post('/v1/duties/tasks/' + task.id + '/feedback', { decision, note });
   toast('反馈已记录，未发布草稿');
 }
@@ -1296,8 +1297,12 @@ async function dutyAction(work) {
 document.addEventListener('change', e => {
   if (!LIVE.on || e.target.dataset.act !== 'fgAgent') return;
   e.stopImmediatePropagation();
-  const r = e.target.dataset.r;
-  dutyAction(() => assignDuties({ [r]: e.target.value }, { [r]: DUTY.assigned?.[DUTY_ROLES[r]] || '' }));
+  const r = e.target.dataset.r, picked = e.target.value;
+  // A choice made while the team is still being read waits for it instead of being lost.
+  void (async () => {
+    for (let i = 0; DUTY.busy && i < 50; i++) await new Promise(done => setTimeout(done, 100));
+    await dutyAction(() => assignDuties({ [r]: picked }, { [r]: DUTY.assigned?.[DUTY_ROLES[r]] || '' }));
+  })();
 }, true);
 document.addEventListener('click', e => {
   if (!LIVE.on) return;

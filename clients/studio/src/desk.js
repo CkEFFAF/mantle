@@ -477,10 +477,11 @@ export function mountDesk(host) {
       try { await store(ws, list => list.map(x => x.id === id ? { ...x, title: form.elements.title.value.trim() || x.title } : x)) } catch { throw Error('没有保存，请重试') }
       render(); repaint(id);
     }, 'panel-name');
-    if (what === 'panel-drop' && confirm(`删除「${p.title}」和里面的内容？`)) {
+    if (what === 'panel-drop') return void uiAsk(`删除「${p.title}」和里面的内容？`, '删除', true).then(yes => {
+      if (!yes) return;
       clearTimeout(timers.get(id)); drafts.delete(id);
       return store(ws, list => list.filter(x => x.id !== id)).then(() => { render(); panels(); toast('已删除') }, () => toast('没有删除，请重试'));
-    }
+    });
   }
   return { pet, resources, panels, newPanel, newSpace, act, open: openWindow, windows, windowAt: (what, key) => windows[what](key) };
 }

@@ -192,7 +192,7 @@
   const GONE = { idea: ['ideas', '它的变体和分析会一起删除，已经跑过的运行保留。'], variant: ['variants', '已经跑过的运行保留。'], finding: ['findings', '别处对它的引用会失效。'], claim: ['claims', '别处对它的引用会失效。'] };
   async function remove(key) {
     const what = subject(key), [kind, id] = key.split(':');
-    if (!what || !confirm(`删除「${what.title}」？${GONE[kind]?.[1] || '文档会进资料库的回收站，可以恢复。'}`)) return;
+    if (!what || !await uiAsk(`删除「${what.title}」？${GONE[kind]?.[1] || '文档会进资料库的回收站，可以恢复。'}`, '删除', true)) return;
     try {
       if (kind === 'doc') { const at = '/v1/library/' + h.library().rows.get(key).entry; await API.req('DELETE', `${at}?version=${(await API.get(at)).version}`) }
       else { const at = `/v1/research/${GONE[kind][0]}/${id}`, row = kind === 'claim' ? h.library().rows.get(key) : await API.get(at); await API.req('DELETE', `${at}?version=${row.version}`) }
@@ -210,7 +210,7 @@
     if (key) return void hand(key, b).catch(() => toast('没有打开，请重试'));
     if (del) return void remove(del);
     if (askSee) return void see(askSee, b).catch(() => toast('没有打开，请重试'));
-    if (askNo) { const c = asks.rows.find(x => x.id === askNo); if (c && confirm('不要这条提议？')) { b.disabled = true; void decide(c, c.version, false).catch(() => { b.disabled = false; toast('没有成功，请重试') }) } return }
+    if (askNo) { const c = asks.rows.find(x => x.id === askNo); if (c) void uiAsk('不要这条提议？', '不要', true).then(yes => { if (!yes) return; b.disabled = true; void decide(c, c.version, false).catch(() => { b.disabled = false; toast('没有成功，请重试') }) }); return }
     if (!win?.el.contains(b)) return;
     if (hwTo) { win.to = hwTo; for (const x of win.el.querySelectorAll('[data-hw-to]')) x.setAttribute('aria-checked', String(x === b)) }
     if ('hwTip' in b.dataset) { const area = win.body.querySelector('textarea'), old = area.value.trim(); area.value = old && !old.includes(b.textContent) ? `${old}\n${b.textContent}` : b.textContent; win.body.querySelector('.bad').hidden = true; area.focus() }

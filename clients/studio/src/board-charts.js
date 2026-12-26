@@ -63,8 +63,8 @@ function boardCharts({ esc, ic, number: exact, metricName: nice = k => k, metric
       if (Number.isFinite(item.level)) return `<path class="ref" d="M${L} ${py(item.level).toFixed(1)}H${R}" stroke="${item.colour}"/>`;
       const at = item.points.map(([a, b]) => px(a).toFixed(1) + ',' + py(b).toFixed(1));
       if (dots || at.length === 1) return item.points.map(([a, b], i) => `<circle cx="${at[i].split(',')[0]}" cy="${at[i].split(',')[1]}" r="4.5" fill="${item.colour}"/>${dots && clean.length <= 12 ? `<text x="${(px(a) + (px(a) > R - 90 ? -8 : 8)).toFixed(1)}" y="${(py(b) + 3.5).toFixed(1)}" text-anchor="${px(a) > R - 90 ? 'end' : 'start'}">${esc(item.label)}</text>` : ''}`).join('');
-      const picked = item.points.find(q => q[0] === item.mark);
-      return `<polyline fill="none" stroke="${item.colour}" points="${at.join(' ')}"/>` + (picked ? `<path class="mk" d="M${px(picked[0]).toFixed(1)} ${T}V${B}" stroke="${item.colour}"/><circle cx="${px(picked[0]).toFixed(1)}" cy="${py(picked[1]).toFixed(1)}" r="5.5" fill="${item.colour}"/>` : '');
+      const picks = [item.mark, item.mark2].map(m => item.points.find(q => q[0] === m)).filter(Boolean);
+      return `<polyline fill="none" stroke="${item.colour}" points="${at.join(' ')}"/>` + picks.map((q, i) => `<path class="mk" d="M${px(q[0]).toFixed(1)} ${T}V${B}" stroke="${item.colour}"/><circle cx="${px(q[0]).toFixed(1)}" cy="${py(q[1]).toFixed(1)}" r="5.5" ${i ? `class="hollow" stroke="${item.colour}"` : `fill="${item.colour}"`}/>`).join('');
     }).join('');
     const key = 'p' + ++nextPlot;
     plots.set(key, { drawn, px, py, W, H, T, B, x, dots });

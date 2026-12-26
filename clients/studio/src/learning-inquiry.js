@@ -267,13 +267,13 @@ function openReaderRewrite(r,k,j,element) {
     field('custom').style.display=field('method').value==='5'?'':'none';
     placeReaderPop(p);
   };
-  form.onsubmit=e=>{
+  form.onsubmit=async e=>{
     e.preventDefault();
     const bot=field('bot').value, method=Number(field('method').value);
     const instruction=method===4?'按以下批注改：'+comments[Number(field('comment').value)].a.body:
       method===5?field('custom').value.trim():methods[method];
     if (!bot || !instruction) { form.querySelector('[role=status]').textContent='请选择 Bot 并填写要求'; return }
-    if (bot!==p.assigned && !confirm('将「'+dutyBot(bot).name+'」设为学习改写的负责 Bot 并生成此次建议？')) return;
+    if (bot!==p.assigned && !await uiAsk('将「'+dutyBot(bot).name+'」设为学习改写的负责 Bot 并生成此次建议？','生成')) return;
     void sendReaderRewrite(p,bot,instruction);
   };
   placeReaderPop(p);

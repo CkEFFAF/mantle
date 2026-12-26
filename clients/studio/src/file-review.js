@@ -67,9 +67,9 @@ export function mountReview({ LIVE, S, BOT, API, esc, ic, fileMark, uiState, toa
     await Promise.all([viewer.open({ path: at.path, size: stat.size, mtime: stat.mtime, ...(at.find ? { mode: 'source' } : {}) }), notes(now)]);
     if (now === turn && box && at.find) cited();
   }
-  function close() {
+  async function close() {
     const field = $('.fredit');
-    if (field && field.value !== field.defaultValue && !confirm('修改还没有保存，要放弃吗？')) return;
+    if (field && field.value !== field.defaultValue && (!await uiAsk('放弃没有保存的修改？', '放弃修改', true) || !box)) return;
     turn++; viewer.leave(); box.remove(); box = null; at = null;
     globalThis.CSS?.highlights?.delete('fr-note'); globalThis.CSS?.highlights?.delete('fr-now');
     back?.focus?.();

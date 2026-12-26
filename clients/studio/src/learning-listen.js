@@ -230,7 +230,7 @@ async function makeBoard(b,bot,instruction) {
   const duty='learning.voice', assigned=DUTY.assigned?.[duty]||null;
   const say=text=>{ b.note=text; paintBoard(b) };
   if (!bot) return say('请选择 Bot');
-  if (bot!==assigned && !confirm('将「'+dutyBot(bot).name+'」设为板书的负责 Bot 并生成这份板书？')) return;
+  if (bot!==assigned && !await uiAsk('将「'+dutyBot(bot).name+'」设为板书的负责 Bot 并生成这份板书？', '生成')) return;
   pauseBoard(b); b.busy=true; b.bot=bot; say('正在提交…');
   try {
     await learningOwner(b.r.owner);
@@ -264,7 +264,7 @@ async function makeBoard(b,bot,instruction) {
 }
 async function dropBoard(b) {
   const lesson=b.rows[b.row];
-  if (!confirm('删除「'+lesson.title+'」这份板书？不能恢复。')) return;
+  if (!await uiAsk('删除「'+lesson.title+'」这份板书？不能恢复。', '删除', true)) return;
   pauseBoard(b); b.busy=true;
   try { await learningOwner(b.r.owner); await API.req('DELETE','/v1/learning/lessons/'+lesson.id); b.note='已删除' }
   catch (e) { b.note=e.status===404?'这份板书已不存在':'没能删除，请重试' }

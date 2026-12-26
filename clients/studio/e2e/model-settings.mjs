@@ -38,7 +38,7 @@ const fixtures = {
 const calls = [], writes = [], tests = {arxiv:'unreachable',formulas:'invalid'};
 let verify = false, reject = 0, pauseSession, mismatched = false;
 win.HTMLElement.prototype.scrollIntoView = () => {};
-Object.assign(globalThis,{window:win, document:doc, confirm:()=>true});
+Object.assign(globalThis,{window:win, document:doc, confirm:()=>true, uiAsk:async()=>true});
 globalThis.fetch = async (path,opts) => {
   if (opts.mode!=='same-origin' || opts.cache!=='no-store' || opts.credentials!=='same-origin' ||
       opts.redirect!=='error' || !/^\/(admin\/)?v1\//.test(path)) mismatched = true;

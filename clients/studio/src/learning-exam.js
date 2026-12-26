@@ -318,7 +318,7 @@ async function showChapterQuiz(r,host) {
 async function openLiveExam(bookId,sessionId=null,startChapter=null) {
   const b=examBooks().find(x=>x.id===bookId);
   if (!b || (sessionId && !readerId(sessionId))) return toast('教材不可用，请重新打开');
-  if (liveExam?.busy || !leaveReview()) return;
+  if (liveExam?.busy || !leaveReview(()=>void openLiveExam(bookId,sessionId,startChapter))) return;
   const m=newExamState(b); S.ws='learning'; S.fs=null;
   openPanel('exam'); render(); await loadExamData(m,sessionId);
   if (startChapter && examCurrent(m) && m.seq===1 && !m.loading && !m.paused && !m.busy &&
@@ -403,8 +403,8 @@ function examReviewHtml(part) {
 async function examWrite(m,act,value) {
   const id=m.run?.id, path=realExamsUrl+'/'+id;
   const valid=()=>examCurrent(m)&&!!examHost();
-  if (act==='give' && !confirm('看答案后本题记 0 分，确定继续？')) return;
-  if (act==='reject' && !confirm('不采用这道草稿题？')) return;
+  if (act==='give' && !await uiAsk('现在看答案？本题会记 0 分。', '看答案')) return;
+  if (act==='reject' && !await uiAsk('不采用这道草稿题？', '不采用', true)) return;
   m.busy=true;m.error=m.notice='';
   paintLiveExam(m);
   try {
@@ -436,7 +436,7 @@ async function examWrite(m,act,value) {
       const bot=m.writer??DUTY.assigned?.[duty];
       if (!bot || !ch || dutyBot(bot)?.status!=='active') {m.error='请先选择可用的出题 Bot';return}
       if (bot!==DUTY.assigned?.[duty]) {
-        if (!confirm('将「'+dutyBot(bot).name+'」设为出题 Bot 并为本章生成一道草稿题？')) return;
+        if (!await uiAsk('将「'+dutyBot(bot).name+'」设为出题 Bot 并为本章生成一道草稿题？', '生成')) return;
         const team=await API.get('/v1/duties');
         if (!valid()) return;
         if ((team[duty]||null)!==(DUTY.assigned?.[duty]||null)) throw {status:409};

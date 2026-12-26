@@ -87,7 +87,7 @@ function changes(c) {
 const didDraft = {keep:'已存进研究库',copy:'已另存一份',update:'已更新，旧版在历史版本里',drop:'已删掉草稿',back:'已退回，改好后会重新交给你看'};
 async function decideDraft(state,id,what) {
   const c = state.drafts?.find(x => x.id===id), words = c?.words?.trim();
-  if (!c?.proposal || c.busy || c.done || what==='back' && !words || what==='drop' && !confirm('不要这份草稿？它不会存进研究库。')) return;
+  if (!c?.proposal || c.busy || c.done || what==='back' && !words || what==='drop' && !await uiAsk('不要这份草稿？它不会存进研究库。', '不要', true)) return;
   c.busy = what; c.note = ''; paint(state);
   const send = () => API.post(`/v1/research/candidates/${id}/${{drop:'decide',back:'return'}[what] || 'apply'}`,
     {scope:state.scope,version:c.version,...(what==='drop'?{status:'rejected'}:what==='back'?{note:words}:what==='update'?{save:what,seq:c.same.seq}:what==='copy'?{save:what}:{})});
@@ -393,11 +393,11 @@ function form(state,title,fields,submit,making = '') {
   document.body.append(el);
   const f = el.querySelector('form'), send = f.querySelector('[type=submit]'), fail = text => { el.querySelector('[data-error]').textContent = text };
   let busy = false, changed = false;
-  const leave = () => !busy && (!changed || confirm('还没有保存，确定关闭吗？')) && (el.close(),true);
-  el.querySelectorAll('[data-make]').forEach(b => { b.onclick = () => { if (b.dataset.make!==making && leave()) create(state,b.dataset.make) } });
+  const leave = async () => !busy && (!changed || await uiAsk('不保存就关闭？刚才写的内容会丢掉。','不保存',true)) && (el.close(),true);
+  el.querySelectorAll('[data-make]').forEach(b => { b.onclick = async () => { if (b.dataset.make!==making && await leave()) create(state,b.dataset.make) } });
   f.oninput = () => { changed = true };
-  el.querySelectorAll('[data-close]').forEach(b => { b.onclick = leave });
-  el.oncancel = e => { e.preventDefault(); leave() };
+  el.querySelectorAll('[data-close]').forEach(b => { b.onclick = () => void leave() });
+  el.oncancel = e => { e.preventDefault(); void leave() };
   el.onclose = () => el.remove();
   f.onsubmit = async e => {
     e.preventDefault();

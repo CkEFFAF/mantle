@@ -304,7 +304,7 @@ export function mountCouncil({ LIVE, API, av, esc, ic, uiState, toast }) {
       stop: () => call('stop', 'stop', { version: c.version }),
       retry: b => call('retry', `seats/${b.dataset.id}/retry`),
       async again() {
-        if (mine().ticks.size && !confirm('重新审一次？现在勾选的意见不会带过去。')) return;
+        if (mine().ticks.size && !await uiAsk('重新审一次？现在勾选的意见不会带过去。', '重新审')) return;
         const old = c; busy = 'again'; error = ''; paint();
         try { if (reading()) take(await API.post(`/v1/reviews/${old.id}/stop`, { version: old.version })); await convene(old.note) } catch { c = old; error = '没有成功，请重试。' } finally { busy = '' }
         paint(); follow();

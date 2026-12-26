@@ -361,7 +361,7 @@ async function memBulk(what) {
   if (!now?.mark.mems || now.busy) return;
   if (what === 'pick' || what === 'stop') { now.pick = what === 'pick' ? new Set() : null; return draw() }
   const rows = memOpen(now.mark.mems).filter(m => what === 'all' || now.pick?.has(m.id));
-  if (!rows.length || what === 'all' && !confirm(`这 ${rows.length} 条都不要？Bot 以后不会再用到它们。`)) return;
+  if (!rows.length || what === 'all' && !await uiAsk(`这 ${rows.length} 条都不要？Bot 以后不会再用到它们。`, '都不要', true)) return;
   now.busy = true; draw();
   let left = rows.length;
   const queue = [...rows];

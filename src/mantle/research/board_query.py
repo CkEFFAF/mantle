@@ -298,8 +298,11 @@ async def _scalars(
             r.at[point.axis] = point.value
     if q.point.mode == "series" and not any(r.point and r.point.mode != "series" for r in rows):
         return {"kind": "series", "axis": q.point.axis, "series": series_out}
+    usual: dict[str, float] = {}
+    if any(t.op in ("delta", "ratio") for t in q.transforms):
+        usual = await boards.usual_steps(ctx, [r.run_id for r in rows if r.run_id], keys)
     for t in q.transforms:
-        rows = _apply(t, rows, keys)
+        rows = _apply(t, rows, keys, usual)
     return {
         "kind": "frame",
         "columns": keys,
@@ -318,7 +321,7 @@ async def _scalars(
     }
 
 
-def _apply(t: Transform, rows: list[_Row], keys: list[str]) -> list[_Row]:
+def _apply(t: Transform, rows: list[_Row], keys: list[str], usual: dict[str, float]) -> list[_Row]:
     if t.op == "aggregate":
         groups: dict[Any, list[_Row]] = {}
         for r in rows:
@@ -374,7 +377,7 @@ def _apply(t: Transform, rows: list[_Row], keys: list[str]) -> list[_Row]:
                     continue
                 sign = 1 if t.goals.get(k, "max") == "max" else -1
                 r.values[f"{k}:delta"] = a - b
-                r.grades[k] = dict(grade((a - b) * sign, b, {"key": k}))
+                r.grades[k] = dict(grade((a - b) * sign, b, {"key": k}, usual.get(k)))
         return rows
     if t.op == "sort":
         key = t.by or (keys[0] if keys else None)

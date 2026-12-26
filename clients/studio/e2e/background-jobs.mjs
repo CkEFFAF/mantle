@@ -124,7 +124,7 @@ try {
   await shot('queue')
 
   // Stopping asks first; the row then says who stopped it.
-  page.once('dialog',d=>{assert.match(d.message(),/停止这个命令/); void d.accept()})
+  page.once('dialog',d=>{assert.match(d.message(),/停止「v3 推理/); void d.accept()})
   await panel.locator('[data-job-stop]').click()
   await panel.getByText(/已停止（你停的）/).waitFor()
   assert.deepEqual(writes,['stop'])

@@ -88,7 +88,7 @@ export function mount(root,{cache,active,uid,API,stepUp,esc,ic,mgH,srow,sgroup,d
     return srow('邀请记录 · '+row.id.slice(-8),state+' · '+stamp(row.expires_at)+' 到期',
       unused(row)?`<button type="button" class="btn sm2" data-admin="revoke" data-id="${row.id}">作废</button>`:'');
   }
-  function prompt() {
+  function passwordForm() {
     if (confirm) {
       const label=confirm.kind==='revoke'?'邀请记录 · '+confirm.id.slice(-8):users.find(u=>u.id===confirm.id).username;
       const note=confirm.kind==='suspend'?'停用后，该用户将无法登录。':
@@ -116,7 +116,7 @@ export function mount(root,{cache,active,uid,API,stepUp,esc,ic,mgH,srow,sgroup,d
     root.innerHTML=mgH('用户与邀请','这个实例的用户与内测邀请。管理操作记入审计。',
       `<span style="display:flex;gap:6px">${button('invite',ic('key',14)+'生成邀请码')}
         ${button('create',ic('plus',14)+'创建用户',true)}</span>`)+
-      `<p class="small muted" role="status">${esc(note)}</p><div data-result></div>${prompt()}
+      `<p class="small muted" role="status">${esc(note)}</p><div data-result></div>${passwordForm()}
       <div class="tablewrap sgbox"><table class="ptab v7users"><thead><tr><th scope="col">用户</th>
       <th scope="col">最近使用</th><th scope="col"></th></tr></thead><tbody>${users.map(manage).join('')}</tbody></table></div>
       ${next.users?button('users','更多用户'):''}

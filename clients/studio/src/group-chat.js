@@ -122,7 +122,7 @@ export function mountChat(host) {
       if (what === 'reply') return reply(button.dataset.id);
       if (what === 'copy') { await navigator.clipboard.writeText(find(button.dataset.id)?.text || ''); return toast('已复制') }
       if (what === 'redact') {
-        if (!confirm('撤回这条消息？群里所有人都不再看到内容。')) return;
+        if (!await uiAsk('撤回这条消息？群里所有人都不再看到内容。', '撤回', true)) return;
         await API.req('DELETE', '/v1/messages/' + button.dataset.id);
         LIVE.gone(id, button.dataset.id);
         return void loadMessages(S.ws, cidNow());
@@ -154,7 +154,7 @@ export function mountChat(host) {
       if (what === 'revoke') { await API.req('DELETE', '/v1/conversation-invitations/' + button.dataset.id); return await refreshPeople() }
       if (what === 'bot-out') return await setBots(ids => ids.filter(x => x !== button.dataset.bot));
       if (what === 'kick') {
-        if (!confirm(`把 ${button.dataset.name} 移出群聊？对方会保留到目前为止的消息。`)) return;
+        if (!await uiAsk(`把 ${button.dataset.name} 移出群聊？对方会保留到目前为止的消息。`, '移出', true)) return;
         await API.req('DELETE', `/v1/conversations/${id}/members/${button.dataset.user}`);
         return await refreshPeople();
       }
@@ -167,7 +167,7 @@ export function mountChat(host) {
   // For the open chat and for any row in the sidebar.
   async function leave(id) {
     const { host } = await fetchPeople(id, true);
-    if (!confirm(host ? '关闭这个群聊？所有人都不能再发消息。' : '退出这个群聊？之后的消息你不会再收到。')) return;
+    if (!await uiAsk(host ? '关闭这个群聊？所有人都不能再发消息。' : '退出这个群聊？之后的消息你不会再收到。', host ? '关闭群聊' : '退出', true)) return;
     if (!host) await API.req('DELETE', `/v1/conversations/${id}/members/${LIVE.uid}`);
     else { const chat = await API.get('/v1/conversations/' + id); await API.patch('/v1/conversations/' + id, { version: chat.version, archived: true }) }
     if (id === here()) { S.conv[S.ws] = 'g'; S.atab = 'chat' }

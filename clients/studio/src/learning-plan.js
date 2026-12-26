@@ -220,7 +220,7 @@ function build({ LIVE, API, esc, ic, toast }) {
   async function writes(id) {
     const now = (await API.get('/v1/duties'))['learning.write'];
     if (now === id) return;
-    if (now && !confirm(`以后所有学习空间的写作都会交给 ${name(id)}，${name(now)} 还没做的写作任务会取消。确定？`)) throw Error('writer');
+    if (now && !await uiAsk(`以后的写作都交给 ${name(id)}？所有学习空间都会换，${name(now)} 还没做的写作任务会取消。`, '交给它')) throw Error('writer');
     await API.req('PUT', '/v1/duties/assignments/learning.write', { bot_id: id }).catch(() => { throw Error('writer') });
   }
 

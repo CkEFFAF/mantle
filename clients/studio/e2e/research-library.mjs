@@ -257,8 +257,7 @@ try {
   assert.deepEqual(await page.evaluate(()=>fixture.writes.at(-1).body),{scope:await page.evaluate(()=>fixture.scope),version:1})
   await drafted(); await refresh()
   await panel.locator('[data-kb=draft]').click()
-  page.once('dialog',d => d.accept())
-  await panel.getByRole('button',{name:'不要'}).click()
+  await Promise.all([page.waitForEvent('dialog').then(d => d.accept()), panel.getByRole('button',{name:'不要'}).click()])
   await panel.getByText('待你确认').waitFor({state:'detached'})
   assert.deepEqual(await page.evaluate(()=>[fixture.writes.at(-1).path.split('/').at(-1),fixture.writes.at(-1).body.status]),['decide','rejected'])
 

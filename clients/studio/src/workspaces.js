@@ -362,7 +362,7 @@ document.addEventListener('click',async e=>{
     catch { toast('刷新失败，请稍后重试') }
     finally { button.disabled=false }
   }
-  if (button.matches('[data-workspace-delete]') && !builtins.includes(k) && confirm('删除工作面「'+w.title+'」？将保留原来的 Bot 和项目资料。')) {
+  if (button.matches('[data-workspace-delete]') && !builtins.includes(k) && await uiAsk('删除工作面「'+w.title+'」？将保留原来的 Bot 和项目资料。', '删除', true)) {
     try { await workspaceSave('DELETE','/'+w.id+'?if_version='+w.version) }
     catch(err) { toast(err.message) }
   }

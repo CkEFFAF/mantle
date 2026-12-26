@@ -324,8 +324,9 @@ function baselineContent() {
   const {rows,keys,selected,metrics,runs,names}=baselineTable(s);
   const current=liveBoardBaselineId();
   // One group of metrics at a time, so the table fits; the rest are a click away.
+  const of=f=>f.split('@K ')[1] || f.replace(/^(non|all)-/,'');
   const at=k=>+(/@(\d+)/.exec(metricName(k))?.[1] || 0);
-  const sets=[...keys.reduce((m,k)=>m.set(metricFamily(k),[...m.get(metricFamily(k)) || [],k]),new Map())].map(([f,ks])=>[f,ks.sort((a,b)=>at(a)-at(b))]), shown=sets.find(([f])=>f===s.family) || sets[0], few=keys.length<=6, cols=few?keys:shown[1].slice(0,8);
+  const sets=[...keys.reduce((m,k)=>m.set(metricFamily(k),[...m.get(metricFamily(k)) || [],k]),new Map())].map(([f,ks])=>[f,ks.sort((a,b)=>at(a)-at(b))]).sort(([a],[b])=>of(a).localeCompare(of(b))), shown=sets.find(([f])=>f===s.family) || sets[0], few=keys.length<=6, cols=few?keys:shown[1].slice(0,8);
   const best=new Map(cols.map(k=>[k,Math.max(...rows.map(r=>names(r.metrics,k)).filter(Number.isFinite))]));
   const rowHtml=({id,base:b,metrics:values,run,label})=>{
     const kind=!b?'我们的方法':b.source==='reported'?'论文报告':'我们复现';

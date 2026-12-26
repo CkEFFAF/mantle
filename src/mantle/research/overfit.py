@@ -1,7 +1,8 @@
 """Whether training on still helps, read from the validation curve (0024 §4).
 
 Plain arithmetic on the numbers of one metric, for any training and without a model. One bad
-evaluation is noise, so the mean of the last few is compared with the best and its neighbour.
+evaluation is noise, so the mean of the last few is compared with the best and its neighbour,
+in steps this metric usually takes.
 """
 
 import math
@@ -9,10 +10,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
+from .noise import usual_step
+
 type Way = Literal["up", "flat", "down"]
 
-PATIENCE, DROP = 5, 0.005
-"""Without a rule of the project: 5 evaluations, half a per cent."""
+PATIENCE, DROP = 5, 0.0
+"""Without a rule of the project: 5 evaluations, and no least drop beyond the metric's own step."""
 _AROUND = 3
 
 
@@ -49,9 +52,13 @@ def trend(
         end = values[max(at + 1, len(values) - _AROUND) :]
         high, low = math.fsum(near) / len(near), math.fsum(end) / len(end)
         before = values[at + 1 : -_AROUND]
+        # Half a usual step: a mean of three and a pair wander far less than single evaluations.
+        least = max(drop * abs(high), (usual_step([[*zip(steps, values, strict=True)]]) or 0) / 2)
         # Lower but level is a plateau with noise, and a later step may still help.
-        falling = not before or math.fsum(before) / len(before) - low >= drop / 2 * abs(high)
-        if high > low and high - low >= drop * abs(high) and falling:
+        falling = not before or math.fsum(before) / len(before) - low > max(
+            least / 2, 1e-9 * abs(high)
+        )
+        if high > low and high - low >= least and falling:
             way = "down"
         elif since >= 2 * patience:
             way = "flat"

@@ -41,6 +41,7 @@ from mantle.substrate.research_records_protocol import (
 
 from .archive import Archive
 from .boards import Boards
+from .noise import STEPS
 
 DEFAULT_SPEC: dict[str, Any] = {
     "metrics": [],
@@ -716,7 +717,13 @@ class Records:
             cells = await self.boards.cells(ctx, idea.scope_id, table_spec)
             row_ids = [r["id"] for r in table_spec["rows"]]
             values = _values(row_ids, cells)
-            deltas = _deltas(ordered, metrics, values, base_rows)
+            runs = [
+                run
+                for v in [*([chosen] if chosen else []), *table_rows][:8]
+                if (run := await self.boards.store.latest_run(ctx, idea.scope_id, v.id))
+            ]
+            usual = await self.boards.usual_steps(ctx, runs, [m["key"] for m in metrics])
+            deltas = _deltas(ordered, metrics, values, base_rows, usual)
             table = {
                 "spec": table_spec,
                 "cells": list(cells),
@@ -928,17 +935,24 @@ UP = ["持平", "略有提升", "较高", "高", "非常高"]
 DOWN = ["持平", "略有降低", "较低", "很低", "非常低"]
 
 
-def grade(delta_good: float, parent: float, metric: dict[str, Any]) -> dict[str, Any]:
+def grade(
+    delta_good: float, parent: float, metric: dict[str, Any], usual: float | None = None
+) -> dict[str, Any]:
     """How big a change is, in words and a style code (up1..up4 / down1..down4 / flat).
 
     ``delta_good`` is already signed by the metric's goal (positive = better). The size is
-    relative to the parent's value by default, or absolute in the metric's units when the
-    template says ``grades: {mode: "absolute", steps: [..4 thresholds..]}``.
+    measured in the metric's own usual step between two evaluations (``usual``, see ``noise``),
+    because metrics differ a lot in how much they move anyway. A template may set its own ruler
+    with ``grades: {mode: "absolute", steps: [..4 thresholds..]}``; without either the size is
+    relative to the parent's value.
     """
     rule = metric.get("grades") or {}
-    steps = rule.get("steps") or DEFAULT_STEPS
+    own = not rule and usual is not None and usual > 0
+    steps = STEPS if own else rule.get("steps") or DEFAULT_STEPS
     size = (
-        abs(delta_good)
+        abs(delta_good) / (usual or 1)
+        if own
+        else abs(delta_good)
         if rule.get("mode") == "absolute"
         else abs(delta_good) / max(abs(parent), 1e-12)
     )
@@ -948,6 +962,7 @@ def grade(delta_good: float, parent: float, metric: dict[str, Any]) -> dict[str,
             "level": 0,
             "code": "flat",
             "label": "持平",
+            **({"usual": usual} if own else {}),
             "relative": round(delta_good / max(abs(parent), 1e-12), 6),
         }
     up = delta_good > 0
@@ -955,6 +970,7 @@ def grade(delta_good: float, parent: float, metric: dict[str, Any]) -> dict[str,
         "level": level if up else -level,
         "code": f"{'up' if up else 'down'}{level}",
         "label": (UP if up else DOWN)[level],
+        **({"usual": usual} if own else {}),
         "relative": round(delta_good / max(abs(parent), 1e-12), 6),
     }
 
@@ -979,6 +995,7 @@ def _deltas(
     metrics: list[dict[str, Any]],
     value: dict[tuple[str, str], float],
     baselines: list[tuple[str, str]],
+    usual: dict[str, float],
 ) -> dict[str, Any]:
     """Each variant against its parent and against each template baseline, graded."""
     out: dict[str, Any] = {}
@@ -993,14 +1010,14 @@ def _deltas(
             parent = value.get((str(v.parent_id), key)) if v.parent_id else None
             if parent is not None:
                 d = (mine - parent) * sign
-                entry["parent"] = {"delta": round(d, 6), **grade(d, parent, m)}
+                entry["parent"] = {"delta": round(d, 6), **grade(d, parent, m, usual.get(key))}
             for code, row_id in baselines:
                 base = value.get((row_id, key))
                 if base is not None:
                     d = (mine - base) * sign
                     entry.setdefault("baselines", {})[code] = {
                         "delta": round(d, 6),
-                        **grade(d, base, m),
+                        **grade(d, base, m, usual.get(key)),
                     }
             if entry:
                 per[key] = entry
