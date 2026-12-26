@@ -1,6 +1,8 @@
 # 交接：剩余开发工作（2026-12-19）
 
-> **线上版本（2026-12-26 夜）** 迁移头 0123，设备客户端 0.4.7，`main` = `m8/experiment-expectations`，回退 `studio-0123-f809100c`。实验记录补全预期、专项检测、核心代码、分析与滑块（ER-06，[0025](../specs/0025-experiment-expectations.md)）。线上 hub 项目已登记基线 B-01（OCRL ep50）、B-02（PCCM ep50，只有 5 项），模板设了指标分级和 tail ≥ 40。
+> **线上版本（2026-12-27 凌晨）** `studio-0123-eb536a3b`，迁移头 0123，设备客户端 0.4.8，`main` = `m8/queue-finish`，回退 `studio-0123-d33a1a12`。实验队列补全（Q-01，[m32 §4.5](../specs/modules/m32-research-workspace.md)）。
+>
+> **上一版（2026-12-26 夜）** 迁移头 0123，设备客户端 0.4.7，`main` = `m8/experiment-expectations`，回退 `studio-0123-f809100c`。实验记录补全预期、专项检测、核心代码、分析与滑块（ER-06，[0025](../specs/0025-experiment-expectations.md)）。线上 hub 项目已登记基线 B-01（OCRL ep50）、B-02（PCCM ep50，只有 5 项），模板设了指标分级和 tail ≥ 40。
 >
 > **上一版（2026-12-26 晚）** 迁移头 0123，回退 `studio-0122-1d3e551f`，设备客户端 0.4.6，`main` = `m8/research-panels`（含 `m8/bot-speed`、`m8/parse-robustness`）。实验记录改为一屏、提问可跳过且不占名额（ER-05）。Bot 提速见 [0011 §4.8](../specs/0011-bot-model.md)。内容见 [0024](../specs/0024-training-watch-and-comparison.md)：对比台、实验档案、基线改版、停止并分析、过拟合自动停。
 >
