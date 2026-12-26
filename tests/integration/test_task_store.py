@@ -21,7 +21,7 @@ from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.events_protocol import EventLog
-from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.tasks import PostgresSupervisionWork, PostgresTaskStore
 from mantle.substrate.tasks_fakes import InMemoryTaskStore
 from mantle.substrate.tasks_protocol import (
     InvalidTask,
@@ -204,7 +204,11 @@ async def test_a_question_to_the_owner_leaves_its_place_to_the_next_task(world: 
     )
     assert await service.fill(ALICE, bot) == []
     # The supervisor asks the database which bots have a place left.
-    found = world.tasks if isinstance(world.tasks, PostgresTaskStore) else None
+    found = (
+        PostgresSupervisionWork(world.tasks._database)
+        if isinstance(world.tasks, PostgresTaskStore)
+        else None
+    )
     assert found is None or (ALICE.user_id, bot) not in await found.queued_bots(1)
     await world.tasks.transition(ALICE, asked, Transition("running"), None, now)
     await world.tasks.transition(
