@@ -268,6 +268,7 @@ class PostgresDutyStore(ResearchChanges):
         now: datetime,
         *,
         only_if_empty: bool = False,
+        only_if_idle: bool = False,
         work: UnitOfWork | None = None,
     ) -> None:
         check_duty(duty)
@@ -289,7 +290,17 @@ class PostgresDutyStore(ResearchChanges):
             if old is None or only_if_empty:
                 raise DutyConflict
             # The binding lock also fences create. Cancellation revokes any live lease.
-            await conn.execute(_CANCEL, ctx.user_id, duty, old, now)
+            if only_if_idle:
+                if await conn.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM public.tasks WHERE owner_id=$1 AND duty=$2"
+                    " AND bot_id=$3 AND kind='duty' AND status IN ('queued','running','waiting'))",
+                    ctx.user_id,
+                    duty,
+                    old,
+                ):
+                    raise DutyConflict
+            else:
+                await conn.execute(_CANCEL, ctx.user_id, duty, old, now)
             if bot_id is None:
                 await conn.execute(
                     "DELETE FROM public.bot_duties WHERE owner_id=$1 AND duty=$2", ctx.user_id, duty

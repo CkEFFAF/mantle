@@ -45,12 +45,15 @@ try {
     if (path === '/v1/notifications/read') { notices = []; return reply({}) }
     if (path === '/v1/duties') return reply(assigned)
     if (path.startsWith('/v1/duties/assignments/')) { assigned[path.split('/').at(-1)] = body.bot_id; return reply(body) }
-    if (path === '/v1/learning/spaces' && verb === 'POST') { made.push({ id: id(200), title: body.title, kind: body.kind, trunk_order: [], version: 1 }); return reply(made[0], 201) }
     if (path === '/v1/learning/spaces') return reply(made)
     if (path === '/v1/learning/graph') return reply({ nodes: [], memberships: [], links: [], suggestions: [], pending: 0, unverified: 0 })
     if (path === '/v1/learning/plans' && verb === 'POST') {
       if (refuse) { const r = refuse; refuse = null; return reply({ error: { code: 'state_conflict', message: 'x', details: { reason: r } } }, 409) }
       const { previous_id, ...rest } = body, task = { id: id(serial++), status: 'queued', web: bots.find(b => b.id === body.bot_id).runtime.kind === 'acp', plan: null, decision: null, created_at: new Date(Date.now() - 200000).toISOString(), ...rest }
+      if (!task.space_id) {
+        task.space_id = id(200 + made.length)
+        made.push({ id: task.space_id, title: body.topic, kind: body.goal, trunk_order: [], version: 1 })
+      }
       if (previous_id) tasks.get(previous_id).decision = 'modify'
       tasks.set(task.id, task); return reply(task, 201)
     }
@@ -84,10 +87,15 @@ try {
   const go = win.getByRole('button', { name: '开始找资料、拟大纲' })
   await go.click()
   await win.getByText('客户端太旧，更新后才能让 Agent 上网').waitFor()
+  refuse = 'plan_in_progress'
+  await go.click()
+  await win.getByText(/请选用原 Bot/).waitFor()
+  assert.equal(made.length, 0)
   await go.click()
   await win.getByText(/已交给 Claude，排队中/).waitFor()
-  assert.equal(writes.filter(w => w.path === '/v1/learning/spaces').length, 1)
-  assert.deepEqual(writes.at(-1).body, { space_id: id(200), bot_id: bots[1].id, topic: 'WAL 为什么快', goal: 'hobby', depth: 'system', instruction: '侧重源码' })
+  assert.equal(writes.filter(w => w.path === '/v1/learning/spaces').length, 0)
+  assert.equal(made.length, 1)
+  assert.deepEqual(writes.at(-1).body, { space_id: null, bot_id: bots[1].id, topic: 'WAL 为什么快', goal: 'hobby', depth: 'system', instruction: '侧重源码' })
   const first = [...tasks.values()][0]
   first.status = 'running'
   await win.getByText('正在搜索、阅读和拟大纲').waitFor()
@@ -127,6 +135,8 @@ try {
   await win.getByRole('button', { name: '退回，让它重做' }).click()
   await win.getByText(/排队中/).waitFor()
   assert.equal(writes.at(-1).body.previous_id, first.id)
+  assert.equal(writes.at(-1).body.space_id, first.space_id)
+  assert.equal(made.length, 1)
   assert.equal(writes.at(-1).body.instruction, '第二章太浅')
   // Closed meanwhile: the notice opens the same plan again.
   await page.keyboard.press('Escape')

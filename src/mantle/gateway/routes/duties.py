@@ -24,9 +24,14 @@ from mantle.substrate.database import Database
 from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.duties_protocol import DIAGNOSE, DutyConflict, DutyNotFound, DutyTask
 from mantle.substrate.events import PostgresEventLog
-from mantle.substrate.learning_content_protocol import MAX_BLOCKS, Chapter
+from mantle.substrate.learning_content_protocol import MAX_BLOCKS, Chapter, Goal
 from mantle.substrate.learning_exam_protocol import Question
-from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
+from mantle.substrate.learning_protocol import (
+    InvalidLearning,
+    LearningConflict,
+    LearningNotFound,
+    Space,
+)
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import MemoryDraft
 from mantle.substrate.protocol import UnitOfWork
@@ -186,6 +191,34 @@ class Duties:
             await self.tasks.assign(ctx, duty, bot.id, task.created_at, only_if_empty=True)
         return await self.tasks.create(ctx, task)
 
+    async def submit_plan(
+        self, ctx: TenantContext, space_id: UUID | None, bot: Bot, data: JsonObject, goal: Goal
+    ) -> DutyTask:
+        new_space = None
+        if space_id is None:
+            if "previous_id" in data:
+                raise InvalidLearning
+            space_id = self.ids()
+            new_space = Space(space_id, str(data["topic"]), goal)
+        task = await self._drafted(ctx, PLAN, space_id, bot, data, new_space=new_space)
+        async with self.db.unit_of_work(ctx) as work:
+            try:
+                await self.tasks.assign(
+                    ctx, PLAN, bot.id, task.created_at, only_if_idle=True, work=work
+                )
+            except DutyConflict:
+                raise MantleError(
+                    ErrorCode.STATE_CONFLICT,
+                    "Another plan is in progress",
+                    status_code=409,
+                    details={"reason": "plan_in_progress"},
+                ) from None
+            if new_space is not None:
+                await self.learning.library.web.save_space(
+                    ctx, new_space, task.created_at, work=work
+                )
+            return await self.tasks.create(ctx, task, work=work)
+
     async def _drafted(
         self,
         ctx: TenantContext,
@@ -195,10 +228,13 @@ class Duties:
         data: JsonObject,
         *,
         returning: bool = False,
+        new_space: Space | None = None,
     ) -> DutyTask:
         spec = DUTIES[duty]
         subject: JsonObject = {spec.subject_key: str(target)}
-        snapshot = await self.learning.prepare(ctx, duty, subject, data, returning=returning)
+        snapshot = await self.learning.prepare(
+            ctx, duty, subject, data, returning=returning, new_space=new_space
+        )
         return DutyTask(
             self.ids(),
             bot.id,

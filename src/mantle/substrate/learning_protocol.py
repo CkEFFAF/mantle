@@ -16,6 +16,8 @@ from uuid import UUID
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
+from .protocol import UnitOfWork
+
 type SpaceKind = Literal["interview", "research", "work", "hobby"]
 type KnownState = Literal["none", "inferred", "confirmed", "unsure"]
 type Role = Literal["trunk", "detail", "anchor"]
@@ -222,7 +224,13 @@ class LearningStore(Protocol):
     async def spaces(self, ctx: TenantContext) -> list[Space]: ...
 
     async def save_space(
-        self, ctx: TenantContext, space: Space, now: datetime, *, expected: int | None = None
+        self,
+        ctx: TenantContext,
+        space: Space,
+        now: datetime,
+        *,
+        expected: int | None = None,
+        work: UnitOfWork | None = None,
     ) -> Space: ...
 
     async def delete_space(
@@ -231,7 +239,7 @@ class LearningStore(Protocol):
         """Remove the space with its memberships, deleted books, notes and visuals.
 
         Points, links and materials stay. A book that is not deleted yet refuses with
-        ``SpaceInUse``; with ``only_empty`` anything at all in the space does.
+        ``SpaceInUse``; with ``only_empty`` any edit or content in the space does.
         """
         ...
 

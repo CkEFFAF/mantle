@@ -53,6 +53,7 @@ class InMemoryDutyStore:
         now: datetime,
         *,
         only_if_empty: bool = False,
+        only_if_idle: bool = False,
         work: UnitOfWork | None = None,
     ) -> None:
         check_duty(duty)
@@ -72,6 +73,8 @@ class InMemoryDutyStore:
                     and task.bot_id == old
                     and task.status in ("queued", "waiting", "running")
                 ):
+                    if only_if_idle:
+                        raise DutyConflict
                     self._save(
                         ctx, replace(task, status="cancelled", lease_id=None, lease_until=None)
                     )

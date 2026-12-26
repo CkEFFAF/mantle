@@ -37,7 +37,7 @@
 
 - 迁移 0113：`learn_sources.kind` 增加 `web`，新增 `url`。方案本身就是职能任务的输出，不另建表。
 - 三组接口只接受浏览器会话，他人的一律 404；写入要带 CSRF。
-- `POST /v1/learning/plans {space_id, bot_id, topic, goal, depth, instruction, previous_id}`：开始或退回重做，每小时最多 20 次。点名的 Bot 同时成为 `learning.plan` 的固定分工。
+- `POST /v1/learning/plans {space_id, bot_id, topic, goal, depth, instruction, previous_id}`：开始或退回重做，每小时最多 20 次。点名的 Bot 同时成为 `learning.plan` 的固定分工。原 Bot 在任何空间还有排队、进行中或等待中的方案时，换人提交返回 409（`plan_in_progress`），原分工和任务不变。明确在分工页换人仍撤销原任务。首次提交可省略 `space_id` 或传 `null`，由服务端在同一事务中新建空间并将 ID 记入任务。退回重做仍需指定原空间。
 - `GET /v1/learning/plans?space_id=`：该空间最近一份方案，没有则为 `null`。`GET /v1/learning/plans/{task_id}`：任务状态和方案。
 - `POST /v1/learning/plans/{task_id}/apply {drop_sources, drop_chapters, writer}`：采用方案。书的 id 就是任务 id，重复提交或中断后重试得到同一本书。
 - 主持的本地 Agent 默认接着写；写作是固定分工，换人前界面先确认。
@@ -115,7 +115,7 @@
 
 ## 10. 停止、后台与删除（LX-02）
 
-- 找资料时可以「停止」或「转到后台」。后台的方案显示在学习收纳和侧栏，完成后点开继续；停止会取消任务；为它新建、仍然空着的学习空间一起删除。
+- 找资料时可以「停止」或「转到后台」。后台的方案显示在学习收纳和侧栏，完成后点开继续；停止会取消任务；仅在方案仍是该空间最近一份时，一起删除服务端为它新建、未经编辑且仍然空着的学习空间。已有空间和未记录来源的旧任务空间保留。
 - 书可以删除。先进「已删除」，同时停掉它的生成任务并撤下公开站；在那里可以恢复或彻底删除，彻底删除不可恢复。
 - 学习空间可以改名和删除：知识网标题旁的「⋯」或右键。里面还有没删除的书时拒绝（409，`reason: books`），先删书，这样写作任务和公开页一定已经停下。空间的笔记、图解和「已删除」里的书一起删掉；知识点、联系和导入的资料保留。
 - 接口：`GET /v1/learning/plans/open`、`DELETE /v1/learning/plans/{id}`、`DELETE /v1/learning/books/{id}`（只对已删除的书有效）。别人的一律 404。

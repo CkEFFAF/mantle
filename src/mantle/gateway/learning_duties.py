@@ -37,7 +37,12 @@ from mantle.substrate.learning_content import PostgresContentStore
 from mantle.substrate.learning_exam import PostgresExamStore
 from mantle.substrate.learning_marks import PostgresMarkStore
 from mantle.substrate.learning_practice import PostgresPracticeStore
-from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
+from mantle.substrate.learning_protocol import (
+    InvalidLearning,
+    LearningConflict,
+    LearningNotFound,
+    Space,
+)
 from mantle.substrate.learning_visuals import PostgresVisualStore
 from mantle.substrate.learning_visuals_protocol import VisualKind
 from mantle.substrate.papers import PostgresPaperStore
@@ -134,12 +139,19 @@ class LearningDrafts:
         }
 
     async def _plan(
-        self, ctx: TenantContext, space_id: UUID, snapshot: JsonObject, previous: str | None
+        self,
+        ctx: TenantContext,
+        space_id: UUID,
+        snapshot: JsonObject,
+        previous: str | None,
+        new_space: Space | None,
     ) -> JsonObject:
         """The learner's own points and this space's materials. Nothing from a research project is
         included, imported copies neither: this session can reach the web (0020 §3)."""
         web = self.library.web
-        space = next((s for s in await web.spaces(ctx) if s.id == space_id), None)
+        space = new_space or next((s for s in await web.spaces(ctx) if s.id == space_id), None)
+        if new_space is not None:
+            snapshot["created_space_id"] = str(new_space.id)
         if space is None:
             raise LearningNotFound
         members = {m.node_id for m in await web.memberships(ctx, space_id)}
@@ -250,6 +262,7 @@ class LearningDrafts:
         *,
         asked_at: datetime | None = None,
         returning: bool = False,
+        new_space: Space | None = None,
     ) -> JsonObject:
         """Only the requested material, one chapter or one section, never a chat history.
 
@@ -265,7 +278,7 @@ class LearningDrafts:
         content = self.library.content
         practice = self.exams.practice.store
         if duty == PLAN:
-            return await self._plan(ctx, key, snapshot, request.previous_id)
+            return await self._plan(ctx, key, snapshot, request.previous_id, new_space)
         if duty == "learning.feynman.check":
             feynman = await practice.get_feynman(ctx, key)
             if not feynman.attempts:

@@ -234,6 +234,7 @@ class DutyStore(Protocol):
         now: datetime,
         *,
         only_if_empty: bool = False,
+        only_if_idle: bool = False,
         work: UnitOfWork | None = None,
     ) -> None: ...
     async def assignments(self, ctx: TenantContext) -> dict[str, UUID]: ...

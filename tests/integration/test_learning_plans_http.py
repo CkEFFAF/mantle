@@ -356,10 +356,21 @@ async def test_a_space_opened_for_a_plan_goes_with_it_and_one_in_use_stays(web: 
         return str(asked.json()["id"])
 
     first, elsewhere = await ask(own), await ask(str(web.space))
-    for key in (elsewhere, first):
+    blocked = await owner.post(
+        BASE, json=_body(web, space_id=None, bot_id=str(web.writer)), headers=mine
+    )
+    assert blocked.status_code == 409
+    assert blocked.json()["error"]["details"]["reason"] == "plan_in_progress"
+    assert (await owner.get(f"{BASE}/{first}")).json()["status"] == "queued"
+    created = await owner.post(BASE, json=_body(web, space_id=None, topic="索引"), headers=mine)
+    assert created.status_code == 201
+    assert await titles() == {"数据库", "WAL 为什么快", "索引"}
+    for key in (elsewhere, first, created.json()["id"]):
         assert (await owner.delete(f"{BASE}/{key}", headers=mine)).status_code == 204
         assert (await owner.delete(f"{BASE}/{key}", headers=mine)).status_code == 204
-    # The older space has another name, so it was not opened for the plan.
+    # The matching title belongs to a user-created space.
+    assert await titles() == {"数据库", "WAL 为什么快"}
+    assert (await owner.delete(f"/v1/learning/spaces/{own}", headers=mine)).status_code == 204
     assert await titles() == {"数据库"}
 
     # A plan has nowhere to go once its space is deleted.
