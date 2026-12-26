@@ -179,6 +179,7 @@ class Operations:
             "files.search",
             "files.write",
             "files.delete",
+            "files.mkdir",
         ):
             return await asyncio.to_thread(self._files.run, op, args)
         if op == "system.status":

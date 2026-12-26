@@ -33,7 +33,10 @@ def test_advertised_pat_operations_accept_token_authentication() -> None:
             "GET /v1/devices/{device_id}/files/stat",
             "POST /v1/devices/{device_id}/files/search",
         },
-        "files.write": {"PUT /v1/devices/{device_id}/files/content"},
+        "files.write": {
+            "POST /v1/devices/{device_id}/files/folder",
+            "PUT /v1/devices/{device_id}/files/content",
+        },
         "tasks.read": {
             "GET /v1/tasks",
             "GET /v1/tasks/{task_id}",

@@ -39,6 +39,7 @@ class PeerFiles:
     def __init__(self):
         self.content = b"x" * CHUNK + b"tail"
         self.staged = bytearray()
+        self.folders = []
         self.read_started = asyncio.Event()
         self.resume = asyncio.Event()
         self.resume.set()
@@ -60,7 +61,15 @@ class PeerFiles:
                     code=ErrorCode.FORBIDDEN, message="The device user cannot access that path"
                 ),
             )
-        if call.op == "files.list":
+        if call.op == "files.mkdir":
+            if args["path"] in self.folders:
+                return [], ResultPayload(
+                    ok=False,
+                    error=ErrorPayload(code=ErrorCode.ALREADY_EXISTS, message="sensitive"),
+                )
+            self.folders.append(args["path"])
+            data = {"path": args["path"]}
+        elif call.op == "files.list":
             data = {
                 "path": "/work",
                 "entries": [meta],
@@ -174,6 +183,7 @@ async def test_device_files(
                     ("GET", "/download", {"params": query}),
                     ("POST", "/search", {"json": search}),
                     ("PUT", "/content", {"params": save, "content": b"hi"}),
+                    ("POST", "/folder", {"json": {"path": "/work/new", "confirm": True}}),
                 ]:
                     refused = await unknown.request(method, FILES + endpoint, **kwargs)
                     assert refused.status_code == 401
@@ -190,9 +200,26 @@ async def test_device_files(
                         assert blocked.status_code == 409 and not old.invokes
                     finally:
                         await old.close()
+                new_folder = {"path": "/work/new", "confirm": True}
+                async with connect(socket_url, proxy=None) as sock:
+                    earlier = SimulatedPeer(
+                        sock, features=("invoke.v1", "files.v2"), on_invoke=fs.answer
+                    )
+                    await earlier.start(DEVICE, key)
+                    try:
+                        blocked = await owner.post(
+                            FILES + "/folder", json=new_folder, headers=headers
+                        )
+                        assert blocked.status_code == 409 and not earlier.invokes
+                        reason = blocked.json()["error"]["details"]["reason"]
+                        assert reason == "files.mkdir.v1"
+                    finally:
+                        await earlier.close()
                 async with connect(socket_url, proxy=None) as sock:
                     peer = SimulatedPeer(
-                        sock, features=("invoke.v1", "files.v2"), on_invoke=fs.answer
+                        sock,
+                        features=("invoke.v1", "files.v2", "files.mkdir.v1"),
+                        on_invoke=fs.answer,
                     )
                     await peer.start(DEVICE, key)
                     try:
@@ -257,6 +284,24 @@ async def test_device_files(
                         ]:
                             invalid = await owner.get(FILES + endpoint, params={**query, **params})
                             assert invalid.status_code == 422
+                        silent = await owner.post(
+                            FILES + "/folder", json={"path": "/work/new"}, headers=headers
+                        )
+                        assert silent.status_code == 403 and not fs.folders
+                        for path in ("relative", "/work/../new"):
+                            bad = await owner.post(
+                                FILES + "/folder",
+                                json={"path": path, "confirm": True},
+                                headers=headers,
+                            )
+                            assert bad.status_code == 422
+                        made = await owner.post(FILES + "/folder", json=new_folder, headers=headers)
+                        assert made.status_code == 201 and made.json() == {"path": "/work/new"}
+                        again = await owner.post(
+                            FILES + "/folder", json=new_folder, headers=headers
+                        )
+                        assert again.status_code == 409 and "sensitive" not in again.text
+                        assert again.json()["error"]["code"] == "already_exists"
                         unconfirmed = await owner.put(
                             FILES + "/content", params=save, headers=headers, content=b"x"
                         )
@@ -356,6 +401,12 @@ async def test_device_files(
                             content=b"bad",
                         )
                         assert denied.status_code == 404
+                        denied = await guest.post(
+                            FILES + "/folder",
+                            json={"path": "/work/guest", "confirm": True},
+                            headers=other,
+                        )
+                        assert denied.status_code == 404 and fs.folders == ["/work/new"]
                         grant_url = "/v1/grants/" + claim.json()["id"]
                         edit = await owner.patch(
                             grant_url,

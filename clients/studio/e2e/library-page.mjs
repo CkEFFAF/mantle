@@ -56,6 +56,7 @@ try {
       return existsSync(at) ? route.fulfill({ body: readFileSync(at), contentType: type[at.pathname.split('.').pop()] }) : route.fulfill({ status: 404, body: '' })
     }
     if (path.endsWith('/content')) return route.fulfill({ status: 206, body: '# 标题\n\n预览 **正文**', contentType: 'text/plain' })
+    if (path.endsWith('/files/folder')) { const at = route.request().postDataJSON().path; WINDOWS.add(at); return route.fulfill({ status: 201, json: { path: at } }) }
     if (windows && /files$/.test(path) && !WINDOWS.has(url.searchParams.get('path'))) return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } })
     const json = reply(method, path, route.request().postDataJSON(), url)
     return json === null ? route.fulfill({ status: 204, body: '' }) : route.fulfill({ json })
@@ -107,6 +108,13 @@ try {
   const pick = page.locator('.pfbox'), use = pick.locator('.primary')
   await pick.getByText('可能还没有这个文件夹').waitFor()
   assert.equal(await use.innerText(), '新建并使用')
+  // Or it is made here, by name, and opened.
+  await pick.getByRole('button', { name: '新建文件夹' }).click()
+  await pick.locator('[name=folder]').fill('资料'); await shot('library-makefolder')
+  await page.keyboard.press('Enter')
+  await pick.getByText('里面没有子文件夹').or(pick.locator('.pflist li').nth(1)).first().waitFor()
+  await page.waitForFunction(() => document.querySelector('.pfbox [name=path]').value === 'C:\\Users\\LJY\\资料')
+  assert.equal(await use.innerText(), '用这个文件夹')
   await pick.locator('[name=path]').fill('D:\\Mantle')
   await pick.locator('[data-pf=type]').click()
   await pick.getByText('「D:\\Mantle」').waitFor()

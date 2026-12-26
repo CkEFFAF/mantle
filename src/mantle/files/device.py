@@ -175,6 +175,10 @@ class _Written(_Result):
     written: int = Field(ge=0)
 
 
+class DeviceFolderMade(_Result):
+    path: FilePath
+
+
 class DeviceFileSaved(_Written):
     content_hash: Digest
 
@@ -240,6 +244,11 @@ class DeviceFileService:
         ):
             raise malformed()
         return page
+
+    async def make_folder(self, path: str) -> DeviceFolderMade:
+        made = _check(DeviceFolderMade, await self.call("files.mkdir", {"path": path}))
+        _same(made.path, path)
+        return made
 
     async def stat(self, path: str, compute: bool) -> DeviceFileStat:
         result = _check(

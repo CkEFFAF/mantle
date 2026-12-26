@@ -31,6 +31,7 @@ FEATURES = (
     "files.v2",
     "files.links.v1",
     "files.delete.v1",
+    "files.mkdir.v1",
     "transfer.v1",
     "shell",
     "acp",

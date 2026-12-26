@@ -23,6 +23,19 @@ const FILE_WHY = { missing: '这个路径不存在', outside: '不在这台设�
   in_use: '这个文件夹正被另一个程序占用', link: '路径经过一个链接，请从实际位置打开', unreadable: '设备上的系统拒绝读取这个位置' };
 const fileProblem = e => e?.offline ? '网络断开了' : FILE_WHY[e?.details?.reason] || ({ 403: '没有权限访问', 404: '打不开：路径不存在、设备上没有读取权限，或不在允许的文件夹内', 409: '文件刚被修改，或设备客户端版本过旧', 422: '请填写完整路径', 429: '同时传输太多，请稍后再试', 503: '设备离线', 504: '设备没有及时回应' })[e?.status] || '没有读取成功';
 
+// Resolves to the path of the new folder, or throws a sentence to show.
+async function makeFolder(API, device, folder, typed) {
+  const name = typed.trim(), path = join(folder, name);
+  if (!name) throw '请填写文件夹名称';
+  if (/^\.+$/.test(name) || (windows(folder) ? /[\\/:*?"<>|]|\.$/ : /[\\/]/).test(name)) throw '名称里有不能用的字符';
+  try { await API.post(filesApi(device) + '/folder', { path, confirm: true }) }
+  catch (e) {
+    throw e?.code === 'already_exists' ? '已经有同名的文件或文件夹' : e?.details?.reason === 'files.mkdir.v1' ? '这台设备的客户端版本过旧，更新后才能新建文件夹'
+      : e?.details?.reason === 'denied' ? '运行设备客户端的系统账户不能在这里新建' : e?.status === 422 ? '这个名称不能用' : '没有建成：' + fileProblem(e);
+  }
+  return path;
+}
+
 /* view(): the element to fill. tools(file): more buttons for its header. painted(file, body): after every drawing. */
 function fileViewer({ API, esc, ic, fileMark, uiState }, { view, device, close = '关闭', tools = () => '', painted = () => {}, pdf = null, source: from = null }) {
   let file = null, look = 0, office = null;

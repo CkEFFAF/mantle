@@ -13,6 +13,7 @@
 .fpcrumb button:not(.iconbtn){padding:4px 6px;border-radius:6px;color:var(--muted);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fpcrumb button:hover{background:var(--gray-soft);color:var(--fg)}.fpcrumb [aria-current]{color:var(--fg)!important;font-weight:600}.fpcrumb i{color:var(--faint);font-style:normal}
 .fppath{flex:1;display:flex;gap:6px}.fppath .field{height:30px;font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace}
+.fpnew{padding:4px 6px 8px}.fpnew[hidden]{display:none}.fpnew .btn{flex:none}.fpnew p{margin:6px 0 0;color:var(--rose);font-size:12.5px}.pfbox .fpnew{padding:0}
 .fpfind{padding:8px 12px}.fpfind .field{height:32px;font-size:13px}
 .fplist{flex:1;min-height:0;overflow:auto;padding:0 6px 12px}.fplist ul{list-style:none;margin:0;padding:0}
 .fphead,.fprow>button{display:grid;grid-template-columns:minmax(0,1fr) 76px 104px;gap:8px;align-items:center}

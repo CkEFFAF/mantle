@@ -34,7 +34,7 @@ if (shots) mkdirSync(shots, { recursive: true })
 try {
   const page = await (await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1500, height: 900 }, acceptDownloads: true })).newPage()
   page.setDefaultTimeout(5000)
-  const errors = [], searches = []
+  const errors = [], searches = [], made = []
   page.on('pageerror', e => errors.push(e.message))
   await page.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname, q = url.searchParams.get('path')
@@ -57,6 +57,13 @@ try {
     if (m?.[2] === 'files' && q === winHome) return reply({ error: { code: 'not_found', details: { reason: 'denied' } } }, 404)
     if (m?.[2] === 'files') return disk[q] ? reply({ path: q, entries: disk[q], next_cursor: null, truncated: false }) : reply({ error: { code: 'not_found' } }, 404)
     if (m?.[2] === 'files/search') { searches.push(request.postDataJSON()); return reply({ matches: [{ ...row('train.py', 'file'), path: '/home/me/train.py' }], truncated: true }) }
+    if (m?.[2] === 'files/folder') {
+      const { path: at, confirm } = request.postDataJSON(), cut = at.lastIndexOf('/'), up = at.slice(0, cut), name = at.slice(cut + 1)
+      if (m[1] === win) return reply({ error: { code: 'state_conflict', details: { reason: 'files.mkdir.v1' } } }, 409)
+      if (disk[up].some(e => e.name === name)) return reply({ error: { code: 'already_exists' } }, 409)
+      made.push([at, confirm]); disk[up].push(row(name, 'dir')); disk[at] = []
+      return reply({ path: at }, 201)
+    }
     if (m) {
       const file = q.split(/[\\/]/).pop(), body = contents[file]
       if (body === undefined) return reply({ error: { code: 'not_found' } }, 404)
@@ -189,12 +196,38 @@ try {
   assert.ok(await fp.locator('.fpview header b', { hasText: 'train.py' }).isVisible())
   await page.keyboard.press('Escape')
 
+  // A new folder: a taken name says so and keeps what was typed, a free one appears in the list.
+  await fp.locator('.fpview [data-fp=close]').first().click()
+  await fp.getByRole('searchbox').fill('')
+  await fp.getByRole('button', { name: '新建文件夹' }).click()
+  const naming = fp.getByRole('textbox', { name: '新文件夹的名称' })
+  await naming.fill('runs 9'); await page.keyboard.press('Enter')
+  await fp.getByText('已经有同名的文件或文件夹').waitFor()
+  assert.equal(await naming.inputValue(), 'runs 9')
+  await shot('files-new-folder')
+  await naming.fill('a/b'); await page.keyboard.press('Enter')
+  await fp.getByText('名称里有不能用的字符').waitFor()
+  await naming.fill('新资料'); await page.keyboard.press('Enter')
+  await fp.locator('.fprow', { hasText: '新资料' }).waitFor()
+  assert.deepEqual(made, [['/home/me/新资料', true]])
+  assert.equal(await naming.count(), 0)
+  await fp.locator('.fprow>button', { hasText: '新资料' }).click()
+  await fp.getByText('这个文件夹是空的').waitFor()
+  await fp.locator('.fplist').click({ button: 'right', position: { x: 60, y: 200 } })
+  assert.deepEqual(await offers(), ['新建文件夹', '刷新'])
+  await menu.getByText('新建文件夹').click(); await naming.waitFor()
+  await page.keyboard.press('Escape'); assert.equal(await naming.count(), 0)
+  await fp.getByRole('button', { name: '主目录' }).click(); await fp.locator('.fprow', { hasText: 'train.py' }).waitFor()
+
   await fp.locator('[data-fp-device]').selectOption(win)
   // A home that cannot be read says why, and the drive opens in its place.
   assert.match(await fp.locator('.fperr', { hasText: '已改为' }).innerText(), /C:\\Users\\me」运行设备客户端的系统账户没有读取权限 已改为打开这里/)
   await fp.locator('.fprow>button', { hasText: 'Users' }).click()
   await fp.locator('.fprow>button', { hasText: 'notes.txt' }).click()
   await body.getByText('win', { exact: true }).waitFor()
+  await fp.getByRole('button', { name: '新建文件夹' }).click()
+  await naming.fill('x'); await page.keyboard.press('Enter')
+  await fp.getByText('客户端版本过旧，更新后才能新建文件夹').waitFor()
   await fp.locator('[data-fp-device]').selectOption(old)
   await fp.getByText('mantle device allow --all').waitFor()
   // A device that is away opens by itself once it is back, and asking again tries again.

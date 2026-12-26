@@ -22,6 +22,7 @@
 | `files.read` | `path`、`offset`、`length`、可选 `version` | 设备返回 ≤512 KiB 的 Base64 数据、文件总长、版本、偏移与 EOF。HTTP 每次最多 4 MiB，多段必须同一版本。 |
 | `files.search` | `root`、`query`、`mode`（`name` 文件名 glob 或 `content` 内容正则）、`limit≤200` | 路径和元数据、`truncated`。内容搜索只读取 ≤10 MiB 的 UTF-8 文本。 |
 | `files.write` | `path`、`base_hash`、`transfer_id`、`mode`、`offset` 和分块 `data` | 在同一目录暂存，提交时复核原文件 SHA-256，再原子替换。返回新哈希，冲突返回已有错误码 `version_conflict`。 |
+| `files.mkdir` | `path` | 在已有的文件夹里新建一个空文件夹，返回 `path`；已有同名项目返回 `already_exists`。需要协商 `files.mkdir.v1`（客户端 0.4.3 起）。 |
 
 M4-04 继续使用 F-05 的显式授权目录。默认无可访问路径，避免升级自动公开整个家目录。`mantle device exclude` 设置文件或子树排除项，客户端配置与暂存文件始终隐藏。拒绝 `..`、符号链接和 Windows 重解析点。排除项约束文件接口，不改变本机命令的操作系统权限。
 
@@ -29,7 +30,7 @@ v4 帧上限为 1,000,000 字节。网关只向协商 `files.v2` 的设备发送
 
 ### 3.2 HTTP
 
-以 `/v1/devices/{id}/files` 为前缀。`GET ?path=&cursor=&limit=` 分页，`GET /stat?path=&hash=true` 返回 SHA-256，`GET /content?path=&offset=&length=&version=` 返回原始字节和 `X-File-Size`、`X-File-Version`，`POST /search` 接收 JSON。`PUT /content?path=&base_hash=` 接收最多 4 MiB 二进制数据，须显式传 `X-Mantle-Confirm: files.write`。
+以 `/v1/devices/{id}/files` 为前缀。`GET ?path=&cursor=&limit=` 分页，`GET /stat?path=&hash=true` 返回 SHA-256，`GET /content?path=&offset=&length=&version=` 返回原始字节和 `X-File-Size`、`X-File-Version`，`POST /search` 接收 JSON。`PUT /content?path=&base_hash=` 接收最多 4 MiB 二进制数据，须显式传 `X-Mantle-Confirm: files.write`。`POST /folder` 接收 `{path, confirm}`，权限、共享边界和记录与写回相同，`confirm` 不为真返回 403；旧客户端返回 409，`details.reason` 为 `files.mkdir.v1`。
 
 `/v1/documents`（创建、打开）；WebSocket 频道 `document:<id>`（Yjs 同步协议：`sync step1/2`、`update`、`awareness`）；评论使用下列接口。
 

@@ -21,6 +21,7 @@ from mantle.files.device import (
     DeviceFileSaved,
     DeviceFileService,
     DeviceFileStat,
+    DeviceFolderMade,
     DeviceSearchResult,
     Digest,
     FileName,
@@ -64,6 +65,7 @@ _READ = {"x-mantle-grant": "files.read", "x-mantle-idempotent": False}
 _BINARY = {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}
 Reader = Annotated[Principal, Depends(require_grant(GrantOperation.FILES_READ))]
 Writer = Annotated[Principal, Depends(require_grant(GrantOperation.FILES_WRITE))]
+FOLDER_FEATURE = "files.mkdir.v1"
 _PRIVATE = {"Cache-Control": "private, no-store", "X-Mantle-Trust": "untrusted"}
 
 
@@ -73,6 +75,12 @@ class DeviceFileSearch(BaseModel):
     query: str = Field(min_length=1, max_length=256, pattern=r"^[^\x00]+$")
     mode: Literal["name", "content"] = "name"
     limit: int = Field(ge=1, le=200, strict=True, default=100)
+
+
+class DeviceFolderBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: FilePath
+    confirm: bool = Field(default=False, description="The person asked for this folder")
 
 
 # The device's own fixed sentences. Anything else it says is neither logged nor passed on.
@@ -95,6 +103,8 @@ def _failure(code: ErrorCode | None, reason: str | None = None) -> MantleError:
         if reason is not None:
             hidden.details = {"reason": reason}
         return hidden
+    if code is ErrorCode.ALREADY_EXISTS:
+        return MantleError(code, "That name is already taken", status_code=409)
     if code is ErrorCode.VALIDATION_FAILED:
         return MantleError(code, "Invalid file request or search pattern", status_code=422)
     if code is ErrorCode.RANGE_NOT_SATISFIABLE:
@@ -160,7 +170,7 @@ async def _service(
         )
         if not confirmed:
             raise MantleError(
-                ErrorCode.APPROVAL_REQUIRED, "Confirm the file replacement", status_code=403
+                ErrorCode.APPROVAL_REQUIRED, "Confirm the change on the device", status_code=403
             )
     run_id = ids()
 
@@ -174,6 +184,13 @@ async def _service(
                 status_code=409,
                 details={"reason": "files.v2"},
             )
+        if op == "files.mkdir" and FOLDER_FEATURE not in features:
+            raise MantleError(
+                ErrorCode.STATE_CONFLICT,
+                "Update the device client",
+                status_code=409,
+                details={"reason": FOLDER_FEATURE},
+            )
         # A revocation or a narrower grant between chunks cancels the operation.
         if owner != ctx.user_id and await access() != (owner, boundary):
             raise unavailable()
@@ -182,9 +199,14 @@ async def _service(
         args["service"] = "files.v2"
         if op == "files.list" and "files.links.v1" in features:
             args["links"] = True
-        if op == "files.write" and args.get("mode") == "commit":
+        if op == "files.mkdir" or (op == "files.write" and args.get("mode") == "commit"):
             await device_action(
-                await identity_database(request), ctx, device_id, op, run_id, clock.now()
+                await identity_database(request),
+                ctx,
+                device_id,
+                "files.write",
+                run_id,
+                clock.now(),
             )
         try:
             result = await links.invoke(owner, device_id, op, args, run_id=run_id, timeout_s=60)
@@ -359,6 +381,35 @@ async def device_file_download(
             **({"Content-Range": f"bytes {start}-{end - 1}/{info.size}"} if part else {}),
         },
     )
+
+
+@router.post(
+    "/folder",
+    status_code=201,
+    openapi_extra={"x-mantle-idempotent": False, "x-mantle-grant": "files.write"},
+)
+async def device_folder_make(
+    device_id: UUID,
+    request: Request,
+    response: Response,
+    principal: Writer,
+    store: RegistryDependency,
+    shares: ShareStoreDependency,
+    body: DeviceFolderBody,
+) -> DeviceFolderMade:
+    """One empty folder inside a folder that exists. Nothing on the device is replaced."""
+    service = await _service(
+        request,
+        device_id,
+        principal,
+        body.path,
+        store,
+        shares,
+        write=True,
+        confirmed=body.confirm,
+    )
+    response.headers.update(_PRIVATE)
+    return await service.make_folder(body.path)
 
 
 @router.put(

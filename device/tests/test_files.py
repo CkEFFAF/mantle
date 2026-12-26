@@ -323,6 +323,40 @@ async def test_a_file_is_deleted_only_while_it_has_the_expected_content(tree, tm
     assert outside.exists()
 
 
+async def test_a_folder_is_made_only_inside_what_is_allowed(tree, tmp_path):
+    ops, root = tree
+    assert "files.mkdir.v1" in ops.features()
+    new = root / "资料"
+    assert await ops.run("files.mkdir", {"path": str(new)}, quiet) == {"path": str(new)}
+    assert new.is_dir() and not list(new.iterdir())
+    (new / "kept").touch()
+
+    async def refused(path, **more):
+        with pytest.raises(OperationError) as error:
+            await ops.run("files.mkdir", {"path": str(path)} | more, quiet)
+        return error.value.code
+
+    assert await refused(new) == "already_exists" and (new / "kept").exists()
+    assert await refused(root / "none" / "below") == "not_found"
+    assert await refused(tmp_path / "outside") == "forbidden"
+    assert await refused(root / "beside", allowed_root=str(new)) == "forbidden"
+    assert await refused(root) == "forbidden"
+    hidden = root / "hidden"
+    set_excluded(tmp_path / "config", [hidden])
+    assert await refused(hidden) == "forbidden"
+    assert not (tmp_path / "outside").exists() and not (root / "beside").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs symbolic links")
+async def test_a_folder_is_not_made_through_a_link(tree, tmp_path):
+    ops, root = tree
+    (tmp_path / "elsewhere").mkdir()
+    (root / "link").symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(OperationError):
+        await ops.run("files.mkdir", {"path": str(root / "link" / "new")}, quiet)
+    assert not list((tmp_path / "elsewhere").iterdir())
+
+
 async def test_a_new_device_opens_its_real_home_drives_and_the_folders_between(tmp_path):
     """What the file panel does first, on the machine the tests run on."""
     ops = Operations(tmp_path / "config")

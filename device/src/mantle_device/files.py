@@ -409,6 +409,16 @@ def stat_file(path: Path, policy: Policy, args: dict[str, Any]) -> dict[str, Any
     }
 
 
+def make_folder(path: Path, policy: Policy, args: dict[str, Any]) -> dict[str, Any]:
+    """Make one empty folder inside a folder that is there. Nothing existing is touched."""
+    _boundary(path, policy)
+    if not _name_ok(path.name):
+        raise _invalid("Choose another folder name")
+    with directory_at(path.parent) as folder:
+        os.mkdir(folder.ref(path.name), dir_fd=folder.fd)
+    return {"path": str(path)}
+
+
 def delete_file(path: Path, policy: Policy, args: dict[str, Any]) -> dict[str, Any]:
     """Remove one file, only while it still has the content the caller expects."""
     expected = args.get("sha256")
@@ -671,6 +681,7 @@ class DeviceFiles:
                 "files.read": read_file,
                 "files.search": search,
                 "files.delete": delete_file,
+                "files.mkdir": make_folder,
             }[op](path, policy, args)
 
     def _prehash(self, args: dict[str, Any]) -> None:

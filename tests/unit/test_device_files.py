@@ -127,6 +127,21 @@ async def test_changed_while_reading_or_committing():
     assert invalid.value.status_code == 502 and calls == ["stage", "commit", "abort"]
 
 
+async def test_a_new_folder_is_the_one_that_was_asked_for():
+    asked = []
+
+    async def call(op, args):
+        asked.append((op, args))
+        return {"path": args["path"] if len(asked) == 1 else "/other"}
+
+    service = DeviceFileService(call)
+    assert (await service.make_folder("/folder/new")).path == "/folder/new"
+    assert asked == [("files.mkdir", {"path": "/folder/new"})]
+    with pytest.raises(MantleError) as error:
+        await service.make_folder("/folder/new")
+    assert error.value.status_code == 502
+
+
 async def test_refuse_stalled_cursor_and_foreign_match():
     async def call(op, args):
         if op == "files.list":

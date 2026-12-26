@@ -4,7 +4,7 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
   const root = Object.assign(document.createElement('div'), { className: 'fp' });
   let devices = null, cards = [], picking = false, device = kept.device || null, places = null, folder = null, entries = [], next = null, turn = 0, problem = null, busy = false;
   let order = kept.order || 'name', down = !!kept.down, dots = !!kept.dots, filter = '', found = null;
-  let typing = false;
+  let typing = false, naming = null;   // naming: the new folder's name being typed, and what went wrong with it.
   const api = () => filesApi(device), address = (path, inline) => fileAddress(device, path, inline);
   const remember = () => save(store, { device, folders: { ...(load(store, {})?.folders), ...(device && folder ? { [device]: folder } : {}) }, order, down, dots });
 
@@ -27,7 +27,7 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
   }
   async function enter(id, path) {
     const now = ++turn, online = devices.find(d => d.id === id)?.status === 'online';
-    leave(); picking = false; device = id; places = null; folder = null; entries = []; next = null; found = null; filter = ''; problem = online ? null : '设备离线，上线后会自动打开。'; busy = online;
+    leave(); picking = false; naming = null; device = id; places = null; folder = null; entries = []; next = null; found = null; filter = ''; problem = online ? null : '设备离线，上线后会自动打开。'; busy = online;
     paint();
     if (!online) return void back(id, path, now);
     try {
@@ -69,7 +69,7 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
     try {
       const page = await API.get(api() + '?' + new URLSearchParams({ path, limit: '500', ...(cursor ? { cursor } : {}) }));
       if (now !== turn) return true;
-      if (path !== folder) { leave(); filter = '' }
+      if (path !== folder) { leave(); filter = ''; naming = null }
       entries = cursor ? [...entries, ...page.entries] : page.entries;
       folder = path; next = page.next_cursor; found = null; busy = false; typing = false;
       remember(); paint();
@@ -92,6 +92,17 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
     } catch (e) { if (now === turn) problem = '搜索没有完成：' + fileProblem(e) }
     if (now === turn) { busy = false; paint() }
   }
+  async function makeHere() {
+    if (naming.busy) return;
+    const now = naming, at = folder;
+    now.busy = true; now.why = ''; paint();
+    try {
+      const made = await makeFolder(API, device, at, now.name);
+      if (naming !== now) return;
+      naming = null; filter = ''; toast('已新建文件夹');
+      if (await go(at)) { const b = [...root.querySelectorAll('[data-fp-go]')].find(x => x.closest('.fprow') && x.dataset.fpGo === made); b?.scrollIntoView({ block: 'nearest' }); b?.focus() }
+    } catch (why) { if (naming === now) { now.busy = false; now.why = String(why); paint() } }
+  }
   const pathOf = e => e.target || e.path || join(folder, e.name);
   function rows() {
     const list = found ? found.rows : entries.filter(e => (dots || e.name[0] !== '.') && e.name.toLowerCase().includes(filter.toLowerCase()));
@@ -109,7 +120,7 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
   }
   const head = () => picking ? '' : `<div class="fptop">${devices?.length > 1 ? `<button type="button" class="iconbtn sm" data-fp="devices" aria-label="选择设备" title="选择设备">${ic('grid', 15)}</button>` : ''}<select class="field" data-fp-device aria-label="设备">${(devices || []).map(d => `<option value="${d.id}"${d.id === device ? ' selected' : ''}>${esc(d.name)}${d.status === 'online' ? '' : '（离线）'}</option>`).join('')}</select>${
     places?.home ? `<button type="button" class="btn sm2" data-fp-go="${esc(places.home)}">主目录</button>` : ''}${(places?.roots || []).slice(0, 8).map(r => `<button type="button" class="btn sm2" data-fp-go="${esc(r)}">${r === '/' ? '整个磁盘' : esc(windows(r) && r.length < 4 ? r.slice(0, 2) + ' 盘' : base(r))}</button>`).join('')}<span class="fpgap"></span>${
-    folder ? `<button type="button" class="iconbtn sm" data-fp="dots" aria-pressed="${dots}" aria-label="显示隐藏文件" title="${dots ? '不显示' : '显示'}以点开头的隐藏文件">${ic('eye', 15)}</button>` : ''}<button type="button" class="iconbtn sm" data-fp="refresh" aria-label="刷新" title="刷新">${ic('refresh', 15)}</button></div>`;
+    folder ? `<button type="button" class="btn sm2" data-fp="folder">${ic('plus', 13)} 新建文件夹</button><button type="button" class="iconbtn sm" data-fp="dots" aria-pressed="${dots}" aria-label="显示隐藏文件" title="${dots ? '不显示' : '显示'}以点开头的隐藏文件">${ic('eye', 15)}</button>` : ''}<button type="button" class="iconbtn sm" data-fp="refresh" aria-label="刷新" title="刷新">${ic('refresh', 15)}</button></div>`;
   const icon = e => `<span class="fpi">${e.kind === 'dir' ? '<svg viewBox="0 0 28 24" width="28" height="24" class="fpdir"><path d="M2 5a3 3 0 0 1 3-3h5l3 3h10a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z"/><path class="f" d="M2 10h24v9a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z"/></svg>' : fileMark(e.name)}${e.target ? `<i title="指向 ${esc(e.target)}">${ic('link', 10, 2.4)}</i>` : ''}</span>`;
   function row(e) {
     const path = pathOf(e), on = viewer.file?.path === path;
@@ -132,12 +143,13 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
     const shown = rows(), arrow = key => order === key ? (down ? ' ↓' : ' ↑') : '', hidden = found || dots ? 0 : entries.filter(e => e.name[0] === '.').length;
     const sort = (key, label) => `<button type="button" data-fp-sort="${key}" aria-pressed="${order === key}">${label}${arrow(key)}</button>`;
     return `${problem ? `<p class="fperr" role="alert">${esc(problem)}</p>` : ''}${found ? `<p class="fpnote">「${esc(found.word)}」找到 ${found.rows.length} 项${found.more ? '，范围太大，只搜了一部分，进入更小的文件夹再搜会更全' : ''} <button type="button" class="link" data-fp="clear">返回文件夹</button></p>` : ''}
+      ${naming ? `<form class="fpnew" data-fp-new><div class="fppath"><input class="field" name="folder" aria-label="新文件夹的名称" placeholder="新文件夹的名称" maxlength="200" value="${esc(naming.name)}" autocomplete="off" spellcheck="false"${naming.busy ? ' disabled' : ''}><button class="btn primary sm2"${naming.busy ? ' disabled' : ''}>${naming.busy ? '正在新建…' : '新建'}</button><button type="button" class="btn sm2" data-fp="unname">取消</button></div>${naming.why ? `<p role="alert">${esc(naming.why)}</p>` : ''}</form>` : ''}
       <div class="fphead">${sort('name', '名称')}${sort('size', '大小')}${sort('mtime', '修改时间')}</div>
       ${shown.length ? `<ul>${shown.map(row).join('')}</ul>` : `<p class="fpnote">${found ? '没有找到。' : filter ? '这个文件夹里没有匹配的项目，按回车搜索子文件夹。' : hidden ? `只有 ${hidden} 个隐藏文件。` : '这个文件夹是空的。'}</p>`}
       ${next && !found ? '<button type="button" class="btn sm2 fpmore" data-fp="more">显示更多</button>' : ''}`;
   }
   function paint() {
-    const active = root.contains(document.activeElement) ? document.activeElement : null, at = active?.name === 'find' ? active.selectionStart : null;
+    const active = root.contains(document.activeElement) ? document.activeElement : null, at = active?.name === 'find' ? active.selectionStart : null, named = active?.name === 'folder';
     if (devices && !devices.length) return void (root.innerHTML = uiState('empty', '还没有连接设备', { icon: 'monitor', action: '<button type="button" class="btn sm2" data-act="mOpen" data-s="account">连接设备</button>' }));
     if (!root.querySelector('.fpsplit')) root.innerHTML = '<div data-fp-head></div><div class="fpsplit"><section class="fpleft" aria-label="文件列表"><div data-fp-nav></div><div class="fplist scroll" data-fp-list></div></section><section class="fpview" aria-label="文件内容" hidden></section></div>';
     root.querySelector('[data-fp-head]').innerHTML = head();
@@ -146,6 +158,7 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
     root.querySelector('[data-fp-list]').innerHTML = list();
     root.setAttribute('aria-busy', String(busy));
     if (at !== null) { const input = root.querySelector('[name=find]'); input?.focus(); input?.setSelectionRange(at, at) }
+    else if (naming && (named || naming.fresh || naming.why)) { naming.fresh = false; root.querySelector('[name=folder]')?.focus() }
     else if (typing) root.querySelector('[name=path]')?.focus();
   }
 
@@ -174,12 +187,13 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
     if (d.fpSort) { if (order === d.fpSort) down = !down; else { order = d.fpSort; down = order !== 'name' } remember(); return paint() }
     ({
       refresh: () => void (folder && places ? go(folder) : start(device)), devices: () => void start(), up: () => void go(parent(folder)), more: () => void go(folder, next),
+      folder() { found = null; naming = { name: '', fresh: true }; paint(); root.querySelector('.fplist').scrollTop = 0 }, unname() { naming = null; paint() },
       dots() { dots = !dots; remember(); paint() }, type() { typing = true; paint(); root.querySelector('[name=path]').select() }, clear() { found = null; filter = ''; paint() },
       close() { const path = viewer.file.path; leave(); paint(); [...root.querySelectorAll('[data-fp-open]')].find(x => x.dataset.fpOpen === path)?.focus() }, review: () => LIVE.review('open', { device, path: viewer.file.path }),
       copy: () => void navigator.clipboard.writeText(viewer.file.path).then(() => toast('已复制路径'), () => toast(viewer.file.path)),
     })[d.fp]?.();
   });
-  root.addEventListener('input', e => { if (e.target.name === 'find') { filter = e.target.value.trim(); found = null; paint() } });
+  root.addEventListener('input', e => { if (e.target.name === 'folder') naming.name = e.target.value; if (e.target.name === 'find') { filter = e.target.value.trim(); found = null; paint() } });
   root.addEventListener('change', e => {
     if (e.target.matches('[data-fp-device]')) void enter(e.target.value);
     viewer.change(e.target);
@@ -187,9 +201,11 @@ export function mountFiles({ LIVE, API, esc, ic, fileMark, uiState, toast, load,
   root.addEventListener('submit', e => {
     e.preventDefault(); e.stopPropagation();
     if (e.target.matches('[data-fp-find]') && filter) void search(filter);
+    if (e.target.matches('[data-fp-new]')) void makeHere();
     if (e.target.matches('[data-fp-goto]')) { const path = e.target.elements.path.value.trim(); typing = false; if (path) void go(path); else paint() }
   });
   root.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && e.target.name === 'folder') { e.stopPropagation(); naming = null; return paint() }
     if (e.key === 'Escape' && (typing || viewer.file)) { e.stopPropagation(); if (typing) { typing = false; paint() } else root.querySelector('[data-fp=close]').click() }
     // Arrow keys walk the list.
     if (['ArrowDown', 'ArrowUp'].includes(e.key) && e.target.closest('.fprow')) {
