@@ -190,7 +190,9 @@ try {
   await win.getByRole('button', { name: '关闭' }).click()
 
   // Stopping what overfits is on without a rule, and can be changed or switched off.
-  await page.locator('[role=tab]', { hasText: /自动处理|Bot/ }).first().click()
+  await page.locator('[role=tab]:has-text("实验队列")').first().click()
+  await page.locator('[data-open-rules]').first().click()
+  await page.locator('[data-rules-view=stop]').click()
   const stops = page.locator('[data-live-stops]')
   await stops.getByText('过拟合自动停 · 默认开').waitFor()
   await stops.getByRole('button', { name: '修改或关闭' }).click()
@@ -204,6 +206,8 @@ try {
   assert.equal(await stops.getByText('默认开').count(), 0)
 
   // Phone: nothing sticks out.
+  await page.locator('[role=tab]:has-text("基线")').first().click()
+  await page.locator('[data-lab-open=pair]').first().waitFor()
   await page.setViewportSize({ width: 390, height: 800 })
   await page.evaluate(() => document.querySelector('[data-lab-open=pair]').click())
   await win.locator('[data-lab-focus]').first().waitFor()
