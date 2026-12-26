@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -25,14 +26,19 @@ from .errors import OperationError
 from .quiet import NO_WINDOW
 from .status import gpus_of
 
+type Emit = Callable[[str, str], Awaitable[None]]
+
 LOG_TAIL = 16_000
 MAX_RUNNING = 32
 WAIT_S = 300.0
 LOOK_S = 1.0
 KEEP_S = 14 * 86400
+SETTLE_S = 20.0
 RECORDS = "run.jsonl"
 """What the experiment SDK writes in a command Mantle started for an experiment (0023 §5)."""
 MAX_PART = 512 * 1024
+HELD_TAIL = 16 * 1024
+MAX_LINE = 4000
 MAX_CONTEXT = 400_000
 MAX_GRACE_S = 600.0
 _ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -52,7 +58,24 @@ else:
 with open(at("spec.json"), encoding="utf-8") as f:
     spec = json.load(f)
 code, begun = 127, time.time()
-with open(at("log"), "ab", 0) as log:
+def ended(code, **more):
+    with open(at("done.tmp"), "w", encoding="utf-8") as f:
+        now = time.time()
+        json.dump({"exit_code": code, "ended_at": now, "duration_s": now - begun, **more}, f)
+    os.replace(at("done.tmp"), at("done.json"))
+def too_long():
+    ended(-9, timed_out=True)
+    if os.name == "nt":
+        kill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+        subprocess.call([kill, "/PID", str(os.getpid()), "/T", "/F"], creationflags=spec["flags"])
+    else:
+        os.killpg(0, 9)
+if spec.get("limit_s"):
+    import threading
+    limit = threading.Timer(spec["limit_s"], too_long)
+    limit.daemon = True
+    limit.start()
+with open(at("log"), "ab", 0) as log, open(at("err" if spec.get("split") else "log"), "ab", 0) as err:
     with open(at("pid"), "w") as f:
         f.write(str(os.getpid()))
     print("started", flush=True)
@@ -61,14 +84,14 @@ with open(at("log"), "ab", 0) as log:
     try:
         code = subprocess.call(
             spec["run"], shell=isinstance(spec["run"], str), cwd=spec["cwd"],
-            stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            stdin=subprocess.DEVNULL, stdout=log, stderr=err,
             creationflags=spec["flags"],
         )
     except OSError as error:
-        log.write(("Mantle could not start this command: %s\n" % error).encode())
-with open(at("done.tmp"), "w", encoding="utf-8") as f:
-    json.dump({"exit_code": code, "ended_at": time.time(), "duration_s": time.time() - begun}, f)
-os.replace(at("done.tmp"), at("done.json"))
+        err.write(("Mantle could not start this command: %s\n" % error).encode())
+if spec.get("limit_s"):
+    limit.cancel()
+ended(code)
 """
 
 
@@ -112,6 +135,23 @@ def _tail(path: Path, size: int = LOG_TAIL) -> str:
             return log.read(size).decode("utf-8", "replace").replace("\x00", "\ufffd")
     except OSError:
         return ""
+
+
+def _said(folder: Path, size: int = LOG_TAIL) -> str:
+    """The end of the log, and of what went to the error output when that is kept apart."""
+    log, err = _tail(folder / "log", size), _tail(folder / "err", size)
+    return f"{log}\n--- stderr\n{err}" if err else log
+
+
+def _hidden(folder: Path) -> bool:
+    """A call still waits for it, or has only just said that it goes on by itself: the gateway
+    does not know it yet and would drop what it hears about it."""
+    if not (folder / "held").exists():
+        return False
+    try:
+        return time.time() - (folder / "handed").stat().st_mtime < SETTLE_S
+    except OSError:
+        return True
 
 
 class Background:
@@ -207,7 +247,9 @@ class Background:
         env: dict[str, str],
         context: object = None,
         kit: Path | None = None,
+        limit_s: float | None = None,
     ) -> dict[str, Any]:
+        """``limit_s``: a call waits for it. The command ends then even if this client is gone."""
         if sum(_alive(known) for known in self._known()) >= MAX_RUNNING:
             raise _refuse(f"{MAX_RUNNING} commands already run in the background", "state_conflict")
         self._prune()
@@ -217,9 +259,13 @@ class Background:
         except FileExistsError:
             raise _refuse("This command was already started", "state_conflict") from None
         try:
-            spec = {"run": run, "cwd": str(cwd), "flags": NO_WINDOW}
+            spec: dict[str, Any] = {"run": run, "cwd": str(cwd), "flags": NO_WINDOW}
+            if limit_s is not None:
+                spec |= {"limit_s": limit_s, "split": True}
             (folder / "spec.json").write_text(json.dumps(spec), "utf-8")
             files = [("alive", b"0"), ("log", b"")]
+            if limit_s is not None:
+                files += [("err", b""), ("held", b"")]
             if isinstance(context, dict):
                 said = json.dumps(context).encode()
                 if len(said) > MAX_CONTEXT:
@@ -267,6 +313,57 @@ class Background:
         _threaded_wait(process)
         return {"id": folder.name, "log": str(folder / "log")}
 
+    async def hold(
+        self,
+        key: object,
+        run: list[str] | str,
+        cwd: Path,
+        env: dict[str, str],
+        emit: Emit,
+        patience: float,
+        limit: float,
+    ) -> dict[str, Any] | None:
+        """Wait ``patience`` seconds for a command. What takes longer goes on by itself, up to the
+        same ``limit``. ``None``: it was not started here."""
+        folder = self._folder(key)
+        try:
+            await asyncio.to_thread(self._start, folder, run, cwd, env, None, None, limit)
+        except OperationError:
+            return None
+        begun, pause = time.monotonic(), 0.01
+        streams = (_Lines(folder / "log", "info", emit), _Lines(folder / "err", "error", emit))
+        try:
+            while True:
+                state = await asyncio.to_thread(self._state, folder)
+                for stream in streams:
+                    await stream.read(last=state["state"] != "running")
+                lasted = time.monotonic() - begun
+                if state["state"] != "running" or lasted >= patience:
+                    break
+                await asyncio.sleep(min(pause, patience - lasted))
+                pause = min(pause * 1.5, 0.5)
+        except BaseException:
+            await asyncio.shield(asyncio.to_thread(self._drop, folder))
+            raise
+        found = {
+            "duration_s": round(state.get("duration_s", lasted), 3),
+            "stdout_tail": _tail(folder / "log", HELD_TAIL),
+            "stderr_tail": _tail(folder / "err", HELD_TAIL),
+        }
+        if state["state"] == "running":
+            (folder / "handed").touch()
+            return {**found, "background": True, "id": folder.name}
+        await asyncio.to_thread(shutil.rmtree, folder, True)
+        return {
+            **found,
+            "exit_code": state.get("exit_code", -9),
+            "timed_out": state.get("timed_out") is True,
+        }
+
+    def _drop(self, folder: Path) -> None:
+        self._stop(folder)
+        shutil.rmtree(folder, ignore_errors=True)
+
     async def _wait(self, args: dict[str, Any]) -> dict[str, Any]:
         """Answer as soon as something is over. Says too what runs, to find what got lost."""
         limit = min(float(args.get("timeout_s", WAIT_S)), WAIT_S)
@@ -276,14 +373,14 @@ class Background:
                 lambda: [
                     self._state(f)
                     for f in self._known()
-                    if not (f / "seen").exists() and not self._out_of_grace(f)
+                    if not (f / "seen").exists() and not _hidden(f) and not self._out_of_grace(f)
                 ]
             )
             over = [state for state in states if state["state"] != "running"]
             if over or time.monotonic() >= deadline:
                 for state in over:
                     folder = self._home / state["id"]
-                    state["log_tail"] = await asyncio.to_thread(_tail, folder / "log", 4000)
+                    state["log_tail"] = await asyncio.to_thread(_said, folder, 4000)
                 over = over[:20]
                 return {
                     "over": over,
@@ -294,7 +391,7 @@ class Background:
     def _look(self, folder: Path, gpus: bool = False) -> dict[str, Any]:
         if not folder.is_dir():
             raise OperationError("not_found", "This background command is no longer known here")
-        found = {**self._state(folder), "log_tail": _tail(folder / "log")}
+        found = {**self._state(folder), "log_tail": _said(folder)}
         if gpus and found["state"] == "running":
             # The lock is held, so the number still belongs to the parent of this command.
             with suppress(OSError, ValueError):
@@ -374,8 +471,36 @@ class Background:
     def _prune(self) -> None:
         for folder in self._known():
             with suppress(OSError):
-                if time.time() - (folder / "seen").stat().st_mtime > KEEP_S:
+                # Nobody asks for a held command that its client did not live to answer for.
+                left = (folder / "held").exists() and not (folder / "handed").exists()
+                if left and _alive(folder):
+                    continue
+                if time.time() - (folder / ("held" if left else "seen")).stat().st_mtime > KEEP_S:
                     shutil.rmtree(folder, ignore_errors=True)
+
+
+class _Lines:
+    """Hands on the whole lines a file got since the last look, each cut to a bound."""
+
+    def __init__(self, path: Path, level: str, emit: Emit) -> None:
+        self._path, self._level, self._emit = path, level, emit
+        self._at, self._rest = 0, b""
+
+    async def read(self, *, last: bool) -> None:
+        while True:
+            with self._path.open("rb") as file:
+                file.seek(self._at)
+                part = file.read(MAX_PART)
+            self._at += len(part)
+            *lines, self._rest = (self._rest + part).replace(b"\r", b"\n").split(b"\n")
+            self._rest = self._rest[: 4 * MAX_LINE]
+            if last and len(part) < MAX_PART and self._rest:
+                lines, self._rest = [*lines, self._rest], b""
+            for line in lines:
+                if text := line[: 4 * MAX_LINE].decode("utf-8", "replace")[:MAX_LINE]:
+                    await self._emit(self._level, text)
+            if len(part) < MAX_PART:
+                return
 
 
 def _kill(pid: int) -> None:

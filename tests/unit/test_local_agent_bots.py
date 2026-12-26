@@ -5,6 +5,7 @@ import json
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -1256,3 +1257,58 @@ async def test_the_agent_may_become_administrator_only_when_allowed(decision: st
     await world.say("Clean the disk")
     (sent,) = world.device.prompts
     assert sent.get("admin") is (True if decision == "allow" else None)
+
+
+async def test_an_agent_begins_with_the_words_of_a_long_report_and_can_read_on() -> None:
+    from mantle.runtime.agent_questions import AgentQuestions
+    from mantle.runtime.external import AgentBrief
+    from mantle.runtime.model import Message
+
+    report = "".join(f"point {n}: {n / 9:.3f}\n" for n in range(900))
+    said, web = f"message:{UUID(int=5)}", "web:example.org"
+    asked: list[str] = []
+
+    async def prepare(handle, query, sent):  # noqa: ANN001, ANN202
+        async def report_use(reply: str) -> None: ...
+
+        return AgentBrief("", frozenset(), (), report_use), None
+
+    async def extract(ctx, text, question):  # noqa: ANN001, ANN202
+        asked.append(text)
+        return '{"facts":["isolated"]}'
+
+    async def around(ctx, task, stood_in):  # noqa: ANN001, ANN202
+        return [
+            Message("assistant", report, trust="untrusted", references=(said,)),
+            Message("assistant", report, trust="untrusted", references=(web,)),
+        ]
+
+    questions = AgentQuestions()
+    world = await _world(prepare, m5=True, questions=questions)
+    world.device.briefs = True
+    external = world.supervisor._runtime._external  # type: ignore[attr-defined]
+    external._read_external = QuarantinedReader(extract, TokenEstimator().count).read
+    external._background = around
+    more: list[str] = []
+
+    async def look(run_id: UUID) -> None:
+        run = await world.tasks.get_run(ALICE, run_id)
+        assert run is not None
+        channel = questions.active(ALICE, run)
+        assert channel is not None and channel.long is not None
+        prompt = str(world.device.prompts[-1]["prompt"])
+        key = prompt.partition('"id":"')[2].partition('"')[0]
+        assert channel.long.source(key) == (said,)
+        context: Any = None
+        more.append((await channel.long.more(context, {"id": key, "offset": 5_000})).content)
+
+    world.device.on_prompt = look
+    await world.say("Go on with the report")
+    (pending,) = await world.access.approvals(ALICE)
+    await world.supervisor.decide_approval(ALICE, pending.id, APPROVE_ONCE)
+    await world.supervisor.wait_idle()
+    (sent,) = world.device.prompts
+    prompt = str(sent["prompt"])
+    assert "point 0:" in prompt and "point 899:" in prompt and "mantle.result.more" in prompt
+    assert report[5_000:7_000] not in prompt and more[0].startswith(report[5_000:7_000])
+    assert len(asked) == 1 and "isolated" in prompt

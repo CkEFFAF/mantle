@@ -21,6 +21,7 @@ DUTY_WEB = "duty.web.v1"
 ADMIN = "admin.v1"
 BACKGROUND = "background.v1"
 BACKGROUND_SDK = "background.sdk.v1"
+PATIENCE = "shell.patience.v1"
 GUEST_IMAGE_ENV = "MANTLE_GUEST_IMAGE"
 
 FEATURES = (
@@ -55,6 +56,7 @@ FEATURES = (
     ADMIN,
     BACKGROUND,
     BACKGROUND_SDK,
+    PATIENCE,
 )
 
 

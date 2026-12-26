@@ -251,3 +251,92 @@ async def test_an_experiment_must_name_its_run(ops: Operations, tmp_path: Path) 
     for wrong in ("x", {"run_id": "../../etc"}):
         with pytest.raises(OperationError):
             await _start(ops, tmp_path, "true", experiment=wrong)
+
+
+async def _held(
+    ops: Operations, tmp_path: Path, command: str, patience: float, limit: float = 30
+) -> tuple[str, dict[str, Any], list[tuple[str, str]]]:
+    key, work, lines = str(uuid4()), str(tmp_path / "work"), list[tuple[str, str]]()
+
+    async def emit(level: str, message: str) -> None:
+        lines.append((level, message))
+
+    args = {"cwd": work, "allowed_root": work, "command": command, "timeout_s": limit}
+    found = await ops.run("shell.exec", {**args, "job_id": key, "patience_s": patience}, emit)
+    assert isinstance(found, dict)
+    return key, found, lines
+
+
+async def test_a_command_that_is_quick_enough_answers_as_ever(
+    ops: Operations, tmp_path: Path
+) -> None:
+    command = "echo out; echo err >&2; printf '%s' \"$PWD\"; exit 3"
+    _, found, lines = await _held(ops, tmp_path, command, 10)
+    work = str(tmp_path / "work")
+    plain = await ops.run(
+        "shell.exec", {"cwd": work, "allowed_root": work, "command": command}, _quiet
+    )
+    assert isinstance(plain, dict)
+    assert {**found, "duration_s": 0} == {**plain, "duration_s": 0}
+    assert found["exit_code"] == 3 and found["stderr_tail"] == "err\n"
+    assert set(lines) == {("info", "out"), ("error", "err"), ("info", work)}
+    assert not [*(tmp_path / "config/background").iterdir()]
+
+
+async def test_a_slow_command_goes_on_after_the_answer_and_its_end_is_reported(
+    ops: Operations, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key, found, _ = await _held(ops, tmp_path, "echo first; sleep 1; echo last; echo bad >&2", 0.3)
+    assert found["background"] is True and found["id"] == key and "exit_code" not in found
+    assert found["stdout_tail"] == "first\n" and found["duration_s"] < 1
+    # The gateway is about to note it. Until then nobody else is told, or its end would be lost.
+    assert await _call(ops, "wait", timeout_s=0) == {"over": [], "running": []}
+    assert (await _call(ops, "look", id=key))["state"] == "running"
+    monkeypatch.setattr(background, "SETTLE_S", 0)
+    [over] = (await _call(ops, "wait", timeout_s=20))["over"]
+    assert (over["id"], over["state"], over["exit_code"]) == (key, "ended", 0)
+    assert over["log_tail"] == "first\nlast\n\n--- stderr\nbad\n"
+
+
+async def test_the_limit_ends_it_whether_or_not_somebody_waits(
+    ops: Operations, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(background, "SETTLE_S", 0)
+    _, waited, _ = await _held(ops, tmp_path, "echo a; sleep 48.5 & sleep 48.5", 10, 0.5)
+    assert waited["timed_out"] is True and waited["exit_code"] == -9
+    assert waited["stdout_tail"] == "a\n"
+    key, found, _ = await _held(ops, tmp_path, "sleep 48.5 & sleep 48.5", 0.2, 0.8)
+    assert found["background"] is True
+    [over] = (await _call(ops, "wait", timeout_s=20))["over"]
+    assert (over["id"], over["exit_code"], over["timed_out"]) == (key, -9, True)
+    await asyncio.sleep(0.2)
+    assert b"sleep\x0048.5\x00" not in [_bytes(p) for p in Path("/proc").glob("[0-9]*/cmdline")]
+
+
+async def test_a_cancelled_call_stops_the_command_it_waits_for(
+    ops: Operations, tmp_path: Path
+) -> None:
+    waiting = asyncio.create_task(_held(ops, tmp_path, "sleep 49.5", 20))
+    await asyncio.sleep(0.4)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert b"sleep\x0049.5\x00" not in [_bytes(p) for p in Path("/proc").glob("[0-9]*/cmdline")]
+    assert not [*(tmp_path / "config/background").iterdir()]
+
+
+async def test_too_many_running_commands_do_not_keep_a_quick_one_from_running(
+    ops: Operations, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(background, "MAX_RUNNING", 0)
+    _, found, _ = await _held(ops, tmp_path, "echo here", 5)
+    assert (found["exit_code"], found["stdout_tail"]) == (0, "here\n")
+
+
+async def test_large_and_broken_output_is_bounded(ops: Operations, tmp_path: Path) -> None:
+    command = "head -c 3000000 /dev/zero | tr '\\0' x; echo; printf '\\377end'"
+    _, found, lines = await _held(ops, tmp_path, command, 20)
+    assert found["exit_code"] == 0 and len(found["stdout_tail"].encode()) <= 16 * 1024 + 8
+    assert found["stdout_tail"].endswith("\ufffdend")
+    assert max(len(text) for _, text in lines) <= background.MAX_LINE
+    assert lines[-1] == ("info", "\ufffdend")

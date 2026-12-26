@@ -53,6 +53,11 @@ BACKGROUND = "background.v1"
 """A client that keeps commands running on its own and reports their end."""
 BACKGROUND_SDK = "background.sdk.v1"
 """A client that hands on what a script logs with the SDK (0023 §5)."""
+PATIENCE = "shell.patience.v1"
+"""A client that lets a command go on by itself when it outlasts the call that waits for it."""
+PATIENCE_S = 120
+"""How long a bot waits for a command. Waking it later costs a fresh look at the topic, so what
+takes a minute is waited for (0011 §4.6)."""
 STARTED = (
     "It runs on its own now and you are woken in this chat when it is over, with its exit code. "
     f"Do not wait, sleep or poll for it. {DEVICE_JOB} shows its log or stops it. Do what else can "
