@@ -427,7 +427,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
           return roots;
         }, { 409: '设备不在线，连上后再试。' });
         if (b.isConnected) b.disabled = false;
-        if (done && ui.alive()) { toast(done.length ? '已允许：' + done.join('、') : '设备没有开放目录，在设备上运行 mantle device allow /'); void ui.load() }
+        if (done && ui.alive()) { toast(done.length ? '已允许：' + done.join('、') : '设备没有开放目录，在设备上运行 mantle device allow --all'); void ui.load() }
         return;
       }
       if (d.dropFolder) return reload(await ui.act(() => API.req('DELETE', path + '/folder-grants/' + d.dropFolder)));
