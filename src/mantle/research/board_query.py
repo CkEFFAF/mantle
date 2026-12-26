@@ -31,6 +31,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.research_boards_protocol import BoardNotFound, InvalidBoard
 
+from .metric_names import value_of
 from .records import grade
 
 if TYPE_CHECKING:
@@ -257,7 +258,7 @@ async def _scalars(
     for r in rows:
         point = r.point or q.point
         if r.baseline is not None:
-            r.values = {k: _num(r.baseline.metrics.get(k)) for k in keys}
+            r.values = {k: _num(value_of(r.baseline.metrics, k)) for k in keys}
             r.at = {"step": r.baseline.step}
             continue
         if r.run_id is None:

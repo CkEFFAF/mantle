@@ -543,7 +543,8 @@ mark.xq{background:var(--hl);color:inherit;border-radius:2px}
 .bwarn{margin:0 0 10px;padding:8px 10px;border-radius:8px;background:var(--amber-soft);color:var(--amber);font-size:12.5px}
 .bwrap{padding:16px;display:flex;flex-direction:column;gap:14px}
 .tbl{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
-.btab{min-width:860px}.btab th,.btab td{white-space:nowrap}
+.btab{min-width:0;width:100%}.btab th,.btab td{white-space:nowrap}.btab th,.btab td{padding-inline:8px}.btab .bname{white-space:normal;min-width:170px;font-weight:500;line-height:1.6}.btab td.tbest{font-weight:650}.bfam{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}.bfam select{height:32px;min-width:0;max-width:260px}
+.bkeys{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:4px 20px;max-height:230px;overflow:auto}.bkeys>div{display:flex;align-items:center;gap:6px;min-height:30px;min-width:0;font-size:13px}.bkeys>div>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bkey input{accent-color:var(--accent);margin:0}.bkey{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted)}
 .btab tr.sel>*{background:var(--amber-soft)}.btab tr.sep td{padding:0;border-bottom:2px solid var(--line)}
 .btab input[type=checkbox],.chk input{accent-color:var(--accent);width:15px;height:15px;margin:0}
 .breg summary{cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:500;color:var(--accent)}

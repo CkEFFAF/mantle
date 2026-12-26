@@ -301,6 +301,7 @@
 {"op": "below_baseline", "metric": "val/mR@50", "at_step": 15, "baseline": "B-02", "same_step": true}
 {"op": "nonfinite", "metric": "train/loss"}
 {"op": "no_improve", "metric": "val/mR@50", "patience": 10, "and_below_parent_same_step": true}
+{"op": "overfit", "metric": "primary", "patience": 5, "drop": 0.005, "then": "stop"}   // 服务端判断，见 0024 §4
 {"op": "below_value", "metric": "val/mR@50", "at_step": 20, "value": 18.0}
 ```
 

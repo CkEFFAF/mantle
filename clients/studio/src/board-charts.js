@@ -18,7 +18,9 @@ const sketches = {
 };
 const sketch = view => `<svg class="bdsk" viewBox="0 0 96 48" aria-hidden="true">${sketches[view] || sketches.table}</svg>`;
 
-function boardCharts({ esc, ic, number }) {
+function boardCharts({ esc, ic, number: exact, metricName: nice = k => k, metricFamily: family = k => k }) {
+  // Four digits are read, the rest is noise; the whole number is in the title of its cell.
+  const number = v => !Number.isFinite(v) || Number.isInteger(v) ? exact(v) : Math.abs(v) >= 1000 ? v.toFixed(1) : String(Number(v.toPrecision(4)));
   const plots = new Map();
   let nextPlot = 0;
   const colours = seen => label => {
@@ -36,16 +38,18 @@ function boardCharts({ esc, ic, number }) {
   const none = (text = '还没有数据') => `<p class="bdnone">${ic('chart', 16)}${esc(text)}</p>`;
 
   // One metric per plot: two metrics of different size never share an axis.
-  function plot(series, { x = '', log, smooth = 0, px: room = 520, dots, name = '' } = {}) {
+  function plot(series, { x = '', log, smooth = 0, px: room = 520, dots, name = '', tall = 210, late } = {}) {
     const clean = series.map(s => ({ ...s, points: s.points.filter(p => Array.isArray(p) && p.every(Number.isFinite)) }));
     const all = clean.flatMap(s => s.points);
     const flat = clean.filter(s => Number.isFinite(s.level)).map(s => s.level);
     if (!all.length) return none();
     const logged = log && [...all.map(p => p[1]), ...flat].every(v => v > 0), up = v => logged ? Math.log10(v) : v;
     // Drawn at the size it is shown, so letters stay readable in every card.
-    const W = Math.round(Math.max(260, Math.min(1400, room))), H = 210, L = 52, R = W - 12, T = 10, B = H - 26;
+    const W = Math.round(Math.max(260, Math.min(1400, room))), H = tall, L = 52, R = W - 12, T = 10, B = H - 26;
     let [l, r] = [Math.min(...all.map(p => p[0])), Math.max(...all.map(p => p[0]))];
-    const ys = [...all.map(p => up(p[1])), ...flat.map(up)];
+    // Without the first quarter the end of the curves, where they differ, fills the picture.
+    const seen = late ? [...all.filter(p => p[0] >= l + (r - l) * .25), ...clean.flatMap(s => s.points.slice(-1))] : all;
+    const ys = [...(seen.length ? seen : all).map(p => up(p[1])), ...flat.map(up)];
     let [lo, hi] = [Math.min(...ys), Math.max(...ys)];
     if (l === r) { l -= .5; r += .5 }
     const gap = (hi - lo || Math.abs(hi) || 1) * .06; lo -= gap; hi += gap;
@@ -53,18 +57,19 @@ function boardCharts({ esc, ic, number }) {
     const s = Math.min(Math.max(Number(smooth) || 0, 0), .99);
     const drawn = clean.map(item => { let e = null; return { ...item, points: dots || !s ? item.points : item.points.map(([a, b]) => [a, e = e === null ? b : e * s + b * (1 - s)]) } });
     const level = v => logged ? 10 ** v : v;
-    const grid = ticks(lo, hi, 4).map(v => `<path class="g" d="M${L} ${py(level(v)).toFixed(1)}H${R}"/><text x="${L - 7}" y="${(py(level(v)) + 3.5).toFixed(1)}" text-anchor="end">${number(Number(level(v).toPrecision(3)))}</text>`).join('');
-    const foot = ticks(l, r, Math.max(3, Math.round(W / 100))).map(v => `<text x="${px(v).toFixed(1)}" y="${H - 9}" text-anchor="middle">${number(v)}</text>`).join('');
+    const grid = ticks(lo, hi, 5).map(v => `<path class="g" d="M${L} ${py(level(v)).toFixed(1)}H${R}"/><text x="${L - 7}" y="${(py(level(v)) + 3.5).toFixed(1)}" text-anchor="end">${number(Number(level(v).toPrecision(3)))}</text>`).join('');
+    const foot = ticks(l, r, Math.max(4, Math.round(W / 70))).map(v => `<text x="${px(v).toFixed(1)}" y="${H - 9}" text-anchor="middle">${number(v)}</text>`).join('');
     const marks = drawn.map(item => {
       if (Number.isFinite(item.level)) return `<path class="ref" d="M${L} ${py(item.level).toFixed(1)}H${R}" stroke="${item.colour}"/>`;
       const at = item.points.map(([a, b]) => px(a).toFixed(1) + ',' + py(b).toFixed(1));
       if (dots || at.length === 1) return item.points.map(([a, b], i) => `<circle cx="${at[i].split(',')[0]}" cy="${at[i].split(',')[1]}" r="4.5" fill="${item.colour}"/>${dots && clean.length <= 12 ? `<text x="${(px(a) + (px(a) > R - 90 ? -8 : 8)).toFixed(1)}" y="${(py(b) + 3.5).toFixed(1)}" text-anchor="${px(a) > R - 90 ? 'end' : 'start'}">${esc(item.label)}</text>` : ''}`).join('');
-      return `<polyline fill="none" stroke="${item.colour}" points="${at.join(' ')}"/>`;
+      const picked = item.points.find(q => q[0] === item.mark);
+      return `<polyline fill="none" stroke="${item.colour}" points="${at.join(' ')}"/>` + (picked ? `<path class="mk" d="M${px(picked[0]).toFixed(1)} ${T}V${B}" stroke="${item.colour}"/><circle cx="${px(picked[0]).toFixed(1)}" cy="${py(picked[1]).toFixed(1)}" r="5.5" fill="${item.colour}"/>` : '');
     }).join('');
     const key = 'p' + ++nextPlot;
     plots.set(key, { drawn, px, py, W, H, T, B, x, dots });
     if (plots.size > 160) for (const k of plots.keys()) { if (!document.querySelector(`[data-plot="${k}"]`)) plots.delete(k); if (plots.size <= 120) break }
-    return `<div class="bdplot"><svg viewBox="0 0 ${W} ${H}" data-plot="${key}" role="img" aria-label="${esc(name || x)}">${grid}${foot}${marks}<g class="hv"></g></svg></div>`;
+    return `<div class="bdplot"><svg viewBox="0 0 ${W} ${H}" data-plot="${key}" role="img" aria-label="${esc(name || x)}">${late ? `<clipPath id="c${key}"><path d="M${L - 8} ${T - 8}H${R + 8}V${B + 1}H${L - 8}z"/></clipPath>` : ''}${grid}${foot}<g${late ? ` clip-path="url(#c${key})"` : ''}>${marks}</g><g class="hv"></g></svg></div>`;
   }
   const legend = items => items.length < 2 ? '' : `<div class="bdleg">${items.map(s => `<span title="${esc(s.label)}"><i class="${Number.isFinite(s.level) ? 'ref' : ''}" style="--c:${s.colour}"></i>${esc(s.label)}</span>`).join('')}</div>`;
   const chip = (delta, g) => !Number.isFinite(delta) ? '' : ` <span class="gd ${esc(g?.code || 'flat')}" title="${esc(g?.label || '')}">${delta > 0 ? '+' : ''}${number(Number(delta.toPrecision(3)))}</span>`;
@@ -81,15 +86,20 @@ function boardCharts({ esc, ic, number }) {
     return [...(r.columns || []), ...more];
   }
   const table = (head, rows) => `<div class="bdtab scroll"><table class="ptab"><thead><tr>${head.map((h, i) => `<th${i ? ' class="r"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr><th>${r[0]}</th>${r.slice(1).map(c => `<td class="num r">${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
-  const heading = k => esc(k.replace(/:(min|max)$/, (_, w) => w === 'min' ? ' 最小' : ' 最大'));
+  const heading = k => esc(nice(k).replace(/:(min|max)$/, (_, w) => w === 'min' ? ' 最小' : ' 最大'));
   function frame(r, colour) {
-    const all = columns(r);
-    return table(['', ...all.map(heading)], r.rows.map(row => [`<i class="bddot" style="--c:${colour(row.label)}"></i>${esc(row.label)}${row.runs > 1 ? ` <span class="muted">${row.runs} 次</span>` : ''}`, ...all.map(k => cell(row, k))]));
+    const all = columns(r), top = new Map();
+    // The best of a column is bold; columns that differ in @20 / @50 only share one heading.
+    for (const k of all) { const v = r.rows.map(x => x.values?.[k]).filter(Number.isFinite); if (v.length > 1 && new Set(v).size > 1) top.set(k, LOWER.test(k) ? Math.min(...v) : Math.max(...v)) }
+    const sets = []; for (const k of all) { const f = family(k); if (sets.at(-1)?.[0] === f) sets.at(-1)[1].push(k); else sets.push([f, [k]]) }
+    const row = x => `<tr><th><i class="bddot" style="--c:${colour(x.label)}"></i>${esc(x.label)}${x.runs > 1 ? ` <span class="muted">${x.runs} 次</span>` : ''}</th>${all.map(k => `<td class="num r${top.has(k) && x.values?.[k] === top.get(k) ? ' tbest' : ''}" title="${esc(k)} ${exact(x.values?.[k])}">${cell(x, k)}</td>`).join('')}</tr>`;
+    if (sets.some(s => s[1].length > 1)) return `<div class="bdtab scroll"><table class="ptab"><thead><tr><th rowspan="2"></th>${sets.map(([f, ks]) => ks.length > 1 ? `<th colspan="${ks.length}" class="grp">${esc(f.replace(/@K/, ''))}</th>` : `<th rowspan="2" class="r" title="${esc(ks[0])}">${heading(ks[0])}</th>`).join('')}</tr><tr>${sets.filter(s => s[1].length > 1).flatMap(s => s[1]).map(k => `<th class="r" title="${esc(k)}">${esc(/@\d+/.exec(nice(k))?.[0] || nice(k))}</th>`).join('')}</tr></thead><tbody>${r.rows.map(row).join('')}</tbody></table></div>`;
+    return `<div class="bdtab scroll"><table class="ptab"><thead><tr><th></th>${all.map(k => `<th class="r" title="${esc(k)}">${heading(k)}</th>`).join('')}</tr></thead><tbody>${r.rows.map(row).join('')}</tbody></table></div>`;
   }
   function bars(r) {
     return (r.columns || []).slice(0, 12).map(k => {
       const most = Math.max(...r.rows.map(x => Math.abs(x.values?.[k] ?? 0))) || 1;
-      return `<div class="bdbars">${r.columns.length > 1 ? `<div class="small muted">${esc(k)}</div>` : ''}${r.rows.map(row => {
+      return `<div class="bdbars">${r.columns.length > 1 ? `<div class="small muted" title="${esc(k)}">${esc(nice(k))}</div>` : ''}${r.rows.map(row => {
         const v = row.values?.[k];
         return `<div class="hbar" title="${esc(row.label)} · ${esc(k)} ${number(v)}"><span>${esc(row.label)}</span><span class="tr"><span class="b" style="width:${Number.isFinite(v) ? Math.max(.5, Math.abs(v) / most * 100) : 0}%"></span></span><span class="num">${cell(row, k)}</span></div>`;
       }).join('')}</div>`;
@@ -111,7 +121,7 @@ function boardCharts({ esc, ic, number }) {
   }
   const stat = (label, value, extra = '') => `<div class="bdstat"><span class="small muted">${label}</span><b class="num">${value}</b>${extra}</div>`;
 
-  const titleOf = def => def.title || def.result || (def.metrics || []).slice(0, 3).join('、') + ((def.metrics || []).length > 3 ? ` 等 ${def.metrics.length} 项` : '') || def.metric || def.metric_prefix || (def.metrics || [])[0] || viewNames[def.view || def.type] || '未命名部件';
+  const titleOf = def => def.title || def.result || (def.metrics || []).slice(0, 3).map(nice).join('、') + ((def.metrics || []).length > 3 ? ` 等 ${def.metrics.length} 项` : '') || def.metric && nice(def.metric) || def.metric_prefix || viewNames[def.view || def.type] || '未命名部件';
   function sub(def) {
     if (def.type !== 'query') return '';
     const p = def.point || {}, bits = [def.select?.runs === 'all' ? '全部运行' : '每个变体最新一次'];
@@ -144,7 +154,7 @@ function boardCharts({ esc, ic, number }) {
       const metrics = [...new Set(r.series.map(s => s.metric))], labels = [...new Set(r.series.map(s => s.label))];
       const across = Math.max(1, Math.min(metrics.length, Math.floor((px + 18) / 318)));
       const opts = { x: r.axis, smooth: r.encode?.smooth, log: r.encode?.log_y, px: (px - 18 * (across - 1)) / across };
-      return { body: legend(labels.map(label => ({ label, colour: colour(label) }))) + `<div class="bdmulti">${metrics.map(m => `<figure>${metrics.length > 1 ? `<figcaption class="small muted">${esc(m)}</figcaption>` : ''}${plot(r.series.filter(s => s.metric === m).map(s => ({ label: s.label, colour: colour(s.label), points: s.points })), { ...opts, name: m })}</figure>`).join('') || none()}</div>` };
+      return { body: legend(labels.map(label => ({ label, colour: colour(label) }))) + `<div class="bdmulti">${metrics.map(m => `<figure>${metrics.length > 1 ? `<figcaption class="small muted" title="${esc(m)}">${esc(nice(m))}</figcaption>` : ''}${plot(r.series.filter(s => s.metric === m).map(s => ({ label: s.label, colour: colour(s.label), points: s.points })), { ...opts, name: m })}</figure>`).join('') || none()}</div>` };
     }
     if (r.kind === 'results') return { body: r.items.map(it => {
       const p = it.payload, at = Object.entries(it.at || {}).filter(([, v]) => v !== null && v !== undefined).map(([k, v]) => k + ' ' + v).join(' ');
@@ -152,7 +162,7 @@ function boardCharts({ esc, ic, number }) {
       return `<div class="small muted">${esc(it.label)} ${esc(at)}</div>` + (it.kind === 'array' ? heat(p.values, p.axes?.[Array.isArray(p.values[0]) ? 0 : -1]?.labels, p.axes?.[Array.isArray(p.values[0]) ? 1 : 0]?.labels) : table(p.columns.map(esc), p.rows.slice(0, 200).map(row => row.map(x => typeof x === 'number' ? number(x) : esc(x ?? '—'))))) + (top ? `<ol class="bdtop">${top}</ol>` : '');
     }).join('') || none('这些运行没有上报这项结果') };
     if (!r.rows.length || !(r.columns || []).length) return { body: none() };
-    if (r.view === 'tile') { const k = r.columns[0]; return { body: `<div class="bdstats">${r.rows.slice(0, 6).map(row => stat(esc(row.label), number(row.values?.[k]), chip(row.values?.[k + ':delta'], row.grades?.[k]))).join('')}</div>`, sub: k } }
+    if (r.view === 'tile') { const k = r.columns[0]; return { body: `<div class="bdstats">${r.rows.slice(0, 6).map(row => stat(esc(row.label), number(row.values?.[k]), chip(row.values?.[k + ':delta'], row.grades?.[k]))).join('')}</div>`, sub: nice(k) } }
     if (r.view === 'bar') return { body: bars(r) };
     if (r.view === 'scatter') {
       if (r.columns.length < 2) return { body: none('散点需要两个指标') };
@@ -187,8 +197,9 @@ function boardCharts({ esc, ic, number }) {
     for (const s of p.drawn) for (const q of s.points) { const d = p.dots ? Math.hypot(p.px(q[0]) - x, p.py(q[1]) - y) : Math.abs(p.px(q[0]) - x); if (!near || d < near.d) near = { d, q, s } }
     if (!near || p.dots && near.d > 40) return leave();
     const rows = p.dots ? [[near.s, near.q]] : p.drawn.map(s => Number.isFinite(s.level) ? [s, [near.q[0], s.level]] : [s, s.points.reduce((a, b) => !a || Math.abs(b[0] - near.q[0]) < Math.abs(a[0] - near.q[0]) ? b : a, null)]).filter(r => r[1] && Math.abs(p.px(r[1][0]) - p.px(near.q[0])) < 14).sort((a, b) => b[1][1] - a[1][1]);
+    const inside = q => p.py(q[1]) < p.B + 2;
     const cx = p.px(near.q[0]).toFixed(1);
-    svg.querySelector('.hv').innerHTML = (p.dots ? '' : `<path d="M${cx} ${p.T}V${p.B}"/>`) + rows.slice(0, 10).map(([s, q]) => `<circle cx="${p.px(q[0]).toFixed(1)}" cy="${p.py(q[1]).toFixed(1)}" r="4" fill="${s.colour}"/>`).join('');
+    svg.querySelector('.hv').innerHTML = (p.dots ? '' : `<path d="M${cx} ${p.T}V${p.B}"/>`) + rows.slice(0, 10).filter(([, q]) => inside(q)).map(([s, q]) => `<circle cx="${p.px(q[0]).toFixed(1)}" cy="${p.py(q[1]).toFixed(1)}" r="4" fill="${s.colour}"/>`).join('');
     tip.innerHTML = `<b>${esc(p.x)} ${number(near.q[0])}</b>${rows.slice(0, 10).map(([s, q]) => `<span><i style="--c:${s.colour}"></i>${esc(s.label)}<em class="num">${number(Number(q[1].toPrecision(5)))}</em></span>`).join('')}${rows.length > 10 ? `<span class="muted">另外 ${rows.length - 10} 条</span>` : ''}`;
     tip.hidden = false;
     const w = tip.offsetWidth;
@@ -198,5 +209,5 @@ function boardCharts({ esc, ic, number }) {
   addEventListener('scroll', leave, { capture: true, passive: true });
 
   const sizeOf = def => ['s', 'm', 'l'].includes(def.encode?.w) ? def.encode.w : (def.view || def.type) === 'tile' ? 's' : def.view === 'heatmap' || (def.metrics || []).length > 4 && (def.view || def.type) === 'table' || def.view === 'line' && (def.metrics || []).length > 1 ? 'l' : 'm';
-  return { colours, picture, titleOf, sub, copyText, sizeOf };
+  return { colours, plot, legend, picture, titleOf, sub, copyText, sizeOf };
 }

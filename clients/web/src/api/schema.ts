@@ -732,8 +732,9 @@ export interface paths {
         put?: never;
         /**
          * Stop Background
-         * @description Ends it with everything it started. Its bot is told that you stopped it. A script that
-         *     uses the SDK gets a minute to save its state; asked again, it is ended at once.
+         * @description Ends it with everything it started. Its bot is told that you stopped it, and with
+         *     ``analyse`` looks at what the run gave. A script that uses the SDK gets a minute to save its
+         *     state; asked again, it is ended at once.
          */
         post: operations["stop_background_v1_background__command_id__stop_post"];
         delete?: never;
@@ -21546,7 +21547,7 @@ export interface components {
             metric?: components["schemas"]["Metric"] | null;
         };
         /** @enum {string} */
-        StoppedBy: "user" | "bot";
+        StoppedBy: "user" | "bot" | "rule";
         /** @enum {string} */
         SubjectKind: "research_draft" | "learning_section" | "learning_visual" | "learning_question";
         /** Submission */
@@ -22857,6 +22858,8 @@ export interface components {
         };
         /** @enum {string} */
         WaitingOn: "user" | "approval" | "device" | "quota" | "schedule" | "dependency";
+        /** @enum {string} */
+        Way: "up" | "flat" | "down";
         /** WeekActivity */
         WeekActivity: {
             /**
@@ -23538,6 +23541,17 @@ export interface components {
         mantle__gateway__routes__background__BackgroundReply: {
             /** Admin */
             admin: boolean;
+            /** After Best */
+            after_best?: number | null;
+            /**
+             * Analysing
+             * @default false
+             */
+            analysing: boolean;
+            /** Best Step */
+            best_step?: number | null;
+            /** Best Value */
+            best_value?: number | null;
             /**
              * Bot Id
              * Format: uuid
@@ -23600,6 +23614,9 @@ export interface components {
              * Format: uuid
              */
             task_id: string;
+            trend?: components["schemas"]["Way"] | null;
+            /** Trend Metric */
+            trend_metric?: string | null;
             /** Variant Id */
             variant_id?: string | null;
             /** Waking */
@@ -28707,7 +28724,9 @@ export interface operations {
     };
     stop_background_v1_background__command_id__stop_post: {
         parameters: {
-            query?: never;
+            query?: {
+                analyse?: boolean;
+            };
             header?: never;
             path: {
                 command_id: string;

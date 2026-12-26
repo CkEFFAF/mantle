@@ -18,6 +18,7 @@ from mantle.substrate.experiments_protocol import ExperimentStore
 from mantle.substrate.research_findings_protocol import FindingStore
 from mantle.substrate.research_protocol import ResearchNotFound, ResearchStore, check_scope
 from mantle.substrate.research_rules_protocol import (
+    SERVER_OPS,
     BotRead,
     InvalidRule,
     OnboardingDoc,
@@ -27,6 +28,8 @@ from mantle.substrate.research_rules_protocol import (
     applies,
     check_rule,
 )
+
+from .metric_names import value_of
 
 
 class Rules:
@@ -109,6 +112,8 @@ class Rules:
                 check_rule(rule)
             except InvalidRule:
                 continue
+            if rule.rule.get("op") in SERVER_OPS:
+                continue
             if not rule.enabled or not applies(rule, idea_slug, variant_ref, derived):
                 continue
             body: dict[str, Any] = dict(rule.rule)
@@ -117,7 +122,7 @@ class Rules:
                 if baseline is None or baseline.source != "reproduced":
                     continue
                 metric, step = str(body["metric"]), int(body["at_step"])
-                target = baseline.metrics.get(metric)
+                target = value_of(baseline.metrics, metric)
                 if body.get("same_step", True) and baseline.run_id is not None:
                     series = await self.experiments.series(
                         ctx, baseline.run_id, [metric], 1_000_000

@@ -107,6 +107,21 @@ async function liveBoardSetBaseline(id) {
     if (boardValid(state)) { state.saving = false; boardSync() }
   }
 }
+// 对比台和看板一起加载。从实验档案、基线和队列打开时各开自己的窗口。
+const openLab = options => boardViews().then(v => v.lab.open(options)).catch(() => toast('没有加载出来，请重试'));
+const labRuns = () => [...researchCurrent?.runs || []].flatMap(([id,rows]) => {
+  const v = researchCurrent.variants.get(id), idea = v && researchCurrent.ideas.get(v.idea_id);
+  return Array.isArray(rows) && idea ? rows.map(r => ({...r,run_id:r.experiment_id,slug:v.slug,title:v.title,parent_id:v.parent_id,idea:idea.slug})) : [];
+}).sort((a,b) => !!a.end_reason - !!b.end_reason || String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+async function labLoad() {
+  const state = researchCurrent, ids = [...state?.variants.keys() || []].slice(0,120);
+  if (state) await Promise.all(Array.from({length:4},async () => { while (ids.length && state === researchCurrent) await researchLoadRuns(state,ids.shift()) }));
+  boardView?.lab.paint();
+}
+document.addEventListener('click',event => {
+  const b = event.target.closest('[data-lab-open]'), d = b?.dataset;
+  if (d) void openLab({mode:d.labOpen,a:d.a,b:d.b,on:d.on?.split(','),title:d.title});
+});
 const boardNumber = v => Number.isFinite(v) ? String(Number(v.toPrecision(6))) : '—';
 const boardColor = i => boardPalette[i % boardPalette.length];
 function boardCurve(cells) {
@@ -136,7 +151,7 @@ const boardViews = () => boardLoading ??= Promise.all([import('/studio/board-vie
   // The editor measures itself, so its style has to be there first.
   new Promise((done,fail) => document.head.append(Object.assign(document.createElement('link'),{rel:'stylesheet',href:'/studio/board.css?v=__BOARD_CSS__',onload:done,onerror:fail})))]).then(([m,w]) => {
   boardFailed = false;
-  return boardView = m.mountBoards({S,API,esc,ic,uiState,toast,number:boardNumber,movable:w.movable,state:() => liveBoard,scope:liveResearchScope,
+  return boardView = m.mountBoards({S,API,esc,ic,uiState,toast,number:boardNumber,metricName,metricFamily,runs:labRuns,loadRuns:labLoad,place:snap => researchPlace(snap),job:id => LIVE.jobs?.ofRun(id),movable:w.movable,state:() => liveBoard,scope:liveResearchScope,
     project:() => researchCurrent,scopeTitle:() => researchProjects.get(liveResearchScope()),repaint:liveBoardPaint,reload:boardFetch,baselines:liveBaselines,baselineId:liveBoardBaselineId,register:liveRegisterRun,
     manage:() => { openPanel('base'); renderMain() },
     eligible:() => new Map(liveResearchRuns().map(r => [r.run_id,liveResearchVariant(r.variant_id)]).filter(([,v]) => v).map(([id,v]) => [id,v.idea+' / '+v.slug]))});
@@ -146,7 +161,7 @@ function liveBoardPanel() {
   const shell = content => `<div class="pad" data-live-board>${content}</div>`;
   const make = icon => `<button class="btn ${icon} sm2" data-board-new>${ic('plus',14)}新建看板</button>`;
   const bot = kind => `<button type="button" class="btn ${kind} sm2" data-hand="board:new">${ic('chat',14)}叫 Bot 做</button>`;
-  if (current) {
+  if (current || state && !state.busy && !state.error && boardView && boardView.at() !== 'board') {
     if (boardView) return shell(boardView.panel(state,lock));
     if (!boardFailed) void boardViews().then(liveBoardPaint,liveBoardPaint);
     return shell(boardFailed ? uiState('error','看板没有加载出来',{action:'<button class="btn sm2" data-board-refresh>重试</button>'}) : uiState('loading','正在读取看板…',{lines:4}));
@@ -154,7 +169,7 @@ function liveBoardPanel() {
   return shell(!liveResearchScope() ? uiState('pick','请选择科研项目',{icon:'flask'}) :
     !state || state.busy && !state.widgets ? uiState('loading','正在读取看板…',{lines:4}) :
     state.error ? uiState('error',state.error,{action:'<button class="btn sm2" data-board-refresh>重试</button>'}) :
-    uiState('empty','这个项目还没有看板',{icon:'chart',hint:'把对比表、训练曲线和指标卡放在一起，数据随实验自动更新。说一句想看什么，Bot 就能搭好。',action:`<span class="wrap">${bot('primary')}${make('')}</span>`}) + '<div data-asks-of="board:new"></div>');
+    uiState('empty','这个项目还没有看板',{icon:'chart',hint:'把对比表、训练曲线和指标卡放在一起，数据随实验自动更新。说一句想看什么，Bot 就能搭好。',action:`<span class="wrap">${bot('primary')}${make('')}<button type="button" class="btn sm2" data-lab-open="all">${ic('chart',14)}看全部指标</button></span>`}) + '<div data-asks-of="board:new"></div>');
 }
 function liveBoardBind() {
   if (document.querySelector('[data-live-board]') && !liveBoard) void boardOpen();

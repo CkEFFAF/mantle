@@ -1,7 +1,7 @@
 /* m32 §4.4. These are server-owned policies fetched by the SDK at startup.
  * Switching projects invalidates outstanding reads, edits and write receipts. */
 let liveStops = null;
-const stopOps = {nonfinite:'非有限值', below_value:'低于阈值', below_baseline:'低于复现基线', no_improve:'连续未提升'};
+const stopOps = {nonfinite:'非有限值', below_value:'低于阈值', below_baseline:'低于复现基线', no_improve:'连续未提升', overfit:'过拟合（验证指标变差）'};
 const stopPath = '/v1/research/stop-rules';
 const stopCurrent = s => !!s && liveStops === s && s.scope === liveResearchScope();
 const stopObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -15,6 +15,7 @@ function stopValid(row,scope) {
       !stopObject(r) || typeof r.op!=='string' || !Object.hasOwn(stopOps,r.op) ||
       typeof r.metric!=='string' || !r.metric.trim()) return false;
   if (r.op==='nonfinite') return true;
+  if (r.op==='overfit') return Number.isSafeInteger(r.patience) && r.patience>1 && r.patience<=1000 && (r.then==null || ['stop','tell'].includes(r.then));
   if (r.op==='no_improve') return Number.isSafeInteger(r.patience) && r.patience>0 && r.patience<=10000 &&
     (r.and_below_parent_same_step==null || typeof r.and_below_parent_same_step==='boolean');
   if (!Number.isSafeInteger(r.at_step) || r.at_step<0) return false;
@@ -79,6 +80,7 @@ function stopSummary(r) {
     case 'nonfinite': return '出现 NaN 或无穷值';
     case 'below_value': return '第 '+r.at_step+' 步低于 '+r.value;
     case 'below_baseline': return '第 '+r.at_step+' 步低于 '+r.baseline+(r.same_step===false?' 登记值':' 同一步的值');
+    case 'overfit': return '过了最佳点、之后 '+r.patience+' 次验证更差且还在下降时'+(r.then==='tell'?'提醒 Bot':'停训并叫 Bot 分析');
     case 'no_improve': return '连续 '+r.patience+' 次未提升'+(r.and_below_parent_same_step?'且低于父变体同一步':'');
   }
 }
@@ -95,11 +97,11 @@ function stopTargets() {
   return options;
 }
 function stopEdit(s,row) {
-  const r = row?.rule || {}, a = row?.applies_to || {};
+  const r = row?.rule || (row===undefined ? {op:'overfit',metric:'primary'} : {}), a = row?.applies_to || {};
   const target = !a.ideas?.length && !a.variants?.length ? 'all' : 'existing';
   s.draft = {
     row, target, op:r.op || 'nonfinite', metric:r.metric || '', step:r.at_step ?? '', value:r.value ?? '',
-    patience:r.patience ?? 10, baseline:r.baseline || '', sameStep:r.same_step!==false,
+    patience:r.patience ?? (r.op==='overfit'||row===undefined?5:10), then:r.then || 'stop', drop:Math.round((r.drop ?? .005)*1e4)/100, goal:r.goal || '', baseline:r.baseline || '', sameStep:r.same_step!==false,
     parent:!!r.and_below_parent_same_step, derived:!!a.derived_only, enabled:row?.enabled ?? false,
   };
   s.notice = '';
@@ -121,9 +123,12 @@ function stopForm(s) {
     <fieldset ${disabled?'disabled':''} style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px;min-width:0">
       <label style="display:grid;min-width:0">触发条件<select class="field" name="op">
         ${Object.entries(stopOps).map(([op,name])=>select(op,name,d.op)).join('')}</select></label>
-      <label style="display:grid;min-width:0">指标<input class="field" name="metric" maxlength="128" placeholder="例如 val/accuracy" value="${esc(d.metric)}" required></label>
+      <label style="display:grid;min-width:0">指标<input class="field" name="metric" maxlength="128" placeholder="${d.op==='overfit'?'primary 表示项目主指标':'例如 val/accuracy'}" value="${esc(d.metric)}" required></label>
       ${baseline || d.op==='below_value' ? number('step','判断步数','min="0" step="1"') : ''}
       ${d.op==='below_value' ? number('value','阈值','step="any"') : ''}
+      ${d.op==='overfit' ? number('patience','最佳之后再看几次验证','min="2" max="1000" step="1"')+number('drop','比最佳低多少（%）','min="0" max="99" step="any"')+
+        `<label style="display:grid;min-width:0">满足后<select class="field" name="then">${select('stop','停训并叫 Bot 分析',d.then)}${select('tell','只提醒 Bot',d.then)}</select></label>
+         <label style="display:grid;min-width:0">方向<select class="field" name="goal">${select('','跟主指标设置',d.goal)}${select('max','越高越好',d.goal)}${select('min','越低越好',d.goal)}</select></label>` : ''}
       ${d.op==='no_improve' ? number('patience','连续记录次数','min="1" max="10000" step="1"') : ''}
       ${baseline?`<label style="display:grid;min-width:0">复现基线<select class="field" name="baseline" required>
         <option value="">${s.fetching?'读取中…':refs?'选择基线':s.bases===false?'读取失败':'暂无复现基线'}</option>${refs}</select></label>`:''}
@@ -149,7 +154,7 @@ function liveStopsPanel() {
   const busy = s.loading || s.saving;
   const rows = s.rows.map(row=>`<div class="aud" data-stop-id="${row.id}" style="flex-wrap:wrap">
     <div class="audm" style="flex:1 1 155px;overflow-wrap:anywhere">
-      <b>${esc(row.code)} · ${esc(row.rule.metric)}</b><span>${esc(stopSummary(row.rule))}</span>
+      <b>${esc(row.code)} · ${esc(row.rule.op==='overfit' && row.rule.metric==='primary' ? '主指标' : metricName(row.rule.metric))}</b><span>${esc(stopSummary(row.rule))}</span>
       <span class="small muted">${esc(stopRange(row.applies_to))} · v${row.version}</span>
     </div>
     <div class="bopts">
@@ -166,7 +171,8 @@ function liveStopsPanel() {
       <button class="btn sm2" data-stop-action="refresh" ${busy?'disabled':''}>${ic('refresh',14)}刷新</button>
       ${s.draft?'':`<button class="btn sm2 primary" data-stop-action="add" ${busy||s.failed?'disabled':''}>新建规则</button>`}
     </div>
-    <span class="small muted">SDK 启动时加载已启用的规则。修改对下次启动生效，不会中断正在运行的实验。</span>
+    ${s.loading || s.failed || s.draft || s.rows.some(r=>r.rule.op==='overfit')?'':`<div class="aud" style="flex-wrap:wrap"><div class="audm" style="flex:1 1 155px"><b>过拟合自动停 · 默认开</b><span>主指标过了最佳点，之后 5 次验证更差且还在下降时，停训并叫 Bot 分析</span><span class="small muted">主指标在「实验看板 → 全部指标」里选</span></div><div class="bopts"><button class="link" data-stop-action="overfit" ${busy?'disabled':''}>修改或关闭</button></div></div>`}
+    <span class="small muted">过拟合由服务端每分钟按验证曲线判断，改完马上生效。其余规则由 SDK 在训练启动时读取，下次启动生效。</span>
     ${s.notice?`<div class="bwarn" role="status">${esc(s.notice)}</div>`:''}
     ${s.draft ? stopForm(s) : ''}
     ${rows || (s.failed || s.draft ? '' : s.loading ? uiState('loading','正在读取止损规则…',{lines:3}) :
@@ -192,6 +198,9 @@ function stopPayload(s) {
       rule.baseline = base.code;
       rule.same_step = d.sameStep;
     }
+  } else if (d.op==='overfit') {
+    if (!Number.isSafeInteger(+d.patience) || +d.patience<2 || +d.patience>1000 || d.drop==='' || !(+d.drop>=0 && +d.drop<100)) return null;
+    Object.assign(rule,{patience:+d.patience,drop:+d.drop/100,then:d.then==='tell'?'tell':'stop'},d.goal && {goal:d.goal});
   } else if (d.op==='no_improve') {
     if (!Number.isSafeInteger(+d.patience) || +d.patience<1 || +d.patience>10000) return null;
     rule.patience = +d.patience;
@@ -294,6 +303,7 @@ document.addEventListener('click',event=>{
   if (action==='bases') { void stopBaselines(s); return }
   if (s.failed || s.draft) return;
   if (action==='add') { stopEdit(s,null); return }
+  if (action==='overfit') { stopEdit(s); s.draft.enabled = true; stopRepaint(); return }
   const id = btn.closest('[data-stop-id]')?.dataset.stopId;
   const row = s.rows.find(r=>r.id===id);
   if (!row) return;

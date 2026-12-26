@@ -31676,7 +31676,8 @@
       "StoppedBy": {
         "enum": [
           "user",
-          "bot"
+          "bot",
+          "rule"
         ],
         "type": "string"
       },
@@ -35761,6 +35762,14 @@
         ],
         "type": "string"
       },
+      "Way": {
+        "enum": [
+          "up",
+          "flat",
+          "down"
+        ],
+        "type": "string"
+      },
       "WeekActivity": {
         "additionalProperties": false,
         "properties": {
@@ -37666,6 +37675,44 @@
             "title": "Admin",
             "type": "boolean"
           },
+          "after_best": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Best"
+          },
+          "analysing": {
+            "default": false,
+            "title": "Analysing",
+            "type": "boolean"
+          },
+          "best_step": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Step"
+          },
+          "best_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Value"
+          },
           "bot_id": {
             "format": "uuid",
             "title": "Bot Id",
@@ -37834,6 +37881,27 @@
             "format": "uuid",
             "title": "Task Id",
             "type": "string"
+          },
+          "trend": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Way"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trend_metric": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trend Metric"
           },
           "variant_id": {
             "anyOf": [
@@ -47516,7 +47584,7 @@
     },
     "/v1/background/{command_id}/stop": {
       "post": {
-        "description": "Ends it with everything it started. Its bot is told that you stopped it. A script that\nuses the SDK gets a minute to save its state; asked again, it is ended at once.",
+        "description": "Ends it with everything it started. Its bot is told that you stopped it, and with\n``analyse`` looks at what the run gave. A script that uses the SDK gets a minute to save its\nstate; asked again, it is ended at once.",
         "operationId": "stop_background_v1_background__command_id__stop_post",
         "parameters": [
           {
@@ -47527,6 +47595,16 @@
               "format": "uuid",
               "title": "Command Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "analyse",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Analyse",
+              "type": "boolean"
             }
           }
         ],

@@ -63,6 +63,13 @@ RECORDS_WAIT = timedelta(minutes=2)
 ASK_EVERY = timedelta(minutes=10)
 GRACE_S = 60
 """How long a script that uses the SDK may take to save its state when it is stopped."""
+ANALYSE = (
+    "这次停下来是为了分析。先用 research.read run:运行号 读曲线和事件，和父变体、基线比同一轮和各自最好的一轮；"
+    "判断是过拟合、没收敛还是方向不对，说明依据是哪几个指标、哪几轮。把结论写进这个变体的结果"
+    "（research.variant.update），值得留下的登记为发现，再给用户两三句结论和下一步建议。"
+    "新的训练等用户同意再开。"
+)
+"""What a bot does with a run that was stopped to be looked at (0024 §3)."""
 LIMITED = "今天自动接着做的次数或预算已用完，没有叫醒 Bot。回复一句就能让它接着做。"
 _OUTCOME = {
     "done": "成功",
@@ -131,6 +138,15 @@ def lasted(span: timedelta) -> str:
     return f"{minutes} 分 {seconds} 秒" if minutes else f"{seconds} 秒"
 
 
+def _course(row: BackgroundCommand) -> str:
+    if row.trend is None or not row.after_best:
+        return ""
+    return (
+        f"，{row.trend_metric} 在第 {row.best_step} 步最好（{row.best_value:.4g}），"
+        f"之后 {row.after_best} 次验证没有超过"
+    )
+
+
 def _line(row: BackgroundCommand, devices: Mapping[UUID, str], now: datetime) -> str:
     device = devices.get(row.device_id, "设备")
     if row.gpus:
@@ -138,9 +154,9 @@ def _line(row: BackgroundCommand, devices: Mapping[UUID, str], now: datetime) ->
     span = lasted((row.ended_at or now) - row.started_at)
     if row.status == "running":
         said = lasted(row.expected)
-        return f"- {row.label}（{device}）：已跑 {span}，当初预计 {said}（{row.id}）"
+        return f"- {row.label}（{device}）：已跑 {span}，当初预计 {said}{_course(row)}（{row.id}）"
     code = "" if row.exit_code is None else f"，退出码 {row.exit_code}"
-    who = "，是用户停的" if row.stopped_by == "user" else ""
+    who = {"user": "，是用户停的", "rule": "，验证指标变差后自动停的"}.get(row.stopped_by or "", "")
     told = ""
     if row.run_id is not None:
         told = (
@@ -148,7 +164,7 @@ def _line(row: BackgroundCommand, devices: Mapping[UUID, str], now: datetime) ->
             if row.points
             else "，代码没有登记任何指标"
         )
-    return f"- {row.label}（{device}）：{_OUTCOME[row.status]}{code}，用时 {span}{who}{told}（{row.id}）"
+    return f"- {row.label}（{device}）：{_OUTCOME[row.status]}{code}，用时 {span}{who}{told}{_course(row)}（{row.id}）"
 
 
 def wake_text(
@@ -167,6 +183,15 @@ def wake_text(
                 "结束时仍会叫醒你；卡住就停掉并说明原因。",
             ]
         )
+    if wake.asks and not any(row.asks for row in wake.asks):
+        return "\n".join(
+            [
+                "【验证指标不再变好】",
+                *(_line(row, devices, now) for row in wake.asks),
+                "用 research.read run:运行号 看曲线，判断是过拟合、已经收敛还是正常波动，把结论和建议告诉"
+                "用户。继续跑没有意义就停掉。训练还在继续，结束时仍会叫醒你。",
+            ]
+        )
     if wake.asks:
         return "\n".join(
             [
@@ -180,6 +205,9 @@ def wake_text(
     if running:
         lines += ["还在跑：", *(_line(row, devices, now) for row in running if row.expected_s)]
         lines += [f"- {row.label}（{row.id}）" for row in running if not row.expected_s]
+    if any(row.analysing for row in wake.over):
+        lines.append(ANALYSE)
+        return "\n".join(lines)
     stopped = any(row.stopped_by == "user" for row in wake.over)
     lines.append(
         f"用 {DEVICE_JOB} 看日志，接着做原来的事。"
@@ -462,8 +490,9 @@ def build_job_tool(
         if row.status != "running":
             # It knows now, so nothing has to wake it.
             await store.tell(ctx, (row.id,), now)
-        if row.asks:
+        if row.asking:
             await store.asked(ctx, row.id, now)
+        if row.asks:
             text = "\n".join(["Its script asks you:", *(f"- {a}" for a in row.asks), "", text])
         if state.get("stopping_until"):
             text = f"It was asked to save its state and is ended within {GRACE_S} s.\n" + text

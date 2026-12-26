@@ -19,6 +19,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks
 from mantle.research.auto import Context, Engine
 from mantle.research.events import Events, Goal
+from mantle.research.runs import Runs
 from mantle.substrate.background_protocol import BackgroundCommand, BackgroundStore, Read
 from mantle.substrate.conversations_protocol import (
     ConversationNotFound,
@@ -62,6 +63,18 @@ _REFUSED = (
     ResearchNotFound, ExperimentNotFound, ResultNotFound, KeyError, TypeError, ValueError,
 )  # fmt: skip
 _LEVEL = {"info": "提示", "warn": "提醒", "error": "报错"}
+
+
+async def say_who_stopped(runs: Runs, ctx: TenantContext, row: BackgroundCommand) -> None:
+    """Before the end counts, or the run would only say that it failed."""
+    if row.stopped_by is None or row.run_id is None:
+        return
+    if row.stopped_by == "rule" and row.stop_rule_id is not None:
+        note = f"{row.trend_metric} 在第 {row.best_step} 步后变差" if row.trend_metric else ""
+        await runs.end(ctx, row.run_id, "stopped_by_rule", note, stop_rule_id=row.stop_rule_id)
+        return
+    by: EndReason = "stopped_by_user" if row.stopped_by == "user" else "stopped_by_bot"
+    await runs.end(ctx, row.run_id, by)
 
 
 @dataclass(slots=True)
@@ -322,10 +335,9 @@ class RunRecords:
 
     async def ending(self, ctx: TenantContext, row: BackgroundCommand) -> None:
         """Just before the end counts: why it ended is in the records, or known from who asked."""
-        await self.read(ctx, row)
-        if row.stopped_by is not None and row.run_id is not None:
-            by: EndReason = "stopped_by_user" if row.stopped_by == "user" else "stopped_by_bot"
-            await self.engine.runs.end(ctx, row.run_id, by)
+        if row.records_open:
+            await self.read(ctx, row)
+        await say_who_stopped(self.engine.runs, ctx, row)
 
     async def close(self, ctx: TenantContext, row: BackgroundCommand) -> None:
         """The command is over and everything was read: tell the project's rules."""

@@ -1,5 +1,8 @@
 /* Project-local baseline registry. Values and export bytes always come from the server. */
 let baselineState = null;
+// val/mRecall_at_50_triplet 读作 mRecall@50 triplet；原名在悬停里。只差 @20/@50/@100 的是一组。
+function metricName(k) { return String(k).replace(/^(val|valid|validation|eval|dev|test)[/._]/i,'').replace(/[_ -]at[_ -]?(?=\d)/gi,'@').replace(/_/g,' ') }
+function metricFamily(k) { return metricName(k).replace(/@\d+/,'@K') }
 const baselineRules = {final:'最终结果',last:'最后一次',best_val:'最佳验证',step:'指定轮次'};
 const baselineWarnings = {
   missing_value:'部分指标没有数值，导出时将留空或显示为 —。',
@@ -110,10 +113,15 @@ function baselineTable(s) {
   }));
   for (const r of runs) rows.push({kind:'run',id:r.run_id,metrics:r.metrics || {},
     label:r.name+' · '+r.run_id.slice(0,8),run:r});
-  const keys = [...new Set(rows.flatMap(row=>Object.keys(row.metrics)))];
+  // The same metric written in two ways is one column. A run needs its own spelling, a baseline does not.
+  const plain = k => metricName(k).toLowerCase().replace(/[^a-z0-9]+/g,'');
+  const known = new Map();
+  for (const row of rows) for (const k of Object.keys(row.metrics)) if (row.kind==='run' || !known.has(plain(k))) known.set(plain(k),k);
+  const keys = [...known.values()];
+  const names = (metrics,key) => Object.hasOwn(metrics,key) ? metrics[key] : metrics[Object.keys(metrics).find(k=>plain(k)===plain(key))];
   const selected = rows.filter((row,i)=>s.chosen ? s.chosen.has(row.id) : i<40);
   const metrics = keys.filter((k,i)=>s.keys ? s.keys.has(k) : i<20);
-  return {runs,rows,keys,selected,metrics};
+  return {runs,rows,keys,selected,metrics,names};
 }
 function baselineSpec(table) {
   const {selected,metrics} = table;
@@ -122,7 +130,7 @@ function baselineSpec(table) {
     const row = {kind,id,label:label.replace(/[\x00-\x1f]+/g,' ').slice(0,160)};
     if (kind==='run' && Number.isSafeInteger(run.step)) row.pick = 'step:'+run.step;
     return row;
-  }),metrics:metrics.map(key=>({key,label:key}))};
+  }),metrics:metrics.map(key=>({key,label:metricName(key)}))};
 }
 function baselineExport(s) {
   const spec = baselineSpec(baselineTable(s));
@@ -313,32 +321,35 @@ function baselineContent() {
   const reload='<button class="btn sm2" data-base-action="refresh">刷新</button>';
   if (!baselineCurrent(s) || !s.rows.length && ['loading','idle'].includes(s.phase)) return uiState('loading','正在读取基线…',{lines:4});
   if (s.phase==='error') return '<div class="qhead">基线读取失败。'+reload+'</div>';
-  const {rows,keys,selected,metrics,runs}=baselineTable(s);
+  const {rows,keys,selected,metrics,runs,names}=baselineTable(s);
   const current=liveBoardBaselineId();
+  // One group of metrics at a time, so the table fits; the rest are a click away.
+  const at=k=>+(/@(\d+)/.exec(metricName(k))?.[1] || 0);
+  const sets=[...keys.reduce((m,k)=>m.set(metricFamily(k),[...m.get(metricFamily(k)) || [],k]),new Map())].map(([f,ks])=>[f,ks.sort((a,b)=>at(a)-at(b))]), shown=sets.find(([f])=>f===s.family) || sets[0], few=keys.length<=6, cols=few?keys:shown[1].slice(0,8);
+  const best=new Map(cols.map(k=>[k,Math.max(...rows.map(r=>names(r.metrics,k)).filter(Number.isFinite))]));
   const rowHtml=({id,base:b,metrics:values,run,label})=>{
     const kind=!b?'我们的方法':b.source==='reported'?'论文报告':'我们复现';
     const rule=b?baselineRules[b.checkpoint_rule]:'最新';
     const step=b?b.step:run.step;
     const origin=b?.citation || (b?.run_id || run?.run_id || '').slice(0,8);
+    const about=[Number.isSafeInteger(step)?'第 '+step+' 轮':rule,b?.eval_set==='test'?'测试集':'验证集',b?.split].filter(Boolean).join(' · ');
     return `<tr class="${id===current?'sel':''}"><td><input type="checkbox" data-base-row="${id}" ${selected.some(r=>r.id===id)?'checked':''} aria-label="导出 ${esc(label)}"></td>
-      <th scope="row">${b?`<button type="button" class="kbid" data-ref="${esc(b.code)}" data-kind="baseline" data-id="${b.id}">${esc(b.code)}</button> ${esc(b.method)}`:esc(label)+(run.end_reason==='finished'?'':' <span class="small muted">未跑完</span>')}</th>
-      <td><span class="pill2 ${!b?'bot':b.source==='reported'?'':'run'}">${kind}</span></td>
-      <td class="small">${esc(b?.split || '—')}</td><td class="small">${Number.isSafeInteger(step)?'第 '+step+' 轮':rule} · ${b?.eval_set==='test'?'测试集':'验证集'}</td>
-      ${keys.map(k=>`<td class="r num">${Number.isFinite(values[k])?fmtN(values[k],2):'—'}</td>`).join('')}
-      <td class="small">${run?`<button class="lk lk-var" data-base-action="variant" data-id="${run.variant_id}">${esc(origin)}</button>`:esc(origin)}</td>
-      <td class="r">${!b?'':current===id?'<span class="pill2 queue">看板基线</span>':`<button class="link" data-base-action="board" data-id="${id}">设为看板基线</button>`}</td></tr>`;
+      <th scope="row" class="bname"><div>${b?`<button type="button" class="kbid" data-ref="${esc(b.code)}" data-kind="baseline" data-id="${b.id}">${esc(b.code)}</button> ${esc(b.method)}`:esc(run.name)+(run.end_reason==='finished'?'':' <span class="small muted">未跑完</span>')} <span class="pill2 ${!b?'bot':b.source==='reported'?'':'run'}">${kind}</span></div>
+        <div class="small muted">${esc(about)}${origin?' · ':''}${run?`<button class="link" data-base-action="variant" data-id="${run.variant_id}">${esc(origin)}</button>`:esc(origin)} · <button type="button" class="link" data-lab-open="pair" data-a="${b?'b':'r'}:${id}">对比</button>${!b?'':current===id?' · <span class="pill2 queue">看板基线</span>':` · <button class="link" data-base-action="board" data-id="${id}">设为看板基线</button>`}</div></th>
+      ${cols.map(k=>{ const v=names(values,k); return `<td class="r num${v===best.get(k)?' tbest':''}" title="${esc(k)}${Number.isFinite(v)?' '+v:''}">${Number.isFinite(v)?fmtN(v,2):'—'}</td>` }).join('')}</tr>`;
   };
   const option=(key,name)=>`<label class="chk"><input type="checkbox" data-base-option="${key}" ${s.options[key]?'checked':''}> ${name}</label>`;
-  return `<div class="qhead" style="padding:0"><b>基线登记</b><span class="small muted">项目共享 · 看板、档案和论文对比表使用同一份基线</span>${reload}</div>
+  return `<div class="qhead" style="padding:0"><b>基线登记</b><span class="small muted">看板、档案和论文对比表用同一份基线</span><button type="button" class="btn sm2" data-lab-open="all" data-on="${rows.slice(0,6).map(r=>r.kind==='run'?'r:'+r.id:'b:'+r.id).join(',')}" ${rows.length?'':'disabled'}>${ic('chart',14)}全部指标</button>${reload}</div>
     ${[...s.samples.values()].includes(false)?'<p class="bwarn">部分运行的指标读取失败，请刷新重试。</p>':''}
-    <div class="tbl"><table class="ptab btab"><thead><tr><th scope="col">导出</th><th scope="col">方法</th><th scope="col">来源</th><th scope="col">划分</th><th scope="col">轮次 · 评测集</th>
-    ${keys.map(k=>`<th scope="col" class="r">${esc(k)}</th>`).join('')}<th scope="col">出处</th><th scope="col"></th></tr></thead>
-    <tbody>${rows.map(rowHtml).join('')||`<tr><td colspan="${7+keys.length}">${uiState('empty','本项目还没有基线。',{icon:'flag',hint:'从下方表单登记论文报告值或我们复现的运行。'})}</td></tr>`}</tbody></table></div>
+    ${!few?`<label class="bfam">指标<select class="field" name="family">${sets.map(([f,ks])=>`<option value="${esc(f)}" ${f===shown[0]?'selected':''}>${esc(f.replace('@K',''))}${ks.length>1?'（'+ks.length+' 项）':''}</option>`).join('')}</select></label>`:''}
+    <div class="tbl"><table class="ptab btab"><thead><tr><th scope="col">导出</th><th scope="col">方法</th>
+    ${cols.map(k=>`<th scope="col" class="r" title="${esc(k)}">${esc(!few && cols.length>1 && /@\d+/.exec(metricName(k))?.[0] || metricName(k))}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map(rowHtml).join('')||`<tr><td colspan="${2+cols.length}">${uiState('empty','本项目还没有基线。',{icon:'flag',hint:'从下方表单登记论文报告值或我们复现的运行。'})}</td></tr>`}</tbody></table></div>
     ${baselineForm(s,runs)}
-    <section class="bexp"><div class="bexph"><b>导出论文对比表</b><span class="small muted">勾选上表的行，选指标和格式</span></div>
+    <section class="bexp"><div class="bexph"><b>导出论文对比表</b><span class="small muted">已选 ${selected.length} 行、${metrics.length} 个指标（最多 20 个）</span></div>
     <div class="bopts"><div class="seg2" style="flex-wrap:wrap;max-width:100%">${[['latex','LaTeX'],['markdown','Markdown'],['csv','CSV']].map(([k,l])=>`<button aria-pressed="${s.format===k}" data-base-action="format" data-id="${k}">${l}</button>`).join('')}</div>
-      ${keys.map((k,i)=>`<label class="chk"><input type="checkbox" data-base-key="${i}" ${metrics.includes(k)?'checked':''}> ${esc(k)}</label>`).join('')}
       ${option('bold_best','最优加粗')}${option('underline_second','次优下划线')}</div>
+      <div class="bkeys">${sets.map(([f,ks])=>`<div role="group" aria-label="${esc(f)}"><span title="${esc(f)}">${esc(f.replace('@K',''))}</span>${ks.map(k=>`<label class="bkey" title="${esc(k)}"><input type="checkbox" data-base-key="${keys.indexOf(k)}" ${metrics.includes(k)?'checked':''}>${esc(ks.length>1&&/@\d+/.exec(metricName(k))?.[0]||(ks.length>1?metricName(k):'选用'))}</label>`).join('')}</div>`).join('')}</div>
       <div data-base-preview>${baselinePreview(s)}</div></section>`;
 }
 function liveBaselinePanel() {
@@ -378,6 +389,7 @@ function baselineBindHost(host,s) {
   host.onchange=({target:t})=>{
     if (!valid() || s.phase!=='ready') return;
     const table=baselineTable(s), d=t.dataset;
+    if (t.name==='family') { s.family=t.value; return liveBaselinePaint() }
     if (['run','rule','set','source'].includes(t.name)) {
       const f=s.form;
       f.open=true;

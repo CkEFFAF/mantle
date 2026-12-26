@@ -12,7 +12,8 @@ from mantle.core.tenancy import TenantContext
 from .protocol import UnitOfWork
 
 type BackgroundStatus = Literal["running", "done", "failed", "stopped", "lost"]
-type StoppedBy = Literal["user", "bot"]
+type StoppedBy = Literal["user", "bot", "rule"]
+type Way = Literal["up", "flat", "down"]
 BACKGROUND_SOURCE = "device.background"
 """``created_by`` source of the task that goes on once the commands are over."""
 MAX_LABEL = 120
@@ -78,6 +79,19 @@ class BackgroundCommand:
     asked_at: datetime | None = None
     """When the bot was last woken for that."""
 
+    analysing: bool = False
+    """It was stopped to be looked at, not to be left alone (0024 §3)."""
+    stop_rule_id: UUID | None = None
+    trend: Way | None = None
+    """Where the main validation metric is going (0024 §4). ``None`` before there is a curve."""
+    trend_metric: str | None = None
+    best_step: int | None = None
+    best_value: float | None = None
+    after_best: int | None = None
+    """Evaluations since the best one."""
+    auto_stop: bool = True
+    """``False``: started before Mantle stopped anything by itself."""
+
     @property
     def asking(self) -> bool:
         """The script asked for judgement and its bot has not been told."""
@@ -137,6 +151,17 @@ class Read:
 
 
 @dataclass(frozen=True, slots=True)
+class Course:
+    """What one look at the validation curve of a running command found."""
+
+    way: Way
+    metric: str
+    best_step: int
+    best_value: float
+    after_best: int
+
+
+@dataclass(frozen=True, slots=True)
 class Ending:
     status: BackgroundStatus
     exit_code: int | None = None
@@ -174,8 +199,24 @@ class BackgroundStore(Protocol):
         """What runs, and what ended without the bot having heard. Oldest first."""
         ...
 
-    async def stopping(self, ctx: TenantContext, command_id: UUID, by: StoppedBy) -> None:
-        """Remember who asked, if it still runs. The end itself comes from the device."""
+    async def stopping(
+        self,
+        ctx: TenantContext,
+        command_id: UUID,
+        by: StoppedBy,
+        *,
+        analyse: bool = False,
+        rule_id: UUID | None = None,
+    ) -> None:
+        """Remember who asked first, if it still runs, and whether anyone wants it analysed.
+        The end itself comes from the device."""
+        ...
+
+    async def course(
+        self, ctx: TenantContext, command_id: UUID, course: Course, now: datetime, *, ask: bool
+    ) -> bool:
+        """Note where a running command is going; ``False`` when nothing changed. With ``ask``
+        its bot is woken once for each turn away from getting better."""
         ...
 
     async def finish(

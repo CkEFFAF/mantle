@@ -220,14 +220,16 @@ async def test_commands_are_listed_read_and_stopped_by_their_owner_only(site: Si
     silent = (await site.owner.get(at + "/log")).json()
     assert silent == {"text": "", "live": False, "status": "running"}
     assert (await site.owner.post(at + "/stop", headers=site.mine)).status_code == 503
+    assert (await store.get(OWNER, key)).analysing is False  # type: ignore[union-attr]
     site.links.reply = {"state": "running", "log_tail": "step 3"}
     live = (await site.owner.get(at + "/log")).json()
     assert live == {"text": "step 3", "live": True, "status": "running"}
     site.links.reply = {"state": "ended", "exit_code": 137, "stopped": True, "log_tail": "end"}
-    stopped = await site.owner.post(at + "/stop", headers=site.mine)
+    stopped = await site.owner.post(at + "/stop?analyse=true", headers=site.mine)
     assert stopped.status_code == 200
     body = stopped.json()
     assert (body["status"], body["stopped_by"], body["waking"]) == ("stopped", "user", True)
+    assert body["analysing"] is True and body["trend"] is None
     assert [op for op, _ in site.links.calls] == [
         "background.look", "background.stop", "background.look", "background.stop",
     ]  # fmt: skip

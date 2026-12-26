@@ -22,6 +22,7 @@ from mantle.substrate.background_protocol import (
     BackgroundCommand,
     BackgroundMissing,
     BackgroundStore,
+    Course,
     Ending,
     Read,
     Tracking,
@@ -152,6 +153,43 @@ async def test_only_the_first_to_stop_it_is_named_and_a_reminder_goes_out_once(c
     await store.start(OWNER, command(2))
     await store.abandon(OWNER, command(2).id)
     assert await store.get(OWNER, command(2).id) is None
+
+
+async def test_a_stop_can_be_for_analysis_and_names_its_rule(case: Case) -> None:
+    store, row = case.store, command(1)
+    await store.start(OWNER, row)
+    await store.stopping(OTHER, row.id, "user", analyse=True)
+    assert await store.get(OWNER, row.id) == row
+    await store.stopping(OWNER, row.id, "rule", rule_id=WAKE)
+    await store.stopping(OWNER, row.id, "user", analyse=True, rule_id=BOT)
+    await store.stopping(OWNER, row.id, "user")
+    seen = await store.get(OWNER, row.id)
+    assert seen and (seen.stopped_by, seen.analysing, seen.stop_rule_id) == ("rule", True, WAKE)
+
+
+async def test_a_turn_for_the_worse_asks_once(case: Case) -> None:
+    store, row = case.store, command(1, auto_stop=False)
+    await store.start(OWNER, row)
+    first = Course("up", "val/mR", 4, 0.25, 0)
+    assert not await store.course(OTHER, row.id, first, NOW, ask=True)
+    assert await store.course(OWNER, row.id, first, NOW, ask=True)
+    assert not await store.course(OWNER, row.id, first, NOW, ask=True)
+    seen = await store.get(OWNER, row.id)
+    assert seen and not seen.asking and seen.auto_stop is False
+    assert (seen.trend, seen.trend_metric, seen.best_step) == ("up", "val/mR", 4)
+    assert await store.course(
+        OWNER, row.id, replace(first, way="flat", after_best=9), NOW, ask=True
+    )
+    seen = await store.get(OWNER, row.id)
+    assert seen and seen.ask_at == NOW and seen.after_best == 9 and seen.asking
+    later = NOW + timedelta(minutes=5)
+    more = replace(first, way="flat", after_best=10)
+    assert await store.course(OWNER, row.id, more, later, ask=True)
+    assert await store.course(OWNER, row.id, replace(more, way="down"), later, ask=False)
+    seen = await store.get(OWNER, row.id)
+    assert seen and seen.trend == "down" and seen.ask_at == NOW
+    await store.finish(OWNER, row.id, Ending("done", 0), later)
+    assert not await store.course(OWNER, row.id, first, later, ask=True)
 
 
 async def test_epochs_only_go_forward_and_the_first_one_stays(case: Case) -> None:

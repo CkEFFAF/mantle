@@ -12,7 +12,9 @@ const JOBS_CSS = `
 #mjob{position:fixed;z-index:93;display:flex;flex-direction:column;width:min(640px,calc(100vw - 24px));height:min(480px,calc(100vh - 24px));min-width:320px;min-height:240px;border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:0 24px 70px var(--shadow);overflow:hidden;resize:both}
 #mjob.moving{opacity:.94} #mjob>header{flex:none;display:flex;align-items:center;gap:8px;padding:8px 8px 8px 16px;border-bottom:1px solid var(--line2);cursor:move;user-select:none}
 #mjob>header>div{flex:1;min-width:0;line-height:1.35} #mjob>header b,#mjob>header span{display:block;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #mjob>header span{font-size:12px;color:var(--muted)}
-#mjob .jst{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;padding:10px 16px;font-size:12.5px;color:var(--muted)} #mjob .jst b{color:var(--fg);font-weight:600} #mjob .jst b.ok{color:var(--ok)} #mjob .jst b.no{color:var(--rose)} #mjob .jst .btn{margin-left:auto}
+#mjob .jst{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;padding:10px 16px;font-size:12.5px;color:var(--muted)} #mjob .jst b{color:var(--fg);font-weight:600} #mjob .jst b.ok{color:var(--ok)} #mjob .jst b.no{color:var(--rose)} #mjob .jst .jgo{margin-left:auto;display:flex;gap:6px}
+[data-live-queue] .qrow[data-job]{flex-wrap:wrap;row-gap:4px} [data-live-queue] .qrow[data-job] .qmain{flex:1 1 300px} [data-live-queue] .qrow[data-job] .qact{margin-left:auto;gap:6px;display:flex}
+.jtr{align-self:flex-start;max-width:100%;padding:1px 7px;border-radius:8px;font-size:11.5px;line-height:1.6;white-space:normal;background:var(--amber-soft);color:var(--amber)} .jtr.down{background:var(--rose-soft);color:var(--rose)}
 #mjob pre{margin:0;font:12px/1.6 var(--mono,ui-monospace,monospace);white-space:pre-wrap;overflow-wrap:anywhere} #mjob .jcmd{flex:none;margin:0 16px 10px;padding:8px 12px;max-height:84px;overflow:auto;border-radius:8px;background:var(--gray-soft)}
 #mjob .jlog{flex:1;min-height:0;overflow:auto;padding:12px 16px;border-top:1px solid var(--line2)} #mjob .jlog:empty::before{content:attr(data-none);color:var(--muted);font-family:inherit}
 @media (max-width:760px){#mjob{inset:0!important;width:100%!important;height:100%!important;border:0;border-radius:0;resize:none}#mjob>header{cursor:auto}}
@@ -24,10 +26,15 @@ function mountJobs({ LIVE, S, API, esc, ic, nameOf, spent, since, far, dueText, 
   let queue = () => {};
   const CHAT = new Map(), LANES = new Map(), STOPS = new Set(), KNOWN = new Map(), LATER = new Set();
   const keep = rows => { for (const j of rows) KNOWN.set(j.id, j); return rows };
-  const stateText = j => j.status === 'running' ? j.stopped_by ? '已请求停止' : '运行中' : JOB_END[j.status][0] + (j.exit_code ? `，退出码 ${j.exit_code}` : '') + (j.stopped_by === 'user' ? '（你停的）' : '');
+  const stateText = j => j.status === 'running' ? j.analysing ? '正在停下，停好就分析' : j.stopped_by ? '已请求停止' : '运行中' : JOB_END[j.status][0] + (j.exit_code ? `，退出码 ${j.exit_code}` : '') + ({ user: '（你停的）', rule: '（验证指标变差，自动停的）' }[j.stopped_by] || '') + (j.analysing && j.waking ? '，Bot 正要分析' : '');
   const read = async id => { const rows = await API.get('/v1/background?conversation_id=' + id).catch(() => null); if (Array.isArray(rows)) CHAT.set(id, keep(rows)); return rows };
   const of = id => (CHAT.get(id) || []).filter(j => LIVE.keyOf[j.bot_id]);
   const stopper = j => j.status !== 'running' ? '' : `<button type="button" class="btn sm2" data-job-stop="${esc(j.id)}"${STOPS.has(j.id) ? ' disabled' : ''}>${STOPS.has(j.id) ? '正在停…' : j.stopped_by ? '立即停止' : '停止'}</button>`;
+  // 停下来并叫它的 Bot 分析这次运行。只在有实验记录时出现。
+  const analyser = j => j.status !== 'running' || !j.run_id || j.analysing ? '' : `<button type="button" class="btn sm2" data-job-analyse="${esc(j.id)}" title="停止训练，由 ${esc(nameOf(j.bot_id))} 分析这次的结果"${STOPS.has(j.id) ? ' disabled' : ''}>停止并分析</button>`;
+  // 主指标过了最佳点之后怎么样，由服务端按验证曲线算。
+  const at = j => `第 ${j.best_step} ${j.epochs && j.best_step <= j.epochs ? '轮' : '步'}`;
+  const course = j => !j.trend || j.trend === 'up' ? '' : `<span class="jtr ${j.trend}" title="${esc(j.trend_metric)}：${at(j)}最佳">${j.trend === 'down' ? '验证指标在变差' : '不再提高'} · ${at(j)}最佳，之后 ${j.after_best} 次没有超过</span>`;
   const due = j => j.due_at && j.status === 'running' ? `<time data-due="${esc(j.due_at)}">${esc(dueText(j.due_at))}</time>` : '';
 
   // 第几轮：每分钟从日志末尾读一次（0023 §3）。总轮数日志里没写时只显示当前轮。
@@ -76,7 +83,7 @@ function mountJobs({ LIVE, S, API, esc, ic, nameOf, spent, since, far, dueText, 
     setTimeout(tick, 0);
     const part = j => { if (ran(j) != null) return ran(j); const all = Date.parse(j.due_at) - Date.parse(j.started_at); return all > 0 ? Math.min(95, Math.max(0, Math.round(100 * (Date.now() - Date.parse(j.started_at)) / all))) : 0 };
     return { n: on.length, m: over.length,
-      run: on.map(j => `<div class="qrow" role="listitem" data-job="${esc(j.id)}"><button class="qmain" data-job-open="${esc(j.id)}"><span class="qring" aria-hidden="true" style="--p:${part(j)}"></span><span class="qt"><b>${esc(j.label)}</b><span class="small muted jwh">${where(j)} · ${esc(nameOf(j.bot_id))}</span></span><span class="qw"><span class="bge">${epoch(j) || since(j.started_at)}</span><span class="small muted">${due(j) || (epoch(j) ? since(j.started_at) : '')}</span></span></button><span class="qact qkeep">${record(j)}${stopper(j)}</span></div>`).join(''),
+      run: on.map(j => `<div class="qrow" role="listitem" data-job="${esc(j.id)}"><button class="qmain" data-job-open="${esc(j.id)}"><span class="qring" aria-hidden="true" style="--p:${part(j)}"></span><span class="qt"><b>${esc(j.label)}</b><span class="small muted jwh">${where(j)} · ${esc(nameOf(j.bot_id))}</span>${course(j)}</span><span class="qw"><span class="bge">${epoch(j) || since(j.started_at)}</span><span class="small muted">${due(j) || (epoch(j) ? since(j.started_at) : '')}</span></span></button><span class="qact qkeep">${record(j)}${analyser(j)}${stopper(j)}</span></div>`).join(''),
       done: over.map(j => `<button class="lk lk-var" data-job="${esc(j.id)}" data-job-open="${esc(j.id)}">${ic('monitor', 14)}<span class="lsub">${esc(j.label)} · ${esc(stateText(j))}</span></button>`).join('') };
   }
 
@@ -86,7 +93,7 @@ function mountJobs({ LIVE, S, API, esc, ic, nameOf, spent, since, far, dueText, 
     const box = document.getElementById('mjob'), j = view && KNOWN.get(view.id);
     if (!box || !j) return;
     const [text, tone] = j.status === 'running' ? ['运行中', ''] : [stateText(j), JOB_END[j.status][1]];
-    const html = `<b class="${tone}">${esc(text)}</b><span>${j.status === 'running' ? '已运行 ' + since(j.started_at) : '用时 ' + esc(spent(j.started_at, Date.parse(j.ended_at)))}</span>${epoch(j) ? `<b class="bge">${epoch(j)}</b>` : ''}${due(j)}${j.admin ? '<span>管理员身份</span>' : ''}<span>${esc(view.note || '')}</span>${stopper(j)}`;
+    const html = `<b class="${tone}">${esc(text)}</b><span>${j.status === 'running' ? '已运行 ' + since(j.started_at) : '用时 ' + esc(spent(j.started_at, Date.parse(j.ended_at)))}</span>${epoch(j) ? `<b class="bge">${epoch(j)}</b>` : ''}${due(j)}${j.admin ? '<span>管理员身份</span>' : ''}<span>${esc(view.note || '')}</span>${course(j)}<span class="jgo">${analyser(j)}${stopper(j)}</span>`;
     box.querySelector('.jat').textContent = [nameOf(j.bot_id), j.device, cards(j), j.gpu_name].filter(Boolean).join(' · ');
     const line = box.querySelector('.jst'), log = box.querySelector('.jlog'), end = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
     if (line.dataset.html !== html) line.innerHTML = line.dataset.html = html;
@@ -126,12 +133,12 @@ function mountJobs({ LIVE, S, API, esc, ic, nameOf, spent, since, far, dueText, 
     void follow();
   }
   function close() { const from = view?.from; view = null; clearTimeout(timer); document.getElementById('mjob')?.remove(); if (from?.isConnected) from.focus?.() }
-  async function stop(id) {
-    if (STOPS.has(id) || !confirm('停止这个命令？它启动的进程会一起结束，已写出的文件保留。')) return;
+  async function stop(id, analyse) {
+    if (STOPS.has(id) || !confirm(analyse ? `停止这次训练，并让 ${nameOf(KNOWN.get(id)?.bot_id)} 分析结果？已写出的检查点和指标都保留。` : '停止这个命令？它启动的进程会一起结束，已写出的文件保留。')) return;
     const paint = () => { redraw(); draw(); queue() };
     STOPS.add(id); paint();
     try {
-      const now = await API.post(`/v1/background/${id}/stop`);
+      const now = await API.post(`/v1/background/${id}/stop${analyse ? '?analyse=true' : ''}`);
       KNOWN.set(id, now);
       for (const map of [CHAT, LANES]) for (const [k, rows] of map) map.set(k, rows.map(j => j.id === id ? now : j));
     } catch (error) { LIVE.toast?.(error.status === 409 ? '它已经结束了' : error.status === 503 ? '设备没有回应，可能还在运行。连上后再试一次' : '没有停下，请重试') }
@@ -169,9 +176,10 @@ function mountJobs({ LIVE, S, API, esc, ic, nameOf, spent, since, far, dueText, 
   }
   setInterval(ask, 2000);
   document.addEventListener('click', e => {
-    const halt = e.target.closest('[data-job-stop]'), show = e.target.closest('[data-job-open]'), perm = e.target.closest('[data-perm]');
+    const study = e.target.closest('[data-job-analyse]'), halt = e.target.closest('[data-job-stop]'), show = e.target.closest('[data-job-open]'), perm = e.target.closest('[data-perm]');
     const fold = e.target.closest('[data-jobs-fold]')?.dataset.jobsFold;
     if (fold) { if (!UNFOLD.delete(fold)) UNFOLD.add(fold); return redraw() }
+    if (study) return void stop(study.dataset.jobAnalyse, true);
     if (halt) return void stop(halt.dataset.jobStop);
     if (show) return open(show.dataset.jobOpen, show);
     if (e.target.closest('[data-job-close]')) return close();
@@ -182,6 +190,6 @@ function mountJobs({ LIVE, S, API, esc, ic, nameOf, spent, since, far, dueText, 
     if (e.key !== 'Escape' || !view || !e.target.closest('#mjob')) return;
     e.preventDefault(); e.stopPropagation(); close();
   }, true);
-  LIVE.jobs = { project, lanes, known: id => KNOWN.get(id) };
+  LIVE.jobs = { project, lanes, known: id => KNOWN.get(id), ofRun: id => [...KNOWN.values()].find(j => j.run_id === id) };
   return { read, of, strip };
 }

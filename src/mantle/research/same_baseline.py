@@ -5,19 +5,19 @@ numbers, not by a model: the same evaluation, or at least three shared metrics t
 the precision both are written with, as fractions or per cent.
 """
 
-import re
 from collections.abc import Mapping
 
 from mantle.core.protocol import JsonObject
 
+from .metric_names import canonical
+
 ENOUGH = 3
-_KEY = re.compile(r"[^a-z0-9]+")
 
 
 def _plain(metrics: object) -> dict[str, float]:
     found = metrics.items() if isinstance(metrics, Mapping) else ()
     return {
-        _KEY.sub("", str(key).lower()): float(value)
+        canonical(str(key)): float(value)
         for key, value in found
         if isinstance(value, int | float) and not isinstance(value, bool)
     }

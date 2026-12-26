@@ -15,6 +15,7 @@ from .background_protocol import (
     RECENT,
     BackgroundCommand,
     BackgroundMissing,
+    Course,
     Ending,
     Read,
     StoppedBy,
@@ -28,14 +29,16 @@ _COLUMNS = (
     "id,device_id,bot_id,task_id,conversation_id,scope_id,label,command,cwd,started_at,admin,"
     "expected_s,status,exit_code,stopped_by,log_tail,ended_at,checked_at,told_at,wake_task_id,"
     "variant_id,run_id,log_path,epoch,epochs,epoch_at,first_epoch,first_epoch_at,gpus,gpu_name,"
-    "records_open,records_at,points,goal,alerts,asks,ask_at,asked_at"
+    "records_open,records_at,points,goal,alerts,asks,ask_at,asked_at,analysing,stop_rule_id,trend,"
+    "trend_metric,best_step,best_value,after_best,auto_stop"
 )
 _FROM = "SELECT " + _COLUMNS + " FROM public.background_commands WHERE owner_id=$1"
 _START = """
     INSERT INTO public.background_commands
         (owner_kind,owner_id,id,device_id,bot_id,task_id,conversation_id,scope_id,label,command,cwd,
-         started_at,admin,expected_s,variant_id,run_id,log_path,epochs,gpus,records_open)
-    VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+         started_at,admin,expected_s,variant_id,run_id,log_path,epochs,gpus,records_open,
+         auto_stop)
+    VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
 """
 _ABANDON = "DELETE FROM public.background_commands WHERE owner_id=$1 AND id=$2 AND status='running'"
 _GET = _FROM + " AND id=$2"
@@ -45,8 +48,18 @@ _OF_PROJECT = _FROM + " AND scope_id=$2" + _RUNNING_FIRST
 _OF_CHAT = _FROM + " AND conversation_id=$2 AND told_at IS NULL ORDER BY started_at,id"
 _OPEN = _FROM + " AND told_at IS NULL ORDER BY started_at,id"
 _STOPPING = """
-    UPDATE public.background_commands SET stopped_by=$3
-    WHERE owner_id=$1 AND id=$2 AND status='running' AND stopped_by IS NULL
+    UPDATE public.background_commands SET stopped_by=COALESCE(stopped_by,$3),
+        analysing=analysing OR $4,
+        stop_rule_id=CASE WHEN stopped_by IS NULL THEN $5 ELSE stop_rule_id END
+    WHERE owner_id=$1 AND id=$2 AND status='running'
+"""
+_COURSE = """
+    UPDATE public.background_commands SET trend=$3,trend_metric=$4,best_step=$5,best_value=$6,
+        after_best=$7,ask_at=CASE WHEN $9 AND $3<>'up' AND trend IS DISTINCT FROM $3
+            THEN $8 ELSE ask_at END
+    WHERE owner_id=$1 AND id=$2 AND status='running'
+        AND (trend,trend_metric,best_step,best_value,after_best)
+            IS DISTINCT FROM ($3,$4,$5,$6,$7) RETURNING id
 """
 _FINISH = (
     "UPDATE public.background_commands SET status=$3,exit_code=$4,log_tail=$5,ended_at=$6"
@@ -163,6 +176,7 @@ class PostgresBackgroundStore:
                     c.epochs,
                     [*c.gpus],
                     c.records_open,
+                    c.auto_stop,
                 )
         except asyncpg.ForeignKeyViolationError:
             raise BackgroundMissing from None
@@ -202,9 +216,37 @@ class PostgresBackgroundStore:
             return [_row(row) for row in await conn.fetch(_OPEN, ctx.user_id)]
 
     @tenant_query
-    async def stopping(self, ctx: TenantContext, command_id: UUID, by: StoppedBy) -> None:
+    async def stopping(
+        self,
+        ctx: TenantContext,
+        command_id: UUID,
+        by: StoppedBy,
+        *,
+        analyse: bool = False,
+        rule_id: UUID | None = None,
+    ) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
-            await conn.execute(_STOPPING, ctx.user_id, command_id, by)
+            await conn.execute(_STOPPING, ctx.user_id, command_id, by, analyse, rule_id)
+
+    @tenant_query
+    async def course(
+        self, ctx: TenantContext, command_id: UUID, course: Course, now: datetime, *, ask: bool
+    ) -> bool:
+        c = course
+        async with self._db.tenant_transaction(ctx) as conn:
+            found = await conn.fetchval(
+                _COURSE,
+                ctx.user_id,
+                command_id,
+                c.way,
+                c.metric[:128],
+                c.best_step,
+                c.best_value,
+                c.after_best,
+                now,
+                ask,
+            )
+        return found is not None
 
     @tenant_query
     async def finish(

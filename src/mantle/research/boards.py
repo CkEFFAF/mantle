@@ -26,6 +26,7 @@ from mantle.substrate.research_protocol import check_scope
 from mantle.substrate.research_runs_protocol import RunInfo, RunInfoStore
 
 from .archive import Archive
+from .metric_names import value_of
 
 if TYPE_CHECKING:
     from mantle.substrate.research_results_protocol import ResultStore
@@ -205,7 +206,9 @@ class Boards:
             source_id = baseline.id
             checkpoint = baseline.checkpoint_rule
             evaluation = baseline.eval_set
-            values = {key: (baseline.step, _number(baseline.metrics.get(key))) for key in keys}
+            values = {
+                key: (baseline.step, _number(value_of(baseline.metrics, key))) for key in keys
+            }
         elif (info := await self._run(ctx, scope, row)) is not None:
             run_id = info.experiment_id
             source_id = run_id
@@ -226,7 +229,7 @@ class Boards:
                             continue
                         source_id = ev.id
                         checkpoint = str(rule)
-                        values = {key: (step, _number(ev.metrics.get(key))) for key in keys}
+                        values = {key: (step, _number(value_of(ev.metrics, key))) for key in keys}
                         break
             else:
                 step = None

@@ -5,7 +5,7 @@ const recordParts = () => import('/studio/research-record.js?v=__RECORD_TAG__').
 function recordFold(variant) {
   const open = researchCurrent?.recordView===variant.id;
   return `<details class="rrun" data-live-record="${variant.id}"${open?' open':''}>
-    <summary>${ic('table',14)}参数与指标对比 · ${esc(variant.slug)}</summary>
+    <summary>${ic('table',14)}备注、附图和历代对比 · ${esc(variant.slug)}</summary>
     <div data-record-body class="pad" style="overflow-wrap:anywhere" role="status"></div></details>`;
 }
 const recordReads = new WeakMap();

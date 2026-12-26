@@ -13,6 +13,7 @@ from .background_protocol import (
     RECENT,
     BackgroundCommand,
     BackgroundMissing,
+    Course,
     Ending,
     Read,
     StoppedBy,
@@ -65,10 +66,46 @@ class InMemoryBackgroundStore:
     async def open(self, ctx: TenantContext) -> list[BackgroundCommand]:
         return [row for row in self._mine(ctx) if row.told_at is None]
 
-    async def stopping(self, ctx: TenantContext, command_id: UUID, by: StoppedBy) -> None:
+    async def stopping(
+        self,
+        ctx: TenantContext,
+        command_id: UUID,
+        by: StoppedBy,
+        *,
+        analyse: bool = False,
+        rule_id: UUID | None = None,
+    ) -> None:
         found = self.rows.get((ctx.user_id, command_id))
-        if found is not None and found.status == "running" and found.stopped_by is None:
-            self.rows[ctx.user_id, command_id] = replace(found, stopped_by=by)
+        if found is None or found.status != "running":
+            return
+        first = found.stopped_by is None
+        self.rows[ctx.user_id, command_id] = replace(
+            found,
+            stopped_by=found.stopped_by or by,
+            analysing=found.analysing or analyse,
+            stop_rule_id=rule_id if first else found.stop_rule_id,
+        )
+
+    async def course(
+        self, ctx: TenantContext, command_id: UUID, course: Course, now: datetime, *, ask: bool
+    ) -> bool:
+        found, c = self.rows.get((ctx.user_id, command_id)), course
+        if found is None or found.status != "running":
+            return False
+        saved = replace(
+            found,
+            trend=c.way,
+            trend_metric=c.metric[:128],
+            best_step=c.best_step,
+            best_value=c.best_value,
+            after_best=c.after_best,
+        )
+        if saved == found:
+            return False
+        if ask and c.way != "up" and found.trend != c.way:
+            saved = replace(saved, ask_at=now)
+        self.rows[ctx.user_id, command_id] = saved
+        return True
 
     async def finish(
         self, ctx: TenantContext, command_id: UUID, ending: Ending, now: datetime

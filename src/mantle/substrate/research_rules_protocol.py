@@ -17,7 +17,11 @@ from mantle.core.trust import TrustLevel
 from .protocol import UnitOfWork
 from .research_protocol import IDEA_SLUG, VARIANT_SLUG
 
-RULE_OPS = ("below_baseline", "nonfinite", "no_improve", "below_value")
+RULE_OPS = ("below_baseline", "nonfinite", "no_improve", "below_value", "overfit")
+SERVER_OPS = frozenset({"overfit"})
+"""Judged by Mantle from the numbers it has, for any training; never sent to the SDK (0024 §4)."""
+MAIN_METRIC = "primary"
+"""In an ``overfit`` rule: the main metric of the project's record template."""
 
 
 class RuleNotFound(LookupError):
@@ -113,8 +117,23 @@ def check_rule(rule: StopRule) -> None:
     patience = body.get("patience")
     if op == "no_improve" and not (type(patience) is int and 1 <= patience <= 10000):
         raise InvalidRule("patience")
+    if op == "overfit":
+        drop = body.get("drop", 0.0)
+        if not (type(patience) is int and 2 <= patience <= 1000):
+            raise InvalidRule("patience")
+        if not isinstance(drop, int | float) or isinstance(drop, bool) or not 0 <= drop < 1:
+            raise InvalidRule("drop")
+        if body.get("goal", "max") not in ("max", "min"):
+            raise InvalidRule("goal")
+        if body.get("then", "stop") not in ("stop", "tell"):
+            raise InvalidRule("then")
+    elif set(body) & {"drop", "goal", "then"}:
+        raise InvalidRule("rule")
     extra = set(body) - {
         "op",
+        "drop",
+        "goal",
+        "then",
         "metric",
         "at_step",
         "value",

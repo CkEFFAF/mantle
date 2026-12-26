@@ -1,5 +1,6 @@
 """What a bot left running on a device: seen by the owner, with its log and a stop (0011 §4.6)."""
 
+from contextlib import suppress
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
@@ -11,21 +12,28 @@ from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
+from mantle.research.runs import Runs
 from mantle.runtime.background import GRACE_S, ending_of
 from mantle.substrate.background import PostgresBackgroundStore
 from mantle.substrate.background_protocol import (
     BackgroundCommand,
     BackgroundStatus,
     StoppedBy,
+    Way,
 )
 from mantle.substrate.database import Database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.research import PostgresResearchStore
+from mantle.substrate.research_protocol import ResearchNotFound
+from mantle.substrate.research_runs import PostgresRunInfoStore
+from mantle.substrate.research_runs_protocol import RunNotFound
 from mantle.substrate.tasks import PostgresTaskStore
 
 from ..authentication import BrowserPrincipal, identity_database
 from ..background_log import LogReader
+from ..run_records import say_who_stopped
 from .tasks import ProgressReply, progress_reply
 
 router = APIRouter(prefix="/v1/background", tags=["background"])
@@ -72,6 +80,14 @@ class BackgroundReply(BaseModel):
     gpus: list[int] = []
     """The GPUs of the device it works on; empty while unknown."""
     gpu_name: str | None = None
+    analysing: bool = False
+    """It was stopped to be analysed by its bot."""
+    trend: Way | None = None
+    """Where the main validation metric is going; ``None`` without a main metric or a curve."""
+    trend_metric: str | None = None
+    best_step: int | None = None
+    best_value: float | None = None
+    after_best: int | None = None
     points: int = 0
     """How many numbers its script logged with the SDK."""
 
@@ -125,6 +141,12 @@ async def _replies(
             gpus=list(row.gpus),
             gpu_name=row.gpu_name,
             points=row.points,
+            analysing=row.analysing,
+            trend=row.trend,
+            trend_metric=row.trend_metric,
+            best_step=row.best_step,
+            best_value=row.best_value,
+            after_best=row.after_best,
         )
         for row in rows
     ]
@@ -208,16 +230,20 @@ async def background_log(
     "/{command_id}/stop", openapi_extra={"x-mantle-idempotent": False}, responses=_STOP_ERRORS
 )
 async def stop_background(
-    command_id: UUID, request: Request, principal: BrowserPrincipal
+    command_id: UUID,
+    request: Request,
+    principal: BrowserPrincipal,
+    analyse: Annotated[bool, Query()] = False,
 ) -> BackgroundReply:
-    """Ends it with everything it started. Its bot is told that you stopped it. A script that
-    uses the SDK gets a minute to save its state; asked again, it is ended at once."""
+    """Ends it with everything it started. Its bot is told that you stopped it, and with
+    ``analyse`` looks at what the run gave. A script that uses the SDK gets a minute to save its
+    state; asked again, it is ended at once."""
     ctx = principal.tenant()
     store, row = await _mine(request, ctx, command_id)
     if row.status != "running":
         raise MantleError(ErrorCode.STATE_CONFLICT, "The command is over", status_code=409)
     clock: Clock = request.app.state.device_clock
-    await store.stopping(ctx, row.id, "user")
+    await store.stopping(ctx, row.id, "user", analyse=analyse)
     grace = 0 if row.stopped_by == "user" else GRACE_S
     state = await _ask(request, ctx, row, "background.stop", grace_s=grace, reason="所有者停止")
     if state is None:
@@ -225,6 +251,11 @@ async def stop_background(
             ErrorCode.SERVICE_UNAVAILABLE, "The device did not answer", status_code=503
         )
     if ending := ending_of(state):
+        db, now = await identity_database(request), await store.get(ctx, row.id)
+        log = PostgresEventLog(db, clock)
+        runs = Runs(PostgresRunInfoStore(db, log), PostgresResearchStore(db, log), clock.now)
+        with suppress(ResearchNotFound, RunNotFound):
+            await say_who_stopped(runs, ctx, now or row)
         await store.finish(ctx, row.id, ending, clock.now())
     wake = getattr(request.app.state, "background_wake", None)
     if wake is not None:

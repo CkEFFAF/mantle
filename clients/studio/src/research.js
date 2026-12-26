@@ -151,6 +151,7 @@ async function researchLoadRuns(state,id) {
   liveCodePaint();
   liveBaselinePaint();
   liveBoardPaint();
+  boardView?.lab.paint();
   if (state.variant === id) document.querySelectorAll('[data-live-runs]').forEach(el => researchPaintRuns(el,researchRuns(state,id)));
 }
 // An open test review keeps its form.
@@ -300,11 +301,18 @@ function researchArchive() {
       <dt>来源</dt><dd data-refs-of="variant:${v.id}" data-rel="source"><span class="muted">—</span></dd>
       <dt>改动</dt><dd>${researchProse(state,'change:'+v.id,v.change_summary,'—')}</dd><dt>结果</dt><dd>${researchProse(state,'result:'+v.id,v.result_summary,'还没有结果')}</dd>
       ${v.code_refs?.length ? `<dt>代码</dt><dd data-code-chips="${v.id}">${researchCodeChips(v)}</dd>` : ''}</dl></div>
+      <section class="rp" data-run-page="${v.id}">${uiState('loading','正在读取运行…',{lines:4})}</section>
       ${recordFold(v)}
       <section class="rruns" data-live-runs>${researchRuns(state,v.id)}</section>` : ''}
     <section><h3>结论与下一步</h3>${researchProse(state,'conclusion:'+idea.id,idea.conclusion,'还没有结论。')}</section>
     <section class="xbl"><h4>${ic('backlink',14)}关联 · ${esc(v ? idea.slug + '/' + v.slug : idea.slug)}</h4><div data-refs-of="${v ? 'variant:' + v.id : 'idea:' + idea.id}"></div></section></div>`;
   return browseShell('exp',researchTree(),doc,'搜想法、变体、改动、结果');
+}
+// The page of a run is drawn by the board module, which comes when a variant is first shown.
+function researchPages() {
+  if (!researchCurrent || !document.querySelector('[data-run-page]')) return;
+  void boardViews().then(v => { v.lab.paint(); const up = researchCurrent?.variants.get(researchCurrent.variants.get(researchCurrent.variant)?.parent_id); if (up) void researchLoadRuns(researchCurrent,up.id) })
+    .catch(() => document.querySelectorAll('[data-run-page]').forEach(el => { el.innerHTML = uiState('error','没有加载出来，请刷新重试',{compact:true}) }));
 }
 WS.research.title = '科研'; WS.research.sub = '论文与实验';
 PANEL_EXTRA.exprec = researchArchive;
@@ -355,6 +363,7 @@ renderMain = function () {
   ideaSourcesBind();
   liveBoardBind();
   liveBaselineBind();
+  researchPages();
 };
 liveQueueBind();
 document.addEventListener('toggle',event => {

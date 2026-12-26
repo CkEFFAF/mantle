@@ -1,10 +1,12 @@
 /* The experiment board: cards in a grid, a menu on each card, and the window that edits them. Loaded when a board is shown. */
 /*@CHARTS@*/
 /*@EDITOR@*/
+/*@LAB@*/
 
 export function mountBoards(ctx) {
   const { S, API, esc, ic, uiState, toast, number, state: board, repaint, reload, baselines, baselineId, register, eligible, movable } = ctx;
-  const charts = boardCharts({ esc, ic, number });
+  const charts = boardCharts(ctx);
+  const lab = boardLab(ctx, charts);
   const slots = new Map();
   const colour = id => { if (!slots.has(id)) slots.set(id, new Map()); return charts.colours(slots.get(id)) };
   const copy = value => JSON.parse(JSON.stringify(value));
@@ -39,7 +41,16 @@ export function mountBoards(ctx) {
     return `<section class="chart bdw" data-bw="${i}" style="--w:${width}" tabindex="-1" aria-label="${title}"><header><div><b title="${title}">${title}</b>${note ? `<span class="small muted">${note}</span>` : ''}</div>
       <button type="button" class="iconbtn sm" data-bw-menu aria-haspopup="menu" aria-label="${title} 的操作" title="更多"><b aria-hidden="true">⋯</b></button></header>${shown.body}${shown.foot || ''}</section>`;
   }
+  // 看板、全部指标、两两对比是同一个面板的三页。
+  const PAGES = [['board', '看板'], ['all', '全部指标'], ['pair', '两两对比']];
+  let page = 'board';
+  const tabs = () => `<div class="seg2 bdpages" role="group" aria-label="实验看板的页">${PAGES.map(([k, l]) => `<button type="button" aria-pressed="${page === k}" data-board-page="${k}">${l}</button>`).join('')}</div>`;
   function panel(state, lock) {
+    if (page !== 'board' || !state?.current) {
+      const scope = ctx.scope(), mode = page === 'board' ? 'all' : page;
+      queueMicrotask(() => { for (const el of document.querySelectorAll('[data-live-board] [data-lab-host]')) if (!el.dataset.on) { el.dataset.on = '1'; lab.fill(el, mode, scope) } });
+      return `<div class="bdtabs">${tabs()}</div><div class="lab" data-lab-host="${mode}"></div>`;
+    }
     const el = document.querySelector('[data-live-board]'), style = el && getComputedStyle(el);
     if (el?.clientWidth) room = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
     queueMicrotask(follow);
@@ -47,7 +58,7 @@ export function mountBoards(ctx) {
     const base = list.map(b => `<option value="${esc(b.id)}" ${b.id === chosen ? 'selected' : ''}>${esc(b.code)} · ${esc(b.method)}</option>`).join('');
     const off = lock ? 'disabled' : '', width = widths(defs);
     const cards = state.widgets ? defs.map((def, i) => card(state.widgets[i], def, i, width[i])).join('') : '';
-    return `<header class="bdhead"><select class="bdpick" aria-label="选择看板" data-board-select ${off}>${state.boards.map(b => `<option value="${b.id}" ${b.id === now.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>
+    return `<div class="bdtabs">${tabs()}</div><header class="bdhead"><select class="bdpick" aria-label="选择看板" data-board-select ${off}>${state.boards.map(b => `<option value="${b.id}" ${b.id === now.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>
       ${now.designed_by?.kind === 'bot' ? '<span class="chip">Bot 设计</span>' : ''}<span class="bdgap"></span>
       <label class="bdbase" title="选中后，指标会显示相对这条基线的差">${ic('flag', 14)}<span>对比</span><select aria-label="选择对比基线" data-board-base ${lock || state.error || !base ? 'disabled' : ''}><option value="">${chosen && !list.some(b => b.id === chosen) ? '当前基线不可用' : '不使用基线'}</option>${base}</select></label>
       <button type="button" class="iconbtn" data-board-refresh ${off} aria-label="刷新" title="${state.updated ? '更新于 ' + esc(state.updated) + ' · ' : ''}点击重新读取运行数据">${ic('refresh', 16)}</button>
@@ -144,6 +155,7 @@ export function mountBoards(ctx) {
     const host = e.target.closest?.('[data-live-board]'), b = host && e.target.closest('button');
     if (!b) return;
     const r = b.getBoundingClientRect();
+    if (b.dataset.boardPage) { page = b.dataset.boardPage; return repaint() }
     if (b.hasAttribute('data-bw-menu')) cardMenu(+b.closest('[data-bw]').dataset.bw, r.right - 200, r.bottom + 4, b);
     else if (b.hasAttribute('data-board-menu')) boardMenu(r.right - 180, r.bottom + 4, b);
     else if (b.hasAttribute('data-board-undo')) { const back = undo; undo = null; void back?.run() }
@@ -151,10 +163,10 @@ export function mountBoards(ctx) {
   // Before the general menus, which would list every button of the card.
   document.addEventListener('contextmenu', e => {
     const host = e.target.closest?.('[data-live-board]');
-    if (!host || e.shiftKey || !board()?.current || e.target.closest('input,select,textarea') || !getSelection().isCollapsed) return;
+    if (!host || page !== 'board' || e.shiftKey || !board()?.current || e.target.closest('input,select,textarea') || !getSelection().isCollapsed) return;
     e.preventDefault();
     const box = e.target.closest('[data-bw]'), r = e.target.getBoundingClientRect(), x = e.clientX || r.left, y = e.clientY || r.bottom;
     if (box) cardMenu(+box.dataset.bw, x, y, box); else boardMenu(x, y);
   }, true);
-  return { panel, edit };
+  return { panel, edit, lab, tabs, at: () => page };
 }

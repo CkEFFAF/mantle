@@ -1,0 +1,219 @@
+// Every metric as a picture, two runs compared at an epoch each, the page of a run, baselines that
+// fit, and a training stopped to be analysed (0024), in the real Studio shell, offline.
+import assert from 'node:assert/strict'
+import { readFileSync, existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
+
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
+const origin = 'https://mantle.invalid', dist = new URL('../dist/', import.meta.url), shots = process.env.SHOTS
+const id = n => '12345678-0000-4000-8000-' + String(n).padStart(12, '0')
+const owner = id(1), root = 'user:' + owner, parent = root + '/domain:research', hub = parent + '/project:hub', bot = id(2)
+const workspaces = ['research', 'daily', 'learning'].map(key => ({ key, title: key, scope_id: root + '/domain:' + key, hub_id: root + '/domain:' + key + '/project:hub', group_id: null, bot_ids: key === 'research' ? [bot] : [], created: [] }))
+const variant = (n, slug, title, up, more) => ({ id: id(n), idea_id: id(4), parent_id: up, slug, title, status: 'running', code_refs: [], change_summary: '只改几何特征', result_summary: '', ...more })
+const variants = [variant(10, 'rep-lr1e4', '对照组', null), variant(11, 'orient-cg', '朝向 + 接触几何', id(10)), variant(12, 'orient-only', '只加朝向 <img src=x>', id(10))]
+const idea = { id: id(4), scope_id: hub, title: '显式几何边特征', slug: 'geom', status: 'active', tags: [], variants, origin: '几何线索能否补上谓词错误' }
+const cmd = (gpu, exp, more) => `cd /work && REG_WHY="说明 && 文字" CUDA_VISIBLE_DEVICES=${gpu} python -u tools/train.py --exp ${exp} --epochs=100 --amp --set train.lr=0.0001 data.k=5${more} > logs/${exp}.log 2>&1`
+const run = (n, v, command, more = {}) => ({ experiment_id: id(n), variant_id: id(v), queue_item_id: null, launched_by: { kind: 'bot' }, end_reason: null, end_note: '', outcome: null, outcome_note: '', stop_rule_id: null, updated_at: '2026-12-26T08:00:00Z',
+  snapshot: { command, host: 'GPU 服务器', gpus: [n % 2], gpu_name: 'RTX 3090', config: { epochs: 100 }, git: { commit: 'a'.repeat(40), branch: 'main', dirty: true, changed: ['x.py'] }, checkpoints: [{ path: '/work/ckpt/best.pt', step: 42, kind: 'best_val' }], note: '看朝向是否独立于接触几何。' }, ...more })
+const runs = { [id(10)]: [run(20, 10, cmd(1, 'rep', ''))], [id(11)]: [run(21, 11, cmd(0, 'cg', ' debug.contact_geom=1 debug.orient_geom=1'))], [id(12)]: [run(22, 12, cmd(1, 'only', ' debug.orient_geom=1'), { end_reason: 'finished' })] }
+const kinds = ['triplet', 'predicate', 'object', 'ng_triplet', 'ng_predicate', 'head', 'body', 'tail']
+const keys = [...['mRecall', 'Recall'].flatMap(m => kinds.flatMap(k => [20, 50, 100].map(n => `val/${m}_at_${n}_${k}`))), 'val/acc_obj', 'train/loss']
+const steps = n => Array.from({ length: n }, (_, i) => 4 + i * 4)
+const value = (key, r, s) => {
+  const seed = [...key].reduce((a, c) => a * 31 + c.charCodeAt(0) | 0, 7) >>> 0, base = 30 + seed % 40, wave = Math.sin(s * 1.7 + seed) * .5
+  if (key === 'train/loss') return 3 * Math.exp(-s / 25) + r * .05
+  return +(base * (1 - Math.exp(-s / 12)) + r * ((seed % 5) - 1.5) * .6 - Math.max(0, s - 42) * (r ? .01 : .07) + wave).toFixed(4)
+}
+const counts = { [id(20)]: 22, [id(21)]: 16, [id(22)]: 6 }
+const baselines = [{ id: id(30), scope_id: hub, source: 'reported', method: 'CCL-3DSGG', run_id: null, checkpoint_rule: 'final', code: 'B-01', citation: 'Table 2', step: null, split: '', eval_set: 'val', metrics: { 'mRecall@50 triplet': 45.5, 'mRecall@100 triplet': 51.25, 'mRecall@20 triplet': 40.1 } }]
+let spec = { spec: {}, version: null }
+const job = { id: id(40), device_id: id(41), device: 'GPU 服务器', bot_id: bot, task_id: id(42), conversation_id: null, label: 'orient-cg 训练', command: 'python train.py', cwd: '/work', admin: false, status: 'running', exit_code: null, stopped_by: null,
+  started_at: new Date(Date.now() - 36e5 * 5).toISOString(), due_at: null, ended_at: null, waking: false, report: null, epoch: 88, epochs: 100, variant_id: id(10), run_id: id(20), gpus: [1], gpu_name: 'RTX 3090', points: 0, analysing: false, trend: 'down', trend_metric: 'val/mRecall_at_50_triplet', best_step: 42, best_value: 66.93, after_best: 17 }
+const writes = []
+const types = { js: 'application/javascript', css: 'text/css', html: 'text/html; charset=utf-8' }
+const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
+try {
+  const context = await browser.newContext({ offline: true, serviceWorkers: 'block', viewport: { width: 1500, height: 960 }, acceptDownloads: true })
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin })
+  const page = await context.newPage(), errors = []
+  page.setDefaultTimeout(8000)
+  page.on('pageerror', e => errors.push(e.message))
+  await page.addInitScript(() => {
+    localStorage.setItem('mwb.lay13.research', JSON.stringify({ root: { t: 'split', id: 'split', dir: 'row', r: .4, a: { t: 'grp', id: 'left', tabs: ['queue', 'base', 'bots'], act: 'queue' }, b: { t: 'grp', id: 'right', tabs: ['exp', 'exprec'], act: 'exp' } }, name: '自定义' }))
+    localStorage.setItem('mwb.asst', 'false')
+  })
+  await page.route('**/*', async route => {
+    const req = route.request(), u = new URL(req.url()), p = u.pathname, name = p === '/' ? 'index.html' : p.replace('/studio/', '')
+    const reply = (json, status = 200) => route.fulfill({ json, status })
+    if (u.origin !== origin) return route.abort()
+    if (/\.(js|css|html)$/.test(name) && existsSync(new URL(name, dist))) return route.fulfill({ body: readFileSync(new URL(name, dist)), contentType: types[name.split('.').at(-1)], headers: p === '/' ? { 'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'" } : {} })
+    if (p === '/v1/auth/session') return reply({ user_id: owner, csrf_token: 'fixture' })
+    if (p === '/v1/me') return reply({ username: 'fixture' })
+    if (p === '/v1/bots') return reply([{ id: bot, name: '实验员', slug: 'runner', status: 'active', projects: [hub], runtime: { kind: 'native' } }])
+    if (p === '/v1/workspaces/bootstrap') return reply(workspaces)
+    if (p === '/v1/scopes') return reply({ items: [{ id: hub, kind: 'project', parent_id: parent, owner_kind: 'user', owner_id: owner, status: 'active', title: '场景图' }], next_cursor: null })
+    if (p === '/v1/notifications') return reply({ items: [] })
+    if (p === '/v1/daily/calendar') return reply({ events: [], marks: [] })
+    if (p === '/v1/duties') return reply({})
+    if (p === '/v1/research/ideas') return reply([idea])
+    if (p === '/v1/research/runs') return reply(runs[u.searchParams.get('variant_id')] || [])
+    if (p === '/v1/research/queue') return reply({ scope_id: hub, revision: 1, running: [], queued: [], recent: [] })
+    if (p === '/v1/research/baselines') return reply(baselines)
+    if (p === '/v1/research/exports/table') return reply({ text: 'table', warnings: [] })
+    if (p === '/v1/research/record-template') {
+      if (req.method() === 'PUT') { const b = req.postDataJSON(); writes.push(['spec', b]); spec = { spec: b.spec, version: 1 } }
+      return reply(spec)
+    }
+    if (p === '/v1/research/stop-rules' && req.method() === 'POST') { const b = req.postDataJSON(); writes.push(['rule', b]); return reply({ id: id(50), scope_id: hub, code: 'R1', rule: b.rule, applies_to: b.applies_to, enabled: b.enabled, version: 1, doc_id: null, updated_at: null }, 201) }
+    if (p === '/v1/background') return reply([job])
+    if (p === '/v1/background/' + job.id + '/stop') { writes.push(['stop', u.search]); Object.assign(job, { stopped_by: 'user', analysing: true }); return reply(job) }
+    const m = /^\/v1\/experiments\/([^/]+)(\/\w+)?$/.exec(p), r = m && [20, 21, 22].findIndex(n => id(n) === m[1])
+    if (m && !m[2]) return reply({ id: m[1], project: 'hub', name: 'x', status: 'running', config: { seed: 7 }, summary: {}, created_at: job.started_at, updated_at: job.started_at, finished_at: null })
+    if (m?.[2] === '/metrics') return reply(keys.map(key => ({ key, points: counts[m[1]], last_step: 4 * counts[m[1]], last_value: value(key, r, 4 * counts[m[1]]) })))
+    if (m?.[2] === '/series') { const want = u.searchParams.getAll('key'); assert.ok(want.length <= 20); return reply(want.map(key => ({ key, steps: steps(counts[m[1]]), values: steps(counts[m[1]]).map(s => value(key, r, s)) }))) }
+    return reply([])
+  })
+  const shot = (name, what = page) => shots ? what.screenshot({ path: `${shots}/lab-${name}.png` }) : null
+  await page.goto(origin + '/', { waitUntil: 'networkidle' })
+
+  // A project without a board still shows all its metrics as pictures.
+  const board = page.locator('[data-live-board]')
+  await board.getByRole('button', { name: '看全部指标' }).click()
+  const win = page.locator('.labwin')
+  await win.locator('figcaption', { hasText: 'mRecall@50 triplet' }).first().waitFor()
+  assert.equal(await win.locator('figure svg').count(), keys.length)
+  assert.equal(await win.locator('.labchip[aria-pressed=true]').count(), 3)
+  assert.match(await win.locator('figure').first().innerText(), /最好 .*第 \d+ 轮/)
+  assert.doesNotMatch(await win.innerText(), /_at_/)
+  await win.locator('.labchip', { hasText: 'B-01' }).click()
+  assert.equal(await win.locator('figure svg .ref').count(), 3)  // The paper wrote its three names another way.
+  await shot('all')
+  await win.locator('figure svg').first().hover()
+  assert.match(await page.locator('.bdtip').innerText(), /步数 \d+[\s\S]*rep-lr1e4/)
+  await win.locator('[data-lab-q]').fill('acc')
+  assert.equal(await win.locator('figure').count(), 1)
+  assert.equal(await win.locator('[data-lab-q]').evaluate(e => e === document.activeElement), true)
+  await win.locator('[data-lab-q]').fill('')
+  const [picture] = await Promise.all([page.waitForEvent('download'), win.getByRole('button', { name: '导出图片' }).click()])
+  assert.equal(picture.suggestedFilename(), '全部指标.png')
+  const file = readFileSync(await picture.path())
+  assert.ok(file.subarray(1, 4).toString() === 'PNG' && file.length > 50000)
+  if (shots) await picture.saveAs(`${shots}/lab-export-all.png`)
+
+  // Two runs, each at an epoch of its own.
+  await win.getByRole('button', { name: '两两对比' }).click()
+  await win.locator('[data-lab-of=a]').selectOption({ label: 'orient-cg' })
+  await win.locator('[data-lab-of=b]').selectOption({ label: 'rep-lr1e4' })
+  await win.locator('[data-lab-at=a]').selectOption('40')
+  await win.locator('[data-lab-at=b]').selectOption('60')
+  const key = 'val/mRecall_at_50_triplet', row = win.locator(`[data-lab-focus="${key}"]`), four = v => String(Number(v.toPrecision(4)))
+  const cells = await row.locator('td.num').allInnerTexts()
+  assert.deepEqual(cells.slice(0, 2), [four(value(key, 1, 40)), four(value(key, 0, 60))])
+  assert.equal(await win.locator('[data-lab-focus]').count(), keys.length)
+  assert.equal(await win.locator('.labfocus circle').count(), 2)
+  assert.match(await win.locator('.labsum').innerText(), /不是同一轮（第 40 轮，第 60 轮）/)
+  await shot('pair')
+  await win.locator('[data-lab-focus="val/acc_obj"]').click()
+  assert.equal(await win.locator('.labfocus').getAttribute('data-fig'), 'acc obj')
+  await win.getByRole('button', { name: '改看同一轮' }).click()
+  assert.equal(await win.locator('[data-lab-at=a]').inputValue(), '64')
+  assert.equal(await win.locator('[data-lab-at=b]').inputValue(), '64')
+  await win.getByRole('button', { name: '按差距' }).click()
+  await win.getByRole('button', { name: '交换 A 和 B' }).click()
+  assert.equal(await win.locator('[data-lab-of=b]').inputValue(), 'r:' + id(21))
+  await win.locator('[data-lab-of=a]').selectOption({ label: 'B-01 CCL-3DSGG' })
+  assert.match(await win.locator(`[data-lab-focus="mRecall@50 triplet"],[data-lab-focus="${key}"]`).innerText(), /45\.5/)
+  await win.locator('[data-lab-of=a]').selectOption({ label: 'rep-lr1e4' })
+  await win.getByRole('button', { name: '复制表格' }).click()
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /指标\tA rep-lr1e4\tB orient-cg/)
+  const [table] = await Promise.all([page.waitForEvent('download'), win.getByRole('button', { name: '导出图片' }).click()])
+  if (shots) await table.saveAs(`${shots}/lab-export-pair.png`)
+  await win.press('Escape')
+  await win.waitFor({ state: 'detached' })
+
+  // The queue says what the curve does, and a training can be stopped to be analysed.
+  const queue = page.locator('[data-live-queue]')
+  assert.match(await queue.innerText(), /验证指标在变差 · 第 42 轮最佳，之后 17 次没有超过/)
+  await shot('queue', queue)
+  page.once('dialog', d => { assert.match(d.message(), /实验员 分析结果/); void d.accept() })
+  await queue.getByRole('button', { name: '停止并分析' }).click()
+  await queue.getByRole('button', { name: '立即停止' }).waitFor()
+  assert.deepEqual(writes.shift(), ['stop', '?analyse=true'])
+  assert.equal(await queue.getByRole('button', { name: '停止并分析' }).count(), 0)
+
+  // The page of a run is filled in from what Mantle knows.
+  await queue.getByRole('button', { name: '记录' }).click()
+  await page.locator('[data-research-variant="' + id(11) + '"]').first().click()
+  const rp = page.locator('[data-run-page]')
+  await rp.locator('.rpparam').first().waitFor()
+  await rp.getByText('上一版最佳').waitFor()
+  const text = await rp.innerText()
+  for (const said of [/运行中/, /最佳 mRecall@/, /比上一版/, /GPU 服务器/, /看朝向是否独立于接触几何/, /和 rep-lr1e4 有 \d+ 处不同/, /debug\.contact_geom/, /有未提交改动/]) assert.match(text, said)
+  await rp.locator('[data-rp-fold=ckpt] summary').click()
+  await rp.getByText('/work/ckpt/best.pt').waitFor()
+  const diff = await rp.locator('.rpparam tr.rpdiff th').allInnerTexts()
+  assert.deepEqual(diff.sort(), ['CUDA_VISIBLE_DEVICES', 'debug.contact_geom', 'debug.orient_geom', 'exp'])
+  assert.doesNotMatch(text, /REG_WHY|logs\//)
+  assert.equal(await rp.locator('img').count(), 0)
+  assert.equal(await rp.evaluate(e => e.scrollWidth <= e.clientWidth + 1), true)
+  await shot('record')
+  await page.setViewportSize({ width: 1500, height: 2300 })
+  await shot('record-whole')
+  await page.setViewportSize({ width: 1500, height: 960 })
+  await rp.getByRole('button', { name: '和上一版逐项比' }).click()
+  await win.locator('[data-lab-of=a]').waitFor()
+  assert.equal(await win.locator('[data-lab-of=a]').inputValue(), 'r:' + id(21))
+  assert.equal(await win.locator('[data-lab-of=b]').inputValue(), 'r:' + id(20))
+  await win.getByRole('button', { name: '全部指标' }).click()
+  assert.equal(await win.locator('.labchip[aria-pressed=true]').count(), 2)
+  // The main metric is chosen where the metrics are, and kept with the project.
+  await win.locator('[data-lab-main]').selectOption('val/Recall_at_50_object')
+  await page.getByText('已设为主指标').waitFor()
+  const [, saved] = writes.shift()
+  assert.deepEqual([saved.create_only, saved.spec.primary, saved.spec.metrics], [true, 'val/Recall_at_50_object', [{ key: 'val/Recall_at_50_object', goal: 'max' }]])
+  assert.match(await win.locator('.labgrp').first().innerText(), /Recall@K object[\s\S]*主指标/)
+  await win.getByRole('button', { name: '关闭' }).click()
+
+  // Baselines: one group of metrics at a time, and one column for one metric.
+  await page.locator('[data-act=tab][data-p=base], [role=tab]:has-text("基线")').first().click()
+  const base = page.locator('[data-live-baseline]')
+  await base.locator('tbody tr').nth(1).waitFor()
+  await base.locator('[name=family]').selectOption('mRecall@K triplet')
+  assert.deepEqual((await base.locator('thead th').allInnerTexts()).filter(t => t.includes('@')), ['@20', '@50', '@100'])
+  assert.match(await base.locator('tbody tr').first().innerText(), /B-01 CCL-3DSGG[\s\S]*论文报告[\s\S]*Table 2/)
+  await shot('baseline')
+  assert.deepEqual(await base.locator('.tbl').evaluate(e => [...e.querySelectorAll('*')].filter(x => x.getBoundingClientRect().right > e.getBoundingClientRect().right + 1).slice(0, 4).map(x => x.outerHTML.slice(0, 200))), [])
+  assert.equal(await base.locator('.tbl').evaluate(e => e.scrollWidth <= e.clientWidth + 1), true)
+  await shot('baseline')
+  await base.locator('tbody tr').first().getByRole('button', { name: '对比' }).click()
+  assert.equal(await win.locator('[data-lab-of=a]').inputValue(), 'b:' + id(30))
+  await win.getByRole('button', { name: '关闭' }).click()
+
+  // Stopping what overfits is on without a rule, and can be changed or switched off.
+  await page.locator('[role=tab]', { hasText: /自动处理|Bot/ }).first().click()
+  const stops = page.locator('[data-live-stops]')
+  await stops.getByText('过拟合自动停 · 默认开').waitFor()
+  await stops.getByRole('button', { name: '修改或关闭' }).click()
+  assert.equal(await stops.locator('[name=metric]').inputValue(), 'primary')
+  await stops.locator('[name=patience]').fill('8')
+  await stops.locator('[name=then]').selectOption('tell')
+  await shot('rule')
+  await stops.getByRole('button', { name: '保存规则' }).click()
+  await stops.getByText('之后 8 次验证更差且还在下降时提醒 Bot').waitFor()
+  assert.deepEqual(writes.shift(), ['rule', { scope: hub, rule: { op: 'overfit', metric: 'primary', patience: 8, drop: .005, then: 'tell' }, applies_to: {}, enabled: true }])
+  assert.equal(await stops.getByText('默认开').count(), 0)
+
+  // Phone: nothing sticks out.
+  await page.setViewportSize({ width: 390, height: 800 })
+  await page.evaluate(() => document.querySelector('[data-lab-open=pair]').click())
+  await win.locator('[data-lab-focus]').first().waitFor()
+  assert.equal(await win.evaluate(e => e.scrollWidth <= innerWidth), true)
+  await shot('phone')
+  await win.getByRole('button', { name: '关闭' }).click()
+  await page.setViewportSize({ width: 1500, height: 960 })
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; document.querySelector('[data-lab-open=all]').click() })
+  await win.locator('figure svg').first().waitFor()
+  await shot('dark')
+  assert.deepEqual(errors, [])
+  assert.equal(writes.length, 0)
+} finally { await browser.close() }

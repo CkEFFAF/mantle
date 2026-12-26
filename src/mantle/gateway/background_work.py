@@ -19,6 +19,7 @@ from mantle.core.protocol import Clock, IdSource
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.research.events import Events
+from mantle.research.rules import Rules
 from mantle.runtime.background import (
     BACKGROUND,
     BACKGROUND_SDK,
@@ -36,8 +37,12 @@ from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.experiments import PostgresExperimentStore
+from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_events import PostgresEventStore
+from mantle.substrate.research_findings import PostgresFindingStore
+from mantle.substrate.research_records import PostgresExpRecordStore
 from mantle.substrate.research_results import PostgresResultStore
+from mantle.substrate.research_rules import PostgresRuleStore
 from mantle.substrate.run_limits import PostgresRunLimitStore
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.workspaces import PostgresWorkspaceStore
@@ -45,6 +50,7 @@ from mantle.substrate.workspaces import PostgresWorkspaceStore
 from .background_log import LogReader
 from .readiness import DatabaseProvider
 from .run_records import RunRecords
+from .training_watch import TrainingWatch
 
 _LOG = logging.getLogger(__name__)
 _EVERY_S = 15.0
@@ -138,7 +144,7 @@ class DeviceEnds:
         return left > 0
 
     async def _hear_out(self, ctx: TenantContext, row: BackgroundCommand) -> None:
-        if self.records is None or not row.records_open:
+        if self.records is None or not (row.records_open or row.stopped_by):
             return
         try:
             await self.records.ending(ctx, row)
@@ -303,6 +309,29 @@ def build_records(
     )
 
 
+def build_trainings(
+    database: Database, links: DeviceLinks, clock: Clock, ids: IdSource
+) -> TrainingWatch:
+    log = PostgresEventLog(database, clock)
+    return TrainingWatch(
+        links,
+        PostgresBackgroundStore(database),
+        Rules(
+            PostgresRuleStore(database, log),
+            PostgresResearchStore(database, log),
+            PostgresFindingStore(database, log),
+            PostgresExperimentStore(database),
+            ids,
+            clock.now,
+            PostgresBotStore(database, log),
+        ),
+        PostgresExpRecordStore(database),
+        clock,
+        ids,
+        GRACE_S,
+    )
+
+
 async def look_after(
     ctx: TenantContext,
     database: Database,
@@ -310,6 +339,7 @@ async def look_after(
     ends: DeviceEnds | None,
     epochs: EpochWatch | None = None,
     records: RecordWatch | None = None,
+    trainings: TrainingWatch | None = None,
 ) -> int:
     """One owner: listen where something runs, and wake the bots whose work is over."""
     rows = await wakes.store.open(ctx)
@@ -328,6 +358,8 @@ async def look_after(
         ends.listen(ctx, rows)
     if epochs is not None:
         epochs.look(ctx, rows)
+    if trainings is not None:
+        trainings.look(ctx, rows)
     if records is not None:
         records.look(ctx, await wakes.store.recording(ctx))
         try:
@@ -345,6 +377,7 @@ async def follow_background(app: FastAPI) -> None:
     ends: DeviceEnds | None = None
     epochs: EpochWatch | None = None
     records: RecordWatch | None = None
+    trainings: TrainingWatch | None = None
     try:
         while True:
             wake.clear()
@@ -362,10 +395,13 @@ async def follow_background(app: FastAPI) -> None:
                         )
                         ends.records = build_records(database, links, clock, ids)
                         records = RecordWatch(links, ends.records, clock, wake)
+                        trainings = build_trainings(database, links, clock, ids)
                     for owner in await PostgresBackgroundWork(database).owners():
                         ctx = background_principal(owner).tenant()
                         try:
-                            if await look_after(ctx, database, wakes, ends, epochs, records):
+                            if await look_after(
+                                ctx, database, wakes, ends, epochs, records, trainings
+                            ):
                                 app.state.supervision_run_wake.set()
                         except CONNECTION_ERRORS:
                             raise
@@ -376,6 +412,8 @@ async def follow_background(app: FastAPI) -> None:
             with suppress(TimeoutError):
                 await asyncio.wait_for(wake.wait(), _EVERY_S)
     finally:
+        if trainings is not None:
+            await trainings.close()
         if records is not None:
             await records.close()
         if epochs is not None:

@@ -292,7 +292,11 @@ def main() -> None:
     live = live.replace("__FILES_PANEL_CSS__", tag(panel_css))
     windows = (ROOT / "src/desk-windows.js").read_text(encoding="utf-8")
     board = (ROOT / "src/board-view.js").read_text(encoding="utf-8")
-    for mark, name in (("/*@CHARTS@*/", "board-charts.js"), ("/*@EDITOR@*/", "board-editor.js")):
+    for mark, name in (
+        ("/*@CHARTS@*/", "board-charts.js"),
+        ("/*@EDITOR@*/", "board-editor.js"),
+        ("/*@LAB@*/", "research-lab.js"),
+    ):
         board = board.replace(mark, (ROOT / "src" / name).read_text(encoding="utf-8"), 1)
     board = lean(board)
     board_css = (ROOT / "src/board.css").read_text(encoding="utf-8")
