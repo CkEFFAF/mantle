@@ -76,6 +76,13 @@ def free_bytes(root: Path) -> int:
     return shutil.disk_usage(root).free
 
 
+def _trouble(error: TransferFailed) -> HostError:
+    if error.code != "forbidden":
+        return "folder" if error.code == "not_found" else "refused"
+    outside = ("outside", "No folder is allowed")
+    return "outside" if any(word in error.message for word in outside) else "denied"
+
+
 class Spreader:
     def __init__(
         self,
@@ -359,7 +366,9 @@ class Spreader:
                     elif error.code in ("storage_unavailable", "device_unavailable"):
                         return None
                     else:
-                        return "folder" if error.code in ("forbidden", "not_found") else "refused"
+                        # A fixed text of the client, which names no path.
+                        _LOG.warning("Device %s refused a copy: %s", device, error.message[:120])
+                        return _trouble(error)
                 found = await files.stat(path, False)
                 now = self._clock.now()
                 return Copy(file.sha256, device, path, found.version, file.size, now)

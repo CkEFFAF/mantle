@@ -34,13 +34,15 @@ const reply = (method, path, body, url) => {
   if (trashed && path === `/v1/library/${trashed.id}/restore`) { files = [...files, trashed].sort((a, b) => a.id < b.id ? 1 : -1); return {} }
   if (one) return { id: one.id, version: 3, parent_id: null }
   if (path === '/v1/devices/pulse') return { items: devices }
+  if (path.includes(id(50)) && path.endsWith('/invoke') && windows) return { ok: true, data: { home: 'C:\\Users\\LJY', allowed: ['C:\\', 'D:\\'] } }
   if (path.endsWith('/invoke')) return { ok: true, data: { home: '/home/me', allowed: ['/'] } }
   if (/^.v1.devices.[^/]+.files$/.test(path)) return { entries: [{ name: 'library', kind: 'dir' }], next_cursor: null }
   return path === '/v1/auth/session' ? { user_id: id(1), csrf_token: 'fixture' } :
     path === '/v1/me' ? { user_id: id(1), username: 'fixture' } : path === '/v1/workspaces/bootstrap' ? spaces :
     path === '/v1/daily/calendar' ? { events: [], marks: [] } : path === '/v1/scopes' ? { items: [], next_cursor: null } : path === '/v1/duties' ? {} : []
 }
-let trashed = null
+let trashed = null, windows = false
+const WINDOWS = new Set(['C:\\', 'C:\\Users', 'C:\\Users\\LJY', 'D:\\'])
 try {
   const page = await browser.newPage({ offline: true, serviceWorkers: 'block', viewport: { width: 1400, height: 900 }, timezoneId: 'Asia/Shanghai' })
   page.setDefaultTimeout(6500)
@@ -54,6 +56,7 @@ try {
       return existsSync(at) ? route.fulfill({ body: readFileSync(at), contentType: type[at.pathname.split('.').pop()] }) : route.fulfill({ status: 404, body: '' })
     }
     if (path.endsWith('/content')) return route.fulfill({ status: 206, body: '# 标题\n\n预览 **正文**', contentType: 'text/plain' })
+    if (windows && /files$/.test(path) && !WINDOWS.has(url.searchParams.get('path'))) return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } })
     const json = reply(method, path, route.request().postDataJSON(), url)
     return json === null ? route.fulfill({ status: 204, body: '' }) : route.fulfill({ json })
   })
@@ -91,6 +94,29 @@ try {
   assert.deepEqual(writes[0], ['PUT', '/v1/library/storage', { copies: 2, cache_bytes: 2 * GB, hosts: [
     { device_id: id(50), role: 'main', folder: '/home/me/library', max_bytes: 500 * GB }, { device_id: id(51), role: 'backup', folder: '/home/me/Mantle', max_bytes: 500 * GB }] }])
   assert.match(await box.locator('.stbox').innerText(), /主存[\s\S]*备份[\s\S]*已到上限[\s\S]*云端缓存[\s\S]*每个文件存 2 份 · 1 个文件/)
+
+  // The folder in use cannot be opened, as on a new Windows device: the window still leads somewhere, and a
+  // folder that does not exist yet can be typed and chosen.
+  windows = true
+  Object.assign(storage.hosts[0], { folder: 'C:\\Users\\LJY\\Mantle', error: 'outside' })
+  await page.locator('#mgmt .mgnav [data-s="memory"]').click()
+  await page.locator('#mgmt .mgnav [data-s="library"]').click()
+  await box.getByText('没有允许 Mantle 用这个文件夹').waitFor()
+  await box.locator('[data-st=open]').click()
+  await box.locator('[data-st=folder]').first().click()
+  const pick = page.locator('.pfbox'), use = pick.locator('.primary')
+  await pick.getByText('可能还没有这个文件夹').waitFor()
+  assert.equal(await use.innerText(), '新建并使用')
+  await pick.locator('[name=path]').fill('D:\\Mantle')
+  await pick.locator('[data-pf=type]').click()
+  await pick.getByText('「D:\\Mantle」').waitFor()
+  await shot('library-newfolder')
+  await use.click()
+  await page.waitForFunction(() => document.querySelector('.stdir')?.textContent.includes('D:\\Mantle'))
+  await box.locator('.stform .primary').click()
+  await box.locator('.stgrid').waitFor()
+  assert.equal(writes.at(-1)[2].hosts[0].folder, 'D:\\Mantle')
+  windows = false
 
   // Search, then a preview in its own window that moves and does not leave the settings.
   await box.locator('.libq input').fill('笔记')

@@ -1,7 +1,7 @@
 /* Where the library is kept (m24 §9): the devices with their limits, the server's cache, and the form that
  * chooses them. Drawn inside the library page. */
 const GB=1024**3;
-const HOST_TROUBLE={folder:'设备不允许用这个文件夹，点「调整」换一个',full:'已到上限或磁盘满了',refused:'设备拒绝写入',old_client:'客户端太旧，更新后才能存放'};
+const HOST_TROUBLE={folder:'这个文件夹写不进去，点「调整」换一个',outside:'这台设备没有允许 Mantle 用这个文件夹，点「调整」换一个',denied:'Mantle 没有权限写这个文件夹，点「调整」换一个',full:'已到上限或磁盘满了',refused:'设备拒绝写入',old_client:'客户端太旧，更新后才能存放'};
 const size=n=>{const e=n?Math.min(Math.floor(Math.log(n)/Math.log(1024)),4):0;return Number((n/1024**e).toFixed(e>1&&n/1024**e<100?1:0))+' '+['B','KB','MB','GB','TB'][e]};
 const whole=n=>Number.isSafeInteger(n) && n>=0;
 const goodStorage=s=>typeof s?.supported==='boolean' && [1,2,3].includes(s.copies) && Array.isArray(s.hosts) &&
@@ -98,7 +98,7 @@ function storageView({LIVE,esc,ic,session,active,moved,settled}) {
       if (d.st==='open') start(); else if (d.st==='close') form=null;
       else if (d.st==='folder') {
         const row=form.rows[+d.i];
-        void LIVE.pick({device:row.id,name:name(row.id),start:row.near||row.folder,title:'把资料放在「'+name(row.id)+'」的哪里'}).then(p=>{if (p&&form) {row.folder=p;row.near=null;moved()}});
+        void LIVE.pick({device:row.id,name:name(row.id),start:row.near||row.folder,fresh:true,title:'把资料放在「'+name(row.id)+'」的哪里'}).then(p=>{if (p&&form) {row.folder=p;row.near=null;moved()}});
         return true;
       }
       moved();

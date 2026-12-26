@@ -8,7 +8,7 @@ from uuid import UUID
 
 from mantle.core.tenancy import TenantContext
 
-type HostError = Literal["folder", "full", "refused", "old_client"]
+type HostError = Literal["folder", "outside", "denied", "full", "refused", "old_client"]
 type HostRole = Literal["main", "backup"]
 """The main device has every file and is read first. A backup catches up whenever it is on."""
 DEFAULT_CACHE_BYTES = 2 * 1024**3

@@ -43,6 +43,7 @@ class Machines:
     )
     staged: dict[str, bytes] = field(default_factory=dict)
     refuse: dict[UUID, str] = field(default_factory=dict)
+    said: str = ""
     calls: list[tuple[UUID, str]] = field(default_factory=list)
 
     def connected(self) -> list[tuple[UUID, UUID, frozenset[str]]]:
@@ -63,7 +64,7 @@ class Machines:
         disk, path = self.disks[device_id], args["path"]
 
         def no(code: str) -> InvokeOutcome:
-            return InvokeOutcome(False, None, code, "")
+            return InvokeOutcome(False, None, code, self.said)
 
         if op == "files.write":
             if refused := self.refuse.get(device_id):
@@ -353,7 +354,14 @@ async def test_limits_and_refusals_are_shown_per_device(world: World):
     first, second = await world.add(b"a" * 8, "a"), await world.add(b"b" * 8, "b")
     await world.spreader.round(ALICE)
     errors = {h.device_id: h.error for h in (await world.store.plan(ALICE)).hosts}
-    assert errors == {LAB: "full", DESK: "folder"}
+    assert errors == {LAB: "full", DESK: "denied"}
+    # What the device says decides what the owner is told to do.
+    world.machines.said = "The path is outside the allowed folders"
+    await world.spreader.round(ALICE)
+    assert {h.error for h in (await world.store.plan(ALICE)).hosts} == {"full", "outside"}
+    world.machines.refuse[DESK] = "not_found"
+    await world.spreader.round(ALICE)
+    assert {h.error for h in (await world.store.plan(ALICE)).hosts} == {"full", "folder"}
     assert len(world.on(LAB)) == 1 and world.on(DESK) == []
     assert world.blobs.has(ALICE.user_id, first) and world.blobs.has(ALICE.user_id, second)
     world.machines.refuse.clear()
