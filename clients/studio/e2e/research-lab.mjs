@@ -221,6 +221,13 @@ try {
   await rp.getByRole('button', { name: '参数与代码' }).click()
   assert.equal(await rp.locator('.rpparam').count(), 0)
   assert.equal(await rp.evaluate(e => e.scrollWidth <= e.clientWidth + 1), true)
+  // Full width: the picture on the left, the curve beside it, nothing left empty on the right.
+  await page.setViewportSize({ width: 2200, height: 1100 })
+  await rp.locator('.rpduo.two').waitFor()
+  await shot('record-full')
+  assert.equal(await rp.evaluate(e => { const [map, curve] = [...e.querySelector('.rpduo').children].map(x => x.getBoundingClientRect()), all = e.closest('[data-live-archive]').parentElement.getBoundingClientRect(); return curve.left > map.right && all.right - curve.right < 60 }), true)
+  await page.setViewportSize({ width: 1500, height: 960 })
+  await rp.locator('.rpduo:not(.two)').waitFor()
   // Everything else is in its own window, at the epochs both runs were evaluated at.
   await rp.getByRole('button', { name: '更细的对比' }).click()
   await win.locator('.labmap').waitFor()

@@ -116,7 +116,7 @@ try {
   await words.locator(`.fwin [data-task-go="${id(204)}"]`).click()
   const tray=words.locator('#askTray')
   await tray.getByText('用哪份数据？').waitFor()
-  assert.deepEqual(await tray.locator('.cvop button').allInnerTexts(),['自己写…'])
+  assert.deepEqual(await tray.locator('.cvop button').allInnerTexts(),['自己写…','跳过'])
   await tray.getByRole('button',{name:'自己写…'}).click()
   await words.locator('#askExtras',{hasText:'回复 实验员'}).waitFor()
   assert.deepEqual(errors,[])

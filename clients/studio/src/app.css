@@ -449,7 +449,7 @@ mark.xq{background:var(--hl);color:inherit;border-radius:2px}
 .xvt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
 .xvm{font-size:11.5px;color:var(--muted)}
 .xmain{flex:1;min-width:0}
-.xdoc{padding:18px 22px 40px;display:flex;flex-direction:column;gap:18px;max-width:860px}
+.xdoc{padding:18px 22px 40px;display:flex;flex-direction:column;gap:18px}.xdoc .xmd,.xdoc>section>p{max-width:860px}
 .xhead{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .xhead h2{margin:0;font-size:21px;line-height:1.3;text-wrap:balance}
 .xhact{margin-left:auto;display:flex;flex-wrap:wrap;gap:6px}
