@@ -39,6 +39,19 @@ What happened, on the timeline of the run and for the rules of the project:
     run.log_table / run.log_array / run.capture     tables, matrices, nested results
 Errors, NaN and the end are told by themselves.
 
+Whether the idea works, apart from the score. Mark the code that is the idea, and probe it on the
+trained model, at the end or every few epochs. The record shows both next to what was expected:
+    @mantle.core("adds contact features to the edge")      function, method or class; its source is
+    def contact_features(...): ...                         kept with the run. mantle.core(obj, "...")
+    mantle.probe.groups("contact", hit, {"touching": a, "near": b})   mean score in each group
+    mantle.probe.ablate("contact", evaluate)        the same weights with the new input shuffled.
+        evaluate(change) passes that input through change(x) and returns metrics. The drop is
+        logged as probe/contact/shuffle/METRIC: near 0 means the gain comes from elsewhere
+        (how=("shuffle", "zero", "mean"), lower=("err",) where less is better)
+    mantle.probe.confusions("orient", truth, guess, [("left", "right")])   mixed up less often?
+    mantle.probe.measure("orient", {"agreement": x})       any other numbers
+They know no dataset and no model: groups, inputs and pairs are chosen by the idea.
+
 Stopping with the state saved. When the bot calls device.job with action=stop, the owner presses
 stop, or a rule stops the run, the script is asked first and ended a minute later at the latest.
 It asks once per epoch, saves and leaves the loop; nothing else is needed on either side:

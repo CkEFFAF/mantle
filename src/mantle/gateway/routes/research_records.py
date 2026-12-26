@@ -17,6 +17,7 @@ from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.research.archive import Archive
 from mantle.research.records import Records, public_config
+from mantle.research.story import Story
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.events import PostgresEventLog
@@ -67,6 +68,25 @@ class SpecBody(_Body):
     create_only: bool = Field(default=False, strict=True)
 
 
+class Expected(_Body):
+    """What a metric should do, or the bounds it must keep (0025 §2)."""
+
+    dir: Literal["up", "down", "flat", "hold"] | None = None
+    role: Literal["main", "target", "locate", "guard"] | None = None
+    min: float | None = Field(default=None, allow_inf_nan=False)
+    max: float | None = Field(default=None, allow_inf_nan=False)
+    against: str | None = Field(default=None, max_length=16)
+    why: str | None = Field(default=None, max_length=200)
+
+
+type Expectation = Literal["up", "down", "flat", "hold"] | Expected
+
+
+class Decision(_Body):
+    do: Literal["keep", "drop", "retest", "combine"]
+    why: str = Field(default="", max_length=300)
+
+
 class DeriveBody(_Body):
     idea_id: UUID
     parent_id: UUID
@@ -79,15 +99,16 @@ class DeriveBody(_Body):
     """Why: usually what an earlier analysis or discussion concluded."""
     decided_from: list[dict[str, Any]] = Field(default_factory=list, max_length=10)
     hypothesis: str = Field(default="", max_length=1000)
-    expect: dict[str, Literal["up", "down", "flat"]] = Field(default_factory=dict, max_length=20)
+    expect: dict[str, Expectation] = Field(default_factory=dict, max_length=20)
 
 
 class NotesBody(_Body):
     rationale: str | None = Field(default=None, max_length=2000)
     decided_from: list[dict[str, Any]] | None = Field(default=None, max_length=10)
     hypothesis: str | None = Field(default=None, max_length=1000)
-    expect: dict[str, Literal["up", "down", "flat"]] | None = Field(default=None, max_length=20)
+    expect: dict[str, Expectation] | None = Field(default=None, max_length=20)
     analysis: str | None = Field(default=None, max_length=4000)
+    decision: Decision | None = None
     version: int | None = Field(default=None, ge=1, strict=True)
     create_only: bool = Field(default=False, strict=True)
 
@@ -232,12 +253,10 @@ async def derive(
             config=body.config,
             notes={
                 k: v
-                for k, v in {
-                    "rationale": body.rationale,
-                    "decided_from": body.decided_from,
-                    "hypothesis": body.hypothesis,
-                    "expect": body.expect,
-                }.items()
+                for k, v in body.model_dump(
+                    include={"rationale", "decided_from", "hypothesis", "expect"},
+                    exclude_none=True,
+                ).items()
                 if v
             },
         )
@@ -425,6 +444,23 @@ async def set_notes(
     except _HANDLED as error:
         _fail(error)
     return {"notes": dict(rec.notes), "version": rec.version}
+
+
+@router.get("/variants/{variant_id}/story", responses=_ERRORS)
+async def story(
+    request: Request, variant_id: UUID, principal: CurrentPrincipal, service: Service
+) -> dict[str, Any]:
+    """Expected and found, the probes of the idea, its core code, and what is still missing."""
+    ctx = principal.tenant()
+    try:
+        variant = await service.archive.store.get_variant(ctx, variant_id)
+        idea = await service.archive.store.get_idea(ctx, variant.idea_id)
+        await authorize_research_project(
+            request, principal, GrantOperation.EXPERIMENTS_READ, idea.scope_id
+        )
+        return await Story(service.boards, service.store).of(ctx, variant_id)
+    except _HANDLED as error:
+        _fail(error)
 
 
 @router.post("/ideas/{idea_id}/discuss", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)

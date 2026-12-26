@@ -230,7 +230,8 @@ function boardLab(ctx, charts) {
     const both = s.a.at === 'shared' || s.b.at === 'shared' ? shared(a, b, main) : null, of = (src, x) => x.at !== 'shared' ? stepOf(src, x.at, main) : both ?? stepOf(src, 'best', main);
     const sa = of(a, s.a), sb = s.b.at === 'same' ? Array.isArray(sa) ? [...new Set(sa.map(n => near(b, n)))] : near(b, sa) : of(b, s.b), rows = [], seen = new Set(), n = [sa, sb].map(v => Array.isArray(v) ? v.length : 1);
     for (const k of new Set([...keysOf(a), ...keysOf(b)])) {
-      if (seen.has(plain(k)) || k === 'epoch') continue;
+      // 专项检测只对自己的创新有意义，另有一块，不混进指标涨跌。
+      if (seen.has(plain(k)) || k === 'epoch' || k.startsWith('probe/')) continue;
       const x = valueAt(a, k, sa), y = valueAt(b, k, sb);
       if (!Number.isFinite(x) && !Number.isFinite(y)) continue;
       seen.add(plain(k)); rows.push({ k, x, y, ...(gradeOf(k, x, y, n) || { d: null, rel: null, lv: null, times: null }) });
@@ -477,8 +478,8 @@ function boardLab(ctx, charts) {
   const ofVariant = vid => [...sources().values()].filter(r => r.kind === 'run' && r.variant_id === vid);
   const newest = rows => rows.find(x => x.live) || rows.find(x => x.end_reason === 'finished') || rows[0];
   function sheetOf(s, all) {
-    const mine = ofVariant(s.vid);
-    if (!mine.length) return uiState('empty', '还没有运行', { icon: 'flask', compact: true, hint: '起实验后，参数、指标和过程会自动记在这里。' });
+    const mine = ofVariant(s.vid), told = story(s.vid, mine);
+    if (!mine.length) return expected(told) + uiState('empty', '还没有运行', { icon: 'flask', compact: true, hint: '起实验后，参数、指标和过程会自动记在这里。' });
     const r = mine.find(x => x.run_id === s.run) || newest(mine), up = newest(ofVariant(r.parent_id));
     s.at = r;
     const job = ctx.job?.(r.run_id), x = info(r.run_id), snap = r.snapshot || {}, have = data.get(r.run_id), pair = { a: { key: r.key, at: up ? 'shared' : 'last' }, b: { key: up?.key || r.key, at: up ? 'shared' : 'best' } };
@@ -498,7 +499,54 @@ function boardLab(ctx, charts) {
     const wide = same && s.room >= 720, f = c.focus, k = f?.k || c.main, mark = Array.isArray(c.sa) ? best(line(r, k), k)?.[0] : c.sa;
     const chart = waiting || `<div class="rphead" data-rp-curve><b title="${esc(k)}">${esc(nice(k))}</b>${same && f?.lv != null ? `${step(f)}<small class="muted">${fine(f.y)} → ${fine(f.x)}，${esc(why(f))}</small>` : ''}${up ? pairLegend(c) : ''}</div>${charts.plot(up ? pairLines({ ...c, sa: mark, sb: null }, k) : [{ label: r.label, colour: 'var(--s1)', points: line(r, k), mark: best(line(r, k), k)?.[0] }], { x: '步数', px: wide ? s.room * .4 : s.room, tall: wide ? 260 : 150, late: true, name: nice(k) })}`;
     const open = ready ? up ? `<button type="button" class="btn sm2" data-lab-open="pair" data-at="shared" data-a="${esc(r.key)}" data-b="${esc(up.key)}">更细的对比</button>` : `<button type="button" class="btn sm2" data-lab-open="all" data-on="${esc(r.key)}">看全部指标</button>` : '';
-    return `${tabs}<div class="rpfacts">${facts}</div>${trend}${waiting || !same ? chart : `<div class="rpduo${wide ? ' two' : ''}"><div>${overview(r, up, c)}</div><div>${chart}</div></div>`}<div class="wrap">${open}<button type="button" class="btn sm2" data-lab-view="${s.view === 'setup' ? 'map' : 'setup'}" aria-expanded="${s.view === 'setup'}">参数与代码</button></div>${s.view === 'setup' ? (snap.note ? `<p class="rpwhy">${esc(snap.note)}</p>` : '') + (ctx.place(snap) ? `<p class="small muted">${esc(ctx.place(snap))}</p>` : '') + setup(r, up) : ''}`;
+    const parts = [['setup', '参数与代码', true], ['probe', '专项检测', told?.probes.length], ['core', '核心代码', told?.core.length], ['said', '分析', told?.analysis || told?.decision || told?.hypothesis]].filter(p => p[2]);
+    const part = { probe: probes, core: coreCode, said }[s.view];
+    return `${tabs}<div class="rpfacts">${facts}</div>${trend}${expected(told)}${waiting || !same ? chart : `<div class="rpduo${wide ? ' two' : ''}"><div>${overview(r, up, c)}</div><div>${chart}</div></div>`}<div class="wrap">${open}${parts.map(([k, name]) => `<button type="button" class="btn sm2" data-lab-view="${s.view === k ? 'map' : k}" aria-expanded="${s.view === k}">${name}</button>`).join('')}</div>${part && told ? part(told) : ''}${s.view === 'setup' ? (snap.note ? `<p class="rpwhy">${esc(snap.note)}</p>` : '') + (ctx.place(snap) ? `<p class="small muted">${esc(ctx.place(snap))}</p>` : '') + setup(r, up) : ''}`;
+  }
+  // 预期写在开跑之前，对照由服务端算（0025）；这里只排版。
+  const stories = new Map();
+  function story(vid, mine) {
+    const mark = mine.map(r => r.run_id + r.end_reason).join(), old = stories.get(vid), live = mine.some(r => r.live);
+    if (!old || old.mark !== mark || Date.now() - old.at > (live || old.failed ? 60000 : 600000)) {
+      const now = { mark, at: Date.now(), told: old?.told };
+      stories.set(vid, now);
+      API.get('/v1/research/variants/' + vid + '/story').then(x => { now.told = Array.isArray(x?.expect) ? x : null }, () => { now.failed = true }).finally(paint);
+    }
+    return stories.get(vid).told;
+  }
+  const ROLE = { main: '主指标', target: '目标', locate: '定位', guard: '底线' }, WAY = { up: '变好', down: '变差', flat: '不变', hold: '不变差' };
+  const STATE = { met: ['ok', '符合'], missed: ['bad', '不符'], unclear: ['warn', '看不出'], waiting: ['', '等数据'] };
+  const LACK = { expect: '开跑前的预期', core: '核心代码', probe: '专项检测', analysis: '分析', decision: '去留决定' };
+  const DECIDE = { keep: '保留', drop: '放弃', retest: '补实验再定', combine: '与别的合并' };
+  // probe/contact/shuffle/mR_50 → contact：互相打乱后 mR@50 掉多少
+  function called(k) {
+    const m = /^probe\/([^/]+)\/([^/]+)\/(.+)$/.exec(k);
+    if (!m) return nice(k);
+    const what = nice(m[3]).replace(/(m?R(?:ecall)?) (\d+)/g, '$1@$2');
+    return m[1] + '：' + (WAYS[m[2]] ? `${WAYS[m[2]]}后 ${what} 掉多少` : m[2] === 'pairs' ? `${what} 互相认错` : what);
+  }
+  function expected(t) {
+    if (!t) return '';
+    const lack = t.missing.filter(k => LACK[k] && (t.run_id || k === 'expect')), count = k => t.expect.filter(x => x.state === k).length;
+    const want = x => [WAY[x.dir], x.min != null && '≥ ' + fine(x.min), x.max != null && '≤ ' + fine(x.max)].filter(Boolean).join('，');
+    const moved = x => x.moved ? `<span class="${x.moved.level > 0 ? 'up' : x.moved.level < 0 ? 'down' : 'muted'}" title="${esc(x.moved.label)}">${x.moved.delta > 0 ? '+' : ''}${fine(x.moved.delta)}</span>${x.against === 'parent' ? '' : ` <small class="muted">比 ${esc(x.against)}</small>`}` : '';
+    const row = x => `<li title="${esc(x.why || '')}"><span class="rst ${STATE[x.state][0]}">${STATE[x.state][1]}</span><b title="${esc(x.metric)}">${esc(x.label || called(x.metric))}</b><small class="muted">${x.project ? '项目要求' : ROLE[x.role] || '目标'}</small><span>${esc(want(x))}</span><span class="num">${x.value == null ? '' : fine(x.value)} ${moved(x)}</span></li>`;
+    const head = t.expect.length ? `<div class="rphead"><b>预期与实际</b>${Object.keys(STATE).filter(count).map(k => `<span>${STATE[k][1]} ${count(k)}</span>`).join('')}${t.decision ? `<span class="tag2">${DECIDE[t.decision.do] || ''}</span>` : ''}${t.late ? '<small class="muted">预期是开跑之后写的，不能当预测</small>' : ''}</div><ul class="rpxp">${t.expect.map(row).join('')}</ul>` : '';
+    return `<div class="rpstory">${head}${lack.length ? `<p class="small muted">还缺：${lack.map(k => LACK[k]).join('、')}</p>` : ''}</div>`;
+  }
+  const HEADS = { group: '分组', mean: '平均', n: '样本数', how: '怎么打乱', metric: '指标', normal: '正常', disturbed: '打乱后', drop: '掉了多少', spread: '波动', one: '甲', other: '乙', 'mixed up': '互相认错', 'one as other': '甲认成乙', 'other as one': '乙认成甲', truth: '实际', guess: '认成', share: '占比', name: '项目', value: '数值' };
+  const KINDS = { groups: ['分组看', '创新该起作用的那一组，应该涨得更多'], ablate: ['拿掉新输入', '同一权重。掉得越多，说明模型越依赖它；几乎不掉，说明提升来自别处'], pairs: ['容易混的两类', '越低越好'], mistakes: ['最常见的认错', ''], values: ['其他数值', ''] };
+  const WAYS = { shuffle: '互相打乱', zero: '置零', mean: '换成平均值' };
+  function probes(t) {
+    const cell = (v, c, was) => `<td class="${typeof v === 'number' ? 'num r' : ''}">${typeof v === 'number' ? fine(v) : esc(c === 'how' ? WAYS[v] || v : c === 'metric' ? nice(v) : v ?? '—')}${typeof v === 'number' && typeof was === 'number' && c !== 'n' ? ` <small class="muted">上一版 ${fine(was)}</small>` : ''}</td>`;
+    // 同一行：文字的那几格都相同。
+    const id = row => row.filter(v => typeof v === 'string').join('\u0000');
+    return t.probes.map(p => { const before = new Map(p.before.map(r => [id(r), r])); return `<section class="rpprobe"><h4>${esc(p.name)} · ${KINDS[p.kind]?.[0] || esc(p.kind)}${Number.isInteger(p.step) ? ` <small class="muted">第 ${p.step} 轮</small>` : ''}</h4>${KINDS[p.kind]?.[1] || p.meta.note ? `<p class="small muted">${esc([KINDS[p.kind]?.[1], p.meta.note].filter(Boolean).join('。'))}</p>` : ''}<div class="labtable scroll"><table class="ptab"><thead><tr>${p.columns.map(c => `<th>${esc(HEADS[c] || c)}</th>`).join('')}</tr></thead><tbody>${p.rows.map(r => `<tr>${r.map((v, i) => cell(v, p.columns[i], before.get(id(r))?.[i])).join('')}</tr>`).join('')}</tbody></table></div></section>` }).join('');
+  }
+  const coreCode = t => t.core.map(c => `<section class="rpcore"><h4><code>${esc(c.name)}</code> <small class="muted">${esc(c.file)}:${Number(c.line)}${c.compared ? '，和上一版对照' : ''}</small></h4>${c.what ? `<p>${esc(c.what)}</p>` : ''}<pre>${c.lines.map(([m, l]) => m === '+' ? `<ins>${esc(l) || ' '}</ins>` : m === '-' ? `<del>${esc(l) || ' '}</del>` : `<span>${esc(l) || ' '}</span>`).join('')}</pre></section>`).join('');
+  function said(t) {
+    const item = (k, v) => v ? `<dt>${k}</dt><dd class="rpsaid">${esc(v)}</dd>` : '';
+    return `<dl class="xdl">${item('假设', t.hypothesis)}${item('分析', t.analysis)}${item('决定', t.decision && [DECIDE[t.decision.do], t.decision.why].filter(Boolean).join('：'))}</dl>`;
   }
   // 一张图看全部指标：同类放一起，只差 @K 的在一行，颜色是好坏和幅度，数字是变了多少。点一格，下面的曲线换成它。
   function overview(r, up, c) {

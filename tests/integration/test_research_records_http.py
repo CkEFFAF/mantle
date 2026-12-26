@@ -118,6 +118,30 @@ async def test_records_sdk_http_postgres_inheritance_and_versions(gateway):
     assert not wire
 
 
+async def test_expectations_are_stored_and_told_to_their_owner_only(gateway):
+    client, story = gateway.client, f"variants/{PARENT}/story"
+    spec = {"metrics": [{"key": "val/tail", "tier": "target", "min": 40}]}
+    put = await client.put("record-template", params={"scope": SCOPE}, json={"spec": spec})
+    assert put.status_code == 200
+    want = {"val/mR": {"dir": "up", "role": "main", "why": "几何"}, "val/R": "hold"}
+    body = {"expect": want, "decision": {"do": "retest", "why": "单种子"}}
+    saved = await client.put(f"variants/{PARENT}/notes", json=body)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["notes"] == body
+    told = await client.get(story)
+    assert told.status_code == 200, told.text
+    rows = {r["key"]: r for r in told.json()["expect"]}
+    assert set(rows) == {"val/mR", "val/R", "val/tail"}
+    assert rows["val/tail"]["min"] == 40 and rows["val/tail"]["project"] is True
+    assert {r["state"] for r in rows.values()} == {"waiting"} and told.json()["late"] is False
+    for bad in ({"dir": "sideways"}, {"dir": "up", "more": 1}, {"role": "main"}, {"min": "x"}):
+        refused = await client.put(f"variants/{PARENT}/notes", json={"expect": {"a": bad}})
+        assert refused.status_code == 422
+    gateway.browser(THEM)
+    assert (await client.get(story)).status_code == 404
+    assert (await client.get(f"variants/{uid(599)}/story")).status_code == 404
+
+
 async def test_explicit_record_references_cannot_fall_back_or_cross_tenants(gateway, caplog):
     client = gateway.client
     record = f"ideas/{IDEA}/record"

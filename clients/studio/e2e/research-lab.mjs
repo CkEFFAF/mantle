@@ -30,6 +30,14 @@ let spec = { spec: {}, version: null }
 const job = { id: id(40), device_id: id(41), device: 'GPU 服务器', bot_id: bot, task_id: id(42), conversation_id: null, label: 'orient-cg 训练', command: 'python train.py', cwd: '/work', admin: false, status: 'running', exit_code: null, stopped_by: null,
   started_at: new Date(Date.now() - 36e5 * 5).toISOString(), due_at: null, ended_at: null, waking: false, report: null, epoch: 88, epochs: 100, variant_id: id(10), run_id: id(20), gpus: [1], gpu_name: 'RTX 3090', points: 0, analysing: false, trend: 'down', trend_metric: 'val/mRecall_at_50_triplet', best_step: 42, best_value: 66.93, after_best: 17 }
 const writes = []
+const wobble = { level: 2, label: '较高' }
+const story = { variant_id: id(11), run_id: id(21), step: 40, version: 1, hypothesis: '接触能分开站立和靠近', analysis: '', decision: { do: 'retest', why: '只有一个种子' }, late: false, verdict: '部分符合预期', missing: ['analysis'],
+  expect: [{ key: 'val/mRecall_at_50_triplet', metric: 'val/mRecall_at_50_triplet', dir: 'up', role: 'main', why: '主要看它 <img src=x>', against: 'parent', value: 67.1, moved: { delta: 1.2, ...wobble }, state: 'met' },
+    { key: 'val/tail', metric: 'val/3d_tail_mean_Acc_at_1', min: 40, role: 'target', project: true, against: 'parent', value: 38.9, moved: null, state: 'missed' },
+    { key: 'probe/contact/shuffle/mR_50', metric: 'probe/contact/shuffle/mR_50', dir: 'up', role: 'locate', against: 'B-02', value: 0.2, moved: { delta: 0.1, level: 0, label: '持平' }, state: 'unclear' }],
+  probes: [{ name: 'contact', kind: 'ablate', step: 40, columns: ['how', 'metric', 'normal', 'disturbed', 'drop', 'spread'], rows: [['shuffle', 'mR_50', 67.1, 66.9, 0.2, 0.1]], before: [], meta: { note: '' } },
+    { name: 'contact', kind: 'groups', step: 40, columns: ['group', 'mean', 'n'], rows: [['touching <img src=x>', 0.8, 90]], before: [['touching <img src=x>', 0.5, 90]], meta: {} }],
+  core: [{ name: 'EdgeGate.forward', what: '用接触特征做门控', file: 'model.py', line: 12, compared: true, lines: [[' ', 'def forward(self, x):'], ['-', '    return x'], ['+', '    return x * self.gate(x) # <img src=x>']] }] }
 const types = { js: 'application/javascript', css: 'text/css', html: 'text/html; charset=utf-8' }
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
 try {
@@ -65,6 +73,7 @@ try {
       return reply(spec)
     }
     if (p === '/v1/research/stop-rules' && req.method() === 'POST') { const b = req.postDataJSON(); writes.push(['rule', b]); return reply({ id: id(50), scope_id: hub, code: 'R1', rule: b.rule, applies_to: b.applies_to, enabled: b.enabled, version: 1, doc_id: null, updated_at: null }, 201) }
+    if (/^\/v1\/research\/variants\/[^/]+\/story$/.test(p)) return reply(p.includes(id(11)) ? story : { ...story, run_id: null, decision: null, expect: [], probes: [], core: [], hypothesis: '', missing: ['expect', 'core', 'probe', 'analysis', 'decision'] })
     if (p === '/v1/background') return reply([job])
     if (p === '/v1/background/' + job.id + '/stop') { writes.push(['stop', u.search]); Object.assign(job, { stopped_by: 'user', analysing: true }); return reply(job) }
     const m = /^\/v1\/experiments\/([^/]+)(\/\w+)?$/.exec(p), r = m && [20, 21, 22].findIndex(n => id(n) === m[1])
@@ -206,6 +215,27 @@ try {
   await page.setViewportSize({ width: 1500, height: 2000 })
   await shot('record-whole')
   await page.setViewportSize({ width: 1500, height: 960 })
+  // What was expected before it ran stands next to what came of it (0025).
+  const xp = rp.locator('.rpstory')
+  assert.match(await xp.innerText(), /预期与实际\s*符合 1\s*不符 1\s*看不出 1\s*补实验再定/)
+  const lines = (await xp.locator('li').allInnerTexts()).map(t => t.replace(/\s+/g, ' '))
+  assert.match(lines[0], /符合 mRecall@50 triplet 主指标 变好 67\.1 \+1\.2/)
+  assert.match(lines[1], /不符 3d tail mean Acc@1 项目要求 ≥ 40 38\.9/)
+  assert.match(lines[2], /看不出 contact：互相打乱后 mR@50 掉多少 定位 变好 0\.2 \+0\.1 ?比 B-02/)
+  assert.match(await xp.innerText(), /还缺：分析/)
+  assert.equal(await xp.evaluate(e => e.offsetHeight < 240 && e.scrollWidth <= e.clientWidth + 1), true)
+  await rp.getByRole('button', { name: '专项检测' }).click()
+  assert.match(await rp.locator('.rpprobe').first().innerText(), /contact · 拿掉新输入[\s\S]*提升来自别处[\s\S]*互相打乱/)
+  assert.match(await rp.locator('.rpprobe').nth(1).innerText(), /0\.8 上一版 0\.5/)
+  await shot('probes')
+  await rp.getByRole('button', { name: '核心代码' }).click()
+  assert.match(await rp.locator('.rpcore').innerText(), /EdgeGate\.forward\s+model\.py:12，和上一版对照[\s\S]*用接触特征做门控/)
+  assert.deepEqual([await rp.locator('.rpcore ins').count(), await rp.locator('.rpcore del').count()], [1, 1])
+  await shot('core')
+  await rp.getByRole('button', { name: '分析', exact: true }).click()
+  assert.match(await rp.locator('.rpsaid').last().innerText(), /补实验再定：只有一个种子/)
+  await rp.getByRole('button', { name: '分析', exact: true }).click()
+  assert.equal(await rp.locator('img').count(), 0)
   // Each variant in the list says where it stands.
   assert.match(await page.locator(`.xlr[data-research-variant="${id(11)}"] .xlrm`).innerText(), /\d+\.\d+\s*▲?\s*[+-]?\d/)
   assert.equal(await page.locator('.xlr').evaluateAll(all => all.every(e => e.scrollWidth <= e.clientWidth + 1 && e.offsetHeight < 48)), true)

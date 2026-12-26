@@ -7,7 +7,7 @@ that depends on the bot remembering it afterwards.
 
 import re
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol, cast
 from uuid import UUID
@@ -16,6 +16,7 @@ from pydantic import JsonValue
 
 from mantle.core.protocol import JsonObject
 from mantle.substrate.research_protocol import BRIEF, IDEA_SLUG, VARIANT_SLUG
+from mantle.substrate.research_records_protocol import InvalidExpRecord, check_expect
 
 from .protocol import DeviceView
 from .tools import ToolContext, ToolError
@@ -43,7 +44,8 @@ EXPERIMENT_SCHEMA: JsonObject = {
     "not written again. The script logs its own metrics and events: `import mantle_sdk as mantle`, "
     "`mantle.init(project=..., config=..., required=False)`, `mantle.log({...}, step=epoch)`. "
     "Started here it needs no address and no token. Add these lines to a script that lacks them; "
-    "`mantle device sdk guide` prints all calls.",
+    "`mantle device sdk guide` prints all calls. Mark the code that is the idea with "
+    "`mantle.core`, and test with `mantle.probe` whether the idea itself works.",
     "properties": {
         "idea": _text(
             48, "Slug of the idea it tests, such as edge-aware. New ones need idea_title"
@@ -72,6 +74,33 @@ EXPERIMENT_SCHEMA: JsonObject = {
             "items": {"type": "string", "minLength": 1, "maxLength": 400},
             "description": "The entry script, config and changed source files, relative to cwd",
         },
+        "expect": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "Written before it runs and kept as written: what each metric should do. "
+            "Needed for a variant with a parent. Name the one that decides (main), those the idea "
+            "aims at (target), those that tell where a gain comes from (locate) and those that must "
+            "not get worse (guard). A probe of the idea itself counts too, by the name it is logged "
+            "under, such as probe/contact/shuffle/mR_50",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "metric": _text(160, "The name it is logged under, such as val/mR_50"),
+                    "dir": {
+                        "type": "string",
+                        "enum": ["up", "down", "flat", "hold"],
+                        "description": "better, worse, unchanged, not worse",
+                    },
+                    "role": {"type": "string", "enum": ["main", "target", "locate", "guard"]},
+                    "min": {"type": "number", "description": "It must be at least this"},
+                    "max": {"type": "number", "description": "It must be at most this"},
+                    "against": _text(16, "parent (default) or a baseline such as B-01"),
+                    "why": _text(200, "Why the change should do that"),
+                },
+                "required": ["metric", "role", "why"],
+                "additionalProperties": False,
+            },
+        },
         "log": _text(1024, "File the training writes its progress to, when not its own output"),
         "epochs": {"type": "integer", "minimum": 1, "maximum": 1_000_000},
     },
@@ -93,6 +122,7 @@ class Plan:
     parent: str = ""
     log: str = ""
     epochs: int | None = None
+    expect: JsonObject = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +202,16 @@ def plan_of(raw: JsonValue) -> Plan:
             raise ToolError(
                 f"experiment.{key} is a slug: lower-case letters, digits, . and hyphens"
             )
+    expect: JsonObject = {}
+    for row in cast(list[dict[str, JsonValue]], said.get("expect") or []):
+        name = str(row["metric"]).strip()
+        if not {"dir", "min", "max"} & set(row):
+            raise ToolError(f"experiment.expect: say dir, min or max for {name}")
+        expect[name] = {k: v for k, v in row.items() if k != "metric"}
+    try:
+        check_expect(expect)
+    except InvalidExpRecord:
+        raise ToolError("experiment.expect is not valid") from None
     epochs = said.get("epochs")
     return Plan(
         text("idea"),
@@ -185,6 +225,7 @@ def plan_of(raw: JsonValue) -> Plan:
         text("parent"),
         text("log"),
         epochs if isinstance(epochs, int) else None,
+        expect,
     )
 
 

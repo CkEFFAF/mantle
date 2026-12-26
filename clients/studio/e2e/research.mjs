@@ -233,6 +233,7 @@ try {
       return reply(snap)
     }
     if (method==='GET' && path==='/v1/research/ideas/'+idea.id) return reply({...idea,outgoing:[],backlinks:{groups:{},totals:{}}})
+    if (method==='GET' && /^\/v1\/research\/variants\/[^/]+\/story$/.test(path)) return reply({run_id:null,expect:[],probes:[],core:[],missing:[],decision:null,late:false,hypothesis:'',analysis:''})
     if (path.startsWith('/v1/research/')) unexpected.push(method + ' ' + url.pathname + url.search)
     return reply([])
   })

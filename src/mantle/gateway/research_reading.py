@@ -6,12 +6,15 @@ bot. Ids and versions come with it, because every suggestion names the version i
 
 import json
 import re
+from typing import Any
 from uuid import UUID
 
 from mantle.core.redaction import redact_text
 from mantle.core.tenancy import TenantContext
 from mantle.research.board_query import catalog
 from mantle.research.boards import Boards
+from mantle.research.expectations import NAMES
+from mantle.research.story import Story
 from mantle.substrate.research_boards_protocol import BoardNotFound
 from mantle.substrate.research_citations_protocol import CitationStore
 from mantle.substrate.research_events_protocol import EventStore
@@ -42,11 +45,67 @@ _NOTHING = """There is nothing to draw yet, so a board would stay empty. Registe
 Say what you registered and that the board follows once it is accepted."""
 
 
+def story_text(story: dict[str, Any]) -> list[str]:
+    """Expected against found, the probes and the core code, for the bot that is to judge them."""
+
+    def number(value: object) -> str:
+        return f"{value:.4g}" if isinstance(value, int | float) else str(value)
+
+    def expected(row: dict[str, Any]) -> str:
+        want = ", ".join(
+            [
+                *([str(row["dir"])] if row.get("dir") else []),
+                *([f">= {row['min']:g}"] if row.get("min") is not None else []),
+                *([f"<= {row['max']:g}"] if row.get("max") is not None else []),
+            ]
+        )
+        moved = row.get("moved")
+        found = f"now {number(row['value'])}" if row["value"] is not None else "no value"
+        if moved:
+            found += f", {moved['delta']:+.4g} against {row['against']} ({moved['label']})"
+        why = f"; {row['why']}" if row.get("why") else ""
+        return (
+            f"- [{NAMES[row['state']]}] {row.get('role', 'target')} {row['metric']}: "
+            f"{want} → {found}{why}"
+        )
+
+    out = [
+        f"--- expected and found (values at step {story['step']})\n"
+        + ("\n".join(expected(r) for r in story["expect"]) or "nothing was written before it ran")
+        + ("\nWritten after a run had started, so it is no prediction." if story["late"] else "")
+    ]
+    for probe in story["probes"]:
+        out.append(
+            f"--- probe {probe['name']} · {probe['kind']} at {probe['step']}\n"
+            + "\n".join(
+                "\t".join(number(c) for c in row) for row in [probe["columns"], *probe["rows"][:30]]
+            )
+        )
+    for piece in story["core"]:
+        out.append(
+            f"--- core code {piece['name']} ({piece['file']}:{piece['line']}) {piece['what']}\n"
+            + "\n".join(mark + line for mark, line in piece["lines"][:160])
+        )
+    decision = story["decision"] or {}
+    out.append(
+        f"--- analysis\n{story['analysis'] or '(empty)'}\n--- decision\n"
+        f"{decision.get('do', '(none)')} {decision.get('why', '')}"
+    )
+    if story["missing"]:
+        out.append("--- still missing\n" + ", ".join(story["missing"]))
+    return out
+
+
 class ResearchReading:
     def __init__(
-        self, boards: Boards, texts: CitationStore, events: EventStore | None = None
+        self,
+        boards: Boards,
+        texts: CitationStore,
+        events: EventStore | None = None,
+        story: Story | None = None,
     ) -> None:
         self._boards, self._texts, self._events = boards, texts, events
+        self._story = story
 
     async def read(self, ctx: TenantContext, scope: str, raw: str) -> str:
         name = raw.strip().removeprefix("[[").removesuffix("]]")
@@ -258,5 +317,6 @@ class ResearchReading:
                     or "none"
                 ),
                 "--- runs\n" + ("\n".join(f"- run:{r.experiment_id}" for r in runs) or "none"),
+                *(story_text(await self._story.of(ctx, variant.id)) if self._story else ()),
             ]
         )

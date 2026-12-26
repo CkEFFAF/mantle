@@ -17,8 +17,10 @@ marks it ``finished``. In a training that Mantle started neither is needed.
 from __future__ import annotations
 
 from . import _client as research
+from . import probe
 from ._capture import autolog, evaluate
 from ._client import QueueChanged, StopRequested, TestEvalRejected, VariantNotFound, connect
+from ._core import core
 from ._run import (
     MantleError,
     Run,
@@ -57,6 +59,7 @@ __all__ = [
     "autolog",
     "checkpoint",
     "connect",
+    "core",
     "current",
     "evaluate",
     "evaluated",
@@ -67,6 +70,7 @@ __all__ = [
     "log",
     "note",
     "phase",
+    "probe",
     "progress",
     "research",
     "resumed",

@@ -42,12 +42,25 @@ def object_body(value: Mapping[str, Any]) -> dict[str, Any]:
     raise MantleError("Expected a JSON object for the record")
 
 
+def _expected(value: Any) -> bool:
+    """``"up"``, or an object with ``dir``, ``min`` or ``max``."""
+    ways = ("up", "down", "flat", "hold")
+    if not isinstance(value, dict):
+        return value in ways
+    return (
+        not set(value) - {"dir", "role", "min", "max", "against", "why"}
+        and bool(set(value) & {"dir", "min", "max"})
+        and value.get("dir", "up") in ways
+        and value.get("role", "main") in ("main", "target", "locate", "guard")
+    )
+
+
 def notes_body(notes: Mapping[str, Any], *, derive: bool = False) -> dict[str, Any]:
     data = object_body(notes)
     if (
         (not data and not derive)
         or (derive and "analysis" in data)
-        or set(data) - {*_LIMITS, "expect", "decided_from"}
+        or set(data) - {*_LIMITS, "expect", "decided_from", "decision"}
     ):
         raise MantleError("Invalid record notes")
     for key, limit in _LIMITS.items():
@@ -57,9 +70,16 @@ def notes_body(notes: Mapping[str, Any], *, derive: bool = False) -> dict[str, A
     if (
         not isinstance(expected, dict)
         or len(expected) > 20
-        or any(value not in ("up", "down", "flat") for value in expected.values())
+        or not all(_expected(value) for value in expected.values())
     ):
         raise MantleError("Invalid expected metric directions")
+    decision = data.get("decision", {"do": "keep"})
+    if (
+        not isinstance(decision, dict)
+        or set(decision) - {"do", "why"}
+        or decision.get("do") not in ("keep", "drop", "retest", "combine")
+    ):
+        raise MantleError("Invalid decision: do is keep, drop, retest or combine")
     refs = data.get("decided_from", [])
     if not isinstance(refs, list) or len(refs) > 10:
         raise MantleError("Invalid record sources")

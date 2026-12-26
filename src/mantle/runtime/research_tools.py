@@ -26,6 +26,7 @@ from mantle.substrate.research_findings_protocol import (
     FindingStatus,
 )
 from mantle.substrate.research_protocol import BRIEF, IDEA_SLUG, VARIANT_SLUG, IdeaStatus
+from mantle.substrate.research_records_protocol import DECISIONS
 
 from .research_policy import (
     CITE,
@@ -157,15 +158,28 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
         "Suggest a new text for a variant: read it with research.read first, then give its id and "
         "version and only the fields that change. change_summary says what differs from its "
         "parent in one line; result_summary gives the main numbers of its runs in a sentence or "
-        "two. Refer to longer analysis with [[F-01]].",
+        "two. analysis goes through what was expected, one by one, as research.read lists it: what "
+        "came true, what did not and why, which classes or groups moved, what the probes say, and "
+        "what speaks against the idea. A gain within the spread of seeds is not established. "
+        "decision says what follows: keep, drop, retest (more seeds or a missing control) or "
+        "combine. Refer to longer analysis with [[F-01]].",
         _object(
-            optional=("title", "change_summary", "result_summary", "status"),
+            optional=(
+                "title",
+                "change_summary",
+                "result_summary",
+                "status",
+                "analysis",
+                "decision",
+            ),
             variant_id=_ID,
             version=_VERSION,
             title=_text(120),
             change_summary=_text(BRIEF["change_summary"]),
             result_summary=_text(BRIEF["result_summary"]),
             status=_enum("idea", "ready", "done", "abandoned"),
+            analysis=_text(BRIEF["analysis"]),
+            decision=_object(do=_enum(*DECISIONS), why=_text(300)),
         ),
     ),
     "research.variant.derive": (
@@ -300,7 +314,14 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
 
 _CHANGES = {
     "research.idea.update": {"title", "origin", "conclusion", "status", "tags"},
-    "research.variant.update": {"title", "change_summary", "result_summary", "status"},
+    "research.variant.update": {
+        "title",
+        "change_summary",
+        "result_summary",
+        "status",
+        "analysis",
+        "decision",
+    },
     "research.finding.update": {"status", "kind", "title", "body"},
 }
 """What an update may change; it has to change something."""

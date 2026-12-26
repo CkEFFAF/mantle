@@ -41,6 +41,7 @@ from mantle.substrate.research_records_protocol import (
 
 from .archive import Archive
 from .boards import Boards
+from .expectations import full, judge, verdict
 from .noise import STEPS, same_step, usual_steps
 
 DEFAULT_SPEC: dict[str, Any] = {
@@ -496,7 +497,12 @@ class Records:
         idea = await self.archive.store.get_idea(ctx, variant.idea_id)
         current = await self.store.get(ctx, idea.scope_id, "variant", variant.id)
         self._check_write(current, expected, create_only)
-        merged = {**(dict(current.notes) if current else {}), **notes}
+        before = dict(current.notes) if current else {}
+        merged = {**before, **notes}
+        if "expect" in notes and notes["expect"] != before.get("expect"):
+            # Written with the results in view it is no prediction. It counts, and says so.
+            if self.boards is not None and await self.boards.runs.for_variant(ctx, variant.id):
+                merged["expect_late"] = True
         await self._check_notes(ctx, idea.scope_id, merged)
         if current is None:
             saved = await self.store.save(
@@ -1067,7 +1073,7 @@ def analyse(
     held, how its runs ended. Written analysis from people or bots sits next to it (notes.analysis)."""
     lines: list[str] = []
     expect = notes.get("expect") or {}
-    hits = misses = 0
+    judged: list[dict[str, Any]] = []
     for m in metrics:
         entry = deltas.get(m["key"], {}).get("parent")
         label = m.get("label") or m["key"].split("/")[-1]
@@ -1076,21 +1082,13 @@ def analyse(
             lines.append(
                 f"{label}：相比 {parent_slug} {entry['label']}（{'+' if entry['delta'] >= 0 else ''}{entry['delta']:.4g}，{rel:+.1f}%{_where(entry)}）"
             )
-            want = expect.get(m["key"])
-            if want:
-                got = (
-                    "flat" if entry["code"] == "flat" else ("up" if entry["level"] > 0 else "down")
-                )
-                if got == want:
-                    hits += 1
-                else:
-                    misses += 1
+            if want := expect.get(m["key"]):
+                # The bounds need the value itself; ``Story`` judges them.
+                way = {"key": m["key"], "dir": full(m["key"], want).get("dir")}
+                judged.append(judge(way, None, entry))
     if ended:
         lines.append("运行：" + "、".join(f"{k} {n} 次" for k, n in sorted(ended.items())))
-    verdict = None
-    if hits or misses:
-        verdict = "符合预期" if not misses else "不符合预期" if not hits else "部分符合预期"
-    return {"lines": lines, "verdict": verdict}
+    return {"lines": lines, "verdict": verdict([j for j in judged if j["dir"]])}
 
 
 def _best(

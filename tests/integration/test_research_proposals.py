@@ -44,7 +44,13 @@ def _tools() -> dict[str, JsonObject]:
     return {
         "research.idea.create": {"slug": "tail-new", "title": "Extend tail metrics"},
         "research.idea.update": {"idea_id": str(IDEA), "version": 1, "origin": "## 现象"},
-        "research.variant.update": {"variant_id": str(VARIANT), "version": 1, "title": "Base"},
+        "research.variant.update": {
+            "variant_id": str(VARIANT),
+            "version": 1,
+            "title": "Base",
+            "analysis": "站立涨，左右没动",
+            "decision": {"do": "retest", "why": "单种子"},
+        },
         "research.variant.derive": {
             "idea_id": str(IDEA),
             "parent_id": str(VARIANT),

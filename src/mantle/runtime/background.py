@@ -71,10 +71,16 @@ GRACE_S = 60
 ANALYSE = (
     "这次停下来是为了分析。先用 research.read run:运行号 读曲线和事件，和父变体、基线比同一轮和各自最好的一轮；"
     "判断是过拟合、没收敛还是方向不对，说明依据是哪几个指标、哪几轮。把结论写进这个变体的结果"
-    "（research.variant.update），值得留下的登记为发现，再给用户两三句结论和下一步建议。"
+    "（research.variant.update 的 result_summary、analysis 和 decision），值得留下的登记为发现，再给用户两三句结论和下一步建议。"
     "新的训练等用户同意再开。"
 )
 """What a bot does with a run that was stopped to be looked at (0024 §3)."""
+COMPARE = (
+    "其中有实验：用 research.read 读它的变体，逐条对照开跑前写的预期，看专项检测说明创新是否真的起作用，"
+    "再用 research.variant.update 写 analysis（符合、不符、看不出各是什么原因，哪些类涨跌，反面证据）"
+    "和 decision。「还缺」里列出的一并补上，补不了的说明原因。"
+)
+"""What is owed after an experiment has run (0025 §5)."""
 LIMITED = "今天自动接着做的次数或预算已用完，没有叫醒 Bot。回复一句就能让它接着做。"
 _OUTCOME = {
     "done": "成功",
@@ -213,6 +219,8 @@ def wake_text(
     if any(row.analysing for row in wake.over):
         lines.append(ANALYSE)
         return "\n".join(lines)
+    if any(row.variant_id is not None and row.status == "done" for row in wake.over):
+        lines.append(COMPARE)
     stopped = any(row.stopped_by == "user" for row in wake.over)
     lines.append(
         f"用 {DEVICE_JOB} 看日志，接着做原来的事。"

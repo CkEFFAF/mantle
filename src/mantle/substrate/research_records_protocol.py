@@ -8,6 +8,7 @@ Most parameters and metrics are shared across variants; only a few differ. So:
 """
 
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, Protocol
@@ -18,6 +19,7 @@ from mantle.core.tenancy import TenantContext
 
 from .research_protocol import InvalidResearch, check_scope
 
+TIERS = ("main", "target", "locate", "guard")
 type Subject = Literal["project", "idea", "variant"]
 SPEC_KEYS = frozenset(
     {"metrics", "primary", "baselines", "figures", "params", "remove", "eval_set"}
@@ -85,6 +87,11 @@ def check_spec(spec: JsonObject) -> None:
             "best_val",
         ):
             raise InvalidExpRecord("metrics")
+        if "tier" in m and m["tier"] not in TIERS:
+            raise InvalidExpRecord("tier")
+        _bounds(m, "metrics")
+        if not isinstance(m.get("why", ""), str) or len(m.get("why", "")) > 200:
+            raise InvalidExpRecord("metrics")
     for key in ("baselines", "params", "remove"):
         value: Any = spec.get(key, [])
         if (
@@ -107,13 +114,51 @@ def check_spec(spec: JsonObject) -> None:
 
 
 NOTE_LIMITS = {"rationale": 2000, "hypothesis": 1000, "analysis": 4000}
-EXPECT = ("up", "down", "flat")
+EXPECT = ("up", "down", "flat", "hold")
+"""Better, worse, unchanged, not worse. Better follows the goal of the metric (0025)."""
+DECISIONS = ("keep", "drop", "retest", "combine")
+
+
+def check_expect(expect: Any) -> None:
+    """``{metric: "up"}`` or ``{metric: {dir, role, min, max, against, why}}``."""
+    if not isinstance(expect, dict) or len(expect) > 20:
+        raise InvalidExpRecord("expect")
+    for key, said in expect.items():
+        if not 0 < len(key) <= 160:
+            raise InvalidExpRecord("expect")
+        if not isinstance(said, dict):
+            if said not in EXPECT:
+                raise InvalidExpRecord("expect")
+            continue
+        if (
+            set(said) - {"dir", "role", "min", "max", "against", "why"}
+            or not set(said) & {"dir", "min", "max"}
+            or said.get("dir", "up") not in EXPECT
+            or said.get("role", "main") not in TIERS
+            or any(
+                not isinstance(said.get(k, ""), str) or len(said.get(k, "")) > limit
+                for k, limit in (("against", 16), ("why", 200))
+            )
+        ):
+            raise InvalidExpRecord("expect")
+        _bounds(said, "expect")
+
+
+def _bounds(said: JsonObject, field: str) -> None:
+    for key in ("min", "max"):
+        value = said.get(key)
+        if key in said and (
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not math.isfinite(value)
+        ):
+            raise InvalidExpRecord(field)
 
 
 def check_notes(notes: JsonObject) -> None:
     if len(json.dumps(notes, ensure_ascii=False).encode()) > 16384:
         raise InvalidExpRecord("notes")
-    if set(notes) - {"rationale", "hypothesis", "analysis", "decided_from", "expect"}:
+    if set(notes) - {*NOTE_LIMITS, "decided_from", "expect", "expect_late", "decision"}:
         raise InvalidExpRecord("notes")
     for key, limit in NOTE_LIMITS.items():
         value = notes.get(key, "")
@@ -130,13 +175,18 @@ def check_notes(notes: JsonObject) -> None:
             or not isinstance(ref.get("id") or ref.get("key"), str)
         ):
             raise InvalidExpRecord("decided_from")
-    expect: Any = notes.get("expect", {})
-    if (
-        not isinstance(expect, dict)
-        or len(expect) > 20
-        or any(v not in EXPECT for v in expect.values())
-    ):
+    check_expect(notes.get("expect", {}))
+    if not isinstance(notes.get("expect_late", False), bool):
         raise InvalidExpRecord("expect")
+    decision: Any = notes.get("decision", {"do": "keep"})
+    if (
+        not isinstance(decision, dict)
+        or set(decision) - {"do", "why"}
+        or decision.get("do") not in DECISIONS
+        or not isinstance(decision.get("why", ""), str)
+        or len(decision.get("why", "")) > 300
+    ):
+        raise InvalidExpRecord("decision")
 
 
 class ExpRecordStore(Protocol):

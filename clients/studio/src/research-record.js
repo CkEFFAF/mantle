@@ -72,12 +72,15 @@ function recordOptions(options,selected) {
   return Object.entries(options).map(([value,label])=>`<option value="${esc(value)}"${selected===value?' selected':''}>${esc(label)}</option>`).join('');
 }
 function recordMemoFields(data,spec) {
-  const directions = {'':'未设',up:'上升',down:'下降',flat:'持平'};
+  const directions = {'':'未设',up:'变好',down:'变差',flat:'不变',hold:'不变差'};
+  const way = said => typeof said==='string'?said:said?.dir;
   const keys = new Set([...(spec?.metrics || []).map(m=>m.key),...Object.keys(data.expect || {})]);
   const expected = Array.from(keys,key=>`<label class="small">${esc(key)}
-    <select class="field" data-record-expect="${esc(key)}">${recordOptions(directions,data.expect?.[key])}</select></label>`).join('');
+    <select class="field" data-record-expect="${esc(key)}">${recordOptions(directions,way(data.expect?.[key]))}</select></label>`).join('');
   return recordNotes.map(([key,label,max])=>`<label>${label}
     <textarea name="${key}" class="field" maxlength="${max}" style="height:${key==='analysis'?96:64}px;padding:8px;resize:vertical">${esc(data[key] || '')}</textarea></label>`).join('') +
+    `<div class="wrap"><label>去留<select class="field" name="decide">${recordOptions({'':'还没定',keep:'保留',drop:'放弃',retest:'补实验再定',combine:'与别的合并'},data.decision?.do)}</select></label>
+    <label style="flex:1;min-width:140px">理由<input class="field" name="decideWhy" maxlength="300" value="${esc(data.decision?.why || '')}"></label></div>` +
     (expected?`<details><summary>预期指标方向</summary><div class="wrap">${expected}</div></details>`:'');
 }
 function recordMetricField(metric={}) {
@@ -85,6 +88,8 @@ function recordMetricField(metric={}) {
     <input class="field" style="flex:2;min-width:100px" aria-label="指标键" placeholder="指标键" maxlength="160" name="key" value="${esc(metric.key||'')}" required>
     <input class="field" style="flex:1;min-width:72px" aria-label="显示名称" placeholder="显示名称" name="label" value="${esc(metric.label||'')}">
     <select class="field" style="width:auto" aria-label="优化方向" name="goal">${recordOptions({max:'越大越好',min:'越小越好'},metric.goal)}</select>
+    <select class="field" style="width:auto" aria-label="优先级" name="tier">${recordOptions({'':'未分级',main:'主指标',target:'目标',locate:'定位',guard:'底线'},metric.tier)}</select>
+    <input class="field num" style="width:84px" type="number" step="any" aria-label="至少" placeholder="至少" name="min" value="${metric.min ?? ''}">
     <select class="field" style="width:auto" aria-label="取值方式" name="pick">${recordOptions({latest:'最近一次',best_val:'验证集最佳'},metric.pick)}</select>
     <button type="button" class="btn sm2" data-drop-metric>移除</button></div>`;
 }
@@ -106,10 +111,20 @@ function recordCollect(form,draft) {
     for (const [key] of recordNotes) {
       if ((data[key]??'')!==values.get(key)) patch[key] = values.get(key);
     }
-    const expect = Object.fromEntries([...form.querySelectorAll('[data-record-expect]')].filter(e=>e.value)
-      .map(e=>[e.dataset.recordExpect,e.value]));
-    if (Object.keys(expect).length!==Object.keys(data.expect||{}).length ||
-        Object.entries(expect).some(([key,value])=>value!==data.expect?.[key])) patch.expect = expect;
+    // Only the direction is edited here. Bounds, role and reason of an expectation stay with it.
+    const old = data.expect || {}, expect = {};
+    for (const e of form.querySelectorAll('[data-record-expect]')) {
+      const key = e.dataset.recordExpect, was = old[key];
+      if (typeof was==='object') {
+        const {dir,...rest} = was;
+        if (e.value) expect[key] = dir===e.value ? was : {...rest,dir:e.value};
+        else if ('min' in rest || 'max' in rest) expect[key] = dir ? rest : was;
+      } else if (e.value) expect[key] = e.value;
+    }
+    if (Object.keys(expect).length!==Object.keys(old).length ||
+        Object.entries(expect).some(([key,value])=>value!==old[key])) patch.expect = expect;
+    const choice = values.get('decide'), why = values.get('decideWhy').trim();
+    if (choice && (choice!==data.decision?.do || why!==(data.decision?.why || ''))) patch.decision = {do:choice,why};
   } else {
     for (const key of ['primary','eval_set']) {
       const value = values.get(key).trim();
@@ -128,6 +143,9 @@ function recordCollect(form,draft) {
         const value = field(name);
         if ((old?.[name]??defaultValue)!==value) next[name] = value;
       }
+      const tier = field('tier'), min = field('min');
+      if (tier) next.tier = tier; else delete next.tier;
+      if (min!=='' && Number.isFinite(+min)) next.min = +min; else delete next.min;
       return next;
     });
     if (JSON.stringify(metrics)!==JSON.stringify(prev)) patch.metrics = metrics;

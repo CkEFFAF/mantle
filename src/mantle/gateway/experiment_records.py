@@ -1,6 +1,8 @@
 """Write the record of an experiment a bot starts: idea, variant, sources, code and run (0023)."""
 
 import posixpath
+from dataclasses import replace
+from datetime import timedelta
 from uuid import UUID
 
 from mantle.core.permissions import ResearchAction
@@ -28,10 +30,22 @@ from mantle.substrate.research_protocol import (
     ResearchNotFound,
     Variant,
 )
+from mantle.substrate.research_records_protocol import (
+    ExpRecord,
+    ExpRecordConflict,
+    ExpRecordStore,
+    InvalidExpRecord,
+)
 from mantle.substrate.research_refs_protocol import Ref, RefEntry, ResearchRefs, parse_ref
 
 _NO_SOURCE = "no finding or document it comes from is on record; add one with research.finding.add"
 _NO_CODE = "the folder is not a git repository, so the code version is unknown"
+_EXPECT = (
+    "This variant is compared with another, so say in experiment.expect what should change before "
+    "it runs: the metric that decides (role main), what the idea aims at (target) and what must not "
+    "get worse (guard), each with dir or a bound and why"
+)
+_KEPT = "the variant already has an expectation from before its first run; that one is kept"
 _ENDS: dict[str, ExperimentStatus] = {"done": "finished", "lost": "crashed"}
 _DIRTY = "the code has uncommitted changes, so the commit alone does not reproduce this run"
 
@@ -46,8 +60,9 @@ class ExperimentRecords:
         clock: Clock,
         ids: IdSource,
         rules: Rules | None = None,
+        records: ExpRecordStore | None = None,
     ) -> None:
-        self.rules = rules
+        self.rules, self.records = rules, records
         self.archive, self.runs, self.experiments = archive, runs, experiments
         self.refs, self.clock, self.ids = refs, clock, ids
 
@@ -90,7 +105,7 @@ class ExperimentRecords:
         )
         if evaluate(call.bot, write, self.clock.now()).result == "deny":
             raise ToolError("The owner does not let this bot write experiment records")
-        idea, _, parent = await self._find(call.tenant, scope, plan)
+        idea, variant, parent = await self._find(call.tenant, scope, plan)
         if idea is None and not plan.idea_title:
             raise ToolError(
                 f"This project has no idea {plan.idea}. Give idea_title to open it, or use the "
@@ -102,6 +117,40 @@ class ExperimentRecords:
                 "the control in change"
             )
         await self._sources(call.tenant, scope, plan)
+        if self.records is None or plan.expect or not (plan.parent or variant):
+            return
+        if variant is not None:
+            if variant.parent_id is None:
+                return
+            known = await self.records.get(call.tenant, scope, "variant", variant.id)
+            if known is not None and known.notes.get("expect"):
+                return
+        raise ToolError(_EXPECT)
+
+    async def _expected(
+        self, ctx: TenantContext, scope: str, plan: Plan, variant_id: UUID, first: bool
+    ) -> str | None:
+        """Keep what was expected before the first run. Later it is not rewritten."""
+        if self.records is None or not plan.expect:
+            return None
+        known = await self.records.get(ctx, scope, "variant", variant_id)
+        notes = dict(known.notes) if known else {}
+        if notes.get("expect"):
+            return None if notes["expect"] == plan.expect else _KEPT
+        notes = {"hypothesis": plan.why, **notes, "expect": plan.expect}
+        if not first:
+            notes["expect_late"] = True
+        made = known or ExpRecord(scope, "variant", variant_id)
+        try:
+            await self.records.save(
+                ctx,
+                replace(made, notes=notes),
+                self.clock.now(),
+                expected=known.version if known else None,
+            )
+        except (ExpRecordConflict, InvalidExpRecord):
+            return "the expectation was not saved; add it with research.read and the record notes"
+        return None
 
     async def record(self, call: ToolContext, scope: str, plan: Plan, started: Started) -> Recorded:
         ctx, notes = call.tenant, list[str]()
@@ -140,6 +189,11 @@ class ExperimentRecords:
                 notes.append(_NO_CODE)
             elif code.dirty:
                 notes.append(_DIRTY)
+            # A command put on record later (device.job) had been running for a while.
+            fresh = self.clock.now() - started.at < timedelta(minutes=2)
+            first = fresh and not await self.runs.store.for_variant(ctx, variant.id)
+            if (said := await self._expected(ctx, scope, plan, variant.id, first)) is not None:
+                notes.append(said)
             run_id = await self._run(ctx, scope, plan, started, variant.id, by, why)
         return Recorded(run_id, variant.id, f"{idea.slug}/{variant.slug}", tuple(notes))
 

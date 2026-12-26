@@ -1020,6 +1020,9 @@ def init(
             run._rules = StopRules.load(run, stop_rules)
         elif run.events is not None:
             run.events.emit("exp.run.custom", {"name": "stop_rules_off"})
+        from ._core import send
+
+        send(run)
     _install_hooks()
     return run
 

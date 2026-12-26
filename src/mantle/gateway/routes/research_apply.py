@@ -158,6 +158,7 @@ async def apply_candidate(
     from .research_boards import boards as build_boards
     from .research_findings import findings as build_findings
     from .research_queue import queues as build_queues
+    from .research_records import records as build_records
     from .research_sync import reconcile_runs
 
     p: Any = row.proposal
@@ -191,9 +192,13 @@ async def apply_candidate(
             if "status" in p and variant.status in ("queued", "running"):
                 raise NotApplied("这个变体正在排队或运行，状态会随实验更新")
             fields = ("title", "change_summary", "result_summary", "status")
-            variant = await archive.update_variant(
-                ctx, replace(variant, **{k: p[k] for k in fields if k in p}), int(p["version"])
-            )
+            notes = {k: p[k] for k in ("analysis", "decision") if k in p}
+            if any(k in p for k in fields) or variant.version != int(p["version"]):
+                variant = await archive.update_variant(
+                    ctx, replace(variant, **{k: p[k] for k in fields if k in p}), int(p["version"])
+                )
+            if notes:
+                await (await build_records(request)).set_notes(ctx, variant.id, notes)
             return {"variant_id": str(variant.id), "version": variant.version}
         if row.tool == "research.variant.derive":
             archive = await build_archive(request)

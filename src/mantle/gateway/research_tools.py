@@ -16,6 +16,7 @@ from mantle.research.records import card_lines
 from mantle.research.reminders import Reminders
 from mantle.research.runs import Runs
 from mantle.research.same_baseline import same_baseline
+from mantle.research.story import Story
 from mantle.runtime.device_notes import find_device
 from mantle.runtime.protocol import DeviceBridge
 from mantle.runtime.research_policy import RESEARCH_WRITES, REVIEWED, offered_research_tools
@@ -47,6 +48,7 @@ from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_lookup_protocol import ResearchEntry
 from mantle.substrate.research_proposals import validate_proposal
 from mantle.substrate.research_protocol import InvalidResearch, ResearchNotFound
+from mantle.substrate.research_records import PostgresExpRecordStore
 from mantle.substrate.tasks_protocol import TaskStore
 
 from .research_reading import ResearchReading
@@ -154,7 +156,9 @@ def project_tools(
     texts = PostgresCitationStore(database)
     citations = Citations(texts, clock, ids)
     boards = build_boards(database, ids, clock)
-    reading = ResearchReading(boards, texts, PostgresEventStore(database))
+    reading = ResearchReading(
+        boards, texts, PostgresEventStore(database), Story(boards, PostgresExpRecordStore(database))
+    )
 
     runs = Runs(boards.runs, boards.archive.store, clock.now)
 

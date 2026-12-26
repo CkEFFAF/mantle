@@ -19,12 +19,15 @@ from mantle.gateway.routes import (
     research_auto,
     research_findings,
     research_queue,
+    research_records,
     research_rules,
 )
 from mantle.gateway.routes.research_apply import NotApplied, apply_candidate, draft_target
 from mantle.research.candidates import target_of
+from mantle.research.records import Records
 from mantle.substrate.library_fakes import FakeLibraryStore, FakeLibraryUnit
 from mantle.substrate.research_candidates_protocol import Candidate
+from mantle.substrate.research_records_fakes import InMemoryExpRecordStore
 from tests.unit.test_research_services import ME, SCOPE, Lab
 
 BOT, RUN = UUID(int=0xB07), UUID(int=0xF00)
@@ -90,7 +93,9 @@ async def test_idea_variant_and_queue_proposals_take_effect(lab: Lab) -> None:
     )
 
 
-async def test_suggested_texts_replace_only_what_was_read(lab: Lab) -> None:
+async def test_suggested_texts_replace_only_what_was_read(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
     idea = await lab.archive.create_idea(ME, SCOPE, "edge", "Edge", origin="一大块")
     first = await apply_candidate(
         None,  # type: ignore[arg-type]
@@ -121,6 +126,28 @@ async def test_suggested_texts_replace_only_what_was_read(lab: Lab) -> None:
     )
     saved = await lab.archive.store.get_variant(ME, variant.id)
     assert (saved.result_summary, saved.status, saved.title) == ("mR@50 24.1", "done", "Base")
+    # The analysis is kept with the record, and the texts stay as they are.
+    records = InMemoryExpRecordStore(lab.archive.store, {SCOPE})
+    service = Records(records, lab.archive, None, lab.clock.now)  # type: ignore[arg-type]
+
+    async def give(request: object) -> Records:
+        return service
+
+    monkeypatch.setattr(research_records, "records", give)
+    decision = {"do": "retest", "why": "只有一个种子"}
+    judged = _row(
+        "research.variant.update",
+        variant_id=str(variant.id),
+        version=saved.version,
+        analysis="接触只帮到了 standing on",
+        decision=decision,
+    )
+    await apply_candidate(None, ME, judged)  # type: ignore[arg-type]
+    record = await records.get(ME, SCOPE, "variant", variant.id)
+    assert record is not None and record.notes["decision"] == decision
+    assert await lab.archive.store.get_variant(ME, variant.id) == saved
+    with pytest.raises(NotApplied):
+        await apply_candidate(None, ME, replace(judged, proposal={**judged.proposal, "version": 1}))  # type: ignore[arg-type]
     busy = await lab.archive.store.save_variant(
         ME, replace(saved, status="queued"), lab.clock.now(), expected=saved.version
     )

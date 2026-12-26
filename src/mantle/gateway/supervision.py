@@ -119,6 +119,7 @@ from mantle.substrate.research_code import PostgresCodeCardStore
 from mantle.substrate.research_findings import PostgresFindingStore
 from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_queue import PostgresQueueStore
+from mantle.substrate.research_records import PostgresExpRecordStore
 from mantle.substrate.research_refs import PostgresResearchRefs
 from mantle.substrate.research_rules import PostgresRuleStore
 from mantle.substrate.research_rules_protocol import BotRead, RuleNotFound
@@ -364,6 +365,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 clock.now,
                 bot_store,
             ),
+            PostgresExpRecordStore(database),
         ),
         facts=partial(device_facts, PostgresDeviceRegistry(database, events)),
     )

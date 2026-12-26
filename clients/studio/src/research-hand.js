@@ -113,10 +113,10 @@
   /* what Bots suggest, next to the thing itself */
   let asks = { scope: '', at: 0, rows: [], wait: null };
   const TITLES = { 'research.idea.create': '新想法', 'research.idea.update': '修改想法', 'research.variant.derive': '新变体', 'research.variant.update': '修改变体', 'research.finding.add': '新发现', 'research.finding.update': '修改发现', 'research.claim.update': '更新核验', 'research.board.design': '看板', 'research.doc.draft': '新版本' };
-  const FIELD = { title: '标题', name: '名称', slug: '编号', origin: '最初想法', conclusion: '结论与下一步', tags: '标签', status: '状态', change_summary: '改动', result_summary: '结果', body: '描述', note: '说明', kind: '类型', definition: '图表', evidence: '依据' };
+  const FIELD = { title: '标题', name: '名称', slug: '编号', origin: '最初想法', conclusion: '结论与下一步', tags: '标签', status: '状态', change_summary: '改动', result_summary: '结果', analysis: '分析', decision: '去留决定', body: '描述', note: '说明', kind: '类型', definition: '图表', evidence: '依据' };
   const WORD = { idea: '想法', active: '推进中', concluded: '已结论', abandoned: '已放弃', ready: '已就绪', done: '已完成', open: '待解决', verified: '已验证', resolved: '已解决', rejected: '已驳回', consistent: '一致', partial: '部分一致', inconsistent: '不一致', unverified: '未验证', phenomenon: '现象', result: '结果', problem: '问题', conclusion: '结论' };
   const VIEW = { table: '表格', line: '曲线', bar: '柱状图', bars: '柱状图', scatter: '散点图', heatmap: '热力图', tile: '指标卡', text: '文字' };
-  const LONG = ['origin', 'conclusion', 'change_summary', 'result_summary', 'body', 'note'];
+  const LONG = ['origin', 'conclusion', 'change_summary', 'result_summary', 'analysis', 'body', 'note'];
   const nameOf = c => LIVE.bots?.find(b => b.id === c.bot_id)?.name || 'Bot';
   async function fetchAsks(fresh) {
     const scope = h.scope();
@@ -140,7 +140,7 @@
     const row = await API.get(`/v1/research/${{ idea: 'ideas', variant: 'variants', finding: 'findings', board: 'boards' }[kind]}/${id}`);
     return { ...row, stale: row.version !== p.version };
   }
-  const shown = (key, value) => key === 'tags' ? (value || []).join('、') : key === 'evidence' ? `${value.length} 个实验` : WORD[value] && ['status', 'kind'].includes(key) ? WORD[value] : String(value ?? '');
+  const shown = (key, value) => key === 'decision' ? value ? [{ keep: '保留', drop: '放弃', retest: '补实验再定', combine: '与别的合并' }[value.do], value.why].filter(Boolean).join('：') : '' : key === 'tags' ? (value || []).join('、') : key === 'evidence' ? `${value.length} 个实验` : WORD[value] && ['status', 'kind'].includes(key) ? WORD[value] : String(value ?? '');
   const widgets = def => `<ul>${(def?.widgets || []).map(x => `<li>${esc(x.title || x.metric || x.metric_prefix || '图表')} <small class="muted">${VIEW[x.view || x.type] || ''} ${esc((x.metrics || x.keys || []).slice(0, 6).join('、'))}</small></li>`).join('')}</ul>`;
   function fieldHtml(w, key) {
     const now = w.p[key], old = w.old?.[key];
