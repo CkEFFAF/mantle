@@ -1,6 +1,6 @@
 # 交接：剩余开发工作（2026-12-19）
 
-> **线上版本（2026-12-26 晚）** 迁移头 0122，镜像 `studio-0122-9099d895`（回退 `studio-0122-57ffacd4`），设备客户端仍为 0.4.5，`main` = `m8/research-panels`。内容见 [0024](../specs/0024-training-watch-and-comparison.md)：对比台、实验档案、基线改版、停止并分析、过拟合自动停。
+> **线上版本（2026-12-26 晚）** 迁移头 0122，镜像 `studio-0122-194dd9c0`（回退 `studio-0122-9099d895`），设备客户端仍为 0.4.5，分支 `m8/bot-speed`（含 `m8/research-panels`，尚未合并 main，**下次发布必须包含它**）。Bot 提速见 [0011 §4.8](../specs/0011-bot-model.md)。内容见 [0024](../specs/0024-training-watch-and-comparison.md)：对比台、实验档案、基线改版、停止并分析、过拟合自动停。
 >
 > **线上版本（2026-12-26）** 迁移头 0121，设备客户端 0.4.5，`main` = `m8/sdk-in-code`，镜像 `studio-0121-d52fe74d`（回退 `studio-0121-b472cedb`）。训练代码里用 SDK 登记指标和事件，见 0023 §5；GPT 的 `m8/fix-studio-memory-workflows` 已包含在内。
 >
