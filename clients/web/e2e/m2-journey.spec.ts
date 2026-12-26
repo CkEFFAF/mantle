@@ -13,18 +13,25 @@ const taskCard = (page: Page, title: string) => page.getByRole('article').filter
   has: page.getByRole('heading', { name: title, exact: true }),
 })
 
-async function newChat(page: Page, bot: string, title: string) {
+async function createBot(page: Page, bot: string) {
   await page.getByRole('link', { name: 'Create bot', exact: true }).click()
   await page.getByRole('combobox', { name: 'Role template', exact: true }).selectOption('general')
   await page.getByLabel('Name', { exact: true }).fill(bot)
   await page.getByRole('button', { name: 'Create', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Bot settings' })).toBeVisible()
+}
+
+async function newChat(page: Page, bot: string, title: string, participant?: string) {
+  await createBot(page, bot)
   await page.getByRole('button', { name: 'New conversation', exact: true }).last().click()
   const dialog = page.getByRole('dialog', { name: 'New conversation' })
   await dialog.getByLabel('Title (optional)').fill(title)
   await expect(dialog.getByRole('checkbox', { name: bot, exact: true })).toBeChecked()
+  if (participant) await dialog.getByRole('checkbox', { name: participant, exact: true }).check()
+  const lead = await dialog.getByRole('checkbox', { name: bot, exact: true }).inputValue()
   await dialog.getByRole('button', { name: 'Create', exact: true }).click()
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()
+  return lead
 }
 
 async function send(page: Page, text: string) {
@@ -61,7 +68,10 @@ test('journey 7 routes, queues and cancels tasks without blocking another bot, a
   await page.getByRole('button', { name: 'Test connection' }).click()
   await expect(page.getByText('Connection verified', { exact: false })).toBeVisible()
 
-  await newChat(page, 'Field Reviewer', 'Field review')
+  // A single bot treats new messages as steering while it works. A second participant
+  // lets the classifier distinguish new tasks from replies and ask for clarification.
+  await createBot(page, 'Review Observer')
+  const reviewer = await newChat(page, 'Field Reviewer', 'Field review', 'Review Observer')
   const chatPath = new URL(page.url()).pathname
   const chatId = chatPath.split('/').at(-1)
   if (!chatId) throw new Error('The new conversation has no ID')
@@ -84,6 +94,7 @@ test('journey 7 routes, queues and cancels tasks without blocking another bot, a
   const selectedTask = candidates.find((task) => task.title === tasks[1])
   expect(selectedTask).toBeDefined()
   expect(candidates).toHaveLength(3)
+  for (const task of candidates) expect(task.bot_id).toBe(reviewer)
   const fetched = await page.request.get(`/v1/conversations/${chatId}/messages`)
   expect(fetched.ok()).toBe(true)
   const messages = await fetched.json() as Schemas['MessageReply'][]

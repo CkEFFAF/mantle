@@ -104,7 +104,15 @@ async def test_a_drawing_goes_back_and_forth_until_it_is_right(
                 "key": "pair",
                 "title": next(titles),
                 "kind": "flow",
-                "spec": {"components": [{"type": "box"}], "steps": [{"caption": "1"}]},
+                "spec": {
+                    "story": {
+                        "idea": "Identify the first item",
+                        "example": "One box",
+                        "beats": [{"who": "Box", "does": "Appears", "change": "Box is visible"}],
+                    },
+                    "components": [{"type": "box"}],
+                    "steps": [{"caption": "1"}],
+                },
                 "explanation": {
                     "what": "why",
                     "steps": ["1"],
