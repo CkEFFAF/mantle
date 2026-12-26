@@ -245,9 +245,11 @@ async def test_a_variant_tells_what_was_expected_and_what_came_of_it() -> None:
 
 async def test_a_variant_without_a_run_has_a_story_too() -> None:
     told = Told()
-    base, _ = await told.pair()
+    base, mine = await told.pair()
     told.latest = {}
+    assert "expect" in (await Story(told.boards, told.records).of(ME, mine.id))["missing"]
     story = await Story(told.boards, told.records).of(ME, base.id)
+    assert "expect" not in story["missing"]  # A control is compared with nothing.
     assert story["run_id"] is None and story["expect"] == [] and story["probes"] == []
     assert "nothing was written before it ran" in "\n".join(story_text(story))
 
