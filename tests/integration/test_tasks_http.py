@@ -131,6 +131,14 @@ async def test_task_http_journey(
             assert (await owner.get(second_path)).json()["status"] == "queued"  # One slot only.
             listed = await owner.get("/v1/tasks", params={"bot": bot, "status": "queued"})
             assert [t["id"] for t in listed.json()] == [second["id"]]
+            params = {"bot": bot, "active_only": "true", "limit": "1"}
+            page = (await owner.get("/v1/tasks", params=params)).json()
+            assert [t["id"] for t in page] == [second["id"]]
+            params["cursor"] = f"{page[0]['created_at']}_{page[0]['id']}"
+            older = (await owner.get("/v1/tasks", params=params)).json()
+            assert [t["id"] for t in older] == [first["id"]]
+            assert (await stranger.get("/v1/tasks", params=params)).json() == []
+            assert (await owner.get("/v1/tasks?cursor=bad")).status_code == 422
             assert (await stranger.get(first_path)).status_code == 404
             assert (await stranger.get("/v1/tasks")).json() == []
             given = HandoffDocument(

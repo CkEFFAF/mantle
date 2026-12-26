@@ -281,6 +281,10 @@ async def list_tasks(
     status: TaskStatus | None = None,
     scope: Annotated[str | None, Query(max_length=1024)] = None,
     conversation: UUID | None = None,
+    active_only: bool = False,
+    cursor: Annotated[
+        str | None, Query(max_length=100, description="Last task's created_at and id joined by _")
+    ] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[TaskReply]:
     response.headers["Cache-Control"] = "no-store"
@@ -293,7 +297,26 @@ async def list_tasks(
             scope if scope is not None else root,
             include_descendants=scope is None,
         )
-    filters = TaskFilter(bot_id=bot, status=status, scope_id=scope, conversation_id=conversation)
+    after = None
+    if cursor is not None:
+        stamp, _, ident = cursor.partition("_")
+        try:
+            created = datetime.fromisoformat(stamp)
+            if created.tzinfo is None:
+                raise ValueError
+            after = (created, UUID(ident))
+        except ValueError:
+            raise MantleError(
+                ErrorCode.VALIDATION_FAILED, "Invalid task cursor", status_code=422
+            ) from None
+    filters = TaskFilter(
+        bot_id=bot,
+        status=status,
+        scope_id=scope,
+        conversation_id=conversation,
+        active_only=active_only,
+        cursor=after,
+    )
     return [
         _task(t)
         for t in await found.store.list_tasks(principal.tenant(), filters, limit=limit)

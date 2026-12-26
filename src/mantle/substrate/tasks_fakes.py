@@ -143,6 +143,7 @@ class InMemoryTaskStore:
             task
             for owner, task in self._tasks.values()
             if owner == ctx.user_id
+            and (filters.cursor is None or (task.created_at, task.id) < filters.cursor)
             and (filters.bot_id is None or task.bot_id == filters.bot_id)
             and (filters.status is None or task.status == filters.status)
             and (filters.scope_id is None or task.scope_id == filters.scope_id)

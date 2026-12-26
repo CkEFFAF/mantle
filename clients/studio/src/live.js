@@ -92,7 +92,7 @@ async function liveShell() {
   try { await API.session() } catch { return }
   const roster = workspaceRoster();
   const [me, tasks, spaces] = await Promise.all([
-    API.get('/v1/me').catch(() => null), API.get('/v1/tasks?limit=100').catch(() => []),
+    API.get('/v1/me').catch(() => null), activeTasks().catch(() => []),
     API.post('/v1/workspaces/bootstrap').catch(() => null),
   ]);
   LIVE.me = me;
@@ -120,8 +120,23 @@ async function liveShell() {
     liveRefs()},1000);   // after the first screen has settled
 }
 // What runs now, and with it how each bot looks: at work, waiting for you, or resting.
+const activeStatuses = ['running', 'queued', 'waiting', 'paused'];
+async function activeTasks() {
+  const tasks = [];
+  let cursor = '';
+  for (;;) {
+    const page = await API.get('/v1/tasks?active_only=true&limit=200' + cursor);
+    if (!page.length) break;
+    const last = page.at(-1), next = '&cursor=' + encodeURIComponent(last.created_at + '_' + last.id);
+    if (next === cursor) break; // A server on the previous release ignores the cursor.
+    tasks.push(...page);
+    if (page.length < 200) break;
+    cursor = next;
+  }
+  return tasks;
+}
 function taskRows(tasks) {
-  S.tasks = tasks.filter(t => ['running', 'queued', 'waiting', 'paused'].includes(t.status)).map(t => ({
+  S.tasks = tasks.filter(t => activeStatuses.includes(t.status)).map(t => ({
     id: t.id, conv: t.conversation_id, you: t.status === 'waiting' && ['user', 'approval'].includes(t.waiting_on), ask: t.status === 'waiting' && t.waiting_on === 'user',
     by: LIVE.keyOf[t.bot_id] || 'g', ws: spaceOfScope(t.scope_id), title: t.title,
     st: ({ running: '运行中', queued: '排队', waiting: { user: '等你回答', approval: '等你批准' }[t.waiting_on] || '等待', paused: '已暂停' })[t.status], why: t.status === 'waiting' && t.waiting_reason?.trim().split('\n')[0] || '', run: t.status === 'running', at: t.created_at, report: t.report, team: t.team,
@@ -135,7 +150,7 @@ function taskRows(tasks) {
   for (const key of Object.values(LIVE.keyOf)) if (BOT[key]) BOT[key].st = at[key] || '';
 }
 async function liveTasks() {
-  const rows = await API.get('/v1/tasks?limit=100').catch(() => null), look = () => JSON.stringify([S.tasks, Object.values(LIVE.keyOf).map(k => BOT[k]?.st)]), was = look();
+  const rows = await activeTasks().catch(() => null), look = () => JSON.stringify([S.tasks, Object.values(LIVE.keyOf).map(k => BOT[k]?.st)]), was = look();
   if (!Array.isArray(rows)) return;
   taskRows(rows);
   if (was === look()) return;
@@ -151,20 +166,29 @@ async function livePending() { return liveNoticesLoad() }
 
 // 会话消息：按需加载，发送后短时轮询直到 Bot 回复完成。
 function convId(ws, cid) { return LIVE.rooms[cid]?.id || (cid === 'g' ? LIVE.group[ws] : LIVE.direct[LIVE.idOf[cid]]) }
+const messageLoads = new Map(), historyLimits = new Map();
 async function loadMessages(ws, cid) {
   if (!LIVE.on || !WS[ws]?.convs.some(c => c.id === cid)) return;
   const id = convId(ws, cid), room = workspaceRoom(ws,cid);
   if (!id) { S.msgs[ws][cid] = S.msgs[ws][cid] || []; if (S.ws === ws) renderAsst(); return }
-  let [rows, extra] = await Promise.all([API.get('/v1/conversations/' + id + '/messages?limit=40').catch(() => null),
+  const token = {}, limit = historyLimits.get(id) || 40;
+  messageLoads.set(id, token);
+  let [rows, extra] = await Promise.all([API.get('/v1/conversations/' + id + '/messages?limit=' + limit).catch(() => null),
     actsView().then(v => v?.load(id))]);
+  if (messageLoads.get(id)!==token || !WS[ws]?.convs.some(c => c.id === cid) || workspaceRoom(ws,cid)!==room || id!==convId(ws,cid)) return;
+  if (rows && limit > 40) {
+    historyLimits.delete(id);
+    LIVE.older[id] = rows.slice(0,-40);
+    rows = rows.slice(-40);
+  }
   if (rows?.length && LIVE.older[id]) {
     // Newer messages push the first of the latest page out of it: they join the older ones, or there would be a hole.
     const last = LIVE.latest[id] || [];
     if (last.length) LIVE.older[id] = [...LIVE.older[id].filter(o => o.id < last[0].id), ...last.filter(o => o.id < rows[0].id)];
   }
   if (rows) LIVE.latest[id] = rows;
+  LIVE.loaded[ws + ':' + cid] = rows ? id : null;
   if (rows?.length && LIVE.older[id]) rows = [...LIVE.older[id].filter(o => o.id < rows[0].id), ...rows];
-  if (!WS[ws]?.convs.some(c => c.id === cid) || workspaceRoom(ws,cid)!==room || id!==convId(ws,cid)) return;
   const key = ws + ':' + cid, was = JSON.stringify(S.msgs[ws][cid]) + !!LIVE.failed[key];
   LIVE.failed[key] = !rows && !S.msgs[ws][cid];
   if (rows?.length && !LIVE.chat) void chatView().catch(() => {});
@@ -174,8 +198,9 @@ async function loadMessages(ws, cid) {
     : { by: LIVE.keyOf[m.author_id] || (m.author_name ? 'g' : WS[ws].convs[0].members[0] || cid), id: m.id, raw: m, name: m.author_name, of: m.author_of, t: hhmm(m.created_at), text: textOf(m) + (m.status === 'streaming' ? ' …' : '') };
   if (rows) S.msgs[ws][cid] = LIVE.acts && extra ? LIVE.acts.chatItems(rows, extra, show) : rows.map(show);
   // An unchanged poll must not redraw: it would drop the reader's selection and scroll position.
-  if (was === JSON.stringify(S.msgs[ws][cid]) + LIVE.failed[key]) return;
-  if (S.ws === ws && S.conv[ws] === cid) renderAsst();
+  if (S.ws !== ws || S.conv[ws] !== cid) return;
+  if (was !== JSON.stringify(S.msgs[ws][cid]) + LIVE.failed[key]) renderAsst();
+  if (rows) noticeKit?.seen();
 }
 function poll(ws, cid, until) {
   clearTimeout(LIVE.polling);
@@ -190,6 +215,8 @@ async function send(ws, cid, text, given, extra) {
   const extraRoom = LIVE.rooms[cid];
   if (!row || !WS[ws].convs.some(c=>c.id===cid)) throw changed();
   if (cid==='g' && !row.bot_ids.length) throw Object.assign(new Error(),{code:'no_bots'});
+  // Capture the original composer before any roster check or direct chat creation.
+  const { content=[], done, ...more } = given ? { content:given, ...extra } : LIVE.chat?.outgoing(id) || {};
   if (row.id && !extraRoom) {
     // Another browser may have changed this roster. Never reroute a draft automatically.
     const spaces = await API.get('/v1/workspaces');
@@ -208,9 +235,8 @@ async function send(ws, cid, text, given, extra) {
     id = LIVE.direct[bot] = conv.id;
   }
   if (room!==workspaceRoom(ws,cid) || id!==convId(ws,cid)) throw changed();
-  const { content=[], done, ...more } = given ? { content:given, ...extra } : LIVE.chat?.outgoing(id) || {};
   await API.post('/v1/conversations/' + id + '/messages', { content: [...(text ? [{ type:'text', text }] : []), ...content], ...more });
-  done?.();
+  done?.(id);
   if (room===workspaceRoom(ws,cid)) poll(ws,cid,Date.now()+90000);
 }
 
@@ -1224,6 +1250,17 @@ function syncDraftRoom() {
     input.value = roomDrafts.get(key) || '';
   }
   draftRoom = key;
+  // Revalidate expanded history on return. A collaborator may have redacted an earlier page.
+  const cid = S.conv[S.ws], id = convId(S.ws,cid);
+  LIVE.loaded[S.ws + ':' + cid] = null;
+  if (LIVE.older[id]?.length) {
+    historyLimits.set(id, Math.min(200, LIVE.older[id].length + 40));
+    messageLoads.delete(id);
+    delete LIVE.older[id];
+    delete LIVE.latest[id];
+    delete LIVE.oldest[id];
+    delete S.msgs[S.ws][cid];
+  }
 }
 /*@START_LEARNING@*/
 async function dutyReference(task) {

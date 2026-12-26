@@ -295,6 +295,7 @@ class TaskFilter:
     scope_id: str | None = None
     conversation_id: UUID | None = None
     active_only: bool = False
+    cursor: tuple[datetime, UUID] | None = None
 
 
 @dataclass(frozen=True, slots=True)

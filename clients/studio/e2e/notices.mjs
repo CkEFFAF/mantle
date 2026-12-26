@@ -28,7 +28,8 @@ const tasks=[about(301,'眼前的事',id(30),id(101),'眼前的结果',{scope_id
   about(304,'整理数据',id(32),id(104),'要用哪份数据？'),
   about(305,'抓取论文',null,null,null,{conversation_title:'已归档的对话'})]
 const approvals=[{id:id(500),bot_id:bots[0].id,task_id:id(210),op:'shell.exec',op_class:'shell',path:'/work',created_at:at,summary:'May 研究伙伴 run `python train.py --seed 1` in /work on gpu?'}]
-let failKit=true, denyRead=false
+let failKit=true, denyRead=false, failChat=false, failPending=false, failSend=false, rosterGate
+const posts=[]
 const reads=[], errors=[]
 const fixtures={'/v1/auth/session':{user_id:owner,csrf_token:'fixture'},'/v1/me':{username:'fixture'},'/v1/bots':bots,
   '/v1/daily/calendar':{events:[],marks:[]},'/v1/duties':{},'/v1/scopes':{items:[],next_cursor:null},
@@ -36,7 +37,7 @@ const fixtures={'/v1/auth/session':{user_id:owner,csrf_token:'fixture'},'/v1/me'
   '/v1/tasks':[{id:id(210),bot_id:bots[0].id,scope_id:prefix+'research',title:'读论文',status:'running'},
     {id:id(204),bot_id:bots[2].id,scope_id:prefix+'daily',title:'整理数据',status:'waiting',waiting_on:'user'}]}
 const origin='https://mantle.invalid'
-const files=new Map([['/','index.html'],...['boot.js','app.js','app.css','notices.js','desk.js','desk.css','chat-activity.js','marks.js','desk-windows.js','chat-asks.js','chat-markdown.js','group-chat.js','group-chat.css'].map(f=>['/studio/'+f,f])])
+const files=new Map([['/','index.html'],...['boot.js','app.js','app.css','notices.js','desk.js','desk.css','chat-activity.js','marks.js','desk-windows.js','chat-asks.js','chat-files.js','chat-own.js','chat-markdown.js','group-chat.js','group-chat.css'].map(f=>['/studio/'+f,f])])
 const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true})
 try {
   const context=await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:1500,height:920},colorScheme:process.env.DARK?'dark':'light'})
@@ -53,6 +54,17 @@ try {
     if (files.has(path)) return route.fulfill({body:readFileSync(new URL('../dist/'+files.get(path),import.meta.url)),
       headers:path==='/'?{'content-security-policy':"script-src 'self'"}:{},
       contentType:path==='/'?'text/html; charset=utf-8':path.endsWith('.css')?'text/css':'application/javascript'})
+    if (failPending && ['/v1/approvals','/v1/notifications'].includes(path)) return route.fulfill({status:503,json:{error:{code:'retry'}}})
+    if (path==='/v1/workspaces' && rosterGate) await rosterGate
+    if (path==='/v1/tasks') {
+      const latest=Array.from({length:201},(_,i)=>({id:id(3000-i),status:'done'}))
+      const queued=Array.from({length:201},(_,i)=>({id:id(2000-i),status:'queued',created_at:at,bot_id:bots[1].id,title:'排队中'}))
+      const all=[...latest,...queued,...fixtures[path]].filter(t=>url.searchParams.get('active_only')!=='true' || t.status!=='done')
+      const cursor=url.searchParams.get('cursor')
+      const start=cursor ? all.findIndex(t=>t.created_at+'_'+t.id===cursor)+1 : 0
+      if (cursor) assert.ok(start>0)
+      return route.fulfill({json:all.slice(start,start+Number(url.searchParams.get('limit')||50))})
+    }
     if (path==='/v1/approvals') return route.fulfill({json:approvals})
     if (path in fixtures) return route.fulfill({json:fixtures[path]})
     if (path==='/v1/notifications') return route.fulfill({json:{items:rows,next_cursor:null,unread_count:rows.length}})
@@ -63,7 +75,15 @@ try {
       return route.fulfill({status:204})
     }
     const chat=/^\/v1\/conversations\/([^/]+)\/messages$/.exec(path)
-    if (chat) return route.fulfill({json:chats[chat[1]]||[]})
+    if (chat) {
+      if (req.method()==='POST') {
+        posts.push([chat[1],req.postDataJSON()])
+        return failSend ? route.fulfill({status:503,json:{error:{code:'retry'}}}) : route.fulfill({json:{id:id(700)}})
+      }
+      if (failChat) return route.fulfill({status:503,json:{error:{code:'retry'}}})
+      const before=url.searchParams.get('before'), limit=Number(url.searchParams.get('limit')||50)
+      return route.fulfill({json:(chats[chat[1]]||[]).filter(m=>!before||m.id<before).slice(-limit)})
+    }
     return route.fulfill({json:[]})
   })
   const pulse=()=>page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
@@ -131,6 +151,91 @@ try {
   await row(303).waitFor({state:'detached'})
   assert.deepEqual(reads.at(-1),[id(303)])
   assert.equal(await list.locator('.needs .item').count(),3)
+  const top=page.locator('#top [data-win=pending] b'), badge=page.locator('#asst [data-t=pending] .badge')
+  assert.equal(await top.innerText(),await badge.innerText())
+  assert.equal(await top.innerText(),'4')
+
+  // A failed conversation cannot acknowledge the result. Only a successful retry can.
+  rows=[notice(301,'task.done','Task completed',bots[0],201)]
+  reads.length=0
+  failChat=true
+  const reload=()=>page.goto(origin+'/',{waitUntil:'networkidle'})
+  const tab=name=>page.locator('#asst [data-t='+name+']').click()
+  await reload()
+  await page.getByText('对话没有加载出来').waitFor()
+  assert.deepEqual(reads,[])
+  failChat=false
+  await page.locator('#abody [data-act=conv]').click()
+  await page.locator('#abody [data-m="'+id(101)+'"]').waitFor()
+  await page.waitForFunction(()=>document.querySelector('#top [data-win=pending] b')?.textContent==='1')
+  // Approvals remain even after the result is read.
+  assert.deepEqual(reads,[[id(301)]])
+
+  failPending=true
+  await reload()
+  await tab('pending')
+  assert.doesNotMatch(await list.innerText(),/没有需要你处理的事/)
+  failPending=false
+  await list.locator('[data-act=retryPending]').click()
+  await wants.waitFor()
+
+  // A collaborator retracts an earlier message while the reader is in another group.
+  const custom=id(35)
+  fixtures['/v1/conversations']=[{id:custom,kind:'group',scope_id:spaces[0].hub_id,title:'读书群',bot_ids:spaces[0].bot_ids,people:1}]
+  chats[id(30)]=Array.from({length:50},(_,i)=>({...say(100+i,null,'History '+i,null),author_name:'合作者',author_id:id(1500)}))
+  await reload()
+  await page.locator('#abody [data-chat=older]').click()
+  const earlier=page.locator('#abody [data-m="'+id(103)+'"]')
+  await earlier.waitFor()
+  Object.assign(chats[id(30)][3],{status:'redacted',content:[]})
+  const select=key=>page.locator('#side [data-act=conv][data-id="'+key+'"]').first().click()
+  const other=()=>select('r'+custom.replaceAll('-',''))
+  await other()
+  await select('g')
+  await page.locator('#abody .cvgone').waitFor()
+  assert.equal(await earlier.count(),0)
+
+  // Capture the original files before awaiting the roster. A failed send keeps them for retry.
+  const input=page.locator('#ask'), send=()=>page.locator('#composer .send').click()
+  const file=name=>page.locator('#askExtras').getByText(name+'.txt',{exact:true})
+  async function attach(name) {
+    const chooser=page.waitForEvent('filechooser')
+    await page.locator('#composer [data-icon=clip]').click()
+    await (await chooser).setFiles({name:name+'.txt',mimeType:'text/plain',buffer:Buffer.from(name)})
+    await file(name).waitFor()
+    await input.fill(name)
+  }
+  const switchTo=key=>page.locator('#side .ws[data-ws='+key+']').click()
+  await switchTo('daily')
+  await attach('daily')
+  await switchTo('research')
+  await attach('research')
+  let release
+  rosterGate=new Promise(resolve=>release=resolve)
+  const checking=page.waitForRequest(req=>new URL(req.url()).pathname==='/v1/workspaces')
+  await send()
+  await checking
+  await switchTo('daily')
+  await file('daily').waitFor()
+  const sent=page.waitForResponse(r=>r.request().method()==='POST' && r.url().endsWith('/messages'))
+  release()
+  await sent
+  const payload=name=>({content:[{type:'text',text:name},{type:'code',language:name+'.txt',text:name}]})
+  assert.deepEqual(posts,[[id(30),payload('research')]])
+  assert.equal(await input.inputValue(),'daily')
+  await file('daily').waitFor()
+  await switchTo('research')
+  await file('research').waitFor({state:'detached'})
+  await other()
+  await attach('private')
+  failSend=true
+  await send()
+  await page.getByText('消息未发送，请检查工作面后重试').waitFor()
+  await file('private').waitFor()
+  failSend=false
+  await send()
+  await file('private').waitFor({state:'detached'})
+  assert.deepEqual(posts.slice(1),Array(2).fill([custom,payload('private')]))
   assert.deepEqual(errors,[])
   console.log('notices ok')
 } finally { await browser.close() }

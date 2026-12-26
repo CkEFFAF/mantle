@@ -88,7 +88,8 @@ _LIST = f"""
       AND ($3::text IS NULL OR scope_id = $3)
       AND ($4::uuid IS NULL OR conversation_id = $4)
       AND (NOT $5 OR status IN ('queued', 'running', 'waiting', 'paused'))
-    ORDER BY created_at DESC, id DESC LIMIT $6
+      AND ($6::timestamptz IS NULL OR (created_at, id) < ($6, $7::uuid))
+    ORDER BY created_at DESC, id DESC LIMIT $8
 """
 _UPDATE = f"""
     UPDATE public.tasks SET title = $3, description = $4, priority = $5, progress = $6,
@@ -384,6 +385,8 @@ class PostgresTaskStore:
                 filters.scope_id,
                 filters.conversation_id,
                 filters.active_only,
+                filters.cursor[0] if filters.cursor else None,
+                filters.cursor[1] if filters.cursor else None,
                 max(1, min(limit, 200)),
             )
         return [_task(row) for row in rows]

@@ -277,7 +277,7 @@ function renderAsst(){
     body=`${LIVE.on?'':`<div class="ctx">助手能看到<span>${CTX[S.ws]}<button aria-label="不再共享这项内容" data-act="toast" data-msg="已停止共享当前内容">×</button></span></div>`}
       <div class="abody scroll" id="abody"></div>`;
   } else if(S.atab==='pending'){
-    body=`<div class="abody scroll">${S.pending.length?LIVE.pendHtml(S.pending):pendBlank()}</div>`;
+    body=`<div class="abody scroll">${LIVE.pendHtml(S.pending)||pendBlank()}</div>`;
   } else {
     body=`<div class="abody scroll">${LIVE.taskItems?.()||''}${LIVE.on?taskLanes():''}</div>`;
   }
