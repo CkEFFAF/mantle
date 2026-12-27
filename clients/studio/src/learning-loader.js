@@ -53,8 +53,8 @@ async function activateLearning() {
 }
 
 const refreshDailyBeforeLearning = liveDaily;
-liveDaily = async function () {
-  await refreshDailyBeforeLearning();
+liveDaily = async function (draw = render) {
+  await refreshDailyBeforeLearning(draw);
   if (LIVE.spaces && learningRuntime && hasVisibleLearning()) {
     await refreshLearning(learningRuntime).catch(() => {});
   }

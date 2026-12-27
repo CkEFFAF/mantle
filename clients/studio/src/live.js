@@ -116,6 +116,7 @@ async function liveShell() {
   loadMessages(S.ws, S.conv[S.ws]);
   void chatWatch();
   setTimeout(()=>{void sideTools().catch(()=>{}); void deskView().catch(()=>{});
+    import('/studio/keep-place.js?v=__PLACES_TAG__').then(m=>{places=m.mountPlaces(document.getElementById('main'))}).catch(()=>{});
     import('/studio/marks.js?v=__MARKS_TAG__').then(m=>m.mountMarks({LIVE,WS,BOT,API,P,ic,esc,av})).catch(()=>{});
     liveRefs()},1000);   // after the first screen has settled
 }
@@ -310,7 +311,7 @@ function monthRange() {
   const d = pd(S.life.day); const first = new Date(d.getFullYear(), d.getMonth(), 1); const last = new Date(d.getFullYear(), d.getMonth() + 1, 0);
   return [ymd(new Date(first.getTime() - 7 * 864e5)), ymd(new Date(last.getTime() + 7 * 864e5))];
 }
-async function liveDaily() {
+async function liveDaily(draw = render) {
   const [from, to] = monthRange();
   const q = 'from=' + from + '&to=' + to + '&tz=' + encodeURIComponent(DAILY.tz);
   const [cal, todos, goals] = await Promise.all([
@@ -322,7 +323,7 @@ async function liveDaily() {
   const colls = await API.get('/v1/daily/collections').catch(() => null);
   VAULT.list = colls || [];
   DAILY.real = DAILY.real || cal.events.length + todos.length + goals.length + cal.marks.length + INBOX.length + VAULT.list.length > 0;
-  if (!DAILY.real) { render(); return }
+  if (!DAILY.real) { draw(); return }
   DAILY.events = new Map(cal.events.map(e => [e.id, e])); DAILY.todos = new Map(todos.map(t => [t.id, t])); DAILY.goals = new Map(goals.map(g => [g.id, g]));
   EVTS.length = 0;
   for (const e of cal.events) {
@@ -343,7 +344,7 @@ async function liveDaily() {
   for (const k of Object.keys(MARKS)) delete MARKS[k];
   for (const m of cal.marks) MARKS[m.day] = [m.labels[0], MARK_COLOR[m.labels[0]] || '--accent'];
   await liveVault();
-  render();
+  draw();
 }
 /* D-02. Keep the panel and sidebar count scoped to this visit to 个人日常. */
 let inboxSpace, inboxController, inboxError, inboxVisit = 0;
@@ -362,7 +363,7 @@ async function startInbox(space) {
     if (!current()) return;
     inboxController = mount({ API, uid, current, esc, ic, toast, DAILY, INBOX, VAULT, inputFor, readForm,
       bots: LIVE.bots.filter(b => space.bot_ids.includes(b.id)), keys: LIVE.keyOf,
-      repaint() { renderSide(); renderMain() },
+      repaint(quiet) { if (quiet) return renderQuiet(); renderSide(); renderMain() },
       changed() { DAILY.real = true; void liveDaily() },
     });
     await inboxController.refresh();
@@ -478,8 +479,8 @@ renderTop = function () {
 liveDaily();
 setInterval(() => {
   if (document.visibilityState !== 'visible') return;
-  void inboxController?.refresh();
-  if (DAILY.on) liveDaily();
+  void inboxController?.refresh(true);
+  if (DAILY.on) liveDaily(renderQuiet);
 }, 60000);
 
 /* ---------- 真实数据层 · 第 4 期：集合（0055）----------
@@ -853,7 +854,7 @@ async function liveRoutines() {
   if (!ROUT.some(r => r.id === S.life.rt)) S.life.rt = ROUT[0].id;
 }
 const _liveDailyRoutines = liveDaily;
-liveDaily = async function () { await _liveDailyRoutines(); if (DAILY.on) { await liveRoutines(); render() } };
+liveDaily = async function (draw = render) { await _liveDailyRoutines(draw); if (DAILY.on) { await liveRoutines(); draw() } };
 async function stepped(work) {
   try { return await work() } catch (x) {
     if (x.code !== 'step_up_required') throw x;
@@ -1022,9 +1023,9 @@ document.addEventListener('click', e => {
 /* 目标（DS-2）：风险是算出来的；拆待办 / 排时间 / 起草检查交给日程助手，建议回到收件箱 */
 DAILY.checkins = [];
 const _liveDailyGoals = liveDaily;
-liveDaily = async function () {
-  await _liveDailyGoals();
-  if (DAILY.on && DAILY.real) { DAILY.checkins = await API.get('/v1/daily/checkins?limit=4').catch(() => []) || []; render() }
+liveDaily = async function (draw = render) {
+  await _liveDailyGoals(draw);
+  if (DAILY.on && DAILY.real) { DAILY.checkins = await API.get('/v1/daily/checkins?limit=4').catch(() => []) || []; draw() }
 };
 function mondayOf(day) { const d = pd(day); const back = (d.getDay() + 6) % 7; return ymd(new Date(d.getTime() - back * 864e5)) }
 const _goalAdviceProto = goalAdvice;

@@ -3249,19 +3249,23 @@ function grpHtml(g){
       <div class="gtools"><button class="iconbtn sm" data-act="addMenu" data-g="${g.id}" aria-label="在这个分组添加面板" aria-expanded="${S.addMenu===g.id}">${ic('plus',15)}</button>
       <button class="iconbtn sm" data-act="fsOn" data-pid="${g.act||''}" aria-label="全屏当前标签" title="全屏当前标签（Esc 还原）">${ic('expand',15)}</button>
       <button class="iconbtn sm" data-act="maxG" data-g="${g.id}" aria-label="${S.maxG===g.id?'还原分组':'最大化分组'}" title="${S.maxG===g.id?'还原分组':'在中间区域最大化这个分组'}">${ic(S.maxG===g.id?'min':'square',15)}</button></div>${menu}</div>
-    <div class="gbody scroll">${g.act?(S.fs===g.act?`<div class="fsph">「${PN[g.act][0]}」正在全屏 · <button class="link" data-act="fsOff">还原</button></div>`:panelHtml(g.act)):emptyGroup(g)}</div></section>`;
+    <div class="gbody scroll"${g.act&&S.fs!==g.act?` data-panel="${g.act}"`:''}>${g.act?(S.fs===g.act?`<div class="fsph">「${PN[g.act][0]}」正在全屏 · <button class="link" data-act="fsOff">还原</button></div>`:panelHtml(g.act)):emptyGroup(g)}</div></section>`;
 }
-function renderMain(){
-  const m=document.getElementById('main'); const root=S.lay[S.ws];
+function mainHtml(){
+  const root=S.lay[S.ws];
   for(const g of grps(root)) for(const p of g.tabs) PN[p]??=['面板','file'];
-  const keep={}; m.querySelectorAll('.grp').forEach(g=>{const b=g.querySelector('.gbody');if(b)keep[g.dataset.g]=b.scrollTop});
   const mg=S.maxG&&findNode(root,S.maxG);
-  m.innerHTML=`<div class="lay">${mg?grpHtml(mg.node):rnode(root)}<div class="drop" id="drop" hidden></div></div>${fsHtml()}`;
-  m.querySelectorAll('.grp').forEach(g=>{const v=keep[g.dataset.g];if(v)g.querySelector('.gbody').scrollTop=v});
+  return `<div class="lay">${mg?grpHtml(mg.node):rnode(root)}<div class="drop" id="drop" hidden></div></div>${fsHtml()}`;
+}
+let drawnMain='',places=null;
+function renderMain(){
+  const m=document.getElementById('main'),box=()=>m.querySelectorAll('.gbody[data-panel]'),at=places?places.take():[...box()].map(b=>[b.dataset.panel,b.scrollTop]);
+  m.innerHTML=drawnMain=mainHtml();
   const menu=m.querySelector('.addmenu');
   if(menu){const btn=m.querySelector(`[data-act="addMenu"][data-g="${S.addMenu}"]`).getBoundingClientRect();
     placeAddMenu(menu,m.querySelector(`[data-act="addMenu"][data-g="${S.addMenu}"]`));}
   desk?.panels();
+  if(places)places.put(at);else for(const b of box())b.scrollTop=at.find(x=>x[0]===b.dataset.panel)?.[1]||0;
 }
 
 document.addEventListener('click',e=>{
@@ -3316,7 +3320,7 @@ P.splitR='<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18"/>'
 P.splitD='<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18"/>';
 function fsHtml(){const p=S.fs;if(!p||!PN[p])return '';
   return `<div class="fsov" role="dialog" aria-label="全屏：${PN[p][0]}">${p==='paper'?'':`<div class="fshead"><b>${ic(PN[p][1],15)}${PN[p][0]}</b><span class="small muted">全屏</span><button class="btn" data-act="fsOff">${ic('shrink',14)}还原 <kbd>Esc</kbd></button></div>`}
-    <div class="gbody scroll">${panelHtml(p)}</div></div>`}
+    <div class="gbody scroll" data-panel="${p}">${panelHtml(p)}</div></div>`}
 function openTabMenu(pid,gid,x,y){document.getElementById('tabmenu')?.remove();
   const g=findNode(S.lay[S.ws],gid)?.node;if(!g)return;const one=g.tabs.length<2,pinned=S.pinTabs.includes(pid),idx=g.tabs.indexOf(pid);
   const it=(op,icon,l,dis,k)=>`<button role="menuitem" data-act="ctxDo" data-op="${op}" data-pid="${pid}" data-g="${gid}" ${dis?'disabled':''}>${ic(icon,15)}<span>${l}</span>${k?`<kbd>${k}</kbd>`:''}</button>`;
@@ -3354,6 +3358,8 @@ document.addEventListener('keydown',e=>{
   if(S.fs){S.fs=null;render()}});
 
 function render(){renderTop();renderSide();renderMain();renderAsst();renderXm()}
+// 定时刷新用：中间区域没有变化就不重建，不打断阅读、选中的文字和正在填的内容。
+function renderQuiet(){if(mainHtml()!==drawnMain)return render();renderTop();renderSide()}
 let toastTimer=null;
 // 确认小窗（ask.js）在第一次要问时加载，弹在刚点的地方旁边；加载不到时退回浏览器自带的。
 let uiAt=null,uiPass=0;addEventListener('pointerdown',e=>{uiAt=[e.clientX,e.clientY]},true);

@@ -51,12 +51,13 @@ function phDraw(){
   phPage.innerHTML=html; phPage.dataset.page=S.ph; phPage.scrollTop=same?at:0;
 }
 const phShows=()=>S.ph==='learn'||S.ph==='panel';
-const _phTop=renderTop,_phSide=renderSide,_phMain=renderMain,_phAsst=renderAsst,_phOpen=openPanel;
+const _phTop=renderTop,_phHtml=mainHtml,_phSide=renderSide,_phMain=renderMain,_phAsst=renderAsst,_phOpen=openPanel;
 renderTop=function(){ if(!PHONE.matches) return _phTop(); phSettle(); phTop(); phDraw(); desk?.windows.all() };
 renderSide=function(){ if(!PHONE.matches) return _phSide(); const was=S.side; S.side=true; try{_phSide()}finally{S.side=was} phSettle() };
+mainHtml=function(){ if(!PHONE.matches||S.maxG===phGroup()?.id) return _phHtml(); const was=S.maxG; S.maxG=phGroup().id; try{return _phHtml()}finally{S.maxG=was} };
 renderMain=function(){
   if(!PHONE.matches) return _phMain();
-  if(!phShows()){document.getElementById('main').innerHTML='';return}
+  if(!phShows()){document.getElementById('main').innerHTML=drawnMain='';return}
   const was=S.maxG; S.maxG=phGroup().id; try{_phMain()}finally{S.maxG=was}
   phTop();
 };
