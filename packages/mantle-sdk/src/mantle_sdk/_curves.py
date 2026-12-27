@@ -39,7 +39,9 @@ def _run(client: Client, ref: str) -> tuple[str, list[dict[str, Any]]]:
 
 
 def _wanted(name: str, patterns: list[str]) -> bool:
-    return any(name == metric_key(p) or fnmatchcase(name, p.replace("@", "_")) for p in patterns)
+    """``mR@50`` is stored as ``mR_50`` by the SDK, and some scripts write ``mR_at_50``."""
+    said = [p.replace("@", at) for p in patterns for at in ("_", "_at_")]
+    return any(name == metric_key(p) or fnmatchcase(name, p) for p in said)
 
 
 def show(

@@ -11,7 +11,7 @@ import pytest
 OLD, NEW, OTHER, VARIANT = (str(UUID(int=n)) for n in (1, 2, 3, 9))
 LOGGED = {
     NEW: {"val/mR_50": {10: 60.5, 20: 61.25}, "train/loss": {10: 1.0}},
-    OTHER: {"val/mR_50": {20: 59.0, 30: 62.0}},
+    OTHER: {"val/mR_at_50": {20: 59.0, 30: 62.0}},
     OLD: {},
 }
 
@@ -44,7 +44,7 @@ def _client(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_runs_side_by_side(capsys) -> None:
     assert cli.main(["run", "metrics", "a/b", OTHER, "--key", "val/mR@50"]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        f"step\ta/b:val/mR_50\t{OTHER}:val/mR_50",
+        f"step\ta/b:val/mR_50\t{OTHER}:val/mR_at_50",
         "10\t60.5\t",
         "20\t61.25\t59",
         "30\t\t62",
