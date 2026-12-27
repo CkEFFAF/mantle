@@ -118,6 +118,8 @@ async def project(candidate_db: Database) -> AsyncIterator[Project]:
             databases=SimpleNamespace(get=AsyncMock(return_value=db)),
             research_clock=clock,
             research_ids=ids,
+            device_clock=clock,
+            device_ids=ids,
         )
     )
     adopt = build_adopt(app, db, clock)  # type: ignore[arg-type]
