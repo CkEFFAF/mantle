@@ -23,7 +23,7 @@ function rqRead(q, reply, submitted = false) {
       !item.variant_id || item.scope_id !== q.scope || seen.has(item.id)) throw new Error('item');
     seen.add(item.id);
     return { id: item.id, variant: item.variant_id, state: item.state, run: item.run_id,
-      gpus: item.resources?.gpus, wait: item.wait_seconds, remaining: item.remaining_seconds,
+      need: item.resources || {}, wait: item.wait_seconds, remaining: item.remaining_seconds,
       why: item.waiting, outcome: item.outcome, code: item.exit_code, device: item.device_id };
   };
   const running = reply.running.map(pick), recent = reply.recent.map(pick);
@@ -170,8 +170,6 @@ function liveQueuePanel() {
   for (const row of q.queued) count.set(row.variant, (count.get(row.variant) || 0) + 1);
   const label = row => esc(rqName(row) + (count.get(row.variant) > 1 ? ' · ' + row.id.slice(0,8) : ''));
   const title = row => `<span class="qt"><b>${label(row)}</b><span class="small muted">${esc(liveResearchVariant(row.variant)?.title || '')}</span></span>`;
-  const gpu = (row, wait) => !rqNatural(row.gpus) ? '' : !row.gpus ? 'CPU' :
-    wait ? '等 ' + row.gpus + ' 张空卡' : row.gpus + ' 张 GPU';
   const runRow = row => {
     if (row.state === 'running' && row.run && !row.requested && liveResearchVariant(row.variant)) {
       row.requested = true;
@@ -181,7 +179,7 @@ function liveQueuePanel() {
     const remaining = rqNatural(row.remaining) ? '预计剩余 ' + rqDuration(row.remaining) : '';
     return `<div class="qrow" role="listitem"><button class="qmain" data-rq="open" data-variant="${esc(row.variant)}">
       <span class="qring" aria-hidden="true" style="--p:${row.total ? 100 * row.epoch / row.total : 0}"></span>
-      ${title(row)}<span class="qw"><span>${[gpu(row,false),epochs].filter(Boolean).join(' · ')}</span>
+      ${title(row)}<span class="qw"><span>${[rqMore?.need(row),epochs].filter(Boolean).join(' · ')}</span>
       <span class="small muted">${remaining}</span></span></button>
       <span class="qact" title="设备暂不支持暂停并保存检查点"><button disabled class="iconbtn sm" aria-label="暂停暂不可用">${ic('pause',14)}</button></span></div>`;
   };
@@ -192,10 +190,10 @@ function liveQueuePanel() {
     return `<div class="qrow qdrag${moved?' moved':''}" draggable="${!lock}" data-qv="${esc(row.id)}" role="listitem">
       <span class="qgrip" aria-hidden="true">${ic('grip',14)}</span>
       <button class="qmain" data-rq="open" data-variant="${esc(row.variant)}"><span class="qpos num">${i+1}</span>${title(row)}
-      <span class="qw"><span>${!changed && rqMore?.why(row) || gpu(row,true)}</span><span class="small muted">${moved?`<b class="qmv">${moved>0?'↑':'↓'}${Math.abs(moved)}</b>` : wait}</span></span></button>
+      <span class="qw"><span>${rqMore?.why(row,changed) || ''}</span><span class="small muted">${moved?`<b class="qmv">${moved>0?'↑':'↓'}${Math.abs(moved)}</b>` : wait || rqMore?.need(row) || ''}</span></span></button>
       <span class="qact qkeep"><button class="iconbtn sm" data-rq="up" aria-label="上移 ${label(row)}" ${lock||!i?'disabled':''}>${ic('up2',14)}</button>
       <button class="iconbtn sm" data-rq="down" aria-label="下移 ${label(row)}" ${lock||i===q.draft.length-1?'disabled':''}>${ic('chevD',14)}</button>
-      <button class="iconbtn sm" data-rq="cancel" aria-label="取消 ${label(row)}" ${lock||changed?'disabled':''}>${ic('x',14)}</button></span></div>`;
+      ${rqMore?.tool(label(row), lock||changed) || ''}<button class="iconbtn sm" data-rq="cancel" aria-label="取消 ${label(row)}" ${lock||changed?'disabled':''}>${ic('x',14)}</button></span></div>`;
   };
   const ended = { done: '已完成', failed_to_start: '启动失败', cancelled: '已取消' };
   const recent = q.recent.map(row => rqMore ? rqMore.past(row, label(row), q.saving||changed) :
@@ -229,7 +227,7 @@ function liveQueueBind() {
     if (q.saving) return;
     if (act === 'refresh') return void liveQueueLoad(q.scope);
     if (act === 'commit') return void rqSubmit(q);
-    if (act === 'cancel' || act === 'again') return void rqMore?.act(q, act, b);
+    if (['cancel','again','need'].includes(act)) return void rqMore?.act(q, act, b);
     if (act === 'reset') { q.draft = q.queued.slice(); q.previous = null }
     else if (act === 'restore' && q.previous) rqRestore(q);
     else if (act === 'up' || act === 'down') {

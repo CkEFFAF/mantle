@@ -38,7 +38,7 @@ const bridge = `
     },
     async req(method,path,body) {
       fixture.writes.push({method,path,body});
-      if (method !== 'PUT') return {};
+      if (method !== 'PUT') { if (fixture.fail) throw {status:fixture.fail}; return {}; }
       if (fixture.conflict) {
         fixture.data = fixture.snapshot(3,['a','d','c']);
         fixture.conflict = false;
@@ -57,7 +57,7 @@ const bridge = `
   fixture.load();
 `
 const js = read('../src/app.js').replace('/*@LIVE@*/', () => read('../src/research-kept.js') + read('../src/research-queue.js')
-  .replace("import('/studio/queue-parts.js?v=__QUEUE_TAG__')", () => '(async () => { ' + read('../src/queue-parts.js').replace('export function', 'function') + ' return { mountQueue } })()') + bridge)
+  .replace("import('/studio/queue-parts.js?v=__QUEUE_TAG__')", () => '(async () => { ' + read('../src/queue-parts.js').replace('export function', 'function').replace("import('/studio/desk-windows.js?v=__WINDOWS_TAG__')", () => '(async () => { ' + read('../src/desk-windows.js').replaceAll('export function', 'function') + ' return { movable } })()') + ' return { mountQueue } })()') + bridge)
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless:true })
 try {
   const page = await browser.newPage({offline:true, serviceWorkers:'block', viewport:{width:1400,height:900}})
@@ -67,6 +67,7 @@ try {
   await page.route('**/*', route => route.abort())
   await page.setContent(shell)
   await page.addStyleTag({content:read('../src/app.css')})
+  await page.addStyleTag({content:read('../src/desk.css')})
   await page.addScriptTag({content:js})
   const panel = page.locator('[data-live-queue]')
   const rows = panel.locator('[data-qv]')
@@ -108,6 +109,44 @@ try {
   await page.evaluate(() => { fixture.no = true })
   await action('cancel').first().click()
   assert.equal((await writes()).length, 3)
+  await page.evaluate(() => { fixture.writes = []; fixture.data = fixture.snapshot(1,['a','b','c']) })
+  await load()
+
+  // Each run says how it uses a machine, and a person can change that in a window of its own.
+  await page.evaluate(() => {
+    fixture.data.devices = [{device_id:'gpu-box',online:true,gpus:2,free:0}]
+    const [a,b,c] = fixture.data.queued
+    Object.assign(a, { waiting:'no_memory', wait_seconds:null, resources:{mode:'shared',gpus:1,gpu_mem_gb:6,ram_gb:14} })
+    Object.assign(b, { waiting:'no_host', wait_seconds:null, resources:{mode:'cpu',gpus:0,cpus:8} })
+    Object.assign(c, { waiting:'no_card', wait_seconds:null, resources:{gpus:1,min_mem_gb:12,device_id:'gpu-box'} })
+  })
+  await load()
+  for (const words of [/显存不够，在等/, /共用 6 GB · 内存 14 GB/, /CPU 或内存不够，在等/, /只用 CPU · 8 线程/, /等 1 张空卡/, /独占 1 张卡/]) assert.match(await panel.innerText(), words)
+  await action('need').nth(2).click()
+  const need = page.getByRole('dialog', {name:/资源/})
+  const seen = () => need.locator('label:visible input').evaluateAll(list => list.map(i => i.name))
+  assert.deepEqual(await seen(), ['gpus','min_mem_gb','cpus','ram_gb'])
+  await need.getByRole('button', {name:'共用一张卡'}).click()
+  assert.deepEqual(await seen(), ['gpu_mem_gb','max_per_card','gpus','cpus','ram_gb'])
+  await need.getByRole('button', {name:'保存'}).click()
+  assert.match(await need.getByRole('alert').innerText(), /每张卡要多少显存/)
+  assert.equal((await writes()).length, 0)
+  await need.locator('[name=gpu_mem_gb]').fill('6.5')
+  await need.locator('[name=max_per_card]').fill('3')
+  await need.locator('[name=ram_gb]').fill('14')
+  await page.evaluate(() => {fixture.fail=422})
+  await need.getByRole('button', {name:'保存'}).click()
+  await need.getByText('填的数不合适', {exact:false}).waitFor()
+  await page.evaluate(() => {fixture.fail=0})
+  if (process.env.SHOT) await page.screenshot({path:process.env.SHOT})
+  await load()
+  await need.getByRole('button', {name:'保存'}).click()
+  await need.waitFor({state:'detached'})
+  assert.deepEqual(JSON.parse(JSON.stringify((await writes()).at(-1))), {method:'PATCH', path:'/v1/research/queue/items/c',
+    body:{mode:'shared', device_id:'gpu-box', gpu_mem_gb:6.5, max_per_card:3, gpus:1, cpus:null, ram_gb:14}})
+  await action('need').first().click()
+  await page.keyboard.press('Escape')
+  assert.equal(await need.count(), 0)
   await page.evaluate(() => { fixture.writes = []; fixture.data = fixture.snapshot(1,['a','b','c']) })
   await load()
 

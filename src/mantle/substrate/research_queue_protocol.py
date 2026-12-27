@@ -16,6 +16,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 type ItemState = Literal["queued", "dispatching", "running", "done", "cancelled", "failed_to_start"]
+type Mode = Literal["exclusive", "shared", "cpu"]
 ENV_KEY = re.compile(r"(MANTLE_[A-Z0-9_]{1,40}|HP_[A-Z0-9_]{1,40})")
 LIVE = ("queued", "dispatching", "running")
 
@@ -90,6 +91,61 @@ class GpuStatus:
     """Consecutive samples that looked idle (no process or < 1 GB and < 5 %)."""
 
 
+MODES: tuple[Mode, ...] = ("exclusive", "shared", "cpu")
+PER_CARD = 2
+_AMOUNTS = {"min_mem_gb": 1024, "gpu_mem_gb": 1024, "cpus": 1024, "ram_gb": 16384}
+_RESOURCES = {
+    *_AMOUNTS,
+    "mode",
+    "gpus",
+    "max_per_card",
+    "device_id",
+    "estimated_seconds",
+    "code",
+}
+
+
+def mode_of(item: QueueItem) -> Mode:
+    """How an item uses a device. Items from before the modes take whole cards, or none."""
+    mode = item.resources.get("mode")
+    if mode == "shared":
+        return "shared"
+    return "cpu" if mode == "cpu" or item.resources.get("gpus", 1) == 0 else "exclusive"
+
+
+def needs(item: QueueItem, what: str) -> float:
+    """A stated amount (``gpu_mem_gb``, ``cpus``, ``ram_gb``, ``min_mem_gb``), 0 when not stated."""
+    value = item.resources.get(what)
+    return float(value) if isinstance(value, int | float) else 0.0
+
+
+def per_card(item: QueueItem) -> int:
+    value = item.resources.get("max_per_card")
+    return value if isinstance(value, int) else PER_CARD
+
+
+def _check_needs(resources: JsonObject) -> None:
+    gpus, mode = resources.get("gpus", 1), resources.get("mode", "exclusive")
+    if type(gpus) is not int or not 0 <= gpus <= 16:
+        raise InvalidQueue("resources")
+    for key, most in _AMOUNTS.items():
+        value = resources.get(key, 0)
+        if type(value) not in (int, float) or not 0 <= value <= most:  # type: ignore[operator]
+            raise InvalidQueue("resources" if key == "min_mem_gb" else key)
+    if mode not in MODES or (mode == "shared" and gpus == 0) or (mode == "cpu" and gpus):
+        raise InvalidQueue("mode")
+    if mode == "exclusive" and "mode" in resources and gpus == 0:
+        raise InvalidQueue("mode")
+    # Without the amount nobody can tell whether it still fits beside the others.
+    if (mode == "shared") != bool(resources.get("gpu_mem_gb")):
+        raise InvalidQueue("gpu_mem_gb")
+    share = resources.get("max_per_card", PER_CARD)
+    if type(share) is not int or not 1 <= share <= 16:
+        raise InvalidQueue("max_per_card")
+    if "max_per_card" in resources and mode != "shared":
+        raise InvalidQueue("max_per_card")
+
+
 def check_item(item: QueueItem) -> None:
     if not item.command.strip() or len(item.command) > 4000 or "\x00" in item.command:
         raise InvalidQueue("command")
@@ -100,21 +156,13 @@ def check_item(item: QueueItem) -> None:
         for k, v in item.env.items()
     ):
         raise InvalidQueue("env")
-    gpus = item.resources.get("gpus", 1)
-    mem = item.resources.get("min_mem_gb", 0)
-    if (
-        not isinstance(gpus, int)
-        or not 0 <= gpus <= 16
-        or not isinstance(mem, int | float)
-        or not 0 <= mem <= 1024
-    ):
-        raise InvalidQueue("resources")
+    _check_needs(item.resources)
     estimate = item.resources.get("estimated_seconds")
     if "estimated_seconds" in item.resources and (
         type(estimate) is not int or not 1 <= estimate <= 2**31 - 1
     ):
         raise InvalidQueue("estimated_seconds")
-    if set(item.resources) - {"gpus", "min_mem_gb", "device_id", "estimated_seconds", "code"}:
+    if set(item.resources) - _RESOURCES:
         raise InvalidQueue("resources")
     code = item.resources.get("code")
     if "code" in item.resources and (

@@ -5,7 +5,7 @@ The queue worker on the user's own device uses a token with ``experiments.write`
 samples, claim work and confirm start and end.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Any, NoReturn
 from uuid import UUID
 
@@ -17,6 +17,7 @@ from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.tenancy import TenantContext
+from mantle.research.placement import Host
 from mantle.research.queue import LOST, Outcome, Place, Queues, Waiting, outcome
 from mantle.research.runs import Runs
 from mantle.substrate.events import PostgresEventLog
@@ -33,6 +34,7 @@ from mantle.substrate.research_queue_protocol import (
     GpuStatus,
     InvalidQueue,
     ItemState,
+    Mode,
     Queue,
     QueueChanged,
     QueueItem,
@@ -122,8 +124,17 @@ class SubmitBody(_Body):
     variant_id: UUID
     command: str = Field(min_length=1, max_length=4000)
     workdir: str = Field(min_length=1, max_length=1024)
-    gpus: int = Field(default=1, ge=0, le=16)
+    mode: Mode | None = None
+    """``exclusive`` (whole idle cards), ``shared`` (part of a card) or ``cpu`` (no card)."""
+    gpus: int | None = Field(default=None, ge=0, le=16)
+    """One card unless given; none in ``cpu`` mode."""
     min_mem_gb: float = Field(default=0, ge=0, le=1024)
+    gpu_mem_gb: float | None = Field(default=None, gt=0, le=1024)
+    """GPU memory it needs on each card; ``shared`` must give it."""
+    max_per_card: int | None = Field(default=None, ge=1, le=16)
+    """``shared``: how many may sit on one card (2 unless given)."""
+    cpus: float | None = Field(default=None, gt=0, le=1024)
+    ram_gb: float | None = Field(default=None, gt=0, le=16384)
     estimated_seconds: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
     device_id: UUID | None = None
     env: dict[str, str] = Field(default_factory=dict, max_length=32)
@@ -131,6 +142,20 @@ class SubmitBody(_Body):
     code: CodeSpec | None = None
     """Run this commit of a registered repository; ``workdir`` is then relative to its root."""
     """The chat and bot to report back to when the run ends (m32 §4.18)."""
+
+
+class NeedsBody(_Body):
+    """Only the fields given change; ``null`` takes a value away."""
+
+    mode: Mode | None = None
+    gpus: int | None = Field(default=None, ge=0, le=16)
+    min_mem_gb: float | None = Field(default=None, ge=0, le=1024)
+    gpu_mem_gb: float | None = Field(default=None, gt=0, le=1024)
+    max_per_card: int | None = Field(default=None, ge=1, le=16)
+    cpus: float | None = Field(default=None, gt=0, le=1024)
+    ram_gb: float | None = Field(default=None, gt=0, le=16384)
+    estimated_seconds: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
+    device_id: UUID | None = None
 
 
 class OrderBody(_Body):
@@ -200,6 +225,50 @@ class FinishedBody(_Body):
     run_id: UUID | None = None
 
 
+_LATELY = timedelta(minutes=2)
+
+
+async def read_hosts(request: Request, ctx: TenantContext, devices: set[UUID]) -> dict[UUID, Host]:
+    """CPU threads and memory: the size from the device's inventory, what is free from a reading.
+
+    A device that keeps this part of its inventory to itself is left out.
+    """
+    from ..device_loads import way
+    from .device_overview import load_reader
+    from .devices import registry
+
+    store, reader = await registry(request), load_reader(request)
+    links = getattr(request.app.state, "device_links", None)
+    found: dict[UUID, Host] = {}
+    for device_id in devices:
+        row = await store.get(ctx, device_id)
+        if row is None or "processor_memory" in (row.excluded or ()):
+            continue
+        part = (row.inventory or {}).get("processor_memory")
+        size: dict[str, Any] = part if isinstance(part, dict) else {}
+        threads, ram = size.get("threads"), size.get("ram_bytes")
+        free = None
+        if reader is not None and links is not None:
+            features = links.online(ctx.user_id, device_id)
+            if way(features, row) == "status":
+                reading = await reader.read(ctx.user_id, device_id, wait_s=2)
+                load, at = (reading.load, reading.taken) if reading else (None, None)
+                if (
+                    load is not None
+                    and at is not None
+                    and request.app.state.device_clock.now() - at <= _LATELY
+                    and load.mem_total_bytes is not None
+                    and load.mem_used_bytes is not None
+                ):
+                    free = (load.mem_total_bytes - load.mem_used_bytes) / 2**30
+        found[device_id] = Host(
+            threads if isinstance(threads, int) else None,
+            ram / 2**30 if isinstance(ram, int) else None,
+            free,
+        )
+    return found
+
+
 async def queues(request: Request) -> Queues:
     database = await identity_database(request)
     clock: Clock = request.app.state.research_clock
@@ -219,7 +288,18 @@ async def queues(request: Request) -> Queues:
         except (ResearchNotFound, ResearchConflict):
             return
 
-    return Queues(queue_store, archive, ids, clock.now, runs=runs.store, variant_changed=changed)
+    async def hosts(ctx: TenantContext, devices: set[UUID]) -> dict[UUID, Host]:
+        return await read_hosts(request, ctx, devices)
+
+    return Queues(
+        queue_store,
+        archive,
+        ids,
+        clock.now,
+        runs=runs.store,
+        variant_changed=changed,
+        hosts=hosts,
+    )
 
 
 Service = Annotated[Queues, Depends(queues)]
@@ -358,7 +438,10 @@ async def submit(
     await authorize_research_project(
         request, principal, GrantOperation.EXPERIMENTS_WRITE, body.scope
     )
-    resources: dict[str, Any] = {"gpus": body.gpus, "min_mem_gb": body.min_mem_gb}
+    gpus = body.gpus if body.gpus is not None else 0 if body.mode == "cpu" else 1
+    resources: dict[str, Any] = {"gpus": gpus, "min_mem_gb": body.min_mem_gb}
+    given = body.model_dump(include={"mode", "gpu_mem_gb", "max_per_card", "cpus", "ram_gb"})
+    resources |= {key: value for key, value in given.items() if value is not None}
     if body.estimated_seconds is not None:
         resources["estimated_seconds"] = body.estimated_seconds
     if body.device_id is not None:
@@ -423,6 +506,16 @@ async def cancel(item_id: UUID, principal: SdkWriter, service: Service) -> Respo
     except _HANDLED as error:
         _fail(error)
     return Response(status_code=204)
+
+
+@router.patch("/queue/items/{item_id}", openapi_extra=_WRITE, responses=_ERRORS)
+async def edit(item_id: UUID, body: NeedsBody, principal: SdkWriter, service: Service) -> ItemReply:
+    """Change what a waiting item needs. It keeps its place in the queue."""
+    changes = body.model_dump(mode="json", exclude_unset=True)
+    try:
+        return _item(await service.edit(principal.tenant(), item_id, changes))
+    except _HANDLED as error:
+        _fail(error)
 
 
 @router.post("/queue/items/{item_id}/requeue", openapi_extra=_WRITE, responses=_ERRORS)

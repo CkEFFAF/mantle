@@ -1211,16 +1211,26 @@ class Client:
         cmd: str,
         workdir: str,
         *,
-        gpus: int = 1,
+        gpus: int | None = None,
         min_mem_gb: float = 0,
         estimated_seconds: int | None = None,
         device_id: str | None = None,
+        mode: str | None = None,
+        gpu_mem_gb: float | None = None,
+        max_per_card: int | None = None,
+        cpus: float | None = None,
+        ram_gb: float | None = None,
         env: Mapping[str, str] | None = None,
         scope: str | None = None,
         reply_to: tuple[str, str] | None = None,
         code: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         """``variant`` is ``idea/variant``.
+
+        ``mode`` says how the run uses a device: ``exclusive`` (default) takes ``gpus`` idle cards;
+        ``shared`` takes part of a card, needs ``gpu_mem_gb`` on each and allows ``max_per_card``
+        runs on one (2 unless given); ``cpu`` takes no card. ``cpus`` (threads) and ``ram_gb`` hold
+        for every mode: the run waits until the device has that much left.
 
         ``reply_to`` is ``(conversation_id, bot_id)``: when the run ends its result is posted to
         that chat and the bot continues. A local agent in a research chat has them in
@@ -1232,6 +1242,14 @@ class Client:
         if reply_to is None:
             chat, bot = os.environ.get("MANTLE_CONVERSATION_ID"), os.environ.get("MANTLE_BOT_ID")
             reply_to = (chat, bot) if chat and bot else None
+        needs = {
+            "gpus": gpus,
+            "mode": mode,
+            "gpu_mem_gb": gpu_mem_gb,
+            "max_per_card": max_per_card,
+            "cpus": cpus,
+            "ram_gb": ram_gb,
+        }
         variant_id = self.resolve(variant, scope=scope)["variant_id"]
         if not variant_id:
             raise VariantNotFound(f"{variant!r} names an idea, not a variant")
@@ -1243,8 +1261,8 @@ class Client:
                 "variant_id": variant_id,
                 "command": cmd,
                 "workdir": workdir,
-                "gpus": gpus,
                 "min_mem_gb": min_mem_gb,
+                **{key: value for key, value in needs.items() if value is not None},
                 **(
                     {"estimated_seconds": estimated_seconds}
                     if estimated_seconds is not None
@@ -1265,6 +1283,14 @@ class Client:
                 **({"code": {"repo": code[0], "commit": code[1]}} if code else {}),
             },
         )
+
+    def queue_edit(self, item_id: str, **needs: Any) -> dict[str, Any]:
+        """Change what a waiting item needs; it keeps its place.
+
+        ``mode``, ``gpus``, ``min_mem_gb``, ``gpu_mem_gb``, ``max_per_card``, ``cpus``, ``ram_gb``,
+        ``estimated_seconds`` and ``device_id`` as in ``queue_submit``. ``None`` takes a value away.
+        """
+        return self._object("PATCH", f"/v1/research/queue/items/{quote(item_id)}", needs)
 
     def queue_cancel(self, item_id: str) -> None:
         self.call("DELETE", f"/v1/research/queue/items/{quote(item_id)}")

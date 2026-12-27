@@ -1,6 +1,6 @@
 """Research commands (m32 §7): ``python -m mantle_sdk <group> <action> …``.
 
-    queue submit|list|eta|cancel|order|settings|signals|worker
+    queue submit|edit|list|eta|cancel|order|settings|signals|worker
     test-eval request|status|record
     idea list|show|create      variant show|derive|resolve
     finding list|add|status    claim list|add|check
@@ -166,6 +166,39 @@ def _record_parser(parser: argparse.ArgumentParser) -> None:
     discuss.add_argument("--question-file", type=Path, required=True, help="UTF-8 question file")
 
 
+def _needs(parser: argparse.ArgumentParser) -> None:
+    """What a queue item needs, the same for a new one and a waiting one."""
+    add = parser.add_argument
+    add(
+        "--mode",
+        choices=("exclusive", "shared", "cpu"),
+        help="exclusive: whole idle cards (default); shared: part of a card; cpu: no card",
+    )
+    add("--gpus", type=int, help="number of cards (1 unless given)")
+    add("--gpu-mem-gb", type=float, help="shared: GPU memory it needs on each card")
+    add("--per-card", type=int, help="shared: how many may run on one card (2 unless given)")
+    add("--min-mem-gb", type=float, help="only cards with at least this much memory in total")
+    add("--cpus", type=float, help="CPU threads it needs")
+    add("--ram-gb", type=float, help="memory it needs")
+    add("--estimated-seconds", type=int, help="estimated duration for later items in the queue")
+    add("--device")
+
+
+def _given(args: argparse.Namespace) -> dict[str, Any]:
+    needs = {
+        "mode": args.mode,
+        "gpus": args.gpus,
+        "gpu_mem_gb": args.gpu_mem_gb,
+        "max_per_card": args.per_card,
+        "min_mem_gb": args.min_mem_gb,
+        "cpus": args.cpus,
+        "ram_gb": args.ram_gb,
+        "estimated_seconds": args.estimated_seconds,
+        "device_id": args.device,
+    }
+    return {key: value for key, value in needs.items() if value is not None}
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m mantle_sdk")
     p.add_argument("--scope", help="Project scope (default: MANTLE_SCOPE)")
@@ -176,15 +209,13 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("variant", help="idea/variant")
     s.add_argument("--cmd", required=True)
     s.add_argument("--workdir", required=True)
-    s.add_argument("--gpus", type=int, default=1)
-    s.add_argument("--min-mem-gb", type=float, default=0)
-    s.add_argument(
-        "--estimated-seconds", type=int, help="estimated duration for later items in the queue"
-    )
-    s.add_argument("--device")
+    _needs(s)
     s.add_argument("--env", action="append", default=[], help="MANTLE_*/HP_* key=value")
     s.add_argument("--repo", help="run a commit of this registered repository (any GPU device)")
     s.add_argument("--commit", default="HEAD", help="with --repo: 40-hex commit or git revision")
+    e = q.add_parser("edit", help="change what a waiting item needs; it keeps its place")
+    e.add_argument("item_id")
+    _needs(e)
     q.add_parser("list")
     q.add_parser("eta", help="show remaining and waiting time estimates in seconds")
     c = q.add_parser("cancel")
@@ -783,13 +814,12 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
                 args.variant,
                 args.cmd,
                 args.workdir,
-                gpus=args.gpus,
-                min_mem_gb=args.min_mem_gb,
-                estimated_seconds=args.estimated_seconds,
-                device_id=args.device,
+                **_given(args),
                 env=_environment(args.env),
                 code=(args.repo, _commit(args.commit)) if args.repo else None,
             )
+        if a == "edit":
+            return client.queue_edit(args.item_id, **_given(args))
         if a == "list":
             return client.queue()
         if a == "eta":

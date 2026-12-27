@@ -133,3 +133,24 @@ async def test_requeue_drops_the_previous_process_identity(store: QueueStore) ->
     await store.transition(ME, row.id, ("queued",), "dispatching", LATER, device_id=DEVICE)
     current = await store.transition(ME, row.id, ("dispatching",), "running", LATER)
     assert current.started_at == LATER and current.run_id is None
+
+
+async def test_a_waiting_item_changes_its_needs_and_keeps_its_place(store: QueueStore) -> None:
+    first, _ = await store.submit(ME, item(41), NOW)
+    second, revision = await store.submit(ME, item(42), NOW)
+    needs = {"gpus": 1, "mode": "shared", "gpu_mem_gb": 6.5, "max_per_card": 3, "ram_gb": 14}
+    changed = await store.transition(
+        ME, first.id, ("queued",), "queued", NOW, expected_version=first.version, resources=needs
+    )
+    assert (changed.rank, changed.version, changed.resources) == (0, first.version + 1, needs)
+    assert (await store.queue(ME, SCOPE)).revision == revision
+    assert [i.id for i in await store.items(ME, SCOPE)] == [first.id, second.id]
+    # A claim that still has the old needs in hand does not go through.
+    with pytest.raises(QueueChanged):
+        await store.transition(
+            ME, first.id, ("queued",), "dispatching", NOW, expected_version=first.version
+        )
+    with pytest.raises(QueueNotFound):
+        await store.transition(THEM, first.id, ("queued",), "queued", NOW, resources=needs)
+    with pytest.raises(InvalidQueue, match="gpu_mem_gb"):
+        await store.submit(ME, replace(item(43), resources={"gpus": 1, "mode": "shared"}), NOW)

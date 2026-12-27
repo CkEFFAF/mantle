@@ -277,7 +277,7 @@ async def device_overview(
     return tagged(request, body, basis)
 
 
-def _reader(request: Request) -> LoadReader | None:
+def load_reader(request: Request) -> LoadReader | None:
     links = getattr(request.app.state, "device_links", None)
     if links is None:
         return None
@@ -308,7 +308,7 @@ async def device_pulse(
         PostgresDeviceActivity(database).running(tenant),
         PostgresQueueStore(database, PostgresEventLog(database, clock)).gpus(tenant),
     )
-    reader = _reader(request)
+    reader = load_reader(request)
     links: DeviceLinks | None = getattr(request.app.state, "device_links", None)
 
     async def pulse(row: Device) -> Pulse:

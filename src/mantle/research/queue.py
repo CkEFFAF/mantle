@@ -2,14 +2,15 @@
 
 A queue worker on one of the user's own devices reports GPU samples and claims work. The head
 item (lowest rank) goes first; when it does not fit and backfill is off, nothing is dispatched.
-A GPU counts as free after two idle samples in a row. The claim carries a lease; an item whose
+A GPU counts as free after two idle samples in a row; items that share a card are placed by what is
+left on it (``placement``). The claim carries a lease; an item whose
 lease runs out before the worker confirms the start becomes ``failed_to_start`` and is not retried.
 """
 
 import math
 import re
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from inspect import isawaitable
 from typing import Literal
@@ -27,11 +28,17 @@ from mantle.substrate.research_queue_protocol import (
     QueueItem,
     QueueNotFound,
     QueueStore,
+    check_item,
+    mode_of,
 )
 from mantle.substrate.research_runs_protocol import RunInfoStore, RunNotFound
 
+from .placement import IDLE_SAMPLES, Host, assigned, code_repo, room
+from .placement import Waiting as Waiting
+from .placement import choose as choose
+from .placement import waiting as waiting
+
 LEASE = timedelta(minutes=10)
-IDLE_SAMPLES = 2
 SEEN = timedelta(minutes=3)
 """A worker reports at least once a minute. After this long without a report it counts as gone."""
 GONE_SAMPLES = 6
@@ -39,7 +46,7 @@ GONE_SAMPLES = 6
 _EXIT = re.compile(r"退出码 (-?\d{1,10})")
 LOST = "设备上已经没有这个进程"
 
-type Waiting = Literal["held", "offline", "unplaceable", "behind", "no_card", "soon"]
+type Hosts = Callable[[TenantContext, set[UUID]], Awaitable[dict[UUID, Host]]]
 type Outcome = Literal["ok", "failed", "stopped", "lost"]
 
 
@@ -48,12 +55,6 @@ class Claim:
     item: QueueItem
     gpus: tuple[int, ...]
     env: dict[str, str]
-
-
-def code_repo(item: QueueItem) -> str | None:
-    """The repository name an item runs from (m32 §4.18), when it pins a commit."""
-    code = item.resources.get("code")
-    return str(code.get("repo")) if isinstance(code, dict) and code.get("repo") else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,93 +80,6 @@ def outcome(item: QueueItem) -> tuple[Outcome, int | None] | None:
     return ("ok" if code == 0 else "stopped" if code in (-15, 143) else "failed"), code
 
 
-def placeable(
-    item: QueueItem,
-    device_id: UUID,
-    cards: list[GpuStatus],
-    repos: dict[str, set[UUID]] | None = None,
-) -> bool:
-    """Whether the item could run on this device with every card free."""
-    return fits(item, device_id, cards, repos) is not None
-
-
-def fits(
-    item: QueueItem,
-    device_id: UUID,
-    free: list[GpuStatus],
-    repos: dict[str, set[UUID]] | None = None,
-) -> tuple[int, ...] | None:
-    """GPU indexes for the item on this device, or None.
-
-    An item pinned to a commit of a repository runs only on devices where that repository is
-    registered, when it is registered on any device at all.
-    """
-    wanted = item.resources.get("device_id")
-    if wanted is not None and str(wanted) != str(device_id):
-        return None
-    name = code_repo(item)
-    if name and repos and repos.get(name) and device_id not in repos[name]:
-        return None
-    count = item.resources.get("gpus", 1)
-    need_mb = float(item.resources.get("min_mem_gb", 0) or 0) * 1024  # type: ignore[arg-type]
-    usable = [g.gpu_index for g in free if g.mem_total_mb >= need_mb]
-    if not isinstance(count, int) or len(usable) < count:
-        return None
-    return tuple(usable[:count])
-
-
-def choose(
-    queued: list[QueueItem],
-    device_id: UUID,
-    free: list[GpuStatus],
-    backfill: bool,
-    repos: dict[str, set[UUID]] | None = None,
-    cards: list[GpuStatus] | None = None,
-) -> tuple[QueueItem, tuple[int, ...]] | None:
-    """The first item by rank that this device can start now.
-
-    Without backfill an item that could run here but has to wait keeps its turn. One that can never
-    run here (another device, a missing repository, too few or too small cards) holds nothing up.
-    """
-    for item in sorted(queued, key=lambda i: i.rank):
-        picked = fits(item, device_id, free, repos)
-        if picked is not None:
-            return item, picked
-        if not backfill and placeable(item, device_id, free if cards is None else cards, repos):
-            return None
-    return None
-
-
-def waiting(
-    item: QueueItem,
-    queued: list[QueueItem],
-    queue: Queue,
-    cards: dict[UUID, list[GpuStatus]],
-    free: dict[UUID, list[GpuStatus]],
-    repos: dict[str, set[UUID]] | None = None,
-) -> Waiting:
-    """Why a queued item has not started. ``cards`` and ``free`` hold online devices only."""
-    if queue.held:
-        return "held"
-    if not cards:
-        return "offline"
-    wanted = item.resources.get("device_id")
-    if wanted is not None and str(wanted) not in {str(d) for d in cards}:
-        return "offline"
-    places = [d for d in cards if placeable(item, d, cards[d], repos)]
-    if not places:
-        return "unplaceable"
-    turn = [
-        d
-        for d in places
-        if queue.backfill
-        or not any(o.rank < item.rank and placeable(o, d, cards[d], repos) for o in queued)
-    ]
-    if not turn:
-        return "behind"
-    return "soon" if any(fits(item, d, free[d], repos) is not None for d in turn) else "no_card"
-
-
 def remaining_seconds(samples: EpochSamples) -> int | None:
     """Estimate from the last five complete, consecutive zero-based epochs only."""
     if len(samples.points) != 5:
@@ -181,6 +95,12 @@ def remaining_seconds(samples: EpochSamples) -> int | None:
     return math.ceil(estimate) if 0 <= estimate < 2**53 else None
 
 
+def _free(cards: list[GpuStatus], active: list[QueueItem]) -> list[GpuStatus]:
+    """Idle cards that no item has been given."""
+    taken = {g for i in active for g in assigned(i)}
+    return [g for g in cards if g.idle_samples >= IDLE_SAMPLES and g.gpu_index not in taken]
+
+
 class Queues:
     def __init__(
         self,
@@ -191,10 +111,12 @@ class Queues:
         *,
         runs: RunInfoStore | None = None,
         variant_changed: Callable[[TenantContext, UUID], object] | None = None,
+        hosts: Hosts | None = None,
     ) -> None:
         self.store, self.archive, self._ids, self._now = store, archive, ids, now
         self._variant_changed = variant_changed
         self._runs = runs
+        self._hosts = hosts
 
     async def estimates(
         self, ctx: TenantContext, queue: Queue, live: list[QueueItem]
@@ -212,7 +134,9 @@ class Queues:
                 seconds = remaining_seconds(data)
                 if seconds is not None:
                     estimates[item.id] = seconds
-        if queue.held or queue.backfill or len(active) > 1:
+        # Items that share or need no card do not wait for one another.
+        side_by_side = any(i.resources.get("mode") in ("shared", "cpu") for i in live)
+        if queue.held or queue.backfill or len(active) > 1 or side_by_side:
             return estimates
         ahead = estimates.get(active[0].id) if active else 0
         if ahead is None:
@@ -261,6 +185,38 @@ class Queues:
 
     async def cancel(self, ctx: TenantContext, item_id: UUID) -> QueueItem:
         return await self.store.transition(ctx, item_id, ("queued",), "cancelled", self._now())
+
+    async def edit(self, ctx: TenantContext, item_id: UUID, changes: JsonObject) -> QueueItem:
+        """Change what a waiting item needs; ``None`` takes a value away. It keeps its place."""
+        item = await self.store.get_item(ctx, item_id)
+        if item.state != "queued":
+            raise QueueChanged((await self.store.queue(ctx, item.scope_id)).revision)
+        resources = dict(item.resources)
+        mode = changes.get("mode")
+        if mode is not None and mode != mode_of(item):
+            # What only makes sense for the mode it leaves goes with it.
+            for key in ("gpu_mem_gb", "max_per_card"):
+                resources.pop(key, None)
+            if mode == "cpu":
+                resources.pop("min_mem_gb", None)
+                resources["gpus"] = 0
+            elif resources.get("gpus") == 0:
+                resources["gpus"] = 1
+        for key, value in changes.items():
+            if value is None:
+                resources.pop(key, None)
+            else:
+                resources[key] = value
+        check_item(replace(item, resources=resources))
+        return await self.store.transition(
+            ctx,
+            item_id,
+            ("queued",),
+            "queued",
+            self._now(),
+            expected_version=item.version,
+            resources=resources,
+        )
 
     async def requeue(
         self,
@@ -339,15 +295,23 @@ class Queues:
     ) -> list[GpuStatus]:
         return await self.store.report_gpus(ctx, device_id, statuses, self._now())
 
-    async def _busy(self, ctx: TenantContext) -> set[tuple[UUID, int]]:
-        """Cards promised to items of any project of this user."""
-        return {
-            (i.device_id, g)
-            for i in await self.store.items(ctx, None, states=("dispatching", "running"))
-            if i.device_id is not None
-            for g in (i.resources.get("assigned") or [])  # type: ignore[union-attr]
-            if isinstance(g, int)
-        }
+    async def _active(self, ctx: TenantContext) -> dict[UUID, list[QueueItem]]:
+        """Dispatched and running items of any project of this user, by device."""
+        found: dict[UUID, list[QueueItem]] = {}
+        for item in await self.store.items(ctx, None, states=("dispatching", "running")):
+            if item.device_id is not None:
+                found.setdefault(item.device_id, []).append(item)
+        return found
+
+    async def _machines(
+        self, ctx: TenantContext, queued: list[QueueItem], devices: set[UUID]
+    ) -> dict[UUID, Host]:
+        """Asked only when an item states a need for CPU or memory."""
+        if self._hosts is None or not any(
+            i.resources.get("cpus") or i.resources.get("ram_gb") for i in queued
+        ):
+            return {}
+        return await self._hosts(ctx, devices)
 
     async def _repos(
         self, ctx: TenantContext, scope_id: str, queued: list[QueueItem]
@@ -366,7 +330,7 @@ class Queues:
     ) -> tuple[list[Place], dict[UUID, Waiting]]:
         """The devices behind the queue, and why each queued item waits."""
         check_scope(ctx, queue.scope_id)
-        now, busy = self._now(), await self._busy(ctx)
+        now, active = self._now(), await self._active(ctx)
         found: dict[UUID, list[GpuStatus]] = {}
         for card in await self.store.gpus(ctx, queue.allowed_devices or None):
             found.setdefault(card.device_id, []).append(card)
@@ -375,18 +339,16 @@ class Queues:
             for device, rows in found.items()
             if any(g.sampled_at is not None and now - g.sampled_at <= SEEN for g in rows)
         }
-        free = {
-            device: [
-                g
-                for g in rows
-                if g.idle_samples >= IDLE_SAMPLES and (device, g.gpu_index) not in busy
-            ]
+        free = {device: _free(rows, active.get(device, [])) for device, rows in cards.items()}
+        hosts = await self._machines(ctx, queued, set(cards))
+        left = {
+            device: room(rows, active.get(device, []), hosts.get(device), now)
             for device, rows in cards.items()
         }
         repos, _ = await self._repos(ctx, queue.scope_id, queued)
         return (
             [Place(d, d in cards, len(rows), len(free.get(d, ()))) for d, rows in found.items()],
-            {i.id: waiting(i, queued, queue, cards, free, repos) for i in queued},
+            {i.id: waiting(i, queued, queue, cards, free, repos, left) for i in queued},
         )
 
     async def lost(
@@ -442,15 +404,13 @@ class Queues:
         samples = await self.store.gpus(ctx, (device_id,))
         if not samples:
             raise QueueNotFound  # Only devices of this account that report samples can claim.
-        busy = await self._busy(ctx)
-        free = [
-            g
-            for g in samples
-            if g.idle_samples >= IDLE_SAMPLES and (device_id, g.gpu_index) not in busy
-        ]
+        active = (await self._active(ctx)).get(device_id, [])
+        free = _free(samples, active)
         queued = await self.store.items(ctx, scope_id, states=("queued",))
         repos, paths = await self._repos(ctx, scope_id, queued)
-        picked = choose(queued, device_id, free, queue.backfill, repos, samples)
+        hosts = await self._machines(ctx, queued, {device_id})
+        left = room(samples, active, hosts.get(device_id), self._now())
+        picked = choose(queued, device_id, free, queue.backfill, repos, samples, left)
         if picked is None:
             return None
         item, gpus = picked
@@ -467,6 +427,7 @@ class Queues:
                 self._now(),
                 device_id=device_id,
                 lease_until=self._now() + LEASE,
+                expected_version=item.version,  # Its needs may have been changed just now.
                 resources={**item.resources, "assigned": list(gpus)},
             )
         except QueueChanged:
