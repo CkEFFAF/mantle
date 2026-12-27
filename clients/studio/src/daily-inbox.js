@@ -64,7 +64,7 @@ export function mount({API,uid,current,esc,ic,toast,DAILY,INBOX,VAULT,bots,keys,
     state.footer = (direct.length ? '可信来源直接入库：' + direct.join('、') + '。' : '内置自动入库已关闭。') +
       (custom ? '另有 ' + custom + ' 条自定义规则已启用。' : '');
   }
-  async function refresh() {
+  async function refresh(quiet) {
     if (!active() || state.busy || dialog) return;
     const rev = ++revision;
     try {
@@ -83,7 +83,7 @@ export function mount({API,uid,current,esc,ic,toast,DAILY,INBOX,VAULT,bots,keys,
       Object.assign(state, {notice:'收件箱读取失败', retry:true, footer:''});
     }
     state.ready = true;
-    repaint();
+    repaint(quiet);
   }
 
   async function resume() {

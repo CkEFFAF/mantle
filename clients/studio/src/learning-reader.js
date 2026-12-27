@@ -78,7 +78,7 @@ async function openLiveChapter(i,editing=null) {
   S.bk.ch = i;
   renderMain();
   const body = document.querySelector('[data-live-book]')?.closest('.gbody');
-  if (body) body.scrollTop = 0;
+  if (body) { body.places = []; body.scrollTop = 0 }   // 新的一章从头读起
   try {
     const detail = await API.get('/v1/learning/chapters/' + chapter.id);
     if (!activeReader(r)) return;
