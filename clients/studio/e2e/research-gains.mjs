@@ -20,11 +20,13 @@ const runs = Object.fromEntries([10, 11, 12, 13, 14, 15].map(v => [id(v), [run(v
 // The newest run of the best one has no metrics yet: the one before it counts.
 runs[id(13)].unshift(run(33, 13, cmd(0, 'x', '')))
 const kinds = ['triplet', 'predicate', 'object', 'ng_triplet', 'ng_predicate', 'head', 'body', 'tail'], more = ['val/Cls_w_at_20', 'val/Cls_wo_at_20', 'val/Cls_w_mean_at_20', 'val/non-zero-shot_recall_at_50', 'val/zero-shot_recall_at_50', 'val/mRecallA_at_10_triplet']
-const keys = [...['mRecall', 'Recall'].flatMap(m => kinds.flatMap(k => [20, 50, 100].map(n => `val/${m}_at_${n}_${k}`))), 'val/acc_obj', ...more, 'train/loss']
+const keys = [...['mRecall', 'Recall'].flatMap(m => kinds.flatMap(k => [20, 50, 100].map(n => `val/${m}_at_${n}_${k}`))), 'val/acc_obj', 'val/never', 'val/once', ...more, 'train/loss']
 const steps = n => Array.from({ length: n }, (_, i) => 4 + i * 4)
 const gain = { 20: () => 0, 21: i => i % 2 ? 2 : -2, 22: () => 2, 23: i => i % 4 ? 3 : -1, 24: () => -2, 25: () => 5 }
 const value = (key, n, s) => {
   if (key === 'train/loss') return 1
+  if (key === 'val/never') return 0
+  if (key === 'val/once') return s === 12 ? 100 : 0
   const i = keys.indexOf(key), main = key === 'val/mRecall_at_50_triplet'
   return +(40 + i * .3 + Math.sin(s * 1.7 + i) * .3 + (main && n === 21 ? 2 : main && n === 23 ? 3 : gain[n](i))).toFixed(4)
 }
@@ -147,12 +149,18 @@ try {
   assert.match(await mine.innerText(), /不算分/)
   await rank.locator('[data-rank-add]').fill('8.33'); await rank.locator('[data-rank-add]').press('Tab')
   assert.match(await mine.innerText(), /\+\d+ 分[\s\S]*补 8\.33 后过/)
+  // What the class is worth is only given to a run that had it right once: 'never' is zero throughout.
+  await rank.locator('[data-rank-needs]').selectOption('val/never')
+  assert.match(await mine.innerText(), /不算分[\s\S]*never 没有对过，不补分/)
+  await rank.locator('[data-rank-needs]').selectOption('val/once')
+  assert.match(await mine.innerText(), /\+\d+ 分[\s\S]*补 8\.33 后过/)
   await shot('rank')
   await rank.getByRole('button', { name: '保存', exact: true }).click()
   await rank.waitFor({ state: 'detached' })
   const sent = writes.at(-1)[1].spec
   assert.equal(sent.primary, 'val/mRecall_at_50_triplet')
   assert.deepEqual([sent.score.order[0], sent.score.mean, sent.score.gate.key, sent.score.gate.add], ['zero-shot', 2, 'val/mRecall_at_50_tail', 8.33])
+  assert.equal(sent.score.gate.needs, 'val/once')
   assert.match(await row(12).locator('.labgain').innerText(), /综合提升\s*\+\d+ 分/)
   assert.equal(await row(14).locator('.labgain').count(), 0)
   assert.match(await row(14).locator('.labquiet').innerText(), /未过|综合 -\d+ 分/)

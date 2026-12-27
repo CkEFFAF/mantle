@@ -656,11 +656,14 @@ function boardLab(ctx, charts) {
     });
     for (const p of parts) p.share = p.n ? p.weight / full : 0;
     const g = conf.gate, x = g ? c.rows.find(r => plain(r.k) === plain(g.key))?.x : null;
-    return { score: full ? Math.round(sum / full) : null, parts, gate: g && { ...g, name: g.label || nice(g.key), x, with: x + (g.add || 0), open: Number.isFinite(x) && x + (g.add || 0) > g.min } };
+    // 补分只给答对过那一类的运行；没有记录就当没有对过。
+    const seen = g?.needs ? line(c.a, g.needs) : null, add = g?.add && (!seen || seen.some(p => p[1] > 0)) ? g.add : 0;
+    const held = g?.add && !add ? `${nice(g.needs)} ${seen.length ? '没有对过' : '没有记录'}，不补分` : '';
+    return { score: full ? Math.round(sum / full) : null, parts, gate: g && { ...g, name: g.label || nice(g.key), x, add, held, open: Number.isFinite(x) && x + add > g.min } };
   }
   const judge = q => q.gate && !q.gate.open ? 'gate' : q.score === null ? 'none' : q.score >= GREEN ? 'up' : 'flat';
   const points = n => (n > 0 ? '+' : '') + n;
-  const short = g => Number.isFinite(g.x) ? `${g.name} ${fine(g.x)}${g.add ? `，补 ${fine(g.add)} 仍` : '，'}未过 ${fine(g.min)}` : `没有 ${g.name}`;
+  const short = g => Number.isFinite(g.x) ? `${g.name} ${fine(g.x)}${g.add ? `，补 ${fine(g.add)} 仍` : '，'}未过 ${fine(g.min)}${g.held ? `（${g.held}）` : ''}` : `没有 ${g.name}`;
   // 靠补的分过线时要写出来，不让人以为它自己就过了。
   const helped = g => g?.open && g.x <= g.min ? `${g.name} ${fine(g.x)}，补 ${fine(g.add)} 后过 ${fine(g.min)}${g.why ? `（${g.why}）` : ''}` : '';
   // 没有排过优先级时：主指标的变化超出平时波动，而且变好的项数是变差的一倍半以上。
@@ -747,7 +750,7 @@ function boardLab(ctx, charts) {
         ${rest.length ? `<p class="small muted">不计分，点一下加进来</p><div class="wrap">${rest.map(k => `<button type="button" class="btn sm2" data-rank="add:${esc(k)}">${ic('plus', 13)}${esc(k)}</button>`).join('')}</div>` : ''}
         <label class="rankset">平均类指标算<select class="field" data-rank-mean>${[...new Set([1, 1.5, 2, 3, 4, conf.mean || 1])].sort((a, b) => a - b).map(x => `<option value="${x}" ${x === (conf.mean || 1) ? 'selected' : ''}>${x} 倍</option>`).join('')}</select></label>
         <div class="rankset"><span>先要</span><select class="field" data-rank-gate aria-label="门槛指标"><option value="">不设门槛</option>${options.filter(k => !isTrain(k)).map(k => `<option value="${esc(k)}" ${plain(k) === plain(gate) ? 'selected' : ''}>${esc(nice(k))}</option>`).join('')}</select>${gate ? `<span>大于</span><input class="field num" type="number" step="any" data-rank-min aria-label="门槛" value="${conf.gate.min}">` : ''}</div>
-        ${gate ? `<div class="rankset"><span>过线时可补</span><input class="field num" type="number" min="0" step="any" data-rank-add aria-label="过线时可补多少分" value="${conf.gate.add || 0}"><span>分</span><small class="muted">${esc(conf.gate.why || '样本太少的类别命不命中会差这么多')}</small></div>` : ''}
+        ${gate ? `<div class="rankset"><span>过线时可补</span><input class="field num" type="number" min="0" step="any" data-rank-add aria-label="过线时可补多少分" value="${conf.gate.add || 0}"><span>分，但要对过</span><select class="field" data-rank-needs aria-label="补分前要对过的指标"><option value="">不要求</option>${[...new Set([...(conf.gate.needs ? [conf.gate.needs] : []), ...keys.filter(k => !isTrain(k))])].map(k => `<option value="${esc(k)}" ${k === conf.gate.needs ? 'selected' : ''}>${esc(nice(k))}</option>`).join('')}</select><small class="muted">${esc(conf.gate.why || '样本太少的类别命不命中会差这么多')}</small></div>` : ''}
       </div><div><h4>按这个顺序的综合分</h4><ol class="rankscore" data-rank-preview>${preview()}</ol><p class="small muted">和对照比，用两边同轮的平均。每项按它平时的波动分级，折成 -100 到 100 分，再按左边的占比平均；${GREEN} 分以上标绿。</p></div></div>
       <footer><button type="button" class="btn sm2" data-rank-close>取消</button><button type="button" class="btn primary sm2" data-rank="save" ${saving ? 'disabled' : ''}>保存</button></footer>`;
       if (at) (body.querySelector(`[data-rank="${CSS.escape(at)}"]:not(:disabled)`) || box).focus({ preventScroll: true });
@@ -769,6 +772,7 @@ function boardLab(ctx, charts) {
       if (e.target.matches('[data-rank-mean]')) conf.mean = Number(e.target.value);
       else if (e.target.matches('[data-rank-gate]')) { const key = e.target.value; if (key) conf.gate = { key, min: 0 }; else delete conf.gate }
       else if (e.target.matches('[data-rank-min]')) { if (e.target.value !== '' && Number.isFinite(+e.target.value)) conf.gate.min = +e.target.value }
+      else if (e.target.matches('[data-rank-needs]')) { if (e.target.value) conf.gate.needs = e.target.value; else delete conf.gate.needs }
       else if (e.target.matches('[data-rank-add]')) { const n = +e.target.value; if (Number.isFinite(n) && n >= 0) conf.gate.add = n }
       else return;
       show();

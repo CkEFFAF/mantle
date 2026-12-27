@@ -118,7 +118,8 @@ def check_spec(spec: JsonObject) -> None:
 def _score(said: Any) -> None:
     """How a variant is scored on the whole (0024 §3.2): kinds of metrics, the weightiest first,
     how often a mean counts, and the metric that must be above its bound before anything counts. ``add`` is what a
-    class with too few samples may be worth: it is granted at the gate, never in the score."""
+    class with too few samples may be worth: it is granted at the gate, never in the score,
+    and only to a run in which the metric ``needs`` was above zero at least once."""
     if not isinstance(said, dict) or set(said) - {"order", "mean", "gate"}:
         raise InvalidExpRecord("score")
     order, mean, gate = said.get("order"), said.get("mean", 1), said.get("gate")
@@ -134,7 +135,7 @@ def _score(said: Any) -> None:
     if gate is not None:
         if (
             not isinstance(gate, dict)
-            or set(gate) - {"key", "min", "label", "add", "why"}
+            or set(gate) - {"key", "min", "label", "add", "why", "needs"}
             or not isinstance(gate.get("key"), str)
             or not 0 < len(gate["key"]) <= 160
             or "min" not in gate
@@ -144,6 +145,8 @@ def _score(said: Any) -> None:
             or not 0 <= gate.get("add", 0) <= 1e9
             or not isinstance(gate.get("why", ""), str)
             or len(gate.get("why", "")) > 200
+            or not isinstance(gate.get("needs", ""), str)
+            or len(gate.get("needs", "")) > 160
         ):
             raise InvalidExpRecord("score")
         _bounds(gate, "score")
