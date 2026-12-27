@@ -1,6 +1,6 @@
 # 交接：剩余开发工作（2026-12-19）
 
-> **线上版本（2026-12-27 中午）** `studio-0123-ea7565b3`，迁移头 0123，设备客户端 0.4.10，分支 `m8/gain-marks`（含 `m8/queue-finish`），还没有推送、没有并入 `main`，下一次发版必须包含它；回退 `studio-0123-bebde354`。综合提升标绿（ER-07）、指标优先级与综合分（ER-08），见 [0024 §3.2](../specs/0024-training-watch-and-comparison.md)；GPU 小窗固定用逐卡利用率和显存。
+> **线上版本（2026-12-27 中午）** `studio-0123-ea7565b3`，迁移头 0123，设备客户端 0.4.10，分支 `m8/gain-marks`（含 `m8/queue-finish`），还没有推送、没有并入 `main`，下一次发版必须包含它；回退 `studio-0123-bebde354`。综合提升标绿（ER-07）、指标优先级与综合分（ER-08），见 [0024 §3.2](../specs/0024-training-watch-and-comparison.md)；GPU 小窗固定用逐卡利用率和显存。 之后只换过一次前端（计分规则改版），回退用 `snapshots/studio-before-rules-20261227002944.tgz`。
 >
 > **上一版（2026-12-27 凌晨）** `studio-0123-eb536a3b`，迁移头 0123，设备客户端 0.4.8，`main` = `m8/queue-finish`，回退 `studio-0123-d33a1a12`。实验队列补全（Q-01，[m32 §4.5](../specs/modules/m32-research-workspace.md)）。
 >
