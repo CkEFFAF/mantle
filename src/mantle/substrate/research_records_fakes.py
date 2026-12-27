@@ -28,6 +28,8 @@ class InMemoryExpRecordStore:
         self._projects = projects
         self._rows: dict[tuple[UUID, str, str, str], ExpRecord] = {}
         self._scoring: dict[UUID, Scoring] = {}
+        self.logged: dict[UUID, list[str]] = {}
+        """Metric names by owner: the experiments themselves live in another store."""
 
     async def _key(
         self, ctx: TenantContext, scope_id: str, subject: Subject, subject_id: UUID | None
@@ -84,6 +86,9 @@ class InMemoryExpRecordStore:
 
     async def scoring(self, ctx: TenantContext) -> Scoring | None:
         return deepcopy(self._scoring.get(ctx.user_id))
+
+    async def metric_names(self, ctx: TenantContext) -> list[str]:
+        return sorted(set(self.logged.get(ctx.user_id, [])))[:1000]
 
     async def save_scoring(
         self, ctx: TenantContext, score: JsonObject, now: datetime, *, expected: int | None = None

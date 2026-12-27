@@ -134,7 +134,7 @@ def _score(said: Any) -> None:
     gate = said.get("gate")
     if "order" in said or gate is None:
         check_scoring({k: v for k, v in said.items() if k != "gate"})
-    elif "mean" in said:
+    elif "mean" in said or "weights" in said:
         raise InvalidExpRecord("score")
     if gate is not None:
         if (
@@ -153,9 +153,11 @@ def _score(said: Any) -> None:
 
 
 def check_scoring(said: Any) -> None:
-    if not isinstance(said, dict) or set(said) - {"order", "mean"}:
+    """``weights``: what each kind of ``order`` is worth in percent, together 100. Without it the
+    place decides."""
+    if not isinstance(said, dict) or set(said) - {"order", "mean", "weights"}:
         raise InvalidExpRecord("score")
-    order, mean = said.get("order"), said.get("mean", 1)
+    order, mean, weights = said.get("order"), said.get("mean", 1), said.get("weights")
     if (
         not isinstance(order, list)
         or not 0 < len(order) <= 20
@@ -163,6 +165,13 @@ def check_scoring(said: Any) -> None:
         or len({k.lower() for k in order}) != len(order)
         or type(mean) not in (int, float)
         or not 1 <= mean <= 10
+    ):
+        raise InvalidExpRecord("score")
+    if "weights" in said and (
+        not isinstance(weights, list)
+        or len(weights) != len(order)
+        or any(type(w) not in (int, float) or not 0 < w <= 100 for w in weights)
+        or abs(sum(weights) - 100) > 0.5
     ):
         raise InvalidExpRecord("score")
 
@@ -264,6 +273,10 @@ class ExpRecordStore(Protocol):
 
     async def scoring(self, ctx: TenantContext) -> Scoring | None:
         """The ranking that every project follows unless it has its own."""
+        ...
+
+    async def metric_names(self, ctx: TenantContext) -> list[str]:
+        """Names of the metrics in the owner's latest experiments, whatever the project."""
         ...
 
     async def save_scoring(

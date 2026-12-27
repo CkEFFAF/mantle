@@ -66,6 +66,17 @@ _VER = """
     WHERE owner_id=$1 AND scope_id=$2 AND subject=$3 AND subject_key=$4
 """
 _SCORING = "SELECT score,version FROM public.research_scoring WHERE owner_id=$1"
+_NAMES = """
+    SELECT DISTINCT m.key COLLATE "C" AS key
+    FROM (
+      SELECT e.id FROM public.experiments e
+      WHERE e.owner_id=$1 AND EXISTS (
+        SELECT 1 FROM public.experiment_metrics x WHERE x.experiment_id=e.id
+      )
+      ORDER BY e.last_seen_at DESC NULLS LAST, e.id LIMIT 40
+    ) AS latest JOIN public.experiment_metrics m ON m.experiment_id=latest.id
+    ORDER BY key LIMIT 1000
+"""
 _SCORING_NEW = """
     INSERT INTO public.research_scoring(owner_kind,owner_id,score,updated_at)
     VALUES ('user',$1,$2,$3)
@@ -160,6 +171,11 @@ class PostgresExpRecordStore:
         async with self._db.tenant_transaction(ctx) as conn:
             row = await conn.fetchrow(_SCORING, ctx.user_id)
         return Scoring(row["score"], row["version"]) if row else None
+
+    @tenant_query
+    async def metric_names(self, ctx: TenantContext) -> list[str]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            return [r["key"] for r in await conn.fetch(_NAMES, ctx.user_id)]
 
     @tenant_query
     async def save_scoring(

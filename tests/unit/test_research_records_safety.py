@@ -236,3 +236,15 @@ async def test_one_ranking_for_every_project(api, records):
     api.token("experiments.read")
     assert (await api.client.get(path)).json()["score"] == score
     assert (await api.client.put(path, json={"score": score, "version": 1})).status_code == 403
+
+
+async def test_shares_and_metric_names(api, records):
+    svc, _, _ = records
+    shares = {"order": ["zero-shot", "obj"], "weights": [80, 20]}
+    assert (await api.client.put("scoring", json={"score": shares})).json()["score"] == shares
+    short = {**shares, "weights": [80, 10]}
+    assert (await api.client.put("scoring", json={"score": short, "version": 1})).status_code == 422
+    svc.store.logged = {ME.user_id: ["val/obj@1", "val/a"], OTHER.user_id: ["val/theirs"]}
+    assert (await api.client.get("metric-names")).json() == ["val/a", "val/obj@1"]
+    api.token("experiments.write")
+    assert (await api.client.get("metric-names")).status_code == 403

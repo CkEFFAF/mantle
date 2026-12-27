@@ -78,6 +78,7 @@ try {
       assert.equal(u.searchParams.get('key'), 'parts/val/mRecall_at_50_tail')
       return reply([row(22, 4, 0), row(22, 8, 100), row(22, 12, 0), row(24, 4, 0), row(24, 8, 0)].filter(x => u.searchParams.getAll('run_id').includes(x.run_id)))
     }
+    if (p === '/v1/research/metric-names') return reply([...keys, 'epoch', 'probe/x/y', 'val/bleu_at_4_caption', 'val/bleu_at_1_caption'])
     if (p === '/v1/research/scoring') {
       if (req.method() === 'PUT') { const b = req.postDataJSON(); assert.equal(b.version ?? null, common.version); writes.push(['scoring', b]); common = { score: b.score, version: (common.version || 0) + 1 } }
       return reply(common)
@@ -147,6 +148,11 @@ try {
   await rank.getByRole('button', { name: 'zero-shot 上移' }).click()
   await rank.getByRole('button', { name: 'Cls 不计分' }).click()
   assert.equal((await order()).includes('Cls'), false)
+  // What a kind is made of, by full name; look-alikes that do not count are said apart.
+  const has = rank.locator('.rankhas[data-kind=zero-shot]')
+  assert.match(await has.locator('summary').innerText(), /1 项指标/)
+  await has.locator('summary').click()
+  assert.match(await has.innerText(), /val\/zero-shot_recall_at_50[\s\S]*不计分[\s\S]*val\/non-zero-shot_recall_at_50/)
   const mine = rank.locator('.rankscore li', { hasText: 'orient-only' })
   assert.match(await mine.innerText(), /\+\d+ 分[\s\S]*标绿/)
   // The gate: too high, then passed only with what a class of one sample is worth.
@@ -205,9 +211,33 @@ try {
   await page.locator('#mgmt .mgnav [data-s=rank]').click()
   const set = page.locator('#mgmt .rankpage')
   await set.locator('.rankorder li').first().waitFor()
+  // Every name is there without a click, also of kinds that this project does not have.
+  assert.equal(await set.locator('code', { hasText: 'val/mRecall_at_100_triplet' }).isVisible(), true)
+  assert.equal(await set.locator('.rankoff code', { hasText: 'val/bleu_at_4_caption' }).isVisible(), true)
+  assert.equal(await set.getByText(/probe\/|train\/loss/).count(), 0)
+  // Percentages of one's own: together 100, or nothing is saved; the biggest comes first.
+  const share = set.locator('[data-rank-share]'), shares = () => share.evaluateAll(all => all.map(e => +e.value)), saver = set.getByRole('button', { name: '保存', exact: true })
+  assert.equal((await shares()).reduce((a, b) => a + b), 100)
+  const was0 = await shares(), last = (await set.locator('.rankorder li b').allInnerTexts()).at(-1)
+  await share.first().fill('10'); await page.keyboard.press('Tab'); await share.last().fill('60')
+  assert.match(await set.locator('[data-rank-sum]').innerText(), /合计 \d+%，(还差|多了) \d+%/)
+  assert.equal(await saver.isDisabled(), true)
+  // The total and the button stay in view next to whatever is being typed.
+  for (const el of [set.locator('[data-rank-sum]'), saver]) assert.equal(await el.evaluate(e => { const b = e.getBoundingClientRect(), m = e.closest('.mgmain').getBoundingClientRect(); return b.top >= m.top - 1 && b.bottom <= m.bottom + 1 }), true)
+  await shot('rank-shares-off')
+  await set.getByRole('button', { name: '按比例凑满 100%' }).click()
+  assert.equal((await shares()).reduce((a, b) => a + b), 100)
+  await saver.click(); await page.waitForFunction(() => !document.querySelector('.rankpage [data-rank=save]')?.disabled)
+  assert.equal(common.score.order[0], last)
+  assert.equal(common.score.weights.reduce((a, b) => a + b), 100)
+  assert.deepEqual(common.score.weights, [...common.score.weights].sort((a, b) => b - a))
+  await set.getByRole('button', { name: '按名次自动分' }).click()
+  assert.deepEqual(await shares(), was0)
+  while ((await set.locator('.rankorder li b').first().innerText()) !== ranks.order[0]) await set.getByRole('button', { name: ranks.order[0] + ' 上移' }).click()
+  while ((await set.locator('.rankorder li b').nth(1).innerText()) !== ranks.order[1]) await set.getByRole('button', { name: ranks.order[1] + ' 上移' }).click()
   assert.equal(await set.locator('[data-rank-gate],[data-rank-preview],[data-rank-close]').count(), 0)
   await set.getByRole('button', { name: ranks.order[1] + ' 上移' }).click()
-  await shot('rank-settings')
+  await shot('rank-settings'); await shot('rank-page', set)
   await set.getByRole('button', { name: '保存', exact: true }).click()
   await page.waitForFunction(() => !document.querySelector('.rankpage [data-rank=save]')?.disabled)
   assert.equal(writes.at(-1)[0], 'scoring'); assert.equal(common.score.order[0], ranks.order[1])

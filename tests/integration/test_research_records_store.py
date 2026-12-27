@@ -295,6 +295,43 @@ async def test_one_ranking_per_owner(backend: Database | None) -> None:
         {"order": ["obj"]}, 2
     )
     assert await store.scoring(ME) == Scoring({"order": ["obj"]}, 2)
+    shares = {"order": ["zero-shot", "obj"], "weights": [70, 30]}
+    for weights in ([70], [70, 20], [100, 0], [True, 99], "70", None):
+        with pytest.raises(InvalidExpRecord):
+            await store.save_scoring(ME, {**shares, "weights": weights}, LATER, expected=2)
+    assert await store.save_scoring(ME, shares, LATER, expected=2) == Scoring(shares, 3)
+
+
+async def test_metric_names_of_every_project(backend: Database | None) -> None:
+    store = await _seed(backend)
+    assert await store.metric_names(ME) == []
+    logged = {ME: ["val/obj_at_1", "val/obj_at_1", "train/loss"], THEM: ["val/secret"]}
+    if backend is None:
+        assert isinstance(store, InMemoryExpRecordStore)
+        store.logged = {ctx.user_id: keys for ctx, keys in logged.items()}
+    else:
+        for ctx, keys in logged.items():
+            async with backend.tenant_transaction(ctx) as conn:
+                for key in keys:
+                    run = await conn.fetchval(
+                        """INSERT INTO public.experiments
+                             (id,owner_kind,owner_id,project,name,status,created_at,updated_at,last_seen_at)
+                           VALUES (pg_catalog.gen_random_uuid(),'user',$1,'p','n','running',$2,$2,$2)
+                           RETURNING id""",
+                        ctx.user_id,
+                        NOW,
+                    )
+                    await conn.execute(
+                        """INSERT INTO public.experiment_metrics
+                             (owner_kind,owner_id,experiment_id,key,step,value,at)
+                           VALUES ('user',$1,$2,$3,1,0.5,$4)""",
+                        ctx.user_id,
+                        run,
+                        key,
+                        NOW,
+                    )
+    assert await store.metric_names(ME) == ["train/loss", "val/obj_at_1"]
+    assert await store.metric_names(THEM) == ["val/secret"]
 
 
 @pytest.mark.integration

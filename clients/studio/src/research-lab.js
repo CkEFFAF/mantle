@@ -99,6 +99,14 @@ function boardLab(ctx, charts) {
     try { shared4all.set(uid, await API.get('/v1/research/scoring')) } catch { shared4all.delete(uid) }
     paint();
   }
+  // 所有项目最近的实验记过的指标名：设置里没有打开项目，也要说清每一类是哪些。
+  const logged = new Map();
+  async function loadNames() {
+    const uid = ctx.uid();
+    if (!uid) return;
+    try { logged.set(uid, await API.get('/v1/research/metric-names')) } catch { if (!logged.has(uid)) logged.set(uid, []) }
+    paint();
+  }
   async function saveCommon(score) {
     const uid = ctx.uid(), now = common();
     if (!now) { toast('还没有读到排序，请稍后再试'); return false }
@@ -110,7 +118,7 @@ function boardLab(ctx, charts) {
   }
   function scoring() {
     const own = specs.get(ctx.scope())?.spec?.score, said = own?.order ? own : common()?.score;
-    return said && { order: said.order, mean: said.mean || 1, ...(own?.gate ? { gate: own.gate } : {}) };
+    return said && { order: said.order, mean: said.mean || 1, ...(said.weights ? { weights: said.weights } : {}), ...(own?.gate ? { gate: own.gate } : {}) };
   }
   // 改项目设置里的几项，别的原样留着。
   async function saveSpec(change, done) {
@@ -706,7 +714,7 @@ function boardLab(ctx, charts) {
     const parts = conf.order.map((kind, i) => {
       const rows = c.test.filter(r => r.lv !== null && inKind(r.k, kind)), of = rows.map(r => isMean(r.k) ? conf.mean || 1 : 1), all = of.reduce((n, w) => n + w, 0);
       if (!all) return { kind, n: 0 };
-      const value = rows.reduce((n, r, at) => n + r.lv * 25 * of[at], 0) / all, weight = conf.order.length - i;
+      const value = rows.reduce((n, r, at) => n + r.lv * 25 * of[at], 0) / all, weight = conf.weights ? conf.weights[i] || 0 : conf.order.length - i;
       sum += value * weight; full += weight;
       return { kind, n: rows.length, value, weight };
     });
@@ -715,6 +723,13 @@ function boardLab(ctx, charts) {
     const { add, small, held } = g?.few ? rescue(c.a, g) : { add: 0, small: '', held: '' };
     return { score: full ? Math.round(sum / full) : null, parts, gate: g && { ...g, name: g.label || nice(g.key), x, add, small, held, open: Number.isFinite(x) && x + add > g.min } };
   }
+  // 按比例凑成合计 100 的整数，每类至少 1。
+  function whole(list) {
+    const sum = list.reduce((n, x) => n + x, 0) || 1, raw = list.map(x => x / sum * 100), out = raw.map(x => Math.max(1, Math.floor(x))), by = raw.map((x, i) => i).sort((a, b) => raw[b] % 1 - raw[a] % 1);
+    for (let left = 100 - out.reduce((n, x) => n + x, 0), i = 0; left; i++) { if (left > 0) { out[by[i % by.length]]++; left-- } else { out[out.indexOf(Math.max(...out))]--; left++ } }
+    return out;
+  }
+  const byPlace = n => whole(Array.from({ length: n }, (_, i) => n - i));
   const judge = q => q.gate && !q.gate.open ? 'gate' : q.score === null ? 'none' : q.score >= GREEN ? 'up' : 'flat';
   const points = n => (n > 0 ? '+' : '') + n;
   const short = g => Number.isFinite(g.x) ? `${g.name} ${fine(g.x)}${g.add ? `，补 ${fine(g.add)} 仍` : '，'}未过 ${fine(g.min)}${g.held ? `（${g.held}）` : ''}` : `没有 ${g.name}`;
@@ -791,20 +806,39 @@ function boardLab(ctx, charts) {
     const put = host ? null : movable(box, 'header', () => {}), body = box.querySelector('.rankbody');
     const close = () => { rankings.delete(again); box.remove() }, gone = () => !box.isConnected || ctx.uid() !== uid || !host && ctx.scope() !== scope;
     const copy = x => JSON.parse(JSON.stringify(x));
-    const known = () => [...new Set([...pairs.values()].flatMap(p => p.c.test.map(r => r.k)))];
+    const known = () => { const seen = new Set(), here = [...pairs.values()].flatMap(p => p.c.test.map(r => r.k)); return [...here, ...host || !here.length ? logged.get(uid) || [] : []].filter(k => !isTrain(k) && !k.startsWith('probe/') && !seen.has(plain(k)) && seen.add(plain(k))) };
+    // 一类里有哪些：写运行里记的原名；算平均的多算几倍，non- / all- 开头的不算进来，都说明白。
+    const unfolded = new Set();
+    function members(kind, keys) {
+      const own = keys.filter(k => kindOf(k).toLowerCase() === kind.toLowerCase()).sort((a, b) => plain(a).localeCompare(plain(b), 'en', { numeric: true })), out = own.filter(k => !inKind(k, kind)), on = own.filter(k => inKind(k, kind));
+      const tag = k => `<span><code>${esc(k)}</code>${isMean(k) && (conf.mean || 1) !== 1 ? `<small title="平均类指标">×${conf.mean}</small>` : ''}</span>`;
+      return { n: on.length, html: `${on.length ? `<div>${on.map(tag).join('')}</div>` : '<p>最近的实验里没有这一类指标</p>'}${out.length ? `<p>名字相近，但不计分</p><div class="off">${out.map(k => `<span><code>${esc(k)}</code></span>`).join('')}</div>` : ''}` };
+    }
+    const total = () => Math.round(conf.weights.reduce((n, w) => n + w, 0) * 10) / 10, right = () => !conf.weights || conf.weights.every(w => w > 0 && w <= 100) && total() === 100;
+    function sumLine() {
+      if (!conf.weights) return '<span>现在按名次自动分，可以直接改数字</span>';
+      const off = Math.round((100 - total()) * 10) / 10;
+      return `<span class="${right() ? '' : 'bad'}">${conf.weights.every(w => w > 0 && w <= 100) ? `合计 ${total()}%${off > 0 ? `，还差 ${off}%` : off < 0 ? `，多了 ${-off}%` : ''}` : '每一类要在 0 到 100 之间；不要的点右边的叉'}</span>${right() ? '' : '<button type="button" class="link" data-rank="fill">按比例凑满 100%</button>'}<button type="button" class="link" data-rank="auto">按名次自动分</button>`;
+    }
+    // 从大到小放，名次和占比总是一致。
+    function settle() {
+      if (!conf.weights) return;
+      const by = conf.order.map((k, i) => [k, conf.weights[i]]).sort((a, b) => b[1] - a[1]);
+      conf.order = by.map(x => x[0]); conf.weights = by.map(x => x[1]);
+    }
     const preview = () => { const rows = [...pairs.values()].map(p => ({ slug: p.slug, q: rate(p.c, conf) })).sort((a, b) => (judge(a.q) === 'gate') - (judge(b.q) === 'gate') || (b.q.score ?? -999) - (a.q.score ?? -999)); return rows.map(({ slug, q }) => { const state = judge(q); return `<li class="${state}"><code>${esc(slug)}</code><b class="num">${state === 'gate' ? '不算分' : q.score === null ? '—' : points(q.score) + ' 分'}</b><small class="muted">${state === 'gate' ? `${esc(short(q.gate))}；过线后 ${points(q.score ?? 0)}` : [state === 'up' ? '标绿' : '', esc(helped(q.gate))].filter(Boolean).join(' · ')}</small></li>` }).join('') || '<li class="muted">还没有能和对照比的变体</li>' };
     function show() {
       if (gone()) return close();
       const said = host ? {} : specs.get(scope), all = common();
-      if (!said || !all) { body.innerHTML = uiState('loading', '正在读取排序…', { lines: 4 }); return }
+      if (!said || !all || !logged.get(uid) && !pairs.size) { body.innerHTML = uiState('loading', '正在读取排序…', { lines: 4 }); return }
       const keys = known(), kinds = tree(keys, '').map(x => x[0]).filter(x => x !== '训练' && x !== '其他');
-      if (!conf) { mine = !!said.spec?.score?.order; conf = copy((host ? all.score : scoring()) || { order: kinds.slice(0, 20), mean: 2, ...(said.spec?.score?.gate ? { gate: said.spec.score.gate } : {}) }); first = [...conf.order] }
+      if (!conf) { mine = !!said.spec?.score?.order; conf = copy((host ? all.score : scoring()) || { order: kinds.slice(0, 20), mean: 2, ...(said.spec?.score?.gate ? { gate: said.spec.score.gate } : {}) }); first = [...conf.order]; if (host) for (const k of [...kinds, ...conf.order]) unfolded.add(k.toLowerCase()) }
       if (!conf.order.length && !kinds.length) { conf = null; body.innerHTML = uiState('empty', '还没有可以排的指标', { icon: 'chart', hint: host ? '先打开一个有实验的科研项目，在实验记录里点「指标优先级」排一次，之后就能在这里改。' : '有变体能和对照比之后，这里会列出各类指标。' }); return }
-      const n = conf.order.length, whole = n * (n + 1) / 2, pool = [...kinds, ...all.score?.order || [], ...first].filter((k, i, a) => a.findIndex(x => x.toLowerCase() === k.toLowerCase()) === i), rest = pool.filter(k => !conf.order.some(o => o.toLowerCase() === k.toLowerCase())), gate = conf.gate?.key || '';
+      const n = conf.order.length, shares = conf.weights || byPlace(n), pool = [...kinds, ...all.score?.order || [], ...first].filter((k, i, a) => a.findIndex(x => x.toLowerCase() === k.toLowerCase()) === i), rest = pool.filter(k => !conf.order.some(o => o.toLowerCase() === k.toLowerCase())), gate = conf.gate?.key || '';
       const options = keys.some(k => plain(k) === plain(gate)) || !gate ? keys : [gate, ...keys];
       const at = document.activeElement?.closest?.('.rankwin') && document.activeElement.dataset.rank;
-      body.innerHTML = `${host ? '' : `<div class="rankfor"><div class="seg2" role="group" aria-label="这份排序用在哪"><button type="button" data-rank="for:all" aria-pressed="${!mine}">所有项目</button><button type="button" data-rank="for:mine" aria-pressed="${mine}">只用于本项目</button></div><small class="muted">${mine ? '本项目单独排，不影响别的项目' : '改了以后，没有单独排过的项目都跟着变'}</small></div>`}<div class="rankcols${host ? ' one' : ''}"><div><h4>排前面的占得多</h4><ol class="rankorder">${conf.order.map((k, i) => `<li draggable="true" data-i="${i}"><span class="rankgrip" aria-hidden="true">⠿</span><b>${esc(k)}</b><small class="muted num">${Math.round((n - i) / whole * 100)}%</small><button type="button" class="iconbtn sm" data-rank="up:${i}" aria-label="${esc(k)} 上移" ${i ? '' : 'disabled'}>${ic('chevU', 14)}</button><button type="button" class="iconbtn sm" data-rank="down:${i}" aria-label="${esc(k)} 下移" ${i < n - 1 ? '' : 'disabled'}>${ic('chevD', 14)}</button><button type="button" class="iconbtn sm" data-rank="drop:${i}" aria-label="${esc(k)} 不计分" title="不计分" ${n > 1 ? '' : 'disabled'}>${ic('x', 13)}</button></li>`).join('')}</ol>
-        ${rest.length ? `<div class="rankrest"><span>不计分</span>${rest.map(k => `<button type="button" data-rank="add:${esc(k)}" title="加进来计分">${ic('plus', 12)}${esc(k)}</button>`).join('')}</div>` : ''}
+      body.innerHTML = `${host ? '' : `<div class="rankfor"><div class="seg2" role="group" aria-label="这份排序用在哪"><button type="button" data-rank="for:all" aria-pressed="${!mine}">所有项目</button><button type="button" data-rank="for:mine" aria-pressed="${mine}">只用于本项目</button></div><small class="muted">${mine ? '本项目单独排，不影响别的项目' : '改了以后，没有单独排过的项目都跟着变'}</small></div>`}<div class="rankcols${host ? ' one' : ''}"><div><div class="ranktop"><h4>每一类占多少</h4><div class="ranksum" data-rank-sum>${sumLine()}</div></div><ol class="rankorder">${conf.order.map((k, i) => `<li draggable="true" data-i="${i}"><span class="rankgrip" aria-hidden="true">⠿</span><b>${esc(k)}</b><label class="ranknum"><input class="num" type="number" min="1" max="100" step="1" data-rank-share="${i}" aria-label="${esc(k)} 占百分之几" value="${shares[i]}"><i>%</i></label><button type="button" class="iconbtn sm" data-rank="up:${i}" aria-label="${esc(k)} 上移" ${i ? '' : 'disabled'}>${ic('chevU', 14)}</button><button type="button" class="iconbtn sm" data-rank="down:${i}" aria-label="${esc(k)} 下移" ${i < n - 1 ? '' : 'disabled'}>${ic('chevD', 14)}</button><button type="button" class="iconbtn sm" data-rank="drop:${i}" aria-label="${esc(k)} 不计分" title="不计分" ${n > 1 ? '' : 'disabled'}>${ic('x', 13)}</button>${fold(k, keys)}</li>`).join('')}</ol>
+        ${rest.length ? `<div class="rankrest"><span>不计分</span>${rest.map(k => `<button type="button" data-rank="add:${esc(k)}" title="加进来计分">${ic('plus', 12)}${esc(k)}</button>`).join('')}</div><div class="rankoff">${rest.map(k => fold(k, keys, true)).join('')}</div>` : ''}
       </div>${host ? '' : `<div><h4>本项目按这个顺序的综合分</h4><ol class="rankscore" data-rank-preview>${preview()}</ol></div>`}</div>
       <h4>计分规则</h4><div class="rankrules">
         <div><span><b>平均类指标</b><small>同一类里，平均值比总体值多算几倍</small></span><div class="seg2" role="group" aria-label="平均类指标算几倍">${[...new Set([1, 1.5, 2, 3, conf.mean || 1])].sort((a, b) => a - b).map(x => `<button type="button" data-rank="mean:${x}" aria-pressed="${x === (conf.mean || 1)}">${x} 倍</button>`).join('')}</div></div>
@@ -812,10 +846,11 @@ function boardLab(ctx, charts) {
         ${gate && !host ? `<div><span><b>样本很少的类别</b><small>这次运行里对过一次，门槛上就按对算；填 0 不补</small></span><div><label class="ranknum"><i>不超过</i><input class="num" type="number" min="0" max="1000" step="1" data-rank-few aria-label="样本不超过几个的类别可以补分" value="${conf.gate.few || 0}"><i>个样本</i></label></div></div>` : ''}
       </div>
       <p class="ranknote">和对照比，取两边同轮的平均。每项按它平时的波动折成 -100 到 100 分，再按占比平均，${GREEN} 分以上标绿。${host ? '门槛因项目而异，在项目的实验记录里设。' : ''}</p>
-      <footer>${host ? '' : '<button type="button" class="btn sm2" data-rank-close>取消</button>'}<button type="button" class="btn primary sm2" data-rank="save" ${saving ? 'disabled' : ''}>保存</button></footer>`;
+      <footer>${host ? '' : '<button type="button" class="btn sm2" data-rank-close>取消</button>'}<button type="button" class="btn primary sm2" data-rank="save" ${saving || !right() ? 'disabled' : ''}>保存</button></footer>`;
       if (!host && innerWidth > 760 && box.offsetTop + box.offsetHeight > innerHeight - 12) box.style.top = Math.max(12, innerHeight - box.offsetHeight - 12) + 'px';
       if (at) (body.querySelector(`[data-rank="${CSS.escape(at)}"]:not(:disabled)`) || box).focus({ preventScroll: true });
     }
+    const fold = (k, keys, named) => { const m = members(k, keys), id = k.toLowerCase(); return `<details class="rankhas" data-kind="${esc(id)}" ${unfolded.has(id) ? 'open' : ''}><summary>${named ? esc(k) + ' ' : ''}${m.n} 项指标</summary>${m.html}</details>` };
     const again = () => { if (gone()) return close(); if (host) return conf || show(); const list = body.querySelector('[data-rank-preview]'); if (!conf || !list) return show(); if (list.was !== pairs.size) { list.was = pairs.size; const busy = body.contains(document.activeElement) && document.activeElement.matches('input,select'); if (busy || dragged !== null) list.innerHTML = preview(); else { show(); body.querySelector('[data-rank-preview]').was = pairs.size } } };
     rankings.add(again);
     // 先存共用的，再存项目自己的；项目那份没有变就不写。
@@ -826,7 +861,8 @@ function boardLab(ctx, charts) {
       if (host || JSON.stringify(own) === JSON.stringify(was)) { toast('已保存，综合分按新的优先级算'); return true }
       return saveSpec(({ score, ...spec }) => own ? { ...spec, score: own } : spec, '已保存，综合分按新的优先级算');
     }
-    const shift = (from, to) => { const [k] = conf.order.splice(from, 1); conf.order.splice(to, 0, k); show() };
+    // 换名次就换占比：第几名占多少不变。
+    const shift = (from, to) => { settle(); const [k] = conf.order.splice(from, 1); conf.order.splice(to, 0, k); show() };
     box.addEventListener('click', e => {
       if (e.target.closest('[data-rank-close]')) return close();
       const said = e.target.closest('[data-rank]')?.dataset.rank;
@@ -834,16 +870,18 @@ function boardLab(ctx, charts) {
       const [what, ...rest] = said.split(':'), arg = rest.join(':'), i = Number(arg);
       if (what === 'up') { shift(i, i - 1); body.querySelector(`[data-rank="up:${i - 1}"]:not(:disabled),[data-rank="down:${i - 1}"]`)?.focus() }
       else if (what === 'down') { shift(i, i + 1); body.querySelector(`[data-rank="down:${i + 1}"]:not(:disabled),[data-rank="up:${i + 1}"]`)?.focus() }
-      else if (what === 'drop') { conf.order.splice(i, 1); show() }
+      else if (what === 'drop') { conf.order.splice(i, 1); if (conf.weights) { conf.weights.splice(i, 1); conf.weights = whole(conf.weights.map(w => w > 0 ? w : 1)) } show() }
+      else if (what === 'fill') { conf.weights = whole(conf.weights.map(w => w > 0 ? w : 1)); show() }
+      else if (what === 'auto') { settle(); delete conf.weights; show() }
       else if (what === 'mean') { conf.mean = Number(arg); show() }
-      else if (what === 'add') { if (conf.order.length < 20) conf.order.push(arg); show() }
+      else if (what === 'add') { if (conf.order.length < 20) { conf.order.push(arg); if (conf.weights) conf.weights = whole([...conf.weights, Math.min(...conf.weights)].map(w => w > 0 ? w : 1)) } show() }
       else if (what === 'for') {
         mine = arg === 'mine';
         const from = mine ? specs.get(scope).spec?.score : common().score;
-        if (from?.order) Object.assign(conf, { order: [...from.order], mean: from.mean || 1 });
+        if (from?.order) { Object.assign(conf, { order: [...from.order], mean: from.mean || 1, weights: from.weights && [...from.weights] }); if (!conf.weights) delete conf.weights }
         show();
       }
-      else if (what === 'save' && !saving) { saving = true; show(); void save().then(ok => { saving = false; if (ok && !host) close(); else if (box.isConnected) show() }) }
+      else if (what === 'save' && !saving && right()) { settle(); saving = true; show(); void save().then(ok => { saving = false; if (ok && !host) close(); else if (box.isConnected) show() }) }
     });
     box.addEventListener('change', e => {
       if (e.target.matches('[data-rank-gate]')) { const key = e.target.value; if (key) conf.gate = { key, min: 0 }; else delete conf.gate }
@@ -852,13 +890,24 @@ function boardLab(ctx, charts) {
       else return;
       show();
     });
-    box.addEventListener('dragstart', e => { const li = e.target.closest?.('.rankorder li'); if (li) { dragged = Number(li.dataset.i); li.classList.add('held'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', '') } });
+    // 只换合计和得分，不重画输入框，可以一路按 Tab 填下去。
+    box.addEventListener('input', e => {
+      const at = e.target.dataset?.rankShare;
+      if (at === undefined) return;
+      conf.weights ||= byPlace(conf.order.length);
+      conf.weights[at] = e.target.value === '' ? 0 : Math.round(+e.target.value * 10) / 10;
+      body.querySelector('[data-rank-sum]').innerHTML = sumLine();
+      body.querySelector('[data-rank="save"]').disabled = saving || !right();
+      const list = body.querySelector('[data-rank-preview]'); if (list && right()) list.innerHTML = preview();
+    });
+    box.addEventListener('toggle', e => { const k = e.target.dataset?.kind; if (k !== undefined) unfolded[e.target.open ? 'add' : 'delete'](k) }, true);
+    box.addEventListener('dragstart', e => { if (e.target.closest?.('input,code')) return e.preventDefault(); const li = e.target.closest?.('.rankorder li'); if (li) { dragged = Number(li.dataset.i); li.classList.add('held'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', '') } });
     box.addEventListener('dragover', e => { const li = e.target.closest('.rankorder li'); if (dragged === null || !li) return; e.preventDefault(); for (const x of body.querySelectorAll('.rankorder li')) x.classList.toggle('over', x === li && Number(li.dataset.i) !== dragged) });
     box.addEventListener('drop', e => { const li = e.target.closest('.rankorder li'); if (dragged === null || !li) return; e.preventDefault(); const from = dragged; dragged = null; shift(from, Number(li.dataset.i)) });
     box.addEventListener('dragend', () => { dragged = null; for (const x of body.querySelectorAll('.held,.over')) x.classList.remove('held', 'over') });
     if (!host) box.addEventListener('pointerdown', () => { box.style.zIndex = ++top });
     if (!host) box.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); close() } });
-    show(); void loadCommon();
+    show(); void loadCommon(); void loadNames();
     if (host) return;
     if (innerWidth > 760) put((innerWidth - box.offsetWidth) / 2, Math.max(16, (innerHeight - box.offsetHeight) / 3));
     box.focus({ preventScroll: true });
@@ -867,7 +916,7 @@ function boardLab(ctx, charts) {
   function rankPage() {
     const root = document.querySelector('#mgmt [data-rank-page]');
     if (!root || root.firstChild) return;
-    root.innerHTML = '<div class="mgh"><div><h2>指标优先级</h2><p class="small muted">所有科研项目都按这个顺序算综合分；项目里单独排过的除外。</p></div></div>';
+    root.innerHTML = '<div class="mgh"><div><h2>指标优先级</h2><p class="small muted">所有科研项目都按这里的占比算综合分；项目里单独排过的除外。</p></div></div>';
     rank(root);
   }
   // 变体列表里的每一行：主指标最佳值、比上一版涨跌、走势。

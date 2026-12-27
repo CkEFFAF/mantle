@@ -291,6 +291,12 @@ async def get_scoring(principal: SdkReader, service: Service) -> dict[str, Any]:
     return {"score": dict(said.score) if said else None, "version": said.version if said else None}
 
 
+@router.get("/metric-names", responses=_ERRORS)
+async def get_metric_names(principal: SdkReader, service: Service) -> list[str]:
+    """Every metric the owner's latest experiments logged, to see what a kind is made of."""
+    return await service.store.metric_names(principal.tenant())
+
+
 @router.put("/scoring", openapi_extra=_WRITE, responses=_ERRORS)
 async def set_scoring(body: ScoringBody, principal: SdkWriter, service: Service) -> dict[str, Any]:
     try:
