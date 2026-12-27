@@ -864,6 +864,12 @@ function boardLab(ctx, charts) {
     box.focus({ preventScroll: true });
     void loadSpec(); void ctx.loadRuns(); paint();
   }
+  function rankPage() {
+    const root = document.querySelector('#mgmt [data-rank-page]');
+    if (!root || root.firstChild) return;
+    root.innerHTML = '<div class="mgh"><div><h2>指标优先级</h2><p class="small muted">所有科研项目都按这个顺序算综合分；项目里单独排过的除外。</p></div></div>';
+    rank(root);
+  }
   // 变体列表里的每一行：主指标最佳值、比上一版涨跌、走势。
   function glance() {
     const all = sources();
@@ -881,5 +887,5 @@ function boardLab(ctx, charts) {
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') paint() });
   setInterval(() => { if (document.visibilityState === 'visible' && [...hosts.keys()].some(h => h.isConnected)) paint() }, 60000);
-  return { fill, open, page, paint, fine, gain, rank };
+  return { fill, open, page, paint, fine, gain, rankPage };
 }

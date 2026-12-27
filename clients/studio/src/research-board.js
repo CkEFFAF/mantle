@@ -193,10 +193,6 @@ setInterval(() => {
   if (S.autoRef && document.visibilityState === 'visible' && document.querySelector('[data-live-board]')) boardReload();
 },300000);
 SEC.rank=()=>{
-  if (LIVE.on) queueMicrotask(async()=>{
-    const root=document.querySelector('#mgmt [data-rank-page]'), live=()=>root?.isConnected && S.mg.s==='rank';
-    try { const v=await boardViews(); if (live()) { root.replaceChildren(); v.lab.rank(root) } }
-    catch { if (live()) root.innerHTML='<div class="mgerr" role="alert"><p>没有加载出来，请重新打开。</p></div>' }
-  });
-  return mgH('指标优先级','所有科研项目都按这个顺序算综合分；项目里单独排过的除外。')+`<div data-rank-page>${uiState('loading','正在读取排序…',{lines:4})}</div>`;
+  if (LIVE.on) boardViews().then(v => v.lab.rankPage()).catch(() => toast('没有加载出来，请重试'));
+  return '<div data-rank-page></div>';
 };
