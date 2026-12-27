@@ -376,3 +376,13 @@ def test_texts_are_changed_from_files_at_the_version_that_was_read(send, capsys,
     assert entry.main(["idea", "update", IDEA, "--version", "2", "--origin-file", missing]) == 1
     assert "none.md" not in capsys.readouterr().err
     send.assert_not_called()
+
+
+def test_the_client_lets_through_what_the_server_stores() -> None:
+    """A setting only the server knows would make every bot fail to write the template back."""
+    from mantle_sdk._records import _SPEC, spec_body
+
+    from mantle.substrate.research_records_protocol import SPEC_KEYS
+
+    assert SPEC_KEYS == _SPEC
+    assert spec_body({"score": {"order": ["zero-shot"]}}) == {"score": {"order": ["zero-shot"]}}

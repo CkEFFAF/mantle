@@ -10,7 +10,7 @@ from uuid import UUID
 from ._research import redact
 from ._run import MantleError
 
-_SPEC = {"metrics", "primary", "baselines", "figures", "params", "remove", "eval_set"}
+_SPEC = {"metrics", "primary", "baselines", "figures", "params", "remove", "eval_set", "score"}
 _LIMITS = {"rationale": 2000, "hypothesis": 1000, "analysis": 4000}
 
 
