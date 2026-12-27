@@ -96,6 +96,11 @@ _ASKED = """
     WHERE owner_id=$1 AND id=$2 AND ask_at IS NOT NULL AND (asked_at IS NULL OR asked_at<ask_at)
     RETURNING id
 """
+_ASK = """
+    UPDATE public.background_commands SET ask_at=$4,
+        asks=(asks||$3::text)[greatest(1,cardinality(asks)-3):]
+    WHERE owner_id=$1 AND id=$2 AND status='running' RETURNING id
+"""
 _USES = """
     UPDATE public.background_commands SET gpus=$3,gpu_name=$4
     WHERE owner_id=$1 AND id=$2 AND status='running' AND (gpus,gpu_name) IS DISTINCT FROM ($3,$4)
@@ -209,6 +214,11 @@ class PostgresBackgroundStore:
         async with self._db.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(_OF_PROJECT, ctx.user_id, scope_id, _MAX_ROWS)
         return _recent([_row(row) for row in rows])
+
+    @tenant_query
+    async def ask(self, ctx: TenantContext, command_id: UUID, text: str, now: datetime) -> bool:
+        async with self._db.tenant_transaction(ctx) as conn:
+            return await conn.fetchval(_ASK, ctx.user_id, command_id, text[:500], now) is not None
 
     @tenant_query
     async def open(self, ctx: TenantContext) -> list[BackgroundCommand]:

@@ -23,6 +23,7 @@ from test_task_store import task_db as task_db
 
 from mantle.core.fakes import FakeClock
 from mantle.core.protocol import JsonObject
+from mantle.gateway.research_automation import build_adopt
 from mantle.gateway.research_tools import project_tools
 from mantle.runtime.agent import AgentRuntime, RunHandle
 from mantle.runtime.agent_questions import AgentQuestions
@@ -110,11 +111,28 @@ async def project(candidate_db: Database) -> AsyncIterator[Project]:
             return ToolResult("Waiting", question="May I?", approval_id=uid(888))
         return ToolResult(pages[str(args["path"])], trust="untrusted")
 
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            databases=SimpleNamespace(get=AsyncMock(return_value=db)),
+            research_clock=clock,
+            research_ids=ids,
+        )
+    )
+    adopt = build_adopt(app, db, clock)  # type: ignore[arg-type]
     bridge = SimpleNamespace(
         devices=AsyncMock(return_value=[DeviceView(uid(889), "GPU", True, frozenset())])
     )
     build = partial(
-        project_tools, db, clock, ids, events, bots, tasks, devices=bridge, read_file=read_file
+        project_tools,
+        db,
+        clock,
+        ids,
+        events,
+        bots,
+        tasks,
+        devices=bridge,
+        read_file=read_file,
+        adopt=adopt,
     )
     tools = build(proposals=True)
     assert {t.name for t in build(proposals=False)} == RESEARCH_READS
@@ -477,3 +495,56 @@ async def test_a_local_agent_leaves_one_candidate_after_the_owner_agrees(
     assert item.proposal == ARGS and item.status == "pending"
     assert not await PostgresResearchStore(db).ideas(ALICE, NESTED)
     assert not (await calls.resume(ALICE, device, waiting, uid(894))).ok
+
+
+async def test_records_count_at_once_at_the_high_level_only(project: Project) -> None:
+    from mantle.substrate.research_automation import PostgresAutomationStore
+    from mantle.substrate.research_automation_protocol import AUTOMATION_SOURCE, Automation
+    from mantle.substrate.research_records import PostgresExpRecordStore
+
+    db = project.database
+    archive, candidates = PostgresResearchStore(db), PostgresCandidateStore(db)
+    levels, records = PostgresAutomationStore(db), PostgresExpRecordStore(db)
+    await archive.save_idea(ALICE, Idea(uid(880), NESTED, "one", "One"), NOW)
+    await archive.save_variant(ALICE, Variant(uid(882), uid(880), "v1", "First"), NOW)
+    update = "research.variant.update"
+
+    def said(text: str, version: int = 1, **more: object) -> JsonObject:
+        return {
+            "variant_id": str(uid(882)), "version": version, "result_summary": text,
+            "analysis": text, **more,
+        }  # type: ignore[dict-item]  # fmt: skip
+
+    try:
+        first = await project.invoke(update, said("等用户采纳"))
+        assert first.ok and "pending" in first.content
+        await levels.save(ALICE, Automation("high"), NOW)
+        done = await project.invoke(update, said("直接写入"))
+        assert done.ok and "Written" in done.content
+        assert (await archive.get_variant(ALICE, uid(882))).result_summary == "直接写入"
+        record = await records.get(ALICE, NESTED, "variant", uid(882))
+        assert record and record.notes["analysis"] == "直接写入"
+        [auto] = await candidates.candidates(ALICE, NESTED, "accepted")
+        assert auto.auto and auto.bot_id == BOT
+        # What follows stays with the owner, and so does what no longer fits.
+        choice: JsonObject = {"do": "drop", "why": "没有提升"}
+        mixed = await project.invoke(update, said("x", 2, decision=choice))
+        assert not mixed.ok and "wait for the owner" in mixed.content
+        stale = await project.invoke(update, said("晚了一步"))
+        assert not stale.ok and "changed since you read it" in stale.content
+        made = await project.invoke(CREATE, ARGS)
+        assert made.ok and "pending" in made.content
+        # In work that started by itself nothing else is even suggested.
+        by = {**project.ctx.task.created_by, "source": AUTOMATION_SOURCE}
+        project.ctx = replace(project.ctx, task=replace(project.ctx.task, created_by=by))
+        assert not (await project.invoke(CREATE, {**ARGS, "slug": "other"})).ok
+        version = (await archive.get_variant(ALICE, uid(882))).version
+        again = await project.invoke(update, said("复核后改对", version))
+        assert again.ok and "Written" in again.content
+        assert len(await candidates.candidates(ALICE, NESTED, "accepted")) == 2
+    finally:
+        async with db.tenant_transaction(ALICE) as conn:
+            await conn.execute(
+                "UPDATE public.research_automation SET level='standard' WHERE owner_id=$1",
+                ALICE.user_id,
+            )

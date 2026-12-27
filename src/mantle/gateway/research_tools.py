@@ -32,6 +32,13 @@ from mantle.substrate.reminders import PostgresReminderStore
 from mantle.substrate.reminders_protocol import REMIND
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_audit import research_actor
+from mantle.substrate.research_automation import PostgresAutomationStore
+from mantle.substrate.research_automation_protocol import (
+    AUTOMATION_SOURCE,
+    OWNER_DECIDES,
+    RECORD_FIELDS,
+    adoptable,
+)
 from mantle.substrate.research_boards_protocol import Board, InvalidBoard
 from mantle.substrate.research_candidates import PostgresCandidateStore, require_research_run
 from mantle.substrate.research_candidates_protocol import (
@@ -51,6 +58,7 @@ from mantle.substrate.research_protocol import InvalidResearch, ResearchNotFound
 from mantle.substrate.research_records import PostgresExpRecordStore
 from mantle.substrate.tasks_protocol import TaskStore
 
+from .research_automation import Adopt
 from .research_reading import ResearchReading
 from .routes.research_boards import build_boards
 
@@ -135,8 +143,11 @@ def project_tools(
     proposals: bool,
     devices: DeviceBridge,
     read_file: Handler,
+    adopt: Adopt | None = None,
 ) -> list[Tool]:
-    """``read_file`` is ``device.read``: quoting a file passes the same grants as reading it."""
+    """``read_file`` is ``device.read``: quoting a file passes the same grants as reading it. ``adopt``: how a
+    suggestion counts at once where the owner chose the high level (0026)."""
+    automation = PostgresAutomationStore(database)
     lookup = PostgresResearchLookup(database)
     candidates = PostgresCandidateStore(database, events)
     reminders = Reminders(PostgresReminderStore(database, events), clock, ids)
@@ -243,7 +254,18 @@ def project_tools(
 
     async def dispatch(call: ToolContext, name: str, scope: str, args: JsonObject) -> str:
         ctx, result, missing = call.tenant, "", ""
-        kept: UUID | None = None
+        kept: Candidate | None = None
+        writes = name in RESEARCH_WRITES and name != REMIND
+        high = writes and adopt is not None and (await automation.get(ctx)).high
+        counts = high and call.work is None and adoptable(name, args)
+        if writes and not adoptable(name, args):
+            if call.task.created_by.get("source") == AUTOMATION_SOURCE:
+                raise ToolError("Not in work that started by itself. " + OWNER_DECIDES)
+            if high and name == "research.variant.update" and RECORD_FIELDS & set(args):
+                raise ToolError(
+                    "Hand in decision and status in a call of their own: they wait for the owner, "
+                    "and the rest of the record is written at once."
+                )
         try:
             # A direct handler call can never substitute for a permission check.
             if not call.permission_checked and name not in offered_research_tools(
@@ -303,7 +325,7 @@ def project_tools(
                             bot_version=call.bot.version,
                             work=unit,
                         )
-                    kept = saved.id
+                    kept = saved
                     result = f"Candidate {saved.id} ({saved.status}). No research action executed."
                 elif name == "research.read":
                     ref = str(args["ref"])
@@ -341,10 +363,19 @@ def project_tools(
                     others = [
                         c
                         for c in await candidates.candidates(ctx, scope, "pending")
-                        if c.id != kept
+                        if c.id != kept.id
                     ]
                     result += waiting(others, call.bot.id, name)
-                return result
+            if kept is not None and counts and adopt is not None and kept.status == "pending":
+                refused = await adopt(ctx, kept, call.run.started_at)
+                if refused is None:
+                    return (
+                        "Asked the training to stop. You are woken when it has ended."
+                        if name == "research.run.stop"
+                        else "Written. Read it again before you change it further: its version moved."
+                    )
+                result += f"\n\nIt was not written, so it waits for the owner: {refused}"
+            return result
         except ValidationError as error:
             first = error.errors(include_input=False, include_url=False)[0]
             where = ".".join(str(part) for part in first["loc"])[:200]

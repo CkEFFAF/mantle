@@ -27,7 +27,7 @@ from .research_changes import ResearchChanges
 from .review_returns import arrived
 
 DOC_DRAFT = "research.doc.draft"
-_FIELDS = "id,scope_id,bot_id,run_id,tool,proposal,created_at,status,version,decided_at"
+_FIELDS = "id,scope_id,bot_id,run_id,tool,proposal,created_at,status,version,decided_at,auto"
 _LIVE = """
     SELECT t.id FROM public.bots b
     JOIN public.scopes s ON s.owner_id=b.owner_id AND s.owner_kind=b.owner_kind
@@ -55,7 +55,7 @@ _REPEAT = _SELECT + " AND run_id=$3 AND tool=$4 AND fingerprint=$5 AND bot_id=$6
 _GET = _SELECT + " AND id=$3"
 _LIST = _SELECT + " AND ($3::text IS NULL OR status=$3) ORDER BY created_at DESC,id DESC LIMIT 100"
 _DECIDE = (
-    "UPDATE public.research_candidates SET status=$4,version=version+1,decided_at=$5"
+    "UPDATE public.research_candidates SET status=$4,version=version+1,decided_at=$5,auto=$7"
     " WHERE owner_id=$1 AND scope_id=$2 AND id=$3 AND version=$6 AND status='pending'"
     " RETURNING " + _FIELDS
 )
@@ -187,14 +187,15 @@ class PostgresCandidateStore(ResearchChanges):
         expected: int,
         now: datetime,
         *,
+        auto: bool = False,
         work: UnitOfWork | None = None,
     ) -> Candidate:
-        if status not in ("accepted", "rejected"):
+        if status not in ("accepted", "rejected") or auto and status != "accepted":
             raise InvalidCandidate("status")
         async with self._db.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._db, ctx)
             row = await conn.fetchrow(
-                _DECIDE, ctx.user_id, scope_id, candidate_id, status, now, expected
+                _DECIDE, ctx.user_id, scope_id, candidate_id, status, now, expected, auto
             )
             if row is None:
                 if not await conn.fetchrow(_GET, ctx.user_id, scope_id, candidate_id):

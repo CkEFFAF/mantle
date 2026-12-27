@@ -195,6 +195,10 @@ class BackgroundStore(Protocol):
         """What runs, then the latest ``RECENT`` that ended."""
         ...
 
+    async def ask(self, ctx: TenantContext, command_id: UUID, text: str, now: datetime) -> bool:
+        """Have its bot woken to judge something while it runs."""
+        ...
+
     async def open(self, ctx: TenantContext) -> list[BackgroundCommand]:
         """What runs, and what ended without the bot having heard. Oldest first."""
         ...

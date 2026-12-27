@@ -401,6 +401,9 @@ def main() -> None:
     queue = lean((ROOT / "src/queue-parts.js").read_text(encoding="utf-8"))
     (DIST / "queue-parts.js").write_text(queue, encoding="utf-8", newline="\n")
     js = js.replace("__QUEUE_TAG__", tag(queue))
+    level = lean((ROOT / "src/research-level.js").read_text(encoding="utf-8"))
+    (DIST / "research-level.js").write_text(level, encoding="utf-8", newline="\n")
+    js = js.replace("__LEVEL_TAG__", tag(level))
     asking = lean((ROOT / "src/ask.js").read_text(encoding="utf-8"))
     (DIST / "ask.js").write_text(asking, encoding="utf-8", newline="\n")
     js = (

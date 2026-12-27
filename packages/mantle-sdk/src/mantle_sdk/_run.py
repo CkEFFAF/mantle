@@ -565,6 +565,20 @@ class Run:
         """
         self._emit("exp.run.attention", {"text": text[:500], "step": step})
 
+    def look_at(self, *epochs: int) -> None:
+        """Wake the bot at these epochs, to judge whether going on is worth the GPU.
+
+        ``run.look_at(40, 55, 70)``: around where this kind of training usually converges. Mantle
+        keeps them and does the waking, so the script only has to report its epoch. They replace
+        what the owner set for every training; without any, this one is never looked at so.
+        """
+        if any(type(n) is not int or n <= 0 for n in epochs) or len(set(epochs)) > 12:
+            raise ValueError("look_at takes up to 12 epochs, each a positive integer")
+        try:
+            self.summary({"_look_at": sorted(set(epochs))})
+        except MantleError:
+            _LOG.warning("look_at not sent")
+
     def should_stop(self) -> str | None:
         """Why the owner, a rule or a bot asked this run to stop, or ``None``.
 
@@ -913,7 +927,7 @@ class _Disabled:
     def stage(self, *args: object, **kwargs: object) -> None:
         return None
 
-    progress = track = evaluated = artifact = resumed = note = alert = ask = stage
+    progress = track = evaluated = artifact = resumed = note = alert = ask = look_at = stage
 
     def best(self, metric: str) -> None:
         return None
@@ -1132,6 +1146,10 @@ def alert(text: str, level: str = "warn", step: int | None = None) -> None:
 
 def ask(text: str, step: int | None = None) -> None:
     current().ask(text, step)
+
+
+def look_at(*epochs: int) -> None:
+    current().look_at(*epochs)
 
 
 def event(name: str, payload: Mapping[str, Any] | None = None) -> None:

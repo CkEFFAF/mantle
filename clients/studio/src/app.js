@@ -3107,12 +3107,13 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(
 
 /* ---------- 设置布局 v2：顶部切换范围，左侧分组导航，内容居中，设置项按「说明在左、控件在右」排 ---------- */
 const WSEC2=[['常规',[['wsov','概览与默认','grid']]],['成员与能力',[['bots','Bot','users'],['connectors','连接器','plug'],['auto','自动化','clock']]],['数据',[['memory','记忆','brain'],['library','资料','cloud']]],['通知与消耗',[['channels','通知去向','send'],['usage','用量','chart']]]];
-const GSEC2=[['你',[['account','账号与设备','key']]],['连接',[['channels','通道','send'],['models','模型','chat'],['connectors','连接器','plug']]],['Bot 与数据',[['bots','Bot','users'],['auto','自动化','clock'],['memory','记忆','brain'],['library','资料库','cloud']]],['科研',[['rank','指标优先级','chart']]],['花费',[['usage','用量与上限','chart']]],['实例（管理员）',[['admin','用户与邀请','users']]]];
+const RSEC=['科研',[['level','自动化程度','clock'],['rank','指标优先级','chart']]];
+const GSEC2=[['你',[['account','账号与设备','key']]],['连接',[['channels','通道','send'],['models','模型','chat'],['connectors','连接器','plug']]],['Bot 与数据',[['bots','Bot','users'],['auto','自动化','clock'],['memory','记忆','brain'],['library','资料库','cloud']]],RSEC,['花费',[['usage','用量与上限','chart']]],['实例（管理员）',[['admin','用户与邀请','users']]]];
 const srow=(label,help,ctl)=>`<div class="srow"><div class="sl"><b>${label}</b>${help?`<small class="muted">${help}</small>`:''}</div><div class="sc">${ctl}</div></div>`;
 const sgroup=(title,rows,extra='')=>`<section class="sgroup">${title?`<h3>${title}</h3>`:''}<div class="sgbox">${rows}</div>${extra}</section>`;
 const sel=(opts,w)=>`<select class="field" style="width:${w||'auto'}">${opts.map(o=>`<option>${o}</option>`).join('')}</select>`;
 const tog=on=>`<label class="switch"><input type="checkbox" ${on?'checked':''}><span></span></label>`;
-mgShell=function(body){const s=S.mg.s,w=S.mg.ws;const groups=w==='all'?adminGroups(GSEC2):WSEC2;const all=groups.flatMap(g=>g[1]);const cur=all.find(x=>x[0]===s)||all[0];
+mgShell=function(body){const s=S.mg.s,w=S.mg.ws;const groups=secsOf(w);const all=groups.flatMap(g=>g[1]);const cur=all.find(x=>x[0]===s)||all[0];
   return `<div class="mgbox" role="dialog" aria-label="设置"><div class="mgtop"><b>${ic('gear',16)} 设置</b>
     <div class="scopetabs" role="tablist" aria-label="范围">${[['all','全局','globe']].concat(Object.entries(WS).map(([k,v])=>[k,v.name,v.icon])).map(([k,n,i])=>`<button role="tab" aria-selected="${k===w}" data-act="mWs" data-w="${k}">${ic(i,15)}${esc(n)}</button>`).join('')}<button class="addws" data-workspace-add ${LIVE.spaces?.research?.id?'':'disabled'} aria-label="新工作面">${ic('plus',15)}</button></div>
     <span class="small muted" data-cache-note role="status"></span><label class="ksearch mgsearch">${ic('searchS',13)}<span class="sr-only">搜索设置</span><input placeholder="搜索设置"></label><button class="iconbtn" data-act="mClose" aria-label="关闭">${ic('x',18)}</button></div>
@@ -3120,8 +3121,9 @@ mgShell=function(body){const s=S.mg.s,w=S.mg.ws;const groups=w==='all'?adminGrou
     ${groups.map(([g,items])=>`<div class="small muted mgg">${g}</div>${items.map(([k,n,i])=>`<button aria-current="${k===cur[0]}" data-act="mOpen" data-s="${k}">${ic(i,15)}<span>${n}</span>${LIVE.on?settingsMark(k,w):k==='memory'?'<em>3</em>':k==='channels'&&w==='all'?'<em class="bad">1</em>':''}</button>`).join('')}`).join('')}</nav>
     <main class="mgmain"><div class="mgin">${body}</div></main></div></div>`};
 /* 范围切换时保留当前项（如果新范围也有） */
+const secsOf=w=>w==='all'?adminGroups(GSEC2):w==='research'?[...WSEC2,RSEC]:WSEC2;
 const mgSecKeys=g=>g.flatMap(x=>x[1]).map(x=>x[0]);
-document.addEventListener('click',e=>{const b=e.target.closest('[data-act="mWs"]');if(!b)return;e.stopImmediatePropagation();const M=S.mg;M.ws=b.dataset.w;const ks=mgSecKeys(M.ws==='all'?GSEC2:WSEC2);if(!ks.includes(M.s))M.s=ks[0];M.bot=null;renderMgmt()},true);
+document.addEventListener('click',e=>{const b=e.target.closest('[data-act="mWs"]');if(!b)return;e.stopImmediatePropagation();const M=S.mg;M.ws=b.dataset.w;const ks=mgSecKeys(secsOf(M.ws));if(!ks.includes(M.s))M.s=ks[0];M.bot=null;renderMgmt()},true);
 /* 概览与默认：设置行 */
 SEC.wsov=()=>{const w=S.mg.ws,v=WS[w];const bots=WSB[w];const presets=Object.keys(PRESETS[w]||{});
   return mgH(v.name,'这个工作面自己的设置；没设的项沿用全局。')+

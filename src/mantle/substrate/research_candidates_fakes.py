@@ -106,13 +106,14 @@ class InMemoryCandidateStore:
         expected: int,
         now: datetime,
         *,
+        auto: bool = False,
         work: UnitOfWork | None = None,
     ) -> Candidate:
-        if status not in ("accepted", "rejected"):
+        if status not in ("accepted", "rejected") or auto and status != "accepted":
             raise InvalidCandidate("status")
         current = await self.get(ctx, scope_id, candidate_id)
         if current.version != expected or current.status != "pending":
             raise CandidateConflict
-        updated = replace(current, version=expected + 1, status=status, decided_at=now)
+        updated = replace(current, version=expected + 1, status=status, decided_at=now, auto=auto)
         self._candidates[(ctx.user_id, candidate_id)] = updated
         return deepcopy(updated)

@@ -22,6 +22,11 @@ from mantle.substrate.experiments_protocol import (
     ExperimentStore,
 )
 from mantle.substrate.research_audit import research_actor
+from mantle.substrate.research_automation_protocol import (
+    AUTOMATION_SOURCE,
+    LOOK_AT,
+    OWNER_DECIDES,
+)
 from mantle.substrate.research_protocol import (
     Idea,
     InvalidResearch,
@@ -99,6 +104,8 @@ class ExperimentRecords:
         return [row.entry for row in found if row.entry is not None]
 
     async def check(self, call: ToolContext, scope: str, plan: Plan) -> None:
+        if call.task.created_by.get("source") == AUTOMATION_SOURCE:
+            raise ToolError("Not in work that started by itself. " + OWNER_DECIDES)
         # What was started is a fact, so nobody is asked; the owner's own "never" still counts.
         write = ActionRequest(
             call.bot.id, call.run.id, "record.write", scope, action=ResearchAction.ARCHIVE_WRITE
@@ -265,6 +272,10 @@ class ExperimentRecords:
             ),
             now,
         )
+        if plan.look_at:
+            await self.experiments.update(
+                ctx, key, ExperimentChanges(summary={LOOK_AT: [*plan.look_at]}), now
+            )
         snapshot: JsonObject = {
             "command": started.command,
             "host": started.device.name,

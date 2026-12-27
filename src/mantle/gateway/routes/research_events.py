@@ -209,6 +209,10 @@ async def post_events(
                 from .research_auto import after_ingest
 
                 await after_ingest(request, principal, got.event, got.seen_before, got.last_run)
+                if got.event.kind == "exp.run.attention":
+                    from .research_queue import ask_back
+
+                    await ask_back(request, ctx, got.event)
             replies.append(
                 IngestReply(
                     event=_event(got.event),

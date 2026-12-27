@@ -370,7 +370,14 @@ class Engine:
             return "运行"
 
     async def request_user_stop(
-        self, ctx: TenantContext, scope: str, run_id: UUID, item_id: UUID | None, reason: str
+        self,
+        ctx: TenantContext,
+        scope: str,
+        run_id: UUID,
+        item_id: UUID | None,
+        reason: str,
+        *,
+        by: JsonObject | None = None,
     ) -> StopRequest:
         if item_id is None:
             item_id = (await self.runs.store.get(ctx, run_id)).queue_item_id
@@ -387,7 +394,7 @@ class Engine:
                 run_id,
                 item.id,
                 reason,
-                {"kind": "user"},
+                by or {"kind": "user"},
                 "approved",
                 item.device_id,
             ),

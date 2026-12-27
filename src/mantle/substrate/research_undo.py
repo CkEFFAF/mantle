@@ -50,6 +50,11 @@ WHERE owner_id=$1 AND id=$2 AND scope_id=$3 AND version=$4
         SELECT FROM public.research_baselines WHERE owner_id=$1 AND scope_id=$3 AND id=$7))
 RETURNING b.version
 """
+_RECORD = """
+UPDATE public.research_records SET spec=$6,inherit_config=$7,notes=$8,updated_at=$9,version=version+1
+WHERE owner_id=$1 AND subject_key=$2 AND scope_id=$3 AND version=$4 AND subject=$5
+RETURNING version
+"""
 _UNLINK = """
 DELETE FROM public.research_links WHERE owner_id=$1 AND id=$2 AND origin='manual'
     AND created_at=$3 RETURNING id
@@ -118,6 +123,19 @@ async def _archive(
                     clock.now(),
                 )
                 event = "research.board.changed"
+            elif row.action == "research.record.update":
+                changed = await conn.fetchval(
+                    _RECORD,
+                    ctx.user_id,
+                    str(row.target_id),
+                    *args[2:],
+                    p["subject"],
+                    p["spec"],
+                    p["inherit_config"],
+                    p["notes"],
+                    clock.now(),
+                )
+                event = f"research.{p['subject']}.changed"
             else:
                 raise ActionUnavailable
         if not changed:

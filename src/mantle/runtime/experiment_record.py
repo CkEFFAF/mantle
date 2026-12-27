@@ -15,6 +15,7 @@ from uuid import UUID
 from pydantic import JsonValue
 
 from mantle.core.protocol import JsonObject
+from mantle.substrate.research_automation_protocol import MAX_LOOKS
 from mantle.substrate.research_protocol import BRIEF, IDEA_SLUG, VARIANT_SLUG
 from mantle.substrate.research_records_protocol import InvalidExpRecord, check_expect
 
@@ -103,6 +104,14 @@ EXPERIMENT_SCHEMA: JsonObject = {
         },
         "log": _text(1024, "File the training writes its progress to, when not its own output"),
         "epochs": {"type": "integer", "minimum": 1, "maximum": 1_000_000},
+        "look_at": {
+            "type": "array",
+            "maxItems": MAX_LOOKS,
+            "items": {"type": "integer", "minimum": 1, "maximum": 1_000_000},
+            "description": "Epochs at which you are woken to judge whether going on is worth the "
+            "GPU, around where this kind of training usually converges. Without it the owner's "
+            "setting counts",
+        },
     },
     "required": ["idea", "variant", "title", "change", "why", "from", "files"],
     "additionalProperties": False,
@@ -123,6 +132,7 @@ class Plan:
     log: str = ""
     epochs: int | None = None
     expect: JsonObject = field(default_factory=dict)
+    look_at: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +236,7 @@ def plan_of(raw: JsonValue) -> Plan:
         text("log"),
         epochs if isinstance(epochs, int) else None,
         expect,
+        tuple(sorted({n for n in cast(list[int], said.get("look_at") or [])})),
     )
 
 

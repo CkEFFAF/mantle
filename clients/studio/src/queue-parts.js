@@ -28,6 +28,18 @@ export function mountQueue({ API, esc, ic, toast, natural, name, now, current, l
     await load(q.scope);
   }
 
+  // 在哪张卡上、第几轮、多少轮没有提升。轮次来自训练自己报的；总轮数没写明时按项目里最近的实验估。
+  const where = (q, row) => [q.names?.get(row.device), row.cards?.length ? 'GPU ' + row.cards.join('、') : row.gpus ? row.gpus + ' 张 GPU' : 'CPU'].filter(Boolean).map(esc).join(' · ');
+  const far = row => row.state === 'dispatching' ? '派发中' : !natural(row.epoch) ? '运行中' : row.total ? `第 ${row.epoch}/${row.usual ? '约 ' : ''}${row.total} 轮` : `第 ${row.epoch} 轮`;
+  function course(row) {
+    const c = row.course;
+    if (!c || !natural(c.after_best) || !c.after_best || !natural(c.best_step)) return '';
+    const flat = natural(row.epoch) && row.epoch > c.best_step ? row.epoch - c.best_step : null;
+    const tone = c.way === 'down' ? 'var(--rose);background:var(--rose-soft)' : c.way === 'flat' ? 'var(--amber);background:var(--amber-soft)' : 'var(--muted);background:var(--line2)';
+    return `<span class="qcourse" data-way="${esc(c.way)}" title="${esc(c.metric)}：第 ${c.best_step} 轮最好 ${Number(c.best_value).toFixed(2)}，之后 ${c.after_best} 次验证没有超过" style="align-self:flex-start;max-width:100%;padding:1px 7px;border-radius:8px;font-size:11.5px;line-height:1.6;white-space:normal;color:${tone}">${flat ? flat + ' 轮未提升' : c.after_best + ' 次验证未提升'}${c.way === 'down' ? '，在变差' : ''} · 第 ${c.best_step} 轮最佳</span>`;
+  }
+  const run = (q, row, title) => title.replace(/<\/span>$/, () => course(row) + '</span>') + `<span class="qw"><span>${far(row)}</span><span class="small muted">${where(q, row)}</span>`;
+
   const why = row => ({ held: '队列已暂停', offline: '设备没在接活', unplaceable: '没有合适的设备', behind: '等前面的', soon: '马上开始' })[row.why];
   function bar(q, changed) {
     const places = (q.devices || []).map(d => `<span class="qdev${d.online ? '' : ' off'}">${esc(device(q, d.device_id))}
@@ -58,6 +70,13 @@ export function mountQueue({ API, esc, ic, toast, natural, name, now, current, l
     void change(q, () => API.req('PATCH', '/v1/research/queue', { scope: q.scope, backfill: on, allowed_devices: q.allowed }),
       on ? '能跑的会先跑' : '严格按顺序跑');
   });
+
+  // 轮次一直在涨：开着面板时每分钟读一次，正在调顺序时不打扰。
+  setInterval(() => {
+    const q = now();
+    if (document.visibilityState !== 'visible' || !current(q) || q.saving || q.drag || q.revision === null) return;
+    if (q.running?.some(row => row.run) && document.querySelector('[data-live-queue]')) void load(q.scope);
+  }, 60000);
 
   // Capture real queue drags before the prototype's document-level sample handlers.
   const clear = () => document.querySelectorAll('[data-live-queue] .qdrag').forEach(row =>
@@ -101,5 +120,5 @@ export function mountQueue({ API, esc, ic, toast, natural, name, now, current, l
     q.draft = others;
     paint();
   }, true);
-  return { names, why, bar, past, act };
+  return { names, why, bar, past, act, run };
 }

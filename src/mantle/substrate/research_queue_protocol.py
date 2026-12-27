@@ -64,6 +64,9 @@ class QueueItem:
     run_id: UUID | None = None
     note: str = ""
     version: int = 1
+    course: JsonObject | None = None
+    """Where the main validation metric is going: ``way``, ``metric``, ``best_step``,
+    ``best_value``, ``after_best`` (0026 §4)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +75,28 @@ class EpochSamples:
     epochs: int
     # Newest first. Only explicit per-epoch measurements are eligible.
     points: tuple[tuple[int, float], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Training:
+    """How far a running item is, from whatever its run reported."""
+
+    item_id: UUID
+    run_id: UUID
+    variant_id: UUID
+    ref: str
+    command: str = field(repr=False)
+    done: int | None = None
+    total: int | None = None
+    """How many epochs it said it has."""
+    usual: int | None = None
+    """How many the project's latest run that said so has."""
+    said: tuple[int, ...] | None = None
+    """The epochs the script or its bot wants it looked at."""
+    env: str | None = None
+    """The same from the queue item."""
+    submitted_by: JsonObject = field(default_factory=dict)
+    course: JsonObject | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +179,14 @@ class QueueStore(Protocol):
     async def epoch_samples(
         self, ctx: TenantContext, scope_id: str
     ) -> dict[UUID, EpochSamples]: ...
+
+    async def trainings(self, ctx: TenantContext, scope_id: str) -> list[Training]:
+        """The running items that have a run."""
+        ...
+
+    async def set_course(
+        self, ctx: TenantContext, item_id: UUID, course: JsonObject | None
+    ) -> None: ...
 
     async def get_item(self, ctx: TenantContext, item_id: UUID) -> QueueItem: ...
 

@@ -24,16 +24,10 @@ function rqRead(q, reply, submitted = false) {
     seen.add(item.id);
     return { id: item.id, variant: item.variant_id, state: item.state, run: item.run_id,
       gpus: item.resources?.gpus, wait: item.wait_seconds, remaining: item.remaining_seconds,
-      why: item.waiting, outcome: item.outcome, code: item.exit_code, device: item.device_id };
+      why: item.waiting, outcome: item.outcome, code: item.exit_code, device: item.device_id,
+      epoch: item.epoch, total: item.epochs, usual: item.epochs_usual, cards: item.gpu_indexes, course: item.course };
   };
   const running = reply.running.map(pick), recent = reply.recent.map(pick);
-  const active = new Map(q.running?.map(row => [row.id,row]));
-  for (const row of running) {
-    const prior = active.get(row.id);
-    if (prior?.total && prior.run === row.run && rqNatural(row.remaining) && prior.remaining === row.remaining) {
-      Object.assign(row, { total: prior.total, epoch: prior.epoch, requested: true });
-    }
-  }
   const queued = [...reply.queued].sort((a,b) => a.rank - b.rank).map(pick);
   const same = q.revision === reply.revision && queued.length === q.queued.length &&
     queued.every((row,i) => q.queued[i].id === row.id);
@@ -135,27 +129,6 @@ function rqDuration(n) {
   return mins < 60 ? mins + ' 分钟' : Math.floor(mins / 60) + ' 小时' + (mins % 60 ? mins % 60 + ' 分钟' : '');
 }
 
-// Only use explicit epoch metrics, not elapsed time or a guessed total.
-async function rqProgress(q, row) {
-  const path = '/v1/experiments/' + encodeURIComponent(row.run);
-  try {
-    // Only a matched project, variant, queue item and run yields a server ETA.
-    // For early epochs with no estimate, verify that association explicitly.
-    if (!rqNatural(row.remaining)) {
-      const link = await API.get('/v1/research/runs/' + encodeURIComponent(row.run));
-      if (!rqCurrent(q) || !q.running.includes(row) || link.experiment_id !== row.run ||
-        link.variant_id !== row.variant || link.queue_item_id !== row.id) return;
-    }
-    const [run, metrics] = await Promise.all([API.get(path), API.get(path + '/metrics')]);
-    if (!rqCurrent(q) || !q.running.includes(row) || run.id !== row.run) return;
-    const total = run.config?.epochs, step = metrics.find(m => m.key === 'epoch_seconds')?.last_step;
-    if (!Number.isSafeInteger(total) || !rqNatural(step) || step >= total) return;
-    row.epoch = step + 1;
-    row.total = total;
-    if (!q.drag) rqPaint();
-  } catch { /* Optional progress. The queue remains usable if experiment details are unavailable. */ }
-}
-
 function liveQueuePanel() {
   const q = rqCurrent(rq) ? rq : null;
   const shell = html => `<div class="qwrap" data-live-queue><div class="qhead"><b>实验队列</b><button class="btn sm2" data-open-rules="auto">自动处理</button>
@@ -170,19 +143,13 @@ function liveQueuePanel() {
   for (const row of q.queued) count.set(row.variant, (count.get(row.variant) || 0) + 1);
   const label = row => esc(rqName(row) + (count.get(row.variant) > 1 ? ' · ' + row.id.slice(0,8) : ''));
   const title = row => `<span class="qt"><b>${label(row)}</b><span class="small muted">${esc(liveResearchVariant(row.variant)?.title || '')}</span></span>`;
-  const gpu = (row, wait) => !rqNatural(row.gpus) ? '' : !row.gpus ? 'CPU' :
-    wait ? '等 ' + row.gpus + ' 张空卡' : row.gpus + ' 张 GPU';
+  const gpu = row => !rqNatural(row.gpus) ? '' : !row.gpus ? 'CPU' : '等 ' + row.gpus + ' 张空卡';
   const runRow = row => {
-    if (row.state === 'running' && row.run && !row.requested && liveResearchVariant(row.variant)) {
-      row.requested = true;
-      queueMicrotask(() => { if (rqCurrent(q) && q.running.includes(row)) void rqProgress(q,row) });
-    }
-    const epochs = row.total ? `第 ${row.epoch}/${row.total} 轮` : row.state === 'dispatching' ? '派发中' : '运行中';
     const remaining = rqNatural(row.remaining) ? '预计剩余 ' + rqDuration(row.remaining) : '';
     return `<div class="qrow" role="listitem"><button class="qmain" data-rq="open" data-variant="${esc(row.variant)}">
       <span class="qring" aria-hidden="true" style="--p:${row.total ? 100 * row.epoch / row.total : 0}"></span>
-      ${title(row)}<span class="qw"><span>${[gpu(row,false),epochs].filter(Boolean).join(' · ')}</span>
-      <span class="small muted">${remaining}</span></span></button>
+      ${rqMore?.run(q,row,title(row)) || title(row)+'<span class="qw"><span>运行中</span>'}
+      ${remaining&&`<span class="small muted">${remaining}</span>`}</span></button>
       <span class="qact" title="设备暂不支持暂停并保存检查点"><button disabled class="iconbtn sm" aria-label="暂停暂不可用">${ic('pause',14)}</button></span></div>`;
   };
   const positions = new Map(q.queued.map((row,i) => [row.id,i]));
@@ -192,7 +159,7 @@ function liveQueuePanel() {
     return `<div class="qrow qdrag${moved?' moved':''}" draggable="${!lock}" data-qv="${esc(row.id)}" role="listitem">
       <span class="qgrip" aria-hidden="true">${ic('grip',14)}</span>
       <button class="qmain" data-rq="open" data-variant="${esc(row.variant)}"><span class="qpos num">${i+1}</span>${title(row)}
-      <span class="qw"><span>${!changed && rqMore?.why(row) || gpu(row,true)}</span><span class="small muted">${moved?`<b class="qmv">${moved>0?'↑':'↓'}${Math.abs(moved)}</b>` : wait}</span></span></button>
+      <span class="qw"><span>${!changed && rqMore?.why(row) || gpu(row)}</span><span class="small muted">${moved?`<b class="qmv">${moved>0?'↑':'↓'}${Math.abs(moved)}</b>` : wait}</span></span></button>
       <span class="qact qkeep"><button class="iconbtn sm" data-rq="up" aria-label="上移 ${label(row)}" ${lock||!i?'disabled':''}>${ic('up2',14)}</button>
       <button class="iconbtn sm" data-rq="down" aria-label="下移 ${label(row)}" ${lock||i===q.draft.length-1?'disabled':''}>${ic('chevD',14)}</button>
       <button class="iconbtn sm" data-rq="cancel" aria-label="取消 ${label(row)}" ${lock||changed?'disabled':''}>${ic('x',14)}</button></span></div>`;

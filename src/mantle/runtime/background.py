@@ -28,6 +28,11 @@ from mantle.substrate.conversations_protocol import (
     MessageDraft,
     validate_content,
 )
+from mantle.substrate.research_automation_protocol import (
+    OWNER_DECIDES,
+    WRITES_COUNT,
+    AutomationStore,
+)
 from mantle.substrate.run_limits_protocol import RunLimitStore
 from mantle.substrate.tasks_protocol import (
     CONTINUES,
@@ -71,7 +76,7 @@ GRACE_S = 60
 ANALYSE = (
     "这次停下来是为了分析。先用 research.read run:运行号 读曲线和事件，和父变体、基线比同一轮和各自最好的一轮；"
     "判断是过拟合、没收敛还是方向不对，说明依据是哪几个指标、哪几轮。把结论写进这个变体的结果"
-    "（research.variant.update 的 result_summary、analysis 和 decision），值得留下的登记为发现，再给用户两三句结论和下一步建议。"
+    "（research.variant.update 的 result_summary、analysis 和 decision），再给用户两三句结论和下一步建议，值得留下的发现也在这里提。"
     "新的训练等用户同意再开。"
 )
 """What a bot does with a run that was stopped to be looked at (0024 §3)."""
@@ -81,6 +86,10 @@ COMPARE = (
     "和 decision。「还缺」里列出的一并补上，补不了的说明原因。"
 )
 """What is owed after an experiment has run (0025 §5)."""
+LOOK = (
+    "是实验的话，用 research.read run:运行号 看验证指标的曲线：已经过拟合、收敛或长时间没有更好，就停掉，"
+    "不要占着 GPU 跑完；停下后会再叫醒你分析结果。还在变好就让它继续，并说明依据。"
+)
 LIMITED = "今天自动接着做的次数或预算已用完，没有叫醒 Bot。回复一句就能让它接着做。"
 _OUTCOME = {
     "done": "成功",
@@ -209,6 +218,7 @@ def wake_text(
                 "【训练代码请你判断】",
                 *(_line(row, devices, now) for row in wake.asks),
                 f"用 {DEVICE_JOB}（action=log）看它写了什么和日志，做出判断并告诉用户；需要停就停掉。"
+                + (LOOK if any(row.run_id for row in wake.asks) else ""),
                 "训练还在继续，结束时仍会叫醒你。",
             ]
         )
@@ -243,6 +253,7 @@ class BackgroundWakes:
     allowed: Callable[[TenantContext, UUID, datetime], Awaitable[bool]]
     """Whether the bot's budget still lets it start work by itself."""
     limits: RunLimitStore
+    automation: AutomationStore | None = None
 
     async def settle(
         self, ctx: TenantContext, rows: Sequence[BackgroundCommand], devices: Mapping[UUID, str]
@@ -290,6 +301,9 @@ class BackgroundWakes:
         shown = (*wake.late, *wake.asks)
         running = [row for row in own if row.status == "running" and row not in shown]
         text = wake_text(wake, running, devices, now)
+        if self.automation is not None and any(row.run_id for row in (*wake.over, *wake.asks)):
+            if (await self.automation.get(ctx)).high:
+                text += "\n" + WRITES_COUNT + OWNER_DECIDES
         topic = await latest_of_topic(self.tasks, ctx, task)
         # Work another bot asked for goes back to it with the task that finishes it. In a team
         # the parts are followed through their parents instead (0022).
@@ -478,7 +492,8 @@ def build_job_tool(
         if stop and row.status != "running":
             raise ToolError("It is already over")
         if stop:
-            await store.stopping(ctx, row.id, "bot")
+            # An experiment ended early still owes its analysis (0024 §3).
+            await store.stopping(ctx, row.id, "bot", analyse=row.run_id is not None)
         text, state = row.log_tail or "", dict[str, JsonValue]()
         device = devices[row.device_id]
         if device.online:

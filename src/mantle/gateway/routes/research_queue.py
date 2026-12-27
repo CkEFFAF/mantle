@@ -6,7 +6,7 @@ samples, claim work and confirm start and end.
 """
 
 from datetime import datetime
-from typing import Annotated, Any, NoReturn
+from typing import Annotated, Any, Literal, NoReturn
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -19,8 +19,12 @@ from mantle.core.protocol import Clock, IdSource
 from mantle.core.tenancy import TenantContext
 from mantle.research.queue import LOST, Outcome, Place, Queues, Waiting, outcome
 from mantle.research.runs import Runs
+from mantle.runtime.epochs import epochs_of, gpus_of
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.research import PostgresResearchStore
+from mantle.substrate.research_automation import PostgresAutomationStore
+from mantle.substrate.research_automation_protocol import OWNER_DECIDES, WRITES_COUNT
+from mantle.substrate.research_events_protocol import Event
 from mantle.substrate.research_lookup_protocol import safe_text
 from mantle.substrate.research_protocol import (
     InvalidResearch,
@@ -37,6 +41,7 @@ from mantle.substrate.research_queue_protocol import (
     QueueChanged,
     QueueItem,
     QueueNotFound,
+    Training,
 )
 from mantle.substrate.research_runs import PostgresRunInfoStore
 
@@ -60,7 +65,21 @@ class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class CourseReply(_Body):
+    way: Literal["up", "flat", "down"]
+    metric: str
+    best_step: int
+    best_value: float
+    after_best: int
+
+
 class ItemReply(_Body):
+    epoch: int | None = None
+    epochs: int | None = None
+    epochs_usual: bool = False
+    """``epochs`` is not from this run but what the project's latest runs have."""
+    gpu_indexes: list[int] = Field(default_factory=list)
+    course: CourseReply | None = None
     remaining_seconds: int | None = None
     wait_seconds: int | None = None
     waiting: Waiting | None = None
@@ -225,9 +244,31 @@ async def queues(request: Request) -> Queues:
 Service = Annotated[Queues, Depends(queues)]
 
 
-def _item(i: QueueItem, estimate: int | None = None, waiting: Waiting | None = None) -> ItemReply:
+def _gpus_of(i: QueueItem) -> list[int]:
+    """The cards it was given, or those its own command names when it asked for none."""
+    given = i.resources.get("assigned")
+    if isinstance(given, list) and given:
+        return [n for n in given if type(n) is int]
+    return [*gpus_of(i.command)]
+
+
+def _item(
+    i: QueueItem,
+    estimate: int | None = None,
+    waiting: Waiting | None = None,
+    training: Training | None = None,
+) -> ItemReply:
     ended = outcome(i)
+    t = training if training is not None and training.done is not None else None
+    stated = (t.total or epochs_of(i.command)) if t else None
+    total = stated or (t.usual if t else None)
+    fits = t is not None and t.done is not None and total is not None and total >= t.done
     return ItemReply(
+        epoch=t.done if t else None,
+        epochs=total if fits else None,
+        epochs_usual=fits and not stated,
+        gpu_indexes=_gpus_of(i) if i.state == "running" else [],
+        course=CourseReply.model_validate(i.course) if t and i.course else None,
         waiting=waiting,
         outcome=ended[0] if ended else None,
         exit_code=ended[1] if ended else None,
@@ -276,6 +317,7 @@ def _place(p: Place) -> DeviceReply:
 async def _view(service: Queues, ctx: TenantContext, scope: str) -> QueueReply:
     queue = await service.store.queue(ctx, scope)
     live = await service.store.items(ctx, scope)
+    trainings = {t.item_id: t for t in await service.store.trainings(ctx, scope)}
     try:
         estimates = await service.estimates(ctx, queue, live)
         queued = [i for i in live if i.state == "queued"]
@@ -293,7 +335,9 @@ async def _view(service: Queues, ctx: TenantContext, scope: str) -> QueueReply:
         allowed_devices=list(queue.allowed_devices),
         devices=[_place(p) for p in places],
         running=[
-            _item(i, estimates.get(i.id)) for i in live if i.state in ("running", "dispatching")
+            _item(i, estimates.get(i.id), training=trainings.get(i.id))
+            for i in live
+            if i.state in ("running", "dispatching")
         ],
         queued=[_item(i, estimates.get(i.id), why.get(i.id)) for i in queued],
         recent=[_item(i) for i in recent[:20]],
@@ -632,6 +676,47 @@ async def _close_after_exit(
         )
 
 
+async def ask_back(request: Request, ctx: TenantContext, event: Event) -> None:
+    """A script outside Mantle's own commands wants something judged (0026 §4). Its words are
+    outside text, so the bot reads them on the run. Best effort, like ``report_back``."""
+    import logging
+
+    from mantle.research.automation import Look
+
+    from ..research_automation import build_automations
+
+    if event.run_id is None:
+        return
+    try:
+        database = await identity_database(request)
+        state = request.app.state
+        log = PostgresEventLog(database, state.research_clock)
+        archive = PostgresResearchStore(database, log)
+        info = await PostgresRunInfoStore(database, log).get(ctx, event.run_id)
+        if info.variant_id is None:
+            return
+        variant = await archive.get_variant(ctx, info.variant_id)
+        idea = await archive.get_idea(ctx, variant.idea_id)
+        if idea.scope_id != event.scope_id:
+            return
+        origin: dict[str, Any] = {}
+        if info.queue_item_id is not None:
+            item = await PostgresQueueStore(database, log).get_item(ctx, info.queue_item_id)
+            origin = dict(item.submitted_by)
+        look = Look(
+            event.run_id,
+            f"{idea.slug}/{variant.slug}",
+            f"ask:{event.id}",
+            "训练代码请你判断，原话在这个运行的事件里",
+            submitted_by=origin,
+        )
+        service = build_automations(database, state.research_clock, state.research_ids)
+        if await service.look(ctx, idea.scope_id, [look]):
+            state.supervision_run_wake.set()
+    except Exception:  # noqa: BLE001 - the event is recorded either way
+        logging.getLogger("mantle.research.sync").warning("Waking a bot for a training failed")
+
+
 _REASONS = {
     "finished": "完成",
     "failed": "失败",
@@ -692,6 +777,8 @@ async def report_back(
             f"请读取实验记录（python -m mantle_sdk record show {idea.id} --variant {variant.id}），"
             "分析这次变化的原因，把分析写入 record notes，再按项目手册决定下一步。"
         )
+        if (await PostgresAutomationStore(database).get(ctx)).high:
+            text += WRITES_COUNT + OWNER_DECIDES
         await hand_to_bot(
             request,
             ctx,

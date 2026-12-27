@@ -27,7 +27,7 @@ from urllib.parse import quote
 
 from ._client import Client, _research_id
 from ._research import Events
-from ._supervise import capture_for, capture_watch, supervise
+from ._supervise import capture_for, capture_watch, supervise, watching
 
 SAMPLE_EVERY_S = 10.0
 HEARTBEAT_S = 60.0
@@ -463,7 +463,7 @@ class Worker:
                             env=env,
                             cwd=str(workdir),
                             on_start=register,
-                            on_line=capture.line if capture else None,
+                            on_line=watching(self.client._send, run_id, capture),
                         )
                 finally:
                     with self._lock:

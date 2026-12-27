@@ -17,6 +17,7 @@ from .research_queue_protocol import (
     QueueChanged,
     QueueItem,
     QueueNotFound,
+    Training,
     check_item,
     idle,
 )
@@ -29,6 +30,8 @@ class InMemoryQueueStore:
         self._gpus: dict[tuple[UUID, UUID], list[GpuStatus]] = {}
         self.variants: set[tuple[UUID, UUID]] = set()
         self.devices: set[tuple[UUID, UUID]] = set()
+        self.progress: dict[UUID, Training] = {}
+        """What runs reported; it belongs to the experiments."""
         self.samples: dict[tuple[UUID, str, UUID, UUID], EpochSamples] = {}
         self.experiments: set[tuple[UUID, UUID]] = set()
 
@@ -84,6 +87,20 @@ class InMemoryQueueStore:
             if data and data.run_id == item.run_id:
                 result[item.id] = replace(data, points=tuple(sorted(data.points, reverse=True)[:5]))
         return result
+
+    async def trainings(self, ctx: TenantContext, scope_id: str) -> list[Training]:
+        return [
+            replace(self.progress[item.id], course=item.course, submitted_by=item.submitted_by)
+            for item in await self.items(ctx, scope_id, states=("running",))
+            if item.id in self.progress
+        ]
+
+    async def set_course(
+        self, ctx: TenantContext, item_id: UUID, course: JsonObject | None
+    ) -> None:
+        key = (ctx.user_id, item_id)
+        if key in self._items:
+            self._items[key] = replace(self._items[key], course=course)
 
     async def get_item(self, ctx: TenantContext, item_id: UUID) -> QueueItem:
         try:

@@ -7,6 +7,7 @@ reason is returned, so nothing is silently half-done.
 """
 
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -52,6 +53,7 @@ class SavedDoc:
     text: str
     seq: int
     """The revision of the text the owner compares the draft with."""
+    changed_at: datetime | None = None
 
 
 async def _doc_names(request: Request, ctx: TenantContext, scope: str) -> dict[UUID, str]:
@@ -90,7 +92,9 @@ async def draft_target(request: Request, ctx: TenantContext, row: Candidate) -> 
     if document.format != "markdown":
         return None
     name = item.name.removesuffix(".md")
-    return SavedDoc(found.id, found.code, name, document_text(document), document.seq)
+    return SavedDoc(
+        found.id, found.code, name, document_text(document), document.seq, document.updated_at
+    )
 
 
 async def _save_draft(
@@ -150,9 +154,12 @@ async def apply_candidate(
     row: Candidate,
     how: SaveDraft = "new",
     seq: int | None = None,
+    *,
+    auto: bool = False,
 ) -> dict[str, Any]:
     """Run the proposal; return what was created or changed (ids only). ``how`` and ``seq`` say
-    what happens to a document draft when the library already has that document."""
+    what happens to a document draft when the library already has that document. ``auto``: the
+    owner did not look, so a stop counts as the bot's."""
     from .research import archive as build_archive
     from .research_auto import engine as build_engine
     from .research_boards import boards as build_boards
@@ -306,7 +313,12 @@ async def apply_candidate(
         if row.tool == "research.run.stop":
             engine = await build_engine(request)
             stop = await engine.request_user_stop(
-                ctx, scope, _id(p["run_id"]), None, str(p.get("reason", ""))[:1000]
+                ctx,
+                scope,
+                _id(p["run_id"]),
+                None,
+                str(p.get("reason", ""))[:1000],
+                by=by if auto else None,
             )
             return {"stop_id": str(stop.id)}
         if row.tool == "research.board.design":

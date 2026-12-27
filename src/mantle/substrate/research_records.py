@@ -10,6 +10,7 @@ from mantle.core.tenancy import TenantContext
 
 from .database import Database
 from .registry import tenant_query
+from .research_audit import audit_change
 from .research_records_protocol import (
     ExpRecord,
     ExpRecordConflict,
@@ -156,6 +157,26 @@ class PostgresExpRecordStore:
                     _VER, ctx.user_id, record.scope_id, record.subject, key
                 )
                 raise ExpRecordConflict(int(current or 0))
+            if record.subject_id is not None:
+                before = target["version"] or 0
+                await audit_change(
+                    self._db,
+                    conn,
+                    ctx,
+                    "research.record.update",
+                    record.subject_id,
+                    record.scope_id,
+                    before=before,
+                    after=row["version"],
+                    inverse={
+                        "private": {
+                            "subject": record.subject,
+                            "spec": target["spec"] or {},
+                            "inherit_config": bool(target["inherit_config"]),
+                            "notes": target["notes"] or {},
+                        }
+                    },
+                )
         return _record(row)
 
     @tenant_query

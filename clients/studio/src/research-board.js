@@ -192,6 +192,12 @@ document.addEventListener('change',event => {
 setInterval(() => {
   if (S.autoRef && document.visibilityState === 'visible' && document.querySelector('[data-live-board]')) boardReload();
 },300000);
+let levelView;
+SEC.level=()=>{
+  if (LIVE.on) (levelView ??= import('/studio/research-level.js?v=__LEVEL_TAG__').then(m => m.mountLevel({API,esc,toast,stepUp})))
+    .then(v => v.open()).catch(() => { levelView = null; toast('没有加载出来，请重试') });
+  return '<div data-level-page></div>';
+};
 SEC.rank=()=>{
   if (LIVE.on) boardViews().then(v => v.lab.rankPage()).catch(() => toast('没有加载出来，请重试'));
   return '<div data-rank-page></div>';

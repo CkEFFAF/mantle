@@ -66,6 +66,8 @@ class Candidate:
     status: CandidateStatus = "pending"
     version: int = 1
     decided_at: datetime | None = None
+    auto: bool = False
+    """It counted without the owner looking (0026)."""
 
 
 def _check_value(value: object, depth: int = 0) -> None:
@@ -132,5 +134,6 @@ class CandidateStore(Protocol):
         expected: int,
         now: datetime,
         *,
+        auto: bool = False,
         work: UnitOfWork | None = None,
     ) -> Candidate: ...

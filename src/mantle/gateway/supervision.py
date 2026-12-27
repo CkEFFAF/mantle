@@ -165,6 +165,7 @@ from .platform import owner_platform
 from .quarantine import allowed_preload, isolate_selected, isolated_reader
 from .readiness import DatabaseProvider
 from .report_jobs import ReportWake, follow_reports
+from .research_automation import build_adopt, follow_automation
 from .research_context import ResearchSources
 from .research_tools import project_tools
 from .review_jobs import plan_worker, review_worker
@@ -429,6 +430,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 proposals=permissions is not None,
                 devices=devices,
                 read_file=next(t.handler for t in device_tools if t.name == "device.read"),
+                adopt=build_adopt(app, database, clock),
             ),
             *build_experiment_tools(
                 PostgresExperimentStore(database),
@@ -1354,6 +1356,7 @@ async def run_supervision(app: FastAPI, config: Settings) -> AsyncIterator[None]
         followers.append(asyncio.create_task(follow_duties(plan_worker), name="mantle-councils"))
         followers.append(asyncio.create_task(follow_duties(review_worker), name="mantle-reviews"))
     followers.append(asyncio.create_task(follow_background(app), name="mantle-background"))
+    followers.append(asyncio.create_task(follow_automation(app), name="mantle-automation"))
     followers.append(
         asyncio.create_task(
             follow_papers(app, lambda db: RouterCaller(process_router(app, db))),

@@ -23,6 +23,7 @@ from .research_queue_protocol import (
     QueueChanged,
     QueueItem,
     QueueNotFound,
+    Training,
     check_item,
     idle,
 )
@@ -51,7 +52,7 @@ _Q_BUMP = (
 
 _I = (
     "id,scope_id,variant_id,command,workdir,rank,state,resources,env,submitted_by,submitted_at,"
-    "device_id,lease_until,started_at,ended_at,run_id,note,version"
+    "device_id,lease_until,started_at,ended_at,run_id,note,version,course"
 )
 _I_LIST = (
     "SELECT " + _I + " FROM public.research_queue_items WHERE owner_id=$1"
@@ -76,6 +77,32 @@ _EPOCHS = """
       AND jsonb_typeof(e.config->'epochs')='number'
       AND e.config->>'epochs' ~ '^[1-9][0-9]{0,9}$'
     ORDER BY q.id,m.step DESC
+"""
+_TRAININGS = """
+    SELECT q.id,q.run_id,q.variant_id,i.slug||'/'||v.slug AS ref,q.command,q.submitted_by,q.course,
+        q.env->>'MANTLE_LOOK_AT' AS env,e.summary->'_look_at' AS said,
+        e.summary->'_progress' AS told,e.summary->'_log_progress' AS seen,
+        e.config->'epochs' AS epochs,
+        (SELECT x.config->'epochs' FROM public.experiments x
+         JOIN public.research_runs y ON y.owner_id=x.owner_id AND y.experiment_id=x.id
+         JOIN public.research_variants w ON w.owner_id=y.owner_id AND w.id=y.variant_id
+         JOIN public.research_ideas j ON j.owner_id=w.owner_id AND j.id=w.idea_id
+         WHERE x.owner_id=q.owner_id AND j.scope_id=q.scope_id
+           AND jsonb_typeof(x.config->'epochs')='number'
+         ORDER BY x.created_at DESC,x.id LIMIT 1) AS usual
+    FROM public.research_queue_items q
+    JOIN public.research_variants v ON v.owner_id=q.owner_id AND v.id=q.variant_id
+    JOIN public.research_ideas i ON i.owner_id=q.owner_id AND i.id=v.idea_id
+        AND i.scope_id=q.scope_id
+    JOIN public.research_runs r ON r.owner_id=q.owner_id AND r.queue_item_id=q.id
+        AND r.variant_id=q.variant_id AND r.experiment_id=q.run_id AND r.end_reason IS NULL
+    JOIN public.experiments e ON e.owner_id=q.owner_id AND e.id=q.run_id
+    WHERE q.owner_id=$1 AND q.scope_id=$2 AND q.state='running' AND e.status='running'
+    ORDER BY q.started_at,q.id
+"""
+_COURSE = """
+    UPDATE public.research_queue_items SET course=$3
+    WHERE owner_id=$1 AND id=$2 AND state='running' AND course IS DISTINCT FROM $3
 """
 _I_GET = "SELECT " + _I + " FROM public.research_queue_items WHERE owner_id=$1 AND id=$2"
 _I_COUNT = (
@@ -168,6 +195,33 @@ def _item(r: asyncpg.Record) -> QueueItem:
         r["run_id"],
         r["note"],
         r["version"],
+        _json(r["course"]),
+    )
+
+
+def _count(value: object) -> int | None:
+    return value if type(value) is int and 0 <= value < 2**31 else None
+
+
+def _training(r: asyncpg.Record) -> Training:
+    reports = [p for p in (_json(r["told"]), _json(r["seen"])) if isinstance(p, dict)]
+    reports = [p for p in reports if p.get("unit", "epoch") == "epoch"]
+    done = [n for p in reports if (n := _count(p.get("done"))) is not None]
+    totals = [_count(p.get("total")) for p in reports]
+    said = _json(r["said"])
+    return Training(
+        r["id"],
+        r["run_id"],
+        r["variant_id"],
+        r["ref"],
+        r["command"],
+        max(done, default=None),
+        next((n for n in (*totals, _count(_json(r["epochs"]))) if n), None),
+        _count(_json(r["usual"])) or None,
+        tuple(n for n in said if type(n) is int) if isinstance(said, list) else None,
+        r["env"],
+        _json(r["submitted_by"]) or {},
+        _json(r["course"]),
     )
 
 
@@ -263,6 +317,18 @@ class PostgresQueueStore(ResearchChanges):
                 row["run_id"], int(row["epochs"]), (*points, (row["step"], row["value"]))
             )
         return result
+
+    @tenant_query
+    async def trainings(self, ctx: TenantContext, scope_id: str) -> list[Training]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            return [_training(r) for r in await conn.fetch(_TRAININGS, ctx.user_id, scope_id)]
+
+    @tenant_query
+    async def set_course(
+        self, ctx: TenantContext, item_id: UUID, course: JsonObject | None
+    ) -> None:
+        async with self._db.tenant_transaction(ctx) as conn:
+            await conn.execute(_COURSE, ctx.user_id, item_id, course)
 
     @tenant_query
     async def get_item(self, ctx: TenantContext, item_id: UUID) -> QueueItem:

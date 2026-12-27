@@ -337,3 +337,20 @@ def test_a_long_wait_is_noticed_late_enough() -> None:
     assert not replace(short, checked_at=NOW).overdue(NOW + timedelta(days=9))
     with pytest.raises(ValueError):
         Ending("running")
+
+
+async def test_the_server_may_ask_for_a_look(case: Case) -> None:
+    store = case.store
+    row = BackgroundCommand(uid_of(1), LAB, BOT, TASK, CHAT, HUB, "train", "x", "/w", NOW)
+    await store.start(OWNER, row)
+    assert not await store.ask(OTHER, row.id, "第 40 轮", NOW)
+    for n in range(7):
+        assert await store.ask(OWNER, row.id, f"第 {n} 轮", NOW)
+    found = await store.get(OWNER, row.id)
+    assert found and found.asking and found.asks == tuple(f"第 {n} 轮" for n in range(2, 7))
+    await store.finish(OWNER, row.id, Ending("done", 0), NOW)
+    assert not await store.ask(OWNER, row.id, "第 40 轮", NOW)
+
+
+def uid_of(n: int) -> UUID:
+    return UUID(int=0x1600 + n)

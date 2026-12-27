@@ -665,6 +665,9 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     from .research_runs import router as runs_router
 
     include(runs_router)
+    from .research_automation import router as automation_router
+
+    include(automation_router)
     from .research_events import router as events_router
 
     include(events_router)

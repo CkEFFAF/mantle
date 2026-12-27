@@ -65,6 +65,13 @@ def _environment(values: list[str]) -> dict[str, str]:
     return result
 
 
+def _looks(raw: str) -> str:
+    parts = [p.strip() for p in raw.split(",")]
+    if not 0 < len(parts) <= 12 or not all(p.isdigit() and 0 < int(p) < 10**7 for p in parts):
+        raise argparse.ArgumentTypeError("use up to 12 epochs, as 40,55,70")
+    return ",".join(parts)
+
+
 def _duration(raw: str) -> int:
     """``90``, ``90s``, ``30m``, ``2h`` or ``1d`` as whole seconds."""
     units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -183,6 +190,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     s.add_argument("--device")
     s.add_argument("--env", action="append", default=[], help="MANTLE_*/HP_* key=value")
+    s.add_argument(
+        "--look-at", type=_looks, help="epochs at which a bot is woken to judge it: 40,55"
+    )
     s.add_argument("--repo", help="run a commit of this registered repository (any GPU device)")
     s.add_argument("--commit", default="HEAD", help="with --repo: 40-hex commit or git revision")
     q.add_parser("list")
@@ -787,7 +797,10 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
                 min_mem_gb=args.min_mem_gb,
                 estimated_seconds=args.estimated_seconds,
                 device_id=args.device,
-                env=_environment(args.env),
+                env={
+                    **_environment(args.env),
+                    **({"MANTLE_LOOK_AT": args.look_at} if args.look_at else {}),
+                },
                 code=(args.repo, _commit(args.commit)) if args.repo else None,
             )
         if a == "list":
