@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import datetime
 from uuid import UUID
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .research_protocol import ResearchNotFound, ResearchStore
@@ -12,8 +13,10 @@ from .research_records_protocol import (
     ExpRecord,
     ExpRecordConflict,
     ExpRecordNotFound,
+    Scoring,
     Subject,
     check_notes,
+    check_scoring,
     check_spec,
     subject_key,
 )
@@ -24,6 +27,7 @@ class InMemoryExpRecordStore:
         self._archive = archive
         self._projects = projects
         self._rows: dict[tuple[UUID, str, str, str], ExpRecord] = {}
+        self._scoring: dict[UUID, Scoring] = {}
 
     async def _key(
         self, ctx: TenantContext, scope_id: str, subject: Subject, subject_id: UUID | None
@@ -77,3 +81,17 @@ class InMemoryExpRecordStore:
             if o == ctx.user_id and s == scope_id and subj != "project" and k in want
         ]
         return deepcopy(sorted(rows, key=lambda row: (row.subject, str(row.subject_id)))[:1000])
+
+    async def scoring(self, ctx: TenantContext) -> Scoring | None:
+        return deepcopy(self._scoring.get(ctx.user_id))
+
+    async def save_scoring(
+        self, ctx: TenantContext, score: JsonObject, now: datetime, *, expected: int | None = None
+    ) -> Scoring:
+        check_scoring(score)
+        old = self._scoring.get(ctx.user_id)
+        if (old.version if old else None) != expected:
+            raise ExpRecordConflict(old.version if old else 0)
+        saved = Scoring(deepcopy(score), (old.version if old else 0) + 1)
+        self._scoring[ctx.user_id] = saved
+        return deepcopy(saved)

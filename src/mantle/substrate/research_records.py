@@ -5,6 +5,7 @@ from uuid import UUID
 
 import asyncpg
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .database import Database
@@ -13,8 +14,10 @@ from .research_records_protocol import (
     ExpRecord,
     ExpRecordConflict,
     ExpRecordNotFound,
+    Scoring,
     Subject,
     check_notes,
+    check_scoring,
     check_spec,
     subject_key,
 )
@@ -61,6 +64,18 @@ _SET = """
 _VER = """
     SELECT version FROM public.research_records
     WHERE owner_id=$1 AND scope_id=$2 AND subject=$3 AND subject_key=$4
+"""
+_SCORING = "SELECT score,version FROM public.research_scoring WHERE owner_id=$1"
+_SCORING_NEW = """
+    INSERT INTO public.research_scoring(owner_kind,owner_id,score,updated_at)
+    VALUES ('user',$1,$2,$3)
+    ON CONFLICT (owner_id,owner_kind) DO NOTHING
+    RETURNING score,version
+"""
+_SCORING_SET = """
+    UPDATE public.research_scoring SET score=$2,updated_at=$3,version=version+1
+    WHERE owner_id=$1 AND version=$4
+    RETURNING score,version
 """
 
 
@@ -139,3 +154,24 @@ class PostgresExpRecordStore:
         async with self._db.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(_MANY, ctx.user_id, scope_id, [str(i) for i in subject_ids])
         return [_record(r) for r in rows]
+
+    @tenant_query
+    async def scoring(self, ctx: TenantContext) -> Scoring | None:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_SCORING, ctx.user_id)
+        return Scoring(row["score"], row["version"]) if row else None
+
+    @tenant_query
+    async def save_scoring(
+        self, ctx: TenantContext, score: JsonObject, now: datetime, *, expected: int | None = None
+    ) -> Scoring:
+        check_scoring(score)
+        async with self._db.tenant_transaction(ctx) as conn:
+            if expected is None:
+                row = await conn.fetchrow(_SCORING_NEW, ctx.user_id, dict(score), now)
+            else:
+                row = await conn.fetchrow(_SCORING_SET, ctx.user_id, dict(score), now, expected)
+            if row is None:
+                current = await conn.fetchrow(_SCORING, ctx.user_id)
+                raise ExpRecordConflict(current["version"] if current else 0)
+        return Scoring(row["score"], row["version"])

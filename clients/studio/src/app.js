@@ -3107,7 +3107,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(
 
 /* ---------- 设置布局 v2：顶部切换范围，左侧分组导航，内容居中，设置项按「说明在左、控件在右」排 ---------- */
 const WSEC2=[['常规',[['wsov','概览与默认','grid']]],['成员与能力',[['bots','Bot','users'],['connectors','连接器','plug'],['auto','自动化','clock']]],['数据',[['memory','记忆','brain'],['library','资料','cloud']]],['通知与消耗',[['channels','通知去向','send'],['usage','用量','chart']]]];
-const GSEC2=[['你',[['account','账号与设备','key']]],['连接',[['channels','通道','send'],['models','模型','chat'],['connectors','连接器','plug']]],['Bot 与数据',[['bots','Bot','users'],['auto','自动化','clock'],['memory','记忆','brain'],['library','资料库','cloud']]],['花费',[['usage','用量与上限','chart']]],['实例（管理员）',[['admin','用户与邀请','users']]]];
+const GSEC2=[['你',[['account','账号与设备','key']]],['连接',[['channels','通道','send'],['models','模型','chat'],['connectors','连接器','plug']]],['Bot 与数据',[['bots','Bot','users'],['auto','自动化','clock'],['memory','记忆','brain'],['library','资料库','cloud']]],['科研',[['rank','指标优先级','chart']]],['花费',[['usage','用量与上限','chart']]],['实例（管理员）',[['admin','用户与邀请','users']]]];
 const srow=(label,help,ctl)=>`<div class="srow"><div class="sl"><b>${label}</b>${help?`<small class="muted">${help}</small>`:''}</div><div class="sc">${ctl}</div></div>`;
 const sgroup=(title,rows,extra='')=>`<section class="sgroup">${title?`<h3>${title}</h3>`:''}<div class="sgbox">${rows}</div>${extra}</section>`;
 const sel=(opts,w)=>`<select class="field" style="width:${w||'auto'}">${opts.map(o=>`<option>${o}</option>`).join('')}</select>`;

@@ -151,7 +151,7 @@ const boardViews = () => boardLoading ??= Promise.all([import('/studio/board-vie
   // The editor measures itself, so its style has to be there first.
   new Promise((done,fail) => document.head.append(Object.assign(document.createElement('link'),{rel:'stylesheet',href:'/studio/board.css?v=__BOARD_CSS__',onload:done,onerror:fail})))]).then(([m,w]) => {
   boardFailed = false;
-  return boardView = m.mountBoards({S,API,esc,ic,uiState,toast,number:boardNumber,metricName,metricFamily,runs:labRuns,loadRuns:labLoad,variants:() => researchCurrent?.variants,place:snap => researchPlace(snap),job:id => LIVE.jobs?.ofRun(id),movable:w.movable,state:() => liveBoard,scope:liveResearchScope,
+  return boardView = m.mountBoards({S,API,esc,ic,uiState,toast,number:boardNumber,metricName,metricFamily,runs:labRuns,loadRuns:labLoad,variants:() => researchCurrent?.variants,place:snap => researchPlace(snap),job:id => LIVE.jobs?.ofRun(id),movable:w.movable,state:() => liveBoard,scope:liveResearchScope,uid:() => LIVE.uid,
     project:() => researchCurrent,scopeTitle:() => researchProjects.get(liveResearchScope()),repaint:liveBoardPaint,reload:boardFetch,baselines:liveBaselines,baselineId:liveBoardBaselineId,register:liveRegisterRun,
     manage:() => { openPanel('base'); renderMain() },
     eligible:() => new Map(liveResearchRuns().map(r => [r.run_id,liveResearchVariant(r.variant_id)]).filter(([,v]) => v).map(([id,v]) => [id,v.idea+' / '+v.slug]))});
@@ -192,3 +192,11 @@ document.addEventListener('change',event => {
 setInterval(() => {
   if (S.autoRef && document.visibilityState === 'visible' && document.querySelector('[data-live-board]')) boardReload();
 },300000);
+SEC.rank=()=>{
+  if (LIVE.on) queueMicrotask(async()=>{
+    const root=document.querySelector('#mgmt [data-rank-page]'), live=()=>root?.isConnected && S.mg.s==='rank';
+    try { const v=await boardViews(); if (live()) { root.replaceChildren(); v.lab.rank(root) } }
+    catch { if (live()) root.innerHTML='<div class="mgerr" role="alert"><p>没有加载出来，请重新打开。</p></div>' }
+  });
+  return mgH('指标优先级','所有科研项目都按这个顺序算综合分；项目里单独排过的除外。')+`<div data-rank-page>${uiState('loading','正在读取排序…',{lines:4})}</div>`;
+};

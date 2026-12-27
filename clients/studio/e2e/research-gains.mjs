@@ -30,6 +30,7 @@ const value = (key, n, s) => {
 }
 const counts = { [id(20)]: 22, [id(21)]: 16, [id(22)]: 16, [id(23)]: 8, [id(24)]: 16, [id(25)]: 2, [id(33)]: 0 }
 const baselines = [{ id: id(30), scope_id: hub, source: 'reported', method: 'CCL-3DSGG', run_id: null, checkpoint_rule: 'final', code: 'B-01', citation: 'Table 2', step: null, split: '', eval_set: 'val', metrics: { 'mRecall@50 triplet': 45.5, 'mRecall@100 triplet': 51.25, 'mRecall@20 triplet': 40.1 } }]
+let common = { score: null, version: null }
 let spec = { spec: { primary: 'val/mRecall_at_50_triplet' }, version: 1 }
 const job = { id: id(40), device_id: id(41), device: 'GPU 服务器', bot_id: bot, task_id: id(42), conversation_id: null, label: 'orient-cg 训练', command: 'python train.py', cwd: '/work', admin: false, status: 'running', exit_code: null, stopped_by: null,
   started_at: new Date(Date.now() - 36e5 * 5).toISOString(), due_at: null, ended_at: null, waking: false, report: null, epoch: 88, epochs: 100, variant_id: id(10), run_id: id(20), gpus: [1], gpu_name: 'RTX 3090', points: 0, analysing: false, trend: 'down', trend_metric: 'val/mRecall_at_50_triplet', best_step: 42, best_value: 66.93, after_best: 17 }
@@ -76,6 +77,10 @@ try {
       const row = (n, step, v) => ({ run_id: id(n), key: u.searchParams.get('key'), kind: 'table', at: { step }, payload: { columns: ['part', 'value', 'n'], rows: [['big', 50, 300], ['rare <b>', v, 1]], meta: { total: 12 } } })
       assert.equal(u.searchParams.get('key'), 'parts/val/mRecall_at_50_tail')
       return reply([row(22, 4, 0), row(22, 8, 100), row(22, 12, 0), row(24, 4, 0), row(24, 8, 0)].filter(x => u.searchParams.getAll('run_id').includes(x.run_id)))
+    }
+    if (p === '/v1/research/scoring') {
+      if (req.method() === 'PUT') { const b = req.postDataJSON(); assert.equal(b.version ?? null, common.version); writes.push(['scoring', b]); common = { score: b.score, version: (common.version || 0) + 1 } }
+      return reply(common)
     }
     if (p === '/v1/research/record-template') {
       if (req.method() === 'PUT') { const b = req.postDataJSON(); writes.push(['spec', b]); spec = { spec: b.spec, version: 1 } }
@@ -171,15 +176,46 @@ try {
   await page.setViewportSize({ width: 1500, height: 960 })
   await rank.getByRole('button', { name: '保存', exact: true }).click()
   await rank.waitFor({ state: 'detached' })
-  const sent = writes.at(-1)[1].spec
+  // The order is for every project, the gate for this one.
+  assert.deepEqual(writes.slice(-2).map(w => w[0]), ['scoring', 'spec'])
+  const sent = writes.at(-1)[1].spec, ranks = writes.at(-2)[1].score
   assert.equal(sent.primary, 'val/mRecall_at_50_triplet')
-  assert.deepEqual([sent.score.order[0], sent.score.mean, sent.score.gate.key, sent.score.gate.few], ['zero-shot', 2, 'val/mRecall_at_50_tail', 1])
+  assert.deepEqual([ranks.order[0], ranks.mean, sent.score.gate.key, sent.score.gate.few, Object.keys(sent.score)], ['zero-shot', 2, 'val/mRecall_at_50_tail', 1, ['gate']])
   assert.match(await row(12).locator('.labgain').innerText(), /综合提升\s*\+\d+ 分/)
   assert.equal(await row(14).locator('.labgain').count(), 0)
   assert.match(await row(14).locator('.labquiet').innerText(), /未过|综合 -\d+ 分/)
   assert.match(await rp.innerText(), /综合提升\s*\+\d+ 分[\s\S]*补 8\.333 后过[\s\S]*zero-shot \+\d+/)
   assert.equal(await page.locator('.xlist').evaluate(e => e.scrollWidth <= e.clientWidth + 1), true)
   await shot('ranked')
+  // A ranking of its own for this project, then back to the common one.
+  await page.locator('.xlist [data-lab-open=rank]').click()
+  await rank.getByRole('button', { name: '只用于本项目' }).click()
+  await rank.getByRole('button', { name: 'zero-shot 下移' }).click()
+  const own = await order()
+  await rank.getByRole('button', { name: '保存', exact: true }).click(); await rank.waitFor({ state: 'detached' })
+  assert.equal(writes.at(-1)[0], 'spec'); assert.deepEqual(writes.at(-1)[1].spec.score.order, own); assert.deepEqual(common.score, ranks)
+  await page.locator('.xlist [data-lab-open=rank]').click()
+  assert.equal(await rank.locator('[data-rank="for:mine"]').getAttribute('aria-pressed'), 'true')
+  await rank.getByRole('button', { name: '所有项目' }).click()
+  assert.deepEqual(await order(), ranks.order)
+  await rank.getByRole('button', { name: '保存', exact: true }).click(); await rank.waitFor({ state: 'detached' })
+  assert.deepEqual(Object.keys(writes.at(-1)[1].spec.score), ['gate'])
+  // The same list in Settings, without what belongs to one project.
+  await page.evaluate(() => { const b = Object.assign(document.createElement('button'), { id: 'go' }); b.dataset.act = 'mOpen'; b.dataset.s = 'account'; document.body.append(b); b.click(); b.remove() })
+  await page.locator('#mgmt .mgnav [data-s=rank]').click()
+  const set = page.locator('#mgmt .rankpage')
+  await set.locator('.rankorder li').first().waitFor()
+  assert.equal(await set.locator('[data-rank-gate],[data-rank-preview],[data-rank-close]').count(), 0)
+  await set.getByRole('button', { name: ranks.order[1] + ' 上移' }).click()
+  await shot('rank-settings')
+  await set.getByRole('button', { name: '保存', exact: true }).click()
+  await page.waitForFunction(() => !document.querySelector('.rankpage [data-rank=save]')?.disabled)
+  assert.equal(writes.at(-1)[0], 'scoring'); assert.equal(common.score.order[0], ranks.order[1])
+  await page.setViewportSize({ width: 390, height: 844 })
+  assert.equal(await page.locator('#mgmt .mgmain').evaluate(e => e.scrollWidth <= e.clientWidth + 1), true)
+  await shot('rank-settings-phone')
+  await page.setViewportSize({ width: 1500, height: 960 })
+  await page.locator('#mgmt [data-act=mClose]').click()
   await page.emulateMedia({ colorScheme: 'dark' })
   await shot('gains-dark')
   assert.equal(await page.locator('img[src=x]').count(), 0)

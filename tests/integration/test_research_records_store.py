@@ -1,6 +1,7 @@
 """Experiment record ownership, compare-and-swap and deployment from 0078."""
 
 import asyncio
+import json
 from dataclasses import replace
 from datetime import timedelta
 
@@ -27,6 +28,7 @@ from mantle.substrate.research_records_protocol import (
     ExpRecordNotFound,
     ExpRecordStore,
     InvalidExpRecord,
+    Scoring,
 )
 
 IDEA, VARIANT, ANOTHER, FOREIGN = (uid(i) for i in range(601, 605))
@@ -272,3 +274,66 @@ def test_upgrade_rejects_orphans_then_backfills_all_owners_and_downgrades(
                    WHERE subject_key=%s AND version=4 AND notes->>'analysis'='kept'""",
                 (str(VARIANT),),
             ).fetchone() == (2,)
+
+
+async def test_one_ranking_per_owner(backend: Database | None) -> None:
+    store = await _seed(backend)
+    assert await store.scoring(ME) is None
+    first = {"order": ["zero-shot", "obj"], "mean": 1.5}
+    assert await store.save_scoring(ME, first, NOW) == Scoring(first, 1)
+    assert await store.scoring(THEM) is None
+    for expected in (None, 7):
+        with pytest.raises(ExpRecordConflict) as stale:
+            await store.save_scoring(ME, {"order": ["obj"]}, NOW, expected=expected)
+        assert stale.value.current == 1
+    with pytest.raises(ExpRecordConflict):
+        await store.save_scoring(THEM, first, NOW, expected=1)
+    for bad in ({}, {"order": []}, {**first, "gate": {"key": "x", "min": 1}}):
+        with pytest.raises(InvalidExpRecord):
+            await store.save_scoring(ME, bad, NOW, expected=1)
+    assert await store.save_scoring(ME, {"order": ["obj"]}, LATER, expected=1) == Scoring(
+        {"order": ["obj"]}, 2
+    )
+    assert await store.scoring(ME) == Scoring({"order": ["obj"]}, 2)
+
+
+@pytest.mark.integration
+def test_ranking_moves_up_from_projects_and_back(
+    database_urls: DatabaseUrls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = Config(str(ROOT / "alembic.ini"))
+    ranks = {"order": ["zero-shot", "obj"], "mean": 1.5}
+    gate = {"key": "val/tail", "min": 40}
+    specs = {
+        SCOPE + "-a": {"primary": "x", "score": {**ranks, "gate": gate}},
+        SCOPE + "-b": {"score": ranks},
+        SCOPE + "-c": {"score": {"order": ["obj"]}},
+        SCOPE + "-d": {"primary": "y"},
+    }
+    a, b, _, d = specs
+    with isolated_database(database_urls) as db:
+        monkeypatch.setenv("MANTLE_MIGRATION_DATABASE_URL", db.owner)
+        command.upgrade(config, "0123")
+
+        def read(query: str) -> dict[str, object]:
+            with psycopg.connect(db.admin) as conn:
+                return dict(conn.execute(query).fetchall())  # type: ignore[call-overload]
+
+        records = "SELECT scope_id, spec FROM public.research_records"
+        with psycopg.connect(db.admin) as conn:
+            for n, (scope, spec) in enumerate(specs.items()):
+                conn.execute(
+                    "INSERT INTO public.scopes(id,owner_kind,owner_id,kind) VALUES(%s,'user',%s,'project')",
+                    (scope, ME.user_id),
+                )
+                conn.execute(
+                    """INSERT INTO public.research_records
+                       (owner_kind,owner_id,scope_id,subject,subject_key,spec,updated_at)
+                       VALUES('user',%s,%s,'project','project',%s,%s)""",
+                    (ME.user_id, scope, json.dumps(spec), NOW - timedelta(hours=n)),
+                )
+        command.upgrade(config, "0124")
+        assert read(records) == specs | {a: {"primary": "x", "score": {"gate": gate}}, b: {}}
+        assert read("SELECT owner_id, score FROM public.research_scoring") == {ME.user_id: ranks}
+        command.downgrade(config, "0123")
+        assert read(records) == specs | {d: {"primary": "y", "score": ranks}}

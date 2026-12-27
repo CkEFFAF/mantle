@@ -53,6 +53,14 @@ class ExpRecord:
     updated_at: datetime | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class Scoring:
+    """The owner's ranking for every project (0024 §3.2): kinds of metrics and what a mean counts."""
+
+    score: JsonObject
+    version: int = 1
+
+
 def subject_key(
     ctx: TenantContext, scope_id: str, subject: Subject, subject_id: UUID | None
 ) -> str:
@@ -119,18 +127,14 @@ def _score(said: Any) -> None:
     """How a variant is scored on the whole (0024 §3.2): kinds of metrics, the weightiest first,
     how often a mean counts, and the metric that must be above its bound before anything counts. ``few``: a part of
     that metric with no more samples than this counts at the gate as in its best evaluation, once
-    it was above zero. What it is worth comes from the parts the run reported (``parts/KEY``)."""
+    it was above zero. What it is worth comes from the parts the run reported (``parts/KEY``).
+    A project that gives only its gate follows the owner's ranking for every project."""
     if not isinstance(said, dict) or set(said) - {"order", "mean", "gate"}:
         raise InvalidExpRecord("score")
-    order, mean, gate = said.get("order"), said.get("mean", 1), said.get("gate")
-    if (
-        not isinstance(order, list)
-        or not 0 < len(order) <= 20
-        or any(not isinstance(k, str) or not 0 < len(k) <= 80 for k in order)
-        or len({k.lower() for k in order}) != len(order)
-        or type(mean) not in (int, float)
-        or not 1 <= mean <= 10
-    ):
+    gate = said.get("gate")
+    if "order" in said or gate is None:
+        check_scoring({k: v for k, v in said.items() if k != "gate"})
+    elif "mean" in said:
         raise InvalidExpRecord("score")
     if gate is not None:
         if (
@@ -146,6 +150,21 @@ def _score(said: Any) -> None:
         ):
             raise InvalidExpRecord("score")
         _bounds(gate, "score")
+
+
+def check_scoring(said: Any) -> None:
+    if not isinstance(said, dict) or set(said) - {"order", "mean"}:
+        raise InvalidExpRecord("score")
+    order, mean = said.get("order"), said.get("mean", 1)
+    if (
+        not isinstance(order, list)
+        or not 0 < len(order) <= 20
+        or any(not isinstance(k, str) or not 0 < len(k) <= 80 for k in order)
+        or len({k.lower() for k in order}) != len(order)
+        or type(mean) not in (int, float)
+        or not 1 <= mean <= 10
+    ):
+        raise InvalidExpRecord("score")
 
 
 NOTE_LIMITS = {"rationale": 2000, "hypothesis": 1000, "analysis": 4000}
@@ -241,4 +260,14 @@ class ExpRecordStore(Protocol):
         self, ctx: TenantContext, scope_id: str, subject_ids: list[UUID]
     ) -> list[ExpRecord]:
         """Records of these ideas / variants in one go (for lineages)."""
+        ...
+
+    async def scoring(self, ctx: TenantContext) -> Scoring | None:
+        """The ranking that every project follows unless it has its own."""
+        ...
+
+    async def save_scoring(
+        self, ctx: TenantContext, score: JsonObject, now: datetime, *, expected: int | None = None
+    ) -> Scoring:
+        """Insert (expected None, fails if present) or update at ``expected`` version."""
         ...

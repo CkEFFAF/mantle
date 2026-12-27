@@ -90,6 +90,28 @@ function boardLab(ctx, charts) {
     try { specs.set(scope, await API.get('/v1/research/record-template?scope=' + encodeURIComponent(scope))) } catch { specs.delete(scope) }
     paint();
   }
+  // 所有项目共用的一份排序；项目里自己排过的以项目为准，门槛总是项目自己的（0024 §3.2）。
+  const shared4all = new Map(), common = () => shared4all.get(ctx.uid());
+  async function loadCommon() {
+    const uid = ctx.uid();
+    if (!uid || shared4all.has(uid)) return;
+    shared4all.set(uid, null);
+    try { shared4all.set(uid, await API.get('/v1/research/scoring')) } catch { shared4all.delete(uid) }
+    paint();
+  }
+  async function saveCommon(score) {
+    const uid = ctx.uid(), now = common();
+    if (!now) { toast('还没有读到排序，请稍后再试'); return false }
+    let ok = false;
+    try { shared4all.set(uid, await API.req('PUT', '/v1/research/scoring', { score, ...(now.version ? { version: now.version } : {}) })); ok = true }
+    catch (e) { shared4all.delete(uid); void loadCommon(); toast(e.status === 409 ? '排序刚刚在别处改过，请再试一次' : '没有保存成功，请重试') }
+    paint();
+    return ok;
+  }
+  function scoring() {
+    const own = specs.get(ctx.scope())?.spec?.score, said = own?.order ? own : common()?.score;
+    return said && { order: said.order, mean: said.mean || 1, ...(own?.gate ? { gate: own.gate } : {}) };
+  }
   // 改项目设置里的几项，别的原样留着。
   async function saveSpec(change, done) {
     const scope = ctx.scope(), now = specs.get(scope);
@@ -439,7 +461,7 @@ function boardLab(ctx, charts) {
   function paint() {
     if (queued) return;
     queued = true;
-    queueMicrotask(() => { queued = false; if (document.querySelector('[data-lab-gain],.rankwin')) weigh(sources()); ranking?.(); for (const [host, s] of hosts) if (host.isConnected) draw(host, s); else hosts.delete(host); for (const el of document.querySelectorAll('[data-run-page]')) page(el); glance() });
+    queueMicrotask(() => { queued = false; if (document.querySelector('[data-lab-gain],.rankwin')) weigh(sources()); for (const again of rankings) again(); for (const [host, s] of hosts) if (host.isConnected) draw(host, s); else hosts.delete(host); for (const el of document.querySelectorAll('[data-run-page]')) page(el); glance() });
   }
   const size = new ResizeObserver(rows => { for (const r of rows) { const s = hosts.get(r.target); if (s && r.contentRect.width && Math.abs(r.contentRect.width - s.room) > 20) { s.room = r.contentRect.width; draw(r.target, s) } } });
   function bind(host, s) {
@@ -642,7 +664,7 @@ function boardLab(ctx, charts) {
     const s = pages.get(vid); s.html = '';
     host.replaceChildren(); bind(host, s);
   }
-  // 综合分（0024 §3.2）：项目里排好的几类指标，越靠前占得越多；一类里平均类的指标多算几倍。
+  // 综合分（0024 §3.2）：排好的几类指标，越靠前占得越多；一类里平均类的指标多算几倍。
   // 每项按九级折成 -100 到 100，再加权平均。门槛那一项没有超过要求时不算分。
   const GREEN = 10, isMean = k => /(^|[\s/])(mean\b|m(?=R|AP|IoU|F1|Acc))/i.test(nice(k)), inKind = (k, kind) => kindOf(k).toLowerCase() === kind.toLowerCase() && !/(^|[\s/])(non|all)-/i.test(nice(k));
   // 一个平均值由哪些部分组成（SDK 的 mantle.parts）：各部分的值和样本数，运行自己报的，这里不认识任何名字。
@@ -719,13 +741,13 @@ function boardLab(ctx, charts) {
       }
     }
     // 有两条能比的才需要主指标；读不到时不反复问。
-    if (held.size > 1 && ruled !== vs) { ruled = vs; void loadSpec() }
-    if (!specs.get(ctx.scope())) return gains.clear();
+    if (held.size > 1 && ruled !== vs) { ruled = vs; void loadSpec(); void loadCommon() }
+    if (!specs.get(ctx.scope()) || !common()) return gains.clear();
     const main = primary([...held.values()]), has = id => held.has(id) && line(held.get(id), main).length > 0;
     const above = v => { const up = []; for (let p = vs.get(v.parent_id); p && !up.includes(p); p = vs.get(p.parent_id)) up.push(p); return up };
     for (const v of vs.values()) { const top = above(v).at(-1); if (top) under.set(top.id, (under.get(top.id) || 0) + 1) }
     const control = [...under].filter(([id]) => has(id)).sort((a, b) => b[1] - a[1])[0]?.[0];
-    const conf = specs.get(ctx.scope()).spec?.score;
+    const conf = scoring();
     gains.clear(); pairs.clear();
     for (const v of vs.values()) {
       if (!has(v.id)) continue;
@@ -757,41 +779,53 @@ function boardLab(ctx, charts) {
   }
 
   // 指标优先级：拖动或用箭头排，右边马上看到各变体按这个顺序得几分，保存后才生效。
-  let ranking = null;
-  function rank() {
-    document.querySelector('.rankwin')?.remove();
-    const box = Object.assign(document.createElement('section'), { className: 'bdwin rankwin', tabIndex: -1 }), scope = ctx.scope();
-    let conf = null, saving = false, dragged = null;
-    box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', '指标优先级');
-    box.innerHTML = `<header tabindex="0" title="按住拖动">${ic('chart', 16)}<b>指标优先级</b><span class="bdgap"></span><button type="button" class="iconbtn" data-rank-close aria-label="关闭">${ic('x', 16)}</button></header><div class="rankbody scroll"></div>`;
-    document.body.append(box); box.style.zIndex = ++top;
-    const put = movable(box, 'header', () => {}), body = box.querySelector('.rankbody');
-    const close = () => { ranking = null; box.remove() };
+  const rankings = new Set();
+  // host：设置里的那一页，只排所有项目共用的；没有 host 时是自己的窗口，能看到本项目的得分。
+  function rank(host) {
+    if (!host) document.querySelector('.rankwin')?.remove();
+    const box = Object.assign(document.createElement('section'), { className: host ? 'rankpage' : 'bdwin rankwin', tabIndex: -1 }), scope = ctx.scope(), uid = ctx.uid();
+    let conf = null, saving = false, dragged = null, mine = false, first = [];
+    box.setAttribute('role', host ? 'region' : 'dialog'); box.setAttribute('aria-label', '指标优先级');
+    box.innerHTML = `${host ? '' : `<header tabindex="0" title="按住拖动">${ic('chart', 16)}<b>指标优先级</b><span class="bdgap"></span><button type="button" class="iconbtn" data-rank-close aria-label="关闭">${ic('x', 16)}</button></header>`}<div class="rankbody scroll"></div>`;
+    (host || document.body).append(box); if (!host) box.style.zIndex = ++top;
+    const put = host ? null : movable(box, 'header', () => {}), body = box.querySelector('.rankbody');
+    const close = () => { rankings.delete(again); box.remove() }, gone = () => !box.isConnected || ctx.uid() !== uid || !host && ctx.scope() !== scope;
+    const copy = x => JSON.parse(JSON.stringify(x));
     const known = () => [...new Set([...pairs.values()].flatMap(p => p.c.test.map(r => r.k)))];
     const preview = () => { const rows = [...pairs.values()].map(p => ({ slug: p.slug, q: rate(p.c, conf) })).sort((a, b) => (judge(a.q) === 'gate') - (judge(b.q) === 'gate') || (b.q.score ?? -999) - (a.q.score ?? -999)); return rows.map(({ slug, q }) => { const state = judge(q); return `<li class="${state}"><code>${esc(slug)}</code><b class="num">${state === 'gate' ? '不算分' : q.score === null ? '—' : points(q.score) + ' 分'}</b><small class="muted">${state === 'gate' ? `${esc(short(q.gate))}；过线后 ${points(q.score ?? 0)}` : [state === 'up' ? '标绿' : '', esc(helped(q.gate))].filter(Boolean).join(' · ')}</small></li>` }).join('') || '<li class="muted">还没有能和对照比的变体</li>' };
     function show() {
-      if (ctx.scope() !== scope) return close();
-      const said = specs.get(scope);
-      if (!said) { body.innerHTML = uiState('loading', '正在读取项目设置…', { lines: 4 }); return }
+      if (gone()) return close();
+      const said = host ? {} : specs.get(scope), all = common();
+      if (!said || !all) { body.innerHTML = uiState('loading', '正在读取排序…', { lines: 4 }); return }
       const keys = known(), kinds = tree(keys, '').map(x => x[0]).filter(x => x !== '训练' && x !== '其他');
-      conf ??= said.spec?.score ? JSON.parse(JSON.stringify(said.spec.score)) : { order: kinds.slice(0, 20), mean: 2 };
-      const n = conf.order.length, whole = n * (n + 1) / 2, rest = kinds.filter(k => !conf.order.some(o => o.toLowerCase() === k.toLowerCase())), gate = conf.gate?.key || '';
+      if (!conf) { mine = !!said.spec?.score?.order; conf = copy((host ? all.score : scoring()) || { order: kinds.slice(0, 20), mean: 2, ...(said.spec?.score?.gate ? { gate: said.spec.score.gate } : {}) }); first = [...conf.order] }
+      if (!conf.order.length && !kinds.length) { conf = null; body.innerHTML = uiState('empty', '还没有可以排的指标', { icon: 'chart', hint: host ? '先打开一个有实验的科研项目，在实验记录里点「指标优先级」排一次，之后就能在这里改。' : '有变体能和对照比之后，这里会列出各类指标。' }); return }
+      const n = conf.order.length, whole = n * (n + 1) / 2, pool = [...kinds, ...all.score?.order || [], ...first].filter((k, i, a) => a.findIndex(x => x.toLowerCase() === k.toLowerCase()) === i), rest = pool.filter(k => !conf.order.some(o => o.toLowerCase() === k.toLowerCase())), gate = conf.gate?.key || '';
       const options = keys.some(k => plain(k) === plain(gate)) || !gate ? keys : [gate, ...keys];
       const at = document.activeElement?.closest?.('.rankwin') && document.activeElement.dataset.rank;
-      body.innerHTML = `<div class="rankcols"><div><h4>排前面的占得多</h4><ol class="rankorder">${conf.order.map((k, i) => `<li draggable="true" data-i="${i}"><span class="rankgrip" aria-hidden="true">⠿</span><b>${esc(k)}</b><small class="muted num">${Math.round((n - i) / whole * 100)}%</small><button type="button" class="iconbtn sm" data-rank="up:${i}" aria-label="${esc(k)} 上移" ${i ? '' : 'disabled'}>${ic('chevU', 14)}</button><button type="button" class="iconbtn sm" data-rank="down:${i}" aria-label="${esc(k)} 下移" ${i < n - 1 ? '' : 'disabled'}>${ic('chevD', 14)}</button><button type="button" class="iconbtn sm" data-rank="drop:${i}" aria-label="${esc(k)} 不计分" title="不计分" ${n > 1 ? '' : 'disabled'}>${ic('x', 13)}</button></li>`).join('')}</ol>
+      body.innerHTML = `${host ? '' : `<div class="rankfor"><div class="seg2" role="group" aria-label="这份排序用在哪"><button type="button" data-rank="for:all" aria-pressed="${!mine}">所有项目</button><button type="button" data-rank="for:mine" aria-pressed="${mine}">只用于本项目</button></div><small class="muted">${mine ? '本项目单独排，不影响别的项目' : '改了以后，没有单独排过的项目都跟着变'}</small></div>`}<div class="rankcols${host ? ' one' : ''}"><div><h4>排前面的占得多</h4><ol class="rankorder">${conf.order.map((k, i) => `<li draggable="true" data-i="${i}"><span class="rankgrip" aria-hidden="true">⠿</span><b>${esc(k)}</b><small class="muted num">${Math.round((n - i) / whole * 100)}%</small><button type="button" class="iconbtn sm" data-rank="up:${i}" aria-label="${esc(k)} 上移" ${i ? '' : 'disabled'}>${ic('chevU', 14)}</button><button type="button" class="iconbtn sm" data-rank="down:${i}" aria-label="${esc(k)} 下移" ${i < n - 1 ? '' : 'disabled'}>${ic('chevD', 14)}</button><button type="button" class="iconbtn sm" data-rank="drop:${i}" aria-label="${esc(k)} 不计分" title="不计分" ${n > 1 ? '' : 'disabled'}>${ic('x', 13)}</button></li>`).join('')}</ol>
         ${rest.length ? `<div class="rankrest"><span>不计分</span>${rest.map(k => `<button type="button" data-rank="add:${esc(k)}" title="加进来计分">${ic('plus', 12)}${esc(k)}</button>`).join('')}</div>` : ''}
-      </div><div><h4>按这个顺序的综合分</h4><ol class="rankscore" data-rank-preview>${preview()}</ol></div></div>
+      </div>${host ? '' : `<div><h4>本项目按这个顺序的综合分</h4><ol class="rankscore" data-rank-preview>${preview()}</ol></div>`}</div>
       <h4>计分规则</h4><div class="rankrules">
         <div><span><b>平均类指标</b><small>同一类里，平均值比总体值多算几倍</small></span><div class="seg2" role="group" aria-label="平均类指标算几倍">${[...new Set([1, 1.5, 2, 3, conf.mean || 1])].sort((a, b) => a - b).map(x => `<button type="button" data-rank="mean:${x}" aria-pressed="${x === (conf.mean || 1)}">${x} 倍</button>`).join('')}</div></div>
-        <div><span><b>门槛</b><small>这一项超过了才开始算分</small></span><div><select class="field" data-rank-gate aria-label="门槛指标"><option value="">不设门槛</option>${options.filter(k => !isTrain(k)).map(k => `<option value="${esc(k)}" ${plain(k) === plain(gate) ? 'selected' : ''}>${esc(nice(k))}</option>`).join('')}</select>${gate ? `<label class="ranknum"><i>大于</i><input class="num" type="number" step="any" data-rank-min aria-label="门槛" value="${conf.gate.min}"></label>` : ''}</div></div>
-        ${gate ? `<div><span><b>样本很少的类别</b><small>这次运行里对过一次，门槛上就按对算；填 0 不补</small></span><div><label class="ranknum"><i>不超过</i><input class="num" type="number" min="0" max="1000" step="1" data-rank-few aria-label="样本不超过几个的类别可以补分" value="${conf.gate.few || 0}"><i>个样本</i></label></div></div>` : ''}
+        ${host ? '' : `<div><span><b>门槛</b><small>只用于本项目：这一项超过了才开始算分</small></span><div><select class="field" data-rank-gate aria-label="门槛指标"><option value="">不设门槛</option>${options.filter(k => !isTrain(k)).map(k => `<option value="${esc(k)}" ${plain(k) === plain(gate) ? 'selected' : ''}>${esc(nice(k))}</option>`).join('')}</select>${gate ? `<label class="ranknum"><i>大于</i><input class="num" type="number" step="any" data-rank-min aria-label="门槛" value="${conf.gate.min}"></label>` : ''}</div></div>`}
+        ${gate && !host ? `<div><span><b>样本很少的类别</b><small>这次运行里对过一次，门槛上就按对算；填 0 不补</small></span><div><label class="ranknum"><i>不超过</i><input class="num" type="number" min="0" max="1000" step="1" data-rank-few aria-label="样本不超过几个的类别可以补分" value="${conf.gate.few || 0}"><i>个样本</i></label></div></div>` : ''}
       </div>
-      <p class="ranknote">和对照比，取两边同轮的平均。每项按它平时的波动折成 -100 到 100 分，再按占比平均，${GREEN} 分以上标绿。</p>
-      <footer><button type="button" class="btn sm2" data-rank-close>取消</button><button type="button" class="btn primary sm2" data-rank="save" ${saving ? 'disabled' : ''}>保存</button></footer>`;
-      if (innerWidth > 760 && box.offsetTop + box.offsetHeight > innerHeight - 12) box.style.top = Math.max(12, innerHeight - box.offsetHeight - 12) + 'px';
+      <p class="ranknote">和对照比，取两边同轮的平均。每项按它平时的波动折成 -100 到 100 分，再按占比平均，${GREEN} 分以上标绿。${host ? '门槛因项目而异，在项目的实验记录里设。' : ''}</p>
+      <footer>${host ? '' : '<button type="button" class="btn sm2" data-rank-close>取消</button>'}<button type="button" class="btn primary sm2" data-rank="save" ${saving ? 'disabled' : ''}>保存</button></footer>`;
+      if (!host && innerWidth > 760 && box.offsetTop + box.offsetHeight > innerHeight - 12) box.style.top = Math.max(12, innerHeight - box.offsetHeight - 12) + 'px';
       if (at) (body.querySelector(`[data-rank="${CSS.escape(at)}"]:not(:disabled)`) || box).focus({ preventScroll: true });
     }
-    ranking = () => { if (!box.isConnected || ctx.scope() !== scope) return close(); const list = body.querySelector('[data-rank-preview]'); if (!conf || !list) return show(); if (list.was !== pairs.size) { list.was = pairs.size; const busy = body.contains(document.activeElement) && document.activeElement.matches('input,select'); if (busy || dragged !== null) list.innerHTML = preview(); else { show(); body.querySelector('[data-rank-preview]').was = pairs.size } } };
+    const again = () => { if (gone()) return close(); if (host) return conf || show(); const list = body.querySelector('[data-rank-preview]'); if (!conf || !list) return show(); if (list.was !== pairs.size) { list.was = pairs.size; const busy = body.contains(document.activeElement) && document.activeElement.matches('input,select'); if (busy || dragged !== null) list.innerHTML = preview(); else { show(); body.querySelector('[data-rank-preview]').was = pairs.size } } };
+    rankings.add(again);
+    // 先存共用的，再存项目自己的；项目那份没有变就不写。
+    async function save() {
+      const { gate, ...ranks } = conf, was = host ? null : specs.get(scope).spec?.score;
+      if (!mine && JSON.stringify(ranks) !== JSON.stringify(common().score) && !await saveCommon(ranks)) return false;
+      const own = mine ? conf : gate ? { gate } : undefined;
+      if (host || JSON.stringify(own) === JSON.stringify(was)) { toast('已保存，综合分按新的优先级算'); return true }
+      return saveSpec(({ score, ...spec }) => own ? { ...spec, score: own } : spec, '已保存，综合分按新的优先级算');
+    }
     const shift = (from, to) => { const [k] = conf.order.splice(from, 1); conf.order.splice(to, 0, k); show() };
     box.addEventListener('click', e => {
       if (e.target.closest('[data-rank-close]')) return close();
@@ -803,7 +837,13 @@ function boardLab(ctx, charts) {
       else if (what === 'drop') { conf.order.splice(i, 1); show() }
       else if (what === 'mean') { conf.mean = Number(arg); show() }
       else if (what === 'add') { if (conf.order.length < 20) conf.order.push(arg); show() }
-      else if (what === 'save' && !saving) { saving = true; show(); void saveSpec(spec => ({ ...spec, score: conf }), '已保存，综合分按新的优先级算').then(ok => { saving = false; if (ok) close(); else if (box.isConnected) show() }) }
+      else if (what === 'for') {
+        mine = arg === 'mine';
+        const from = mine ? specs.get(scope).spec?.score : common().score;
+        if (from?.order) Object.assign(conf, { order: [...from.order], mean: from.mean || 1 });
+        show();
+      }
+      else if (what === 'save' && !saving) { saving = true; show(); void save().then(ok => { saving = false; if (ok && !host) close(); else if (box.isConnected) show() }) }
     });
     box.addEventListener('change', e => {
       if (e.target.matches('[data-rank-gate]')) { const key = e.target.value; if (key) conf.gate = { key, min: 0 }; else delete conf.gate }
@@ -816,9 +856,10 @@ function boardLab(ctx, charts) {
     box.addEventListener('dragover', e => { const li = e.target.closest('.rankorder li'); if (dragged === null || !li) return; e.preventDefault(); for (const x of body.querySelectorAll('.rankorder li')) x.classList.toggle('over', x === li && Number(li.dataset.i) !== dragged) });
     box.addEventListener('drop', e => { const li = e.target.closest('.rankorder li'); if (dragged === null || !li) return; e.preventDefault(); const from = dragged; dragged = null; shift(from, Number(li.dataset.i)) });
     box.addEventListener('dragend', () => { dragged = null; for (const x of body.querySelectorAll('.held,.over')) x.classList.remove('held', 'over') });
-    box.addEventListener('pointerdown', () => { box.style.zIndex = ++top });
-    box.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); close() } });
-    show();
+    if (!host) box.addEventListener('pointerdown', () => { box.style.zIndex = ++top });
+    if (!host) box.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); close() } });
+    show(); void loadCommon();
+    if (host) return;
     if (innerWidth > 760) put((innerWidth - box.offsetWidth) / 2, Math.max(16, (innerHeight - box.offsetHeight) / 3));
     box.focus({ preventScroll: true });
     void loadSpec(); void ctx.loadRuns(); paint();
@@ -840,5 +881,5 @@ function boardLab(ctx, charts) {
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') paint() });
   setInterval(() => { if (document.visibilityState === 'visible' && [...hosts.keys()].some(h => h.isConnected)) paint() }, 60000);
-  return { fill, open, page, paint, fine, gain };
+  return { fill, open, page, paint, fine, gain, rank };
 }

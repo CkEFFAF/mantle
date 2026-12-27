@@ -97,6 +97,7 @@ def test_how_a_variant_is_scored_on_the_whole() -> None:
     good: dict[str, Any] = {"order": ["zero-shot", "SGcls"], "mean": 2, "gate": gate}
     check_spec({"score": good})
     check_spec({"score": {"order": ["obj"]}})
+    check_spec({"score": {"gate": good["gate"]}})  # its ranking is the one for every project
     assert merge_spec({"score": good}, {"primary": "x"})["score"] == good
     for bad in ([], {}, {**good, "more": 1}, {**good, "order": []}, {**good, "order": ["a", "A"]},
                 {**good, "order": [1]}, {**good, "mean": 0}, {**good, "mean": True},

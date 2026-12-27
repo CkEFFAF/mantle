@@ -221,3 +221,18 @@ async def test_discussion_requires_a_recent_owner_and_active_project_members(
     assert args["bot_id"] == bot and args["conversation_id"] == conversation
     assert MARKER not in str(args)
     assert "Stable" in args["brief"] and "layers" not in args["brief"]
+
+
+async def test_one_ranking_for_every_project(api, records):
+    path, score = "/v1/research/scoring", {"order": ["zero-shot", "obj"], "mean": 1.5}
+    path = path.removeprefix("/v1/research/")
+    assert (await api.client.get(path)).json() == {"score": None, "version": None}
+    said = await api.client.put(path, json={"score": score})
+    assert said.status_code == 200 and said.json() == {"score": score, "version": 1}
+    assert (await api.client.put(path, json={"score": score})).status_code == 409
+    assert (await api.client.put(path, json={"score": score, "version": 4})).status_code == 409
+    gated = {**score, "gate": {"key": "x", "min": 1}}
+    assert (await api.client.put(path, json={"score": gated, "version": 1})).status_code == 422
+    api.token("experiments.read")
+    assert (await api.client.get(path)).json()["score"] == score
+    assert (await api.client.put(path, json={"score": score, "version": 1})).status_code == 403

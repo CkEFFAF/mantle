@@ -28,7 +28,7 @@ EXPORTED: Mapping[str, str] = MappingProxyType(
             "template_instances eval_cases eval_runs"
         ),
         "research": (
-            "research_records research_events research_results research_findings research_claims "
+            "research_records research_scoring research_events research_results research_findings research_claims "
             "research_ideas research_links research_citations research_cited_files research_docs research_reports research_runs "
             "research_queues research_queue_items research_baselines research_boards "
             "research_bot_reads research_candidates research_code_cards research_repos "

@@ -68,6 +68,13 @@ class SpecBody(_Body):
     create_only: bool = Field(default=False, strict=True)
 
 
+class ScoringBody(_Body):
+    """Without ``version`` it is the first ranking; it fails when one is there already."""
+
+    score: dict[str, Any]
+    version: int | None = Field(default=None, ge=1, strict=True)
+
+
 class Expected(_Body):
     """What a metric should do, or the bounds it must keep (0025 §2)."""
 
@@ -275,6 +282,24 @@ async def make_inheriting(
     except _HANDLED as error:
         _fail(error)
     return {"id": str(v.id), "overrides": public_config(dict(v.config))}
+
+
+@router.get("/scoring", responses=_ERRORS)
+async def get_scoring(principal: SdkReader, service: Service) -> dict[str, Any]:
+    """The ranking of metrics that every project follows unless it has its own (0024 §3.2)."""
+    said = await service.store.scoring(principal.tenant())
+    return {"score": dict(said.score) if said else None, "version": said.version if said else None}
+
+
+@router.put("/scoring", openapi_extra=_WRITE, responses=_ERRORS)
+async def set_scoring(body: ScoringBody, principal: SdkWriter, service: Service) -> dict[str, Any]:
+    try:
+        said = await service.store.save_scoring(
+            principal.tenant(), body.score, service.now(), expected=body.version
+        )
+    except _HANDLED as error:
+        _fail(error)
+    return {"score": dict(said.score), "version": said.version}
 
 
 @router.get("/record-template", responses=_ERRORS)
