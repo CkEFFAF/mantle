@@ -8,6 +8,7 @@ Face ``trainer_state.json``.
 Each record becomes one step. The step comes from ``step``, ``global_step``, ``iteration`` or
 ``iter`` when one holds a whole number, otherwise the run's next step is used. Nested values
 are flattened (``eval/acc``); text, timestamps and private ``_`` fields are not metrics.
+``"parts/METRIC": {"parts": {name: [value, samples]}, "total": 12}`` says what a mean is made of.
 """
 
 from __future__ import annotations
@@ -291,6 +292,15 @@ def ingest(
                 or (step is not None and step > 2**62)
             ):
                 raise ValueError("Invalid training step")
+            made = {k: kept.pop(k) for k in list(kept) if k.startswith("parts/")}
+            for name, said in made.items():
+                if not isinstance(said, dict) or not isinstance(said.get("parts"), dict):
+                    raise ValueError('parts/ needs {"parts": {name: [value, samples]}}')
+                if isinstance(run, sdk.Run):
+                    run.log_parts(name[6:], said["parts"], step, total=said.get("total"))
+            if made and not kept:
+                counts.records += 1
+                continue
             flat = {k.replace("@", "_"): v for k, v in sdk._flatten(kept).items()}
             if flat and step_key and step is not None:
                 flat.setdefault(sdk.metric_key(step_key), step)  # Boards draw over it by name.

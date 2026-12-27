@@ -20,13 +20,11 @@ const runs = Object.fromEntries([10, 11, 12, 13, 14, 15].map(v => [id(v), [run(v
 // The newest run of the best one has no metrics yet: the one before it counts.
 runs[id(13)].unshift(run(33, 13, cmd(0, 'x', '')))
 const kinds = ['triplet', 'predicate', 'object', 'ng_triplet', 'ng_predicate', 'head', 'body', 'tail'], more = ['val/Cls_w_at_20', 'val/Cls_wo_at_20', 'val/Cls_w_mean_at_20', 'val/non-zero-shot_recall_at_50', 'val/zero-shot_recall_at_50', 'val/mRecallA_at_10_triplet']
-const keys = [...['mRecall', 'Recall'].flatMap(m => kinds.flatMap(k => [20, 50, 100].map(n => `val/${m}_at_${n}_${k}`))), 'val/acc_obj', 'val/never', 'val/once', ...more, 'train/loss']
+const keys = [...['mRecall', 'Recall'].flatMap(m => kinds.flatMap(k => [20, 50, 100].map(n => `val/${m}_at_${n}_${k}`))), 'val/acc_obj', ...more, 'train/loss']
 const steps = n => Array.from({ length: n }, (_, i) => 4 + i * 4)
 const gain = { 20: () => 0, 21: i => i % 2 ? 2 : -2, 22: () => 2, 23: i => i % 4 ? 3 : -1, 24: () => -2, 25: () => 5 }
 const value = (key, n, s) => {
   if (key === 'train/loss') return 1
-  if (key === 'val/never') return 0
-  if (key === 'val/once') return s === 12 ? 100 : 0
   const i = keys.indexOf(key), main = key === 'val/mRecall_at_50_triplet'
   return +(40 + i * .3 + Math.sin(s * 1.7 + i) * .3 + (main && n === 21 ? 2 : main && n === 23 ? 3 : gain[n](i))).toFixed(4)
 }
@@ -74,6 +72,11 @@ try {
     if (p === '/v1/research/queue') return reply({ scope_id: hub, revision: 1, running: [], queued: [], recent: [] })
     if (p === '/v1/research/baselines') return reply(baselines)
     if (p === '/v1/research/exports/table') return reply({ text: 'table', warnings: [] })
+    if (p === '/v1/research/results') {
+      const row = (n, step, v) => ({ run_id: id(n), key: u.searchParams.get('key'), kind: 'table', at: { step }, payload: { columns: ['part', 'value', 'n'], rows: [['big', 50, 300], ['rare <b>', v, 1]], meta: { total: 12 } } })
+      assert.equal(u.searchParams.get('key'), 'parts/val/mRecall_at_50_tail')
+      return reply([row(22, 4, 0), row(22, 8, 100), row(22, 12, 0), row(24, 4, 0), row(24, 8, 0)].filter(x => u.searchParams.getAll('run_id').includes(x.run_id)))
+    }
     if (p === '/v1/research/record-template') {
       if (req.method() === 'PUT') { const b = req.postDataJSON(); writes.push(['spec', b]); spec = { spec: b.spec, version: 1 } }
       return reply(spec)
@@ -147,24 +150,22 @@ try {
   assert.match(await mine.innerText(), /不算分[\s\S]*未过 99；过线后 \+\d+/)
   await rank.locator('[data-rank-min]').fill(String(tail + 5)); await rank.locator('[data-rank-min]').press('Tab')
   assert.match(await mine.innerText(), /不算分/)
-  await rank.locator('[data-rank-add]').fill('8.33'); await rank.locator('[data-rank-add]').press('Tab')
-  assert.match(await mine.innerText(), /\+\d+ 分[\s\S]*补 8\.33 后过/)
-  // What the class is worth is only given to a run that had it right once: 'never' is zero throughout.
-  await rank.locator('[data-rank-needs]').selectOption('val/never')
-  assert.match(await mine.innerText(), /不算分[\s\S]*never 没有对过，不补分/)
-  await rank.locator('[data-rank-needs]').selectOption('val/once')
-  assert.match(await mine.innerText(), /\+\d+ 分[\s\S]*补 8\.33 后过/)
+  // A class of one sample that was right once counts as right; what it is worth comes from the run.
+  await rank.locator('[data-rank-few]').fill('1'); await rank.locator('[data-rank-few]').press('Tab')
+  await page.waitForFunction(() => /补 8\.333 后过 [\d.]+（rare <b> 1 个样本）/.test(document.querySelector('.rankscore')?.innerText))
+  assert.match(await mine.innerText(), /\+\d+ 分[\s\S]*补 8\.333 后过/)
+  assert.match(await rank.locator('.rankscore li', { hasText: 'worse' }).innerText(), /不算分[\s\S]*rare <b> 1 个样本，没有对过，不补分/)
+  assert.match(await rank.locator('.rankscore li', { hasText: 'orient-cg' }).innerText(), /没有分项记录，不补分/)
   await shot('rank')
   await rank.getByRole('button', { name: '保存', exact: true }).click()
   await rank.waitFor({ state: 'detached' })
   const sent = writes.at(-1)[1].spec
   assert.equal(sent.primary, 'val/mRecall_at_50_triplet')
-  assert.deepEqual([sent.score.order[0], sent.score.mean, sent.score.gate.key, sent.score.gate.add], ['zero-shot', 2, 'val/mRecall_at_50_tail', 8.33])
-  assert.equal(sent.score.gate.needs, 'val/once')
+  assert.deepEqual([sent.score.order[0], sent.score.mean, sent.score.gate.key, sent.score.gate.few], ['zero-shot', 2, 'val/mRecall_at_50_tail', 1])
   assert.match(await row(12).locator('.labgain').innerText(), /综合提升\s*\+\d+ 分/)
   assert.equal(await row(14).locator('.labgain').count(), 0)
   assert.match(await row(14).locator('.labquiet').innerText(), /未过|综合 -\d+ 分/)
-  assert.match(await rp.innerText(), /综合提升\s*\+\d+ 分[\s\S]*补 8\.33 后过[\s\S]*zero-shot \+\d+/)
+  assert.match(await rp.innerText(), /综合提升\s*\+\d+ 分[\s\S]*补 8\.333 后过[\s\S]*zero-shot \+\d+/)
   assert.equal(await page.locator('.xlist').evaluate(e => e.scrollWidth <= e.clientWidth + 1), true)
   await shot('ranked')
   await page.emulateMedia({ colorScheme: 'dark' })

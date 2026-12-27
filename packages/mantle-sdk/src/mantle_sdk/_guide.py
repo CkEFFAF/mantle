@@ -19,6 +19,8 @@ or project: the records go to the run that was made for it, also when the networ
             loss = train()
         mantle.log({"train/loss": loss, "epoch": epoch}, step=epoch)
         mantle.evaluated("val", evaluate(), step=epoch)      # metrics val/... and one event
+        mantle.parts("val/mAcc", {"chair": (81.2, 340), "lamp": (0.0, 1)}, step=epoch)   # what a
+                                                      # mean is made of: (value, samples) of each
         mantle.checkpoint("ckpt/last.pt", step=epoch, kind="last")   # best_val last periodic
     mantle.finish()
 
@@ -75,6 +77,7 @@ Experiment SDK of Mantle. Every group prints its commands with --help.
   install --python PATH      put the SDK into another Python (mantle device sdk install)
   import FILE --run ID       metrics from a file: JSON lines, JSON list, CSV, trainer_state.json
          --step epoch        the field that counts
+         "parts/METRIC": {"parts": {"chair": [81.2, 340]}, "total": 12}   what a mean is made of
   run -- CMD                 run a script and report its start, end, errors and stalls
 """
 

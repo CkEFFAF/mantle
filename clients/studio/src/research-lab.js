@@ -645,6 +645,40 @@ function boardLab(ctx, charts) {
   // 综合分（0024 §3.2）：项目里排好的几类指标，越靠前占得越多；一类里平均类的指标多算几倍。
   // 每项按九级折成 -100 到 100，再加权平均。门槛那一项没有超过要求时不算分。
   const GREEN = 10, isMean = k => /(^|[\s/])(mean\b|m(?=R|AP|IoU|F1|Acc))/i.test(nice(k)), inKind = (k, kind) => kindOf(k).toLowerCase() === kind.toLowerCase() && !/(^|[\s/])(non|all)-/i.test(nice(k));
+  // 一个平均值由哪些部分组成（SDK 的 mantle.parts）：各部分的值和样本数，运行自己报的，这里不认识任何名字。
+  const made = new Map(), wanted = new Map();
+  function partsOf(src, key) {
+    const id = src.run_id + '|' + key, old = made.get(id);
+    if ((!old || !old.busy && src.live && Date.now() - old.at > 60000) && !wanted.has(id)) {
+      if (!wanted.size) queueMicrotask(readParts);
+      wanted.set(id, [src.run_id, key]);
+    }
+    return old?.rows;
+  }
+  async function readParts() {
+    const all = [...wanted]; wanted.clear();
+    for (const [id] of all) made.set(id, { ...made.get(id), busy: true, at: Date.now() });
+    for (const key of new Set(all.map(x => x[1][1]))) {
+      const mine = all.filter(x => x[1][1] === key);
+      for (let i = 0; i < mine.length; i += 40) {
+        const some = mine.slice(i, i + 40), found = new Map();
+        try {
+          for (const t of await API.get('/v1/research/results?scope=' + encodeURIComponent(ctx.scope()) + '&key=' + encodeURIComponent('parts/' + key) + some.map(x => '&run_id=' + x[1][0]).join(''))) { if (!found.has(t.run_id)) found.set(t.run_id, []); found.get(t.run_id).push(t.payload) }
+          for (const [id, [run]] of some) made.set(id, { at: Date.now(), rows: found.get(run) || [] });
+        } catch { for (const [id] of some) made.set(id, { at: Date.now(), rows: made.get(id)?.rows || [] }) }
+      }
+    }
+    paint();
+  }
+  // 样本太少的部分，一次对错就让平均值跳一大截。这次运行里它对过，就按它最好的一次算在门槛上。
+  function rescue(src, g) {
+    const tables = src.kind === 'run' ? partsOf(src, find(keysOf(src), g.key) || g.key) : [];
+    if (!tables) return { add: 0, small: '', held: '正在读取分项' };
+    const few = new Map();
+    for (const t of tables) for (const [name, value, n] of t.rows || []) if (n <= g.few && Number.isFinite(value)) { const was = few.get(name); few.set(name, { n, best: Math.max(was?.best ?? 0, value), of: t.meta?.total || t.rows.length }) }
+    const right = [...few].filter(([, p]) => p.best > 0), names = list => list.slice(0, 3).map(([name, p]) => `${name} ${p.n} 个样本`).join('、') + (list.length > 3 ? ` 等 ${list.length} 类` : '');
+    return { add: right.reduce((n, [, p]) => n + p.best / p.of, 0), small: names(right), held: !tables.length ? '没有分项记录，不补分' : few.size && !right.length ? `${names([...few])}，没有对过，不补分` : '' };
+  }
   function rate(c, conf) {
     let sum = 0, full = 0;
     const parts = conf.order.map((kind, i) => {
@@ -656,16 +690,14 @@ function boardLab(ctx, charts) {
     });
     for (const p of parts) p.share = p.n ? p.weight / full : 0;
     const g = conf.gate, x = g ? c.rows.find(r => plain(r.k) === plain(g.key))?.x : null;
-    // 补分只给答对过那一类的运行；没有记录就当没有对过。
-    const seen = g?.needs ? line(c.a, g.needs) : null, add = g?.add && (!seen || seen.some(p => p[1] > 0)) ? g.add : 0;
-    const held = g?.add && !add ? `${nice(g.needs)} ${seen.length ? '没有对过' : '没有记录'}，不补分` : '';
-    return { score: full ? Math.round(sum / full) : null, parts, gate: g && { ...g, name: g.label || nice(g.key), x, add, held, open: Number.isFinite(x) && x + add > g.min } };
+    const { add, small, held } = g?.few ? rescue(c.a, g) : { add: 0, small: '', held: '' };
+    return { score: full ? Math.round(sum / full) : null, parts, gate: g && { ...g, name: g.label || nice(g.key), x, add, small, held, open: Number.isFinite(x) && x + add > g.min } };
   }
   const judge = q => q.gate && !q.gate.open ? 'gate' : q.score === null ? 'none' : q.score >= GREEN ? 'up' : 'flat';
   const points = n => (n > 0 ? '+' : '') + n;
   const short = g => Number.isFinite(g.x) ? `${g.name} ${fine(g.x)}${g.add ? `，补 ${fine(g.add)} 仍` : '，'}未过 ${fine(g.min)}${g.held ? `（${g.held}）` : ''}` : `没有 ${g.name}`;
   // 靠补的分过线时要写出来，不让人以为它自己就过了。
-  const helped = g => g?.open && g.x <= g.min ? `${g.name} ${fine(g.x)}，补 ${fine(g.add)} 后过 ${fine(g.min)}${g.why ? `（${g.why}）` : ''}` : '';
+  const helped = g => g?.open && g.x <= g.min ? `${g.name} ${fine(g.x)}，补 ${fine(g.add)} 后过 ${fine(g.min)}（${g.small}）` : '';
   // 没有排过优先级时：主指标的变化超出平时波动，而且变好的项数是变差的一倍半以上。
   // 对照是这条变体最上面的那一版；自己就是起头的，和项目里派生最多的起头变体比。
   const gains = new Map(), pairs = new Map();
@@ -750,7 +782,7 @@ function boardLab(ctx, charts) {
         ${rest.length ? `<p class="small muted">不计分，点一下加进来</p><div class="wrap">${rest.map(k => `<button type="button" class="btn sm2" data-rank="add:${esc(k)}">${ic('plus', 13)}${esc(k)}</button>`).join('')}</div>` : ''}
         <label class="rankset">平均类指标算<select class="field" data-rank-mean>${[...new Set([1, 1.5, 2, 3, 4, conf.mean || 1])].sort((a, b) => a - b).map(x => `<option value="${x}" ${x === (conf.mean || 1) ? 'selected' : ''}>${x} 倍</option>`).join('')}</select></label>
         <div class="rankset"><span>先要</span><select class="field" data-rank-gate aria-label="门槛指标"><option value="">不设门槛</option>${options.filter(k => !isTrain(k)).map(k => `<option value="${esc(k)}" ${plain(k) === plain(gate) ? 'selected' : ''}>${esc(nice(k))}</option>`).join('')}</select>${gate ? `<span>大于</span><input class="field num" type="number" step="any" data-rank-min aria-label="门槛" value="${conf.gate.min}">` : ''}</div>
-        ${gate ? `<div class="rankset"><span>过线时可补</span><input class="field num" type="number" min="0" step="any" data-rank-add aria-label="过线时可补多少分" value="${conf.gate.add || 0}"><span>分，但要对过</span><select class="field" data-rank-needs aria-label="补分前要对过的指标"><option value="">不要求</option>${[...new Set([...(conf.gate.needs ? [conf.gate.needs] : []), ...keys.filter(k => !isTrain(k))])].map(k => `<option value="${esc(k)}" ${k === conf.gate.needs ? 'selected' : ''}>${esc(nice(k))}</option>`).join('')}</select><small class="muted">${esc(conf.gate.why || '样本太少的类别命不命中会差这么多')}</small></div>` : ''}
+        ${gate ? `<div class="rankset"><span>其中样本不超过</span><input class="field num" type="number" min="0" max="1000" step="1" data-rank-few aria-label="样本不超过几个的类别可以补分" value="${conf.gate.few || 0}"><span>个的类别，对过就按对算</span><small class="muted">样本太少时，一次对错就会让平均值跳一大截。填 0 不补。要训练代码用 mantle.parts 报各类的值和样本数。</small></div>` : ''}
       </div><div><h4>按这个顺序的综合分</h4><ol class="rankscore" data-rank-preview>${preview()}</ol><p class="small muted">和对照比，用两边同轮的平均。每项按它平时的波动分级，折成 -100 到 100 分，再按左边的占比平均；${GREEN} 分以上标绿。</p></div></div>
       <footer><button type="button" class="btn sm2" data-rank-close>取消</button><button type="button" class="btn primary sm2" data-rank="save" ${saving ? 'disabled' : ''}>保存</button></footer>`;
       if (at) (body.querySelector(`[data-rank="${CSS.escape(at)}"]:not(:disabled)`) || box).focus({ preventScroll: true });
@@ -772,8 +804,7 @@ function boardLab(ctx, charts) {
       if (e.target.matches('[data-rank-mean]')) conf.mean = Number(e.target.value);
       else if (e.target.matches('[data-rank-gate]')) { const key = e.target.value; if (key) conf.gate = { key, min: 0 }; else delete conf.gate }
       else if (e.target.matches('[data-rank-min]')) { if (e.target.value !== '' && Number.isFinite(+e.target.value)) conf.gate.min = +e.target.value }
-      else if (e.target.matches('[data-rank-needs]')) { if (e.target.value) conf.gate.needs = e.target.value; else delete conf.gate.needs }
-      else if (e.target.matches('[data-rank-add]')) { const n = +e.target.value; if (Number.isFinite(n) && n >= 0) conf.gate.add = n }
+      else if (e.target.matches('[data-rank-few]')) { const n = Math.round(+e.target.value); if (n > 0 && n <= 1000) conf.gate.few = n; else delete conf.gate.few }
       else return;
       show();
     });

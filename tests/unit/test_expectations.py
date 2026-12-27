@@ -93,8 +93,7 @@ def test_what_may_be_written() -> None:
 
 
 def test_how_a_variant_is_scored_on_the_whole() -> None:
-    gate = {"key": TAIL, "min": 40, "label": "tail@1", "add": 8.33, "why": "一个样本",
-            "needs": "val/hanging_in_Acc_at_1"}  # fmt: skip
+    gate = {"key": TAIL, "min": 40, "label": "tail@1", "few": 1}
     good: dict[str, Any] = {"order": ["zero-shot", "SGcls"], "mean": 2, "gate": gate}
     check_spec({"score": good})
     check_spec({"score": {"order": ["obj"]}})
@@ -103,9 +102,8 @@ def test_how_a_variant_is_scored_on_the_whole() -> None:
                 {**good, "order": [1]}, {**good, "mean": 0}, {**good, "mean": True},
                 {**good, "mean": float("nan")}, {**good, "gate": {"key": TAIL}},
                 {**good, "gate": {**gate, "min": "40"}}, {**good, "gate": {**gate, "x": 1}},
-                {**good, "gate": {**gate, "add": -1}}, {**good, "gate": {**gate, "add": True}},
-                {**good, "gate": {**gate, "add": float("nan")}}, {**good, "gate": {**gate, "why": 1}},
-                {**good, "gate": {**gate, "needs": 1}}):  # fmt: skip
+                {**good, "gate": {**gate, "few": -1}}, {**good, "gate": {**gate, "few": True}},
+                {**good, "gate": {**gate, "few": 1.5}}, {**good, "gate": {**gate, "add": 1}}):  # fmt: skip
         with pytest.raises(InvalidExpRecord):
             check_spec({"score": bad})
 

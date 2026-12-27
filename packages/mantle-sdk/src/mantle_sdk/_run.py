@@ -292,6 +292,34 @@ class Run:
         if status != 201:
             _LOG.warning("Mantle refused a result (%s): %s", status, _message(status))
 
+    def log_parts(
+        self,
+        metric: str,
+        parts: Mapping[Any, Any],
+        step: int | None = None,
+        *,
+        total: int | None = None,
+    ) -> None:
+        """What a metric is the mean of: ``{part: (value, samples)}``, in the unit of the metric.
+
+        With it Mantle knows which parts rest on too few samples and what each one weighs.
+        ``total`` is how many parts the mean is over, when not all of them are given.
+        """
+        key = "parts/" + metric_key(metric.replace("@", "_"))
+        rows: list[list[Any]] = []
+        for name, given in parts.items():
+            value, count = given
+            value, count = float(value), int(count)
+            if count < 0 or not math.isfinite(value):
+                raise ValueError("Give (value, samples) for each part")
+            rows.append([str(name)[:120], value, count])
+        whole = len(rows) if total is None else int(total)
+        if not rows or whole < len(rows) or len(rows) > 2000:
+            raise ValueError("Give between 1 and 2000 parts, and no fewer in total")
+        at = {"step": max(self._step - 1, 0) if step is None else int(step)}
+        payload = {"columns": ["part", "value", "n"], "rows": rows, "meta": {"total": whole}}
+        self.log_result(key, "table", payload, at)
+
     def capture(
         self, key: str, value: Any, *, at: Mapping[str, float] | None = None, labels: Any = None
     ) -> None:
@@ -864,6 +892,9 @@ class _Disabled:
     def log_result(self, *args: object, **kwargs: object) -> None:
         return None
 
+    def log_parts(self, *args: object, **kwargs: object) -> None:
+        return None
+
     def capture(self, *args: object, **kwargs: object) -> None:
         return None
 
@@ -1062,6 +1093,17 @@ def evaluated(
     name: str, metrics: Mapping[str, Any], step: int | None = None, **details: Any
 ) -> None:
     current().evaluated(name, metrics, step, **details)
+
+
+def parts(
+    metric: str,
+    values: Mapping[Any, Any],
+    step: int | None = None,
+    *,
+    total: int | None = None,
+) -> None:
+    """What ``metric`` is the mean of: ``{part: (value, samples)}``."""
+    current().log_parts(metric, values, step, total=total)
 
 
 def checkpoint(path: str, step: int, kind: str = "periodic", sha256: str | None = None) -> None:
