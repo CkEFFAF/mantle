@@ -102,7 +102,7 @@ def _pack(job: dict[str, Any]) -> dict[str, str]:
         raise MantleError(
             "The script is too long to send (about 10 kB compressed). Save it on the device first"
         )
-    return {"MANTLE_JOB_N": str(len(parts))} | {f"MANTLE_JOB_{i}": p for i, p in enumerate(parts)}
+    return {"MANTLE_JOB_N": str(len(parts)), **{f"MANTLE_JOB_{i}": p for i, p in enumerate(parts)}}
 
 
 def _boot() -> str:
