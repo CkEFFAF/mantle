@@ -90,7 +90,7 @@ try {
   await page.evaluate(() => {
     const d = fixture.data
     Object.assign(d, { backfill:false, held:false, allowed_devices:['gpu-box'], devices:[
-      {device_id:'gpu-box',online:true,gpus:2,free:0},{device_id:'x-far-away',online:false,gpus:2,free:0}] })
+      {device_id:'gpu-box',online:true,gpus:2,free:0,spare_gpus:1},{device_id:'x-far-away',online:false,gpus:2,free:0}] })
     d.queued.forEach((row,i) => { row.waiting = ['no_card','offline','behind'][i] })
     d.recent = [{...d.recent[0], outcome:'failed', exit_code:1}, {...d.recent[0], id:'gone', outcome:'lost'}]
   })
@@ -107,6 +107,23 @@ try {
     {method:'DELETE', path:'/v1/research/queue/items/b'},
     {method:'POST', path:'/v1/research/queue/items/gone/requeue'},
     {method:'PATCH', path:'/v1/research/queue', body:{scope:'user:me/domain:research/project:first', backfill:true, allowed_devices:['gpu-box']}}])
+  // How many cards of each machine the experiments may take.
+  const uses = panel.locator('[data-rq-use]')
+  assert.deepEqual(await uses.evaluateAll(list => list.map(n => [n.dataset.rqUse, n.value, n.selectedOptions[0].text])), [['gpu-box','1','最多用 1 张'],['x-far-away','2','全部可用']])
+  assert.deepEqual(await uses.first().locator('option').allInnerTexts(), ['全部可用','最多用 1 张','不派实验'])
+  if (process.env.SHOTS) for (const width of ['','340px']) {
+    await page.evaluate(width => { document.querySelector('[data-live-queue]').parentElement.style.width = width }, width)
+    await panel.screenshot({path:`${process.env.SHOTS}/use${width}.png`})
+  }
+  await page.evaluate(() => { document.querySelector('[data-live-queue]').parentElement.style.width = '' })
+  await uses.first().selectOption('2')
+  await page.waitForFunction(() => fixture.writes.length === 4)
+  await uses.last().selectOption('0')
+  await page.waitForFunction(() => fixture.writes.length === 5)
+  assert.deepEqual(JSON.parse(JSON.stringify((await writes()).splice(3))), [
+    {method:'PATCH', path:'/v1/research/queue/devices/gpu-box', body:{spare_gpus:0}},
+    {method:'PATCH', path:'/v1/research/queue/devices/x-far-away', body:{spare_gpus:2}}])
+  await page.evaluate(() => { fixture.writes.length = 3 })
   await page.evaluate(() => { fixture.no = true })
   await action('cancel').first().click()
   assert.equal((await writes()).length, 3)

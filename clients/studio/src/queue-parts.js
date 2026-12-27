@@ -7,6 +7,7 @@ export function mountQueue({ API, esc, ic, toast, natural, name, duration, now, 
 .qtag.card{background:none;border-color:color-mix(in srgb,var(--tag) 65%,transparent)}
 .qtag.plain{color:var(--muted);background:var(--line2);border-color:var(--line)}
 .qdev{display:inline-flex;align-items:center;gap:6px}.qdev::before{margin-right:0!important}
+.quse{height:26px;max-width:120px;padding:0 4px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--fg);font-size:12px}
 .qlost{color:var(--amber)}
 .qside{border-top:1px solid var(--line);margin-top:10px}.qside>summary{cursor:pointer;padding:11px 14px;font-size:13px;color:var(--muted)}.qside>summary b{color:var(--fg);font-weight:600;margin-right:8px}
 @container (max-width:460px){.qtags{flex-direction:column;align-items:flex-end;gap:2px}.qtag{max-width:96px}}
@@ -101,9 +102,17 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
       ${old.length ? `<div class="lks" style="padding:6px 14px">${old.map(row => past(row, label(row), lock)).join('')}</div>` : ''}</details>`;
   }
 
+  // 每台设备让实验用几张卡，存在设备上，对所有项目的队列都有效（m32 Q-04）。
+  function use(q, d, changed) {
+    if (!d.gpus) return '';
+    const most = Math.max(0, d.gpus - (d.spare_gpus || 0));
+    const said = n => n === d.gpus ? '全部可用' : n ? '最多用 ' + n + ' 张' : '不派实验';
+    return `<select class="quse" data-rq-use="${esc(d.device_id)}" title="实验最多用这台设备的几张卡，其余留给别人；正在跑的不会停" aria-label="${esc(device(q, d.device_id))} 给实验用几张卡" ${q.saving || changed ? 'disabled' : ''}>${
+      Array.from({ length: d.gpus + 1 }, (_, i) => d.gpus - i).map(n => `<option value="${n}"${n === most ? ' selected' : ''}>${said(n)}</option>`).join('')}</select>`;
+  }
   function bar(q, changed) {
     const places = (q.devices || []).map(d => `<span class="qdev${d.online ? '' : ' off'}">${machine(q, d.device_id, device(q, d.device_id))}
-      <small>${!d.online ? '没在接活' : d.free ? '空 ' + d.free + ' / ' + d.gpus + ' 张' : d.gpus + ' 张都在用'}${d.spare_gpus > 0 ? ' · 留 ' + d.spare_gpus + ' 张给别人' : ''}</small></span>`).join('');
+      <small>${!d.online ? '没在接活' : d.free ? '空 ' + d.free + ' / ' + d.gpus + ' 张' : d.gpus + ' 张都在用'}</small>${use(q, d, changed)}</span>`).join('');
     if (!places && q.draft.length < 2) return '';
     return `<div class="qdevs">${places}<label class="qskip"><span class="switch"><input type="checkbox" data-rq-skip ${q.backfill ? 'checked' : ''} ${q.saving || changed ? 'disabled' : ''} aria-label="前面的等卡时，让后面能跑的先跑"><span></span></span>能跑的先跑</label></div>`;
   }
@@ -123,6 +132,13 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
       if (yes) void change(q, () => API.req('DELETE', at + encodeURIComponent(row.id)), '已取消排队');
     });
   }
+  document.addEventListener('change', e => {
+    const pick = e.target.closest?.('[data-live-queue] [data-rq-use]'), at = now();
+    if (!pick || !current(at)) return;
+    const d = at.devices.find(x => x.device_id === pick.dataset.rqUse), most = Number(pick.value);
+    if (d) void change(at, () => API.req('PATCH', '/v1/research/queue/devices/' + encodeURIComponent(d.device_id), { spare_gpus: d.gpus - most }),
+      device(at, d.device_id) + (most === d.gpus ? '：卡都可以用' : most ? `：最多用 ${most} 张，其余留给别人` : '：不再派占卡的实验'));
+  });
   document.addEventListener('change', e => {
     const box = e.target.closest?.('[data-live-queue] [data-rq-skip]'), q = now();
     if (!box || !current(q)) return;
