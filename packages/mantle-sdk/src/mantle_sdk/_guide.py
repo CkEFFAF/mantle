@@ -83,7 +83,9 @@ Experiment SDK of Mantle. Every group prints its commands with --help.
          "parts/METRIC": {"parts": {"chair": [81.2, 340]}, "total": 12}   what a mean is made of
   job run "what it does" --device NAME [--script FILE] -- CMD
          read a log or run an analysis on another device; prints the output. Use this, not the
-         experiment queue, for anything that is no experiment. job --help
+         experiment queue, for anything that is no experiment. --ram GB when it needs over 2
+  job put FILE.. --device NAME --to DIR      job get PATH.. --device NAME --to DIR
+  run metrics IDEA/VARIANT.. --key 'val/*'   curves of runs side by side
   run -- CMD                 run a script and report its start, end, errors and stalls
 """
 

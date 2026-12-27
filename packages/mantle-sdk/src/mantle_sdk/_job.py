@@ -14,12 +14,15 @@ import hashlib
 import json
 import shlex
 import sys
+import tarfile
+import tempfile
 import time
 import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from . import _parts
 from ._client import Client
 from ._run import MantleError
 
@@ -58,11 +61,38 @@ cmd=J["cmd"]
 if J.get("script") is not None:
     fd,script=tempfile.mkstemp(suffix=J["suffix"]); os.write(fd,J["script"].encode("utf-8")); os.close(fd)
     cmd=[script if c=="{script}" else c for c in cmd]
-why="ended"; code=127
+why="ended"; code=127; need=J["ram"]*2**20
+def short():
+    try: m={x.split(":")[0]:int(x.split()[1]) for x in open("/proc/meminfo")}; return m["MemAvailable"]<need+min(2*2**20,m["MemTotal"]/16)
+    except Exception: return False
+def used():
+    kb=0
+    for p in os.listdir("/proc") if os.path.isdir("/proc") else ():
+        if not p.isdigit(): continue
+        try:
+            if os.getsid(int(p))!=child.pid: continue
+            try: kb+=next(int(x.split()[1]) for x in open("/proc/%s/smaps_rollup"%p) if x.startswith("Pss:"))
+            except Exception: kb+=int(open("/proc/%s/statm"%p).read().split()[1])*4
+        except Exception: pass
+    return kb
 with open(path,"wb") as out:
     os.chmod(path,0o600)
-    try: child=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT,start_new_session=True,env=dict(E,PYTHONUNBUFFERED="1"))
-    except OSError as e: child=None; out.write(("cannot start: %s\n"%e).encode())
+    # Some stays free for what already runs, at most 2 GB. If the machine runs out anyway, this goes first.
+    child=None; until=time.time()+J.get("patience",600); told=False
+    while short() and time.time()<until:
+        if not told:
+            told=True; out.write(b"waiting: too little free memory on this device\n"); out.flush()
+        try:
+            if send(state="running")["summary"].get("_job_stop"): why="stopped"; cmd=None; break
+        except Exception: pass
+        time.sleep(5)
+    if cmd and short(): why="busy"; cmd=None
+    try:
+        with open("/proc/self/oom_score_adj","w") as f: f.write("1000")
+    except OSError: pass
+    if cmd:
+      try: child=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT,start_new_session=True,env=dict(E,PYTHONUNBUFFERED="1"))
+      except OSError as e: out.write(("cannot start: %s\n"%e).encode())
 def end(sig):
     try: os.killpg(child.pid,sig)
     except OSError: pass
@@ -75,6 +105,7 @@ if child:
     while child.poll() is None:
         time.sleep(0.5); now=time.time()
         if asked is None and why=="ended" and now-began>J["limit"]: why="limit"; end(signal.SIGTERM)
+        if why=="ended" and used()>need: why="memory"; end(signal.SIGKILL)
         if why!="ended":
             asked=asked or now
             if now-asked>10: end(signal.SIGKILL)
@@ -165,6 +196,7 @@ def start(
     script: Path | None = None,
     python: str = "python3",
     limit_s: int = 1800,
+    ram_gb: float = 2,
 ) -> dict[str, Any]:
     title = " ".join(title.split())
     if not 2 <= len(title) <= 80:
@@ -173,7 +205,9 @@ def start(
         raise MantleError("The limit is at most 1d")
     if not command and script is None:
         raise MantleError("Give a command after --, or --script FILE")
-    job: dict[str, Any] = {"cmd": command, "limit": limit_s}
+    if not 0.25 <= ram_gb <= 1024:
+        raise MantleError("Memory is between 0.25 and 1024 GB")
+    job: dict[str, Any] = {"cmd": command, "limit": limit_s, "ram": ram_gb}
     if script is not None:
         try:
             job["script"] = script.read_text(encoding="utf-8-sig")
@@ -194,6 +228,7 @@ def start(
         workdir,
         mode="cpu",
         gpus=0,
+        ram_gb=ram_gb,
         device_id=place["device_id"],
         estimated_seconds=None,
         env=env,
@@ -314,6 +349,94 @@ def listing(client: Client) -> list[dict[str, Any]]:
     ]
 
 
+def _transfer(client: Client, item: dict[str, Any], way: str) -> tuple[Any, Callable[[], bool]]:
+    """How to pass parts for this job, and whether it is still waiting for its turn."""
+
+    def call(method: str, seq: int, body: Any) -> tuple[int, Any]:
+        path = f"/v1/research/queue/items/{item['id']}/parts/{way}/{seq}"
+        return client._send(method, path, body)
+
+    seen = {"at": 0.0, "waits": True}
+
+    def waits() -> bool:
+        if time.monotonic() - seen["at"] < POLL_S:
+            return bool(seen["waits"])
+        now = _find(client, item["id"]) or {}
+        seen["at"], seen["waits"] = time.monotonic(), now.get("state") in ("queued", "dispatching")
+        if now.get("state") not in ("queued", "dispatching", "running"):
+            raise _parts.TransferError("the job on the device ended early")
+        return bool(seen["waits"])
+
+    return call, waits
+
+
+def put(
+    client: Client, files: list[str], *, device: str, to: str, force: bool = False
+) -> dict[str, Any]:
+    """Files or folders from here into a folder on the device."""
+    with tempfile.TemporaryFile() as archive:
+        try:
+            _parts.pack(files, archive)
+        except (_parts.TransferError, OSError) as error:
+            raise MantleError(str(error)) from None
+        item = start(
+            client,
+            "传文件到设备",
+            ["receive", *(["--force"] if force else []), to],
+            device=device,
+            script=Path(_parts.__file__),
+            limit_s=3600,
+            ram_gb=0.5,
+        )
+        call, waits = _transfer(client, item, "to-device")
+        try:
+            _parts.send(call, archive, waits)
+        except _parts.TransferError as error:
+            return _why(client, item, error)
+    return wait(client, item, 300)
+
+
+def get(
+    client: Client,
+    files: list[str],
+    *,
+    device: str,
+    to: str,
+    workdir: str = "~",
+    force: bool = False,
+) -> dict[str, Any]:
+    """Files, folders or patterns from the device into a folder here."""
+    item = start(
+        client,
+        "从设备取文件",
+        ["send", *files],
+        device=device,
+        workdir=workdir,
+        script=Path(_parts.__file__),
+        limit_s=3600,
+        ram_gb=0.5,
+    )
+    call, waits = _transfer(client, item, "from-device")
+    with tempfile.TemporaryFile() as archive:
+        try:
+            _parts.receive(call, archive, waits)
+        except _parts.TransferError as error:
+            return _why(client, item, error)
+        try:
+            made = _parts.unpack(archive, to, force)
+        except (_parts.TransferError, OSError, tarfile.TarError) as error:
+            raise MantleError(str(error)) from None
+    return {**result(item, {"state": "ended", "code": 0}, True), "output": "\n".join(made)}
+
+
+def _why(client: Client, item: dict[str, Any], error: Exception) -> dict[str, Any]:
+    """What the device said about it, if it said anything."""
+    said = wait(client, item, 15)
+    if said["output"] or said["state"] not in ("ended", "running"):
+        return said if said["code"] != 0 else {**said, "code": 1}
+    raise MantleError(str(error))
+
+
 def show(found: dict[str, Any]) -> int:
     """Output on stdout, everything else on stderr. The exit code is the job's own."""
     text = found["output"]
@@ -337,6 +460,8 @@ def show(found: dict[str, Any]) -> int:
         return 75  # EX_TEMPFAIL: not an answer yet.
     said = {
         "limit": "stopped at its time limit (--limit)",
+        "memory": "ended because it used more memory than it said (--ram)",
+        "busy": "not started: the device had too little free memory for 10 minutes",
         "lost": "the device stopped answering or the process is gone",
         "failed_to_start": "could not start",
     }

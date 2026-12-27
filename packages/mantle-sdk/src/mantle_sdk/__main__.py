@@ -38,7 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     if (
         first == "run"
         and argv[1:2]
-        and argv[1] in ("show", "mark", "summary", "events", "diagnoses")
+        and argv[1] in ("show", "metrics", "mark", "summary", "events", "diagnoses", "notices")
     ):
         return research(argv)
     if first == "run":

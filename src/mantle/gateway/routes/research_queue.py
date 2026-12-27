@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal, NoReturn
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
@@ -51,6 +51,7 @@ from mantle.substrate.research_queue_protocol import (
 from mantle.substrate.research_runs import PostgresRunInfoStore
 
 from ..authentication import CurrentPrincipal, identity_database, require_grant
+from ..job_relay import JobRelay, Part, Way
 from .research import authorize_research_project, check_scope_owner
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
@@ -676,6 +677,80 @@ async def requeue(item_id: UUID, principal: SdkWriter, service: Service) -> Item
         return _item(await service.requeue(ctx, item_id))
     except _HANDLED as error:
         _fail(error)
+
+
+def job_relay(request: Request) -> JobRelay:
+    relay: JobRelay | None = getattr(request.app.state, "job_relay", None)
+    if relay is None:
+        relay = request.app.state.job_relay = JobRelay()
+    return relay
+
+
+Relay = Annotated[JobRelay, Depends(job_relay)]
+Seq = Annotated[int, Path(ge=0, le=100_000)]
+
+
+class PartBody(_Body):
+    data: str = Field(max_length=1_400_000, pattern=r"^[A-Za-z0-9+/]*={0,2}$")
+    """Base64 of up to 1 MiB."""
+    last: bool = False
+
+
+class PartReply(_Body):
+    data: str | None
+    """Nothing: not there yet, ask again."""
+    last: bool = False
+
+
+async def _side_job(service: Queues, principal: Principal, item_id: UUID) -> QueueItem:
+    try:
+        item = await service.store.get_item(principal.tenant(), item_id)
+    except _HANDLED as error:
+        _fail(error)
+    check_scope_owner(principal, item.scope_id)
+    if "MANTLE_JOB_N" not in item.env:
+        _fail(QueueNotFound())
+    return item
+
+
+@router.put(
+    "/queue/items/{item_id}/parts/{way}/{seq}",
+    status_code=204,
+    openapi_extra=_WRITE,
+    responses=_ERRORS,
+)
+async def send_part(
+    item_id: UUID,
+    way: Way,
+    seq: Seq,
+    body: PartBody,
+    principal: SdkWriter,
+    service: Service,
+    relay: Relay,
+) -> Response:
+    """One part of a file, for the side job or from it. It is passed on and not stored."""
+    item = await _side_job(service, principal, item_id)
+    ready = item.state in ("running", "dispatching") and await relay.put(
+        (principal.tenant().user_id, item_id, way), seq, Part(body.data, body.last)
+    )
+    if not ready:
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT,
+            "The other end is not ready",
+            status_code=409,
+            details={"reason": "not_ready", "state": item.state},
+        )
+    return Response(status_code=204)
+
+
+@router.post("/queue/items/{item_id}/parts/{way}/{seq}", openapi_extra=_WRITE, responses=_ERRORS)
+async def take_part(
+    item_id: UUID, way: Way, seq: Seq, principal: SdkWriter, service: Service, relay: Relay
+) -> PartReply:
+    """The next part. Asking for it says that the ones before it arrived."""
+    await _side_job(service, principal, item_id)
+    part = await relay.get((principal.tenant().user_id, item_id, way), seq)
+    return PartReply(data=None) if part is None else PartReply(data=part.data, last=part.last)
 
 
 @router.get("/gpus", responses=_ERRORS)

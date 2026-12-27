@@ -1,10 +1,13 @@
 """``job run``: a script or command on another device, with its output back. The runner is really
 started, as the queue worker of the device does it, against a local stand-in for the server."""
 
+import base64
+import io
 import json
 import os
 import shlex
 import subprocess
+import tarfile
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,6 +17,7 @@ from uuid import UUID
 import mantle_sdk as sdk
 import mantle_sdk._cli as cli
 import mantle_sdk._job as jobs
+import mantle_sdk._parts as parts
 import pytest
 from mantle_sdk._client import Client
 
@@ -32,6 +36,7 @@ class Server:
         self.group = "queued"
         self.run: dict = {"status": "running", "summary": {}}
         self.online = True
+        self.parts: dict[tuple[str, int], dict] = {}
 
     def __call__(self, method: str, path: str, body: object) -> tuple[int, object]:
         where = path.split("?")[0]
@@ -60,6 +65,14 @@ class Server:
             self.sent.append(body)
             self.item = {"id": ITEM, "state": "queued", "run_id": None, **body}
             return 201, self.item
+        if "/parts/" in where:
+            way, seq = where.split("/")[-2], int(where.split("/")[-1])
+            if method == "POST":
+                return 200, self.parts.get((way, seq), {"data": None, "last": False})
+            if self.group != "running":
+                return 409, {}
+            self.parts[way, seq] = body  # type: ignore[assignment]
+            return 204, None
         if where.startswith("/v1/experiments/"):
             if method == "PATCH":
                 self.run["summary"].update(body["summary"])
@@ -69,6 +82,8 @@ class Server:
 
 @pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch) -> Server:
+    # Whether the machine that runs the tests has memory to spare is not the question here.
+    monkeypatch.setitem(jobs.start.__kwdefaults__, "ram_gb", 0.25)
     monkeypatch.setenv("MANTLE_CONVERSATION_ID", str(UUID(int=7)))
     monkeypatch.setenv("MANTLE_BOT_ID", str(UUID(int=8)))
     return Server()
@@ -79,14 +94,17 @@ def device(server: Server, tmp_path: Path) -> Iterator[object]:
     """Starts the submitted item like the worker: split, no shell, variables in the environment."""
 
     class Handler(BaseHTTPRequestHandler):
-        def do_PATCH(self) -> None:
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        def _pass(self) -> None:
+            raw = self.rfile.read(int(self.headers["Content-Length"] or 0))
             assert self.headers["Authorization"] == "Bearer secret"
-            reply = json.dumps(server("PATCH", self.path, body)[1]).encode()
-            self.send_response(200)
+            status, said = server(self.command, self.path, json.loads(raw) if raw else None)
+            reply = b"" if said is None else json.dumps(said).encode()
+            self.send_response(status)
             self.send_header("Content-Length", str(len(reply)))
             self.end_headers()
             self.wfile.write(reply)
+
+        do_PATCH = do_PUT = do_POST = _pass
 
         def log_message(self, *_: object) -> None: ...
 
@@ -100,6 +118,7 @@ def device(server: Server, tmp_path: Path) -> Iterator[object]:
             "MANTLE_URL": f"http://127.0.0.1:{http.server_port}",
             "MANTLE_TOKEN": "secret",
             "MANTLE_RUN_ID": RUN,
+            "MANTLE_QUEUE_ITEM": ITEM,
             **server.sent[-1]["env"],
         }
         server.group = "running"
@@ -228,3 +247,119 @@ def test_the_command_line(server: Server, monkeypatch, capsys) -> None:
     assert json.loads(capsys.readouterr().out) == {"id": ITEM, "state": "queued"}
     assert cli.main(["job", "list"]) == 0 and cli.main(["job", "devices"]) == 0
     assert cli.main(["job", "run", "看日志", "--device", "nowhere", "--", "ls"]) == 1
+
+
+def test_a_job_that_takes_more_memory_than_it_said_is_ended(
+    server: Server, device, tmp_path: Path
+) -> None:
+    script = tmp_path / "a.py"
+    script.write_text("import time\nx = bytearray(400 * 2**20)\nprint(len(x))\ntime.sleep(30)\n")
+    client = _client(server)
+    jobs.start(client, "分析", [], device="ssg", script=script, ram_gb=0.25)
+    assert server.sent[0]["ram_gb"] == 0.25
+    device().wait(25)
+    found = jobs.read(client, ITEM)
+    assert found["state"] == "memory" and jobs.show(found) == 1
+
+
+def test_a_job_waits_for_memory_and_can_be_stopped_meanwhile(server: Server, device) -> None:
+    client = _client(server)
+    jobs.start(client, "分析", ["echo ran"], device="ssg", ram_gb=1000)
+    server.run["summary"]["_job_stop"] = True
+    device().wait(20)
+    found = jobs.read(client, ITEM)
+    assert found["state"] == "stopped" and "too little free memory" in found["output"]
+    assert "ran" not in found["output"]
+
+
+def _starts(server: Server, device, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker takes the item as soon as it is there."""
+    real = jobs.start
+
+    def start(*args, **more):
+        item = dict(real(*args, **more))
+        process = device()
+        threading.Thread(target=process.wait, daemon=True).start()
+        return item
+
+    monkeypatch.setattr(jobs, "start", start)
+    monkeypatch.setattr(jobs, "POLL_S", 0.1)
+
+
+def test_files_go_to_the_device_and_come_back(
+    server: Server, device, tmp_path: Path, monkeypatch
+) -> None:
+    _starts(server, device, monkeypatch)
+    here, there, back = tmp_path / "here", tmp_path / "there", tmp_path / "back"
+    (here / "sub").mkdir(parents=True)
+    big = os.urandom(2_500_000)
+    (here / "sub" / "图.npz").write_bytes(big)
+    (here / "run.sh").write_text("echo hi\n")
+    (here / "run.sh").chmod(0o755)
+    client, files = _client(server), [str(here / "sub"), str(here / "run.sh")]
+    sent = jobs.put(client, files, device="ssg", to=str(there))
+    assert (sent["state"], sent["code"]) == ("ended", 0)
+    assert (there / "sub" / "图.npz").read_bytes() == big and os.access(there / "run.sh", os.X_OK)
+
+    server.parts, server.run = {}, {"status": "running", "summary": {}}
+    again = jobs.put(client, files, device="ssg", to=str(there))
+    assert again["code"] == 1 and "already there" in again["output"]
+
+    server.parts, server.run = {}, {"status": "running", "summary": {}}
+    got = jobs.get(client, [str(there / "sub" / "*.npz")], device="ssg", to=str(back))
+    assert got["code"] == 0 and (back / "图.npz").read_bytes() == big
+
+
+def test_a_missing_file_is_said(server: Server, device, tmp_path: Path, monkeypatch) -> None:
+    _starts(server, device, monkeypatch)
+    client = _client(server)
+    with pytest.raises(sdk.MantleError, match="no such file"):
+        jobs.put(client, [str(tmp_path / "none")], device="ssg", to="x")
+    assert server.sent == []
+    found = jobs.get(client, ["none*"], device="ssg", to=str(tmp_path))
+    assert found["code"] == 1 and "no such file: none*" in found["output"]
+
+
+def _archive(name: str, kind: bytes = tarfile.REGTYPE, link: str = "") -> io.BytesIO:
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz") as tar:
+        info = tarfile.TarInfo(name)
+        info.type, info.linkname = kind, link
+        tar.addfile(info)
+    raw.seek(0)
+    return raw
+
+
+def test_an_archive_cannot_reach_outside_its_folder(tmp_path: Path) -> None:
+    folder = tmp_path / "in"
+    folder.mkdir()
+    (folder / "out").symlink_to(tmp_path)
+    for bad in (
+        _archive("../a"),
+        _archive("/tmp/a"),
+        _archive("b/../../a"),
+        _archive("out/a"),
+        _archive("a", tarfile.SYMTYPE, "/etc/passwd"),
+        _archive("a", tarfile.LNKTYPE, "b"),
+    ):
+        with pytest.raises(parts.TransferError):
+            parts.unpack(bad, str(folder), True)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["in"]
+
+
+def test_damaged_files_are_not_written() -> None:
+    sent: dict[int, dict] = {}
+
+    def call(method: str, seq: int, body: object) -> tuple[int, object]:
+        if method == "PUT":
+            sent[seq] = body  # type: ignore[assignment]
+            return 204, None
+        return 200, sent.get(seq, {"data": None})
+
+    parts.send(call, io.BytesIO(b"x" * 100))
+    out = io.BytesIO()
+    parts.receive(call, out)
+    assert out.read() == b"x" * 100
+    sent[0]["data"] = base64.b64encode(b"y" * 100).decode()
+    with pytest.raises(parts.TransferError, match="damaged"):
+        parts.receive(call, io.BytesIO())

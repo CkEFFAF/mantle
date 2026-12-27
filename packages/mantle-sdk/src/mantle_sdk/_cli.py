@@ -1,12 +1,12 @@
 """Research commands (m32 §7): ``python -m mantle_sdk <group> <action> …``.
 
-    job run|read|list|stop|devices   (a script or command on another device, output comes back)
+    job run|put|get|read|list|stop|devices   (a script or command on another device, output comes back)
     queue submit|room|edit|list|eta|cancel|order|settings|signals|worker
     test-eval request|status|record
     idea list|show|create      variant show|derive|resolve
     finding list|add|status    claim list|add|check
     baseline list|reported|reproduced
-    run show|mark|summary|events|diagnoses|notices      link add|back      error-class add
+    run show|metrics|mark|summary|events|diagnoses|notices      link add|back      error-class add
     board list|show|create|update|refresh     report list|generate      draft check
     snapshot --print|list|show|create|status|version    export table
     record show|config|derive|inherit|template|set-template|notes|attach|board|freeze|discuss
@@ -123,9 +123,21 @@ def _job_parser(parser: argparse.ArgumentParser) -> None:
     run.add_argument("--script", type=Path, help="local file to send and run; args after --")
     run.add_argument("--python", default="python3", help="interpreter there, for a .py script")
     run.add_argument("--limit", type=_duration, default=1800, help="stop it after this, e.g. 2h")
+    run.add_argument("--ram", type=float, default=2, help="GB it may use; more ends it (default 2)")
     run.add_argument("--wait", type=_duration, default=540, help="seconds to wait here, then leave")
     run.add_argument("--detach", action="store_true", help="do not wait; print its id")
     run.add_argument("cmd", nargs="*", help="after --: one quoted shell line, or words")
+    put = actions.add_parser("put", help="copy files or folders from here to a device")
+    put.add_argument("files", nargs="+")
+    put.add_argument("--device", required=True)
+    put.add_argument("--to", required=True, help="folder there; made if missing")
+    put.add_argument("--force", action="store_true", help="replace files that are there")
+    get = actions.add_parser("get", help="copy files, folders or 'quoted*patterns' from a device")
+    get.add_argument("files", nargs="+")
+    get.add_argument("--device", required=True)
+    get.add_argument("--workdir", default="~", help="where relative paths start there")
+    get.add_argument("--to", default=".", help="folder here (default: this one)")
+    get.add_argument("--force", action="store_true", help="replace files that are here")
     actions.add_parser("read", help="output so far, or the result").add_argument("item_id")
     actions.add_parser("stop").add_argument("item_id")
     actions.add_parser("list", help="side jobs that run, wait or just ended")
@@ -143,6 +155,21 @@ def _job(args: argparse.Namespace, client: Client) -> Any:
         return jobs.stop(client, args.item_id)
     if args.action == "read":
         return jobs.show(jobs.read(client, args.item_id))
+    if args.action == "put":
+        return jobs.show(
+            jobs.put(client, args.files, device=args.device, to=args.to, force=args.force)
+        )
+    if args.action == "get":
+        return jobs.show(
+            jobs.get(
+                client,
+                args.files,
+                device=args.device,
+                to=args.to,
+                workdir=args.workdir,
+                force=args.force,
+            )
+        )
     item = jobs.start(
         client,
         args.title,
@@ -152,6 +179,7 @@ def _job(args: argparse.Namespace, client: Client) -> Any:
         script=args.script,
         python=args.python,
         limit_s=args.limit,
+        ram_gb=args.ram,
     )
     if args.detach:
         return {"id": item["id"], "state": item["state"]}
@@ -419,6 +447,17 @@ def _parser() -> argparse.ArgumentParser:
 
     ru = g.add_parser("run").add_subparsers(dest="action", required=True)
     ru.add_parser("show").add_argument("run_id")
+    curve = ru.add_parser(
+        "metrics",
+        help="values of one or more runs, a row per step",
+        epilog="example: run metrics lt-combo/head-mask-s2020 obj-overfit/aug --key 'val/mRecall*'",
+    )
+    curve.add_argument("refs", nargs="+", help="run id, or idea/variant for its latest run")
+    curve.add_argument(
+        "--key", action="append", default=[], help="name or pattern; none lists them"
+    )
+    curve.add_argument("--last", type=int, help="only the last N steps")
+    curve.add_argument("--json", action="store_true")
     rm = ru.add_parser("mark")
     rm.add_argument("run_id")
     rm.add_argument("outcome", choices=("poor", "invalid", "clear"))
@@ -1019,6 +1058,10 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
     if g == "run":
         if a == "show":
             return client.run(args.run_id)
+        if a == "metrics":
+            from . import _curves
+
+            return _curves.show(client, args.refs, args.key, last=args.last, as_json=args.json)
         if a == "mark":
             return client.mark_run(
                 args.run_id, None if args.outcome == "clear" else args.outcome, args.note

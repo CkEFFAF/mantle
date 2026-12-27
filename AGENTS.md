@@ -31,6 +31,7 @@ docker compose up --build --wait         # 需要 .env 与 uv run mantle-admin i
 - 规格有空缺或矛盾时：选择与系统设计一致、最保守（更安全、更少暴露）的方案，在 PR 中更新规格并在描述里说明。不要静默猜测。
 - 不得删除、跳过、标记 xfail 或放宽已有测试与检查来让 CI 通过。
 - 合并后更新 `docs/roadmap.md` 中该项状态。
+- 在别的设备上读日志、跑离线分析、传文件，用 `mantle device sdk job`（`job run "做什么" --device 名称 [--ram GB] -- 命令`、`job put`、`job get`），看训练曲线用 `mantle device sdk run metrics 想法/变体 --key 'val/*'`，都要先设 `MANTLE_SCOPE`。标题写清在做什么。不要把这类脚本当实验用 `queue submit` 提交，不要为读实验数据直连线上数据库，不要在输出里打印密钥。
 - 提交信息：`<type>(<area>): <summary>`，type 为 `feat`、`fix`、`refactor`、`test`、`docs`、`ci`、`chore`。
 
 ## 3. 代码结构（必须遵守）
