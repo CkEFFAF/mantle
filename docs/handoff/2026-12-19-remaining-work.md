@@ -1,6 +1,8 @@
 # 交接：剩余开发工作（2026-12-19）
 
-> **线上版本（2026-12-27 中午）** `studio-0123-ea7565b3`，迁移头 0123，设备客户端 0.4.10，分支 `m8/gain-marks`（含 `m8/queue-finish`），已推送并合并到 GitHub `main`；回退 `studio-0123-bebde354`。综合提升标绿（ER-07）、指标优先级与综合分（ER-08），见 [0024 §3.2](../specs/0024-training-watch-and-comparison.md)；GPU 小窗固定用逐卡利用率和显存。 之后只换过一次前端（计分规则改版），回退用 `snapshots/studio-before-rules-20261227002944.tgz`。 训练代码已接上分项（验证时打印 `Parts:` 行，由 ops/auto-import 导入，之后新起的训练生效）。已知问题：客户端更新会删掉旧版本目录，而长期运行的队列 worker 仍把旧 SDK 路径传给任务，任务里 `python -m mantle_sdk` 会失败；导入脚本已自己找最新 SDK，根因未修。
+> **线上版本（2026-12-27 16:35 北京）** `studio-0125-0cc93f3e`，迁移头 0125，设备客户端 0.4.11，分支 `m8/automation-level`（含 `m8/rank-shares`）；回退 `cutover.sh studio-0124-342c5413 studio-0125-0cc93f3e` 之前要先降级到 0124。科研自动化程度与训练中途查看（ER-09，[0026](../specs/0026-research-automation.md)），默认标准档、没有设轮次。下一版 `m8/queue-modes` 已包含它。已知限制：在用的 queue worker 是旧代码，重启后才会从训练输出里读实时轮次，在那之前轮次只随验证导入更新。
+>
+> **上一版（2026-12-27 中午）** `studio-0123-ea7565b3`，迁移头 0123，设备客户端 0.4.10，分支 `m8/gain-marks`（含 `m8/queue-finish`），已推送并合并到 GitHub `main`；回退 `studio-0123-bebde354`。综合提升标绿（ER-07）、指标优先级与综合分（ER-08），见 [0024 §3.2](../specs/0024-training-watch-and-comparison.md)；GPU 小窗固定用逐卡利用率和显存。 之后只换过一次前端（计分规则改版），回退用 `snapshots/studio-before-rules-20261227002944.tgz`。 训练代码已接上分项（验证时打印 `Parts:` 行，由 ops/auto-import 导入，之后新起的训练生效）。已知问题：客户端更新会删掉旧版本目录，而长期运行的队列 worker 仍把旧 SDK 路径传给任务，任务里 `python -m mantle_sdk` 会失败；导入脚本已自己找最新 SDK，根因未修。
 >
 > **上一版（2026-12-27 凌晨）** `studio-0123-eb536a3b`，迁移头 0123，设备客户端 0.4.8，`main` = `m8/queue-finish`，回退 `studio-0123-d33a1a12`。实验队列补全（Q-01，[m32 §4.5](../specs/modules/m32-research-workspace.md)）。
 >
