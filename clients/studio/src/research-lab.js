@@ -785,6 +785,7 @@ function boardLab(ctx, charts) {
         ${gate ? `<div class="rankset"><span>其中样本不超过</span><input class="field num" type="number" min="0" max="1000" step="1" data-rank-few aria-label="样本不超过几个的类别可以补分" value="${conf.gate.few || 0}"><span>个的类别，对过就按对算</span><small class="muted">样本太少时，一次对错就会让平均值跳一大截。填 0 不补。要训练代码用 mantle.parts 报各类的值和样本数。</small></div>` : ''}
       </div><div><h4>按这个顺序的综合分</h4><ol class="rankscore" data-rank-preview>${preview()}</ol><p class="small muted">和对照比，用两边同轮的平均。每项按它平时的波动分级，折成 -100 到 100 分，再按左边的占比平均；${GREEN} 分以上标绿。</p></div></div>
       <footer><button type="button" class="btn sm2" data-rank-close>取消</button><button type="button" class="btn primary sm2" data-rank="save" ${saving ? 'disabled' : ''}>保存</button></footer>`;
+      if (innerWidth > 760 && box.offsetTop + box.offsetHeight > innerHeight - 12) box.style.top = Math.max(12, innerHeight - box.offsetHeight - 12) + 'px';
       if (at) (body.querySelector(`[data-rank="${CSS.escape(at)}"]:not(:disabled)`) || box).focus({ preventScroll: true });
     }
     ranking = () => { if (!box.isConnected || ctx.scope() !== scope) return close(); const list = body.querySelector('[data-rank-preview]'); if (!conf || !list) return show(); if (list.was !== pairs.size) { list.was = pairs.size; const busy = body.contains(document.activeElement) && document.activeElement.matches('input,select'); if (busy || dragged !== null) list.innerHTML = preview(); else { show(); body.querySelector('[data-rank-preview]').was = pairs.size } } };

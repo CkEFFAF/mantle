@@ -156,6 +156,7 @@ try {
   assert.match(await mine.innerText(), /\+\d+ 分[\s\S]*补 8\.333 后过/)
   assert.match(await rank.locator('.rankscore li', { hasText: 'worse' }).innerText(), /不算分[\s\S]*rare <b> 1 个样本，没有对过，不补分/)
   assert.match(await rank.locator('.rankscore li', { hasText: 'orient-cg' }).innerText(), /没有分项记录，不补分/)
+  assert.equal(await rank.evaluate(e => { const b = e.getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight }), true)
   await shot('rank')
   await rank.getByRole('button', { name: '保存', exact: true }).click()
   await rank.waitFor({ state: 'detached' })
