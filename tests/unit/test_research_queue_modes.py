@@ -9,7 +9,8 @@ from mantle_sdk import _cli
 from mantle_sdk._client import Client
 
 from mantle.research.placement import Host, choose, fits, room, waiting, whole
-from mantle.research.queue import Queues
+from mantle.research.planning import describe
+from mantle.research.queue import Queues, Spare
 from mantle.substrate.research_queue_protocol import (
     GpuStatus,
     InvalidQueue,
@@ -27,7 +28,7 @@ NOW = datetime(2026, 12, 27, tzinfo=UTC)
 
 
 def shared(rank: int, gb: float = 6, **more: object) -> QueueItem:
-    return item(rank, mode="shared", gpu_mem_gb=gb, **more)
+    return item(rank, mode="auto", gpu_mem_gb=gb, **more)
 
 
 def on(which: QueueItem, *cards: int, age: float = 60) -> QueueItem:
@@ -58,7 +59,7 @@ def place(which: QueueItem, cards: list[GpuStatus], *active: QueueItem, host: Ho
         {"gpus": 1},
         {"gpus": 0, "cpus": 8, "ram_gb": 20.5},
         {"gpus": 1, "mode": "exclusive", "min_mem_gb": 20},
-        {"gpus": 2, "mode": "shared", "gpu_mem_gb": 6, "max_per_card": 3},
+        {"gpus": 2, "mode": "auto", "gpu_mem_gb": 6, "max_per_card": 3},
         {"gpus": 0, "mode": "cpu", "cpus": 4},
     ],
 )
@@ -71,14 +72,16 @@ def test_needs_that_make_sense(resources):
     [
         ({"gpus": True}, "resources"),
         ({"gpus": 1, "mode": "half"}, "mode"),
-        ({"gpus": 0, "mode": "shared", "gpu_mem_gb": 6}, "mode"),
+        ({"gpus": 0, "mode": "auto", "gpu_mem_gb": 6}, "mode"),
         ({"gpus": 0, "mode": "exclusive"}, "mode"),
         ({"gpus": 1, "mode": "cpu"}, "mode"),
-        ({"gpus": 1, "mode": "shared"}, "gpu_mem_gb"),
-        ({"gpus": 1, "gpu_mem_gb": 6}, "gpu_mem_gb"),
-        ({"gpus": 1, "mode": "shared", "gpu_mem_gb": float("nan")}, "gpu_mem_gb"),
-        ({"gpus": 1, "mode": "shared", "gpu_mem_gb": 6, "max_per_card": 0}, "max_per_card"),
-        ({"gpus": 1, "max_per_card": 2}, "max_per_card"),
+        ({"gpus": 1, "gpu_mem_gb": 0}, "gpu_mem_gb"),
+        ({"gpus": 1, "mode": "exclusive", "gpu_mem_gb": 6}, "gpu_mem_gb"),
+        ({"gpus": 0, "gpu_mem_gb": 6}, "gpu_mem_gb"),
+        ({"gpus": 1, "reason": 3}, "reason"),
+        ({"gpus": 1, "mode": "auto", "gpu_mem_gb": float("nan")}, "gpu_mem_gb"),
+        ({"gpus": 1, "mode": "auto", "gpu_mem_gb": 6, "max_per_card": 0}, "max_per_card"),
+        ({"gpus": 1, "mode": "exclusive", "max_per_card": 2}, "max_per_card"),
         ({"gpus": 1, "cpus": -1}, "cpus"),
         ({"gpus": 1, "ram_gb": "8"}, "ram_gb"),
         ({"gpus": 1, "disk_gb": 8}, "resources"),
@@ -87,6 +90,21 @@ def test_needs_that_make_sense(resources):
 def test_needs_that_do_not(resources, field):
     with pytest.raises(InvalidQueue, match=field):
         check_item(replace(item(0), resources=resources))
+
+
+def test_an_empty_card_comes_first_and_sharing_second():
+    cards = [used(0, 6, 6), card(1)]
+    left = room(cards, [on(shared(0), 0)], None, NOW)
+    for which in (shared(1), item(1), item(1, min_mem_gb=12)):
+        assert fits(which, DEVICE, [cards[1]], None, left) == (1,)
+    # No empty card: it shares when it fits. The card size it asked for stands in for its need.
+    assert fits(shared(1), DEVICE, [], None, room(cards[:1], [], None, NOW)) == (0,)
+    assert place(item(1, min_mem_gb=12), cards[:1]) == (0,)
+    assert place(item(1, min_mem_gb=18), cards[:1]) is None
+    assert place(item(1), cards[:1]) is None  # Nobody knows what it needs.
+    assert place(item(1, mode="exclusive", min_mem_gb=1), cards[:1]) is None
+    # A whole card is enough for an item that needs all of it.
+    assert fits(shared(1, 24), DEVICE, [card()]) == (0,)
 
 
 def test_a_sharing_item_joins_the_card_with_most_left():
@@ -162,7 +180,7 @@ def test_why_an_item_that_shares_waits():
     assert why(shared(0), [used(0, 6, 6)]) == "soon"
     assert why(shared(0), [used(0, 12, 6, 6)]) == "no_card"
     assert why(shared(0), [used(0, 20, 20)]) == "no_memory"
-    assert why(shared(0, 24), [used(0, 0)]) == "unplaceable"
+    assert why(shared(0, 25), [used(0, 0)]) == "unplaceable"
     small = Host(28, 62, 5)
     assert why(shared(0, ram_gb=14), [used(0, 0)], host=small) == "no_host"
     assert why(shared(0, ram_gb=61), [used(0, 0)], host=small) == "unplaceable"
@@ -170,6 +188,24 @@ def test_why_an_item_that_shares_waits():
     assert why(shared(1), [used(0, 6, 6)], item(0)) == "behind"
     assert why(shared(1), [used(0, 6, 6)], item(0), backfill=True) == "no_card"
     assert whole([card()]).seats[0].free_gb == 23
+
+
+def test_what_a_bot_reads_before_it_plans():
+    cards = [used(0, 6, 5.2), used(1, 0.5)]
+    running, new = on(shared(0, 6, ram_gb=14), 0), item(1, min_mem_gb=12)
+    spare = Spare(DEVICE, cards, room(cards, [running], Host(28, 62, 30), NOW))
+    refs, names = {running.variant_id: "edge/v1"}, {DEVICE: "SSG"}
+    said = describe([spare], [running, new], {new.id: "no_card"}, refs, names)
+    for part in (
+        f"SSG ({DEVICE}): CPU threads not promised 28 of 28; memory left 28.0 GB of 62.0 GB",
+        "GPU 0: 17.0 GB free of 24.0 GB, 0% busy, 1 on it; processes use 5.2 GB",
+        "GPU 1: 22.5 GB free of 24.0 GB, 0% busy, 0 on it; processes use nothing",
+        f"item_id {running.id}): mode=auto, gpus=1, gpu_mem_gb=6, ram_gb=14, on GPU [0]",
+        "gpus=1, min_mem_gb=12 (not planned yet), waits: no_card",
+        "实测峰值",
+    ):
+        assert part in said, part
+    assert "none is reporting" in describe([], [], {}, {}, {})
 
 
 async def submit(lab: Lab, **resources: object) -> QueueItem:
@@ -180,7 +216,7 @@ async def submit(lab: Lab, **resources: object) -> QueueItem:
 
 async def test_two_items_share_a_card_and_the_third_waits():
     lab = Lab()
-    rows = [await submit(lab, gpus=1, mode="shared", gpu_mem_gb=6) for _ in range(3)]
+    rows = [await submit(lab, gpus=1, mode="auto", gpu_mem_gb=6) for _ in range(3)]
     await lab.idle()
     for row in rows[:2]:
         claim = await lab.queue.claim(ME, SCOPE, DEVICE)
@@ -217,8 +253,8 @@ async def test_a_waiting_item_can_be_changed_and_keeps_its_place():
     lab = Lab()
     row = await submit(lab, gpus=1, min_mem_gb=12, estimated_seconds=60)
     await submit(lab, gpus=1)
-    now = await lab.queue.edit(ME, row.id, {"mode": "shared", "gpu_mem_gb": 6, "min_mem_gb": None})
-    assert now.resources == {"gpus": 1, "mode": "shared", "gpu_mem_gb": 6, "estimated_seconds": 60}
+    now = await lab.queue.edit(ME, row.id, {"mode": "auto", "gpu_mem_gb": 6, "min_mem_gb": None})
+    assert now.resources == {"gpus": 1, "mode": "auto", "gpu_mem_gb": 6, "estimated_seconds": 60}
     assert (now.rank, now.state, now.version) == (0, "queued", row.version + 1)
     assert (await lab.queue.edit(ME, row.id, {"mode": "cpu", "cpus": 4})).resources == {
         "gpus": 0,
@@ -229,7 +265,7 @@ async def test_a_waiting_item_can_be_changed_and_keeps_its_place():
     back = await lab.queue.edit(ME, row.id, {"mode": "exclusive", "cpus": None})
     assert back.resources == {"gpus": 1, "mode": "exclusive", "estimated_seconds": 60}
     with pytest.raises(InvalidQueue, match="gpu_mem_gb"):
-        await lab.queue.edit(ME, row.id, {"mode": "shared"})
+        await lab.queue.edit(ME, row.id, {"gpu_mem_gb": 6})
     with pytest.raises(QueueNotFound):
         await lab.queue.edit(OTHER, row.id, {"gpus": 2})
     await lab.idle()
@@ -247,25 +283,44 @@ async def test_needs_over_http(api):
     assert made.status_code == 201
     assert made.json()["resources"] == {"gpus": 0, "min_mem_gb": 0, "mode": "cpu", "cpus": 4}
     assert (await client.post("queue/items", json=body)).json()["resources"]["gpus"] == 1
-    assert (await client.post("queue/items", json={**body, "mode": "shared"})).status_code == 422
+    assert (
+        await client.post("queue/items", json={**body, "mode": "exclusive", "gpu_mem_gb": 6})
+    ).status_code == 422
     assert (await client.post("queue/items", json={**body, "mode": "x"})).status_code == 422
 
     path = f"queue/items/{made.json()['id']}"
-    change = {"mode": "shared", "gpu_mem_gb": 6, "cpus": None}
+    change = {"mode": "auto", "gpu_mem_gb": 6, "cpus": None}
     api.browser(OTHER)
     assert (await client.patch(path, json=change)).status_code == 404
     api.token("experiments.read")
     assert (await client.patch(path, json=change)).status_code == 403
     api.browser()
-    assert (await client.patch(path, json={"mode": "shared"})).status_code == 422
+    assert (await client.patch(path, json={"max_per_card": 2})).status_code == 422
     assert (await client.patch(path, json={"command": "other"})).status_code == 422
     done = await client.patch(path, json=change)
     assert done.json()["resources"] == {
         "gpus": 1,
         "min_mem_gb": 0,
-        "mode": "shared",
+        "mode": "auto",
         "gpu_mem_gb": 6,
     }
+    await lab.idle()
+    room_of = await client.get("queue/room", params={"scope": SCOPE})
+    (device,) = room_of.json()
+    assert device["device_id"] == str(DEVICE) and device["threads"] is None
+    assert device["cards"] == [
+        {
+            "index": 2,
+            "total_gb": 24.0,
+            "free_gb": 22.9,
+            "util_pct": 0,
+            "sharers": 0,
+            "taken_whole": False,
+        }
+    ]
+    api.browser(OTHER)
+    assert (await client.get("queue/room", params={"scope": SCOPE})).status_code in (403, 404)
+    api.browser()
     assert (await client.delete(path)).status_code == 204
     assert (await client.patch(path, json=change)).status_code == 409
 
@@ -278,13 +333,14 @@ def test_needs_on_the_command_line(monkeypatch):
     monkeypatch.setenv("MANTLE_URL", "http://127.0.0.1:1")
     queue = ["--scope", "lab", "queue"]
     submit = [*queue, "submit", "idea/v2", "--cmd", "train", "--workdir", "."]
-    assert _cli.main([*submit, "--mode", "shared", "--gpu-mem-gb", "6", "--per-card", "3"]) == 0
+    assert _cli.main([*submit, "--mode", "auto", "--gpu-mem-gb", "6", "--per-card", "3"]) == 0
     sent = send.call_args.args[2]
-    assert (sent["mode"], sent["gpu_mem_gb"], sent["max_per_card"]) == ("shared", 6.0, 3)
+    assert (sent["mode"], sent["gpu_mem_gb"], sent["max_per_card"]) == ("auto", 6.0, 3)
     assert "gpus" not in sent and "cpus" not in sent
-    assert _cli.main([*queue, "edit", "item", "--mode", "cpu", "--cpus", "8"]) == 0
+    edit = [*queue, "edit", "item", "--mode", "cpu", "--cpus", "8", "--reason", "只读表"]
+    assert _cli.main(edit) == 0
     assert send.call_args.args == (
         "PATCH",
         "/v1/research/queue/items/item",
-        {"mode": "cpu", "cpus": 8.0},
+        {"mode": "cpu", "cpus": 8.0, "reason": "只读表"},
     )

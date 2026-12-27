@@ -49,6 +49,8 @@ EXAMPLES: dict[str, JsonObject] = {
     "research.backlinks": {"id": ID},
     "research.codebase": {},
     "research.read": {"ref": "F-01"},
+    "research.queue": {},
+    "research.queue.plan": {"item_id": ID, "mode": "auto", "gpu_mem_gb": 6, "reason": "实测 5"},
     "bot.remind": {"after": 60, "note": "核对实验进度", "context_refs": [ID]},
     "research.idea.create": {"slug": "a-1", "title": "sample"},
     "research.idea.update": {"idea_id": ID, "version": 1, "origin": "## 现象\n尾部召回低"},
@@ -168,7 +170,8 @@ async def test_exact_project_candidate_or_read(name: str) -> None:
     tool = world.tools[name]
     assert not tool.resolves_device
     if name in RESEARCH_WRITES:
-        assert "Draft only" in tool.description
+        # Only the plan of a waiting run takes effect by itself (m32 Q-02).
+        assert ("Draft only" in tool.description) == (name != "research.queue.plan")
         assert tool.action_class == RESEARCH_ACTIONS[RESEARCH_WRITES[name]]
     else:
         assert tool.action_class == "read"
@@ -268,7 +271,10 @@ async def test_fail_closed_when_ungranted_external_wrong_class_or_no_invocation(
     unnamed = replace(ctx, bot=replace(ctx.bot, tools=[]))
     # Dedicated research projects come with the reads, self-reminders (m32 §0.4) and what the
     # owner reviews before it is kept (0023 §4); queueing and running stay explicit.
-    assert world.offered(unnamed) == RESEARCH_READS | REVIEWED | {"bot.remind"}
+    assert world.offered(unnamed) == RESEARCH_READS | REVIEWED | {
+        "bot.remind",
+        "research.queue.plan",
+    }
     legacy = f"{ROOT}/project:demo"
     old = replace(
         unnamed,
@@ -493,7 +499,7 @@ async def test_a_local_agent_proposes_only_what_it_was_given() -> None:
     key = (USER, laptop, run.id, run.lease_epoch)
     names = {row["name"] for row in json.loads((await mcp.call(*key, "mantle.tools", {})).content)}
     # As for a built-in bot, the project brings self-reminders and suggestions along.
-    given = REVIEWED | {kept, "bot.remind"}
+    given = REVIEWED | {kept, "bot.remind", "research.queue.plan"}
     assert names & {"mantle." + n for n in RESEARCH_WRITES} == {"mantle." + n for n in given}
     for name in set(RESEARCH_WRITES) - given:
         assert not (await mcp.call(*key, "mantle." + name, EXAMPLES[name])).ok

@@ -279,3 +279,12 @@ async def test_outbox_failure_and_outer_abort_leave_no_partial_state(
     with pytest.raises(RuntimeError):
         await broken.decide(ALICE, PROJECT, DRAFT.id, "accepted", 1, NOW)
     assert await store.get(ALICE, PROJECT, DRAFT.id) == DRAFT
+
+
+async def test_what_counted_without_the_owner_says_so(store: CandidateStore) -> None:
+    saved = await _propose(store)
+    with pytest.raises(InvalidCandidate):
+        await store.decide(ALICE, PROJECT, saved.id, "rejected", 1, NOW, auto=True)
+    done = await store.decide(ALICE, PROJECT, saved.id, "accepted", 1, NOW, auto=True)
+    assert done.auto and done.status == "accepted"
+    assert (await store.get(ALICE, PROJECT, saved.id)).auto

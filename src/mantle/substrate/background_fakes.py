@@ -63,6 +63,14 @@ class InMemoryBackgroundStore:
     async def of_project(self, ctx: TenantContext, scope_id: str) -> list[BackgroundCommand]:
         return self._recent([row for row in self._mine(ctx) if row.scope_id == scope_id])
 
+    async def ask(self, ctx: TenantContext, command_id: UUID, text: str, now: datetime) -> bool:
+        found = self.rows.get((ctx.user_id, command_id))
+        if found is None or found.status != "running":
+            return False
+        asks = (*found.asks, text[:500])[-MAX_ASKS:]
+        self.rows[ctx.user_id, command_id] = replace(found, asks=asks, ask_at=now)
+        return True
+
     async def open(self, ctx: TenantContext) -> list[BackgroundCommand]:
         return [row for row in self._mine(ctx) if row.told_at is None]
 

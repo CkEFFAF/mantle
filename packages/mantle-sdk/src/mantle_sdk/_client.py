@@ -1220,6 +1220,7 @@ class Client:
         max_per_card: int | None = None,
         cpus: float | None = None,
         ram_gb: float | None = None,
+        reason: str | None = None,
         env: Mapping[str, str] | None = None,
         scope: str | None = None,
         reply_to: tuple[str, str] | None = None,
@@ -1227,9 +1228,10 @@ class Client:
     ) -> dict[str, Any]:
         """``variant`` is ``idea/variant``.
 
-        ``mode`` says how the run uses a device: ``exclusive`` (default) takes ``gpus`` idle cards;
-        ``shared`` takes part of a card, needs ``gpu_mem_gb`` on each and allows ``max_per_card``
-        runs on one (2 unless given); ``cpu`` takes no card. ``cpus`` (threads) and ``ram_gb`` hold
+        ``mode`` says how the run uses a device: ``auto`` (default) takes ``gpus`` empty
+        cards when there are any, else part of a card, if ``gpu_mem_gb`` fits there and at most
+        ``max_per_card`` runs (2 unless given) are on it; without ``gpu_mem_gb`` it waits for an
+        empty card. ``exclusive`` never shares; ``cpu`` takes no card. ``cpus`` (threads) and ``ram_gb`` hold
         for every mode: the run waits until the device has that much left.
 
         ``reply_to`` is ``(conversation_id, bot_id)``: when the run ends its result is posted to
@@ -1249,6 +1251,7 @@ class Client:
             "max_per_card": max_per_card,
             "cpus": cpus,
             "ram_gb": ram_gb,
+            "reason": reason,
         }
         variant_id = self.resolve(variant, scope=scope)["variant_id"]
         if not variant_id:
@@ -1284,11 +1287,15 @@ class Client:
             },
         )
 
+    def queue_room(self, *, scope: str | None = None) -> list[dict[str, Any]]:
+        """What each device that takes work has left: GPU memory per card, CPU threads, memory."""
+        return self._objects("GET", "/v1/research/queue/room" + _q(scope=self._scope(scope)))
+
     def queue_edit(self, item_id: str, **needs: Any) -> dict[str, Any]:
         """Change what a waiting item needs; it keeps its place.
 
         ``mode``, ``gpus``, ``min_mem_gb``, ``gpu_mem_gb``, ``max_per_card``, ``cpus``, ``ram_gb``,
-        ``estimated_seconds`` and ``device_id`` as in ``queue_submit``. ``None`` takes a value away.
+        ``estimated_seconds``, ``device_id`` and ``reason`` as in ``queue_submit``. ``None`` takes a value away.
         """
         return self._object("PATCH", f"/v1/research/queue/items/{quote(item_id)}", needs)
 

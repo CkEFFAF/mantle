@@ -1,6 +1,6 @@
 """Research commands (m32 §7): ``python -m mantle_sdk <group> <action> …``.
 
-    queue submit|edit|list|eta|cancel|order|settings|signals|worker
+    queue submit|room|edit|list|eta|cancel|order|settings|signals|worker
     test-eval request|status|record
     idea list|show|create      variant show|derive|resolve
     finding list|add|status    claim list|add|check
@@ -63,6 +63,13 @@ def _environment(values: list[str]) -> dict[str, str]:
             raise SystemExit("mantle: expected --env key=value")
         result[name] = value
     return result
+
+
+def _looks(raw: str) -> str:
+    parts = [p.strip() for p in raw.split(",")]
+    if not 0 < len(parts) <= 12 or not all(p.isdigit() and 0 < int(p) < 10**7 for p in parts):
+        raise argparse.ArgumentTypeError("use up to 12 epochs, as 40,55,70")
+    return ",".join(parts)
 
 
 def _duration(raw: str) -> int:
@@ -171,17 +178,22 @@ def _needs(parser: argparse.ArgumentParser) -> None:
     add = parser.add_argument
     add(
         "--mode",
-        choices=("exclusive", "shared", "cpu"),
-        help="exclusive: whole idle cards (default); shared: part of a card; cpu: no card",
+        choices=("auto", "exclusive", "cpu"),
+        help="auto: an empty card, else part of one if it fits (default); exclusive: never shares; cpu",
     )
     add("--gpus", type=int, help="number of cards (1 unless given)")
-    add("--gpu-mem-gb", type=float, help="shared: GPU memory it needs on each card")
-    add("--per-card", type=int, help="shared: how many may run on one card (2 unless given)")
+    add(
+        "--gpu-mem-gb",
+        type=float,
+        help="GPU memory it needs on each card; without it, it waits for an empty one",
+    )
+    add("--per-card", type=int, help="auto: how many may run on one card (2 unless given)")
     add("--min-mem-gb", type=float, help="only cards with at least this much memory in total")
     add("--cpus", type=float, help="CPU threads it needs")
     add("--ram-gb", type=float, help="memory it needs")
     add("--estimated-seconds", type=int, help="estimated duration for later items in the queue")
     add("--device")
+    add("--reason", help="what these numbers rest on, in a sentence")
 
 
 def _given(args: argparse.Namespace) -> dict[str, Any]:
@@ -195,6 +207,7 @@ def _given(args: argparse.Namespace) -> dict[str, Any]:
         "ram_gb": args.ram_gb,
         "estimated_seconds": args.estimated_seconds,
         "device_id": args.device,
+        "reason": args.reason,
     }
     return {key: value for key, value in needs.items() if value is not None}
 
@@ -211,8 +224,12 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--workdir", required=True)
     _needs(s)
     s.add_argument("--env", action="append", default=[], help="MANTLE_*/HP_* key=value")
+    s.add_argument(
+        "--look-at", type=_looks, help="epochs at which a bot is woken to judge it: 40,55"
+    )
     s.add_argument("--repo", help="run a commit of this registered repository (any GPU device)")
     s.add_argument("--commit", default="HEAD", help="with --repo: 40-hex commit or git revision")
+    q.add_parser("room", help="what each device has left: GPU memory, CPU threads, memory")
     e = q.add_parser("edit", help="change what a waiting item needs; it keeps its place")
     e.add_argument("item_id")
     _needs(e)
@@ -815,9 +832,14 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
                 args.cmd,
                 args.workdir,
                 **_given(args),
-                env=_environment(args.env),
+                env={
+                    **_environment(args.env),
+                    **({"MANTLE_LOOK_AT": args.look_at} if args.look_at else {}),
+                },
                 code=(args.repo, _commit(args.commit)) if args.repo else None,
             )
+        if a == "room":
+            return client.queue_room()
         if a == "edit":
             return client.queue_edit(args.item_id, **_given(args))
         if a == "list":

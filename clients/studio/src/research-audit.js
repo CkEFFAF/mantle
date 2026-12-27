@@ -11,6 +11,7 @@ const auditRestores = new Map([
   ['idea.update',['修改研究想法','恢复修改前的想法字段']],
   ['variant.create',['创建实验变体','将派生变体标为已放弃，保留谱系与引用']],
   ['variant.update',['修改实验变体','恢复修改前的变体字段']],
+  ['record.update',['修改实验记录','恢复修改前的预期、分析和去留']],
   ['board.update',['修改看板','恢复原看板定义']],
   ['queue.submit',['提交排队任务','取消仍在排队的任务']],
   ['queue.reorder',['调整队列','恢复调整前的队列顺序']],

@@ -38,6 +38,9 @@ What happened, on the timeline of the run and for the rules of the project:
     mantle.alert(text, level="info|warn|error")     tells the owner in the chat
     mantle.ask(text)                                wakes the bot that started it, to judge. It
                                                     reads research.read run:ID and decides
+    mantle.look_at(40, 55, 70)                      wakes it at these epochs, to judge whether going
+                                                    on is worth the GPU. For one queue item without
+                                                    touching the script: queue submit --look-at 40,55
     run.log_table / run.log_array / run.capture     tables, matrices, nested results
 Errors, NaN and the end are told by themselves.
 

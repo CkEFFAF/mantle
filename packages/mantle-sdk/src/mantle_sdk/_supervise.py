@@ -140,6 +140,56 @@ def gpu_busy(pid: int) -> bool | None:
     return False if len(known) == len(mine) and all(value < 5 for value in known) else None
 
 
+_EPOCH = re.compile(
+    r"(?<!best )(?<!best_)(?<!best-)(?<![A-Za-z0-9_])ep(?:och)?\s*[:=#]?\s*[\[(]?\s*"
+    r"(\d{1,6})(?![\d.]*\d)(?:\s*(?:/|of)\s*(\d{1,6}))?",
+    re.IGNORECASE,
+)
+
+
+class EpochLines:
+    """Tells Mantle which epoch a script prints, for one that does not use the SDK. Two numbers
+    and nothing else of the output, at most every half minute."""
+
+    def __init__(self, send: Any, run_id: str, clock: Callable[[], float] = time.monotonic) -> None:
+        self._send, self._path, self._clock = send, f"/v1/experiments/{run_id}", clock
+        self._told: tuple[int, int | None] | None = None
+        self._next = 0.0
+
+    def line(self, text: str) -> None:
+        found = _EPOCH.search(text[:2000])
+        if found is None:
+            return
+        done, total = int(found[1]), int(found[2]) if found[2] else None
+        said = (done, total if total and total >= done else None)
+        now = self._clock()
+        if said == self._told or now < self._next:
+            return
+        self._told, self._next = said, now + 30
+        progress = {"done": said[0], "total": said[1], "unit": "epoch"}
+        # The network must not hold up the output of the script.
+        threading.Thread(target=self._tell, args=(progress,), daemon=True).start()
+
+    def _tell(self, progress: dict[str, Any]) -> None:
+        try:
+            self._send("PATCH", self._path, {"summary": {"_log_progress": progress}})
+        except Exception:  # noqa: BLE001 - only a display depends on it
+            pass
+
+
+def watching(send: Any, run_id: str | None, capture: Any) -> Callable[[str], None] | None:
+    """What reads along with the output of a run."""
+    hooks = [EpochLines(send, run_id).line] if run_id else []
+    if capture is not None:
+        hooks.append(capture.line)
+
+    def line(text: str) -> None:
+        for hook in hooks:
+            hook(text)
+
+    return line if hooks else None
+
+
 def supervise(
     command: list[str],
     events: Events,
@@ -352,7 +402,7 @@ def main(command: list[str]) -> int:
                 events,
                 stall_minutes=max(1.0, stall),
                 env=env,
-                on_line=capture.line if capture else None,
+                on_line=watching(transport, run_id, capture),
             )
     except OSError:
         print("mantle: supervised command unavailable", file=sys.stderr)

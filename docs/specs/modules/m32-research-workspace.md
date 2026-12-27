@@ -220,6 +220,7 @@
 | `GET /queue?scope=` | 队列：`revision`、运行中项、排队项（按 `rank`）、最近完成 |
 | `POST /queue/items` | 提交（变体、命令、工作目录、资源） |
 | `PUT /queue/order` | 请求体 `{revision, item_ids: [...]}`，必须恰好是当前全部 `queued` 项的一个排列；`revision` 不一致返回 409 `queue_changed`（附最新排队顺序，只返回 queued 项的 id 和 rank；命令、工作目录、环境和备注不得进入错误响应）；成功后 `revision+1` |
+| `GET /queue/room?scope=` | 各设备还剩多少显存、线程、内存 |
 | `PATCH /queue/items/{id}` | 修改排队项的资源（§4.5 Q-02） |
 | `DELETE /queue/items/{id}` | 取消排队项（运行中的用 `/runs/{id}/stop`） |
 | `GET /gpus?scope=` | 队列允许设备上的最新 GPU 状态 |
@@ -329,14 +330,16 @@
   - `POST /queue/items/{id}/requeue`：已结束、已取消、启动失败的项按原命令排到最后，其他状态 409。页面可取消排队、重新排队、切换「能跑的先跑」（即 `backfill`）。
   - 每台设备只运行一个 worker。`mantle device sdk queue worker … --keep` 记住它，设备重启或 worker 崩溃后由客户端在一分钟内重新拉起；`--no-keep` 取消，不影响正在跑的。
 
-- **每个实验自己写资源（2026-12-27，Q-02，无迁移，客户端 0.4.11）**：
-  - `resources.mode`：`exclusive`（不写时的默认，独占 `gpus` 张空卡，可用 `min_mem_gb` 限定单卡总显存）、`shared`（共用卡，必须写每张卡要的显存 `gpu_mem_gb`，`max_per_card` 是一张卡最多几个，默认 2）、`cpu`（`gpus` 为 0）。`cpus`（线程）和 `ram_gb` 对三种模式都有效。没有 `mode` 的旧项按 `gpus` 是否为 0 归入 `cpu` 或 `exclusive`，行为不变。
-  - 共用卡的放置：卡上没有独占项；已在卡上的个数取「分到这张卡的项数」与「占 1 GB 以上显存的进程数」中较大者，所以不由 Mantle 启动的进程也占位；个数上限取同卡各项中最小的 `max_per_card`。剩余显存 = 总量 − max(实测已用 + 启动不足 5 分钟的项所写显存, 全部已分配项所写显存) − 1 GB。先选个数少的卡，再选剩余多的。独占项仍要求卡空闲且没有分给任何项。
-  - CPU 与内存：剩余线程 = 设备线程数 − 已派发和运行中各项所写之和。剩余内存取两者较小：总量减各项所写之和；两分钟内实测的空闲量减启动不足 5 分钟的项所写内存；再留 2 GB。容量来自设备清单，设备不公开 `processor_memory` 时不判断。只在有项写了 `cpus` 或 `ram_gb` 时才询问设备。
-  - 避免独占项一直轮不到：`backfill=false` 时照旧按顺序等；`backfill=true` 时，为排在前面、能在这台跑的独占项留出它要的卡数（先空闲、再独占中的、再共用个数最少的），后面的共用项不进这些卡。
-  - `PATCH /queue/items/{id}` 修改排队中的项（只改给出的字段，`null` 去掉），位置不变，`revision` 不变；换模式时一并去掉只属于旧模式的字段。已派发返回 409，不合适的组合返回 422，跨租户 404。领取时核对 `version`，不会按改之前的资源启动。
-  - `waiting` 增加 `no_memory`（卡上有位置但显存不够）和 `no_host`（CPU 或内存不够）。有项写了 `mode` 为 `shared` 或 `cpu` 时不再给串行等待估计。
-  - 共用卡的项进程丢失时，要等整张卡空下来才能判定（同 Q-01 的凭据），在此之前仍占一个位置。
+- **放置规则与 Bot 规划（2026-12-27，Q-02，无迁移，客户端 0.4.12）**。所有者定：能单卡就单卡，没有空卡时看能不能塞下，塞得下就共卡；要多少资源由 Bot 自己判断规划，不做设置界面。
+  - `resources.mode`：`auto`（不写时的默认）先找空卡独自用，没有空卡再共用一张显存塞得下的卡；`exclusive` 从不共卡（测速度等怕干扰的）；`cpu`（`gpus` 为 0）。每张卡要的显存取 `gpu_mem_gb`，没写时用 `min_mem_gb` 代替，都没写就只能等空卡，跑的时候也不让别人进来。`max_per_card` 是一张卡最多几个，默认 2。`cpus`（线程）和 `ram_gb` 对三种模式都有效。`reason` 是规划的依据，页面悬停可见。
+  - 共卡条件：卡上没有不可共用的项；已在卡上的个数取「分到这张卡的项数」与「占 1 GB 以上显存的进程数」中较大者，不由 Mantle 启动的进程也占位；上限取同卡各项中最小的 `max_per_card`。剩余显存 = 总量 − max(实测已用 + 启动不足 5 分钟的项所写显存, 全部已分配项所写显存) − 1 GB。先选个数少的卡，再选剩余多的。
+  - CPU 与内存：剩余线程 = 设备线程数 − 已派发和运行中各项所写之和。剩余内存取两者较小：总量减各项所写之和；两分钟内实测的空闲量减启动不足 5 分钟的项所写内存；再留 2 GB。容量来自设备清单，设备不公开 `processor_memory` 时不判断。
+  - 避免只能独占的项一直轮不到：`backfill=false` 时照旧按顺序等；`backfill=true` 时，为排在前面、能在这台跑的独占项留出它要的卡数（先空闲、再独占中的、再共用个数最少的），后面可共卡的项不进这些卡。
+  - Bot 规划：工具 `research.queue`（读：各设备余量、正在跑的实际占用、排队项与等待原因）和 `research.queue.plan`（改一个排队项的资源，立即生效，位置不变，直到开跑都能再改）。项目里的每个 Bot 都有，权限同自我提醒；不能改顺序、增减实验。本地 Agent 用 `queue room`、`queue edit`、`queue submit` 的同名参数。
+  - 何时叫 Bot：排队超过 1 分钟还没写 `gpu_mem_gb`（且不是 `exclusive`、`cpu`）的项，每分钟扫描一次，合并交给项目里「谁来分析」的 Bot，每项只叫一次（`research_automation_work` 的 `look`，键 `plan:<项>`）；任何自动化程度都生效，受唤醒次数和预算限制。实验结束叫醒 Bot 分析时，也请它顺手重新规划还在等的。没有叫到 Bot 时，默认规则照常工作。
+  - 接口：`GET /queue/room`；`PATCH /queue/items/{id}`（只改给出的字段，`null` 去掉；位置和 `revision` 不变；已派发 409，不合适的组合 422，跨租户 404）。领取时核对 `version`，不会按改之前的资源启动。
+  - `waiting` 增加 `no_memory`（卡上有位置但显存不够）和 `no_host`（CPU 或内存不够）。有项写了 `gpu_mem_gb` 或 `mode=cpu` 时不再给串行等待估计。
+  - 共卡的项进程丢失时，要等整张卡空下来才能判定（同 Q-01 的凭据），在此之前仍占一个位置。
 
 ### 4.6 GPU 采样（设备端）
 
@@ -641,7 +644,7 @@ mantle.queue.list(project="3dssg")  # 返回排队与运行中项
 mantle.queue.cancel(item_id)
 ```
 
-CLI：`python -m mantle_sdk queue submit|edit|list|cancel`。令牌需 `research.queue`。派发运行时设备注入 `MANTLE_PROJECT`、`MANTLE_VARIANT`、`MANTLE_QUEUE_ITEM`、`MANTLE_TOKEN`，脚本里的 `mantle.init()` 无需改动即可关联。
+CLI：`python -m mantle_sdk queue submit|room|edit|list|cancel`。令牌需 `research.queue`。派发运行时设备注入 `MANTLE_PROJECT`、`MANTLE_VARIANT`、`MANTLE_QUEUE_ITEM`、`MANTLE_TOKEN`，脚本里的 `mantle.init()` 无需改动即可关联。
 
 ### 7.4 测试集评测
 

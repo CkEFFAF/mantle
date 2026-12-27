@@ -16,7 +16,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 type ItemState = Literal["queued", "dispatching", "running", "done", "cancelled", "failed_to_start"]
-type Mode = Literal["exclusive", "shared", "cpu"]
+type Mode = Literal["auto", "exclusive", "cpu"]
 ENV_KEY = re.compile(r"(MANTLE_[A-Z0-9_]{1,40}|HP_[A-Z0-9_]{1,40})")
 LIVE = ("queued", "dispatching", "running")
 
@@ -65,6 +65,9 @@ class QueueItem:
     run_id: UUID | None = None
     note: str = ""
     version: int = 1
+    course: JsonObject | None = None
+    """Where the main validation metric is going: ``way``, ``metric``, ``best_step``,
+    ``best_value``, ``after_best`` (0026 §4)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +76,28 @@ class EpochSamples:
     epochs: int
     # Newest first. Only explicit per-epoch measurements are eligible.
     points: tuple[tuple[int, float], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Training:
+    """How far a running item is, from whatever its run reported."""
+
+    item_id: UUID
+    run_id: UUID
+    variant_id: UUID
+    ref: str
+    command: str = field(repr=False)
+    done: int | None = None
+    total: int | None = None
+    """How many epochs it said it has."""
+    usual: int | None = None
+    """How many the project's latest run that said so has."""
+    said: tuple[int, ...] | None = None
+    """The epochs the script or its bot wants it looked at."""
+    env: str | None = None
+    """The same from the queue item."""
+    submitted_by: JsonObject = field(default_factory=dict)
+    course: JsonObject | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,7 +116,7 @@ class GpuStatus:
     """Consecutive samples that looked idle (no process or < 1 GB and < 5 %)."""
 
 
-MODES: tuple[Mode, ...] = ("exclusive", "shared", "cpu")
+MODES: tuple[Mode, ...] = ("auto", "exclusive", "cpu")
 PER_CARD = 2
 _AMOUNTS = {"min_mem_gb": 1024, "gpu_mem_gb": 1024, "cpus": 1024, "ram_gb": 16384}
 _RESOURCES = {
@@ -99,6 +124,7 @@ _RESOURCES = {
     "mode",
     "gpus",
     "max_per_card",
+    "reason",
     "device_id",
     "estimated_seconds",
     "code",
@@ -106,11 +132,11 @@ _RESOURCES = {
 
 
 def mode_of(item: QueueItem) -> Mode:
-    """How an item uses a device. Items from before the modes take whole cards, or none."""
+    """How an item uses a device. ``auto``: a card to itself when one is empty, else part of one."""
     mode = item.resources.get("mode")
-    if mode == "shared":
-        return "shared"
-    return "cpu" if mode == "cpu" or item.resources.get("gpus", 1) == 0 else "exclusive"
+    if mode == "exclusive":
+        return "exclusive"
+    return "cpu" if mode == "cpu" or item.resources.get("gpus", 1) == 0 else "auto"
 
 
 def needs(item: QueueItem, what: str) -> float:
@@ -119,30 +145,42 @@ def needs(item: QueueItem, what: str) -> float:
     return float(value) if isinstance(value, int | float) else 0.0
 
 
+def card_need(item: QueueItem) -> float:
+    """GPU memory it needs on each card. The least card size it asked for stands in for it."""
+    return needs(item, "gpu_mem_gb") or needs(item, "min_mem_gb")
+
+
+def alone(item: QueueItem) -> bool:
+    """Whether nobody can share a card with it: it says so, or nobody knows how much it needs."""
+    mode = mode_of(item)
+    return mode == "exclusive" or mode == "auto" and not card_need(item)
+
+
 def per_card(item: QueueItem) -> int:
     value = item.resources.get("max_per_card")
     return value if isinstance(value, int) else PER_CARD
 
 
 def _check_needs(resources: JsonObject) -> None:
-    gpus, mode = resources.get("gpus", 1), resources.get("mode", "exclusive")
+    gpus, mode = resources.get("gpus", 1), resources.get("mode")
     if type(gpus) is not int or not 0 <= gpus <= 16:
         raise InvalidQueue("resources")
     for key, most in _AMOUNTS.items():
         value = resources.get(key, 0)
         if type(value) not in (int, float) or not 0 <= value <= most:  # type: ignore[operator]
             raise InvalidQueue("resources" if key == "min_mem_gb" else key)
-    if mode not in MODES or (mode == "shared" and gpus == 0) or (mode == "cpu" and gpus):
+    if "mode" in resources and (mode not in MODES or (mode == "cpu") != (gpus == 0)):
         raise InvalidQueue("mode")
-    if mode == "exclusive" and "mode" in resources and gpus == 0:
-        raise InvalidQueue("mode")
-    # Without the amount nobody can tell whether it still fits beside the others.
-    if (mode == "shared") != bool(resources.get("gpu_mem_gb")):
+    shares = mode in (None, "auto") and gpus > 0
+    if "gpu_mem_gb" in resources and not (shares and resources["gpu_mem_gb"]):
         raise InvalidQueue("gpu_mem_gb")
+    reason = resources.get("reason", "")
+    if not isinstance(reason, str) or len(reason) > 300 or "\x00" in reason:
+        raise InvalidQueue("reason")
     share = resources.get("max_per_card", PER_CARD)
     if type(share) is not int or not 1 <= share <= 16:
         raise InvalidQueue("max_per_card")
-    if "max_per_card" in resources and mode != "shared":
+    if "max_per_card" in resources and not shares:
         raise InvalidQueue("max_per_card")
 
 
@@ -202,6 +240,14 @@ class QueueStore(Protocol):
     async def epoch_samples(
         self, ctx: TenantContext, scope_id: str
     ) -> dict[UUID, EpochSamples]: ...
+
+    async def trainings(self, ctx: TenantContext, scope_id: str) -> list[Training]:
+        """The running items that have a run."""
+        ...
+
+    async def set_course(
+        self, ctx: TenantContext, item_id: UUID, course: JsonObject | None
+    ) -> None: ...
 
     async def get_item(self, ctx: TenantContext, item_id: UUID) -> QueueItem: ...
 

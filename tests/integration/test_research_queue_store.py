@@ -138,7 +138,7 @@ async def test_requeue_drops_the_previous_process_identity(store: QueueStore) ->
 async def test_a_waiting_item_changes_its_needs_and_keeps_its_place(store: QueueStore) -> None:
     first, _ = await store.submit(ME, item(41), NOW)
     second, revision = await store.submit(ME, item(42), NOW)
-    needs = {"gpus": 1, "mode": "shared", "gpu_mem_gb": 6.5, "max_per_card": 3, "ram_gb": 14}
+    needs = {"gpus": 1, "mode": "auto", "gpu_mem_gb": 6.5, "max_per_card": 3, "ram_gb": 14}
     changed = await store.transition(
         ME, first.id, ("queued",), "queued", NOW, expected_version=first.version, resources=needs
     )
@@ -152,5 +152,7 @@ async def test_a_waiting_item_changes_its_needs_and_keeps_its_place(store: Queue
         )
     with pytest.raises(QueueNotFound):
         await store.transition(THEM, first.id, ("queued",), "queued", NOW, resources=needs)
-    with pytest.raises(InvalidQueue, match="gpu_mem_gb"):
-        await store.submit(ME, replace(item(43), resources={"gpus": 1, "mode": "shared"}), NOW)
+    with pytest.raises(InvalidQueue, match="mode"):
+        await store.submit(
+            ME, replace(item(43), resources={"gpus": 1, "mode": "cpu", "gpu_mem_gb": 6}), NOW
+        )

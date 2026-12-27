@@ -6,6 +6,7 @@ from uuid import UUID
 import pytest
 
 from mantle.gateway.routes import daily_tasks, research_queue, research_records
+from mantle.substrate.research_automation_protocol import Automation
 from mantle.substrate.research_protocol import ResearchNotFound
 from mantle.substrate.research_queue_protocol import QueueItem
 from tests.unit.test_research_routes import Gateway
@@ -29,7 +30,9 @@ async def test_submit_remembers_the_chat_to_report_to(api: Gateway) -> None:
     assert bad.status_code == 422
 
 
-def _patch(monkeypatch: pytest.MonkeyPatch, end_reason: str = "finished") -> list[dict]:
+def _patch(
+    monkeypatch: pytest.MonkeyPatch, end_reason: str = "finished", level: str = "standard"
+) -> list[dict]:
     sent: list[dict] = []
     idea = SimpleNamespace(id=UUID(int=1), slug="edge", scope_id=SCOPE)
     variant = SimpleNamespace(id=UUID(int=2), idea_id=idea.id, slug="v3")
@@ -55,6 +58,11 @@ def _patch(monkeypatch: pytest.MonkeyPatch, end_reason: str = "finished") -> lis
         async def digest(self, ctx, iid, vid):  # noqa: ANN001
             return f"digest {iid} {vid}"
 
+    class Level:
+        def __init__(self, *_: object) -> None: ...
+        async def get(self, ctx):  # noqa: ANN001
+            return Automation(level)  # type: ignore[arg-type]
+
     async def database(_request: object) -> object:
         return object()
 
@@ -67,6 +75,7 @@ def _patch(monkeypatch: pytest.MonkeyPatch, end_reason: str = "finished") -> lis
 
     monkeypatch.setattr(research_queue, "identity_database", database)
     monkeypatch.setattr(research_queue, "PostgresResearchStore", Archive)
+    monkeypatch.setattr(research_queue, "PostgresAutomationStore", Level)
     monkeypatch.setattr(research_queue, "PostgresRunInfoStore", RunInfos)
     monkeypatch.setattr(research_queue, "PostgresEventLog", lambda *a: None)
     monkeypatch.setattr(research_records, "records", records)
@@ -92,6 +101,20 @@ async def test_finished_run_is_handed_back_to_the_bot(monkeypatch: pytest.Monkey
     assert call["brief"] == f"digest {UUID(int=1)} {UUID(int=2)}"
     assert call["source"] == "research.run.report" and call["since"] == item.submitted_at
     assert "record notes" in call["text"] and "按项目手册决定下一步" in call["text"]
+
+
+async def test_the_high_level_says_what_counts_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(research_clock=None)))
+    item = _item(kind="sdk", conversation_id=str(CHAT), bot_id=str(BOT))
+    for level, said in (("standard", False), ("high", True)):
+        [call] = await _reported(monkeypatch, request, item, level)
+        assert ("直接写进记录" in call["text"]) is said
+
+
+async def _reported(monkeypatch, request, item, level):  # noqa: ANN001, ANN202
+    sent = _patch(monkeypatch, level=level)
+    await research_queue.report_back(request, ME, item, None, exit_code=0)
+    return sent
 
 
 async def test_start_failure_and_missing_origin(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -17,6 +17,8 @@ const bridge = `
   const item = (id, rank, state='queued') => ({
     id, rank, state, scope_id:fixture.scope, variant_id: id === 'b' ? 'a' : id,
     resources: { gpus:2 }, wait_seconds:90, remaining_seconds:240, run_id:'run',
+    epoch:4, epochs:12, epochs_usual:false, gpu_indexes:[1], device_id:'gpu-box',
+    course:{way:'flat',metric:'val/<i>m</i>',best_step:1,best_value:0.5,after_best:3},
     workdir:'private-dir', env:{hidden:'private-env'}, command:'private-command', note:'private-note'
   });
   fixture.snapshot = (revision, ids) => ({
@@ -27,9 +29,6 @@ const bridge = `
   const API = {
     async get(path) {
       fixture.calls.push(path);
-      if (path === '/v1/research/runs/run') return {experiment_id:'run',variant_id:'active',queue_item_id:'wrong'};
-      if (path === '/v1/experiments/run') return {id:'run',config:{epochs:12}};
-      if (path === '/v1/experiments/run/metrics') return [{key:'epoch_seconds',last_step:3}];
       if (path.startsWith('/v1/devices?')) return {items:[{id:'gpu-box',name:'<b>SSG</b>'}]};
       if (path !== '/v1/research/queue?scope=' + encodeURIComponent(fixture.scope)) throw new Error('scope');
       if (fixture.delay) return new Promise(resolve => {fixture.resolve = resolve; fixture.delay = false});
@@ -38,7 +37,7 @@ const bridge = `
     },
     async req(method,path,body) {
       fixture.writes.push({method,path,body});
-      if (method !== 'PUT') { if (fixture.fail) throw {status:fixture.fail}; return {}; }
+      if (method !== 'PUT') return {};
       if (fixture.conflict) {
         fixture.data = fixture.snapshot(3,['a','d','c']);
         fixture.conflict = false;
@@ -57,7 +56,7 @@ const bridge = `
   fixture.load();
 `
 const js = read('../src/app.js').replace('/*@LIVE@*/', () => read('../src/research-kept.js') + read('../src/research-queue.js')
-  .replace("import('/studio/queue-parts.js?v=__QUEUE_TAG__')", () => '(async () => { ' + read('../src/queue-parts.js').replace('export function', 'function').replace("import('/studio/desk-windows.js?v=__WINDOWS_TAG__')", () => '(async () => { ' + read('../src/desk-windows.js').replaceAll('export function', 'function') + ' return { movable } })()') + ' return { mountQueue } })()') + bridge)
+  .replace("import('/studio/queue-parts.js?v=__QUEUE_TAG__')", () => '(async () => { ' + read('../src/queue-parts.js').replace('export function', 'function') + ' return { mountQueue } })()') + bridge)
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless:true })
 try {
   const page = await browser.newPage({offline:true, serviceWorkers:'block', viewport:{width:1400,height:900}})
@@ -67,7 +66,6 @@ try {
   await page.route('**/*', route => route.abort())
   await page.setContent(shell)
   await page.addStyleTag({content:read('../src/app.css')})
-  await page.addStyleTag({content:read('../src/desk.css')})
   await page.addScriptTag({content:js})
   const panel = page.locator('[data-live-queue]')
   const rows = panel.locator('[data-qv]')
@@ -76,8 +74,11 @@ try {
   const writes = () => page.evaluate(() => fixture.writes)
   const load = () => page.evaluate(() => fixture.load())
   await panel.getByText('第 4/12 轮',{exact:false}).waitFor()
+  assert.match(await panel.innerText(), /3 轮未提升 · 第 1 轮最佳/)
+  assert.match(await panel.innerText(), /GPU 1/)
   assert.deepEqual(await order(), ['a','b','c'])
   assert.equal(await panel.locator('img').count(), 0)
+  if (process.env.SHOTS) await panel.screenshot({path:process.env.SHOTS+'/queue.png'})
   assert.doesNotMatch(await panel.innerHTML(), /private-|edge-pool/)
   assert.match(await panel.innerText(), /预计等待 2 分钟/)
   await rows.nth(1).locator('button.qmain').click()
@@ -94,7 +95,7 @@ try {
     d.recent = [{...d.recent[0], outcome:'failed', exit_code:1}, {...d.recent[0], id:'gone', outcome:'lost'}]
   })
   await load()
-  await panel.getByText('<b>SSG</b>').waitFor()
+  await panel.locator('.qdev').getByText('<b>SSG</b>').waitFor()
   const said = await panel.innerText()
   for (const words of [/2 张都在用/, /没在接活/, /等 2 张空卡/, /设备没在接活/, /等前面的/, /失败（退出码 1）/, /进程不在了/]) assert.match(said, words)
   await action('cancel').nth(1).click()
@@ -112,41 +113,19 @@ try {
   await page.evaluate(() => { fixture.writes = []; fixture.data = fixture.snapshot(1,['a','b','c']) })
   await load()
 
-  // Each run says how it uses a machine, and a person can change that in a window of its own.
+  // The bots plan how each run uses a machine; the panel shows it and what a run waits for.
   await page.evaluate(() => {
     fixture.data.devices = [{device_id:'gpu-box',online:true,gpus:2,free:0}]
     const [a,b,c] = fixture.data.queued
-    Object.assign(a, { waiting:'no_memory', wait_seconds:null, resources:{mode:'shared',gpus:1,gpu_mem_gb:6,ram_gb:14} })
+    Object.assign(a, { waiting:'no_memory', wait_seconds:null, resources:{gpus:1,gpu_mem_gb:6,ram_gb:14,reason:'实测 5.2 GB'} })
     Object.assign(b, { waiting:'no_host', wait_seconds:null, resources:{mode:'cpu',gpus:0,cpus:8} })
     Object.assign(c, { waiting:'no_card', wait_seconds:null, resources:{gpus:1,min_mem_gb:12,device_id:'gpu-box'} })
   })
   await load()
-  for (const words of [/显存不够，在等/, /共用 6 GB · 内存 14 GB/, /CPU 或内存不够，在等/, /只用 CPU · 8 线程/, /等 1 张空卡/, /独占 1 张卡/]) assert.match(await panel.innerText(), words)
-  await action('need').nth(2).click()
-  const need = page.getByRole('dialog', {name:/资源/})
-  const seen = () => need.locator('label:visible input').evaluateAll(list => list.map(i => i.name))
-  assert.deepEqual(await seen(), ['gpus','min_mem_gb','cpus','ram_gb'])
-  await need.getByRole('button', {name:'共用一张卡'}).click()
-  assert.deepEqual(await seen(), ['gpu_mem_gb','max_per_card','gpus','cpus','ram_gb'])
-  await need.getByRole('button', {name:'保存'}).click()
-  assert.match(await need.getByRole('alert').innerText(), /每张卡要多少显存/)
-  assert.equal((await writes()).length, 0)
-  await need.locator('[name=gpu_mem_gb]').fill('6.5')
-  await need.locator('[name=max_per_card]').fill('3')
-  await need.locator('[name=ram_gb]').fill('14')
-  await page.evaluate(() => {fixture.fail=422})
-  await need.getByRole('button', {name:'保存'}).click()
-  await need.getByText('填的数不合适', {exact:false}).waitFor()
-  await page.evaluate(() => {fixture.fail=0})
-  if (process.env.SHOT) await page.screenshot({path:process.env.SHOT})
-  await load()
-  await need.getByRole('button', {name:'保存'}).click()
-  await need.waitFor({state:'detached'})
-  assert.deepEqual(JSON.parse(JSON.stringify((await writes()).at(-1))), {method:'PATCH', path:'/v1/research/queue/items/c',
-    body:{mode:'shared', device_id:'gpu-box', gpu_mem_gb:6.5, max_per_card:3, gpus:1, cpus:null, ram_gb:14}})
-  await action('need').first().click()
-  await page.keyboard.press('Escape')
-  assert.equal(await need.count(), 0)
+  for (const words of [/显存不够，在等/, /1 张卡，要 6 GB 显存 · 内存 14 GB/, /CPU 或内存不够，在等/, /只用 CPU · 8 线程/, /等 1 张空卡/, /1 张卡 · 等 Bot 规划/]) assert.match(await panel.innerText(), words)
+  assert.equal(await rows.nth(0).locator('[title="实测 5.2 GB"]').count(), 1)
+  assert.doesNotMatch(await rows.nth(0).innerText(), /等 Bot 规划/)
+  assert.match(await rows.nth(2).innerText(), /等 Bot 规划/)
   await page.evaluate(() => { fixture.writes = []; fixture.data = fixture.snapshot(1,['a','b','c']) })
   await load()
 
@@ -200,13 +179,19 @@ try {
   assert.deepEqual(await order(), ['d','c','a'])
   assert.equal(await panel.locator('.qbar').count(),0)
 
-  await page.evaluate(() => {
-    fixture.calls=[]
-    fixture.data.running[0].remaining_seconds=null
-  })
-  await load()
-  assert.deepEqual(await page.evaluate(() => fixture.calls.filter(p => !p.includes('/queue?'))), ['/v1/research/runs/run'])
-  assert.doesNotMatch(await panel.innerText(), /第 4\/12 轮/)
+  // How far it is comes with the queue. An unstated total says so; a job that is no training says neither.
+  const running = async more => {
+    await page.evaluate(more => { fixture.calls=[]; Object.assign(fixture.data.running[0], {remaining_seconds:null}, more) }, more)
+    await load()
+    return panel.locator('.qrow').first().innerText()
+  }
+  assert.match(await running({epochs:100,epochs_usual:true,course:{way:'down',metric:'m',best_step:2,best_value:1,after_best:5}}), /第 4\/约 100 轮/)
+  assert.match(await panel.locator('.qcourse').innerText(), /2 轮未提升，在变差 · 第 2 轮最佳/)
+  assert.deepEqual(await page.evaluate(() => fixture.calls.filter(p => !p.includes('/queue?'))), [])
+  assert.match(await running({epochs:null,course:{way:'up',metric:'m',best_step:4,best_value:1,after_best:0}}), /第 4 轮/)
+  assert.equal(await panel.locator('.qcourse').count(), 0)
+  assert.match(await running({epoch:null,course:null,gpu_indexes:[],resources:{gpus:0}}), /运行中/)
+  assert.match(await panel.locator('.qrow').first().textContent(), /CPU/)
 
   await page.evaluate(async () => {
     const old = fixture.data

@@ -1,8 +1,8 @@
 """Where a queued item can run (m32 §4.5; R-05, R-06, Q-02).
 
-Every item says how it uses a machine. ``exclusive`` takes whole idle cards. ``shared`` takes part of
-a card: it states the GPU memory it needs and how many may sit on one card. ``cpu`` takes no card.
-Any of them may state CPU threads and memory. Placement compares these with what the device has left:
+The rule for ``auto``, the default: a card to itself when one is empty; otherwise part of a card, when
+its GPU memory fits beside what is there. An item whose need nobody stated waits for an empty card.
+``exclusive`` never shares, ``cpu`` takes no card. Any of them may state CPU threads and memory. Placement compares these with what the device has left:
 what it measured, and what items that have only just started have been promised but not used yet.
 """
 
@@ -16,6 +16,8 @@ from mantle.substrate.research_queue_protocol import (
     GpuStatus,
     Queue,
     QueueItem,
+    alone,
+    card_need,
     mode_of,
     needs,
     per_card,
@@ -104,10 +106,10 @@ def room(
     seats = []
     for card in cards:
         here = [i for i in active if card.gpu_index in assigned(i)]
-        promised = sum(needs(i, "gpu_mem_gb") for i in here)
-        rising = sum(needs(i, "gpu_mem_gb") for i in here if i.id in young)
+        promised = sum(card_need(i) for i in here)
+        rising = sum(card_need(i) for i in here if i.id in young)
         total = card.mem_total_mb / 1024
-        limits = [per_card(i) for i in here if mode_of(i) == "shared"]
+        limits = [per_card(i) for i in here if not alone(i)]
         seats.append(
             Seat(
                 card.gpu_index,
@@ -116,7 +118,7 @@ def room(
                 # A process Mantle did not start takes a place too.
                 max(len(here), _heavy(card)),
                 min(limits, default=None),
-                any(mode_of(i) != "shared" for i in here),
+                any(alone(i) for i in here),
             )
         )
     cpus = ram = None
@@ -162,21 +164,26 @@ def fits(
     left = left or whole(free)
     if not left.carries(item):
         return None
-    count, least = item.resources.get("gpus", 1), needs(item, "min_mem_gb")
-    if mode_of(item) == "shared":
+    count, least = item.resources.get("gpus", 1), max(needs(item, "min_mem_gb"), card_need(item))
+    if not isinstance(count, int):
+        return None
+    usable = [
+        g.gpu_index
+        for g in free
+        if g.mem_total_mb >= least * 1024 and (alone(item) or g.gpu_index not in kept)
+    ]
+    if len(usable) < count and mode_of(item) == "auto" and not alone(item):
         seats = [
             s
             for s in left.seats
             if s.index not in kept
             and s.open(per_card(item))
             and s.total_gb >= least
-            and s.free_gb >= needs(item, "gpu_mem_gb")
+            and s.free_gb >= card_need(item)
         ]
         seats.sort(key=lambda s: (s.sharers, -s.free_gb, s.index))
         usable = [s.index for s in seats]
-    else:
-        usable = [g.gpu_index for g in free if g.mem_total_mb >= least * 1024]
-    if not isinstance(count, int) or len(usable) < count:
+    if len(usable) < count:
         return None
     return tuple(sorted(usable[:count]))
 
@@ -198,7 +205,7 @@ def _keep(item: QueueItem, left: Room, kept: frozenset[int]) -> frozenset[int]:
     Without this, sharing items would follow one another on every card and it would never start.
     """
     count = item.resources.get("gpus", 1)
-    if mode_of(item) != "exclusive" or not isinstance(count, int):
+    if not alone(item) or not isinstance(count, int):
         return kept
     seats = [
         s for s in left.seats if s.total_gb >= needs(item, "min_mem_gb") and s.index not in kept
@@ -266,7 +273,7 @@ def waiting(
     reasons: set[Waiting] = set()
     for d in turn:
         kept: frozenset[int] = frozenset()
-        if mode_of(item) == "shared" and queue.backfill:
+        if not alone(item) and queue.backfill:
             for o in before:
                 if could(o, d) and fits(o, d, free[d], repos, rooms[d], kept) is None:
                     kept = _keep(o, rooms[d], kept)
@@ -274,7 +281,7 @@ def waiting(
             return "soon"
         if not rooms[d].carries(item):
             reasons.add("no_host")
-        elif mode_of(item) == "shared" and any(
+        elif not alone(item) and any(
             s.open(per_card(item)) and s.index not in kept for s in rooms[d].seats
         ):
             reasons.add("no_memory")

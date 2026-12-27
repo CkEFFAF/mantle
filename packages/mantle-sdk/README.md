@@ -390,20 +390,20 @@ device has left and starts what fits.
 
 | Mode | Takes | Give |
 | --- | --- | --- |
-| `exclusive` (default) | whole idle cards | `--gpus`, optionally `--min-mem-gb` |
-| `shared` | part of a card, beside other runs | `--gpu-mem-gb` (required), optionally `--per-card` (2 unless given) and `--gpus` |
+| `auto` (default) | an empty card when there is one, else part of a card if its memory fits | `--gpu-mem-gb` (without it, it waits for an empty card), optionally `--per-card` (2 unless given) and `--gpus` |
+| `exclusive` | whole empty cards, never shared; for timing | `--gpus`, optionally `--min-mem-gb` |
 | `cpu` | no card | |
 
 `--cpus` (threads) and `--ram-gb` hold for every mode. A run waits until its device has that much
 left: total memory minus what other runs stated, and no more than what is free right now.
 
 ```sh
-python -m mantle_sdk queue submit edge/v2 --cmd "python train.py" --workdir . --mode shared --gpu-mem-gb 6 --ram-gb 14
+python -m mantle_sdk queue submit edge/v2 --cmd "python train.py" --workdir . --gpu-mem-gb 6 --ram-gb 14
 python -m mantle_sdk queue submit edge/tables --cmd "python tables.py" --workdir . --mode cpu --cpus 8
-python -m mantle_sdk queue edit "$ITEM_ID" --mode shared --gpu-mem-gb 6 --per-card 3
+python -m mantle_sdk queue edit "$ITEM_ID" --gpu-mem-gb 6 --per-card 3
 ```
 
-`queue edit` (`client.queue_edit`) changes a run that is still waiting; it keeps its place. State the
+`queue room` (`client.queue_room`) shows what each device has left. `queue edit` (`client.queue_edit`) changes a run that is still waiting; it keeps its place. State the
 peak GPU memory, measured in a short run. The smallest `--per-card` among the runs on a card counts,
 and a process that Mantle did not start takes a place too. Sharing makes each run slower when the
 card is already busy.

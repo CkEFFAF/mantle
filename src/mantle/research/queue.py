@@ -33,9 +33,10 @@ from mantle.substrate.research_queue_protocol import (
 )
 from mantle.substrate.research_runs_protocol import RunInfoStore, RunNotFound
 
-from .placement import IDLE_SAMPLES, Host, assigned, code_repo, room
+from .placement import IDLE_SAMPLES, Host, Room, assigned, code_repo, room
 from .placement import Waiting as Waiting
 from .placement import choose as choose
+from .placement import fits as fits
 from .placement import waiting as waiting
 
 LEASE = timedelta(minutes=10)
@@ -65,6 +66,13 @@ class Place:
     online: bool
     gpus: int
     free: int
+
+
+@dataclass(frozen=True, slots=True)
+class Spare:
+    device_id: UUID
+    cards: list[GpuStatus]
+    room: Room
 
 
 def outcome(item: QueueItem) -> tuple[Outcome, int | None] | None:
@@ -135,7 +143,9 @@ class Queues:
                 if seconds is not None:
                     estimates[item.id] = seconds
         # Items that share or need no card do not wait for one another.
-        side_by_side = any(i.resources.get("mode") in ("shared", "cpu") for i in live)
+        side_by_side = any(
+            i.resources.get("gpu_mem_gb") or i.resources.get("mode") == "cpu" for i in live
+        )
         if queue.held or queue.backfill or len(active) > 1 or side_by_side:
             return estimates
         ahead = estimates.get(active[0].id) if active else 0
@@ -307,9 +317,12 @@ class Queues:
         self, ctx: TenantContext, queued: list[QueueItem], devices: set[UUID]
     ) -> dict[UUID, Host]:
         """Asked only when an item states a need for CPU or memory."""
-        if self._hosts is None or not any(
-            i.resources.get("cpus") or i.resources.get("ram_gb") for i in queued
-        ):
+        if not any(i.resources.get("cpus") or i.resources.get("ram_gb") for i in queued):
+            return {}
+        return await self._sizes(ctx, devices)
+
+    async def _sizes(self, ctx: TenantContext, devices: set[UUID]) -> dict[UUID, Host]:
+        if self._hosts is None:
             return {}
         return await self._hosts(ctx, devices)
 
@@ -350,6 +363,21 @@ class Queues:
             [Place(d, d in cards, len(rows), len(free.get(d, ()))) for d, rows in found.items()],
             {i.id: waiting(i, queued, queue, cards, free, repos, left) for i in queued},
         )
+
+    async def left(self, ctx: TenantContext, scope_id: str) -> list[Spare]:
+        """What each device that takes work has left, and what is on it: for planning."""
+        check_scope(ctx, scope_id)
+        now, active = self._now(), await self._active(ctx)
+        queue = await self.store.queue(ctx, scope_id)
+        found: dict[UUID, list[GpuStatus]] = {}
+        for card in await self.store.gpus(ctx, queue.allowed_devices or None):
+            if card.sampled_at is not None and now - card.sampled_at <= SEEN:
+                found.setdefault(card.device_id, []).append(card)
+        hosts = await self._sizes(ctx, set(found))
+        return [
+            Spare(d, rows, room(rows, active.get(d, []), hosts.get(d), now))
+            for d, rows in found.items()
+        ]
 
     async def lost(
         self, ctx: TenantContext, scope_id: str, device_id: UUID, known: set[UUID]

@@ -3,6 +3,7 @@
 import math
 import threading
 from typing import Any
+from uuid import UUID
 
 import pytest
 from mantle_sdk import _run as sdk
@@ -137,3 +138,37 @@ def test_module_helpers_and_disabled_mode(monkeypatch: pytest.MonkeyPatch) -> No
     sdk.log({"a": 2}, step=5)
     sdk.finish("crashed")
     assert real.status == "crashed" and server.points[0]["step"] == 5
+
+
+def test_a_training_says_when_it_should_be_looked_at() -> None:
+    from unittest.mock import Mock
+
+    from mantle_sdk import _cli
+    from mantle_sdk._supervise import EpochLines
+
+    send = Mock(return_value=(200, {"id": "x"}))
+    run = sdk.Run(send, project="p", name="n", existing=str(UUID(int=1)), background=False)
+    run.look_at(70, 40, 40)
+    assert send.call_args.args == (
+        "PATCH", f"/v1/experiments/{UUID(int=1)}", {"summary": {"_look_at": [40, 70]}},
+    )  # fmt: skip
+    for bad in ((0,), (True,), (1.5,), tuple(range(1, 14))):
+        with pytest.raises(ValueError):
+            run.look_at(*bad)
+    parse = _cli._parser().parse_args
+    given = ["queue", "submit", "a/b", "--cmd", "x", "--workdir", "/w", "--look-at"]
+    assert parse([*given, "40, 55"]).look_at == "40,55"
+    with pytest.raises(SystemExit):
+        parse([*given, "40;55"])
+
+    now, told = [100.0], Mock()
+    watch = EpochLines(told, "r", lambda: now[0])
+    watch._tell = told  # type: ignore[method-assign]
+    for line in ("loading\n", "Epoch [3/100] loss 0.1\n", "Epoch [4/100]\n", "best epoch: 2\n"):
+        watch.line(line)
+    now[0] += 31
+    watch.line("ep 7: loss 0.2")
+    for thread in threading.enumerate():
+        if thread is not threading.current_thread() and thread.daemon:
+            thread.join(0.2)
+    assert sorted(c.args[0]["done"] for c in told.call_args_list) == [3, 7]

@@ -6,7 +6,7 @@ samples, claim work and confirm start and end.
 """
 
 from datetime import datetime, timedelta
-from typing import Annotated, Any, NoReturn
+from typing import Annotated, Any, Literal, NoReturn
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -18,10 +18,15 @@ from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.tenancy import TenantContext
 from mantle.research.placement import Host
+from mantle.research.planning import REPLAN
 from mantle.research.queue import LOST, Outcome, Place, Queues, Waiting, outcome
 from mantle.research.runs import Runs
+from mantle.runtime.epochs import epochs_of, gpus_of
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.research import PostgresResearchStore
+from mantle.substrate.research_automation import PostgresAutomationStore
+from mantle.substrate.research_automation_protocol import OWNER_DECIDES, WRITES_COUNT
+from mantle.substrate.research_events_protocol import Event
 from mantle.substrate.research_lookup_protocol import safe_text
 from mantle.substrate.research_protocol import (
     InvalidResearch,
@@ -39,6 +44,7 @@ from mantle.substrate.research_queue_protocol import (
     QueueChanged,
     QueueItem,
     QueueNotFound,
+    Training,
 )
 from mantle.substrate.research_runs import PostgresRunInfoStore
 
@@ -62,7 +68,21 @@ class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class CourseReply(_Body):
+    way: Literal["up", "flat", "down"]
+    metric: str
+    best_step: int
+    best_value: float
+    after_best: int
+
+
 class ItemReply(_Body):
+    epoch: int | None = None
+    epochs: int | None = None
+    epochs_usual: bool = False
+    """``epochs`` is not from this run but what the project's latest runs have."""
+    gpu_indexes: list[int] = Field(default_factory=list)
+    course: CourseReply | None = None
     remaining_seconds: int | None = None
     wait_seconds: int | None = None
     waiting: Waiting | None = None
@@ -125,16 +145,18 @@ class SubmitBody(_Body):
     command: str = Field(min_length=1, max_length=4000)
     workdir: str = Field(min_length=1, max_length=1024)
     mode: Mode | None = None
-    """``exclusive`` (whole idle cards), ``shared`` (part of a card) or ``cpu`` (no card)."""
+    """``auto`` (default: an empty card when there is one, else part of one), ``exclusive`` or ``cpu``."""
     gpus: int | None = Field(default=None, ge=0, le=16)
     """One card unless given; none in ``cpu`` mode."""
     min_mem_gb: float = Field(default=0, ge=0, le=1024)
     gpu_mem_gb: float | None = Field(default=None, gt=0, le=1024)
-    """GPU memory it needs on each card; ``shared`` must give it."""
+    """GPU memory it needs on each card. Without it the item waits for an empty card."""
     max_per_card: int | None = Field(default=None, ge=1, le=16)
-    """``shared``: how many may sit on one card (2 unless given)."""
+    """``auto``: how many may sit on one card (2 unless given)."""
     cpus: float | None = Field(default=None, gt=0, le=1024)
     ram_gb: float | None = Field(default=None, gt=0, le=16384)
+    reason: str | None = Field(default=None, max_length=300)
+    """What these numbers rest on."""
     estimated_seconds: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
     device_id: UUID | None = None
     env: dict[str, str] = Field(default_factory=dict, max_length=32)
@@ -156,6 +178,27 @@ class NeedsBody(_Body):
     ram_gb: float | None = Field(default=None, gt=0, le=16384)
     estimated_seconds: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
     device_id: UUID | None = None
+    reason: str | None = Field(default=None, max_length=300)
+
+
+class CardLeft(_Body):
+    index: int
+    total_gb: float
+    free_gb: float
+    util_pct: int
+    sharers: int
+    taken_whole: bool
+
+
+class RoomReply(_Body):
+    """What a device has left for runs that state their needs."""
+
+    device_id: UUID
+    cards: list[CardLeft]
+    threads: int | None
+    cpus_left: float | None
+    ram_gb: float | None
+    ram_left_gb: float | None
 
 
 class OrderBody(_Body):
@@ -305,9 +348,31 @@ async def queues(request: Request) -> Queues:
 Service = Annotated[Queues, Depends(queues)]
 
 
-def _item(i: QueueItem, estimate: int | None = None, waiting: Waiting | None = None) -> ItemReply:
+def _gpus_of(i: QueueItem) -> list[int]:
+    """The cards it was given, or those its own command names when it asked for none."""
+    given = i.resources.get("assigned")
+    if isinstance(given, list) and given:
+        return [n for n in given if type(n) is int]
+    return [*gpus_of(i.command)]
+
+
+def _item(
+    i: QueueItem,
+    estimate: int | None = None,
+    waiting: Waiting | None = None,
+    training: Training | None = None,
+) -> ItemReply:
     ended = outcome(i)
+    t = training if training is not None and training.done is not None else None
+    stated = (t.total or epochs_of(i.command)) if t else None
+    total = stated or (t.usual if t else None)
+    fits = t is not None and t.done is not None and total is not None and total >= t.done
     return ItemReply(
+        epoch=t.done if t else None,
+        epochs=total if fits else None,
+        epochs_usual=fits and not stated,
+        gpu_indexes=_gpus_of(i) if i.state == "running" else [],
+        course=CourseReply.model_validate(i.course) if t and i.course else None,
         waiting=waiting,
         outcome=ended[0] if ended else None,
         exit_code=ended[1] if ended else None,
@@ -356,6 +421,7 @@ def _place(p: Place) -> DeviceReply:
 async def _view(service: Queues, ctx: TenantContext, scope: str) -> QueueReply:
     queue = await service.store.queue(ctx, scope)
     live = await service.store.items(ctx, scope)
+    trainings = {t.item_id: t for t in await service.store.trainings(ctx, scope)}
     try:
         estimates = await service.estimates(ctx, queue, live)
         queued = [i for i in live if i.state == "queued"]
@@ -373,7 +439,9 @@ async def _view(service: Queues, ctx: TenantContext, scope: str) -> QueueReply:
         allowed_devices=list(queue.allowed_devices),
         devices=[_place(p) for p in places],
         running=[
-            _item(i, estimates.get(i.id)) for i in live if i.state in ("running", "dispatching")
+            _item(i, estimates.get(i.id), training=trainings.get(i.id))
+            for i in live
+            if i.state in ("running", "dispatching")
         ],
         queued=[_item(i, estimates.get(i.id), why.get(i.id)) for i in queued],
         recent=[_item(i) for i in recent[:20]],
@@ -414,6 +482,43 @@ async def get_queue(
     return await _view(service, principal.tenant(), scope)
 
 
+@router.get("/queue/room", responses=_ERRORS)
+async def queue_room(
+    principal: SdkReader,
+    service: Service,
+    response: Response,
+    scope: Annotated[str, Query(min_length=1, max_length=1024)],
+) -> list[RoomReply]:
+    """What each device that takes work has left, for whoever plans the waiting runs."""
+    check_scope_owner(principal, scope)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        spares = await service.left(principal.tenant(), scope)
+    except _HANDLED as error:
+        _fail(error)
+    return [
+        RoomReply(
+            device_id=s.device_id,
+            cards=[
+                CardLeft(
+                    index=seat.index,
+                    total_gb=round(seat.total_gb, 1),
+                    free_gb=round(max(0.0, seat.free_gb), 1),
+                    util_pct=card.util_pct,
+                    sharers=seat.sharers,
+                    taken_whole=seat.closed,
+                )
+                for card, seat in zip(s.cards, s.room.seats, strict=True)
+            ],
+            threads=s.room.host.threads,
+            cpus_left=s.room.cpus,
+            ram_gb=s.room.host.ram_gb,
+            ram_left_gb=s.room.ram_gb,
+        )
+        for s in spares
+    ]
+
+
 @router.patch("/queue", openapi_extra=_WRITE, responses=_ERRORS)
 async def queue_settings(body: SettingsBody, principal: SdkWriter, service: Service) -> QueueReply:
     check_scope_owner(principal, body.scope)
@@ -440,7 +545,9 @@ async def submit(
     )
     gpus = body.gpus if body.gpus is not None else 0 if body.mode == "cpu" else 1
     resources: dict[str, Any] = {"gpus": gpus, "min_mem_gb": body.min_mem_gb}
-    given = body.model_dump(include={"mode", "gpu_mem_gb", "max_per_card", "cpus", "ram_gb"})
+    given = body.model_dump(
+        include={"mode", "gpu_mem_gb", "max_per_card", "cpus", "ram_gb", "reason"}
+    )
     resources |= {key: value for key, value in given.items() if value is not None}
     if body.estimated_seconds is not None:
         resources["estimated_seconds"] = body.estimated_seconds
@@ -725,6 +832,47 @@ async def _close_after_exit(
         )
 
 
+async def ask_back(request: Request, ctx: TenantContext, event: Event) -> None:
+    """A script outside Mantle's own commands wants something judged (0026 §4). Its words are
+    outside text, so the bot reads them on the run. Best effort, like ``report_back``."""
+    import logging
+
+    from mantle.research.automation import Look
+
+    from ..research_automation import build_automations
+
+    if event.run_id is None:
+        return
+    try:
+        database = await identity_database(request)
+        state = request.app.state
+        log = PostgresEventLog(database, state.research_clock)
+        archive = PostgresResearchStore(database, log)
+        info = await PostgresRunInfoStore(database, log).get(ctx, event.run_id)
+        if info.variant_id is None:
+            return
+        variant = await archive.get_variant(ctx, info.variant_id)
+        idea = await archive.get_idea(ctx, variant.idea_id)
+        if idea.scope_id != event.scope_id:
+            return
+        origin: dict[str, Any] = {}
+        if info.queue_item_id is not None:
+            item = await PostgresQueueStore(database, log).get_item(ctx, info.queue_item_id)
+            origin = dict(item.submitted_by)
+        look = Look(
+            event.run_id,
+            f"{idea.slug}/{variant.slug}",
+            f"ask:{event.id}",
+            "训练代码请你判断，原话在这个运行的事件里",
+            submitted_by=origin,
+        )
+        service = build_automations(database, state.research_clock, state.research_ids)
+        if await service.look(ctx, idea.scope_id, [look]):
+            state.supervision_run_wake.set()
+    except Exception:  # noqa: BLE001 - the event is recorded either way
+        logging.getLogger("mantle.research.sync").warning("Waking a bot for a training failed")
+
+
 _REASONS = {
     "finished": "完成",
     "failed": "失败",
@@ -783,8 +931,10 @@ async def report_back(
         text = (
             f"【实验结果自动回报】{idea.slug} / {variant.slug}：{outcome}（{run}）。\n"
             f"请读取实验记录（python -m mantle_sdk record show {idea.id} --variant {variant.id}），"
-            "分析这次变化的原因，把分析写入 record notes，再按项目手册决定下一步。"
+            "分析这次变化的原因，把分析写入 record notes，再按项目手册决定下一步。" + REPLAN
         )
+        if (await PostgresAutomationStore(database).get(ctx)).high:
+            text += WRITES_COUNT + OWNER_DECIDES
         await hand_to_bot(
             request,
             ctx,

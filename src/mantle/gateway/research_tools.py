@@ -2,6 +2,7 @@
 
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -12,6 +13,8 @@ from mantle.core.tenancy import TenantContext
 from mantle.research.board_query import Query
 from mantle.research.boards import Definition, Spec
 from mantle.research.citations import Citations, NoSource, NotQuoted
+from mantle.research.planning import PLANNED, describe, said
+from mantle.research.queue import Queues
 from mantle.research.records import card_lines
 from mantle.research.reminders import Reminders
 from mantle.research.runs import Runs
@@ -19,7 +22,14 @@ from mantle.research.same_baseline import same_baseline
 from mantle.research.story import Story
 from mantle.runtime.device_notes import find_device
 from mantle.runtime.protocol import DeviceBridge
-from mantle.runtime.research_policy import RESEARCH_WRITES, REVIEWED, offered_research_tools
+from mantle.runtime.research_policy import (
+    DIRECT,
+    PLAN,
+    QUEUE,
+    RESEARCH_WRITES,
+    REVIEWED,
+    offered_research_tools,
+)
 from mantle.runtime.research_tools import build_research_tools
 from mantle.runtime.tools import Handler, Tool, ToolContext, ToolError, ToolResult
 from mantle.substrate.bots_protocol import BotStore
@@ -32,6 +42,13 @@ from mantle.substrate.reminders import PostgresReminderStore
 from mantle.substrate.reminders_protocol import REMIND
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_audit import research_actor
+from mantle.substrate.research_automation import PostgresAutomationStore
+from mantle.substrate.research_automation_protocol import (
+    AUTOMATION_SOURCE,
+    OWNER_DECIDES,
+    RECORD_FIELDS,
+    adoptable,
+)
 from mantle.substrate.research_boards_protocol import Board, InvalidBoard
 from mantle.substrate.research_candidates import PostgresCandidateStore, require_research_run
 from mantle.substrate.research_candidates_protocol import (
@@ -48,9 +65,11 @@ from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_lookup_protocol import ResearchEntry
 from mantle.substrate.research_proposals import validate_proposal
 from mantle.substrate.research_protocol import InvalidResearch, ResearchNotFound
+from mantle.substrate.research_queue_protocol import InvalidQueue, QueueChanged, QueueNotFound
 from mantle.substrate.research_records import PostgresExpRecordStore
 from mantle.substrate.tasks_protocol import TaskStore
 
+from .research_automation import Adopt
 from .research_reading import ResearchReading
 from .routes.research_boards import build_boards
 
@@ -135,8 +154,12 @@ def project_tools(
     proposals: bool,
     devices: DeviceBridge,
     read_file: Handler,
+    adopt: Adopt | None = None,
+    queues: Callable[[], Awaitable[Queues]] | None = None,
 ) -> list[Tool]:
-    """``read_file`` is ``device.read``: quoting a file passes the same grants as reading it."""
+    """``read_file`` is ``device.read``: quoting a file passes the same grants as reading it. ``adopt``: how a
+    suggestion counts at once where the owner chose the high level (0026)."""
+    automation = PostgresAutomationStore(database)
     lookup = PostgresResearchLookup(database)
     candidates = PostgresCandidateStore(database, events)
     reminders = Reminders(PostgresReminderStore(database, events), clock, ids)
@@ -211,6 +234,42 @@ def project_tools(
                     )
         return None
 
+    async def queue(ctx: TenantContext, scope: str) -> str:
+        assert queues is not None
+        service = await queues()
+        live = await service.store.items(ctx, scope)
+        queued = [i for i in live if i.state == "queued"]
+        spares = await service.left(ctx, scope)
+        _, why = await service.overview(ctx, await service.store.queue(ctx, scope), queued)
+        refs = dict[UUID, str]()
+        for key in {i.variant_id for i in live}:
+            variant = await archive.get_variant(ctx, key)
+            refs[key] = f"{(await archive.get_idea(ctx, variant.idea_id)).slug}/{variant.slug}"
+        names = {d.id: d.name for d in await devices.devices(ctx)}
+        return describe(spares, live, why, refs, names)
+
+    async def plan(ctx: TenantContext, scope: str, args: JsonObject) -> str:
+        """Takes effect at once: it can be planned again as long as the run waits."""
+        assert queues is not None
+        service, item_id = await queues(), UUID(str(args["item_id"]))
+        try:
+            if (await service.store.get_item(ctx, item_id)).scope_id != scope:
+                raise QueueNotFound
+            changes: JsonObject = {
+                key: args.get(key) for key in PLANNED if key not in ("device_id", "gpus")
+            }
+            changes |= {k: args[k] for k in ("device_id", "gpus", "reason") if k in args}
+            item = await service.edit(ctx, item_id, changes)
+        except QueueNotFound:
+            raise ToolError("No waiting run of this project has that item_id.") from None
+        except QueueChanged:
+            raise ToolError("It does not wait any more; read research.queue again.") from None
+        except InvalidQueue as error:
+            raise ToolError(f"Not accepted: {error} does not go with this mode.") from None
+        _, why = await service.overview(ctx, await service.store.queue(ctx, scope), [item])
+        now = why.get(item.id, "")
+        return f"Planned: {said(item.resources)}. By itself it would be: {now}."
+
     async def check_live(call: ToolContext, scope: str, unit: DatabaseUnitOfWork) -> None:
         ctx = call.tenant
         bot = await bots.get(ctx, call.bot.id, work=unit)
@@ -243,13 +302,33 @@ def project_tools(
 
     async def dispatch(call: ToolContext, name: str, scope: str, args: JsonObject) -> str:
         ctx, result, missing = call.tenant, "", ""
-        kept: UUID | None = None
+        kept: Candidate | None = None
+        writes = name in RESEARCH_WRITES and name not in DIRECT
+        high = writes and adopt is not None and (await automation.get(ctx)).high
+        counts = high and call.work is None and adoptable(name, args)
+        if writes and not adoptable(name, args):
+            if call.task.created_by.get("source") == AUTOMATION_SOURCE:
+                raise ToolError("Not in work that started by itself. " + OWNER_DECIDES)
+            if high and name == "research.variant.update" and RECORD_FIELDS & set(args):
+                raise ToolError(
+                    "Hand in decision and status in a call of their own: they wait for the owner, "
+                    "and the rest of the record is written at once."
+                )
         try:
             # A direct handler call can never substitute for a permission check.
             if not call.permission_checked and name not in offered_research_tools(
                 call.bot, scope, clock.now(), permissions=False
             ):
                 raise CandidateNotFound
+            if name in (QUEUE, PLAN):
+                if queues is None:
+                    raise CandidateNotFound
+                async with database.unit_of_work(ctx, call.work) as unit:
+                    await check_live(call, scope, unit)
+                if name == QUEUE:
+                    return await queue(ctx, scope)
+                with research_actor(clock, "bot", call.bot.id):
+                    return await plan(ctx, scope, args)
             await settle(ctx)
             if name == "research.board.design":
                 await draw(ctx, scope, args)
@@ -303,7 +382,7 @@ def project_tools(
                             bot_version=call.bot.version,
                             work=unit,
                         )
-                    kept = saved.id
+                    kept = saved
                     result = f"Candidate {saved.id} ({saved.status}). No research action executed."
                 elif name == "research.read":
                     ref = str(args["ref"])
@@ -341,10 +420,19 @@ def project_tools(
                     others = [
                         c
                         for c in await candidates.candidates(ctx, scope, "pending")
-                        if c.id != kept
+                        if c.id != kept.id
                     ]
                     result += waiting(others, call.bot.id, name)
-                return result
+            if kept is not None and counts and adopt is not None and kept.status == "pending":
+                refused = await adopt(ctx, kept, call.run.started_at)
+                if refused is None:
+                    return (
+                        "Asked the training to stop. You are woken when it has ended."
+                        if name == "research.run.stop"
+                        else "Written. Read it again before you change it further: its version moved."
+                    )
+                result += f"\n\nIt was not written, so it waits for the owner: {refused}"
+            return result
         except ValidationError as error:
             first = error.errors(include_input=False, include_url=False)[0]
             where = ".".join(str(part) for part in first["loc"])[:200]

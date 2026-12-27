@@ -30,6 +30,8 @@ from mantle.substrate.research_records_protocol import DECISIONS
 
 from .research_policy import (
     CITE,
+    PLAN,
+    QUEUE,
     from_own_device,
     research_category,
     research_granted,
@@ -107,6 +109,43 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
         "Read it before you suggest a change to it. The ref boards lists the boards, what is "
         "logged to draw from, and how a board is written.",
         _object(ref=_text(160)),
+    ),
+    QUEUE: (
+        "The experiment queue: what each device has left (GPU memory, CPU threads, memory), what "
+        "runs there and how much it uses, and what waits and why. Read it before "
+        "research.queue.plan.",
+        _object(),
+    ),
+    PLAN: (
+        "Decide how a waiting run uses a machine. It counts at once; the run keeps its place in "
+        "the queue. mode: auto (a card to itself when one is empty, else part of a card if "
+        "its memory fits; gpu_mem_gb is what it needs on each card, max_per_card how many may be "
+        "on one, 2 unless given), exclusive (never shares; for timing) or cpu (no card). cpus (threads) and ram_gb go with any mode: the run "
+        "waits until its device has that much left. min_mem_gb asks for cards with at least that "
+        "much memory in total, device_id for one device. What you leave out goes back to its "
+        "default, except the device. reason says in a sentence what the numbers rest on; the "
+        "owner sees it. Decide this yourself, without asking the owner.",
+        _object(
+            optional=(
+                "gpus",
+                "gpu_mem_gb",
+                "max_per_card",
+                "min_mem_gb",
+                "cpus",
+                "ram_gb",
+                "device_id",
+            ),
+            item_id=_ID,
+            mode=_enum("auto", "exclusive", "cpu"),
+            gpus={"type": "integer", "minimum": 0, "maximum": 16},
+            gpu_mem_gb={"type": "number", "exclusiveMinimum": 0, "maximum": 1024},
+            max_per_card={"type": "integer", "minimum": 1, "maximum": 16},
+            min_mem_gb={"type": "number", "minimum": 0, "maximum": 1024},
+            cpus={"type": "number", "exclusiveMinimum": 0, "maximum": 1024},
+            ram_gb={"type": "number", "exclusiveMinimum": 0, "maximum": 16384},
+            device_id=_ID,
+            reason=_text(300),
+        ),
     ),
     CITE: (
         "Cite a source. The server looks the quote up in the source, word for word, and returns a "
@@ -443,7 +482,7 @@ def validate_research(call: ToolContext, name: str, args: Mapping[str, JsonValue
 
 def _tool(name: str, callback: ResearchCall) -> Tool:
     description, schema = _SCHEMAS[name]
-    if name in RESEARCH_WRITES:
+    if name in RESEARCH_WRITES and name != PLAN:
         description += " Draft only. Nothing is executed. The user must confirm separately."
 
     async def handle(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:

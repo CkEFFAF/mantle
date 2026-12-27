@@ -38,6 +38,7 @@ from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.research import PostgresResearchStore
+from mantle.substrate.research_automation import PostgresAutomationStore
 from mantle.substrate.research_events import PostgresEventStore
 from mantle.substrate.research_findings import PostgresFindingStore
 from mantle.substrate.research_records import PostgresExpRecordStore
@@ -280,6 +281,7 @@ def build_wakes(database: Database, clock: Clock, ids: IdSource) -> BackgroundWa
         database.unit_of_work,
         PostgresWorkspaceStore(database).automation_allowed,
         PostgresRunLimitStore(database),
+        PostgresAutomationStore(database),
     )
 
 

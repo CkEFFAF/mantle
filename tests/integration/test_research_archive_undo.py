@@ -136,3 +136,27 @@ async def test_manual_link_undo_and_no_key_fails_closed(db: Database) -> None:
     assert not change.undoable
     with pytest.raises(ActionUnavailable):
         await reverse(db, change)
+
+
+async def test_a_record_goes_back_to_what_it_said(db: Database) -> None:
+    from mantle.substrate.research_records import PostgresExpRecordStore
+    from mantle.substrate.research_records_protocol import ExpRecord
+
+    async with db.tenant_transaction(ME) as conn:
+        await conn.execute(
+            "INSERT INTO public.scopes(id,owner_kind,owner_id,kind) "
+            "VALUES($1,'user',$2,'project') ON CONFLICT DO NOTHING",
+            SCOPE,
+            ME.user_id,
+        )
+    records = PostgresExpRecordStore(db)
+    first = ExpRecord(SCOPE, "variant", VARIANT, notes={"analysis": "用户写的"})
+    saved = await records.save(ME, first, NOW)
+    await records.save(ME, replace(saved, notes={"analysis": "Bot 写的"}), NOW, expected=1)
+    [newest, oldest] = [a for a in await page(db) if a.action == "research.record.update"]
+    assert (newest.before_version, newest.after_version, newest.undoable) == (1, 2, True)
+    with pytest.raises(ActionConflict):
+        await reverse(db, oldest)
+    await reverse(db, newest)
+    now = await records.get(ME, SCOPE, "variant", VARIANT)
+    assert now and now.notes == {"analysis": "用户写的"} and now.version == 3

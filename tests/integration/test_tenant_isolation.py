@@ -92,6 +92,7 @@ from mantle.substrate.reminders import PostgresReminderStore
 from mantle.substrate.repository import PostgresScopeRepository
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_auto import PostgresAutoStore
+from mantle.substrate.research_automation import PostgresAutomationStore
 from mantle.substrate.research_boards import PostgresBoardStore
 from mantle.substrate.research_candidates import PostgresCandidateStore
 from mantle.substrate.research_citations import PostgresCitationStore
@@ -169,7 +170,7 @@ TENANT_DEVICE_QUERIES = {
         for name in (
             *("start", "abandon", "get", "of_bot", "of_chat", "of_project", "open"),
             *("stopping", "finish", "tell", "checked", "wakes", "track", "reached", "uses"),
-            *("recording", "record", "recorded", "asked", "course"),
+            *("recording", "record", "recorded", "asked", "course", "ask"),
         )
     ),
     *(
@@ -677,6 +678,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresCitationStore,
             PostgresRunInfoStore,
             PostgresExpRecordStore,
+            PostgresAutomationStore,
             PostgresCodeCardStore,
             PostgresResultStore,
             PostgresEventStore,
@@ -1047,6 +1049,10 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             f"PostgresExpRecordStore.{op}"
             for op in ("get", "save", "many", "scoring", "save_scoring", "metric_names")
         }
+        | {  # test_research_automation_store.py
+            f"PostgresAutomationStore.{op}"
+            for op in ("get", "save", "unattended", "ended", "changes", "claim", "recent")
+        }
         | {  # test_research_code_store.py
             f"PostgresCodeCardStore.{op}" for op in ("get", "project", "save")
         }
@@ -1093,6 +1099,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "hold",
                 "items",
                 "epoch_samples",
+                "trainings",
+                "set_course",
                 "get_item",
                 "submit",
                 "reorder",
