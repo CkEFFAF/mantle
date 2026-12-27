@@ -779,11 +779,14 @@ function boardLab(ctx, charts) {
       const options = keys.some(k => plain(k) === plain(gate)) || !gate ? keys : [gate, ...keys];
       const at = document.activeElement?.closest?.('.rankwin') && document.activeElement.dataset.rank;
       body.innerHTML = `<div class="rankcols"><div><h4>排前面的占得多</h4><ol class="rankorder">${conf.order.map((k, i) => `<li draggable="true" data-i="${i}"><span class="rankgrip" aria-hidden="true">⠿</span><b>${esc(k)}</b><small class="muted num">${Math.round((n - i) / whole * 100)}%</small><button type="button" class="iconbtn sm" data-rank="up:${i}" aria-label="${esc(k)} 上移" ${i ? '' : 'disabled'}>${ic('chevU', 14)}</button><button type="button" class="iconbtn sm" data-rank="down:${i}" aria-label="${esc(k)} 下移" ${i < n - 1 ? '' : 'disabled'}>${ic('chevD', 14)}</button><button type="button" class="iconbtn sm" data-rank="drop:${i}" aria-label="${esc(k)} 不计分" title="不计分" ${n > 1 ? '' : 'disabled'}>${ic('x', 13)}</button></li>`).join('')}</ol>
-        ${rest.length ? `<p class="small muted">不计分，点一下加进来</p><div class="wrap">${rest.map(k => `<button type="button" class="btn sm2" data-rank="add:${esc(k)}">${ic('plus', 13)}${esc(k)}</button>`).join('')}</div>` : ''}
-        <label class="rankset">平均类指标算<select class="field" data-rank-mean>${[...new Set([1, 1.5, 2, 3, 4, conf.mean || 1])].sort((a, b) => a - b).map(x => `<option value="${x}" ${x === (conf.mean || 1) ? 'selected' : ''}>${x} 倍</option>`).join('')}</select></label>
-        <div class="rankset"><span>先要</span><select class="field" data-rank-gate aria-label="门槛指标"><option value="">不设门槛</option>${options.filter(k => !isTrain(k)).map(k => `<option value="${esc(k)}" ${plain(k) === plain(gate) ? 'selected' : ''}>${esc(nice(k))}</option>`).join('')}</select>${gate ? `<span>大于</span><input class="field num" type="number" step="any" data-rank-min aria-label="门槛" value="${conf.gate.min}">` : ''}</div>
-        ${gate ? `<div class="rankset"><span>其中样本不超过</span><input class="field num" type="number" min="0" max="1000" step="1" data-rank-few aria-label="样本不超过几个的类别可以补分" value="${conf.gate.few || 0}"><span>个的类别，对过就按对算</span><small class="muted">样本太少时，一次对错就会让平均值跳一大截。填 0 不补。要训练代码用 mantle.parts 报各类的值和样本数。</small></div>` : ''}
-      </div><div><h4>按这个顺序的综合分</h4><ol class="rankscore" data-rank-preview>${preview()}</ol><p class="small muted">和对照比，用两边同轮的平均。每项按它平时的波动分级，折成 -100 到 100 分，再按左边的占比平均；${GREEN} 分以上标绿。</p></div></div>
+        ${rest.length ? `<div class="rankrest"><span>不计分</span>${rest.map(k => `<button type="button" data-rank="add:${esc(k)}" title="加进来计分">${ic('plus', 12)}${esc(k)}</button>`).join('')}</div>` : ''}
+      </div><div><h4>按这个顺序的综合分</h4><ol class="rankscore" data-rank-preview>${preview()}</ol></div></div>
+      <h4>计分规则</h4><div class="rankrules">
+        <div><span><b>平均类指标</b><small>同一类里，平均值比总体值多算几倍</small></span><div class="seg2" role="group" aria-label="平均类指标算几倍">${[...new Set([1, 1.5, 2, 3, conf.mean || 1])].sort((a, b) => a - b).map(x => `<button type="button" data-rank="mean:${x}" aria-pressed="${x === (conf.mean || 1)}">${x} 倍</button>`).join('')}</div></div>
+        <div><span><b>门槛</b><small>这一项超过了才开始算分</small></span><div><select class="field" data-rank-gate aria-label="门槛指标"><option value="">不设门槛</option>${options.filter(k => !isTrain(k)).map(k => `<option value="${esc(k)}" ${plain(k) === plain(gate) ? 'selected' : ''}>${esc(nice(k))}</option>`).join('')}</select>${gate ? `<label class="ranknum"><i>大于</i><input class="num" type="number" step="any" data-rank-min aria-label="门槛" value="${conf.gate.min}"></label>` : ''}</div></div>
+        ${gate ? `<div><span><b>样本很少的类别</b><small>这次运行里对过一次，门槛上就按对算；填 0 不补</small></span><div><label class="ranknum"><i>不超过</i><input class="num" type="number" min="0" max="1000" step="1" data-rank-few aria-label="样本不超过几个的类别可以补分" value="${conf.gate.few || 0}"><i>个样本</i></label></div></div>` : ''}
+      </div>
+      <p class="ranknote">和对照比，取两边同轮的平均。每项按它平时的波动折成 -100 到 100 分，再按占比平均，${GREEN} 分以上标绿。</p>
       <footer><button type="button" class="btn sm2" data-rank-close>取消</button><button type="button" class="btn primary sm2" data-rank="save" ${saving ? 'disabled' : ''}>保存</button></footer>`;
       if (innerWidth > 760 && box.offsetTop + box.offsetHeight > innerHeight - 12) box.style.top = Math.max(12, innerHeight - box.offsetHeight - 12) + 'px';
       if (at) (body.querySelector(`[data-rank="${CSS.escape(at)}"]:not(:disabled)`) || box).focus({ preventScroll: true });
@@ -798,12 +801,12 @@ function boardLab(ctx, charts) {
       if (what === 'up') { shift(i, i - 1); body.querySelector(`[data-rank="up:${i - 1}"]:not(:disabled),[data-rank="down:${i - 1}"]`)?.focus() }
       else if (what === 'down') { shift(i, i + 1); body.querySelector(`[data-rank="down:${i + 1}"]:not(:disabled),[data-rank="up:${i + 1}"]`)?.focus() }
       else if (what === 'drop') { conf.order.splice(i, 1); show() }
+      else if (what === 'mean') { conf.mean = Number(arg); show() }
       else if (what === 'add') { if (conf.order.length < 20) conf.order.push(arg); show() }
       else if (what === 'save' && !saving) { saving = true; show(); void saveSpec(spec => ({ ...spec, score: conf }), '已保存，综合分按新的优先级算').then(ok => { saving = false; if (ok) close(); else if (box.isConnected) show() }) }
     });
     box.addEventListener('change', e => {
-      if (e.target.matches('[data-rank-mean]')) conf.mean = Number(e.target.value);
-      else if (e.target.matches('[data-rank-gate]')) { const key = e.target.value; if (key) conf.gate = { key, min: 0 }; else delete conf.gate }
+      if (e.target.matches('[data-rank-gate]')) { const key = e.target.value; if (key) conf.gate = { key, min: 0 }; else delete conf.gate }
       else if (e.target.matches('[data-rank-min]')) { if (e.target.value !== '' && Number.isFinite(+e.target.value)) conf.gate.min = +e.target.value }
       else if (e.target.matches('[data-rank-few]')) { const n = Math.round(+e.target.value); if (n > 0 && n <= 1000) conf.gate.few = n; else delete conf.gate.few }
       else return;

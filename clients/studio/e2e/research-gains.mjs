@@ -157,7 +157,18 @@ try {
   assert.match(await rank.locator('.rankscore li', { hasText: 'worse' }).innerText(), /不算分[\s\S]*rare <b> 1 个样本，没有对过，不补分/)
   assert.match(await rank.locator('.rankscore li', { hasText: 'orient-cg' }).innerText(), /没有分项记录，不补分/)
   assert.equal(await rank.evaluate(e => { const b = e.getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight }), true)
+  // Every rule is one line: its name, and controls of one height that end at the same edge.
+  await rank.locator('[data-rank="mean:3"]').click(); await rank.locator('[data-rank="mean:2"]').click()
+  assert.equal(await rank.locator('[data-rank="mean:2"]').getAttribute('aria-pressed'), 'true')
+  const rules = await rank.locator('.rankrules>div').evaluateAll(all => all.map(d => [d.offsetHeight, Math.round(d.lastElementChild.getBoundingClientRect().right), d.lastElementChild.offsetHeight]))
+  assert.ok(rules.length === 3 && rules.every(([h, right, tall]) => h < 62 && right === rules[0][1] && tall === 34), JSON.stringify(rules))
   await shot('rank')
+  await page.setViewportSize({ width: 390, height: 844 })
+  assert.equal(await rank.locator('.rankbody').evaluate(e => e.scrollWidth <= e.clientWidth + 1), true)
+  await rank.locator('.rankrules').scrollIntoViewIfNeeded()
+  assert.equal(await rank.evaluate(e => e.offsetWidth), 390)
+  await shot('rank-phone')
+  await page.setViewportSize({ width: 1500, height: 960 })
   await rank.getByRole('button', { name: '保存', exact: true }).click()
   await rank.waitFor({ state: 'detached' })
   const sent = writes.at(-1)[1].spec
