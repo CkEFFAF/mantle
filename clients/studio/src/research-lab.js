@@ -574,7 +574,8 @@ function boardLab(ctx, charts) {
     const part = { probe: probes, core: coreCode, said }[s.view];
     const tops = same ? [top1(r, c.main), top1(up, c.main)] : [], lane = (name, src) => `<div class="rplane" style="--c:var(--s${name === 'a' ? 1 : 2})"><b title="${esc(src.label)}">${esc(src.slug)}</b>${slid(s, name, src, c)}</div>`;
     const epochs2 = waiting || !same ? '' : `<div class="rplanes">${lane('a', r)}${lane('b', up)}<div class="wrap">${tie()}${live('go-ep', goButton('ep', 'shared', '同轮平均', !s.ep) + goButton('ep', tops.join(), '各自最佳', !!s.ep && s.ep.a === tops[0] && s.ep.b === tops[1]) + (s.ep && s.ep.a !== s.ep.b ? '<small class="muted">两边不是同一轮</small>' : ''))}</div></div>`;
-    return `${tabs}<div class="rpfacts">${facts}</div>${trend}${expected(told)}${epochs2}${waiting || !same ? chart : `<div data-lab-live="duo" class="rpduo${wide ? ' two' : ''}"><div>${overview(r, up, c)}</div><div>${chart}</div></div>`}<div class="wrap">${open}${parts.map(([k, name]) => `<button type="button" class="btn sm2" data-lab-view="${s.view === k ? 'map' : k}" aria-expanded="${s.view === k}">${name}</button>`).join('')}</div>${part && told ? part(told) : ''}${s.view === 'setup' ? (snap.note ? `<p class="rpwhy">${esc(snap.note)}</p>` : '') + (ctx.place(snap) ? `<p class="small muted">${esc(ctx.place(snap))}</p>` : '') + setup(r, up) : ''}`;
+    const g = gains.get(r.variant_id), better = g && g.a.key === r.key ? `<div class="rpgain"><b>综合提升</b><span>比 ${esc(g.b.slug)}：${esc(nice(g.lead.k))} ${step(g.lead)}，${g.up} 项变好、${g.down} 项变差</span><small>${esc(g.at)} · 单次运行，还不能算成立</small><button type="button" class="btn sm2" data-lab-open="pair" data-at="shared" data-a="${esc(g.a.key)}" data-b="${esc(g.b.key)}">逐项对比</button></div>` : '';
+    return `${tabs}<div class="rpfacts">${facts}</div>${better}${trend}${expected(told)}${epochs2}${waiting || !same ? chart : `<div data-lab-live="duo" class="rpduo${wide ? ' two' : ''}"><div>${overview(r, up, c)}</div><div>${chart}</div></div>`}<div class="wrap">${open}${parts.map(([k, name]) => `<button type="button" class="btn sm2" data-lab-view="${s.view === k ? 'map' : k}" aria-expanded="${s.view === k}">${name}</button>`).join('')}</div>${part && told ? part(told) : ''}${s.view === 'setup' ? (snap.note ? `<p class="rpwhy">${esc(snap.note)}</p>` : '') + (ctx.place(snap) ? `<p class="small muted">${esc(ctx.place(snap))}</p>` : '') + setup(r, up) : ''}`;
   }
   // 预期写在开跑之前，对照由服务端算（0025）；这里只排版。
   const stories = new Map();
@@ -635,9 +636,56 @@ function boardLab(ctx, charts) {
     const s = pages.get(vid); s.html = '';
     host.replaceChildren(); bind(host, s);
   }
+  // 综合提升（0024 §3.2）：和对照比，主指标的变化超出平时波动，而且变好的项数是变差的一倍半以上。
+  // 对照是这条变体最上面的那一版；自己就是起头的，和项目里派生最多的起头变体比。
+  const gains = new Map();
+  let weighed = null, ruled = null;
+  function weigh(all) {
+    const vs = ctx.variants?.();
+    if (!vs?.size) return gains.clear();
+    if (weighed !== vs) { weighed = vs; void ctx.loadRuns() }
+    const of = new Map(), held = new Map(), under = new Map();
+    for (const r of all.values()) if (r.kind === 'run') { if (!of.has(r.variant_id)) of.set(r.variant_id, []); of.get(r.variant_id).push(r) }
+    // 刚起的运行还没有指标时看它前面的；一次最多同时读三条。
+    for (const [id, rows] of of) {
+      const first = newest(rows);
+      for (const r of [first, ...rows.filter(x => x !== first)].slice(0, 3)) {
+        const d = data.get(r.run_id);
+        if (!d?.busy && [...data.values()].filter(x => x.busy).length < 3) void read(r.run_id);
+        if (d?.keys?.length) { held.set(id, r); break }
+        if (!d?.keys && !d?.failed) break;
+      }
+    }
+    // 有两条能比的才需要主指标；读不到时不反复问。
+    if (held.size > 1 && ruled !== vs) { ruled = vs; void loadSpec() }
+    if (!specs.get(ctx.scope())) return gains.clear();
+    const main = primary([...held.values()]), has = id => held.has(id) && line(held.get(id), main).length > 0;
+    const above = v => { const up = []; for (let p = vs.get(v.parent_id); p && !up.includes(p); p = vs.get(p.parent_id)) up.push(p); return up };
+    for (const v of vs.values()) { const top = above(v).at(-1); if (top) under.set(top.id, (under.get(top.id) || 0) + 1) }
+    const control = [...under].filter(([id]) => has(id)).sort((a, b) => b[1] - a[1])[0]?.[0];
+    gains.clear();
+    for (const v of vs.values()) {
+      if (!has(v.id)) continue;
+      const base = above(v).findLast(p => has(p.id))?.id || control;
+      if (!base || base === v.id) continue;
+      const a = held.get(v.id), b = held.get(base), c = versus({ a: { key: a.key, at: 'shared' }, b: { key: b.key, at: 'shared' } }, all);
+      const up = c.test.filter(r => r.lv > 0).length, down = c.test.filter(r => r.lv < 0).length, lead = c.rows.find(r => r.k === c.main);
+      if (Array.isArray(c.sa) && lead?.lv > 0 && up > down * 1.5) gains.set(v.id, { a, b, up, down, lead, at: when(a, c.sa) });
+    }
+  }
+  const gainTitle = g => `比 ${g.b.slug}：${nice(g.lead.k)} ${fine(g.lead.y)} → ${fine(g.lead.x)}，${why(g.lead)}；${g.up} 项变好、${g.down} 项变差。${g.at}。单次运行的结果，还不能算成立`;
+  // 'i:' 开头的是想法：写它下面有几个。
+  function gain(key) {
+    const g = gains.get(key);
+    if (g) return `<span class="labgain" title="${esc(gainTitle(g))}">综合提升 <b class="num">${arrow(g.lead.d)}${gap(g.lead)}</b></span>`;
+    const n = key.startsWith('i:') ? [...gains.keys()].filter(id => ctx.variants()?.get(id)?.idea_id === key.slice(2)).length : 0;
+    return n ? `<span class="labgain">${n} 个综合提升</span>` : '';
+  }
   // 变体列表里的每一行：主指标最佳值、比上一版涨跌、走势。
   function glance() {
-    const all = sources();
+    const all = sources(), marks = document.querySelectorAll('[data-lab-gain]');
+    if (marks.length) weigh(all);
+    for (const el of marks) { const html = gain(el.dataset.labGain); if (el.shown !== html && (el.shown !== undefined || el.innerHTML || html)) el.innerHTML = el.shown = html }
     for (const el of document.querySelectorAll('[data-lab-best]')) {
       const r = newest(ofVariant(el.dataset.labBest));
       if (!r) continue;
@@ -651,5 +699,5 @@ function boardLab(ctx, charts) {
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') paint() });
   setInterval(() => { if (document.visibilityState === 'visible' && [...hosts.keys()].some(h => h.isConnected)) paint() }, 60000);
-  return { fill, open, page, paint, fine };
+  return { fill, open, page, paint, fine, gain };
 }

@@ -1,0 +1,132 @@
+// Variants that are better on the whole stand out in the experiment records (0024 §3.2).
+import assert from 'node:assert/strict'
+import { readFileSync, existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
+
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
+const origin = 'https://mantle.invalid', dist = new URL('../dist/', import.meta.url), shots = process.env.SHOTS
+const id = n => '12345678-0000-4000-8000-' + String(n).padStart(12, '0')
+const owner = id(1), root = 'user:' + owner, parent = root + '/domain:research', hub = parent + '/project:hub', bot = id(2)
+const workspaces = ['research', 'daily', 'learning'].map(key => ({ key, title: key, scope_id: root + '/domain:' + key, hub_id: root + '/domain:' + key + '/project:hub', group_id: null, bot_ids: key === 'research' ? [bot] : [], created: [] }))
+const variant = (n, slug, title, up, more) => ({ id: id(n), idea_id: id(4), parent_id: up, slug, title, status: 'running', code_refs: [], change_summary: '只改几何特征', result_summary: '', ...more })
+const variants = [variant(10, 'rep-lr1e4', '对照组', null), variant(11, 'orient-cg', '好坏各半', id(10)), variant(12, 'orient-only', '只加朝向 <img src=x>', id(10)), variant(14, 'worse', '更差', id(10)), variant(15, 'short', '只验证了两次', id(10))]
+const other = [variant(13, 'prior-v2', '没有登记上一版', null, { idea_id: id(5) })]
+const idea = { id: id(4), scope_id: hub, title: '显式几何边特征', slug: 'geom', status: 'active', tags: [], variants, origin: '几何线索能否补上谓词错误' }
+const second = { ...idea, id: id(5), slug: 'prior-adj', title: '先验校正改进版', variants: other }
+const cmd = (gpu, exp, more) => `cd /work && REG_WHY="说明 && 文字" CUDA_VISIBLE_DEVICES=${gpu} python -u tools/train.py --exp ${exp} --epochs=100 --amp --set train.lr=0.0001 data.k=5${more} > logs/${exp}.log 2>&1`
+const run = (n, v, command, more = {}) => ({ experiment_id: id(n), variant_id: id(v), queue_item_id: null, launched_by: { kind: 'bot' }, end_reason: null, end_note: '', outcome: null, outcome_note: '', stop_rule_id: null, updated_at: '2026-12-26T08:00:00Z',
+  snapshot: { command, host: 'GPU 服务器', gpus: [n % 2], gpu_name: 'RTX 3090', config: { epochs: 100 }, git: { commit: 'a'.repeat(40), branch: 'main', dirty: true, changed: ['x.py'] }, checkpoints: [{ path: '/work/ckpt/best.pt', step: 42, kind: 'best_val' }], note: '看朝向是否独立于接触几何。' }, ...more })
+const runs = Object.fromEntries([10, 11, 12, 13, 14, 15].map(v => [id(v), [run(v + 10, v, cmd(0, 'x', ''), { end_reason: 'finished' })]]))
+// The newest run of the best one has no metrics yet: the one before it counts.
+runs[id(13)].unshift(run(33, 13, cmd(0, 'x', '')))
+const kinds = ['triplet', 'predicate', 'object', 'ng_triplet', 'ng_predicate', 'head', 'body', 'tail'], more = ['val/Cls_w_at_20', 'val/Cls_wo_at_20', 'val/Cls_w_mean_at_20', 'val/non-zero-shot_recall_at_50', 'val/zero-shot_recall_at_50', 'val/mRecallA_at_10_triplet']
+const keys = [...['mRecall', 'Recall'].flatMap(m => kinds.flatMap(k => [20, 50, 100].map(n => `val/${m}_at_${n}_${k}`))), 'val/acc_obj', ...more, 'train/loss']
+const steps = n => Array.from({ length: n }, (_, i) => 4 + i * 4)
+const gain = { 20: () => 0, 21: i => i % 2 ? 2 : -2, 22: () => 2, 23: i => i % 4 ? 3 : -1, 24: () => -2, 25: () => 5 }
+const value = (key, n, s) => {
+  if (key === 'train/loss') return 1
+  const i = keys.indexOf(key), main = key === 'val/mRecall_at_50_triplet'
+  return +(40 + i * .3 + Math.sin(s * 1.7 + i) * .3 + (main && n === 21 ? 2 : main && n === 23 ? 3 : gain[n](i))).toFixed(4)
+}
+const counts = { [id(20)]: 22, [id(21)]: 16, [id(22)]: 16, [id(23)]: 8, [id(24)]: 16, [id(25)]: 2, [id(33)]: 0 }
+const baselines = [{ id: id(30), scope_id: hub, source: 'reported', method: 'CCL-3DSGG', run_id: null, checkpoint_rule: 'final', code: 'B-01', citation: 'Table 2', step: null, split: '', eval_set: 'val', metrics: { 'mRecall@50 triplet': 45.5, 'mRecall@100 triplet': 51.25, 'mRecall@20 triplet': 40.1 } }]
+let spec = { spec: { primary: 'val/mRecall_at_50_triplet' }, version: 1 }
+const job = { id: id(40), device_id: id(41), device: 'GPU 服务器', bot_id: bot, task_id: id(42), conversation_id: null, label: 'orient-cg 训练', command: 'python train.py', cwd: '/work', admin: false, status: 'running', exit_code: null, stopped_by: null,
+  started_at: new Date(Date.now() - 36e5 * 5).toISOString(), due_at: null, ended_at: null, waking: false, report: null, epoch: 88, epochs: 100, variant_id: id(10), run_id: id(20), gpus: [1], gpu_name: 'RTX 3090', points: 0, analysing: false, trend: 'down', trend_metric: 'val/mRecall_at_50_triplet', best_step: 42, best_value: 66.93, after_best: 17 }
+const writes = []
+const wobble = { level: 2, label: '较高' }
+const story = { variant_id: id(11), run_id: id(21), step: 40, version: 1, hypothesis: '接触能分开站立和靠近', analysis: '', decision: { do: 'retest', why: '只有一个种子' }, late: false, verdict: '部分符合预期', missing: ['analysis'],
+  expect: [{ key: 'val/mRecall_at_50_triplet', metric: 'val/mRecall_at_50_triplet', dir: 'up', role: 'main', why: '主要看它 <img src=x>', against: 'parent', value: 67.1, moved: { delta: 1.2, ...wobble }, state: 'met' },
+    { key: 'val/tail', metric: 'val/3d_tail_mean_Acc_at_1', min: 40, role: 'target', project: true, against: 'parent', value: 38.9, moved: null, state: 'missed' },
+    { key: 'probe/contact/shuffle/mR_50', metric: 'probe/contact/shuffle/mR_50', dir: 'up', role: 'locate', against: 'B-02', value: 0.2, moved: { delta: 0.1, level: 0, label: '持平' }, state: 'unclear' }],
+  probes: [{ name: 'contact', kind: 'ablate', step: 40, columns: ['how', 'metric', 'normal', 'disturbed', 'drop', 'spread'], rows: [['shuffle', 'mR_50', 67.1, 66.9, 0.2, 0.1]], before: [], meta: { note: '' } },
+    { name: 'contact', kind: 'groups', step: 40, columns: ['group', 'mean', 'n'], rows: [['touching <img src=x>', 0.8, 90]], before: [['touching <img src=x>', 0.5, 90]], meta: {} }],
+  core: [{ name: 'EdgeGate.forward', what: '用接触特征做门控', file: 'model.py', line: 12, compared: true, lines: [[' ', 'def forward(self, x):'], ['-', '    return x'], ['+', '    return x * self.gate(x) # <img src=x>']] }] }
+const types = { js: 'application/javascript', css: 'text/css', html: 'text/html; charset=utf-8' }
+const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
+try {
+  const context = await browser.newContext({ offline: true, serviceWorkers: 'block', viewport: { width: 1500, height: 960 }, acceptDownloads: true })
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin })
+  const page = await context.newPage(), errors = []
+  page.setDefaultTimeout(8000)
+  page.on('pageerror', e => errors.push(e.message))
+  await page.addInitScript(() => {
+    localStorage.setItem('mwb.lay13.research', JSON.stringify({ root: { t: 'split', id: 'split', dir: 'row', r: .4, a: { t: 'grp', id: 'left', tabs: ['queue', 'base', 'bots'], act: 'queue' }, b: { t: 'grp', id: 'right', tabs: ['exprec', 'exp'], act: 'exprec' } }, name: '自定义' }))
+    localStorage.setItem('mwb.asst', 'false')
+  })
+  await page.route('**/*', async route => {
+    const req = route.request(), u = new URL(req.url()), p = u.pathname, name = p === '/' ? 'index.html' : p.replace('/studio/', '')
+    const reply = (json, status = 200) => route.fulfill({ json, status })
+    if (u.origin !== origin) return route.abort()
+    if (/\.(js|css|html)$/.test(name) && existsSync(new URL(name, dist))) return route.fulfill({ body: readFileSync(new URL(name, dist)), contentType: types[name.split('.').at(-1)], headers: p === '/' ? { 'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'" } : {} })
+    if (p === '/v1/auth/session') return reply({ user_id: owner, csrf_token: 'fixture' })
+    if (p === '/v1/me') return reply({ username: 'fixture' })
+    if (p === '/v1/bots') return reply([{ id: bot, name: '实验员', slug: 'runner', status: 'active', projects: [hub], runtime: { kind: 'native' } }])
+    if (p === '/v1/workspaces/bootstrap') return reply(workspaces)
+    if (p === '/v1/scopes') return reply({ items: [{ id: hub, kind: 'project', parent_id: parent, owner_kind: 'user', owner_id: owner, status: 'active', title: '场景图' }], next_cursor: null })
+    if (p === '/v1/notifications') return reply({ items: [] })
+    if (p === '/v1/daily/calendar') return reply({ events: [], marks: [] })
+    if (p === '/v1/duties') return reply({})
+    if (p === '/v1/research/ideas') return reply([idea, second])
+    if (p === '/v1/research/runs') return reply(runs[u.searchParams.get('variant_id')] || [])
+    if (p === '/v1/research/queue') return reply({ scope_id: hub, revision: 1, running: [], queued: [], recent: [] })
+    if (p === '/v1/research/baselines') return reply(baselines)
+    if (p === '/v1/research/exports/table') return reply({ text: 'table', warnings: [] })
+    if (p === '/v1/research/record-template') {
+      if (req.method() === 'PUT') { const b = req.postDataJSON(); writes.push(['spec', b]); spec = { spec: b.spec, version: 1 } }
+      return reply(spec)
+    }
+    if (p === '/v1/research/stop-rules' && req.method() === 'POST') { const b = req.postDataJSON(); writes.push(['rule', b]); return reply({ id: id(50), scope_id: hub, code: 'R1', rule: b.rule, applies_to: b.applies_to, enabled: b.enabled, version: 1, doc_id: null, updated_at: null }, 201) }
+    if (/^\/v1\/research\/variants\/[^/]+\/story$/.test(p)) return reply(p.includes(id(11)) ? story : { ...story, run_id: null, decision: null, expect: [], probes: [], core: [], hypothesis: '', missing: ['expect', 'core', 'probe', 'analysis', 'decision'] })
+    if (p === '/v1/background') return reply([job])
+    if (p === '/v1/background/' + job.id + '/stop') { writes.push(['stop', u.search]); Object.assign(job, { stopped_by: 'user', analysing: true }); return reply(job) }
+    const m = /^\/v1\/experiments\/([^/]+)(\/\w+)?$/.exec(p), r = m && Number(m[1].slice(-12))
+    if (m && !m[2]) return reply({ id: m[1], project: 'hub', name: 'x', status: 'running', config: { seed: 7 }, summary: {}, created_at: job.started_at, updated_at: job.started_at, finished_at: null })
+    if (m?.[2] === '/metrics') return reply((counts[m[1]] ? keys : []).map(key => ({ key, points: counts[m[1]], last_step: 4 * counts[m[1]], last_value: value(key, r, 4 * counts[m[1]]) })))
+    if (m?.[2] === '/series') { const want = u.searchParams.getAll('key'); assert.ok(want.length <= 20); return reply(want.map(key => ({ key, steps: steps(counts[m[1]]), values: steps(counts[m[1]]).map(s => value(key, r, s)) }))) }
+    return reply([])
+  })
+  const shot = (name, what = page) => shots ? what.screenshot({ path: `${shots}/lab-${name}.png` }) : null
+  await page.goto(origin + '/', { waitUntil: 'networkidle' })
+
+  // Better on the whole than the control: marked in the list, also without a parent of its own.
+  const row = n => page.locator(`.xv[data-research-variant="${id(n)}"]`)
+  await row(12).locator('.labgain').waitFor()
+  await page.locator('.xi', { hasText: 'prior-adj' }).locator('.labgain').waitFor()
+  assert.equal(await page.locator('.xi', { hasText: 'geom' }).locator('.labgain').innerText(), '1 个综合提升')
+  await page.locator('.xi', { hasText: 'prior-adj' }).locator('.xcaret').click()
+  assert.match(await row(13).innerText(), /综合提升\s*▲\+3\.00/)
+  assert.match(await row(13).locator('.labgain').getAttribute('title'), /^比 rep-lr1e4：mRecall@50 triplet .*项变好、\d+ 项变差。.*还不能算成立$/)
+  await shot('gains')
+  // As many worse as better, plainly worse, too few shared evaluations, the control: no mark.
+  await page.waitForTimeout(500)
+  for (const n of [10, 11, 14, 15]) assert.equal(await row(n).locator('.labgain').count(), 0, 'no mark on ' + n)
+  assert.notEqual(await row(12).evaluate(e => getComputedStyle(e).backgroundColor), await row(14).evaluate(e => getComputedStyle(e).backgroundColor))
+  assert.equal(await page.locator('.xlist').evaluate(e => e.scrollWidth <= e.clientWidth + 1), true)
+  // The table beside it has the numbers already: tinted, without a label over the curve.
+  const lined = page.locator(`.xlr[data-research-variant="${id(12)}"]`)
+  assert.equal(await lined.locator('.labgain').isVisible(), false)
+  assert.equal(await lined.locator('.xlrn').evaluate(e => e.scrollWidth <= e.clientWidth + 1), true)
+  // The mark is there at once when the list is drawn again by a search.
+  await page.locator('[data-search=exp]').fill('orient')
+  assert.equal(await row(12).locator('.labgain').count(), 1)
+  await page.locator('[data-search=exp]').fill('')
+  // The page says what it was compared with, and opens the comparison.
+  await row(13).click()
+  const rp = page.locator('.rpgain')
+  assert.equal(await rp.count(), 0)  // Its newest run has no metrics yet.
+  await row(12).click()
+  await rp.waitFor()
+  assert.match(await rp.innerText(), /综合提升\s*比 rep-lr1e4：mRecall@50 triplet[\s\S]*项变好、\d+ 项变差[\s\S]*还不能算成立/)
+  await shot('gains-page')
+  await rp.getByRole('button', { name: '逐项对比' }).click()
+  const win = page.locator('.labwin')
+  await win.locator('.labsay').waitFor()
+  assert.equal(await win.locator('[data-lab-of=b]').inputValue(), 'r:' + id(20))
+  await win.press('Escape')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await shot('gains-dark')
+  assert.equal(await page.locator('img[src=x]').count(), 0)
+  assert.deepEqual(errors, [])
+  console.log('research gains ok')
+} finally { await browser.close() }

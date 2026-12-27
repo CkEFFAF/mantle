@@ -463,7 +463,7 @@ mark.xq{background:var(--hl);color:inherit;border-radius:2px}
 .xlr.on{background:var(--violet-soft)}
 .xlr[style*="--d:1"]::before,.xlr[style*="--d:2"]::before{content:"";position:absolute;left:calc(var(--d)*20px - 2px);top:0;height:50%;width:10px;border-left:1px solid var(--faint);border-bottom:1px solid var(--faint);border-bottom-left-radius:4px}
 .xlrn{display:flex;align-items:center;gap:6px;min-width:0}.xlrn b{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
-.xlrn{grid-area:n;white-space:nowrap}.xlrn>:last-child{overflow:hidden;text-overflow:ellipsis}
+.xlrn{grid-area:n;white-space:nowrap}.xlrn>span:not(.sd,[data-lab-gain]){overflow:hidden;text-overflow:ellipsis}
 .xlrm{grid-area:m;display:flex;align-items:center;justify-content:flex-end;gap:8px;font-size:12.5px;color:var(--muted)}.xlrm b{color:var(--fg);font-size:13.5px}
 .xmore summary{cursor:pointer;color:var(--muted);font-size:13px}.xmore>div{display:flex;flex-direction:column;gap:16px;padding-top:14px}
 .xvd{border:1px solid var(--violet);border-radius:14px;padding:14px 16px;display:flex;flex-direction:column;gap:12px;scroll-margin-top:10px}

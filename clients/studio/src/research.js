@@ -221,6 +221,8 @@ function researchRuns(state,id) {
   }).join('') + `<details class="rtest" data-test-review="${id}"><summary>${ic('shield',14)} 测试集评测</summary><div data-eval-content></div></details>`;
 }
 
+// Filled in by the comparison module: better than the control on the whole, or nothing.
+const researchGain = key => `<span data-lab-gain="${key}">${boardView?.lab.gain(key) || ''}</span>`;
 function researchTree() {
   const state = researchCurrent;
   if (!state || state.loading || state.error) return '';
@@ -234,8 +236,8 @@ function researchTree() {
     if (!vs.length && !(hit && (S.xf === 'all' || S.xf === researchState(i.status)))) continue;
     const open = !!(q || S.xf !== 'all' || S.xopen[i.id]);
     html += `<div class="xi${state.selected === i.id?' on':''}"><button class="xcaret" data-act="xToggle" data-id="${i.id}" aria-expanded="${open}" aria-label="展开或收起 ${esc(i.slug)}">${ic('caret',13)}</button>
-      <button class="xih" data-research-idea="${i.id}"><span class="sd ${researchState(i.status)}"></span><span class="xit"><b>${hlq(i.title,q)}</b><span class="small muted">${hlq(i.slug,q)} · ${i.variants.length} 个变体</span></span></button></div>`;
-    if (open) html += `<div class="xvs">${vs.map(v => `<button class="xv${state.variant === v.id?' on':''}" style="padding-left:${v.parent_id?24:10}px" data-research-variant="${v.id}"><span class="sd ${researchState(v.status)}"></span><span class="xvn">${hlq(v.slug,q)}</span>${hlq(v.title,q)}</button>`).join('')}</div>`;
+      <button class="xih" data-research-idea="${i.id}"><span class="sd ${researchState(i.status)}"></span><span class="xit"><b>${hlq(i.title,q)}</b><span class="small muted">${hlq(i.slug,q)} · ${i.variants.length} 个变体</span>${researchGain('i:'+i.id)}</span></button></div>`;
+    if (open) html += `<div class="xvs">${vs.map(v => `<button class="xv${state.variant === v.id?' on':''}" style="padding-left:${v.parent_id?24:10}px" data-research-variant="${v.id}"><span class="sd ${researchState(v.status)}"></span><span class="xvn">${hlq(v.slug,q)}</span>${hlq(v.title,q)}${researchGain(v.id)}</button>`).join('')}</div>`;
   }
   return html || '<p class="small muted" style="padding:12px">没有匹配的想法或变体</p>';
 }
@@ -253,7 +255,7 @@ function researchLineage(idea,selected) {
     if (visited.has(v.id)) continue;
     visited.add(v.id);
     const metric = v.key_metric;
-    rows += `<button class="xlr${selected === v.id?' on':''}" data-research-variant="${v.id}" title="${esc(v.change_summary)}" style="--d:${Math.min(depth,10)}"><span class="xlrn"><span class="sd ${researchState(v.status)}"></span><b>${esc(v.slug)}</b><span>${esc(v.title)}</span></span><span class="num xlrm" data-lab-best="${v.id}">${Number.isFinite(metric?.value)?esc(metric.key || '') + ' ' + metric.value:'—'}</span></button>`;
+    rows += `<button class="xlr${selected === v.id?' on':''}" data-research-variant="${v.id}" title="${esc(v.change_summary)}" style="--d:${Math.min(depth,10)}"><span class="xlrn"><span class="sd ${researchState(v.status)}"></span><b>${esc(v.slug)}</b><span>${esc(v.title)}</span>${researchGain(v.id)}</span><span class="num xlrm" data-lab-best="${v.id}">${Number.isFinite(metric?.value)?esc(metric.key || '') + ' ' + metric.value:'—'}</span></button>`;
     for (const child of [...(children.get(v.id) || [])].reverse()) stack.push([child,depth+1]);
   }
   return rows || '<p class="small muted">还没有变体</p>';
@@ -314,7 +316,7 @@ function researchArchive() {
 document.addEventListener('toggle',e => { if (e.target.isConnected && e.target.matches?.('.xmore')) researchMore = e.target.open },true);
 // The page of a run is drawn by the board module, which comes when a variant is first shown.
 function researchPages() {
-  if (!researchCurrent || !document.querySelector('[data-run-page]')) return;
+  if (!researchCurrent || !document.querySelector('[data-run-page],[data-lab-gain]')) return;
   void boardViews().then(v => { v.lab.paint(); const up = researchCurrent?.variants.get(researchCurrent.variants.get(researchCurrent.variant)?.parent_id); if (up) void researchLoadRuns(researchCurrent,up.id) })
     .catch(() => document.querySelectorAll('[data-run-page]').forEach(el => { el.innerHTML = uiState('error','没有加载出来，请刷新重试',{compact:true}) }));
 }
