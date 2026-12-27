@@ -9,7 +9,8 @@ let researchCurrent = null, researchIndex = 0, researchIndexError = false, resea
 function liveResearchScope() { return researchCurrent?.scope || '' }
 function liveResearchVariant(id) {
   const v = researchCurrent?.variants.get(id);
-  return v ? {idea:researchCurrent.ideas.get(v.idea_id).slug, slug:v.slug, title:v.title} : null;
+  const i = v && researchCurrent.ideas.get(v.idea_id);
+  return v ? {idea:i.slug, slug:v.slug, title:v.title, side:i.tags.includes('运维')} : null;
 }
 function liveResearchOpenVariant(id) {
   const state = researchCurrent, v = state?.variants.get(id);

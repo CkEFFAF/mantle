@@ -11,7 +11,7 @@ const bridge = `
   S.ws = 'research'; S.lay.research = G('queue'); S.asst = false;
   const fixture = window.fixture = { scope:'user:me/domain:research/project:first', calls:[], writes:[], opened:[] };
   const liveResearchScope = () => fixture.scope;
-  const liveResearchVariant = id => ({idea:'idea',slug:id, title:'<img src=x onerror=alert(1)>'});
+  const liveResearchVariant = id => ({idea:'idea',slug:id, side:id.startsWith('job'), title:'<img src=x onerror=alert(1)>'});
   const liveResearchOpenVariant = id => fixture.opened.push(id);
   const liveResearchOpenManual = code => fixture.opened.push(code);
   const item = (id, rank, state='queued') => ({
@@ -148,6 +148,36 @@ try {
     await panel.screenshot({path:`${process.env.SHOTS}/tags-${theme}${width}.png`})
   }
   await page.evaluate(() => { delete document.documentElement.dataset.theme; document.querySelector('[data-live-queue]').parentElement.style.width = ''; fixture.data = fixture.snapshot(1,['a','b','c']) })
+  await load()
+
+  // Side jobs are one folded line, outside the counts and the order; a run on a silent machine is not called running.
+  await page.evaluate(() => {
+    const d = fixture.data, r = d.running[0], w = d.queued[0]
+    d.devices = [{device_id:'gpu-box',online:true,gpus:2,free:0},{device_id:'gpu-two',online:false,gpus:2,free:0}]
+    d.running = [r, {...r,id:'r2',device_id:'gpu-two'}, {...r,id:'j1',variant_id:'job1',epoch:null}, {...r,id:'j2',variant_id:'job1',epoch:null,device_id:'gpu-two'}]
+    d.queued = ['a','j3','b','c'].map((id,i) => ({...w,id,rank:i,variant_id:id === 'j3' ? 'job2' : id}))
+    d.recent = [d.recent[0], {...d.recent[0],id:'j4',variant_id:'job1'}]
+  })
+  await load()
+  const lanes = panel.locator('.qlanes'), side = panel.locator('.qside')
+  assert.match(await lanes.innerText(), /运行中 1 失联 1/)
+  assert.match(await lanes.innerText(), /失联，最后报到第 4 轮/)
+  assert.doesNotMatch(await lanes.innerText(), /job/)
+  assert.equal(await lanes.getByText('预计剩余',{exact:false}).count(), 1)
+  assert.match(await side.locator('summary').innerText(), /后台任务\s*运行中 1 · 失联 1 · 排队 1 · 最近完成 1/)
+  assert.equal(await side.locator('.qrow').first().isVisible(), false)
+  await side.locator('summary').click()
+  await load()
+  assert.equal(await side.locator('.qrow').count(), 3)
+  assert.ok(await side.locator('.qrow').first().isVisible())
+  if (process.env.SHOTS) await panel.screenshot({path:process.env.SHOTS+'/side.png'})
+  await side.locator('summary').click()
+  await lanes.locator('[data-rq=down]').first().click()
+  assert.deepEqual(await lanes.locator('[data-qv]').evaluateAll(l => l.map(n => n.dataset.qv)), ['b','a','c'])
+  assert.doesNotMatch(await panel.locator('.qbar').innerText(), /job/)
+  await action('commit').click()
+  assert.deepEqual((await writes()).pop().body.item_ids, ['b','j3','a','c'])
+  await page.evaluate(() => { fixture.writes = []; fixture.data = fixture.snapshot(1,['a','b','c']) })
   await load()
 
   // Distinct queue entries can share a variant. No network writes before commit.

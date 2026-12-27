@@ -1,12 +1,14 @@
 // What the queue panel needs once it is open: who takes work, why an item waits, how one ended,
 // and the changes a person makes. Loaded with the panel, so the first screen does not carry it.
-export function mountQueue({ API, esc, ic, toast, natural, name, now, current, load, paint }) {
+export function mountQueue({ API, esc, ic, toast, natural, name, duration, now, current, load, paint }) {
   document.head.insertAdjacentHTML('beforeend', `<style>
 .qtags{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:4px;margin-top:3px}
 .qtag{box-sizing:border-box;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 7px;border:1px solid transparent;border-radius:6px;font-size:11.5px;line-height:18px;font-weight:500;color:color-mix(in srgb,var(--tag) 55%,var(--fg));background:color-mix(in srgb,var(--tag) 16%,transparent)}
 .qtag.card{background:none;border-color:color-mix(in srgb,var(--tag) 65%,transparent)}
 .qtag.plain{color:var(--muted);background:var(--line2);border-color:var(--line)}
 .qdev{display:inline-flex;align-items:center;gap:6px}.qdev::before{margin-right:0!important}
+.qlost{color:var(--amber)}
+.qside{border-top:1px solid var(--line);margin-top:10px}.qside>summary{cursor:pointer;padding:11px 14px;font-size:13px;color:var(--muted)}.qside>summary b{color:var(--fg);font-weight:600;margin-right:8px}
 @container (max-width:460px){.qtags{flex-direction:column;align-items:flex-end;gap:2px}.qtag{max-width:96px}}
 </style>`);
   // Names are optional: without them a device shows the end of its id.
@@ -70,7 +72,34 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
     const tone = c.way === 'down' ? 'var(--rose);background:var(--rose-soft)' : c.way === 'flat' ? 'var(--amber);background:var(--amber-soft)' : 'var(--muted);background:var(--line2)';
     return `<span class="qcourse" data-way="${esc(c.way)}" title="${esc(c.metric)}：第 ${c.best_step} 轮最好 ${Number(c.best_value).toFixed(2)}，之后 ${c.after_best} 次验证没有超过" style="align-self:flex-start;max-width:100%;padding:1px 7px;border-radius:8px;font-size:11.5px;line-height:1.6;white-space:normal;color:${tone}">${flat ? flat + ' 轮未提升' : c.after_best + ' 次验证未提升'}${c.way === 'down' ? '，在变差' : ''} · 第 ${c.best_step} 轮最佳</span>`;
   }
-  const run = (q, row, title) => title.replace(/<\/span>$/, () => course(row) + '</span>') + `<span class="qw"><span>${far(row)}</span>${where(q, row)}`;
+  // The machine's queue worker went quiet: the run may go on or may be gone, nobody knows until it is back.
+  const lost = (q, row) => q.devices?.some(d => d.device_id === row.device && !d.online);
+  function run(q, row, title) {
+    const gone = lost(q, row), left = !gone && natural(row.remaining) ? '预计剩余 ' + duration(row.remaining) : '';
+    const state = gone ? `<span class="qlost" title="这台机器没有回应，不确定还在不在跑；恢复连接后会更新">失联${natural(row.epoch) ? '，最后报到第 ' + row.epoch + ' 轮' : ''}</span>` : `<span>${far(row)}</span>`;
+    return `<div class="qrow" role="listitem"><button class="qmain" data-rq="open" data-variant="${esc(row.variant)}">
+      <span class="qring" aria-hidden="true" style="--p:${row.total ? 100 * row.epoch / row.total : 0}"></span>
+      ${title.replace(/<\/span>$/, () => course(row) + '</span>')}<span class="qw">${state}${where(q, row)}${left && `<span class="small muted">${left}</span>`}</span></button>
+      <span class="qact" title="设备暂不支持暂停并保存检查点"><button disabled class="iconbtn sm" aria-label="暂停暂不可用">${ic('pause', 14)}</button></span></div>`;
+  }
+  function tally(q, rows, more) {
+    const gone = rows.filter(row => lost(q, row)).length;
+    return `<span class="num">${rows.length - gone + more}</span>${gone ? ` <span class="qlost">失联 ${gone}</span>` : ''}`;
+  }
+  // Side jobs in one folded line: reading logs, importing results, offline analysis.
+  let open = false;
+  // Read at the click: the toggle event comes later and is lost when the panel repaints in between.
+  document.addEventListener('click', e => { const fold = e.target.closest?.('[data-live-queue] .qside>summary'); if (fold) open = !fold.parentElement.open }, true);
+  function side(q, main, title, label, lock) {
+    const not = list => list.filter(row => !main(row)), on = not(q.running), next = not(q.draft), old = not(q.recent);
+    if (!on.length && !next.length && !old.length) return '';
+    const gone = on.filter(row => lost(q, row)).length;
+    const said = [on.length - gone && '运行中 ' + (on.length - gone), gone && '失联 ' + gone, next.length && '排队 ' + next.length, old.length && '最近完成 ' + old.length].filter(Boolean).join(' · ');
+    const waiting = row => `<div class="qrow" role="listitem" data-qv="${esc(row.id)}"><button class="qmain" data-rq="open" data-variant="${esc(row.variant)}">${title(row)}
+      <span class="qw"><span>${why(row)}</span></span></button><span class="qact qkeep"><button class="iconbtn sm" data-rq="cancel" aria-label="取消 ${label(row)}" ${lock ? 'disabled' : ''}>${ic('x', 14)}</button></span></div>`;
+    return `<details class="qside"${open ? ' open' : ''}><summary><b>后台任务</b>${said}</summary><div role="list">${on.map(row => run(q, row, title(row))).join('')}${next.map(waiting).join('')}</div>
+      ${old.length ? `<div class="lks" style="padding:6px 14px">${old.map(row => past(row, label(row), lock)).join('')}</div>` : ''}</details>`;
+  }
 
   function bar(q, changed) {
     const places = (q.devices || []).map(d => `<span class="qdev${d.online ? '' : ' off'}">${machine(q, d.device_id, device(q, d.device_id))}
@@ -151,5 +180,5 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
     q.draft = others;
     paint();
   }, true);
-  return { names, why, plan, bar, past, act, run };
+  return { names, why, plan, bar, past, act, run, tally, side };
 }

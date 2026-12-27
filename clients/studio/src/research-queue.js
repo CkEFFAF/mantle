@@ -58,7 +58,7 @@ async function liveQueueLoad(scope) {
   }
   const q = rq;
   rqParts ??= import('/studio/queue-parts.js?v=__QUEUE_TAG__').then(m => {
-    rqMore = m.mountQueue({ API, esc, ic, toast, natural: rqNatural, name: rqName, now: () => rq, current: rqCurrent, load: liveQueueLoad, paint: rqPaint });
+    rqMore = m.mountQueue({ API, esc, ic, toast, natural: rqNatural, name: rqName, duration: rqDuration, now: () => rq, current: rqCurrent, load: liveQueueLoad, paint: rqPaint });
     if (rq?.devices) void rqMore.names(rq);
     rqPaint();
   }).catch(() => { rqParts = null });
@@ -143,15 +143,11 @@ function liveQueuePanel() {
   for (const row of q.queued) count.set(row.variant, (count.get(row.variant) || 0) + 1);
   const label = row => esc(rqName(row) + (count.get(row.variant) > 1 ? ' · ' + row.id.slice(0,8) : ''));
   const title = row => `<span class="qt"><b>${label(row)}</b><span class="small muted">${esc(liveResearchVariant(row.variant)?.title || '')}</span></span>`;
-  const runRow = row => {
-    const remaining = rqNatural(row.remaining) ? '预计剩余 ' + rqDuration(row.remaining) : '';
-    return `<div class="qrow" role="listitem"><button class="qmain" data-rq="open" data-variant="${esc(row.variant)}">
-      <span class="qring" aria-hidden="true" style="--p:${row.total ? 100 * row.epoch / row.total : 0}"></span>
-      ${rqMore?.run(q,row,title(row)) || title(row)+'<span class="qw"><span>运行中</span>'}
-      ${remaining&&`<span class="small muted">${remaining}</span>`}</span></button>
-      <span class="qact" title="设备暂不支持暂停并保存检查点"><button disabled class="iconbtn sm" aria-label="暂停暂不可用">${ic('pause',14)}</button></span></div>`;
-  };
-  const positions = new Map(q.queued.map((row,i) => [row.id,i]));
+  // Side jobs (ideas tagged 运维) are no experiments: queue-parts.js folds them into one line.
+  const main = row => !liveResearchVariant(row.variant)?.side;
+  const draft = q.draft.filter(main), on = q.running.filter(main);
+  const runRow = row => rqMore ? rqMore.run(q,row,title(row)) : `<div class="qrow">${title(row)}</div>`;
+  const positions = new Map(q.queued.filter(main).map((row,i) => [row.id,i]));
   const queuedRow = (row,i) => {
     const moved = positions.get(row.id) - i;
     const wait = !changed && rqNatural(row.wait) && row.wait > 0 ? '预计等待 ' + rqDuration(row.wait) : '';
@@ -160,24 +156,24 @@ function liveQueuePanel() {
       <button class="qmain" data-rq="open" data-variant="${esc(row.variant)}"><span class="qpos num">${i+1}</span>${title(row)}
       <span class="qw"><span>${rqMore?.why(row,changed) || ''}</span><span class="small muted">${moved?`<b class="qmv">${moved>0?'↑':'↓'}${Math.abs(moved)}</b>` : wait || rqMore?.plan(row) || ''}</span></span></button>
       <span class="qact qkeep"><button class="iconbtn sm" data-rq="up" aria-label="上移 ${label(row)}" ${lock||!i?'disabled':''}>${ic('up2',14)}</button>
-      <button class="iconbtn sm" data-rq="down" aria-label="下移 ${label(row)}" ${lock||i===q.draft.length-1?'disabled':''}>${ic('chevD',14)}</button>
+      <button class="iconbtn sm" data-rq="down" aria-label="下移 ${label(row)}" ${lock||i===draft.length-1?'disabled':''}>${ic('chevD',14)}</button>
       <button class="iconbtn sm" data-rq="cancel" aria-label="取消 ${label(row)}" ${lock||changed?'disabled':''}>${ic('x',14)}</button></span></div>`;
   };
   const ended = { done: '已完成', failed_to_start: '启动失败', cancelled: '已取消' };
-  const recent = q.recent.map(row => rqMore ? rqMore.past(row, label(row), q.saving||changed) :
+  const recent = q.recent.filter(main).map(row => rqMore ? rqMore.past(row, label(row), q.saving||changed) :
     `<button class="lk lk-var" data-rq="open" data-variant="${esc(row.variant)}">${ic('history',14)}<span class="lsub">${label(row)} · ${ended[row.state] || '已结束'}</span></button>`).join('')+bg.done;
-  const order = (q.previous || q.draft).map((row,i) => `${i+1}. ${label(row)}${positions.has(row.id)?'':'（已离队）'}`).join('　');
+  const order = (q.previous?.filter(main) || draft).map((row,i) => `${i+1}. ${label(row)}${positions.has(row.id)?'':'（已离队）'}`).join('　');
   const slot = (text, mark) => `<div class="qslot">${mark === 'ring' ? '<span class="qring" style="--p:0"></span>' : mark ? `<span class="qpos num">${mark}</span>` : ic('history',16)}<span>${text}<i></i></span></div>`;
-  return shell(`<div class="qlanes${q.running.length+q.draft.length+q.recent.length+bg.n+bg.m?'':' none'}"><section><div class="qgrp">运行中 <span class="num">${q.running.length+bg.n}</span></div><div role="list">${q.running.map(runRow).join('')+bg.run || slot('没有在跑的实验','ring')}</div></section>
-    <section><div class="qgrp">排队 <span class="num">${q.draft.length}</span>${changed||q.previous?'<span class="qdirty">未提交</span>':''}</div>
+  return shell(`<div class="qlanes${on.length+draft.length+recent.length+bg.n+bg.m?'':' none'}"><section><div class="qgrp">运行中 ${rqMore?.tally(q,on,bg.n) || `<span class="num">${on.length+bg.n}</span>`}</div><div role="list">${on.map(runRow).join('')+bg.run || slot('没有在跑的实验','ring')}</div></section>
+    <section><div class="qgrp">排队 <span class="num">${draft.length}</span>${changed||q.previous?'<span class="qdirty">未提交</span>':''}</div>
     ${rqMore?.bar(q, changed) || ''}
-    <div role="list">${q.draft.map(queuedRow).join('') || slot('下一个会排在这里','1') + slot('','2')}</div></section>
+    <div role="list">${draft.map(queuedRow).join('') || slot('下一个会排在这里','1') + slot('','2')}</div></section>
     ${changed||q.previous?`<div class="qbar" role="status"><span style="max-height:6em;overflow:auto;overflow-wrap:anywhere">
       ${q.previous?'队列已变更，上方为最新顺序。原草稿：':'新顺序：'}${order}</span>
       <span class="qbtns"><button class="btn sm2" data-rq="reset" ${q.saving?'disabled':''}>${q.previous?'放弃草稿':'撤销'}</button>
       ${q.previous?'<button class="btn primary sm2" data-rq="restore">重用草稿</button>':
       `<button class="btn primary sm2" data-rq="commit" ${lock?'disabled':''}>${q.saving?'正在提交…':'提交到队列'}</button>`}</span></div>`:''}
-    <section><div class="qgrp">最近完成</div>${recent?`<div class="lks" style="padding:0 14px">${recent}</div>`:slot('暂无记录','')}</section></div>
+    <section><div class="qgrp">最近完成</div>${recent?`<div class="lks" style="padding:0 14px">${recent}</div>`:slot('暂无记录','')}</section></div>${rqMore?.side(q, main, title, label, q.saving||changed) || ''}
     <p class="small muted" style="padding:10px 14px 16px;margin:0">${typeof labAsk === 'function' ? labAsk() : ''}怎么提交、怎么命名见 ${typeof liveResearchOpenManual === 'function' ?
       '<button class="lk lk-man" data-rq="manual">M-02</button>' : '手册 M-02'}</p>`);
 }
@@ -200,8 +196,10 @@ function liveQueueBind() {
     else if (act === 'restore' && q.previous) rqRestore(q);
     else if (act === 'up' || act === 'down') {
       const i = q.draft.findIndex(row => row.id === b.closest('[data-qv]').dataset.qv);
-      const j = i + (act === 'up' ? -1 : 1);
-      if (i < 0 || j < 0 || j >= q.draft.length) return;
+      const step = act === 'up' ? -1 : 1;
+      let j = i + step;
+      while (q.draft[j] && liveResearchVariant(q.draft[j].variant)?.side) j += step;
+      if (i < 0 || !q.draft[j]) return;
       [q.draft[i], q.draft[j]] = [q.draft[j], q.draft[i]];
     }
     rqPaint();
