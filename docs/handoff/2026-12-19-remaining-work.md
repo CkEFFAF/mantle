@@ -1,8 +1,8 @@
 # 交接：剩余开发工作（2026-12-19）
 
-> **只换前端（2026-12-27）** 实验记录里综合提升的变体标绿（ER-07，[0024 §3.2](../specs/0024-training-watch-and-comparison.md)），分支 `m8/gain-marks`，含 `m8/queue-finish`，还没有推送、没有并入 `main`；下一次发版必须包含它。静态文件原地换在 `mantle-studio-0123-eb536a3b` 目录里，回退用 `snapshots/studio-before-gains-20261226233206.tgz`。
+> **线上版本（2026-12-27 中午）** `studio-0123-72ca503b`，迁移头 0123，设备客户端 0.4.8，分支 `m8/gain-marks`（含 `m8/queue-finish`），还没有推送、没有并入 `main`，下一次发版必须包含它；回退 `studio-0123-eb536a3b`。综合提升标绿（ER-07）、指标优先级与综合分（ER-08），见 [0024 §3.2](../specs/0024-training-watch-and-comparison.md)；GPU 小窗固定用逐卡利用率和显存。
 >
-> **线上版本（2026-12-27 凌晨）** `studio-0123-eb536a3b`，迁移头 0123，设备客户端 0.4.8，`main` = `m8/queue-finish`，回退 `studio-0123-d33a1a12`。实验队列补全（Q-01，[m32 §4.5](../specs/modules/m32-research-workspace.md)）。
+> **上一版（2026-12-27 凌晨）** `studio-0123-eb536a3b`，迁移头 0123，设备客户端 0.4.8，`main` = `m8/queue-finish`，回退 `studio-0123-d33a1a12`。实验队列补全（Q-01，[m32 §4.5](../specs/modules/m32-research-workspace.md)）。
 >
 > **上一版（2026-12-26 夜）** 迁移头 0123，设备客户端 0.4.7，`main` = `m8/experiment-expectations`，回退 `studio-0123-f809100c`。实验记录补全预期、专项检测、核心代码、分析与滑块（ER-06，[0025](../specs/0025-experiment-expectations.md)）。线上 hub 项目已登记基线 B-01（OCRL ep50）、B-02（PCCM ep50，只有 5 项），模板设了指标分级和 tail ≥ 40。
 >
