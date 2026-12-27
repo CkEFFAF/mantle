@@ -1,5 +1,6 @@
 """Research commands (m32 §7): ``python -m mantle_sdk <group> <action> …``.
 
+    job run|read|list|stop|devices   (a script or command on another device, output comes back)
     queue submit|room|edit|list|eta|cancel|order|settings|signals|worker
     test-eval request|status|record
     idea list|show|create      variant show|derive|resolve
@@ -29,6 +30,7 @@ from ._client import _AUDIT_ACTORS, _CANDIDATE_STATES, Client, connect
 from ._run import MantleError
 
 GROUPS = (
+    "job",
     "codebase",
     "capture",
     "queue",
@@ -105,6 +107,60 @@ def _kv(values: list[str]) -> dict[str, Any]:
         except ValueError:
             out[key] = raw
     return out
+
+
+def _job_parser(parser: argparse.ArgumentParser) -> None:
+    actions = parser.add_subparsers(dest="action", required=True)
+    run = actions.add_parser(
+        "run",
+        help="run it and print its output",
+        description="Runs on no GPU. Prints the output and returns the exit code of the job.",
+        epilog="""example: job run "看 geo-w005 训练日志" --device SSG -- 'tail -n 50 ~/lab/logs/a.log'""",
+    )
+    run.add_argument("title", help="what it does, in plain words: the owner sees this")
+    run.add_argument("--device", required=True, help="name, part of the name, or id")
+    run.add_argument("--workdir", default="~")
+    run.add_argument("--script", type=Path, help="local file to send and run; args after --")
+    run.add_argument("--python", default="python3", help="interpreter there, for a .py script")
+    run.add_argument("--limit", type=_duration, default=1800, help="stop it after this, e.g. 2h")
+    run.add_argument("--wait", type=_duration, default=540, help="seconds to wait here, then leave")
+    run.add_argument("--detach", action="store_true", help="do not wait; print its id")
+    run.add_argument("cmd", nargs="*", help="after --: one quoted shell line, or words")
+    actions.add_parser("read", help="output so far, or the result").add_argument("item_id")
+    actions.add_parser("stop").add_argument("item_id")
+    actions.add_parser("list", help="side jobs that run, wait or just ended")
+    actions.add_parser("devices", help="devices that take work")
+
+
+def _job(args: argparse.Namespace, client: Client) -> Any:
+    from . import _job as jobs
+
+    if args.action == "devices":
+        return client.queue().get("devices", [])
+    if args.action == "list":
+        return jobs.listing(client)
+    if args.action == "stop":
+        return jobs.stop(client, args.item_id)
+    if args.action == "read":
+        return jobs.show(jobs.read(client, args.item_id))
+    item = jobs.start(
+        client,
+        args.title,
+        args.cmd,
+        device=args.device,
+        workdir=args.workdir,
+        script=args.script,
+        python=args.python,
+        limit_s=args.limit,
+    )
+    if args.detach:
+        return {"id": item["id"], "state": item["state"]}
+
+    def say(line: str) -> None:
+        print(f"mantle: {line}", file=sys.stderr, flush=True)
+
+    say(f"job {item['id']}")
+    return jobs.show(jobs.wait(client, item, args.wait, say=say))
 
 
 def _record_parser(parser: argparse.ArgumentParser) -> None:
@@ -316,6 +372,8 @@ def _parser() -> argparse.ArgumentParser:
     vd.add_argument("--parent")
     vd.add_argument("--change", default="")
     vd.add_argument("--config", help="JSON file")
+
+    _job_parser(g.add_parser("job", help="Run something that is no experiment on a device"))
 
     f = g.add_parser("finding").add_subparsers(dest="action", required=True)
     f.add_parser("list")
@@ -754,6 +812,8 @@ def _changes(**given: Any) -> dict[str, Any]:
 
 def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911, PLR0912
     g, a = args.group, getattr(args, "action", None)
+    if g == "job":
+        return _job(args, client)
     if g == "record":
         return _record(args, client)
     if g == "lookup":

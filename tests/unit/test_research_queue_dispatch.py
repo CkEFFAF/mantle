@@ -7,6 +7,7 @@ from uuid import UUID
 import pytest
 
 from mantle.research.queue import LOST, choose, outcome, waiting
+from mantle.substrate.research_protocol import SIDE_TAG
 from mantle.substrate.research_queue_protocol import GpuStatus, Queue, QueueItem
 from tests.unit.test_research_routes import api as api
 from tests.unit.test_research_services import DEVICE, ME, OTHER, RUN, SCOPE, Lab
@@ -139,6 +140,7 @@ async def test_requeue_and_claim_over_http(api):
     assert (await client.post("queue/claim", json={**old, "running": []})).status_code == 200
     view = (await client.get("queue", params={"scope": SCOPE})).json()
     assert view["running"] == [] and view["recent"][0]["outcome"] == "lost"
+    assert view["devices"][0]["name"] == "GPU box"
     assert view["devices"][0]["free"] == 1 and view["held"] is False
 
     api.browser(OTHER)
@@ -149,3 +151,19 @@ async def test_requeue_and_claim_over_http(api):
     assert (await client.post(path)).json()["state"] == "queued"
     view = (await client.get("queue", params={"scope": SCOPE})).json()
     assert [r["waiting"] for r in view["queued"]] == ["soon"]
+
+
+async def test_side_jobs_do_not_push_experiments_out_of_what_ended(api):
+    lab, client = api.lab, api.client
+    trained, _ = await lab.queue.submit(ME, SCOPE, (await lab.variant()).id, "train", "/lab")
+    await lab.queue.cancel(ME, trained.id)
+    idea = await lab.archive.create_idea(ME, SCOPE, "ops", "Side jobs", tags=(SIDE_TAG,))
+    job = await lab.archive.derive(ME, idea.id, "logs", "Read logs")
+    lab.queue_store.variants.add((ME.user_id, job.id))
+    for _ in range(25):
+        lab.clock.advance(timedelta(seconds=1))
+        row, _ = await lab.queue.submit(ME, SCOPE, job.id, "tail a.log", "/lab")
+        await lab.queue.cancel(ME, row.id)
+    api.browser()
+    recent = (await client.get("queue", params={"scope": SCOPE})).json()["recent"]
+    assert len(recent) == 21 and recent[-1]["id"] == str(trained.id)

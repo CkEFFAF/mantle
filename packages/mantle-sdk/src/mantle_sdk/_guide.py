@@ -81,6 +81,9 @@ Experiment SDK of Mantle. Every group prints its commands with --help.
   import FILE --run ID       metrics from a file: JSON lines, JSON list, CSV, trainer_state.json
          --step epoch        the field that counts
          "parts/METRIC": {"parts": {"chair": [81.2, 340]}, "total": 12}   what a mean is made of
+  job run "what it does" --device NAME [--script FILE] -- CMD
+         read a log or run an analysis on another device; prints the output. Use this, not the
+         experiment queue, for anything that is no experiment. job --help
   run -- CMD                 run a script and report its start, end, errors and stalls
 """
 

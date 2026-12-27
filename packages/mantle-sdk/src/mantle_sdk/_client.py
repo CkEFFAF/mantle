@@ -1225,6 +1225,7 @@ class Client:
         scope: str | None = None,
         reply_to: tuple[str, str] | None = None,
         code: tuple[str, str] | None = None,
+        report: bool = True,
     ) -> dict[str, Any]:
         """``variant`` is ``idea/variant``.
 
@@ -1237,11 +1238,12 @@ class Client:
         ``reply_to`` is ``(conversation_id, bot_id)``: when the run ends its result is posted to
         that chat and the bot continues. A local agent in a research chat has them in
         ``MANTLE_CONVERSATION_ID`` / ``MANTLE_BOT_ID``; they are used unless given here.
+        ``report=False`` leaves them out: whoever submits waits for the result.
 
         ``code`` is ``(repository name, 40-hex commit)``: the item then runs that commit on a
         device where the repository is registered, with ``workdir`` relative to its root.
         """
-        if reply_to is None:
+        if reply_to is None and report:
             chat, bot = os.environ.get("MANTLE_CONVERSATION_ID"), os.environ.get("MANTLE_BOT_ID")
             reply_to = (chat, bot) if chat and bot else None
         needs = {

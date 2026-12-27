@@ -29,6 +29,7 @@ from mantle.substrate.research_automation_protocol import (
     EndedRun,
     InvalidAutomation,
 )
+from mantle.substrate.research_protocol import SIDE_TAG
 from mantle.substrate.research_queue import PostgresQueueStore
 from mantle.substrate.research_queue_protocol import QueueItem, Training
 from mantle.substrate.research_runs import PostgresRunInfoStore
@@ -113,6 +114,12 @@ async def test_which_runs_nobody_waits_for(auto_db: Database) -> None:
     assert await store.unattended(ME, SCOPE, *span) == [mine]
     assert {r.id for r in await store.ended(ME, SCOPE, *span)} == {RUN, SECOND}
     assert await store.unattended(ME, SCOPE, NOW - DAY, NOW) == []
+    async with auto_db.tenant_transaction(ME) as conn:  # Side jobs are nothing to analyse.
+        tag = "UPDATE public.research_ideas SET tags=$2::text[] WHERE owner_id=$1"
+        await conn.execute(tag, ME.user_id, [SIDE_TAG])
+    assert await store.unattended(ME, SCOPE, *span) == []
+    async with auto_db.tenant_transaction(ME) as conn:
+        await conn.execute(tag, ME.user_id, [])
     assert await store.unattended(ME, SCOPE + "-other", *span) == []
     for read in (store.unattended, store.ended):
         assert await read(THEM, SCOPE, *span) == []

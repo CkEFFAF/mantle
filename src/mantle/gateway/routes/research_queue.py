@@ -5,6 +5,7 @@ The queue worker on the user's own device uses a token with ``experiments.write`
 samples, claim work and confirm start and end.
 """
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal, NoReturn
 from uuid import UUID
@@ -29,6 +30,7 @@ from mantle.substrate.research_automation_protocol import OWNER_DECIDES, WRITES_
 from mantle.substrate.research_events_protocol import Event
 from mantle.substrate.research_lookup_protocol import safe_text
 from mantle.substrate.research_protocol import (
+    SIDE_TAG,
     InvalidResearch,
     ResearchConflict,
     ResearchNotFound,
@@ -110,6 +112,7 @@ class ItemReply(_Body):
 
 class DeviceReply(_Body):
     device_id: UUID
+    name: str | None = None
     online: bool
     """Its worker reported within the last three minutes."""
     gpus: int
@@ -348,6 +351,25 @@ async def queues(request: Request) -> Queues:
 Service = Annotated[Queues, Depends(queues)]
 
 
+async def device_names(
+    request: Request,
+) -> Callable[[TenantContext, UUID], Awaitable[str | None]]:
+    from .devices import registry
+
+    store = await registry(request)
+
+    async def name_of(ctx: TenantContext, device_id: UUID) -> str | None:
+        row = await store.get(ctx, device_id)
+        return row.name if row is not None else None
+
+    return name_of
+
+
+DeviceNames = Annotated[
+    Callable[[TenantContext, UUID], Awaitable[str | None]], Depends(device_names)
+]
+
+
 def _gpus_of(i: QueueItem) -> list[int]:
     """The cards it was given, or those its own command names when it asked for none."""
     given = i.resources.get("assigned")
@@ -414,6 +436,16 @@ def _gpu(g: GpuStatus) -> GpuReply:
     )
 
 
+async def _side(service: Queues, ctx: TenantContext, scope: str) -> set[UUID]:
+    """Variants that stand for side jobs, not for experiments."""
+    return {
+        variant.id
+        for idea in await service.archive.ideas(ctx, scope)
+        if SIDE_TAG in idea.tags
+        for variant in await service.archive.variants(ctx, idea.id)
+    }
+
+
 def _place(p: Place) -> DeviceReply:
     return DeviceReply(device_id=p.device_id, online=p.online, gpus=p.gpus, free=p.free)
 
@@ -430,6 +462,10 @@ async def _view(service: Queues, ctx: TenantContext, scope: str) -> QueueReply:
         _fail(error)
     recent = await service.store.items(ctx, scope, states=("done", "cancelled", "failed_to_start"))
     recent.sort(key=lambda i: i.ended_at or i.submitted_at or datetime.min, reverse=True)
+    # Many small side jobs must not push the experiments out.
+    side = await _side(service, ctx, scope)
+    kept = {i.id for i in [i for i in recent if i.variant_id not in side][:20]}
+    kept |= {i.id for i in [i for i in recent if i.variant_id in side][:20]}
     return QueueReply(
         scope_id=scope,
         revision=queue.revision,
@@ -444,7 +480,7 @@ async def _view(service: Queues, ctx: TenantContext, scope: str) -> QueueReply:
             if i.state in ("running", "dispatching")
         ],
         queued=[_item(i, estimates.get(i.id), why.get(i.id)) for i in queued],
-        recent=[_item(i) for i in recent[:20]],
+        recent=[_item(i) for i in recent if i.id in kept],
     )
 
 
@@ -471,6 +507,7 @@ async def get_queue(
     request: Request,
     principal: SdkReader,
     service: Service,
+    name_of: DeviceNames,
     response: Response,
     scope: Annotated[str, Query(min_length=1, max_length=1024)],
 ) -> QueueReply:
@@ -479,7 +516,10 @@ async def get_queue(
     check_scope_owner(principal, scope)
     await reconcile_runs(request, principal.tenant())
     response.headers["Cache-Control"] = "no-store"
-    return await _view(service, principal.tenant(), scope)
+    view = await _view(service, principal.tenant(), scope)
+    for device in view.devices:
+        device.name = await name_of(principal.tenant(), device.device_id)
+    return view
 
 
 @router.get("/queue/room", responses=_ERRORS)

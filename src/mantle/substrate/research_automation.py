@@ -24,6 +24,7 @@ from .research_automation_protocol import (
     WorkOutcome,
     check_automation,
 )
+from .research_protocol import SIDE_TAG
 
 _COLUMNS = "level,analyst_id,reviewer_id,review_at,zone,look_at,since,version"
 _GET = "SELECT " + _COLUMNS + " FROM public.research_automation WHERE owner_id=$1"
@@ -57,6 +58,7 @@ _ALL = _ENDED + " ORDER BY e.finished_at,e.id LIMIT $5"
 _UNATTENDED = (
     _ENDED
     + """
+      AND NOT $6=ANY(i.tags)
       AND r.end_reason<>'stopped_by_user' AND r.outcome IS DISTINCT FROM 'invalid'
       AND NOT EXISTS (SELECT 1 FROM public.background_commands c
           WHERE c.owner_id=e.owner_id AND c.run_id=e.id)
@@ -139,7 +141,9 @@ class PostgresAutomationStore:
         self, ctx: TenantContext, scope_id: str, start: datetime, end: datetime
     ) -> list[EndedRun]:
         async with self._db.tenant_transaction(ctx) as conn:
-            rows = await conn.fetch(_UNATTENDED, ctx.user_id, scope_id, start, end, MAX_RUNS)
+            rows = await conn.fetch(
+                _UNATTENDED, ctx.user_id, scope_id, start, end, MAX_RUNS, SIDE_TAG
+            )
         return [EndedRun(**dict(row)) for row in rows]
 
     @tenant_query

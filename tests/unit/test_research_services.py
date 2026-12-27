@@ -91,6 +91,9 @@ class Lab:
             self.auto_store, self.queue, self.runs, self.findings, self.next_id, self.clock.now
         )
 
+    async def device_name(self, ctx: TenantContext, device_id: UUID) -> str | None:
+        return "GPU box" if (ctx, device_id) == (ME, DEVICE) else None
+
     async def add_member(self, owner: TenantContext, bot: UUID, scope: str) -> None:
         template = RoleTemplate("reader", 1, "Reader", "", [], [], [], {}, [], {})
         draft = BotDraft(bot, f"reader-{bot.int}", "Reader", "#4f46e5", template, projects=(scope,))

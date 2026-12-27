@@ -85,6 +85,9 @@ class Idea:
     updated_at: datetime | None = None
 
 
+SIDE_TAG = "运维"
+"""An idea with this tag holds side jobs (reading logs, offline analysis), not experiments."""
+
 BRIEF = {
     "origin": 600,
     "conclusion": 1000,

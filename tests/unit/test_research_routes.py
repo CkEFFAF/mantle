@@ -41,6 +41,7 @@ class Gateway:
                 research.archive: lambda: lab.archive,
                 research_runs.runs: lambda: lab.runs,
                 research_queue.queues: lambda: lab.queue,
+                research_queue.device_names: lambda: lab.device_name,
                 research_rules.rules: lambda: lab.rules,
                 research_auto.engine: lambda: lab.engine,
                 research_events.events: lambda: lab.events,
