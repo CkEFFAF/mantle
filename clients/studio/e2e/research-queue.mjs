@@ -129,6 +129,27 @@ try {
   await page.evaluate(() => { fixture.writes = []; fixture.data = fixture.snapshot(1,['a','b','c']) })
   await load()
 
+  // Where a run is shows as tags: one colour per machine and per card, CPU in grey, none shared between the two groups.
+  await page.evaluate(() => {
+    const d = fixture.data, r = d.running[0]
+    d.devices = [{device_id:'gpu-box',online:true,gpus:2,free:0},{device_id:'gpu-two',online:true,gpus:2,free:0}]
+    d.running = [r, {...r,id:'r2',gpu_indexes:[0]}, {...r,id:'r3',device_id:'gpu-two',gpu_indexes:[0,1],resources:{gpus:2,gpu_mem_gb:7.5}},
+      {...r,id:'r4',device_id:'gpu-two',gpu_indexes:[],resources:{gpus:0}}]
+  })
+  await load()
+  const tags = await panel.locator('.qtags').evaluateAll(list => list.map(n => [...n.querySelectorAll('.qtag')].map(t => ({ text:t.textContent, color:getComputedStyle(t).color }))))
+  assert.deepEqual(tags.map(t => t.map(x => x.text)), [['<b>SSG</b>','GPU 1'],['<b>SSG</b>','GPU 0'],['设备 pu-two','GPU 0','GPU 1'],['设备 pu-two','CPU']])
+  const [one, two, three, four] = tags.map(t => t.map(x => x.color))
+  assert.equal(one[0], two[0]); assert.equal(three[0], four[0]); assert.equal(two[1], three[1]); assert.equal(one[1], three[2])
+  assert.equal(new Set([one[0], three[0], one[1], two[1], four[1]]).size, 5)
+  assert.equal(await panel.locator('.qdev .qtag').first().evaluate(n => getComputedStyle(n).color), one[0])
+  if (process.env.SHOTS) for (const theme of ['light','dark']) for (const width of ['','340px']) {
+    await page.evaluate(([theme,width]) => { document.documentElement.dataset.theme = theme; document.querySelector('[data-live-queue]').parentElement.style.width = width }, [theme,width])
+    await panel.screenshot({path:`${process.env.SHOTS}/tags-${theme}${width}.png`})
+  }
+  await page.evaluate(() => { delete document.documentElement.dataset.theme; document.querySelector('[data-live-queue]').parentElement.style.width = ''; fixture.data = fixture.snapshot(1,['a','b','c']) })
+  await load()
+
   // Distinct queue entries can share a variant. No network writes before commit.
   await action('down').first().click()
   assert.deepEqual(await order(), ['b','a','c'])

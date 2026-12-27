@@ -1,6 +1,14 @@
 // What the queue panel needs once it is open: who takes work, why an item waits, how one ended,
 // and the changes a person makes. Loaded with the panel, so the first screen does not carry it.
 export function mountQueue({ API, esc, ic, toast, natural, name, now, current, load, paint }) {
+  document.head.insertAdjacentHTML('beforeend', `<style>
+.qtags{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:4px;margin-top:3px}
+.qtag{box-sizing:border-box;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 7px;border:1px solid transparent;border-radius:6px;font-size:11.5px;line-height:18px;font-weight:500;color:color-mix(in srgb,var(--tag) 55%,var(--fg));background:color-mix(in srgb,var(--tag) 16%,transparent)}
+.qtag.card{background:none;border-color:color-mix(in srgb,var(--tag) 65%,transparent)}
+.qtag.plain{color:var(--muted);background:var(--line2);border-color:var(--line)}
+.qdev{display:inline-flex;align-items:center;gap:6px}.qdev::before{margin-right:0!important}
+@container (max-width:460px){.qtags{flex-direction:column;align-items:flex-end;gap:2px}.qtag{max-width:96px}}
+</style>`);
   // Names are optional: without them a device shows the end of its id.
   async function names(q) {
     q.names ||= new Map();
@@ -44,7 +52,16 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
       no_memory: '显存不够，在等', no_host: 'CPU 或内存不够，在等' }[row.why] || card;
   }
   // 在哪张卡上、第几轮、多少轮没有提升。轮次来自训练自己报的；总轮数没写明时按项目里最近的实验估。
-  const where = (q, row) => [q.names?.get(row.device), row.cards?.length ? 'GPU ' + row.cards.join('、') : mode(row.need) === 'cpu' ? 'CPU' : cards(row.need) + ' 张 GPU', num(row.need.gpu_mem_gb) && '显存 ' + row.need.gpu_mem_gb + ' GB'].filter(Boolean).map(esc).join(' · ');
+  // 一眼看出在哪：服务器是实底标签，卡是描边标签，两组颜色不重复；CPU 用灰色。
+  // 设备 id 按登记时间递增，排序后取色，新加的设备不会改掉原来的颜色。
+  const hue = (list, i) => `--tag:var(--s${list[i % list.length]})`, MACHINES = [1, 7, 3, 5], CARDS = [2, 6, 4, 8];
+  function machine(q, id, text) {
+    const all = [...new Set([...(q.devices || []).map(d => d.device_id), ...(q.running || []).map(r => r.device)])].filter(Boolean).sort();
+    return `<span class="qtag" data-tag="machine" style="${hue(MACHINES, Math.max(0, all.indexOf(id)))}" title="${esc(text)}">${esc(text)}</span>`;
+  }
+  const card = (text, i) => `<span class="qtag ${i === undefined ? 'plain' : 'card'}" data-tag="card"${i === undefined ? '' : ` style="${hue(CARDS, i)}"`}>${esc(text)}</span>`;
+  const where = (q, row) => `<span class="qtags">${num(row.need.gpu_mem_gb) ? `<span class="small muted">显存 ${esc(row.need.gpu_mem_gb)} GB</span>` : ''}${row.device ? machine(q, row.device, device(q, row.device)) : ''}${
+    row.cards?.length ? row.cards.map(i => card('GPU ' + i, i)).join('') : card(mode(row.need) === 'cpu' ? 'CPU' : cards(row.need) + ' 张 GPU')}</span>`;
   const far = row => row.state === 'dispatching' ? '派发中' : !natural(row.epoch) ? '运行中' : row.total ? `第 ${row.epoch}/${row.usual ? '约 ' : ''}${row.total} 轮` : `第 ${row.epoch} 轮`;
   function course(row) {
     const c = row.course;
@@ -53,10 +70,10 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
     const tone = c.way === 'down' ? 'var(--rose);background:var(--rose-soft)' : c.way === 'flat' ? 'var(--amber);background:var(--amber-soft)' : 'var(--muted);background:var(--line2)';
     return `<span class="qcourse" data-way="${esc(c.way)}" title="${esc(c.metric)}：第 ${c.best_step} 轮最好 ${Number(c.best_value).toFixed(2)}，之后 ${c.after_best} 次验证没有超过" style="align-self:flex-start;max-width:100%;padding:1px 7px;border-radius:8px;font-size:11.5px;line-height:1.6;white-space:normal;color:${tone}">${flat ? flat + ' 轮未提升' : c.after_best + ' 次验证未提升'}${c.way === 'down' ? '，在变差' : ''} · 第 ${c.best_step} 轮最佳</span>`;
   }
-  const run = (q, row, title) => title.replace(/<\/span>$/, () => course(row) + '</span>') + `<span class="qw"><span>${far(row)}</span><span class="small muted">${where(q, row)}</span>`;
+  const run = (q, row, title) => title.replace(/<\/span>$/, () => course(row) + '</span>') + `<span class="qw"><span>${far(row)}</span>${where(q, row)}`;
 
   function bar(q, changed) {
-    const places = (q.devices || []).map(d => `<span class="qdev${d.online ? '' : ' off'}">${esc(device(q, d.device_id))}
+    const places = (q.devices || []).map(d => `<span class="qdev${d.online ? '' : ' off'}">${machine(q, d.device_id, device(q, d.device_id))}
       <small>${!d.online ? '没在接活' : d.free ? '空 ' + d.free + ' / ' + d.gpus + ' 张' : d.gpus + ' 张都在用'}</small></span>`).join('');
     if (!places && q.draft.length < 2) return '';
     return `<div class="qdevs">${places}<label class="qskip"><span class="switch"><input type="checkbox" data-rq-skip ${q.backfill ? 'checked' : ''} ${q.saving || changed ? 'disabled' : ''} aria-label="前面的等卡时，让后面能跑的先跑"><span></span></span>能跑的先跑</label></div>`;
