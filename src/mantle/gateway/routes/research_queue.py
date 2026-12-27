@@ -38,6 +38,7 @@ from mantle.substrate.research_protocol import (
 )
 from mantle.substrate.research_queue import PostgresQueueStore
 from mantle.substrate.research_queue_protocol import (
+    MAX_SPARE,
     GpuStatus,
     InvalidQueue,
     ItemState,
@@ -118,6 +119,8 @@ class DeviceReply(_Body):
     """Its worker reported within the last three minutes."""
     gpus: int
     free: int
+    spare_gpus: int = 0
+    """Cards the queue leaves to other people."""
 
 
 class QueueReply(_Body):
@@ -203,6 +206,11 @@ class RoomReply(_Body):
     cpus_left: float | None
     ram_gb: float | None
     ram_left_gb: float | None
+    spare_gpus: int = 0
+
+
+class SpareBody(_Body):
+    spare_gpus: int = Field(ge=0, le=MAX_SPARE)
 
 
 class OrderBody(_Body):
@@ -448,7 +456,9 @@ async def _side(service: Queues, ctx: TenantContext, scope: str) -> set[UUID]:
 
 
 def _place(p: Place) -> DeviceReply:
-    return DeviceReply(device_id=p.device_id, online=p.online, gpus=p.gpus, free=p.free)
+    return DeviceReply(
+        device_id=p.device_id, online=p.online, gpus=p.gpus, free=p.free, spare_gpus=p.spare
+    )
 
 
 async def _view(service: Queues, ctx: TenantContext, scope: str) -> QueueReply:
@@ -555,6 +565,7 @@ async def queue_room(
             cpus_left=s.room.cpus,
             ram_gb=s.room.host.ram_gb,
             ram_left_gb=s.room.ram_gb,
+            spare_gpus=s.room.spare,
         )
         for s in spares
     ]
@@ -572,6 +583,19 @@ async def queue_settings(body: SettingsBody, principal: SdkWriter, service: Serv
     except _HANDLED as error:
         _fail(error)
     return await _view(service, ctx, body.scope)
+
+
+@router.patch(
+    "/queue/devices/{device_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS
+)
+async def device_spare(
+    device_id: UUID, body: SpareBody, principal: SdkWriter, service: Service
+) -> None:
+    """How many cards of a machine every queue of this account leaves to other people."""
+    try:
+        await service.store.set_spare_gpus(principal.tenant(), device_id, body.spare_gpus)
+    except _HANDLED as error:
+        _fail(error)
 
 
 @router.post("/queue/items", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)

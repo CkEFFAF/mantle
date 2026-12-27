@@ -24,6 +24,7 @@ HOW = (
     "怎么定：先看同一模型正在跑的实验实际占多少显存、内存和线程，以及设备还剩多少；没有可参照的，用很短的一次运行量峰值。"
     "一般都用 auto：有空卡时独自用一张，没有空卡时显存塞得下就共卡；gpu_mem_gb 写实测峰值再加一两成，"
     "max_per_card 按单步时间会不会明显变慢来定。只有测速度这类怕干扰的才用 exclusive；统计、画图、评测指标这类不用卡的用 cpu，写 cpus 和 ram_gb。"
+    "设备写着留几张卡给别人时，那几张空着也不会派实验，不要用不占卡的方式绕过去。"
     "内存常常比显存先不够，数据加载进程多的要写 ram_gb。"
 )
 REPLAN = (
@@ -64,6 +65,7 @@ def describe(
         lines.append(
             f"- {names.get(spare.device_id, 'device')} ({spare.device_id}): CPU threads not "
             f"promised {cpu}; memory left {_gb(room.ram_gb)} of {_gb(room.host.ram_gb)}"
+            + (f"; {room.spare} GPU(s) stay free for other people" if room.spare else "")
         )
         for card, seat in zip(spare.cards, room.seats, strict=True):
             state = "taken whole" if seat.closed else f"{seat.sharers} on it"

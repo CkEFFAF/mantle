@@ -19,6 +19,7 @@ from .research_queue_protocol import (
     QueueNotFound,
     Training,
     check_item,
+    check_spare,
     idle,
 )
 
@@ -28,6 +29,7 @@ class InMemoryQueueStore:
         self._queues: dict[tuple[UUID, str], Queue] = {}
         self._items: dict[tuple[UUID, UUID], QueueItem] = {}
         self._gpus: dict[tuple[UUID, UUID], list[GpuStatus]] = {}
+        self._spare: dict[tuple[UUID, UUID], int] = {}
         self.variants: set[tuple[UUID, UUID]] = set()
         self.devices: set[tuple[UUID, UUID]] = set()
         self.progress: dict[UUID, Training] = {}
@@ -224,3 +226,12 @@ class InMemoryQueueStore:
         ]
         self._gpus[(ctx.user_id, device_id)] = saved
         return saved
+
+    async def spare_gpus(self, ctx: TenantContext) -> dict[UUID, int]:
+        return {d: n for (o, d), n in self._spare.items() if o == ctx.user_id and n}
+
+    async def set_spare_gpus(self, ctx: TenantContext, device_id: UUID, count: int) -> None:
+        check_spare(count)
+        if (ctx.user_id, device_id) not in self.devices:
+            raise QueueNotFound
+        self._spare[(ctx.user_id, device_id)] = count

@@ -66,6 +66,7 @@ class Place:
     online: bool
     gpus: int
     free: int
+    spare: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -354,13 +355,17 @@ class Queues:
         }
         free = {device: _free(rows, active.get(device, [])) for device, rows in cards.items()}
         hosts = await self._machines(ctx, queued, set(cards))
+        spare = await self.store.spare_gpus(ctx)
         left = {
-            device: room(rows, active.get(device, []), hosts.get(device), now)
+            device: room(rows, active.get(device, []), hosts.get(device), now, spare.get(device, 0))
             for device, rows in cards.items()
         }
         repos, _ = await self._repos(ctx, queue.scope_id, queued)
         return (
-            [Place(d, d in cards, len(rows), len(free.get(d, ()))) for d, rows in found.items()],
+            [
+                Place(d, d in cards, len(rows), len(free.get(d, ())), spare.get(d, 0))
+                for d, rows in found.items()
+            ],
             {i.id: waiting(i, queued, queue, cards, free, repos, left) for i in queued},
         )
 
@@ -374,8 +379,9 @@ class Queues:
             if card.sampled_at is not None and now - card.sampled_at <= SEEN:
                 found.setdefault(card.device_id, []).append(card)
         hosts = await self._sizes(ctx, set(found))
+        spare = await self.store.spare_gpus(ctx)
         return [
-            Spare(d, rows, room(rows, active.get(d, []), hosts.get(d), now))
+            Spare(d, rows, room(rows, active.get(d, []), hosts.get(d), now, spare.get(d, 0)))
             for d, rows in found.items()
         ]
 
@@ -437,7 +443,8 @@ class Queues:
         queued = await self.store.items(ctx, scope_id, states=("queued",))
         repos, paths = await self._repos(ctx, scope_id, queued)
         hosts = await self._machines(ctx, queued, {device_id})
-        left = room(samples, active, hosts.get(device_id), self._now())
+        spare = (await self.store.spare_gpus(ctx)).get(device_id, 0)
+        left = room(samples, active, hosts.get(device_id), self._now(), spare)
         picked = choose(queued, device_id, free, queue.backfill, repos, samples, left)
         if picked is None:
             return None

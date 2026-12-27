@@ -51,7 +51,7 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
     const n = row.need, kind = mode(n);
     const card = kind === 'cpu' ? 'CPU' : num(n.gpu_mem_gb) ? '等卡上有位置' : '等 ' + cards(n) + ' 张空卡';
     return !changed && { held: '队列已暂停', offline: '设备没在接活', unplaceable: '没有合适的设备', behind: '等前面的', soon: '马上开始',
-      no_memory: '显存不够，在等', no_host: 'CPU 或内存不够，在等' }[row.why] || card;
+      spare: '空着的卡留给别人，在等', no_memory: '显存不够，在等', no_host: 'CPU 或内存不够，在等' }[row.why] || card;
   }
   // 在哪张卡上、第几轮、多少轮没有提升。轮次来自训练自己报的；总轮数没写明时按项目里最近的实验估。
   // 一眼看出在哪：服务器是实底标签，卡是描边标签，两组颜色不重复；CPU 用灰色。
@@ -103,7 +103,7 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
 
   function bar(q, changed) {
     const places = (q.devices || []).map(d => `<span class="qdev${d.online ? '' : ' off'}">${machine(q, d.device_id, device(q, d.device_id))}
-      <small>${!d.online ? '没在接活' : d.free ? '空 ' + d.free + ' / ' + d.gpus + ' 张' : d.gpus + ' 张都在用'}</small></span>`).join('');
+      <small>${!d.online ? '没在接活' : d.free ? '空 ' + d.free + ' / ' + d.gpus + ' 张' : d.gpus + ' 张都在用'}${d.spare_gpus > 0 ? ' · 留 ' + d.spare_gpus + ' 张给别人' : ''}</small></span>`).join('');
     if (!places && q.draft.length < 2) return '';
     return `<div class="qdevs">${places}<label class="qskip"><span class="switch"><input type="checkbox" data-rq-skip ${q.backfill ? 'checked' : ''} ${q.saving || changed ? 'disabled' : ''} aria-label="前面的等卡时，让后面能跑的先跑"><span></span></span>能跑的先跑</label></div>`;
   }

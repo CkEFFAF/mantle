@@ -2,7 +2,8 @@
 
 The rule for ``auto``, the default: a card to itself when one is empty; otherwise part of a card, when
 its GPU memory fits beside what is there. An item whose need nobody stated waits for an empty card.
-``exclusive`` never shares, ``cpu`` takes no card. Any of them may state CPU threads and memory. Placement compares these with what the device has left:
+``exclusive`` never shares, ``cpu`` takes no card. A device may keep cards spare for other people:
+the queue never takes more than the rest, however many are empty. Any of them may state CPU threads and memory. Placement compares these with what the device has left:
 what it measured, and what items that have only just started have been promised but not used yet.
 """
 
@@ -32,7 +33,7 @@ SETTLE = timedelta(minutes=5)
 """A new process reaches its usual memory within this time. Until then its stated need counts too."""
 
 type Waiting = Literal[
-    "held", "offline", "unplaceable", "behind", "no_card", "no_memory", "no_host", "soon"
+    "held", "offline", "unplaceable", "behind", "no_card", "spare", "no_memory", "no_host", "soon"
 ]
 type Repos = dict[str, set[UUID]]
 
@@ -59,6 +60,8 @@ class Seat:
     """The smallest limit among the items on it."""
     closed: bool = False
     """An item has it to itself."""
+    ours: bool = False
+    """The queue has something on it."""
 
     def open(self, limit: int) -> bool:
         most = limit if self.limit is None else min(limit, self.limit)
@@ -73,6 +76,28 @@ class Room:
     host: Host = Host()
     cpus: float | None = None
     ram_gb: float | None = None
+    spare: int = 0
+    """How many cards stay free for people outside the queue."""
+
+    def within(self, cards: Iterable[int]) -> list[int]:
+        """Those of ``cards``, in order, that can be used with the spare ones left alone.
+
+        Cards the queue is on already come out of its share first. When it is on too many, because
+        the rule is new, the ones with the fewest runs are left to empty.
+        """
+        if not self.spare:
+            return list(cards)
+        most = max(0, len(self.seats) - self.spare)
+        ours = sorted((s for s in self.seats if s.ours), key=lambda s: (-s.sharers, s.index))
+        mine = {s.index for s in ours[:most]}
+        more, usable = most - len(mine), []
+        for card in cards:
+            if card not in mine:
+                if more <= 0:
+                    continue
+                more -= 1
+            usable.append(card)
+        return usable
 
     def carries(self, item: QueueItem) -> bool:
         """Whether CPU and memory suffice."""
@@ -98,7 +123,11 @@ def _heavy(card: GpuStatus) -> int:
 
 
 def room(
-    cards: Iterable[GpuStatus], active: Iterable[QueueItem], host: Host | None, now: datetime
+    cards: Iterable[GpuStatus],
+    active: Iterable[QueueItem],
+    host: Host | None,
+    now: datetime,
+    spare: int = 0,
 ) -> Room:
     """``active`` are the items dispatched to or running on this device, of any project."""
     active, host = list(active), host or Host()
@@ -119,6 +148,7 @@ def room(
                 max(len(here), _heavy(card)),
                 min(limits, default=None),
                 any(alone(i) for i in here),
+                bool(here),
             )
         )
     cpus = ram = None
@@ -130,14 +160,14 @@ def room(
         rising = sum(needs(i, "ram_gb") for i in active if i.id in young)
         measured = host.free_gb - rising - RAM_MARGIN_GB
         ram = measured if ram is None else min(ram, measured)
-    return Room(tuple(seats), host, cpus, ram)
+    return Room(tuple(seats), host, cpus, ram, spare)
 
 
-def whole(cards: Iterable[GpuStatus], host: Host | None = None) -> Room:
+def whole(cards: Iterable[GpuStatus], host: Host | None = None, spare: int = 0) -> Room:
     """The same device with nothing on it."""
     empty = (replace(c, mem_used_mb=0, processes=()) for c in cards)
     host = replace(host or Host(), free_gb=None)
-    return room(empty, (), host, datetime.min)
+    return room(empty, (), host, datetime.min, spare)
 
 
 def fits(
@@ -167,11 +197,11 @@ def fits(
     count, least = item.resources.get("gpus", 1), max(needs(item, "min_mem_gb"), card_need(item))
     if not isinstance(count, int):
         return None
-    usable = [
+    usable = left.within(
         g.gpu_index
         for g in free
         if g.mem_total_mb >= least * 1024 and (alone(item) or g.gpu_index not in kept)
-    ]
+    )
     if len(usable) < count and mode_of(item) == "auto" and not alone(item):
         seats = [
             s
@@ -182,7 +212,7 @@ def fits(
             and s.free_gb >= card_need(item)
         ]
         seats.sort(key=lambda s: (s.sharers, -s.free_gb, s.index))
-        usable = [s.index for s in seats]
+        usable = left.within(s.index for s in seats)
     if len(usable) < count:
         return None
     return tuple(sorted(usable[:count]))
@@ -194,9 +224,10 @@ def placeable(
     cards: list[GpuStatus],
     repos: Repos | None = None,
     host: Host | None = None,
+    spare: int = 0,
 ) -> bool:
     """Whether the item could run on this device with nothing else on it."""
-    return fits(item, device_id, cards, repos, whole(cards, host)) is not None
+    return fits(item, device_id, cards, repos, whole(cards, host, spare)) is not None
 
 
 def _keep(item: QueueItem, left: Room, kept: frozenset[int]) -> frozenset[int]:
@@ -211,7 +242,7 @@ def _keep(item: QueueItem, left: Room, kept: frozenset[int]) -> frozenset[int]:
         s for s in left.seats if s.total_gb >= needs(item, "min_mem_gb") and s.index not in kept
     ]
     seats.sort(key=lambda s: (1 if s.closed else 2 if s.sharers else 0, s.sharers, s.index))
-    return kept | {s.index for s in seats[:count]}
+    return kept | set(left.within(s.index for s in seats)[:count])
 
 
 def choose(
@@ -234,7 +265,7 @@ def choose(
         picked = fits(item, device_id, free, repos, left, kept)
         if picked is not None:
             return item, picked
-        if placeable(item, device_id, cards, repos, left.host):
+        if placeable(item, device_id, cards, repos, left.host, left.spare):
             if not backfill:
                 return None
             kept = _keep(item, left, kept)
@@ -261,7 +292,9 @@ def waiting(
     rooms = {d: (left or {}).get(d) or whole(free[d]) for d in cards}
 
     def could(which: QueueItem, device: UUID) -> bool:
-        return placeable(which, device, cards[device], repos, rooms[device].host)
+        return placeable(
+            which, device, cards[device], repos, rooms[device].host, rooms[device].spare
+        )
 
     places = [d for d in cards if could(item, d)]
     if not places:
@@ -281,11 +314,13 @@ def waiting(
             return "soon"
         if not rooms[d].carries(item):
             reasons.add("no_host")
-        elif not alone(item) and any(
-            s.open(per_card(item)) and s.index not in kept for s in rooms[d].seats
+        elif fits(item, d, free[d], repos, replace(rooms[d], spare=0), kept) is not None:
+            reasons.add("spare")
+        elif not alone(item) and rooms[d].within(
+            s.index for s in rooms[d].seats if s.open(per_card(item)) and s.index not in kept
         ):
             reasons.add("no_memory")
         else:
             reasons.add("no_card")
-    order: tuple[Waiting, ...] = ("no_card", "no_memory", "no_host")
+    order: tuple[Waiting, ...] = ("spare", "no_card", "no_memory", "no_host")
     return next(reason for reason in order if reason in reasons)

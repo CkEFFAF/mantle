@@ -327,6 +327,9 @@ def _parser() -> argparse.ArgumentParser:
     st = q.add_parser("settings")
     st.add_argument("--backfill", action="store_true")
     st.add_argument("--device", action="append", default=[])
+    sp = q.add_parser("spare", help="how many cards of a machine stay free for other people")
+    sp.add_argument("count", type=int)
+    sp.add_argument("--device", required=True)
     q.add_parser("signals", help="list approved stops for this project").add_argument(
         "--device", required=True
     )
@@ -952,6 +955,9 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
             return client.queue_order(args.item_ids, revision=args.revision)
         if a == "settings":
             return client.queue_settings(backfill=args.backfill, allowed_devices=args.device)
+        if a == "spare":
+            client.queue_spare(args.device, args.count)
+            return {"device_id": args.device, "spare_gpus": args.count}
         if a == "signals":
             return client.queue_signals(args.device)
         return client.queue_worker(

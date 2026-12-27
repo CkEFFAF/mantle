@@ -25,6 +25,7 @@ from .research_queue_protocol import (
     QueueNotFound,
     Training,
     check_item,
+    check_spare,
     idle,
 )
 
@@ -158,6 +159,8 @@ _G_PUT = (
     "mem_used_mb,mem_total_mb,temp_c,processes,idle_samples,sampled_at)"
     " VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING " + _G
 )
+_S_LIST = "SELECT id,spare_gpus FROM public.devices WHERE owner_id=$1 AND spare_gpus>0"
+_S_SET = "UPDATE public.devices SET spare_gpus=$3 WHERE owner_id=$1 AND id=$2 RETURNING id"
 
 
 def _json(value: Any) -> Any:
@@ -560,3 +563,15 @@ class PostgresQueueStore(ResearchChanges):
                 assert row is not None
                 saved.append(_gpu(row))
         return saved
+
+    @tenant_query
+    async def spare_gpus(self, ctx: TenantContext) -> dict[UUID, int]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            return {r["id"]: r["spare_gpus"] for r in await conn.fetch(_S_LIST, ctx.user_id)}
+
+    @tenant_query
+    async def set_spare_gpus(self, ctx: TenantContext, device_id: UUID, count: int) -> None:
+        check_spare(count)
+        async with self._db.tenant_transaction(ctx) as conn:
+            if await conn.fetchval(_S_SET, ctx.user_id, device_id, count) is None:
+                raise QueueNotFound

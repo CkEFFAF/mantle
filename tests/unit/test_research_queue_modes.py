@@ -190,6 +190,74 @@ def test_why_an_item_that_shares_waits():
     assert whole([card()]).seats[0].free_gb == 23
 
 
+def spared(which: QueueItem, cards: list[GpuStatus], *active: QueueItem, spare: int = 1):
+    free = [c for c in cards if c.idle_samples]
+    return fits(which, DEVICE, free, None, room(cards, active, None, NOW, spare))
+
+
+def test_one_card_stays_free_for_other_people():
+    first, small = on(shared(0, max_per_card=3), 0), shared(1, max_per_card=3)
+    # Nothing of ours yet: one card, whichever is empty.
+    assert spared(small, [card(0), card(1)]) == (0,)
+    assert spared(small, [used(0, 20, 20), card(1)]) == (1,)
+    # On one card already: the next one shares it, though the other is empty.
+    cards = [used(0, 6, 6), card(1)]
+    assert spared(small, cards, first) == (0,)
+    assert spared(small, cards, first, spare=0) == (1,)
+    # An item that never shares waits, and so does one that needs both cards.
+    assert spared(item(1, mode="exclusive"), cards, first) is None
+    assert spared(item(1, gpus=2), [card(0), card(1)]) is None
+    assert spared(item(1, mode="cpu", gpus=0), cards, first) == ()
+    assert spared(small, [card(0), card(1)], spare=2) is None
+    assert spared(small, [card(0), card(1)], spare=16) is None
+
+
+def test_a_card_too_many_is_left_to_empty():
+    a, b, c = (on(shared(n, max_per_card=3), g) for n, g in ((0, 1), (1, 1), (2, 0)))
+    cards = [used(0, 6, 6), used(1, 12, 6, 6)]
+    assert spared(shared(3, max_per_card=3), cards, a, b, c) == (1,)
+    assert spared(shared(3, max_per_card=3), cards, a, b, c, spare=0) == (0,)
+
+
+def test_why_an_item_waits_beside_a_spare_card():
+    running, cards = on(shared(0), 0), [used(0, 6, 6), card(1)]
+
+    def why(which: QueueItem, *before: QueueItem, spare: int = 1):
+        left = {DEVICE: room(cards, [running], None, NOW, spare)}
+        queue, free = Queue(SCOPE, backfill=True), {DEVICE: [cards[1]]}
+        return waiting(which, [*before, which], queue, {DEVICE: cards}, free, None, left)
+
+    alone = item(1, mode="exclusive")
+    assert (why(shared(1)), why(alone), why(alone, spare=0)) == ("soon", "spare", "soon")
+    assert why(shared(1, 20)) == "spare"
+    assert why(item(1, gpus=2)) == "unplaceable"
+    # The one that wants a card to itself gets ours once it is empty; nobody joins it before.
+    assert why(shared(2), alone) == "spare"
+    left = room(cards, [running], None, NOW, 1)
+    assert choose([alone, shared(2)], DEVICE, [cards[1]], True, None, cards, left) is None
+
+
+async def test_a_claim_leaves_the_spare_card_alone():
+    lab = Lab()
+    rows = [await submit(lab, gpus=1, mode="auto", gpu_mem_gb=6) for _ in range(3)]
+    lab.queue_store.devices.add((ME.user_id, DEVICE))
+    for _ in range(2):
+        await lab.queue_store.report_gpus(ME, DEVICE, [card(0), card(1)], lab.clock.now())
+    await lab.queue_store.set_spare_gpus(ME, DEVICE, 1)
+    for row in rows[:2]:
+        claim = await lab.queue.claim(ME, SCOPE, DEVICE)
+        assert claim is not None and (claim.item.id, claim.gpus) == (row.id, (0,))
+        await lab.queue.started(ME, row.id)
+    assert await lab.queue.claim(ME, SCOPE, DEVICE) is None
+    places, why = await lab.queue.overview(
+        ME, Queue(SCOPE), [await lab.queue_store.get_item(ME, rows[2].id)]
+    )
+    assert places[0].spare == 1 and why == {rows[2].id: "spare"}
+    await lab.queue_store.set_spare_gpus(ME, DEVICE, 0)
+    claim = await lab.queue.claim(ME, SCOPE, DEVICE)
+    assert claim is not None and claim.gpus == (1,)
+
+
 def test_what_a_bot_reads_before_it_plans():
     cards = [used(0, 6, 5.2), used(1, 0.5)]
     running, new = on(shared(0, 6, ram_gb=14), 0), item(1, min_mem_gb=12)
@@ -205,6 +273,8 @@ def test_what_a_bot_reads_before_it_plans():
         "实测峰值",
     ):
         assert part in said, part
+    kept = Spare(DEVICE, cards, room(cards, [], None, NOW, 1))
+    assert "1 GPU(s) stay free for other people" in describe([kept], [], {}, {}, names)
     assert "none is reporting" in describe([], [], {}, {}, {})
 
 
@@ -318,6 +388,19 @@ async def test_needs_over_http(api):
             "taken_whole": False,
         }
     ]
+    assert device["spare_gpus"] == 0
+    spare = f"queue/devices/{DEVICE}"
+    api.token("experiments.read")
+    assert (await client.patch(spare, json={"spare_gpus": 1})).status_code == 403
+    api.browser(OTHER)
+    assert (await client.patch(spare, json={"spare_gpus": 1})).status_code == 404
+    api.browser()
+    assert (await client.patch(spare, json={"spare_gpus": 17})).status_code == 422
+    assert (await client.patch(spare, json={"spare_gpus": 1})).status_code == 204
+    (device,) = (await client.get("queue/room", params={"scope": SCOPE})).json()
+    assert device["spare_gpus"] == 1
+    (shown,) = (await client.get("queue", params={"scope": SCOPE})).json()["devices"]
+    assert (shown["gpus"], shown["spare_gpus"]) == (1, 1)
     api.browser(OTHER)
     assert (await client.get("queue/room", params={"scope": SCOPE})).status_code in (403, 404)
     api.browser()
@@ -337,6 +420,12 @@ def test_needs_on_the_command_line(monkeypatch):
     sent = send.call_args.args[2]
     assert (sent["mode"], sent["gpu_mem_gb"], sent["max_per_card"]) == ("auto", 6.0, 3)
     assert "gpus" not in sent and "cpus" not in sent
+    assert _cli.main([*queue, "spare", "1", "--device", "dev"]) == 0
+    assert send.call_args.args == (
+        "PATCH",
+        "/v1/research/queue/devices/dev",
+        {"spare_gpus": 1},
+    )
     edit = [*queue, "edit", "item", "--mode", "cpu", "--cpus", "8", "--reason", "只读表"]
     assert _cli.main(edit) == 0
     assert send.call_args.args == (

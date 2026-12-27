@@ -214,6 +214,14 @@ def check_item(item: QueueItem) -> None:
         raise InvalidQueue("code")
 
 
+MAX_SPARE = 16
+
+
+def check_spare(count: int) -> None:
+    if type(count) is not int or not 0 <= count <= MAX_SPARE:
+        raise InvalidQueue("spare_gpus")
+
+
 def idle(status: GpuStatus) -> bool:
     for process in status.processes:
         memory = process.get("mem_mb", 0)
@@ -293,4 +301,12 @@ class QueueStore(Protocol):
         self, ctx: TenantContext, device_id: UUID, statuses: list[GpuStatus], now: datetime
     ) -> list[GpuStatus]:
         """Overwrite the device's latest samples and count idle samples."""
+        ...
+
+    async def spare_gpus(self, ctx: TenantContext) -> dict[UUID, int]:
+        """How many cards each device keeps free for other people; devices without are left out."""
+        ...
+
+    async def set_spare_gpus(self, ctx: TenantContext, device_id: UUID, count: int) -> None:
+        """It holds for every project's queue. Raises ``QueueNotFound`` for a foreign device."""
         ...

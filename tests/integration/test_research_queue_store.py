@@ -156,3 +156,18 @@ async def test_a_waiting_item_changes_its_needs_and_keeps_its_place(store: Queue
         await store.submit(
             ME, replace(item(43), resources={"gpus": 1, "mode": "cpu", "gpu_mem_gb": 6}), NOW
         )
+
+
+async def test_spare_cards_belong_to_the_device_and_its_owner(store: QueueStore) -> None:
+    assert await store.spare_gpus(ME) == {}
+    await store.set_spare_gpus(ME, DEVICE, 1)
+    assert await store.spare_gpus(ME) == {DEVICE: 1}
+    assert await store.spare_gpus(THEM) == {}
+    for ctx, device in ((THEM, DEVICE), (ME, uid(99))):
+        with pytest.raises(QueueNotFound):
+            await store.set_spare_gpus(ctx, device, 2)
+    for count in (-1, 17):
+        with pytest.raises(InvalidQueue):
+            await store.set_spare_gpus(ME, DEVICE, count)
+    await store.set_spare_gpus(ME, DEVICE, 0)
+    assert await store.spare_gpus(ME) == {}

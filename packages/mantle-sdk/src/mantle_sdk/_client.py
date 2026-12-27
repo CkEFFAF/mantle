@@ -1333,6 +1333,10 @@ class Client:
             },
         )
 
+    def queue_spare(self, device_id: str, count: int) -> None:
+        """Leave this many cards of a machine to other people, in every project's queue."""
+        self.call("PATCH", f"/v1/research/queue/devices/{quote(device_id)}", {"spare_gpus": count})
+
     def queue_signals(self, device_id: str, *, scope: str | None = None) -> list[dict[str, Any]]:
         """List approved stop requests on this device in the current project (no side effects)."""
         scope = self._scope(scope)

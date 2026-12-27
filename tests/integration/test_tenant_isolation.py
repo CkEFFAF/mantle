@@ -1107,6 +1107,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "transition",
                 "gpus",
                 "report_gpus",
+                "spare_gpus",
+                "set_spare_gpus",
             )
         }
         | {  # test_research_rules_store.py
