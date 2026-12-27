@@ -121,6 +121,8 @@ class DeviceReply(_Body):
     free: int
     spare_gpus: int = 0
     """Cards the queue leaves to other people."""
+    others: int = 0
+    """Cards other people work on now."""
 
 
 class QueueReply(_Body):
@@ -195,6 +197,8 @@ class CardLeft(_Body):
     util_pct: int
     sharers: int
     taken_whole: bool
+    others: int = 0
+    """Processes of other people on it."""
 
 
 class RoomReply(_Body):
@@ -457,7 +461,12 @@ async def _side(service: Queues, ctx: TenantContext, scope: str) -> set[UUID]:
 
 def _place(p: Place) -> DeviceReply:
     return DeviceReply(
-        device_id=p.device_id, online=p.online, gpus=p.gpus, free=p.free, spare_gpus=p.spare
+        device_id=p.device_id,
+        online=p.online,
+        gpus=p.gpus,
+        free=p.free,
+        spare_gpus=p.spare,
+        others=p.others,
     )
 
 
@@ -558,6 +567,7 @@ async def queue_room(
                     util_pct=card.util_pct,
                     sharers=seat.sharers,
                     taken_whole=seat.closed,
+                    others=seat.others,
                 )
                 for card, seat in zip(s.cards, s.room.seats, strict=True)
             ],

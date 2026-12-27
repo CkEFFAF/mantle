@@ -67,6 +67,8 @@ class Place:
     gpus: int
     free: int
     spare: int = 0
+    others: int = 0
+    """Cards other people work on."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,7 +365,14 @@ class Queues:
         repos, _ = await self._repos(ctx, queue.scope_id, queued)
         return (
             [
-                Place(d, d in cards, len(rows), len(free.get(d, ())), spare.get(d, 0))
+                Place(
+                    d,
+                    d in cards,
+                    len(rows),
+                    len(free.get(d, ())),
+                    spare.get(d, 0),
+                    sum(1 for s in left[d].seats if s.others) if d in left else 0,
+                )
                 for d, rows in found.items()
             ],
             {i.id: waiting(i, queued, queue, cards, free, repos, left) for i in queued},

@@ -212,6 +212,43 @@ def test_one_card_stays_free_for_other_people():
     assert spared(small, [card(0), card(1)], spare=16) is None
 
 
+def busy(index: int, *theirs: float, ours: tuple[float, ...] = ()) -> GpuStatus:
+    """A card other people work on."""
+    status = used(index, sum(theirs) + sum(ours), *ours)
+    names = ({"mem_mb": int(gb * 1024), "os_user": "other"} for gb in theirs)
+    return replace(status, processes=(*status.processes, *names))
+
+
+@pytest.mark.parametrize("spare", [0, 1])
+def test_a_card_of_other_people_comes_last_and_keeps_room_for_them(spare):
+    small = shared(1, 7.5, max_per_card=3)
+    # The card without them, though more is left on theirs.
+    assert spared(small, [busy(0, 2), used(1, 6, 6)], spare=spare) == (1,)
+    # Both have somebody: the one it fits on, with 4 GB or half of theirs left over.
+    assert spared(small, [busy(0, 16), busy(1, 8)], spare=spare) == (1,)
+    assert spared(small, [busy(0, 16), busy(1, 11)], spare=spare) is None
+    assert spared(small, [busy(0, 11.4), busy(1, 16)], spare=spare) is None
+    # Hardly started still means somebody is there, also for an item that never shares.
+    started = replace(busy(0, 0.5), idle_samples=9)
+    assert spared(small, [started, card(1)], spare=spare) == (1,)
+    assert spared(item(1), [started, busy(1, 8)], spare=spare) is None
+    assert spared(small, [started, busy(1, 16)], spare=spare) == (0,)
+
+
+def test_other_people_on_our_card_do_not_open_the_spare_one():
+    first, small = on(shared(0, max_per_card=4), 0), shared(1, max_per_card=4)
+    assert spared(small, [busy(0, 2, ours=(6,)), card(1)], first) == (0,)
+    assert spared(small, [busy(0, 10, ours=(6,)), card(1)], first) is None
+    assert spared(small, [busy(0, 10, ours=(6,)), card(1)], first, spare=0) == (1,)
+    # On both, the one without them is kept.
+    second = on(shared(2, max_per_card=4), 1)
+    cards = [busy(0, 2, ours=(6,)), used(1, 6, 6)]
+    assert spared(small, cards, first, second) == (1,)
+    # A run that has not taken its memory yet, beside theirs.
+    young = on(shared(0, 14, max_per_card=4), 0, age=1)
+    assert spared(small, [busy(0, 2)], young, spare=0) is None
+
+
 def test_a_card_too_many_is_left_to_empty():
     a, b, c = (on(shared(n, max_per_card=3), g) for n, g in ((0, 1), (1, 1), (2, 0)))
     cards = [used(0, 6, 6), used(1, 12, 6, 6)]
@@ -274,6 +311,8 @@ def test_what_a_bot_reads_before_it_plans():
     ):
         assert part in said, part
     kept = Spare(DEVICE, cards, room(cards, [], None, NOW, 1))
+    crowd = Spare(DEVICE, [busy(0, 2)], room([busy(0, 2)], [], None, NOW))
+    assert "1 on it (1 of other people)" in describe([crowd], [], {}, {}, names)
     assert "1 GPU(s) stay free for other people" in describe([kept], [], {}, {}, names)
     assert "none is reporting" in describe([], [], {}, {}, {})
 
@@ -386,6 +425,7 @@ async def test_needs_over_http(api):
             "util_pct": 0,
             "sharers": 0,
             "taken_whole": False,
+            "others": 0,
         }
     ]
     assert device["spare_gpus"] == 0

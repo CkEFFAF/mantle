@@ -99,6 +99,8 @@ def sample(
             "mem_mb": int(float(row[2] or 0)) if row[2].replace(".", "").isdigit() else 0
         }
         process["os_user"] = owner if (show_users or owner == me) and owner else "other"
+        if show_users and owner != me:
+            process["other"] = True  # The name alone does not tell whose machine account this is.
         if mine and row[1].isdigit() and int(row[1]) in mine:
             process["run_id"] = mine[int(row[1])]
         gpus[row[0]]["processes"].append(process)

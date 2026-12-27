@@ -90,14 +90,14 @@ try {
   await page.evaluate(() => {
     const d = fixture.data
     Object.assign(d, { backfill:false, held:false, allowed_devices:['gpu-box'], devices:[
-      {device_id:'gpu-box',online:true,gpus:2,free:0,spare_gpus:1},{device_id:'x-far-away',online:false,gpus:2,free:0}] })
+      {device_id:'gpu-box',online:true,gpus:2,free:0,spare_gpus:1,others:1},{device_id:'x-far-away',online:false,gpus:2,free:0}] })
     d.queued.forEach((row,i) => { row.waiting = ['no_card','offline','behind'][i] })
     d.recent = [{...d.recent[0], outcome:'failed', exit_code:1}, {...d.recent[0], id:'gone', outcome:'lost'}]
   })
   await load()
   await panel.locator('.qdev').getByText('<b>SSG</b>').waitFor()
   const said = await panel.innerText()
-  for (const words of [/2 张都在用/, /没在接活/, /等 2 张空卡/, /设备没在接活/, /等前面的/, /失败（退出码 1）/, /进程不在了/]) assert.match(said, words)
+  for (const words of [/2 张都在用 · 1 张有别人/, /没在接活/, /等 2 张空卡/, /设备没在接活/, /等前面的/, /失败（退出码 1）/, /进程不在了/]) assert.match(said, words)
   await action('cancel').nth(1).click()
   assert.match(await page.evaluate(() => fixture.asked), /idea \/ a/)
   await action('again').last().click()

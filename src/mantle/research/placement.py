@@ -3,7 +3,8 @@
 The rule for ``auto``, the default: a card to itself when one is empty; otherwise part of a card, when
 its GPU memory fits beside what is there. An item whose need nobody stated waits for an empty card.
 ``exclusive`` never shares, ``cpu`` takes no card. A device may keep cards spare for other people:
-the queue never takes more than the rest, however many are empty. Any of them may state CPU threads and memory. Placement compares these with what the device has left:
+the queue never takes more than the rest, however many are empty. A card another person works on
+comes last, and is shared only when their program keeps room to grow. Any of them may state CPU threads and memory. Placement compares these with what the device has left:
 what it measured, and what items that have only just started have been promised but not used yet.
 """
 
@@ -27,6 +28,10 @@ from mantle.substrate.research_queue_protocol import (
 IDLE_SAMPLES = 2
 HEAVY_MB = 1024
 """A process with at least this much GPU memory counts as one that uses the card."""
+OTHERS_MB = 256
+"""From here on a process of another person says that they work on the card."""
+OTHERS_GROW_GB = 4.0
+"""Left free beside another person's programs, or half of what they use now when that is more."""
 GPU_MARGIN_GB = 1.0
 RAM_MARGIN_GB = 2.0
 SETTLE = timedelta(minutes=5)
@@ -62,6 +67,8 @@ class Seat:
     """An item has it to itself."""
     ours: bool = False
     """The queue has something on it."""
+    others: int = 0
+    """Processes of other people."""
 
     def open(self, limit: int) -> bool:
         most = limit if self.limit is None else min(limit, self.limit)
@@ -83,12 +90,14 @@ class Room:
         """Those of ``cards``, in order, that can be used with the spare ones left alone.
 
         Cards the queue is on already come out of its share first. When it is on too many, because
-        the rule is new, the ones with the fewest runs are left to empty.
+        the rule is new, those other people are on, then those with the fewest runs, are left to empty.
         """
         if not self.spare:
             return list(cards)
         most = max(0, len(self.seats) - self.spare)
-        ours = sorted((s for s in self.seats if s.ours), key=lambda s: (-s.sharers, s.index))
+        ours = sorted(
+            (s for s in self.seats if s.ours), key=lambda s: (s.others > 0, -s.sharers, s.index)
+        )
         mine = {s.index for s in ours[:most]}
         more, usable = most - len(mine), []
         for card in cards:
@@ -122,6 +131,17 @@ def _heavy(card: GpuStatus) -> int:
     return sum(isinstance(m, int | float) and m >= HEAVY_MB for m in sizes)
 
 
+def _others(card: GpuStatus) -> list[float]:
+    """GB of each process that belongs to another person on the machine."""
+    sizes = []
+    for process in card.processes:
+        memory = process.get("mem_mb")
+        theirs = process.get("other") is True or process.get("os_user") == "other"
+        if theirs and isinstance(memory, int | float) and memory >= OTHERS_MB:
+            sizes.append(memory / 1024)
+    return sizes
+
+
 def room(
     cards: Iterable[GpuStatus],
     active: Iterable[QueueItem],
@@ -137,18 +157,23 @@ def room(
         here = [i for i in active if card.gpu_index in assigned(i)]
         promised = sum(card_need(i) for i in here)
         rising = sum(card_need(i) for i in here if i.id in young)
-        total = card.mem_total_mb / 1024
+        total, others = card.mem_total_mb / 1024, _others(card)
+        grow = max(OTHERS_GROW_GB, sum(others) / 2) if others else 0.0
         limits = [per_card(i) for i in here if not alone(i)]
         seats.append(
             Seat(
                 card.gpu_index,
                 total,
-                total - max(card.mem_used_mb / 1024 + rising, promised) - GPU_MARGIN_GB,
+                total
+                - max(card.mem_used_mb / 1024 + rising, promised + sum(others))
+                - GPU_MARGIN_GB
+                - grow,
                 # A process Mantle did not start takes a place too.
                 max(len(here), _heavy(card)),
                 min(limits, default=None),
                 any(alone(i) for i in here),
                 bool(here),
+                len(others),
             )
         )
     cpus = ram = None
@@ -197,10 +222,13 @@ def fits(
     count, least = item.resources.get("gpus", 1), max(needs(item, "min_mem_gb"), card_need(item))
     if not isinstance(count, int):
         return None
+    busy = {s.index for s in left.seats if s.others}
     usable = left.within(
         g.gpu_index
         for g in free
-        if g.mem_total_mb >= least * 1024 and (alone(item) or g.gpu_index not in kept)
+        if g.mem_total_mb >= least * 1024
+        and g.gpu_index not in busy
+        and (alone(item) or g.gpu_index not in kept)
     )
     if len(usable) < count and mode_of(item) == "auto" and not alone(item):
         seats = [
@@ -211,7 +239,7 @@ def fits(
             and s.total_gb >= least
             and s.free_gb >= card_need(item)
         ]
-        seats.sort(key=lambda s: (s.sharers, -s.free_gb, s.index))
+        seats.sort(key=lambda s: (s.others > 0, s.sharers, -s.free_gb, s.index))
         usable = left.within(s.index for s in seats)
     if len(usable) < count:
         return None
