@@ -161,7 +161,7 @@ def merge_spec(*specs: dict[str, Any]) -> dict[str, Any]:
                 k = _item_key(item)
                 items = [i for i in items if _item_key(i) != k] + [item]
             out[key] = items
-        for key in ("primary", "eval_set"):
+        for key in ("primary", "eval_set", "score"):
             if spec.get(key) is not None:
                 out[key] = spec[key]
     if not out.get("primary") and out["metrics"]:

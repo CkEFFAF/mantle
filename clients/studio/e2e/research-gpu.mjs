@@ -201,6 +201,18 @@ try {
   assert.equal(await page.locator('.gtab[data-pid="gpu"]').count(),1)
   assert.equal(await own.count(),0)
   assert.equal(await select.inputValue(),other)
+  // Once the devices measured their cards, the small window shows load and memory of each card,
+  // also while the project's own feed is running: it must not turn into bare squares.
+  await page.route('**/v1/devices/pulse*',r=>r.fulfill({json:{items:[{id:id(90),name:'SSG3090',health:'online',pending:false,load_at:new Date().toISOString(),load_error:null,gpu_models:[],
+    load:{gpus:[{index:0,name:'NVIDIA GeForce RTX 3090',util_pct:0,mem_used_mb:300,mem_total_mb:24576},{index:1,name:'NVIDIA GeForce RTX 3090',util_pct:87,mem_used_mb:12288,mem_total_mb:24576}]}}]}}))
+  await tab('exprec').click()
+  await pin.click()
+  await own.locator('[data-resource-refresh]').click()
+  await own.locator('.rwin').nth(1).waitFor()
+  assert.match(await own.innerText(),/SSG3090[\s\S]*空闲 1\/2[\s\S]*GPU 1[\s\S]*87%[\s\S]*显存 12 \/ 24 GB/)
+  assert.equal(await own.locator('.gpus').count(),0)
+  assert.equal(await pin.innerText(),'GPU 空闲 1/2')
+  if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS+'/gpu.png'})
   assert.deepEqual(errors,[])
   console.log('PASS GPU surfaces: device and queue filters, card states, privacy, expiry, demand polling and project isolation')
 } finally {

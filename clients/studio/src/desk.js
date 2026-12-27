@@ -82,12 +82,15 @@ export function mountDesk(host) {
   // Coding agents on the devices and what is left of their plans (agent-quota-view.js).
   let quotas = null;
   void import('/studio/agent-quota-view.js?v=__QUOTA_TAG__').then(m => { quotas = m.mountQuotas({ LIVE, S, API, esc, pinb, paint }); usage() }, () => {});
-  const gpuDevices = () => gpu.ready() ? [] : pulse.filter(d => d.load?.gpus?.length || d.gpu_models?.length);
+  // What the devices measured says more (load and memory of each card), so it is what is shown. The
+  // project's own feed starts and stops with the queue workers; it only stands in without readings.
+  const feedOnly = () => pulseAt > 0 && gpu.ready() && !pulse.some(d => d.load?.gpus?.length);
+  const gpuDevices = () => feedOnly() ? [] : pulse.filter(d => d.load?.gpus?.length || d.gpu_models?.length);
   function entries() {
     const s = current() || { ds: [], oc: [], more: [] };
     const all = [...(quotas?.entries() || []), ...s.oc.map(c => ['acc:' + c.id, c.label, 'OpenCode Go · 订阅额度', () => goCard(c)]), ...s.ds.map(c => ['acc:' + c.id, c.label, 'DeepSeek · 余额与时段', () => priceCard(c)]),
       ...(s.more || []).map(a => ['acc:' + a.id, a.label, (ADAPTER[a.adapter] || a.adapter) + ' · 本月用量', () => plainCard(a)]),
-      ...(gpu.ready() ? [['gpu', '项目 GPU', '当前科研项目', () => `<section class="rsc">${gpu.mini()}</section>`]] : gpuDevices().map(d => ['dev:' + d.id, d.name, gpuNames(d), () => gpuCard(d)]))]
+      ...(feedOnly() ? [['gpu', '项目 GPU', '当前科研项目', () => `<section class="rsc">${gpu.mini()}</section>`]] : gpuDevices().map(d => ['dev:' + d.id, d.name, gpuNames(d), () => gpuCard(d)]))]
       .map(([key, name, kind, draw]) => ({ key, name, kind, draw, gpu: !/^(acc|agent):/.test(key) }));
     const at = e => { const i = choice.order.indexOf(e.key); return i < 0 ? 1e3 : i };
     return all.map((e, i) => [e, i]).sort((a, b) => at(a[0]) - at(b[0]) || a[1] - b[1]).map(x => x[0]);
@@ -95,7 +98,7 @@ export function mountDesk(host) {
   const ADAPTER = { anthropic: 'Anthropic', openai: 'OpenAI', openai_compat: '兼容接口' };
   function cards(kind) {
     const s = current(), mine = entries().filter(e => e.gpu === (kind === 'gpu')), shown = mine.filter(e => !choice.off[e.key]);
-    if (kind === 'gpu') return shown.map(e => e.draw()).join('') || (mine.length ? '' : pulseAt && !pulseBusy ? `<p class="small muted rnone">${gpu.ready() ? '' : '没有带 GPU 的设备在线。'}</p>` : uiAuto('正在读取…', { compact: true }));
+    if (kind === 'gpu') return shown.map(e => e.draw()).join('') || (mine.length ? '' : pulseAt && !pulseBusy ? `<p class="small muted rnone">${feedOnly() ? '' : '没有带 GPU 的设备在线。'}</p>` : uiAuto('正在读取…', { compact: true }));
     if (s?.failed) return uiAuto('读取失败', { compact: true, icon: 'chart' });
     if (!s || s.loading && !s.read) return uiAuto('正在读取…', { compact: true });
     return shown.map(e => e.draw()).join('') || (mine.length ? '' : '<div class="row"><span class="small muted">暂无账户数据</span><button class="btn sm2" data-act="mOpen" data-s="models">接入账户</button></div>');
@@ -109,7 +112,7 @@ export function mountDesk(host) {
   // GPU: the project's own feed knows who uses a card; without one, what the devices measured last.
   const busy = g => (g.util_pct ?? 0) >= 10 || (g.mem_used_mb ?? 0) > 1500;
   const cells = () => pulse.filter(d => !choice.off['dev:' + d.id]).flatMap(d => d.load?.gpus || []);
-  const gpuSummary = () => { const all = gpu.ready() ? [] : cells(); return all.length ? `GPU 空闲 ${all.filter(g => !busy(g)).length}/${all.length}` : gpu.summary() };
+  const gpuSummary = () => { const all = feedOnly() ? [] : cells(); return all.length ? `GPU 空闲 ${all.filter(g => !busy(g)).length}/${all.length}` : gpu.summary() };
   const gpuNames = d => { const names = d.load?.gpus?.map(g => g.name).filter(Boolean) || [], list = names.length ? names : d.gpu_models || []; return [...new Set(list)].map(n => { const k = list.filter(x => x === n).length; return n.replace(/^NVIDIA (GeForce )?/, '') + (k > 1 ? ' ×' + k : '') }).join('、') };
   const gib = mb => (mb / 1024).toFixed(mb < 10240 ? 1 : 0);
   const clockOf = at => new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
@@ -142,7 +145,7 @@ export function mountDesk(host) {
 
   // A pin without anything to say stays away from the bar; one that had readings stays and says when they stop.
   let gpuSeen = false;
-  const filled = k => k === 'ag' ? quotas?.entries().length : k === 'gpu' ? gpuSeen ||= !!(gpu.ready() || cells().length) : current()?.[k]?.length;
+  const filled = k => k === 'ag' ? quotas?.entries().length : k === 'gpu' ? gpuSeen ||= !!(feedOnly() || cells().length) : current()?.[k]?.length;
   function pin(key) {
     const s = current();
     let label, content;
@@ -236,7 +239,7 @@ export function mountDesk(host) {
     oc: { title: () => 'OpenCode Go 额度', tools: tools('oc'), body: () => accounts('oc') },
     ds: { title: () => 'DeepSeek', tools: tools('ds'), body: () => accounts('ds') },
     gpu: { title: () => 'GPU', tools: tools('gpu'),
-      body: () => `<div data-resource-gpu>${cards('gpu')}</div>${gpu.ready() ? '' : '<button type="button" class="link small" data-gpu-open style="align-self:flex-start">在面板里看详情</button>'}`, ready() { gpu.bind(); void readPulse() } },
+      body: () => `<div data-resource-gpu>${cards('gpu')}</div>${feedOnly() ? '' : '<button type="button" class="link small" data-gpu-open style="align-self:flex-start">在面板里看详情</button>'}`, ready() { gpu.bind(); void readPulse() } },
     pending: { title: () => '待处理', body: () => LIVE.pendHtml(S.pending) || uiState('empty', '没有要处理的事', { icon: 'check2', art: 'list', hint: 'Bot 要花钱、改数据或停实验之前，会先在这里问你。' }) },
     tasks: { title: () => '任务', body: () => LIVE.taskItems() || uiState('empty', '没有进行中的任务', { icon: 'clock', art: 'time' }) },
     ask: quick.view,

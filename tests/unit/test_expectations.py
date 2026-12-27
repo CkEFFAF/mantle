@@ -17,7 +17,7 @@ from test_research_services import ME, SCOPE, Lab
 
 from mantle.gateway.research_reading import story_text
 from mantle.research.expectations import judge, verdict
-from mantle.research.records import grade
+from mantle.research.records import grade, merge_spec
 from mantle.research.story import CORE, Story, code_diff, wanted_of
 from mantle.runtime.experiment_record import Code, plan_of
 from mantle.runtime.tools import ToolError
@@ -90,6 +90,22 @@ def test_what_may_be_written() -> None:
     for spec in ({"tier": "x"}, {"min": "40"}):
         with pytest.raises(InvalidExpRecord):
             check_spec({"metrics": [{"key": TAIL, **spec}]})
+
+
+def test_how_a_variant_is_scored_on_the_whole() -> None:
+    gate = {"key": TAIL, "min": 40, "label": "tail@1", "add": 8.33, "why": "一个样本"}
+    good: dict[str, Any] = {"order": ["zero-shot", "SGcls"], "mean": 2, "gate": gate}
+    check_spec({"score": good})
+    check_spec({"score": {"order": ["obj"]}})
+    assert merge_spec({"score": good}, {"primary": "x"})["score"] == good
+    for bad in ([], {}, {**good, "more": 1}, {**good, "order": []}, {**good, "order": ["a", "A"]},
+                {**good, "order": [1]}, {**good, "mean": 0}, {**good, "mean": True},
+                {**good, "mean": float("nan")}, {**good, "gate": {"key": TAIL}},
+                {**good, "gate": {**gate, "min": "40"}}, {**good, "gate": {**gate, "x": 1}},
+                {**good, "gate": {**gate, "add": -1}}, {**good, "gate": {**gate, "add": True}},
+                {**good, "gate": {**gate, "add": float("nan")}}, {**good, "gate": {**gate, "why": 1}}):  # fmt: skip
+        with pytest.raises(InvalidExpRecord):
+            check_spec({"score": bad})
 
 
 def test_the_bounds_of_the_project_hold_for_every_variant() -> None:

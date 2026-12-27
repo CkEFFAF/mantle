@@ -90,15 +90,20 @@ function boardLab(ctx, charts) {
     try { specs.set(scope, await API.get('/v1/research/record-template?scope=' + encodeURIComponent(scope))) } catch { specs.delete(scope) }
     paint();
   }
-  async function setMain(key) {
+  // 改项目设置里的几项，别的原样留着。
+  async function saveSpec(change, done) {
     const scope = ctx.scope(), now = specs.get(scope);
-    if (!now) return toast('还没有读到项目设置，请稍后再试');
-    const spec = { ...now.spec, primary: key };
-    if (!(spec.metrics || []).some(m => m.key === key)) spec.metrics = [{ key, goal: worse(key) ? 'min' : 'max' }, ...spec.metrics || []].slice(0, 20);
-    try { specs.set(scope, await API.req('PUT', '/v1/research/record-template?scope=' + encodeURIComponent(scope), { spec, ...(now.version ? { version: now.version } : { create_only: true }) })); toast('已设为主指标，过拟合也按它判断') }
-    catch (e) { specs.delete(scope); void loadSpec(); toast(e.status === 409 ? '项目设置刚刚变过，请再选一次' : '没有保存成功，请重试') }
+    if (!now) { toast('还没有读到项目设置，请稍后再试'); return false }
+    let ok = false;
+    try { specs.set(scope, await API.req('PUT', '/v1/research/record-template?scope=' + encodeURIComponent(scope), { spec: change({ ...now.spec }), ...(now.version ? { version: now.version } : { create_only: true }) })); ok = true; toast(done) }
+    catch (e) { specs.delete(scope); void loadSpec(); toast(e.status === 409 ? '项目设置刚刚变过，请再试一次' : '没有保存成功，请重试') }
     paint();
+    return ok;
   }
+  const setMain = key => saveSpec(spec => {
+    if (!(spec.metrics || []).some(m => m.key === key)) spec.metrics = [{ key, goal: worse(key) ? 'min' : 'max' }, ...spec.metrics || []].slice(0, 20);
+    return { ...spec, primary: key };
+  }, '已设为主指标，过拟合也按它判断');
   // 训练损失这类不参与定比例，否则别的条都看不见。
   const widest = rows => Math.max(...(rows.filter(r => !isTrain(r.k)).length ? rows.filter(r => !isTrain(r.k)) : rows).map(r => r.force ?? 0), 1e-9);
   const best = (points, k) => points.length ? points.reduce((a, b) => (worse(k) ? b[1] < a[1] : b[1] > a[1]) ? b : a) : null;
@@ -196,7 +201,7 @@ function boardLab(ctx, charts) {
     return `<div class="labtop"><div class="labchips" role="group" aria-label="参与对比的运行和基线">${chips}</div>
       <div class="labbar"><input class="field" type="search" data-lab-q placeholder="筛选指标" aria-label="筛选指标" value="${esc(s.q)}"><span class="small muted">${groups(keys, main).reduce((n, g) => n + g[1].length, 0)} 项指标</span>
       <label class="labmain">主指标<select class="field" data-lab-main aria-label="主指标">${groups([...new Set(on.flatMap(keysOf))].filter(k => !isTrain(k)), main).flatMap(g => g[1]).map(k => `<option value="${esc(k)}" ${k === main ? 'selected' : ''}>${esc(nice(k))}</option>`).join('')}</select></label>
-      <button type="button" class="btn sm2" data-lab-early aria-pressed="${!!s.early}" title="前四分之一轮次变化很大，会把后段压平">${s.early ? '放大后段' : '从头看'}</button><button type="button" class="btn sm2" data-lab-big aria-pressed="${s.big}">${ic('grid', 14)}${s.big ? '一屏看完' : '逐张大图'}</button><button type="button" class="btn sm2" data-lab-png ${plots ? '' : 'disabled'}>${ic('download', 14)}导出图片</button></div></div>
+      <button type="button" class="btn sm2" data-lab-open="rank">指标优先级</button><button type="button" class="btn sm2" data-lab-early aria-pressed="${!!s.early}" title="前四分之一轮次变化很大，会把后段压平">${s.early ? '放大后段' : '从头看'}</button><button type="button" class="btn sm2" data-lab-big aria-pressed="${s.big}">${ic('grid', 14)}${s.big ? '一屏看完' : '逐张大图'}</button><button type="button" class="btn sm2" data-lab-png ${plots ? '' : 'disabled'}>${ic('download', 14)}导出图片</button></div></div>
       ${busy && !plots ? uiState('loading', '正在读取全部指标…', { lines: 5 }) : plots || uiState('empty', s.q ? '没有符合的指标' : '选中的运行还没有指标', { icon: 'chart', compact: true })}`;
   }
 
@@ -434,7 +439,7 @@ function boardLab(ctx, charts) {
   function paint() {
     if (queued) return;
     queued = true;
-    queueMicrotask(() => { queued = false; for (const [host, s] of hosts) if (host.isConnected) draw(host, s); else hosts.delete(host); for (const el of document.querySelectorAll('[data-run-page]')) page(el); glance() });
+    queueMicrotask(() => { queued = false; if (document.querySelector('[data-lab-gain],.rankwin')) weigh(sources()); ranking?.(); for (const [host, s] of hosts) if (host.isConnected) draw(host, s); else hosts.delete(host); for (const el of document.querySelectorAll('[data-run-page]')) page(el); glance() });
   }
   const size = new ResizeObserver(rows => { for (const r of rows) { const s = hosts.get(r.target); if (s && r.contentRect.width && Math.abs(r.contentRect.width - s.room) > 20) { s.room = r.contentRect.width; draw(r.target, s) } } });
   function bind(host, s) {
@@ -484,6 +489,7 @@ function boardLab(ctx, charts) {
 
   // 自己的窗口：从基线、实验档案和队列打开。
   function open({ mode = 'all', a, b, on, title, at = 'best' } = {}) {
+    if (mode === 'rank') return rank();
     const id = 'lab' + ++serial, box = Object.assign(document.createElement('section'), { className: 'bdwin labwin', id, tabIndex: -1 });
     const [atA, atB = atA] = String(at).split(',');
     const s = { mode, q: '', big: false, a: a && { key: a, at: atA }, b: b && { key: b, at: atB }, on: on && new Set(on), picked: !!on };
@@ -574,7 +580,7 @@ function boardLab(ctx, charts) {
     const part = { probe: probes, core: coreCode, said }[s.view];
     const tops = same ? [top1(r, c.main), top1(up, c.main)] : [], lane = (name, src) => `<div class="rplane" style="--c:var(--s${name === 'a' ? 1 : 2})"><b title="${esc(src.label)}">${esc(src.slug)}</b>${slid(s, name, src, c)}</div>`;
     const epochs2 = waiting || !same ? '' : `<div class="rplanes">${lane('a', r)}${lane('b', up)}<div class="wrap">${tie()}${live('go-ep', goButton('ep', 'shared', '同轮平均', !s.ep) + goButton('ep', tops.join(), '各自最佳', !!s.ep && s.ep.a === tops[0] && s.ep.b === tops[1]) + (s.ep && s.ep.a !== s.ep.b ? '<small class="muted">两边不是同一轮</small>' : ''))}</div></div>`;
-    const g = gains.get(r.variant_id), better = g && g.a.key === r.key ? `<div class="rpgain"><b>综合提升</b><span>比 ${esc(g.b.slug)}：${esc(nice(g.lead.k))} ${step(g.lead)}，${g.up} 项变好、${g.down} 项变差</span><small>${esc(g.at)} · 单次运行，还不能算成立</small><button type="button" class="btn sm2" data-lab-open="pair" data-at="shared" data-a="${esc(g.a.key)}" data-b="${esc(g.b.key)}">逐项对比</button></div>` : '';
+    const g = gains.get(r.variant_id), better = g && g.a.key === r.key ? verdictBox(g) : '';
     return `${tabs}<div class="rpfacts">${facts}</div>${better}${trend}${expected(told)}${epochs2}${waiting || !same ? chart : `<div data-lab-live="duo" class="rpduo${wide ? ' two' : ''}"><div>${overview(r, up, c)}</div><div>${chart}</div></div>`}<div class="wrap">${open}${parts.map(([k, name]) => `<button type="button" class="btn sm2" data-lab-view="${s.view === k ? 'map' : k}" aria-expanded="${s.view === k}">${name}</button>`).join('')}</div>${part && told ? part(told) : ''}${s.view === 'setup' ? (snap.note ? `<p class="rpwhy">${esc(snap.note)}</p>` : '') + (ctx.place(snap) ? `<p class="small muted">${esc(ctx.place(snap))}</p>` : '') + setup(r, up) : ''}`;
   }
   // 预期写在开跑之前，对照由服务端算（0025）；这里只排版。
@@ -636,13 +642,34 @@ function boardLab(ctx, charts) {
     const s = pages.get(vid); s.html = '';
     host.replaceChildren(); bind(host, s);
   }
-  // 综合提升（0024 §3.2）：和对照比，主指标的变化超出平时波动，而且变好的项数是变差的一倍半以上。
+  // 综合分（0024 §3.2）：项目里排好的几类指标，越靠前占得越多；一类里平均类的指标多算几倍。
+  // 每项按九级折成 -100 到 100，再加权平均。门槛那一项没有超过要求时不算分。
+  const GREEN = 10, isMean = k => /(^|[\s/])(mean\b|m(?=R|AP|IoU|F1|Acc))/i.test(nice(k)), inKind = (k, kind) => kindOf(k).toLowerCase() === kind.toLowerCase() && !/(^|[\s/])(non|all)-/i.test(nice(k));
+  function rate(c, conf) {
+    let sum = 0, full = 0;
+    const parts = conf.order.map((kind, i) => {
+      const rows = c.test.filter(r => r.lv !== null && inKind(r.k, kind)), of = rows.map(r => isMean(r.k) ? conf.mean || 1 : 1), all = of.reduce((n, w) => n + w, 0);
+      if (!all) return { kind, n: 0 };
+      const value = rows.reduce((n, r, at) => n + r.lv * 25 * of[at], 0) / all, weight = conf.order.length - i;
+      sum += value * weight; full += weight;
+      return { kind, n: rows.length, value, weight };
+    });
+    for (const p of parts) p.share = p.n ? p.weight / full : 0;
+    const g = conf.gate, x = g ? c.rows.find(r => plain(r.k) === plain(g.key))?.x : null;
+    return { score: full ? Math.round(sum / full) : null, parts, gate: g && { ...g, name: g.label || nice(g.key), x, with: x + (g.add || 0), open: Number.isFinite(x) && x + (g.add || 0) > g.min } };
+  }
+  const judge = q => q.gate && !q.gate.open ? 'gate' : q.score === null ? 'none' : q.score >= GREEN ? 'up' : 'flat';
+  const points = n => (n > 0 ? '+' : '') + n;
+  const short = g => Number.isFinite(g.x) ? `${g.name} ${fine(g.x)}${g.add ? `，补 ${fine(g.add)} 仍` : '，'}未过 ${fine(g.min)}` : `没有 ${g.name}`;
+  // 靠补的分过线时要写出来，不让人以为它自己就过了。
+  const helped = g => g?.open && g.x <= g.min ? `${g.name} ${fine(g.x)}，补 ${fine(g.add)} 后过 ${fine(g.min)}${g.why ? `（${g.why}）` : ''}` : '';
+  // 没有排过优先级时：主指标的变化超出平时波动，而且变好的项数是变差的一倍半以上。
   // 对照是这条变体最上面的那一版；自己就是起头的，和项目里派生最多的起头变体比。
-  const gains = new Map();
+  const gains = new Map(), pairs = new Map();
   let weighed = null, ruled = null;
   function weigh(all) {
     const vs = ctx.variants?.();
-    if (!vs?.size) return gains.clear();
+    if (!vs?.size) { pairs.clear(); return gains.clear() }
     if (weighed !== vs) { weighed = vs; void ctx.loadRuns() }
     const of = new Map(), held = new Map(), under = new Map();
     for (const r of all.values()) if (r.kind === 'run') { if (!of.has(r.variant_id)) of.set(r.variant_id, []); of.get(r.variant_id).push(r) }
@@ -663,29 +690,104 @@ function boardLab(ctx, charts) {
     const above = v => { const up = []; for (let p = vs.get(v.parent_id); p && !up.includes(p); p = vs.get(p.parent_id)) up.push(p); return up };
     for (const v of vs.values()) { const top = above(v).at(-1); if (top) under.set(top.id, (under.get(top.id) || 0) + 1) }
     const control = [...under].filter(([id]) => has(id)).sort((a, b) => b[1] - a[1])[0]?.[0];
-    gains.clear();
+    const conf = specs.get(ctx.scope()).spec?.score;
+    gains.clear(); pairs.clear();
     for (const v of vs.values()) {
       if (!has(v.id)) continue;
       const base = above(v).findLast(p => has(p.id))?.id || control;
       if (!base || base === v.id) continue;
       const a = held.get(v.id), b = held.get(base), c = versus({ a: { key: a.key, at: 'shared' }, b: { key: b.key, at: 'shared' } }, all);
       const up = c.test.filter(r => r.lv > 0).length, down = c.test.filter(r => r.lv < 0).length, lead = c.rows.find(r => r.k === c.main);
-      if (Array.isArray(c.sa) && lead?.lv > 0 && up > down * 1.5) gains.set(v.id, { a, b, up, down, lead, at: when(a, c.sa) });
+      if (!Array.isArray(c.sa) || !lead) continue;
+      pairs.set(v.id, { slug: v.slug, c });
+      const g = { a, b, up, down, lead, at: when(a, c.sa) };
+      if (conf) { const q = rate(c, conf), state = judge(q); if (state !== 'none') gains.set(v.id, { ...g, ...q, state }) }
+      else if (lead.lv > 0 && up > down * 1.5) gains.set(v.id, { ...g, state: 'up' });
     }
   }
-  const gainTitle = g => `比 ${g.b.slug}：${nice(g.lead.k)} ${fine(g.lead.y)} → ${fine(g.lead.x)}，${why(g.lead)}；${g.up} 项变好、${g.down} 项变差。${g.at}。单次运行的结果，还不能算成立`;
+  const gainTitle = g => `${g.parts ? `${g.state === 'gate' ? short(g.gate) + '，不算分' : '综合分 ' + points(g.score) + (helped(g.gate) && '，' + helped(g.gate))}。各类：${g.parts.filter(p => p.n).map(p => p.kind + ' ' + points(Math.round(p.value))).join('、')}。` : ''}比 ${g.b.slug}：${nice(g.lead.k)} ${fine(g.lead.y)} → ${fine(g.lead.x)}，${why(g.lead)}；${g.up} 项变好、${g.down} 项变差。${g.at}。单次运行的结果，还不能算成立`;
   // 'i:' 开头的是想法：写它下面有几个。
   function gain(key) {
     const g = gains.get(key);
-    if (g) return `<span class="labgain" title="${esc(gainTitle(g))}">综合提升 <b class="num">${arrow(g.lead.d)}${gap(g.lead)}</b></span>`;
-    const n = key.startsWith('i:') ? [...gains.keys()].filter(id => ctx.variants()?.get(id)?.idea_id === key.slice(2)).length : 0;
+    if (g?.state === 'up') return `<span class="labgain" title="${esc(gainTitle(g))}">综合提升 <b class="num">${g.parts ? points(g.score) + ' 分' : arrow(g.lead.d) + gap(g.lead)}</b></span>`;
+    if (g) return `<span class="labquiet" title="${esc(gainTitle(g))}">${g.state === 'gate' ? esc(short(g.gate)) : '综合 ' + points(g.score) + ' 分'}</span>`;
+    const n = key.startsWith('i:') ? [...gains].filter(([, x]) => x.state === 'up').map(x => x[0]).filter(id => ctx.variants()?.get(id)?.idea_id === key.slice(2)).length : 0;
     return n ? `<span class="labgain">${n} 个综合提升</span>` : '';
+  }
+  const chips = q => q.parts.filter(p => p.n).map(p => { const n = Math.max(-4, Math.min(4, Math.round(p.value / 25))); return `<span class="lvc ${lvClass(n)}" title="${p.n} 项，占 ${Math.round(p.share * 100)}%">${esc(p.kind)} ${points(Math.round(p.value))}</span>` }).join('');
+  function verdictBox(g) {
+    const name = g.state === 'up' ? '综合提升' : g.state === 'gate' ? '还没开始算分' : '综合没有明显提升';
+    const say = !g.parts ? '' : g.state === 'gate' ? `<span>${esc(short(g.gate))}；过线后按现在的数是 ${points(g.score ?? 0)} 分</span>` : `<b class="num">${points(g.score)} 分</b>`;
+    return `<div class="rpgain${g.state === 'up' ? '' : ' quiet'}"><b>${name}</b>${say}<span>比 ${esc(g.b.slug)}：${esc(nice(g.lead.k))} ${step(g.lead)}，${g.up} 项变好、${g.down} 项变差</span>${helped(g.gate) ? `<small>${esc(helped(g.gate))}</small>` : ''}${g.parts ? `<div class="rpparts">${chips(g)}</div>` : ''}<small>${esc(g.at)} · 单次运行，还不能算成立</small><span class="rpgo"><button type="button" class="btn sm2" data-lab-open="rank">指标优先级</button><button type="button" class="btn sm2" data-lab-open="pair" data-at="shared" data-a="${esc(g.a.key)}" data-b="${esc(g.b.key)}">逐项对比</button></span></div>`;
+  }
+
+  // 指标优先级：拖动或用箭头排，右边马上看到各变体按这个顺序得几分，保存后才生效。
+  let ranking = null;
+  function rank() {
+    document.querySelector('.rankwin')?.remove();
+    const box = Object.assign(document.createElement('section'), { className: 'bdwin rankwin', tabIndex: -1 }), scope = ctx.scope();
+    let conf = null, saving = false, dragged = null;
+    box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', '指标优先级');
+    box.innerHTML = `<header tabindex="0" title="按住拖动">${ic('chart', 16)}<b>指标优先级</b><span class="bdgap"></span><button type="button" class="iconbtn" data-rank-close aria-label="关闭">${ic('x', 16)}</button></header><div class="rankbody scroll"></div>`;
+    document.body.append(box); box.style.zIndex = ++top;
+    const put = movable(box, 'header', () => {}), body = box.querySelector('.rankbody');
+    const close = () => { ranking = null; box.remove() };
+    const known = () => [...new Set([...pairs.values()].flatMap(p => p.c.test.map(r => r.k)))];
+    const preview = () => { const rows = [...pairs.values()].map(p => ({ slug: p.slug, q: rate(p.c, conf) })).sort((a, b) => (judge(a.q) === 'gate') - (judge(b.q) === 'gate') || (b.q.score ?? -999) - (a.q.score ?? -999)); return rows.map(({ slug, q }) => { const state = judge(q); return `<li class="${state}"><code>${esc(slug)}</code><b class="num">${state === 'gate' ? '不算分' : q.score === null ? '—' : points(q.score) + ' 分'}</b><small class="muted">${state === 'gate' ? `${esc(short(q.gate))}；过线后 ${points(q.score ?? 0)}` : [state === 'up' ? '标绿' : '', esc(helped(q.gate))].filter(Boolean).join(' · ')}</small></li>` }).join('') || '<li class="muted">还没有能和对照比的变体</li>' };
+    function show() {
+      if (ctx.scope() !== scope) return close();
+      const said = specs.get(scope);
+      if (!said) { body.innerHTML = uiState('loading', '正在读取项目设置…', { lines: 4 }); return }
+      const keys = known(), kinds = tree(keys, '').map(x => x[0]).filter(x => x !== '训练' && x !== '其他');
+      conf ??= said.spec?.score ? JSON.parse(JSON.stringify(said.spec.score)) : { order: kinds.slice(0, 20), mean: 2 };
+      const n = conf.order.length, whole = n * (n + 1) / 2, rest = kinds.filter(k => !conf.order.some(o => o.toLowerCase() === k.toLowerCase())), gate = conf.gate?.key || '';
+      const options = keys.some(k => plain(k) === plain(gate)) || !gate ? keys : [gate, ...keys];
+      const at = document.activeElement?.closest?.('.rankwin') && document.activeElement.dataset.rank;
+      body.innerHTML = `<div class="rankcols"><div><h4>排前面的占得多</h4><ol class="rankorder">${conf.order.map((k, i) => `<li draggable="true" data-i="${i}"><span class="rankgrip" aria-hidden="true">⠿</span><b>${esc(k)}</b><small class="muted num">${Math.round((n - i) / whole * 100)}%</small><button type="button" class="iconbtn sm" data-rank="up:${i}" aria-label="${esc(k)} 上移" ${i ? '' : 'disabled'}>${ic('chevU', 14)}</button><button type="button" class="iconbtn sm" data-rank="down:${i}" aria-label="${esc(k)} 下移" ${i < n - 1 ? '' : 'disabled'}>${ic('chevD', 14)}</button><button type="button" class="iconbtn sm" data-rank="drop:${i}" aria-label="${esc(k)} 不计分" title="不计分" ${n > 1 ? '' : 'disabled'}>${ic('x', 13)}</button></li>`).join('')}</ol>
+        ${rest.length ? `<p class="small muted">不计分，点一下加进来</p><div class="wrap">${rest.map(k => `<button type="button" class="btn sm2" data-rank="add:${esc(k)}">${ic('plus', 13)}${esc(k)}</button>`).join('')}</div>` : ''}
+        <label class="rankset">平均类指标算<select class="field" data-rank-mean>${[...new Set([1, 1.5, 2, 3, 4, conf.mean || 1])].sort((a, b) => a - b).map(x => `<option value="${x}" ${x === (conf.mean || 1) ? 'selected' : ''}>${x} 倍</option>`).join('')}</select></label>
+        <div class="rankset"><span>先要</span><select class="field" data-rank-gate aria-label="门槛指标"><option value="">不设门槛</option>${options.filter(k => !isTrain(k)).map(k => `<option value="${esc(k)}" ${plain(k) === plain(gate) ? 'selected' : ''}>${esc(nice(k))}</option>`).join('')}</select>${gate ? `<span>大于</span><input class="field num" type="number" step="any" data-rank-min aria-label="门槛" value="${conf.gate.min}">` : ''}</div>
+        ${gate ? `<div class="rankset"><span>过线时可补</span><input class="field num" type="number" min="0" step="any" data-rank-add aria-label="过线时可补多少分" value="${conf.gate.add || 0}"><span>分</span><small class="muted">${esc(conf.gate.why || '样本太少的类别命不命中会差这么多')}</small></div>` : ''}
+      </div><div><h4>按这个顺序的综合分</h4><ol class="rankscore" data-rank-preview>${preview()}</ol><p class="small muted">和对照比，用两边同轮的平均。每项按它平时的波动分级，折成 -100 到 100 分，再按左边的占比平均；${GREEN} 分以上标绿。</p></div></div>
+      <footer><button type="button" class="btn sm2" data-rank-close>取消</button><button type="button" class="btn primary sm2" data-rank="save" ${saving ? 'disabled' : ''}>保存</button></footer>`;
+      if (at) (body.querySelector(`[data-rank="${CSS.escape(at)}"]:not(:disabled)`) || box).focus({ preventScroll: true });
+    }
+    ranking = () => { if (!box.isConnected || ctx.scope() !== scope) return close(); const list = body.querySelector('[data-rank-preview]'); if (!conf || !list) return show(); if (list.was !== pairs.size) { list.was = pairs.size; const busy = body.contains(document.activeElement) && document.activeElement.matches('input,select'); if (busy || dragged !== null) list.innerHTML = preview(); else { show(); body.querySelector('[data-rank-preview]').was = pairs.size } } };
+    const shift = (from, to) => { const [k] = conf.order.splice(from, 1); conf.order.splice(to, 0, k); show() };
+    box.addEventListener('click', e => {
+      if (e.target.closest('[data-rank-close]')) return close();
+      const said = e.target.closest('[data-rank]')?.dataset.rank;
+      if (!said) return;
+      const [what, ...rest] = said.split(':'), arg = rest.join(':'), i = Number(arg);
+      if (what === 'up') { shift(i, i - 1); body.querySelector(`[data-rank="up:${i - 1}"]:not(:disabled),[data-rank="down:${i - 1}"]`)?.focus() }
+      else if (what === 'down') { shift(i, i + 1); body.querySelector(`[data-rank="down:${i + 1}"]:not(:disabled),[data-rank="up:${i + 1}"]`)?.focus() }
+      else if (what === 'drop') { conf.order.splice(i, 1); show() }
+      else if (what === 'add') { if (conf.order.length < 20) conf.order.push(arg); show() }
+      else if (what === 'save' && !saving) { saving = true; show(); void saveSpec(spec => ({ ...spec, score: conf }), '已保存，综合分按新的优先级算').then(ok => { saving = false; if (ok) close(); else if (box.isConnected) show() }) }
+    });
+    box.addEventListener('change', e => {
+      if (e.target.matches('[data-rank-mean]')) conf.mean = Number(e.target.value);
+      else if (e.target.matches('[data-rank-gate]')) { const key = e.target.value; if (key) conf.gate = { key, min: 0 }; else delete conf.gate }
+      else if (e.target.matches('[data-rank-min]')) { if (e.target.value !== '' && Number.isFinite(+e.target.value)) conf.gate.min = +e.target.value }
+      else if (e.target.matches('[data-rank-add]')) { const n = +e.target.value; if (Number.isFinite(n) && n >= 0) conf.gate.add = n }
+      else return;
+      show();
+    });
+    box.addEventListener('dragstart', e => { const li = e.target.closest?.('.rankorder li'); if (li) { dragged = Number(li.dataset.i); li.classList.add('held'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', '') } });
+    box.addEventListener('dragover', e => { const li = e.target.closest('.rankorder li'); if (dragged === null || !li) return; e.preventDefault(); for (const x of body.querySelectorAll('.rankorder li')) x.classList.toggle('over', x === li && Number(li.dataset.i) !== dragged) });
+    box.addEventListener('drop', e => { const li = e.target.closest('.rankorder li'); if (dragged === null || !li) return; e.preventDefault(); const from = dragged; dragged = null; shift(from, Number(li.dataset.i)) });
+    box.addEventListener('dragend', () => { dragged = null; for (const x of body.querySelectorAll('.held,.over')) x.classList.remove('held', 'over') });
+    box.addEventListener('pointerdown', () => { box.style.zIndex = ++top });
+    box.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); close() } });
+    show();
+    if (innerWidth > 760) put((innerWidth - box.offsetWidth) / 2, Math.max(16, (innerHeight - box.offsetHeight) / 3));
+    box.focus({ preventScroll: true });
+    void loadSpec(); void ctx.loadRuns(); paint();
   }
   // 变体列表里的每一行：主指标最佳值、比上一版涨跌、走势。
   function glance() {
-    const all = sources(), marks = document.querySelectorAll('[data-lab-gain]');
-    if (marks.length) weigh(all);
-    for (const el of marks) { const html = gain(el.dataset.labGain); if (el.shown !== html && (el.shown !== undefined || el.innerHTML || html)) el.innerHTML = el.shown = html }
+    const all = sources();
+    for (const el of document.querySelectorAll('[data-lab-gain]')) { const html = gain(el.dataset.labGain); if (el.shown !== html && (el.shown !== undefined || el.innerHTML || html)) el.innerHTML = el.shown = html }
     for (const el of document.querySelectorAll('[data-lab-best]')) {
       const r = newest(ofVariant(el.dataset.labBest));
       if (!r) continue;

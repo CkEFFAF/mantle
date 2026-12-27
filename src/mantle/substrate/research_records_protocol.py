@@ -22,7 +22,7 @@ from .research_protocol import InvalidResearch, check_scope
 TIERS = ("main", "target", "locate", "guard")
 type Subject = Literal["project", "idea", "variant"]
 SPEC_KEYS = frozenset(
-    {"metrics", "primary", "baselines", "figures", "params", "remove", "eval_set"}
+    {"metrics", "primary", "baselines", "figures", "params", "remove", "eval_set", "score"}
 )
 
 
@@ -111,6 +111,42 @@ def check_spec(spec: JsonObject) -> None:
         raise InvalidExpRecord("primary")
     if spec.get("eval_set", "val") not in ("val", "test"):
         raise InvalidExpRecord("eval_set")
+    if spec.get("score") is not None:
+        _score(spec["score"])
+
+
+def _score(said: Any) -> None:
+    """How a variant is scored on the whole (0024 §3.2): kinds of metrics, the weightiest first,
+    how often a mean counts, and the metric that must be above its bound before anything counts. ``add`` is what a
+    class with too few samples may be worth: it is granted at the gate, never in the score."""
+    if not isinstance(said, dict) or set(said) - {"order", "mean", "gate"}:
+        raise InvalidExpRecord("score")
+    order, mean, gate = said.get("order"), said.get("mean", 1), said.get("gate")
+    if (
+        not isinstance(order, list)
+        or not 0 < len(order) <= 20
+        or any(not isinstance(k, str) or not 0 < len(k) <= 80 for k in order)
+        or len({k.lower() for k in order}) != len(order)
+        or type(mean) not in (int, float)
+        or not 1 <= mean <= 10
+    ):
+        raise InvalidExpRecord("score")
+    if gate is not None:
+        if (
+            not isinstance(gate, dict)
+            or set(gate) - {"key", "min", "label", "add", "why"}
+            or not isinstance(gate.get("key"), str)
+            or not 0 < len(gate["key"]) <= 160
+            or "min" not in gate
+            or not isinstance(gate.get("label", ""), str)
+            or len(gate.get("label", "")) > 40
+            or type(gate.get("add", 0)) not in (int, float)
+            or not 0 <= gate.get("add", 0) <= 1e9
+            or not isinstance(gate.get("why", ""), str)
+            or len(gate.get("why", "")) > 200
+        ):
+            raise InvalidExpRecord("score")
+        _bounds(gate, "score")
 
 
 NOTE_LIMITS = {"rationale": 2000, "hypothesis": 1000, "analysis": 4000}

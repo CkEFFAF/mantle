@@ -330,6 +330,8 @@
 
 ### 4.6 GPU 采样（设备端）
 
+顶栏的 GPU 小窗始终按设备写每张卡的利用率和显存（设备自己的读数）；项目采样只在一台设备都没有读数时代替它，不随队列程序启停换样子（所有者 2026-12-27）。
+
 - 设备客户端每 10 秒执行 `nvidia-smi --query-gpu=index,name,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits` 与 `--query-compute-apps=gpu_uuid,pid,used_memory`，用 `/proc/<pid>` 取进程属主用户名。
 - 属于设备客户端自己派发的进程标注 `run_id`；其他用户进程：设备属主开启「显示其他用户名」时报告 OS 用户名，否则报告 `other`。不得上报命令行、环境变量、工作目录。
 - 仅在数值变化超过阈值（利用率 ±5%、显存 ±256 MB、进程集合变化）时上报，最少每 60 秒一次心跳。

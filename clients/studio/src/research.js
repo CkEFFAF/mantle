@@ -239,7 +239,7 @@ function researchTree() {
       <button class="xih" data-research-idea="${i.id}"><span class="sd ${researchState(i.status)}"></span><span class="xit"><b>${hlq(i.title,q)}</b><span class="small muted">${hlq(i.slug,q)} · ${i.variants.length} 个变体</span>${researchGain('i:'+i.id)}</span></button></div>`;
     if (open) html += `<div class="xvs">${vs.map(v => `<button class="xv${state.variant === v.id?' on':''}" style="padding-left:${v.parent_id?24:10}px" data-research-variant="${v.id}"><span class="sd ${researchState(v.status)}"></span><span class="xvn">${hlq(v.slug,q)}</span>${hlq(v.title,q)}${researchGain(v.id)}</button>`).join('')}</div>`;
   }
-  return html || '<p class="small muted" style="padding:12px">没有匹配的想法或变体</p>';
+  return html && `<button class="btn sm2" data-lab-open="rank">${ic('chart',14)}指标优先级</button>` + html || '<p class="small muted" style="padding:12px">没有匹配的想法或变体</p>';
 }
 function researchLineage(idea,selected) {
   const children = new Map(), visited = new Set();
