@@ -137,23 +137,24 @@ async function researchLoadArchive(state, paint = renderMain) {
   if (S.ws === 'research') paint();
   if (state.variant) void researchLoadRuns(state,state.variant);
 }
-async function researchLoadRuns(state,id) {
-  const old = state.old?.delete(id) && state.runs.get(id);
-  if (!state.variants.has(id) || state.runs.has(id) && !old) return;
-  if (!old) state.runs.set(id,null);
-  const revision = state.revision;
-  let rows;
+// One variant or a list of at most 50, in one request.
+async function researchLoadRuns(state,want) {
+  const ids = [want].flat().filter(id => state.variants.has(id) && (!state.runs.has(id) || state.old?.has(id)));
+  if (!ids.length) return;
+  const old = new Map(ids.map(id => [id,state.old?.delete(id) && state.runs.get(id)])), revision = state.revision;
+  for (const id of ids) if (!old.get(id)) state.runs.set(id,null);
+  let rows, bad;
   try {
-    rows = await API.get('/v1/research/runs?variant_id=' + encodeURIComponent(id));
-    if (!Array.isArray(rows) || rows.some(row => row.variant_id !== id || !researchId(row.experiment_id))) throw new Error('run');
-  } catch (error) { rows = old && passing(error) ? old : false }
+    rows = await API.get('/v1/research/runs?variant_id=' + ids.join('&variant_id='));
+    if (!Array.isArray(rows) || rows.some(row => !ids.includes(row.variant_id) || !researchId(row.experiment_id))) throw new Error('run');
+  } catch (error) { bad = error }
   if (state !== researchCurrent || revision !== state.revision) return;
-  state.runs.set(id,rows);
+  for (const id of ids) state.runs.set(id,!bad ? rows.filter(r => r.variant_id === id) : old.get(id) && passing(bad) ? old.get(id) : false);
   liveCodePaint();
   liveBaselinePaint();
   liveBoardPaint();
   boardView?.lab.paint();
-  if (state.variant === id) document.querySelectorAll('[data-live-runs]').forEach(el => researchPaintRuns(el,researchRuns(state,id)));
+  if (ids.includes(state.variant)) document.querySelectorAll('[data-live-runs]').forEach(el => researchPaintRuns(el,researchRuns(state,state.variant)));
 }
 // An open test review keeps its form.
 function researchPaintRuns(el,html) {

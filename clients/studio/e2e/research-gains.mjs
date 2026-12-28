@@ -36,7 +36,7 @@ let common = { score: null, version: null }
 let spec = { spec: { primary: 'val/mRecall_at_50_triplet' }, version: 1 }
 const job = { id: id(40), device_id: id(41), device: 'GPU 服务器', bot_id: bot, task_id: id(42), conversation_id: null, label: 'orient-cg 训练', command: 'python train.py', cwd: '/work', admin: false, status: 'running', exit_code: null, stopped_by: null,
   started_at: new Date(Date.now() - 36e5 * 5).toISOString(), due_at: null, ended_at: null, waking: false, report: null, epoch: 88, epochs: 100, variant_id: id(10), run_id: id(20), gpus: [1], gpu_name: 'RTX 3090', points: 0, analysing: false, trend: 'down', trend_metric: 'val/mRecall_at_50_triplet', best_step: 42, best_value: 66.93, after_best: 17 }
-const writes = []
+const writes = [], asked = [], listed = []
 const wobble = { level: 2, label: '较高' }
 const story = { variant_id: id(11), run_id: id(21), step: 40, version: 1, hypothesis: '接触能分开站立和靠近', analysis: '', decision: { do: 'retest', why: '只有一个种子' }, late: false, verdict: '部分符合预期', missing: ['analysis'],
   expect: [{ key: 'val/mRecall_at_50_triplet', metric: 'val/mRecall_at_50_triplet', dir: 'up', role: 'main', why: '主要看它 <img src=x>', against: 'parent', value: 67.1, moved: { delta: 1.2, ...wobble }, state: 'met' },
@@ -71,7 +71,12 @@ try {
     if (p === '/v1/daily/calendar') return reply({ events: [], marks: [] })
     if (p === '/v1/duties') return reply({})
     if (p === '/v1/research/ideas') return reply([jobs, idea, second])
-    if (p === '/v1/research/runs') return reply(runs[u.searchParams.get('variant_id')] || [])
+    if (p === '/v1/research/runs/curves') {
+      const ids = u.searchParams.getAll('run_id'); asked.push(ids.length); assert.ok(ids.length <= 50)
+      return reply(ids.filter(r => counts[r]).map(r => ({ run_id: r, series: keys.map(key => ({ key, steps: steps(counts[r]), values: steps(counts[r]).map(s => value(key, Number(r.slice(-12)), s)) })) })))
+    }
+    if (p === '/v1/research/runs') listed.push(u.searchParams.getAll('variant_id').length)
+    if (p === '/v1/research/runs') return reply(u.searchParams.getAll('variant_id').flatMap(v => runs[v] || []))
     if (p === '/v1/research/queue') return reply({ scope_id: hub, revision: 1, running: [], queued: [], recent: [] })
     if (p === '/v1/research/baselines') return reply(baselines)
     if (p === '/v1/research/exports/table') return reply({ text: 'table', warnings: [] })
@@ -95,8 +100,6 @@ try {
     if (p === '/v1/background/' + job.id + '/stop') { writes.push(['stop', u.search]); Object.assign(job, { stopped_by: 'user', analysing: true }); return reply(job) }
     const m = /^\/v1\/experiments\/([^/]+)(\/\w+)?$/.exec(p), r = m && Number(m[1].slice(-12))
     if (m && !m[2]) return reply({ id: m[1], project: 'hub', name: 'x', status: 'running', config: { seed: 7 }, summary: {}, created_at: job.started_at, updated_at: job.started_at, finished_at: null })
-    if (m?.[2] === '/metrics') return reply((counts[m[1]] ? keys : []).map(key => ({ key, points: counts[m[1]], last_step: 4 * counts[m[1]], last_value: value(key, r, 4 * counts[m[1]]) })))
-    if (m?.[2] === '/series') { const want = u.searchParams.getAll('key'); assert.ok(want.length <= 20); return reply(want.map(key => ({ key, steps: steps(counts[m[1]]), values: steps(counts[m[1]]).map(s => value(key, r, s)) }))) }
     return reply([])
   })
   const shot = (name, what = page) => shots ? what.screenshot({ path: `${shots}/lab-${name}.png` }) : null
@@ -113,6 +116,9 @@ try {
   assert.match(await row(13).innerText(), /综合提升\s*▲\+3\.00/)
   assert.match(await row(13).locator('.labgain').getAttribute('title'), /^比 rep-lr1e4：mRecall@50 triplet .*项变好、\d+ 项变差。.*还不能算成立$/)
   await shot('gains')
+  // 137 variants and their curves come in a handful of requests, not one or more for each.
+  assert.ok(asked.length <= 3 && listed.length <= 5, JSON.stringify([asked, listed]))
+  assert.equal(Math.max(...listed), 50)
   // As many worse as better, plainly worse, too few shared evaluations, the control: no mark.
   await page.waitForTimeout(500)
   for (const n of [10, 11, 14, 15]) assert.equal(await row(n).locator('.labgain').count(), 0, 'no mark on ' + n)

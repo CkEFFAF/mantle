@@ -29,7 +29,7 @@ const baselines = [{ id: id(30), scope_id: hub, source: 'reported', method: 'CCL
 let spec = { spec: {}, version: null }
 const job = { id: id(40), device_id: id(41), device: 'GPU 服务器', bot_id: bot, task_id: id(42), conversation_id: null, label: 'orient-cg 训练', command: 'python train.py', cwd: '/work', admin: false, status: 'running', exit_code: null, stopped_by: null,
   started_at: new Date(Date.now() - 36e5 * 5).toISOString(), due_at: null, ended_at: null, waking: false, report: null, epoch: 88, epochs: 100, variant_id: id(10), run_id: id(20), gpus: [1], gpu_name: 'RTX 3090', points: 0, analysing: false, trend: 'down', trend_metric: 'val/mRecall_at_50_triplet', best_step: 42, best_value: 66.93, after_best: 17 }
-const writes = []
+const writes = [], asked = []
 const wobble = { level: 2, label: '较高' }
 const story = { variant_id: id(11), run_id: id(21), step: 40, version: 1, hypothesis: '接触能分开站立和靠近', analysis: '', decision: { do: 'retest', why: '只有一个种子' }, late: false, verdict: '部分符合预期', missing: ['analysis'],
   expect: [{ key: 'val/mRecall_at_50_triplet', metric: 'val/mRecall_at_50_triplet', dir: 'up', role: 'main', why: '主要看它 <img src=x>', against: 'parent', value: 67.1, moved: { delta: 1.2, ...wobble }, state: 'met' },
@@ -64,7 +64,11 @@ try {
     if (p === '/v1/daily/calendar') return reply({ events: [], marks: [] })
     if (p === '/v1/duties') return reply({})
     if (p === '/v1/research/ideas') return reply([idea])
-    if (p === '/v1/research/runs') return reply(runs[u.searchParams.get('variant_id')] || [])
+    if (p === '/v1/research/runs/curves') {
+      const ids = u.searchParams.getAll('run_id'); asked.push(ids.length); assert.ok(ids.length <= 50)
+      return reply(ids.filter(r => counts[r]).map(r => ({ run_id: r, series: keys.map(key => ({ key, steps: steps(counts[r]), values: steps(counts[r]).map(s => value(key, [20, 21, 22].findIndex(n => id(n) === r), s)) })) })))
+    }
+    if (p === '/v1/research/runs') return reply(u.searchParams.getAll('variant_id').flatMap(v => runs[v] || []))
     if (p === '/v1/research/queue') return reply({ scope_id: hub, revision: 1, running: [], queued: [], recent: [] })
     if (p === '/v1/research/baselines') return reply(baselines)
     if (p === '/v1/research/exports/table') return reply({ text: 'table', warnings: [] })
@@ -79,7 +83,6 @@ try {
     const m = /^\/v1\/experiments\/([^/]+)(\/\w+)?$/.exec(p), r = m && [20, 21, 22].findIndex(n => id(n) === m[1])
     if (m && !m[2]) return reply({ id: m[1], project: 'hub', name: 'x', status: 'running', config: { seed: 7 }, summary: {}, created_at: job.started_at, updated_at: job.started_at, finished_at: null })
     if (m?.[2] === '/metrics') return reply(keys.map(key => ({ key, points: counts[m[1]], last_step: 4 * counts[m[1]], last_value: value(key, r, 4 * counts[m[1]]) })))
-    if (m?.[2] === '/series') { const want = u.searchParams.getAll('key'); assert.ok(want.length <= 20); return reply(want.map(key => ({ key, steps: steps(counts[m[1]]), values: steps(counts[m[1]]).map(s => value(key, r, s)) }))) }
     return reply([])
   })
   const shot = (name, what = page) => shots ? what.screenshot({ path: `${shots}/lab-${name}.png` }) : null

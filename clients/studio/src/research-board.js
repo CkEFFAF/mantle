@@ -113,11 +113,6 @@ const labRuns = () => [...researchCurrent?.runs || []].flatMap(([id,rows]) => {
   const v = researchCurrent.variants.get(id), idea = v && researchCurrent.ideas.get(v.idea_id);
   return Array.isArray(rows) && idea ? rows.map(r => ({...r,run_id:r.experiment_id,slug:v.slug,title:v.title,parent_id:v.parent_id,idea:idea.slug})) : [];
 }).sort((a,b) => !!a.end_reason - !!b.end_reason || String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
-async function labLoad(order) {
-  const state = researchCurrent, ids = order.slice(0,120);
-  if (state) await Promise.all(Array.from({length:4},async () => { while (ids.length && state === researchCurrent) await researchLoadRuns(state,ids.shift()) }));
-  boardView?.lab.paint();
-}
 document.addEventListener('click',event => {
   const b = event.target.closest('[data-lab-open]'), d = b?.dataset;
   if (d) void openLab({mode:d.labOpen,a:d.a,b:d.b,on:d.on?.split(','),title:d.title,at:d.at});
@@ -151,7 +146,7 @@ const boardViews = () => boardLoading ??= Promise.all([import('/studio/board-vie
   // The editor measures itself, so its style has to be there first.
   new Promise((done,fail) => document.head.append(Object.assign(document.createElement('link'),{rel:'stylesheet',href:'/studio/board.css?v=__BOARD_CSS__',onload:done,onerror:fail})))]).then(([m,w]) => {
   boardFailed = false;
-  return boardView = m.mountBoards({S,API,esc,ic,uiState,toast,number:boardNumber,metricName,metricFamily,runs:labRuns,loadRuns:labLoad,variants:() => researchCurrent?.variants,place:snap => researchPlace(snap),job:id => LIVE.jobs?.ofRun(id),movable:w.movable,state:() => liveBoard,scope:liveResearchScope,uid:() => LIVE.uid,
+  return boardView = m.mountBoards({S,API,esc,ic,uiState,toast,number:boardNumber,metricName,metricFamily,runs:labRuns,loadRuns:researchLoadRuns,variants:() => researchCurrent?.variants,place:snap => researchPlace(snap),job:id => LIVE.jobs?.ofRun(id),movable:w.movable,state:() => liveBoard,scope:liveResearchScope,uid:() => LIVE.uid,
     project:() => researchCurrent,scopeTitle:() => researchProjects.get(liveResearchScope()),repaint:liveBoardPaint,reload:boardFetch,baselines:liveBaselines,baselineId:liveBoardBaselineId,register:liveRegisterRun,
     manage:() => { openPanel('base'); renderMain() },
     eligible:() => new Map(liveResearchRuns().map(r => [r.run_id,liveResearchVariant(r.variant_id)]).filter(([,v]) => v).map(([id,v]) => [id,v.idea+' / '+v.slug]))});

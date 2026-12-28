@@ -204,6 +204,16 @@ class InMemoryExperimentStore:
             if key in stored
         }
 
+    async def curves(
+        self, ctx: TenantContext, ids: list[UUID], max_keys: int, max_points: int
+    ) -> dict[UUID, dict[str, list[MetricPoint]]]:
+        found = {}
+        for uid in ids:
+            if await self.get(ctx, uid) is not None and self._metrics[uid]:
+                keys = sorted(self._metrics[uid])[:max_keys]
+                found[uid] = await self.series(ctx, uid, keys, max_points)
+        return found
+
     async def delete(self, ctx: TenantContext, experiment_id: UUID) -> None:
         self._mine(ctx, experiment_id)
         del self._experiments[experiment_id]

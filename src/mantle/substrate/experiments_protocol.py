@@ -191,6 +191,15 @@ class ExperimentStore(Protocol):
         """Each key's points by step, thinned to about ``max_points``."""
         raise NotImplementedError
 
+    async def curves(
+        self, ctx: TenantContext, ids: list[UUID], max_keys: int, max_points: int
+    ) -> dict[UUID, dict[str, list[MetricPoint]]]:
+        """Every curve of several experiments at once: the first ``max_keys`` names of each.
+
+        Experiments without metrics, or of somebody else, are left out.
+        """
+        raise NotImplementedError
+
     async def delete(self, ctx: TenantContext, experiment_id: UUID) -> None:
         raise NotImplementedError
 

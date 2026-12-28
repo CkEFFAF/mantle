@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Annotated, Any, NoReturn
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
@@ -17,6 +17,7 @@ from mantle.core.principal import Principal
 from mantle.core.protocol import Clock
 from mantle.research.runs import Runs
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_protocol import ResearchConflict, ResearchNotFound
 from mantle.substrate.research_runs import PostgresRunInfoStore
@@ -59,6 +60,17 @@ class RunReply(_Body):
     outcome_note: str
     stop_rule_id: UUID | None
     updated_at: datetime | None
+
+
+class Curve(_Body):
+    key: str
+    steps: list[int]
+    values: list[float]
+
+
+class RunCurves(_Body):
+    run_id: UUID
+    series: list[Curve]
 
 
 class RegisterBody(_Body):
@@ -157,6 +169,28 @@ def _reply(info: RunInfo) -> RunReply:
     )
 
 
+@router.get("/curves", responses=_ERRORS)
+async def run_curves(
+    request: Request,
+    principal: SdkReader,
+    run_id: Annotated[list[UUID], Query(min_length=1, max_length=50)],
+    max_points: Annotated[int, Query(ge=2, le=1000)] = 600,
+) -> list[RunCurves]:
+    """Every metric of several runs in one answer; runs without metrics are left out."""
+    store = PostgresExperimentStore(await identity_database(request))
+    found = await store.curves(principal.tenant(), run_id, 200, max_points)
+    return [
+        RunCurves(
+            run_id=run,
+            series=[
+                Curve(key=key, steps=[p.step for p in points], values=[p.value for p in points])
+                for key, points in curves.items()
+            ],
+        )
+        for run, curves in found.items()
+    ]
+
+
 @router.get("/{experiment_id}", responses=_ERRORS)
 async def get_run(
     request: Request, experiment_id: UUID, principal: CurrentPrincipal, service: Service
@@ -179,12 +213,19 @@ async def get_run(
 
 @router.get("", responses=_ERRORS)
 async def variant_runs(
-    request: Request, variant_id: UUID, principal: SdkReader, service: Service
+    request: Request,
+    variant_id: Annotated[list[UUID], Query(min_length=1, max_length=50)],
+    principal: SdkReader,
+    service: Service,
 ) -> list[RunReply]:
+    """Runs of one variant, or the 50 newest of each of several."""
     from .research_sync import reconcile_runs
 
-    await reconcile_runs(request, principal.tenant())
-    return [_reply(r) for r in await service.store.for_variant(principal.tenant(), variant_id)]
+    ctx = principal.tenant()
+    await reconcile_runs(request, ctx)
+    if len(variant_id) == 1:
+        return [_reply(r) for r in await service.store.for_variant(ctx, variant_id[0])]
+    return [_reply(r) for r in await service.store.for_variants(ctx, variant_id, 50)]
 
 
 @router.put("/{experiment_id}", openapi_extra=_WRITE, responses=_ERRORS)

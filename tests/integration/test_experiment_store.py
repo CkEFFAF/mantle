@@ -105,6 +105,12 @@ async def test_experiments_log_metrics_and_summarise_the_latest(store: Experimen
     assert loss[0] == 0 and loss[-1] == 299 and len(loss) <= 51 and loss == sorted(loss)
     assert [p.step for p in series["acc"]] == list(range(10))
 
+    # The same curves for several experiments at once; one without metrics is left out.
+    empty = await store.create(ALICE, ExperimentDraft(UUID(int=77), "p", "empty"), NOW)
+    many = await store.curves(ALICE, [made.id, empty.id, UUID(int=78)], 200, 50)
+    assert many == {made.id: await store.series(ALICE, made.id, ["acc", "loss", "tie"], 50)}
+    assert set((await store.curves(ALICE, [made.id], 2, 50))[made.id]) == {"acc", "loss"}
+
     with pytest.raises(InvalidMetrics):
         await store.log(ALICE, made.id, [MetricPoint("bad key", 0, 1.0, NOW)], NOW)
     with pytest.raises(InvalidMetrics):
@@ -163,6 +169,7 @@ async def test_other_tenants_see_nothing(store: ExperimentStore) -> None:
     assert (await store.page(BOB)).items == []
     assert await store.projects(BOB) == []
     assert await store.mark_stale(BOB, NOW + timedelta(days=1), NOW) == 0
+    assert await store.curves(BOB, [made.id], 200, 10) == {}
     for attempt in (
         store.update(BOB, made.id, ExperimentChanges(status="failed"), NOW),
         store.log(BOB, made.id, _points("loss", range(1)), NOW),

@@ -37,6 +37,10 @@ async def test_replace_run_info_and_filter_by_variant(store: RunInfoStore) -> No
     assert await store.get(ME, RUN) == updated
     assert await store.for_variant(ME, VARIANT) == [updated, second]
     assert await store.for_variant(THEM, VARIANT) == []
+    # Several at once: the newest of each, in the order asked for; unknown ones add nothing.
+    assert await store.for_variants(ME, [uid(98), VARIANT], 50) == [updated, second]
+    assert await store.for_variants(ME, [VARIANT], 1) == [updated]
+    assert await store.for_variants(THEM, [VARIANT], 50) == []
     with pytest.raises(RunNotFound):
         await store.get(THEM, RUN)
     with pytest.raises(RunNotFound):

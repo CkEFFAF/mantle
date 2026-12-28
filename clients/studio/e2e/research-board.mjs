@@ -34,7 +34,7 @@ const reply = (method, path, body, url) => {
   const scope = url.searchParams.get('scope')
   if (path === '/v1/scopes' && url.searchParams.get('parent') === parent) return { items: [project(hub, '3DSSG 场景图'), project(bare, '空课题')], next_cursor: null }
   if (path === '/v1/research/ideas') return scope === hub ? [idea] : []
-  if (path === '/v1/research/runs') return names.map((_, n) => run(n)).filter(r => r.variant_id === url.searchParams.get('variant_id'))
+  if (path === '/v1/research/runs') return names.map((_, n) => run(n)).filter(r => url.searchParams.getAll('variant_id').includes(r.variant_id))
   if (path === '/v1/research/queue') return { scope_id: scope, revision: 1, backfill: false, allowed_devices: [], recent: [], running: [], queued: [] }
   if (path === '/v1/research/baselines') return scope === hub ? [{ id: id(40), scope_id: hub, method: 'SGFN', version: 1, code: 'B-01', source: 'reported', eval_set: 'val', checkpoint_rule: 'final', step: 9, metrics: { 'val/mR@50': 25 }, split: 'official', citation: 'paper' }] : []
   if (path === '/v1/research/board-catalog') return scope === hub ? { metrics: keys.map(key => ({ key, runs: 5 })), axes: ['step', 'epoch'], results: [{ key: 'confusion', kind: 'array', axes: [{ size: 3 }, { size: 3 }] }] } : { metrics: [], axes: ['step'], results: [] }

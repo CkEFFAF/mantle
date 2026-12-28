@@ -130,6 +130,12 @@ class RunInfoStore(Protocol):
 
     async def for_variant(self, ctx: TenantContext, variant_id: UUID) -> list[RunInfo]: ...
 
+    async def for_variants(
+        self, ctx: TenantContext, variant_ids: list[UUID], each: int
+    ) -> list[RunInfo]:
+        """The ``each`` newest runs of every variant, newest first within a variant."""
+        ...
+
     async def open_runs(self, ctx: TenantContext) -> list[RunInfo]:
         """Runs without an end reason yet (oldest first, at most 500): input for reconciliation."""
         ...

@@ -132,6 +132,19 @@ _SERIES = """
     WHERE n <= $3 OR (rn - 1) % pg_catalog.ceil(n::numeric / $3)::bigint = 0 OR rn = n
     ORDER BY key, step
 """
+_CURVES = """
+    SELECT experiment_id, key, step, value, at FROM (
+      SELECT experiment_id, key, step, value, at,
+             pg_catalog.dense_rank() OVER (PARTITION BY experiment_id ORDER BY key) AS place,
+             pg_catalog.row_number() OVER (PARTITION BY experiment_id, key ORDER BY step) AS rn,
+             pg_catalog.count(*) OVER (PARTITION BY experiment_id, key) AS n
+      FROM public.experiment_metrics
+      WHERE owner_id = $1 AND experiment_id = ANY($2::uuid[])
+    ) AS ranked
+    WHERE place <= $3
+      AND (n <= $4 OR (rn - 1) % pg_catalog.ceil(n::numeric / $4)::bigint = 0 OR rn = n)
+    ORDER BY experiment_id, key, step
+"""
 _DELETE = "DELETE FROM public.experiments WHERE id = $1 RETURNING id"
 _STALE = """
     UPDATE public.experiments
@@ -311,6 +324,19 @@ class PostgresExperimentStore:
         found: dict[str, list[MetricPoint]] = {}
         for row in rows:
             found.setdefault(row["key"], []).append(
+                MetricPoint(row["key"], row["step"], row["value"], row["at"])
+            )
+        return found
+
+    @tenant_query
+    async def curves(
+        self, ctx: TenantContext, ids: list[UUID], max_keys: int, max_points: int
+    ) -> dict[UUID, dict[str, list[MetricPoint]]]:
+        async with self._database.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_CURVES, ctx.user_id, ids, max_keys, max(2, max_points))
+        found: dict[UUID, dict[str, list[MetricPoint]]] = {}
+        for row in rows:
+            found.setdefault(row["experiment_id"], {}).setdefault(row["key"], []).append(
                 MetricPoint(row["key"], row["step"], row["value"], row["at"])
             )
         return found

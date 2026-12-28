@@ -36,19 +36,25 @@ function labParams(command) {
 }
 
 function boardLab(ctx, charts) {
-  const { API, esc, ic, uiState, toast, metricName: nice, metricFamily: family, movable, runs: known, baselines, refOf } = ctx;
+  const { API, esc, ic, uiState, toast, metricName, metricFamily, movable, runs: known, baselines, refOf } = ctx;
   const data = new Map(), hosts = new Map(), slots = new Map();
   let serial = 0, top = 88;
-  const worse = k => LOWER.test(k);
+  // 指标名就那么几十个，每次重画却要解析上万次：结果记下来。
+  const once = f => { const kept = new Map(); return k => { if (!kept.has(k)) kept.set(k, f(k)); return kept.get(k) } };
+  const nice = once(metricName), family = once(metricFamily), worse = once(k => LOWER.test(k));
   const fine = v => !Number.isFinite(v) ? '—' : Number.isInteger(v) ? String(v) : Math.abs(v) >= 1000 ? v.toFixed(1) : String(Number(v.toPrecision(4)));
-  const plain = k => k.toLowerCase().replace(/^(val|valid|validation|eval|dev|test)[/._ :-]+/, '').replace(/(^|[^a-z])at(?=[ _-]?\d)/g, '$1').replace(/[^a-z0-9]+/g, '');
+  const plain = once(k => k.toLowerCase().replace(/^(val|valid|validation|eval|dev|test)[/._ :-]+/, '').replace(/(^|[^a-z])at(?=[ _-]?\d)/g, '$1').replace(/[^a-z0-9]+/g, ''));
   const find = (keys, k) => keys.includes(k) ? k : (hit => hit.length === 1 ? hit[0] : null)(keys.filter(x => plain(x) === plain(k)));
-  const isTrain = k => /^train(ing)?[/._]|(^|[/._])(epoch|epoch_seconds|lr|learning_rate|step|grad_norm|time)$/i.test(k);
+  const isTrain = once(k => /^train(ing)?[/._]|(^|[/._])(epoch|epoch_seconds|lr|learning_rate|step|grad_norm|time)$/i.test(k));
   // 颜色跟着运行走，筛选和换页都不变。
   const colour = charts.colours(slots);
 
+  // 同一刻里只整理一次。
+  let sorted = null;
   function sources() {
-    const out = new Map(), count = new Map();
+    if (sorted) return sorted;
+    queueMicrotask(() => { sorted = null });
+    const out = sorted = new Map(), count = new Map();
     for (const r of known()) count.set(r.variant_id, (count.get(r.variant_id) || 0) + 1);
     for (const r of known()) out.set('r:' + r.run_id, { ...r, kind: 'run', key: 'r:' + r.run_id, label: r.slug + (count.get(r.variant_id) > 1 ? ' · ' + r.run_id.slice(0, 8) : ''), about: r.idea + ' / ' + r.title, live: !r.end_reason });
     for (const b of baselines()) out.set('b:' + b.id, { kind: 'baseline', key: 'b:' + b.id, label: b.code + ' ' + b.method, about: [b.source === 'reported' ? '论文报告' : '我们复现', b.citation, b.eval_set === 'test' ? '测试集' : '验证集'].filter(Boolean).join(' · '), metrics: b.metrics, step: b.step, run_id: b.run_id });
@@ -59,20 +65,27 @@ function boardLab(ctx, charts) {
     if (old && (old.busy || !again && (old.done || Date.now() - old.at < 60000))) return old.wait;
     const now = { ...old, busy: true, at: Date.now() };
     data.set(id, now);
-    now.wait = (async () => {
+    if (!asked.length) queueMicrotask(readAsked);
+    return now.wait = new Promise(done => asked.push([id, now, done]));
+  }
+  // 同一刻要读的合成一批，五十次运行一个请求；画面只在一批读完后重画。
+  const asked = [];
+  let read4all = 0;
+  async function readAsked() {
+    const all = asked.splice(0);
+    await Promise.all(Array.from({ length: Math.ceil(all.length / 50) }, async (_, i) => {
+      const part = all.slice(i * 50, i * 50 + 50);
       try {
-        const rows = await API.get('/v1/experiments/' + id + '/metrics');
-        const keys = rows.map(m => m.key).slice(0, 200), curves = new Map(), parts = [];
-        for (let i = 0; i < keys.length; i += 20) parts.push(keys.slice(i, i + 20));
-        await Promise.all(parts.map(async part => {
-          for (const s of await API.get('/v1/experiments/' + id + '/series?max_points=600&' + part.map(k => 'key=' + encodeURIComponent(k)).join('&')))
-            curves.set(s.key, s.steps.map((step, i) => [step, s.values[i]]).filter(p => p.every(Number.isFinite)));
-        }));
-        Object.assign(now, { keys, curves, failed: false, done: !!sources().get('r:' + id)?.end_reason });
-      } catch { now.failed = true }
-      now.busy = false; paint();
-    })();
-    return now.wait;
+        const got = new Map((await API.get('/v1/research/runs/curves?run_id=' + part.map(x => x[0]).join('&run_id='))).map(r => [r.run_id, r.series])), runs = sources();
+        for (const [id, now] of part) {
+          const curves = new Map((got.get(id) || []).map(s => [s.key, s.steps.map((step, n) => [step, s.values[n]]).filter(p => p.every(Number.isFinite))]));
+          Object.assign(now, { keys: [...curves.keys()], curves, failed: false, done: !!runs.get('r:' + id)?.end_reason });
+        }
+      } catch { for (const x of part) x[1].failed = true }
+      read4all++;
+      for (const x of part) { x[1].busy = false; x[2]() }
+      paint();
+    }));
   }
   const curvesOf = src => src?.kind === 'run' ? data.get(src.run_id)?.curves : null;
   const keysOf = src => src?.kind === 'run' ? data.get(src.run_id)?.keys || [] : Object.keys(src?.metrics || {});
@@ -153,11 +166,11 @@ function boardLab(ctx, charts) {
   // 同类的放在一块：说的是同一样东西（obj、pred、SGcls、zero-shot……）就是一类，类里只差 @20/@50/@100 的占一行。
   // 只看名字：去掉「怎么算的」那些词，剩下的第一个（@K 后面有词时用后面的）就是类别；名字里带路径的用路径。
   const HOW = /^(m|mean|avg|average|micro|macro|weighted|recall|mrecall|acc|accuracy|precision|prec|map|ap|f1|auc|iou|miou|loss|score|rate|top|w|wo|with|without|at|k|\d+)$/i;
-  function kindOf(k) {
+  const kindOf = once(k => {
     if (isTrain(k)) return '训练';
     const name = family(k), path = name.split('/'), [front, after = ''] = path.at(-1).split('@K'), words = t => t.trim().split(/\s+/).filter(w => w && !HOW.test(w.replace(/@.*/, '')));
     return path.length > 1 ? path[0] : (words(after).at(-1) || words(front)[0] || '其他').replace(/^(non|all|any)-/i, '');
-  }
+  });
   function tree(keys, main) {
     const rows = new Map(), seen = new Set(), size = k => Number(/@(\d+)/.exec(nice(k))?.[1] || 0);
     for (const k of keys) { if (seen.has(plain(k))) continue; seen.add(plain(k)); const f = family(k); if (!rows.has(f)) rows.set(f, []); rows.get(f).push(k) }
@@ -240,10 +253,9 @@ function boardLab(ctx, charts) {
   // 颜色说的是变好还是变差，箭头说的是数值升还是降。
   const TIMES = [1, 2, 3, 5], LADDER = [.002, .01, .03, .08], WORDS = ['持平', '略', '较', '很', '极'];
   const lvName = n => !n ? '持平' : WORDS[Math.abs(n)] + (n > 0 ? '好' : '差');
-  let rulers = new Map(), measured = '';
+  let rulers = new Map(), measured = 0;
   function usual(k) {
-    const now = [...data].map(([id, d]) => id + (d.at || '') + !!d.curves).join();
-    if (now !== measured) { measured = now; rulers = new Map() }
+    if (measured !== read4all) { measured = read4all; rulers = new Map() }
     const name = plain(k);
     if (rulers.has(name)) return rulers.get(name);
     const moves = [];
@@ -674,9 +686,10 @@ function boardLab(ctx, charts) {
   }
   // 综合分（0024 §3.2）：排好的几类指标，越靠前占得越多；一类里平均类的指标多算几倍。
   // 每项按九级折成 -100 到 100，再加权平均。门槛那一项没有超过要求时不算分。
-  const GREEN = 10, isMean = k => /(^|[\s/])(mean\b|m(?=R|AP|IoU|F1|Acc))/i.test(nice(k)), inKind = (k, kind) => kindOf(k).toLowerCase() === kind.toLowerCase() && !/(^|[\s/])(non|all)-/i.test(nice(k));
+  const GREEN = 10, isMean = once(k => /(^|[\s/])(mean\b|m(?=R|AP|IoU|F1|Acc))/i.test(nice(k))), counted = once(k => /(^|[\s/])(non|all)-/i.test(nice(k)) ? '' : kindOf(k).toLowerCase()), inKind = (k, kind) => counted(k) === kind.toLowerCase();
   // 一个平均值由哪些部分组成（SDK 的 mantle.parts）：各部分的值和样本数，运行自己报的，这里不认识任何名字。
   const made = new Map(), wanted = new Map();
+  let parted = 0;
   function partsOf(src, key) {
     const id = src.run_id + '|' + key, old = made.get(id);
     if ((!old || !old.busy && src.live && Date.now() - old.at > 60000) && !wanted.has(id)) {
@@ -698,7 +711,7 @@ function boardLab(ctx, charts) {
         } catch { for (const [id] of some) made.set(id, { at: Date.now(), rows: made.get(id)?.rows || [] }) }
       }
     }
-    paint();
+    parted++; paint();
   }
   // 样本太少的部分，一次对错就让平均值跳一大截。这次运行里它对过，就按它最好的一次算在门槛上。
   function rescue(src, g) {
@@ -747,11 +760,13 @@ function boardLab(ctx, charts) {
   }
   async function loadAll() {
     loading++;
-    try { await ctx.loadRuns(fairly()) } finally { loading--; paint() }
+    const state = ctx.project(), ids = fairly().slice(0, 500), parts = [];
+    while (ids.length) parts.push(ids.splice(0, 50));
+    try { if (state) await Promise.all(parts.map(part => ctx.loadRuns(state, part))) } finally { loading--; paint() }
   }
   // 每条变体和谁比；control 是没有上一版可比时用的那条。
   const bases = new Map();
-  let control = null, weighed = null, ruled = null;
+  let control = null, weighed = null, ruled = null, counted4 = null;
   // 一次运行和对照比的结果。同轮验证不到三次时只算初步方向。
   function assess(a, b, all, conf) {
     const c = versus({ a: { key: a.key, at: 'shared' }, b: { key: b.key, at: 'shared' } }, all), lead = c.rows.find(r => r.k === c.main);
@@ -763,24 +778,28 @@ function boardLab(ctx, charts) {
   }
   function weigh(all) {
     const vs = ctx.variants?.();
-    if (!vs?.size) { pairs.clear(); bases.clear(); control = null; return gains.clear() }
+    if (!vs?.size) { counted4 = null; pairs.clear(); bases.clear(); control = null; return gains.clear() }
     if (weighed !== vs) { weighed = vs; void loadAll() }
     const of = new Map(fairly().map(id => [id, []])), held = new Map(), under = new Map();
     for (const r of all.values()) if (r.kind === 'run') { if (!of.has(r.variant_id)) of.set(r.variant_id, []); of.get(r.variant_id).push(r) }
-    // 刚起的运行还没有指标时看它前面的；一次最多同时读三条。
+    // 刚起的运行还没有指标时看它前面的。
     for (const [id, rows] of of) {
       const first = newest(rows);
       if (!first) continue;
       for (const r of [first, ...rows.filter(x => x !== first)].slice(0, 3)) {
         const d = data.get(r.run_id);
-        if (!d?.busy && [...data.values()].filter(x => x.busy).length < 3) void read(r.run_id);
+        if (!d?.busy) void read(r.run_id);
         if (d?.keys?.length) { held.set(id, r); break }
         if (!d?.keys && !d?.failed) break;
       }
     }
     // 有两条能比的才需要主指标；读不到时不反复问。
     if (held.size > 1 && ruled !== vs) { ruled = vs; void loadSpec(); void loadCommon() }
-    if (!specs.get(ctx.scope()) || !common()) return gains.clear();
+    if (!specs.get(ctx.scope()) || !common()) { counted4 = null; return gains.clear() }
+    // 曲线、分项、设置和运行都没变，上次算的就还对。
+    const now = [vs, read4all, parted, specs.get(ctx.scope()), common(), [...held].map(([id, r]) => id + r.run_id + r.end_reason).join()];
+    if (counted4?.every((x, i) => x === now[i])) return;
+    counted4 = now;
     const main = primary([...held.values()]), has = id => held.has(id) && line(held.get(id), main).length > 0;
     const above = v => { const up = []; for (let p = vs.get(v.parent_id); p && !up.includes(p); p = vs.get(p.parent_id)) up.push(p); return up };
     for (const v of vs.values()) { const top = above(v).at(-1); if (top) under.set(top.id, (under.get(top.id) || 0) + 1) }

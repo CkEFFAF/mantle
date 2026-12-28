@@ -34,6 +34,13 @@ class InMemoryRunInfoStore:
         ]
         return sorted(rows, key=lambda r: r.updated_at or datetime.min, reverse=True)
 
+    async def for_variants(
+        self, ctx: TenantContext, variant_ids: list[UUID], each: int
+    ) -> list[RunInfo]:
+        return [
+            r for v in dict.fromkeys(variant_ids) for r in (await self.for_variant(ctx, v))[:each]
+        ]
+
     async def save(self, ctx: TenantContext, info: RunInfo, now: datetime) -> RunInfo:
         if (ctx.user_id, info.experiment_id) not in self.experiments:
             raise RunNotFound

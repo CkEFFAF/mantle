@@ -186,9 +186,10 @@ try {
         figures:[{kind:'curve',metric:'score',spec:{rows:[{label:'second'}]},cells:[{points:[[1,.89],[2,.91]]}]}],
       })
     }
+    if (path === '/v1/research/runs/curves') return reply([])
     if (path === '/v1/research/runs') {
-      const variantId = url.searchParams.get('variant_id')
-      if ([id(3),id(4)].includes(variantId)) return reply(variantId===id(3)?[run]:[])
+      const wanted = url.searchParams.getAll('variant_id')
+      if (wanted.length && wanted.every(v => [id(3),id(4)].includes(v))) return reply(wanted.includes(id(3))?[run]:[])
     }
     if (path === '/v1/research/runs/'+id(5)+'/summary')
       return reply({run_id:id(5),status:'finished',end_reason:'finished',minutes:47,gpu_hours:0.78,errors:0,checkpoints:[]})

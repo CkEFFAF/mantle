@@ -532,6 +532,7 @@ TENANT_EXPERIMENT_QUERIES = {
         "keys",
         "metric_stats",
         "series",
+        "curves",
         "delete",
         "mark_stale",
     )
@@ -1043,7 +1044,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             )
         }
         | {  # test_research_runs_store.py
-            f"PostgresRunInfoStore.{op}" for op in ("get", "for_variant", "open_runs", "save")
+            f"PostgresRunInfoStore.{op}"
+            for op in ("get", "for_variant", "for_variants", "open_runs", "save")
         }
         | {  # test_research_records_store.py
             f"PostgresExpRecordStore.{op}"
