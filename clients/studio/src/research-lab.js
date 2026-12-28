@@ -894,6 +894,14 @@ function boardLab(ctx, charts) {
       <section><h5>取数</h5><label>我们的取<select class="field" data-paper-round><option value="shared" ${(p.round || way4()) === 'shared' ? 'selected' : ''}>后段平均</option><option value="best" ${(p.round || way4()) === 'best' ? 'selected' : ''}>各自最佳轮（${esc(nice(lead4))}）</option><option value="last" ${p.round === 'last' ? 'selected' : ''}>最新一轮</option>${[...new Set(['50', ...(Number(p.round) ? [String(p.round)] : []), '100'])].map(x => `<option value="${x}" ${String(p.round) === x ? 'selected' : ''}>最接近第 ${x} 轮</option>`).join('')}</select></label><label>小数<select class="field" data-paper-digits>${[1, 2, 3].map(x => `<option ${digits4(p) === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label><label class="chk"><input type="checkbox" data-paper-second ${p.second ? 'checked' : ''}> 第二高加下划线</label></section></div>
       </div>`;
   }
+  // 有没有分组要先读到设置才知道；只读一次，读不到就用普通的导出。
+  const asked4 = new Set();
+  function paperKind() {
+    if (tables().length) return 'paper';
+    const uid = ctx.uid();
+    if (uid && common() === undefined && !asked4.has(uid)) { asked4.add(uid); void loadCommon().then(() => ctx.ranked?.()) }
+    return common() === null ? 'wait' : 'plain';
+  }
   function paperPaint() {
     const all = sources();
     for (const el of document.querySelectorAll('[data-paper-host]')) {
@@ -1467,5 +1475,5 @@ function boardLab(ctx, charts) {
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') paint() });
   setInterval(() => { if (document.visibilityState === 'visible' && [...hosts.keys()].some(h => h.isConnected)) paint() }, 60000);
-  return { fill, open, page, paint, fine, gain, rankPage, level: k => lead4 && plain(k) === plain(lead4) ? -1 : LEVEL.indexOf(levelOf(k)), placed, against: { score: run => toChosen(run)?.score ?? null, html: chosenScore, gap: chosenGap }, heads: columns, chosen: () => own4(), tabs: tableTabs, ways: wayTabs, scale: scale4, way: way4, named, paper: () => tables().length ? 'paper' : common() == null ? 'wait' : 'plain', podium, common: common4, edges, head: () => lead4 && placed().length ? tableHead(2, 1, (k, text, edge) => `<th scope="col" class="r ${edge}" title="${esc(k)}">${esc(text)}</th>`) : null, value: lateValue };
+  return { fill, open, page, paint, fine, gain, rankPage, level: k => lead4 && plain(k) === plain(lead4) ? -1 : LEVEL.indexOf(levelOf(k)), placed, against: { score: run => toChosen(run)?.score ?? null, html: chosenScore, gap: chosenGap }, heads: columns, chosen: () => own4(), tabs: tableTabs, ways: wayTabs, scale: scale4, way: way4, named, paper: paperKind, podium, common: common4, edges, head: () => lead4 && placed().length ? tableHead(2, 1, (k, text, edge) => `<th scope="col" class="r ${edge}" title="${esc(k)}">${esc(text)}</th>`) : null, value: lateValue };
 }

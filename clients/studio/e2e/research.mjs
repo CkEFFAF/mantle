@@ -192,6 +192,7 @@ try {
         figures:[{kind:'curve',metric:'score',spec:{rows:[{label:'second'}]},cells:[{points:[[1,.89],[2,.91]]}]}],
       })
     }
+    if (method === 'GET' && path === '/v1/research/scoring') return reply({score:null,version:0})
     if (path === '/v1/research/runs/curves') return reply([])
     if (path === '/v1/research/runs') {
       const wanted = url.searchParams.getAll('variant_id')
