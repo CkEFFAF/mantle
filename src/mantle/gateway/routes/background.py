@@ -14,6 +14,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.research.runs import Runs
 from mantle.runtime.background import GRACE_S, ending_of
+from mantle.runtime.epochs import is_service
 from mantle.substrate.background import PostgresBackgroundStore
 from mantle.substrate.background_protocol import (
     BackgroundCommand,
@@ -130,11 +131,11 @@ async def _replies(
             exit_code=row.exit_code,
             stopped_by=row.stopped_by,
             started_at=row.started_at,
-            due_at=row.due_at,
+            due_at=None if is_service(row.command) else row.due_at,
             ended_at=row.ended_at,
             waking=row.status != "running" and row.told_at is None,
             report=reports[row.task_id],
-            epoch=row.epoch,
+            epoch=None if is_service(row.command) else row.epoch,
             epochs=row.epochs,
             variant_id=row.variant_id,
             run_id=row.run_id,
@@ -202,7 +203,8 @@ async def list_background(
     rows = (
         await store.of_chat(ctx, conversation_id)
         if conversation_id is not None
-        else await store.of_project(ctx, scope or "")
+        # The worker that starts the runs is none of them; the queue shows it as its device.
+        else [r for r in await store.of_project(ctx, scope or "") if not is_service(r.command)]
     )
     return await _replies(db, request.app.state.device_clock, ctx, rows)
 

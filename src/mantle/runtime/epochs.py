@@ -23,6 +23,15 @@ _REDIRECT = re.compile(r"(?<![0-9&>])(?:1|&)?>{1,2}\s*(?![&>])" + _FILE)
 _TEE = re.compile(r"\|\s*tee\s+(?:-a\s+)?" + _FILE)
 
 
+_SERVICE = re.compile(r"\bqueue\s+worker\b")
+
+
+def is_service(command: str) -> bool:
+    """A command that is meant to run for good, such as the queue worker of a device. It is no
+    training: what its log says about epochs belongs to the runs it started."""
+    return _SERVICE.search(command) is not None
+
+
 def epoch_in(log: str) -> tuple[int, int | None] | None:
     """The epoch the log speaks of last, and how many there are when it says so."""
     found = None

@@ -23,7 +23,7 @@ from mantle.gateway.background_work import EpochWatch
 from mantle.gateway.experiment_records import ExperimentRecords
 from mantle.runtime.background import BACKGROUND, BACKGROUND_SDK
 from mantle.runtime.devices import DeviceView, build_device_tools
-from mantle.runtime.epochs import epoch_in, epochs_of, gpus_of, log_of, workdir
+from mantle.runtime.epochs import epoch_in, epochs_of, gpus_of, is_service, log_of, workdir
 from mantle.runtime.experiment_record import Code, Plan, Recorded, Started, code_of, plan_of
 from mantle.runtime.tools import ToolContext, ToolError
 from mantle.substrate.background_fakes import InMemoryBackgroundStore
@@ -68,6 +68,8 @@ def test_a_command_says_where_it_writes_and_how_long_it_runs() -> None:
     for own_output in ("python t.py", "python t.py 2>/dev/null", "python t.py > $LOG", "a 2>&1"):
         assert log_of(own_output, "/w") is None
     assert epochs_of("python infer.py --topk 5") is None
+    assert is_service("exec ~/env/bin/mantle device sdk queue worker --device d --keep")
+    assert not is_service(RESUME) and not is_service("python queue_worker_eval.py")
 
 
 def test_a_command_may_name_its_gpus() -> None:

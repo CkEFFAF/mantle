@@ -27,7 +27,7 @@ from mantle.runtime.background import (
     BackgroundWakes,
     ending_of,
 )
-from mantle.runtime.epochs import epoch_in, epochs_of
+from mantle.runtime.epochs import epoch_in, epochs_of, is_service
 from mantle.substrate.background import PostgresBackgroundStore, PostgresBackgroundWork
 from mantle.substrate.background_protocol import BackgroundCommand, BackgroundStore, Ending
 from mantle.substrate.bots import PostgresBotStore
@@ -226,6 +226,7 @@ class EpochWatch:
             features = self._links.online(ctx.user_id, row.device_id)
             if (
                 features is None
+                or is_service(row.command)
                 or BACKGROUND not in features
                 or key in self._busy
                 or self._next.get(key, 0) > now

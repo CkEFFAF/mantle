@@ -193,6 +193,19 @@ async def _task(site: Site) -> UUID:
     return key
 
 
+async def test_the_queue_worker_is_no_experiment(site: Site) -> None:
+    store, task, key = PostgresBackgroundStore(site.db), await _task(site), uuid4()
+    command = "export X=1; exec mantle device sdk queue worker --device d --keep"
+    row = BackgroundCommand(
+        key, DEVICE, site.bot, task, site.chat, site.scope, "queue worker", command, "/work",
+        CLOCK.now(), expected_s=600, epoch=46,
+    )  # fmt: skip
+    await store.start(OWNER, row)
+    assert (await site.owner.get("/v1/background", params={"scope": site.scope})).json() == []
+    [one] = (await site.owner.get(f"/v1/background?conversation_id={site.chat}")).json()
+    assert (one["status"], one["epoch"], one["due_at"]) == ("running", None, None)
+
+
 async def test_commands_are_listed_read_and_stopped_by_their_owner_only(site: Site) -> None:
     store, task, key = PostgresBackgroundStore(site.db), await _task(site), uuid4()
     row = BackgroundCommand(
