@@ -389,7 +389,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | ER-11 | 自选指标：选哪些就看哪些，总览、基线页、全部指标和两两对比共用；一条基线可以登全一次完整评测（最多 200 项） | [0024 §2.2](specs/0024-training-watch-and-comparison.md) | ✅ 已上线（2026-12-28） |
 | ER-12 | 分组对比表：按论文的三组排（块、行、@K 三层表头），全部指标列出；分组是可改的数据；只列通用指标；选实验时不列后台任务，写标题和综合分 | [0024 §2.3](specs/0024-training-watch-and-comparison.md) | ✅ 已上线（2026-12-28） |
 | ER-13 | 导出论文表（三线表、多层表头，LaTeX / 图片 / Markdown / CSV）；综合分全部比同一个对照，基线页改比选中的基线；平均 / 最佳轮切换；差距按幅度分五档深浅、可关；队列窄面板排版 | [0024 §2.5](specs/0024-training-watch-and-comparison.md) | ✅ 已上线（2026-12-28） |
-| Q-06 | 旧 worker 下用 `--repo` 提交的训练没有轮次和指标：由设备当前的客户端旁听输出并采集（客户端 0.4.20） | [m32 §4.18.1](specs/modules/m32-research-workspace.md) | 进行中，分支 `m8/run-watch` |
+| Q-06 | 旧 worker 下用 `--repo` 提交的训练没有轮次和指标：由设备当前的客户端旁听输出并采集（客户端 0.4.20） | [m32 §4.18.1](specs/modules/m32-research-workspace.md) | ✅ 已上线（2026-12-29，`studio-0126-18faafdc`），分支 `m8/run-watch` |
 | Q-02 | 队列放置规则与 Bot 规划：有空卡独自用，没有空卡塞得下就共卡；资源（显存、线程、内存、每卡几个）由 Bot 读余量后自己定，立即生效，没规划的自动叫 Bot（客户端 0.4.12） | [m32 §4.5](specs/modules/m32-research-workspace.md) | 已上线（2026-12-27，`studio-0125-5af4e6a6`） |
 | Q-04 | 给别人留卡：共用的机器默认留整卡给别人，队列只用其余的卡，SSG3090 留 1 张；队列里每台设备可设用几张（迁移 0126） | [m32 §4.5](specs/modules/m32-research-workspace.md) | 已上线（2026-12-27） |
 | Q-05 | 指定设备改成可选设置：排队项去任何一台代码准备好的设备，优先有空卡的；卡空着没人用时叫 Bot 处理 | [m32 §4.5](specs/modules/m32-research-workspace.md) | 已上线（2026-12-28） |
