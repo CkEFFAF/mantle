@@ -11,6 +11,8 @@ from mantle.core.tenancy import TenantContext
 
 from .database import Database
 from .experiments_protocol import (
+    DOCUMENT_TOO_LARGE,
+    MAX_DOCUMENT_BYTES,
     MAX_KEYS,
     Experiment,
     ExperimentChanges,
@@ -32,7 +34,8 @@ _CREATE = f"""
     INSERT INTO public.experiments
       (id, owner_kind, owner_id, project, name, config, tags, notes, host, device_id,
        created_at, updated_at, last_seen_at)
-    VALUES ($1, 'user', $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $10)
+    SELECT $1, 'user', $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $10, $10
+    WHERE octet_length($5::jsonb::text) <= $11
     RETURNING {_COLUMNS}
 """
 _GET = f"SELECT {_COLUMNS} FROM public.experiments WHERE id = $1"
@@ -69,6 +72,8 @@ _UPDATE = f"""
       updated_at = $8,
       last_seen_at = $8
     WHERE id = $1
+      AND octet_length((summary || $4::jsonb)::text) <= $9
+      AND octet_length((config || $5::jsonb)::text) <= $9
     RETURNING {_COLUMNS}
 """
 _LOCK = "SELECT id FROM public.experiments WHERE id = $1 FOR UPDATE"
@@ -97,6 +102,8 @@ _SEEN = """
     UPDATE public.experiments
     SET summary = summary || $2::jsonb, updated_at = $3, last_seen_at = $3
     WHERE id = $1
+      AND octet_length((summary || $2::jsonb)::text) <= $4
+    RETURNING id
 """
 _LATEST = """
     SELECT DISTINCT ON (key) key, value
@@ -209,10 +216,12 @@ class PostgresExperimentStore:
                         draft.host,
                         draft.device_id,
                         now,
+                        MAX_DOCUMENT_BYTES,
                     )
             except asyncpg.ForeignKeyViolationError:
                 raise ExperimentNotFound from None
-        assert row is not None
+        if row is None:
+            raise InvalidMetrics(DOCUMENT_TOO_LARGE)
         return _experiment(row)
 
     @tenant_query
@@ -263,9 +272,12 @@ class PostgresExperimentStore:
                 None if changes.tags is None else list(changes.tags),
                 changes.notes,
                 now,
+                MAX_DOCUMENT_BYTES,
             )
-        if row is None:
-            raise ExperimentNotFound
+            if row is None:
+                if await conn.fetchval(_EXISTS, experiment_id) is None:
+                    raise ExperimentNotFound
+                raise InvalidMetrics(DOCUMENT_TOO_LARGE)
         return _experiment(row)
 
     @tenant_query
@@ -277,7 +289,7 @@ class PostgresExperimentStore:
             if await conn.fetchval(_LOCK, experiment_id) is None:
                 raise ExperimentNotFound
             if not points:
-                await conn.execute(_SEEN, experiment_id, {}, now)
+                await conn.fetchval(_SEEN, experiment_id, {}, now, MAX_DOCUMENT_BYTES)
                 return 0
             keys = sorted({p.key for p in points})
             if await conn.fetchval(_NEW_KEYS, experiment_id, keys) > MAX_KEYS:
@@ -294,7 +306,10 @@ class PostgresExperimentStore:
                 [p.at for p in unique],
             )
             latest = await conn.fetch(_LATEST, experiment_id, keys)
-            await conn.execute(_SEEN, experiment_id, {r["key"]: r["value"] for r in latest}, now)
+            values = {r["key"]: r["value"] for r in latest}
+            if await conn.fetchval(_SEEN, experiment_id, values, now, MAX_DOCUMENT_BYTES) is None:
+                # Roll back the new points too. A retry must never see a partial batch.
+                raise InvalidMetrics(DOCUMENT_TOO_LARGE)
         return len(points)
 
     @tenant_query

@@ -124,6 +124,18 @@ async def test_sdk_tokens_log_experiments_that_the_owner_reads(
             headers={**writer, "Content-Type": "application/json"},
         )
         assert nan.status_code == 422
+        huge = {"data": "x" * 65536}
+        too_big = await script.post(
+            "/v1/experiments",
+            json={"project": "vision", "name": "x", "config": huge},
+            headers=writer,
+        )
+        assert too_big.status_code == 422 and "65536" in too_big.text
+        too_big = await script.patch(
+            path, json={"summary": huge, "status": "failed"}, headers=writer
+        )
+        assert too_big.status_code == 422 and "65536" in too_big.text
+        assert (await owner.get(path)).json()["status"] == "running"
         finished = await script.patch(
             path, json={"status": "finished", "summary": {"best": 0.99}}, headers=writer
         )

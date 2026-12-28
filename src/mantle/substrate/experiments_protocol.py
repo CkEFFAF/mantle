@@ -22,6 +22,12 @@ METRIC_KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,127}")
 MAX_POINTS_PER_BATCH = 2000
 MAX_KEYS = 500
 """Distinct metric keys one experiment may have."""
+MAX_DOCUMENT_BYTES = 65536
+"""Per merged summary or config, in the database's JSONB text representation (0034)."""
+DOCUMENT_TOO_LARGE = (
+    f"Experiment summary and config must each fit in {MAX_DOCUMENT_BYTES} bytes after merging. "
+    "Reduce the fields or send the final status separately."
+)
 
 
 class ExperimentNotFound(LookupError):

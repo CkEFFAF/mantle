@@ -256,6 +256,8 @@ async def create_experiment(
     )
     try:
         made = await found.store.create(principal.tenant(), draft, found.clock.now())
+    except InvalidMetrics as error:
+        _invalid(error)
     except ExperimentNotFound:
         raise MantleError(
             ErrorCode.VALIDATION_FAILED, "The device is not available", status_code=422
@@ -287,6 +289,8 @@ async def update_experiment(
         changed = await found.store.update(
             principal.tenant(), experiment_id, changes, found.clock.now()
         )
+    except InvalidMetrics as error:
+        _invalid(error)
     except ExperimentNotFound:
         _missing()
     if body.status is not None and body.status != "running":

@@ -120,6 +120,47 @@ async def test_experiments_log_metrics_and_summarise_the_latest(store: Experimen
         await store.log(ALICE, made.id, too_many, NOW)
 
 
+async def test_document_limit_is_on_merged_bytes_and_rolls_back_the_batch(
+    store: ExperimentStore,
+) -> None:
+    uid = UUID(int=88)
+    with pytest.raises(InvalidMetrics, match="65536"):
+        await store.create(ALICE, ExperimentDraft(uid, "p", "big", {"a": "数" * 22000}), NOW)
+    assert await store.get(ALICE, uid) is None
+    await store.create(ALICE, ExperimentDraft(uid, "p", "run", {"a": "数" * 11000}), NOW)
+    # {"a": ""} takes nine bytes, with UTF-8 contents bringing it exactly to 65536.
+    boundary = "数" * 21842 + "x"
+    before = await store.update(ALICE, uid, ExperimentChanges(summary={"a": boundary}), NOW)
+    later = NOW + timedelta(seconds=1)
+    for changes in (
+        ExperimentChanges(config={"b": "数" * 11000}),
+        ExperimentChanges(summary={"a": boundary + "x"}),
+        ExperimentChanges(status="finished", summary={"b": 2}),
+    ):
+        with pytest.raises(InvalidMetrics, match="65536"):
+            await store.update(ALICE, uid, changes, later)
+    with pytest.raises(InvalidMetrics, match="65536"):
+        await store.log(ALICE, uid, _points("loss", range(3)), later)
+    assert await store.get(ALICE, uid) == before
+    assert not await store.keys(ALICE, uid)
+    done = await store.update(ALICE, uid, ExperimentChanges(status="finished"), later)
+    assert done.finished_at == later and done.summary == before.summary
+
+
+async def test_metric_keys_can_overflow_the_summary_before_the_key_limit(
+    store: ExperimentStore,
+) -> None:
+    uid = UUID(int=89)
+    await store.create(ALICE, ExperimentDraft(uid, "p", "run"), NOW)
+    points = [MetricPoint(f"m{n:0127}", 0, 1.0, NOW) for n in range(MAX_KEYS)]
+    assert await store.log(ALICE, uid, points[:250], NOW) == 250
+    with pytest.raises(InvalidMetrics, match="65536"):
+        await store.log(ALICE, uid, points[250:], NOW)
+    assert len(await store.keys(ALICE, uid)) == 250
+    saved = await store.get(ALICE, uid)
+    assert saved is not None and len(saved.summary) == 250
+
+
 async def test_status_changes_set_the_finish_time(store: ExperimentStore) -> None:
     made = await store.create(ALICE, ExperimentDraft(UUID(int=2), "nlp", "bert"), NOW)
     later = NOW + timedelta(minutes=5)

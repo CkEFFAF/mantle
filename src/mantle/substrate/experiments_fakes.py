@@ -1,13 +1,17 @@
 """In-memory experiments."""
 
+import json
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from uuid import UUID
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .experiments_protocol import (
+    DOCUMENT_TOO_LARGE,
+    MAX_DOCUMENT_BYTES,
     MAX_KEYS,
     Experiment,
     ExperimentChanges,
@@ -26,6 +30,11 @@ from .experiments_protocol import (
 type OwnsDevice = Callable[[TenantContext, UUID], bool]
 
 
+def _check_size(data: JsonObject) -> None:
+    if len(json.dumps(data, ensure_ascii=False).encode()) > MAX_DOCUMENT_BYTES:
+        raise InvalidMetrics(DOCUMENT_TOO_LARGE)
+
+
 class InMemoryExperimentStore:
     def __init__(self, owns_device: OwnsDevice = lambda ctx, device: False) -> None:
         self._owns_device = owns_device
@@ -42,6 +51,7 @@ class InMemoryExperimentStore:
         device = draft.device_id
         if device is not None and not self._owns_device(ctx, device):
             raise ExperimentNotFound
+        _check_size(draft.config)
         made = Experiment(
             draft.id,
             draft.project,
@@ -135,6 +145,8 @@ class InMemoryExperimentStore:
             last_seen_at=now,
             finished_at=finished,
         )
+        _check_size(changed.config)
+        _check_size(changed.summary)
         self._experiments[experiment_id] = (ctx.user_id, changed)
         return changed
 
@@ -146,14 +158,22 @@ class InMemoryExperimentStore:
         series = self._metrics[experiment_id]
         if len(series.keys() | {p.key for p in points}) > MAX_KEYS:
             raise InvalidMetrics(f"At most {MAX_KEYS} metric keys per experiment")
+        latest: dict[str, MetricPoint] = {}
+        for point in points:
+            if point.key not in latest and point.key in series:
+                existing = series[point.key]
+                latest[point.key] = existing[max(existing)]
+            if point.key not in latest or point.step >= latest[point.key].step:
+                latest[point.key] = point
+        summary: JsonObject = {**found.summary, **{k: v.value for k, v in latest.items()}}
+        _check_size(summary)
         for point in points:
             series.setdefault(point.key, {})[point.step] = point
-        latest = {key: series[key][max(series[key])].value for key in {p.key for p in points}}
         self._experiments[experiment_id] = (
             ctx.user_id,
             replace(
                 found,
-                summary={**found.summary, **latest},
+                summary=summary,
                 updated_at=now,
                 last_seen_at=now,
             ),
