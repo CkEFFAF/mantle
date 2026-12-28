@@ -404,6 +404,8 @@ class Run:
                 return False
             if strict:
                 raise MantleError(f"Mantle refused {len(batch)} points ({status})")
+            with self._lock:
+                self._dropped += len(batch)
             _LOG.warning("Mantle refused %d points (%s): %s", len(batch), status, _message(status))
 
     def attach(
@@ -852,6 +854,10 @@ class Run:
             except (MantleError, OSError):
                 _LOG.warning("Run end not recorded")
         code, _ = self._call("PATCH", self._path, body, attempts=3)
+        if code == 422 and "summary" in body:
+            # Optional SDK counters may no longer fit in the merged summary.
+            _LOG.warning("SDK counters rejected, sending the final status separately")
+            code, _ = self._call("PATCH", self._path, {"status": status}, attempts=3)
         if code != 200:
             raise MantleError(f"Could not finish the run ({code}): {_message(code)}")
         self.status = status

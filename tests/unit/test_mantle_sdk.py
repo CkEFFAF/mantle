@@ -69,6 +69,27 @@ def test_points_are_flattened_numbered_and_sent_in_batches() -> None:
         run.log({"late": 1})
 
 
+def test_a_full_summary_does_not_block_the_final_status(caplog: pytest.LogCaptureFixture) -> None:
+    server = FakeServer()
+
+    def full(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, Any]:
+        if path.endswith("/metrics") or method == "PATCH" and body and "summary" in body:
+            server.calls.append((method, path, body))
+            return 422, {}
+        return server(method, path, body)
+
+    run = sdk.Run(full, project="p", name="r", background=False)
+    run.log({"loss": 1, "accuracy": 0.5})
+    run.finish("failed")
+    assert run.status == "failed" and not server.points
+    assert server.calls[-2][2] == {
+        "status": "failed",
+        "summary": {"_sdk": {"dropped_points": 2, "skipped_non_finite": 0}},
+    }
+    assert server.calls[-1] == ("PATCH", "/v1/experiments/e1", {"status": "failed"})
+    assert "refused 2 points" in caplog.text and "SDK counters rejected" in caplog.text
+
+
 def test_outages_keep_points_for_the_next_flush() -> None:
     server = FakeServer()
     run = sdk.Run(server, project="p", name="r", background=False)
