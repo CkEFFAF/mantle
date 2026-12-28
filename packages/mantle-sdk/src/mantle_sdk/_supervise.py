@@ -17,7 +17,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -360,6 +360,32 @@ def capture_watch(capture: Any) -> Any:
     from ._capture import Watcher
 
     return Watcher(capture) if capture is not None else nullcontext()
+
+
+def attend(folder: Path, lines: Iterable[str]) -> int:
+    """Read along with a run whose worker looks elsewhere (m32 §4.18.1): its epochs, and the files
+    its capture rules name. Reads to the end whatever happens, then looks at the files once more.
+    """
+    from . import _run as sdk
+
+    url, token = os.environ.get("MANTLE_URL"), os.environ.get("MANTLE_TOKEN")
+    run_id = os.environ.get("MANTLE_RUN_ID")
+    hook, capture = None, None
+    if url and token and run_id:
+        send = sdk.http_transport(url, token)
+        try:
+            capture = capture_for(folder, send, run_id)
+        except Exception:  # noqa: BLE001 - a repository's rules must not cost the epochs
+            print("mantle: cannot use the capture rules", file=sys.stderr)
+        hook = watching(send, run_id, capture)
+    with capture_watch(capture):
+        for line in lines:
+            if hook is not None:
+                try:
+                    hook(line)
+                except Exception:  # noqa: BLE001, S112 - reading along never breaks the job
+                    continue
+    return 0
 
 
 def main(command: list[str]) -> int:

@@ -333,6 +333,8 @@ def _machine_parser(parser: argparse.ArgumentParser) -> None:
     n.add_argument("--commit", required=True, help="40-hex commit, the same on every device")
     n.add_argument("--workdir", default=".", help="folder inside the repository")
     n.epilog = "The command follows after --"
+    w = m.add_parser("attend", help="used by script: read along with the output of a run")
+    w.add_argument("folder", type=Path)
 
 
 def _machine(args: argparse.Namespace) -> Any:
@@ -350,6 +352,12 @@ def _machine(args: argparse.Namespace) -> Any:
             return machine.save(args.repo, dict.fromkeys(args.env))
         if args.action == "clone":
             return {"repo": args.repo, "folder": machine.work_copy(args.repo, args.folder)}
+        if args.action == "attend":
+            from ._supervise import attend
+
+            # A training may print anything; a byte that is no text must not end the reading.
+            with open(0, encoding="utf-8", errors="replace", closefd=False) as lines:
+                return attend(args.folder, lines)
         if args.action == "script":
             print(machine.script(args.repo, args.commit, args.workdir, args.command))
             return 0
