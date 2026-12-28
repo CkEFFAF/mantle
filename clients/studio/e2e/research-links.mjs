@@ -35,7 +35,7 @@ try {
   page.setDefaultTimeout(8000)
   page.on('pageerror', e => errors.push(e.message))
   await page.addInitScript(() => {
-    localStorage.setItem('mwb.lay13.research', JSON.stringify({ root: { t: 'split', id: 'split', dir: 'row', r: .56, a: { t: 'grp', id: 'left', tabs: ['exp', 'base'], act: 'exp' }, b: { t: 'grp', id: 'right', tabs: ['exprec'], act: 'exprec' } }, name: '自定义' }))
+    localStorage.setItem('mwb.lay13.research', JSON.stringify({ root: { t: 'split', id: 'split', dir: 'row', r: .56, a: { t: 'grp', id: 'left', tabs: ['exp', 'base', 'queue'], act: 'exp' }, b: { t: 'grp', id: 'right', tabs: ['exprec'], act: 'exprec' } }, name: '自定义' }))
     localStorage.setItem('mwb.asst', 'false')
   })
   await page.route('**/*', async route => {
@@ -54,7 +54,7 @@ try {
     if (p === '/v1/research/metric-names') return reply(keys)
     if (p === '/v1/research/exports/table') return reply({ text: 'table', warnings: [] })
     if (/\/story$/.test(p)) return reply({ variant_id: id(101), run_id: null, expect: [], probes: [], core: [], missing: [], hypothesis: '', analysis: '', decision: null })
-    return reply({ '/v1/auth/session': { user_id: owner, csrf_token: 'fixture' }, '/v1/me': { username: 'fixture' }, '/v1/workspaces/bootstrap': workspaces, '/v1/notifications': { items: [] }, '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/research/queue': { scope_id: hub, revision: 1, running: [], queued: [], recent: [] },
+    return reply({ '/v1/auth/session': { user_id: owner, csrf_token: 'fixture' }, '/v1/me': { username: 'fixture' }, '/v1/workspaces/bootstrap': workspaces, '/v1/notifications': { items: [] }, '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/research/queue': { scope_id: hub, revision: 1, running: [1, 3, 5].map(n => ({ id: id(700 + n), variant_id: id(100 + n), scope_id: hub, run_id: runOf(n), state: 'running', resources: { gpus: 1, gpu_mem_gb: 8 }, epoch: 40, epochs: 100, gpu_indexes: [0], device_id: 'gpu-box', course: { way: 'flat', metric: main, best_step: 30, best_value: 44.6, after_best: 5 } })), queued: [], recent: [] },
       '/v1/scopes': { items: [{ id: hub, kind: 'project', parent_id: parent, owner_kind: 'user', owner_id: owner, status: 'active', title: '场景图' }], next_cursor: null } }[p] ?? [])
   })
   const shot = (name, what = page) => shots ? what.screenshot({ path: `${shots}/links-${name}.png` }) : null
@@ -156,11 +156,27 @@ try {
   assert.match(await base.locator(`[data-lab-beat="${id(30)}"]`).innerText(), /\d+ 个变体超过它，最好 arm-1/)
   assert.match(await base.locator(`[data-lab-beat="${id(31)}"]`).innerText(), /59 个变体都没有超过它|60 个变体都没有超过它/)
   assert.ok(await base.locator('.btab tbody tr').count() <= 10, 'a few of our runs, not all sixty')
-  assert.match(await base.locator('.bexp .labminor').innerText(), /次要指标/)
-  assert.equal(await base.locator('select[name=family]').inputValue(), 'mRecall@K triplet')
+  // One card for each baseline, its source folded away; our rows carry the numbers and the score of the overview.
+  assert.equal(await base.locator('.bcard').count(), 2)
+  assert.equal(await base.getByText('5 种子均值').isVisible(), false)
+  const ours = base.locator('.btab tr.sel')
+  assert.match(await ours.innerText(), /综合提升[\s\S]*44\.\d\d/)
+  assert.doesNotMatch(await ours.innerText(), /—/)
+  assert.deepEqual(await base.locator('.btab thead th.r').allInnerTexts(), ['mRecall@50 triplet', 'SGcls w mean@50', 'zero-shot recall@50'])
   await shot('baselines')
+  await base.locator('.bexp>summary').click()
+  assert.match(await base.locator('.bexp .labminor').innerText(), /次要指标/)
   await base.locator('[data-lab-beat] .link').first().click()
   await rp.waitFor()
+
+  // The queue: the score of the record, and the best so far.
+  await page.locator('.gtab', { hasText: '队列' }).first().click()
+  const queue = page.locator('[data-live-queue]'), qrow = n => queue.locator('.qrow').filter({ has: page.locator(`[data-variant="${id(100 + n)}"]`) }).locator('.qscore')
+  await qrow(1).locator('.labgain').waitFor()
+  assert.equal((await qrow(1).locator('[class^=lab]').first().textContent()).trim(), (await page.locator(`.xv[data-research-variant="${id(101)}"] [data-lab-gain], .xlr[data-research-variant="${id(101)}"] [data-lab-gain]`).first().textContent()).trim())
+  assert.match(await qrow(1).innerText(), /mRecall@50 triplet 最佳 \d+\.\d+ · 第 \d+/)
+  assert.match(await qrow(3).innerText(), /综合变差/)
+  await shot('queue')
 
   // Narrow: no sideways scroll of the page itself.
   await page.locator('.gtab', { hasText: '看板' }).first().click()

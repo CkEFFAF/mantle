@@ -138,7 +138,7 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
     const state = gone ? `<span class="qlost" title="这台机器没有回应，不确定还在不在跑；恢复连接后会更新">失联${natural(row.epoch) ? '，最后报到第 ' + row.epoch + ' 轮' : ''}</span>` : `<span>${far(row)}</span>`;
     return `<div class="qrow" role="listitem"><button class="qmain" data-rq="open" data-variant="${esc(row.variant)}">
       <span class="qring" aria-hidden="true" style="--p:${row.total ? 100 * row.epoch / row.total : 0}"></span>
-      ${title.replace(/<\/span>$/, () => course(row) + '</span>')}<span class="qw">${state}${where(q, row)}${left && `<span class="small muted">${left}</span>`}</span></button>
+      ${title.replace(/<\/span>$/, () => course(row) + '</span>')}<span class="qscore" data-lab-score="${esc(row.variant)}"></span><span class="qw">${state}${where(q, row)}${left && `<span class="small muted">${left}</span>`}</span></button>
       <span class="qact" title="设备暂不支持暂停并保存检查点"><button disabled class="iconbtn sm" aria-label="暂停暂不可用">${ic('pause', 14)}</button></span></div>`;
   }
   function tally(q, rows, more) {

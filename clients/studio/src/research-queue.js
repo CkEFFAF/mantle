@@ -13,6 +13,7 @@ function liveQueueReset() {
 
 function rqPaint() {
   for (const panel of document.querySelectorAll('[data-live-queue]')) panel.outerHTML = liveQueuePanel();
+  LIVE.scored?.(rq);
 }
 
 function rqFail(q, error, message) {

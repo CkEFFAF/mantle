@@ -525,7 +525,7 @@ function boardLab(ctx, charts) {
   function paint() {
     if (queued) return;
     queued = true;
-    queueMicrotask(() => { queued = false; if (document.querySelector('[data-lab-gain],.rankwin,[data-lab-host=sum],[data-lab-beat]')) weigh(sources()); for (const again of rankings) again(); for (const [host, s] of hosts) if (host.isConnected) draw(host, s); else hosts.delete(host); for (const el of document.querySelectorAll('[data-run-page]')) page(el); glance() });
+    queueMicrotask(() => { queued = false; if (document.querySelector('[data-lab-gain],.rankwin,[data-lab-host=sum],[data-lab-beat],[data-lab-score]')) weigh(sources()); for (const again of rankings) again(); for (const [host, s] of hosts) if (host.isConnected) draw(host, s); else hosts.delete(host); for (const el of document.querySelectorAll('[data-run-page]')) page(el); glance() });
   }
   const size = new ResizeObserver(rows => { for (const r of rows) { const s = hosts.get(r.target); if (s && r.contentRect.width && Math.abs(r.contentRect.width - s.room) > 20) { s.room = r.contentRect.width; draw(r.target, s) } } });
   function bind(host, s) {
@@ -760,6 +760,14 @@ function boardLab(ctx, charts) {
     const over = rows.filter(x => worse(lead4) ? x[1] < y : x[1] > y).length, first = rows[0];
     return !first ? '' : `${over ? `<b class="up">${over} 个变体超过它</b>` : `${rows.length} 个变体都没有超过它`}，最好 <button type="button" class="link" data-research-variant="${first[0]}">${esc(ctx.variants().get(first[0]).slug)}</button> ${fine(first[1])}（${esc(nice(lead4))}）`;
   }
+  // 队列里的一行：和实验记录同一个综合分，再加主指标到现在最好的一次。没有指标时留空。
+  function scored(id) {
+    const r = heldBy.get(id), top = r && best(line(r, lead4), lead4);
+    return !top ? '' : `${gain(id)}<small title="${esc(nice(lead4))} 到现在最好的一次">${esc(nice(lead4))} 最佳 <b class="num">${fine(top[1])}</b> · ${when(r, top[0])}</small>`;
+  }
+  // 基线页的表用总览的列和数。
+  const columns = () => lead4 && placed().length ? heads(lead4) : [];
+  function lateValue(run, k) { const r = [...heldBy.values()].find(x => x.run_id === run); return r ? valueAt(r, find(keysOf(r), k) || k, shared(r, { kind: 'baseline', key: '' }, lead4)) : null }
   // 预期写在开跑之前，对照由服务端算（0025）；这里只排版。
   const stories = new Map();
   function story(vid, mine) {
@@ -1123,6 +1131,7 @@ function boardLab(ctx, charts) {
   function glance() {
     const all = sources();
     for (const el of document.querySelectorAll('[data-lab-gain]')) { const html = gain(el.dataset.labGain); if (el.shown !== html && (el.shown !== undefined || el.innerHTML || html)) el.innerHTML = el.shown = html }
+    for (const el of document.querySelectorAll('[data-lab-score]')) { const html = scored(el.dataset.labScore); if (el.shown !== html) el.innerHTML = el.shown = html }
     for (const el of document.querySelectorAll('[data-lab-beat]')) { const html = beaten(el.dataset.labBeat, all); if (el.shown !== html) el.innerHTML = el.shown = html }
     for (const el of document.querySelectorAll('[data-lab-best]')) {
       const r = newest(ofVariant(el.dataset.labBest));
@@ -1137,5 +1146,5 @@ function boardLab(ctx, charts) {
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') paint() });
   setInterval(() => { if (document.visibilityState === 'visible' && [...hosts.keys()].some(h => h.isConnected)) paint() }, 60000);
-  return { fill, open, page, paint, fine, gain, rankPage, level: k => lead4 && plain(k) === plain(lead4) ? -1 : LEVEL.indexOf(levelOf(k)), placed };
+  return { fill, open, page, paint, fine, gain, rankPage, level: k => lead4 && plain(k) === plain(lead4) ? -1 : LEVEL.indexOf(levelOf(k)), placed, heads: columns, value: lateValue };
 }

@@ -387,6 +387,7 @@ try {
   await board.getByRole('button',{name:'看板操作'}).click()
   await page.getByRole('menuitem',{name:'管理基线'}).click()
   await page.locator('[data-live-baseline]').getByText('初始对照',{exact:false}).first().waitFor()
+  await page.locator('[data-live-baseline] .bexp>summary').click()
   await page.locator('[data-base-output]').getByText('项目对比表 latex').waitFor()
   await selector.selectOption(hub)
   await tab('exp').click()

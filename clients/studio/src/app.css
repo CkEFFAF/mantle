@@ -1638,3 +1638,12 @@ svg.ubar g:hover rect{opacity:1}
   .v7users tr>td.r{grid-area:1/2/3/3}
   .v7users tr>td[colspan]{grid-column:1/-1}
 }
+
+/* 基线：一条一张卡；下面是和我们结果放在一起的表。 */
+.bcards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:12px}.bcard{display:flex;flex-direction:column;gap:10px;min-width:0;padding:14px 16px;border:1px solid var(--line);border-radius:14px;background:var(--surface)}.bcard.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}.bcard header{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}.bcard header b{font-size:14.5px;overflow-wrap:anywhere}.bcard header .pill2{margin-left:auto}
+.bcard dl{display:flex;flex-wrap:wrap;gap:8px 22px;margin:0}.bcard dt{font-size:11.5px;color:var(--muted)}.bcard dd{margin:0;font-size:19px;font-weight:650;line-height:1.3}.bcard p{margin:0}.bcard footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:auto}.bfrom{font-size:12.5px;color:var(--muted)}.bfrom summary{cursor:pointer}.bfrom p{margin:4px 0 0;line-height:1.6;overflow-wrap:anywhere}
+.bmine{display:flex;flex-direction:column;gap:10px;min-width:0}.bmine>p{margin:0}.bmine .bfam{margin-left:auto;white-space:nowrap}.btab .base>*{background:var(--gray-soft)}.btab .base.on>*{background:var(--accent-soft)}.btab thead .r{white-space:normal;max-width:110px}.bexp>summary{cursor:pointer}.bexp>summary .small{margin-left:10px}.bexp[open]>summary{margin-bottom:10px}.bexp:not([open]){display:block}
+.qscore{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:3px;margin:0 clamp(4px,3vw,48px) 0 4px;white-space:nowrap;font-size:12px;color:var(--muted)}.qscore small{font-size:12px}.qscore b{color:inherit}.qscore small b{color:var(--fg)}
+@container (max-width:620px){.qscore small{display:none}.qscore{margin-inline:0}}
+.bmine{container-type:inline-size}.btab .bname{min-width:110px;overflow-wrap:anywhere}.btab .bname .link{text-align:left}
+@container (max-width:620px){.btab th,.btab td{padding-inline:5px}.btab td .labgain,.btab td .labbad{height:auto;flex-direction:column;gap:0;padding:2px 7px;line-height:1.3}.btab td :is(.labquiet,.labgate,.labearly){white-space:normal}.btab thead .r{overflow-wrap:anywhere}}

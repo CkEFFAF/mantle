@@ -324,7 +324,7 @@ function researchArchive() {
 document.addEventListener('toggle',e => { if (e.target.isConnected && e.target.matches?.('.xmore')) researchMore = e.target.open },true);
 // The page of a run is drawn by the board module, which comes when a variant is first shown.
 function researchPages() {
-  if (!researchCurrent || !document.querySelector('[data-run-page],[data-lab-gain]')) return;
+  if (!researchCurrent || !document.querySelector('[data-run-page],[data-lab-gain],[data-lab-score]')) return;
   // The baselines and the one chosen on the board: a record is compared with them too.
   if (!liveBoard) void boardOpen();
   void boardViews().then(v => { v.lab.paint(); const up = researchCurrent?.variants.get(researchCurrent.variants.get(researchCurrent.variant)?.parent_id); if (up) void researchLoadRuns(researchCurrent,up.id) })
@@ -337,9 +337,22 @@ PANEL_EXTRA.kb = liveLibraryPanel;
 PANEL_EXTRA.draft = liveDraftPanel;
 PANEL_EXTRA.exp = liveBoardPanel;
 PANEL_EXTRA.base = liveBaselinePanel;
-Object.assign(baselineLinks,{level:k => boardView?.lab.level(k) ?? 1,placed:() => boardView?.lab.placed() || [],current:() => researchCurrent?.variant,
+Object.assign(baselineLinks,{level:k => boardView?.lab.level(k) ?? 1,placed:() => boardView?.lab.placed() || [],heads:() => boardView?.lab.heads() || [],value:(run,k) => boardView?.lab.value(run,k),current:() => researchCurrent?.variant,
   load:() => { if (!boardView && researchCurrent) void boardViews().then(liveBaselinePaint,() => {}) },paint:() => boardView?.lab.paint()});
 PANEL_EXTRA.queue = liveQueuePanel;
+// The queue shows the same score as the records; a run that started since is read first.
+const queueSeen = new Set();
+LIVE.scored = q => {
+  const state = researchCurrent;
+  if (!state || !document.querySelector('[data-lab-score]')) return;
+  if (boardView) boardView.lab.paint(); else void boardViews().then(v => v.lab.paint(),() => {});
+  for (const row of q?.running || []) {
+    const had = state.runs.get(row.variant);
+    if (!row.run || queueSeen.has(row.run) || !Array.isArray(had) || had.some(r => r.experiment_id === row.run)) continue;
+    queueSeen.add(row.run); (state.old ??= new Set()).add(row.variant);
+    void researchLoadRuns(state,row.variant);
+  }
+};
 PANEL_EXTRA.bots = liveRulesPanel;
 PANEL_EXTRA.gpu = liveGpuPanel;
 PANEL_EXTRA.report = liveReportPanel;
