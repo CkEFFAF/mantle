@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
-const dist = new URL('../dist/',import.meta.url).pathname, origin='https://mantle.invalid'
+const dist = fileURLToPath(new URL('../dist/',import.meta.url)), origin='https://mantle.invalid'
 const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/papers.css','papers.css'],['/studio/app.css','app.css']])
 const id = n => n.toString(16).padStart(8,'0')+'-0000-4000-8000-000000000000'
 const owner=id(1), root='user:'+owner, parent=root+'/domain:research', hub=parent+'/project:hub', other=parent+'/project:other'

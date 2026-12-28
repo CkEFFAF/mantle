@@ -7,7 +7,9 @@ import { runInNewContext } from 'node:vm';
 // Assemble the same board module as the Studio build. Charts show the axis on hover.
 const src = name => readFileSync(new URL('../src/' + name + '.js', import.meta.url), 'utf8');
 const code = src('board-view').replace('/*@CHARTS@*/', () => src('board-charts'))
-  .replace('/*@EDITOR@*/', () => src('board-editor')).replace('export function mountBoards', 'function mountBoards');
+  .replace('/*@EDITOR@*/', () => src('board-editor'))
+  .replace('/*@LAB@*/', () => src('research-lab')).replace('/*@WHY@*/', () => src('research-why'))
+  .replace('export function mountBoards', 'function mountBoards');
 function setup() {
   const events = {}, tip = { style: {}, offsetWidth: 150, offsetHeight: 50 };
   const page = {
@@ -15,7 +17,7 @@ function setup() {
       addEventListener(name, fn) { events[name] = fn },
       querySelector: () => null, createElement: () => tip, body: { append() {} },
     },
-    addEventListener() {}, ResizeObserver: class {}, innerWidth: 1200, innerHeight: 800, queueMicrotask,
+    addEventListener() {}, setInterval() {}, ResizeObserver: class {}, innerWidth: 1200, innerHeight: 800, queueMicrotask,
   };
   runInNewContext(code, page);
   let state;
@@ -52,7 +54,7 @@ test('frames render as tables with grades and aggregates', () => {
   assert.match(html, /<b title="对比">对比<\/b>/);
   assert.match(html, /v2&lt;x&gt; <span class="muted">2 次/);
   assert.match(html, /class="gd up3" title="高">\+0\.12<\/span>/);
-  assert.match(html, /<th class="r">acc<\/th>/);
+  assert.match(html, /<th class="r" title="acc">acc<\/th>/);
   assert.match(html, /0\.72<span class="muted"> ±0\.02<\/span>/);
   assert.doesNotMatch(html, /acc:level/);
 });
