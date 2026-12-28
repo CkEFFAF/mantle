@@ -7,8 +7,11 @@ from uuid import UUID
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
+from .research_protocol import SIDE_TAG, ResearchStore
 from .research_queue_protocol import (
     LIVE,
+    RECENT_PER_KIND,
+    SEEN,
     EpochSamples,
     GpuStatus,
     InvalidQueue,
@@ -25,7 +28,8 @@ from .research_queue_protocol import (
 
 
 class InMemoryQueueStore:
-    def __init__(self) -> None:
+    def __init__(self, archive: ResearchStore | None = None) -> None:
+        self._archive = archive
         self._queues: dict[tuple[UUID, str], Queue] = {}
         self._items: dict[tuple[UUID, UUID], QueueItem] = {}
         self._gpus: dict[tuple[UUID, UUID], list[GpuStatus]] = {}
@@ -56,8 +60,12 @@ class InMemoryQueueStore:
     async def queue(self, ctx: TenantContext, scope_id: str) -> Queue:
         return self._queues.get((ctx.user_id, scope_id), Queue(scope_id))
 
-    async def set_queue(self, ctx: TenantContext, queue: Queue) -> Queue:
+    async def set_queue(
+        self, ctx: TenantContext, queue: Queue, *, expected_revision: int | None = None
+    ) -> Queue:
         old = self._q(ctx, queue.scope_id)
+        if expected_revision is not None and old.revision != expected_revision:
+            raise QueueChanged(old.revision)
         saved = replace(
             queue, revision=old.revision + 1, held=old.held, held_reason=old.held_reason
         )
@@ -82,6 +90,23 @@ class InMemoryQueueStore:
         ]
         return sorted(rows, key=lambda i: (i.state != "running", i.state != "dispatching", i.rank))
 
+    async def recent(self, ctx: TenantContext, scope_id: str) -> list[QueueItem]:
+        side: set[UUID] = set()
+        if self._archive is not None:
+            for idea in await self._archive.ideas(ctx, scope_id):
+                if SIDE_TAG in idea.tags:
+                    side.update(v.id for v in await self._archive.variants(ctx, idea.id))
+        rows = await self.items(ctx, scope_id, states=("done", "cancelled", "failed_to_start"))
+        rows.sort(key=lambda i: (i.ended_at or i.submitted_at or datetime.min, i.id), reverse=True)
+        remaining = {True: RECENT_PER_KIND, False: RECENT_PER_KIND}
+        result = []
+        for row in rows:
+            category = row.variant_id in side
+            if remaining[category]:
+                result.append(row)
+                remaining[category] -= 1
+        return result
+
     async def epoch_samples(self, ctx: TenantContext, scope_id: str) -> dict[UUID, EpochSamples]:
         result: dict[UUID, EpochSamples] = {}
         for item in await self.items(ctx, scope_id, states=("running",)):
@@ -98,11 +123,12 @@ class InMemoryQueueStore:
         ]
 
     async def set_course(
-        self, ctx: TenantContext, item_id: UUID, course: JsonObject | None
+        self, ctx: TenantContext, item_id: UUID, run_id: UUID, course: JsonObject | None
     ) -> None:
         key = (ctx.user_id, item_id)
-        if key in self._items:
-            self._items[key] = replace(self._items[key], course=course)
+        item = self._items.get(key)
+        if item and item.state == "running" and item.run_id == run_id:
+            self._items[key] = replace(item, course=course)
 
     async def get_item(self, ctx: TenantContext, item_id: UUID) -> QueueItem:
         try:
@@ -150,6 +176,7 @@ class InMemoryQueueStore:
         lease_until: datetime | None = None,
         run_id: UUID | None = None,
         expected_version: int | None = None,
+        expected_revision: int | None = None,
         note: str | None = None,
         resources: JsonObject | None = None,
         env: JsonObject | None = None,
@@ -165,6 +192,10 @@ class InMemoryQueueStore:
             raise QueueChanged(self._q(ctx, old.scope_id).revision)
         if device_id is not None and (ctx.user_id, device_id) not in self.devices:
             raise QueueNotFound
+        if state == "dispatching":
+            if device_id is None:
+                raise QueueNotFound
+            self._q(ctx, old.scope_id).check_dispatch(device_id, expected_revision)
         if run_id is not None and (ctx.user_id, run_id) not in self.experiments:
             raise QueueNotFound
         rank = old.rank
@@ -177,6 +208,7 @@ class InMemoryQueueStore:
             device_id=None if state == "queued" else device_id or old.device_id,
             lease_until=lease_until,
             run_id=None if state == "queued" else run_id or old.run_id,
+            course=None if state == "queued" else old.course,
             note=note if note is not None else old.note,
             resources=resources if resources is not None else old.resources,
             env=env if env is not None else old.env,
@@ -187,6 +219,13 @@ class InMemoryQueueStore:
             version=old.version + 1,
         )
         self._items[(ctx.user_id, item_id)] = saved
+        cards = saved.resources.get("assigned")
+        if state == "running" and saved.device_id and isinstance(cards, list) and cards:
+            key = (ctx.user_id, saved.device_id)
+            self._gpus[key] = [
+                replace(g, idle_samples=0) if g.gpu_index in cards else g
+                for g in self._gpus.get(key, [])
+            ]
         if old.state == "queued" and state != "queued":
             for other in self._queued(ctx, old.scope_id):
                 if other.rank > old.rank:
@@ -213,14 +252,16 @@ class InMemoryQueueStore:
         if (ctx.user_id, device_id) not in self.devices:
             raise QueueNotFound
         previous = {
-            g.gpu_index: g.idle_samples for g in self._gpus.get((ctx.user_id, device_id), [])
+            (g.gpu_index, g.uuid): g.idle_samples
+            for g in self._gpus.get((ctx.user_id, device_id), [])
+            if g.sampled_at is not None and now - SEEN <= g.sampled_at <= now
         }
         saved = [
             replace(
                 s,
                 device_id=device_id,
                 sampled_at=now,
-                idle_samples=previous.get(s.gpu_index, 0) + 1 if idle(s) else 0,
+                idle_samples=previous.get((s.gpu_index, s.uuid), 0) + 1 if idle(s) else 0,
             )
             for s in statuses
         ]

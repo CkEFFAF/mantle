@@ -123,6 +123,95 @@ async def test_overview_tells_silent_workers_from_present_ones():
     lab.clock.advance(timedelta(minutes=4))
     (place,), why = await lab.queue.overview(ME, Queue(SCOPE), [row])
     assert (place.online, place.free, why[row.id]) == (False, 0, "offline")
+    assert await lab.queue.claim(ME, SCOPE, DEVICE) is None
+
+
+async def test_only_fresh_samples_after_start_can_close_a_missing_process():
+    lab = Lab()
+    for _ in range(3):
+        await lab.idle()
+    row = await running(lab)
+    lab.clock.advance(timedelta(seconds=1))
+    assert await lab.queue.lost(ME, SCOPE, DEVICE, set()) == []
+    for _ in range(2):
+        await lab.idle()
+    assert await lab.queue.lost(ME, SCOPE, DEVICE, set()) == []
+    await lab.idle()
+    lab.clock.advance(timedelta(minutes=4))
+    assert await lab.queue.lost(ME, SCOPE, DEVICE, set()) == []
+    await lab.idle()
+    assert await lab.queue.lost(ME, SCOPE, DEVICE, set()) == []
+    for _ in range(2):
+        await lab.idle()
+    assert [item.id for item in await lab.queue.lost(ME, SCOPE, DEVICE, set())] == [row.id]
+
+
+async def test_settings_keep_omitted_fields_and_reject_stale_edits(api):
+    api.browser()
+    patch = api.client.patch
+    bound = {"scope": SCOPE, "allowed_devices": [str(DEVICE)]}
+    first = (await patch("queue", json=bound)).json()
+    toggle = {"scope": SCOPE, "backfill": True, "revision": first["revision"]}
+    second = (await patch("queue", json=toggle)).json()
+    assert second["backfill"] and second["allowed_devices"] == [str(DEVICE)]
+    conflict = await patch("queue", json={**toggle, "backfill": False})
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["details"] == {
+        "reason": "queue_changed",
+        "revision": second["revision"],
+    }
+    empty = (await patch("queue", json={"scope": SCOPE, "allowed_devices": []})).json()
+    assert empty["allowed_devices"] == [] and empty["backfill"]
+    for field in ("backfill", "allowed_devices", "revision"):
+        assert (await patch("queue", json={"scope": SCOPE, field: None})).status_code == 422
+    api.browser(OTHER)
+    assert (await patch("queue", json=bound)).status_code == 404
+    api.token("experiments.read")
+    assert (await patch("queue", json=bound)).status_code == 403
+
+
+@pytest.mark.parametrize("change", ["hold", "devices", "revision"])
+async def test_claim_rechecks_the_queue_after_choosing_a_card(monkeypatch, change):
+    lab = Lab()
+    row, _ = await lab.queue.submit(ME, SCOPE, (await lab.variant()).id, "train", "/lab")
+    await lab.idle()
+    store = lab.queue_store
+    transition = store.transition
+
+    async def change_before_dispatch(*args, **kwargs):
+        if change == "hold":
+            await store.hold(ME, SCOPE, True)
+        else:
+            bound = (AWAY,) if change == "devices" else ()
+            await store.set_queue(ME, Queue(SCOPE, backfill=True, allowed_devices=bound))
+        return await transition(*args, **kwargs)
+
+    monkeypatch.setattr(store, "transition", change_before_dispatch)
+    assert await lab.queue.claim(ME, SCOPE, DEVICE) is None
+    assert (await store.get_item(ME, row.id)).state == "queued"
+
+
+async def test_named_foreign_gpu_process_keeps_the_same_headroom_as_anonymous(api):
+    api.browser()
+    lab = api.lab
+    lab.queue_store.devices.add((ME.user_id, DEVICE))
+    await lab.queue.submit(
+        ME, SCOPE, (await lab.variant()).id, "train", "/lab", resources={"gpu_mem_gb": 8}
+    )
+    for who in ({"os_user": "other"}, {"os_user": "another", "other": True}):
+        sample = {
+            "index": 0,
+            "util_pct": 50,
+            "mem_used_mb": 12288,
+            "mem_total_mb": 24576,
+            "processes": [{**who, "mem_mb": 12288, "ignored": "unused"}],
+        }
+        report = await api.client.post(f"queue/devices/{DEVICE}/gpus", json={"gpus": [sample]})
+        assert report.json()[0]["processes"] == [{**who, "mem_mb": 12288}]
+        (device,) = (await api.client.get("queue/room", params={"scope": SCOPE})).json()
+        assert device["cards"][0]["free_gb"] == 5
+        assert device["cards"][0]["others"] == 1
+        assert await lab.queue.claim(ME, SCOPE, DEVICE) is None
 
 
 async def test_requeue_and_claim_over_http(api):

@@ -2,12 +2,16 @@
 
 import asyncio
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 from research_fixtures import DEVICE, LATER, ME, NOW, RUN, SCOPE, THEM, VARIANT, uid
 from research_fixtures import research_db as research_db
 from test_group_store import group_db as group_db
 
+from mantle.substrate.database import Database
+from mantle.substrate.research import PostgresResearchStore
+from mantle.substrate.research_protocol import SIDE_TAG, Idea, Variant
 from mantle.substrate.research_queue import PostgresQueueStore
 from mantle.substrate.research_queue_fakes import InMemoryQueueStore
 from mantle.substrate.research_queue_protocol import (
@@ -68,7 +72,44 @@ async def test_queue_revision_permutation_and_single_dispatch(store: QueueStore)
     done = await store.transition(ME, b.id, ("running",), "done", LATER, note="finished")
     assert done.ended_at == LATER and done.note == "finished"
     assert await store.items(ME, None, states=("done",)) == [done]
+    assert await store.recent(ME, SCOPE) == [done]
+    assert await store.recent(THEM, SCOPE) == []
     assert (await store.queue(ME, SCOPE)).revision == 4
+
+
+@pytest.mark.integration
+async def test_recent_ranks_each_kind_before_limiting_the_history(research_db: Database) -> None:
+    store = PostgresQueueStore(research_db)
+    archive = PostgresResearchStore(research_db)
+    idea, side = uid(801), uid(802)
+    await archive.save_idea(ME, Idea(idea, SCOPE, "ops", "Side jobs", tags=(SIDE_TAG,)), NOW)
+    await archive.save_variant(ME, Variant(side, idea, "logs", "Logs"), NOW)
+    # Late completion beats rank and submission time. Ties break by descending ID.
+    async with research_db.tenant_transaction(ME) as conn:
+        await conn.executemany(
+            """
+            INSERT INTO public.research_queue_items
+                (owner_kind,owner_id,id,scope_id,variant_id,command,workdir,rank,state,submitted_at,ended_at)
+            VALUES ('user',$1,$2,$3,$4,'run','/work',$5,$6,$7,$8)
+            """,
+            [
+                (
+                    ME.user_id,
+                    uid(2000 + n),
+                    SCOPE,
+                    side if n % 2 else VARIANT,
+                    n,
+                    "queued" if n >= 1100 else ("done", "cancelled", "failed_to_start")[n % 3],
+                    LATER if n < 2 else NOW,
+                    None if n < 2 else LATER + timedelta(seconds=1) if n >= 1062 else NOW,
+                )
+                for n in range(1102)
+            ],
+        )
+    recent = await store.recent(ME, SCOPE)
+    assert [row.id for row in recent] == [uid(2000 + n) for n in [*range(1099, 1061, -1), 1, 0]]
+    assert await store.recent(THEM, SCOPE) == []
+    assert await store.recent(ME, SCOPE + "-other") == []
 
 
 async def test_hold_updates_and_tenant_isolation(store: QueueStore) -> None:
@@ -123,16 +164,82 @@ async def test_gpu_reports_replace_snapshot_and_count_consecutive_idle_samples(
     assert busy.idle_samples == 0
 
 
+async def test_dispatch_checks_locked_queue_and_settings_use_optimistic_writes(store: QueueStore):
+    row, rev = await store.submit(ME, item(201), NOW)
+    changes = await asyncio.gather(
+        *(
+            store.set_queue(ME, Queue(SCOPE, backfill=True), expected_revision=rev)
+            for _ in range(2)
+        ),
+        return_exceptions=True,
+    )
+    assert [r.revision for r in changes if isinstance(r, Queue)] == [rev + 1]
+    assert [r.revision for r in changes if isinstance(r, QueueChanged)] == [rev + 1]
+
+    async def dispatch(expected_revision: int) -> QueueItem:
+        return await store.transition(
+            ME,
+            row.id,
+            ("queued",),
+            "dispatching",
+            NOW,
+            device_id=DEVICE,
+            expected_revision=expected_revision,
+            expected_version=row.version,
+        )
+
+    with pytest.raises(QueueChanged):
+        await dispatch(rev)
+    held = await store.hold(ME, SCOPE, True)
+    with pytest.raises(QueueChanged):
+        await dispatch(held.revision)
+    await store.hold(ME, SCOPE, False)
+    restricted = await store.set_queue(ME, Queue(SCOPE, allowed_devices=(uid(202),)))
+    with pytest.raises(QueueChanged):
+        await dispatch(restricted.revision)
+    restored = await store.set_queue(ME, Queue(SCOPE, allowed_devices=(DEVICE,)))
+    assert (await dispatch(restored.revision)).state == "dispatching"
+
+
+async def test_idle_counts_require_recent_samples_on_same_card_after_start(store: QueueStore):
+    first = GpuStatus(DEVICE, 0, "GPU", "card0", 0, 0, 8192)
+    second = replace(first, gpu_index=1, uuid="card1")
+    for _ in range(6):
+        await store.report_gpus(ME, DEVICE, [first, second], NOW)
+    row, _ = await store.submit(ME, item(202), NOW)
+    await store.transition(
+        ME,
+        row.id,
+        ("queued",),
+        "dispatching",
+        NOW,
+        device_id=DEVICE,
+        resources={"gpus": 1, "assigned": [0]},
+    )
+    await store.transition(ME, row.id, ("dispatching",), "running", NOW)
+    assert [g.idle_samples for g in await store.gpus(ME)] == [0, 6]
+    cards = [first, replace(second, uuid="replacement")]
+    assert [g.idle_samples for g in await store.report_gpus(ME, DEVICE, cards, LATER)] == [1, 1]
+    later = LATER + timedelta(minutes=4)
+    assert [g.idle_samples for g in await store.report_gpus(ME, DEVICE, cards, later)] == [1, 1]
+
+
 async def test_requeue_drops_the_previous_process_identity(store: QueueStore) -> None:
     row, _ = await store.submit(ME, item(90), NOW)
     await store.transition(ME, row.id, ("queued",), "dispatching", NOW, device_id=DEVICE)
     await store.transition(ME, row.id, ("dispatching",), "running", NOW, run_id=RUN)
+    course = {"way": "down", "metric": "loss", "best_step": 80, "best_value": 0.1, "after_best": 15}
+    await store.set_course(ME, row.id, RUN, course)
+    assert (await store.get_item(ME, row.id)).course == course
     await store.transition(ME, row.id, ("running",), "done", LATER)
     retry = await store.transition(ME, row.id, ("done",), "queued", LATER)
+    assert retry.course is None
     assert retry.started_at is None and retry.run_id is None and retry.device_id is None
     await store.transition(ME, row.id, ("queued",), "dispatching", LATER, device_id=DEVICE)
     current = await store.transition(ME, row.id, ("dispatching",), "running", LATER)
     assert current.started_at == LATER and current.run_id is None
+    await store.set_course(ME, row.id, RUN, course)
+    assert (await store.get_item(ME, row.id)).course is None
 
 
 async def test_a_waiting_item_changes_its_needs_and_keeps_its_place(store: QueueStore) -> None:

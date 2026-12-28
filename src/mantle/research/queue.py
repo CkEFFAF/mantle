@@ -20,6 +20,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.research_protocol import ResearchStore, check_scope
 from mantle.substrate.research_queue_protocol import (
+    SEEN,
     EpochSamples,
     GpuStatus,
     InvalidQueue,
@@ -35,15 +36,13 @@ from mantle.substrate.research_queue_protocol import (
 )
 from mantle.substrate.research_runs_protocol import RunInfoStore, RunNotFound
 
-from .placement import IDLE_SAMPLES, Host, Room, assigned, code_repo, placeable, room
+from .placement import IDLE_SAMPLES, Host, Room, assigned, code_repo, placeable, room, waiting_all
 from .placement import Waiting as Waiting
 from .placement import choose as choose
 from .placement import fits as fits
 from .placement import waiting as waiting
 
 LEASE = timedelta(minutes=10)
-SEEN = timedelta(minutes=3)
-"""A worker reports at least once a minute. After this long without a report it counts as gone."""
 GONE_SAMPLES = 6
 """Idle samples on every card of an item that its worker no longer knows, before it counts as lost."""
 IDLE_LONG = 10
@@ -180,6 +179,30 @@ class Queues:
                 break
             ahead += duration
         return estimates
+
+    async def configure(
+        self,
+        ctx: TenantContext,
+        scope_id: str,
+        *,
+        backfill: bool | None,
+        allowed_devices: tuple[UUID, ...] | None,
+        revision: int | None,
+    ) -> Queue:
+        """Merge a partial edit only against the settings it was based on."""
+        check_scope(ctx, scope_id)
+        current = await self.store.queue(ctx, scope_id)
+        return await self.store.set_queue(
+            ctx,
+            replace(
+                current,
+                backfill=current.backfill if backfill is None else backfill,
+                allowed_devices=current.allowed_devices
+                if allowed_devices is None
+                else allowed_devices,
+            ),
+            expected_revision=current.revision if revision is None else revision,
+        )
 
     async def submit(
         self,
@@ -399,7 +422,7 @@ class Queues:
                 )
                 for d, rows in found.items()
             ],
-            {i.id: waiting(i, queued, queue, cards, free, repos, left) for i in queued},
+            waiting_all(queued, queue, cards, free, repos, left),
         )
 
     async def left(self, ctx: TenantContext, scope_id: str) -> list[Spare]:
@@ -492,13 +515,15 @@ class Queues:
         such proof and are left alone too.
         """
         check_scope(ctx, scope_id)
+        running = await self.store.items(ctx, scope_id, states=("running",))
+        now = self._now()
         idle = {
             g.gpu_index
             for g in await self.store.gpus(ctx, (device_id,))
-            if g.idle_samples >= GONE_SAMPLES
+            if g.idle_samples >= GONE_SAMPLES and g.sampled_at and now - SEEN <= g.sampled_at <= now
         }
         gone: list[QueueItem] = []
-        for item in await self.store.items(ctx, scope_id, states=("running",)):
+        for item in running:
             cards = item.resources.get("assigned")
             if (
                 item.device_id != device_id
@@ -535,6 +560,9 @@ class Queues:
         samples = await self.store.gpus(ctx, (device_id,))
         if not samples:
             raise QueueNotFound  # Only devices of this account that report samples can claim.
+        now = self._now()
+        if any(g.sampled_at is None or not now - SEEN <= g.sampled_at <= now for g in samples):
+            return None
         active = (await self._active(ctx)).get(device_id, [])
         free = _free(samples, active)
         queued = await self.store.items(ctx, scope_id, states=("queued",))
@@ -570,6 +598,7 @@ class Queues:
                 device_id=device_id,
                 lease_until=self._now() + LEASE,
                 expected_version=item.version,  # Its needs may have been changed just now.
+                expected_revision=queue.revision,
                 resources={**item.resources, "assigned": list(gpus)},
             )
         except QueueChanged:

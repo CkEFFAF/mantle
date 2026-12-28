@@ -8,7 +8,8 @@ import pytest
 from mantle_sdk import _cli
 from mantle_sdk._client import Client
 
-from mantle.research.placement import Host, choose, fits, room, waiting, whole
+from mantle.research import placement
+from mantle.research.placement import Host, choose, fits, room, waiting, waiting_all, whole
 from mantle.research.planning import describe
 from mantle.research.queue import Queues, Spare
 from mantle.substrate.research_queue_protocol import (
@@ -20,7 +21,7 @@ from mantle.substrate.research_queue_protocol import (
     QueueNotFound,
     check_item,
 )
-from tests.unit.test_research_queue_dispatch import card, item
+from tests.unit.test_research_queue_dispatch import AWAY, card, item
 from tests.unit.test_research_routes import api as api
 from tests.unit.test_research_services import DEVICE, ME, OTHER, SCOPE, Lab
 
@@ -188,6 +189,66 @@ def test_why_an_item_that_shares_waits():
     assert why(shared(1), [used(0, 6, 6)], item(0)) == "behind"
     assert why(shared(1), [used(0, 6, 6)], item(0), backfill=True) == "no_card"
     assert whole([card()]).seats[0].free_gb == 23
+
+
+def test_batch_reasons_match_the_rank_by_rank_overview_across_devices():
+    cards = {DEVICE: [used(0, 6, 6), card(1)], AWAY: [replace(used(0, 20, 20), device_id=AWAY)]}
+    free = {DEVICE: cards[DEVICE][1:], AWAY: []}
+    rooms = {
+        DEVICE: room(cards[DEVICE], [on(shared(22), 0, age=1)], Host(8, 32, 5), NOW, spare=1),
+        AWAY: room(cards[AWAY], [], Host(8, 32, 5), NOW),
+    }
+    rows = [
+        item(0, gpus=4),
+        shared(1, device_id=str(OTHER.user_id)),
+        shared(2, ram_gb=10),
+        shared(3, device_id=str(AWAY)),
+        item(4, mode="exclusive", device_id=str(DEVICE)),
+        shared(5),
+        item(6, gpus=0, mode="cpu"),
+        item(7, gpus=0, mode="cpu", cpus=90),
+        item(8, code={"repo": "here"}),
+    ]
+    # The original per-item calculation on this queue, including mixed reasons on two devices.
+    expected = {
+        False: [
+            "unplaceable",
+            "offline",
+            "no_host",
+            "behind",
+            "behind",
+            "behind",
+            "behind",
+            "unplaceable",
+            "behind",
+        ],
+        True: [
+            "unplaceable",
+            "offline",
+            "no_host",
+            "no_memory",
+            "spare",
+            "spare",
+            "soon",
+            "unplaceable",
+            "no_card",
+        ],
+    }
+    for backfill, reasons in expected.items():
+        q = Queue(SCOPE, backfill=backfill)
+        actual = waiting_all(rows[::-1], q, cards, free, {"here": {AWAY}}, rooms)
+        assert [actual[i.id] for i in rows] == reasons
+    assert set(waiting_all(rows, Queue(SCOPE, held=True), cards, free).values()) == {"held"}
+
+
+def test_backfill_checks_each_device_a_bounded_number_of_times_per_item(monkeypatch):
+    calls = Mock(wraps=placement.fits)
+    monkeypatch.setattr(placement, "fits", calls)
+    cards = {DEVICE: [card()]}
+    rows = [shared(n) for n in range(200)]
+    reasons = waiting_all(rows, Queue(SCOPE, backfill=True), cards, cards)
+    assert set(reasons.values()) == {"soon"}
+    assert calls.call_count <= 3 * len(rows)
 
 
 def spared(which: QueueItem, cards: list[GpuStatus], *active: QueueItem, spare: int = 1):

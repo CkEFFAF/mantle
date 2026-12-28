@@ -30,7 +30,6 @@ from mantle.substrate.research_automation_protocol import OWNER_DECIDES, WRITES_
 from mantle.substrate.research_events_protocol import Event
 from mantle.substrate.research_lookup_protocol import safe_text
 from mantle.substrate.research_protocol import (
-    SIDE_TAG,
     InvalidResearch,
     ResearchConflict,
     ResearchNotFound,
@@ -43,7 +42,6 @@ from mantle.substrate.research_queue_protocol import (
     InvalidQueue,
     ItemState,
     Mode,
-    Queue,
     QueueChanged,
     QueueItem,
     QueueNotFound,
@@ -112,7 +110,7 @@ class ItemReply(_Body):
     version: int
 
 
-class DeviceReply(_Body):
+class QueueDeviceReply(_Body):
     device_id: UUID
     name: str | None = None
     online: bool
@@ -132,7 +130,7 @@ class QueueReply(_Body):
     held: bool
     held_reason: str
     allowed_devices: list[UUID]
-    devices: list[DeviceReply]
+    devices: list[QueueDeviceReply]
     running: list[ItemReply]
     queued: list[ItemReply]
     recent: list[ItemReply]
@@ -236,6 +234,7 @@ class OrderBody(_Body):
 
 class SettingsBody(_Body):
     scope: str = Field(min_length=1, max_length=1024)
+    revision: int = Field(default=0, ge=0, description="If supplied, must match the queue revision")
     backfill: bool = False
     allowed_devices: list[UUID] = Field(default_factory=list, max_length=32)
 
@@ -460,18 +459,8 @@ def _gpu(g: GpuStatus) -> GpuReply:
     )
 
 
-async def _side(service: Queues, ctx: TenantContext, scope: str) -> set[UUID]:
-    """Variants that stand for side jobs, not for experiments."""
-    return {
-        variant.id
-        for idea in await service.archive.ideas(ctx, scope)
-        if SIDE_TAG in idea.tags
-        for variant in await service.archive.variants(ctx, idea.id)
-    }
-
-
-def _place(p: Place) -> DeviceReply:
-    return DeviceReply(
+def _place(p: Place) -> QueueDeviceReply:
+    return QueueDeviceReply(
         device_id=p.device_id,
         online=p.online,
         gpus=p.gpus,
@@ -491,12 +480,7 @@ async def _view(service: Queues, ctx: TenantContext, scope: str) -> QueueReply:
         places, why = await service.overview(ctx, queue, queued)
     except (InvalidResearch, QueueNotFound) as error:
         _fail(error)
-    recent = await service.store.items(ctx, scope, states=("done", "cancelled", "failed_to_start"))
-    recent.sort(key=lambda i: i.ended_at or i.submitted_at or datetime.min, reverse=True)
-    # Many small side jobs must not push the experiments out.
-    side = await _side(service, ctx, scope)
-    kept = {i.id for i in [i for i in recent if i.variant_id not in side][:20]}
-    kept |= {i.id for i in [i for i in recent if i.variant_id in side][:20]}
+    recent = await service.store.recent(ctx, scope)
     return QueueReply(
         scope_id=scope,
         revision=queue.revision,
@@ -511,7 +495,7 @@ async def _view(service: Queues, ctx: TenantContext, scope: str) -> QueueReply:
             if i.state in ("running", "dispatching")
         ],
         queued=[_item(i, estimates.get(i.id), why.get(i.id)) for i in queued],
-        recent=[_item(i) for i in recent if i.id in kept],
+        recent=[_item(i) for i in recent],
     )
 
 
@@ -594,12 +578,17 @@ async def queue_room(
 
 @router.patch("/queue", openapi_extra=_WRITE, responses=_ERRORS)
 async def queue_settings(body: SettingsBody, principal: SdkWriter, service: Service) -> QueueReply:
+    """Retain omitted settings. Pass the displayed revision to reject concurrent changes."""
     check_scope_owner(principal, body.scope)
     ctx = principal.tenant()
     try:
-        check_scope(ctx, body.scope)
-        await service.store.set_queue(
-            ctx, Queue(body.scope, 0, body.backfill, tuple(body.allowed_devices))
+        fields = body.model_fields_set
+        await service.configure(
+            ctx,
+            body.scope,
+            backfill=body.backfill if "backfill" in fields else None,
+            allowed_devices=tuple(body.allowed_devices) if "allowed_devices" in fields else None,
+            revision=body.revision if "revision" in fields else None,
         )
     except _HANDLED as error:
         _fail(error)
@@ -835,6 +824,7 @@ async def report_gpus(
                     for k in ("os_user", "mem_mb", "run_id")
                     if k in p and isinstance(p[k], str | int)
                 }
+                | ({"other": True} if p.get("other") is True else {})
                 for p in g.processes
             ),
         )

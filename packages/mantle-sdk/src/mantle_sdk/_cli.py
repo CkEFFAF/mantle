@@ -413,8 +413,13 @@ def _parser() -> argparse.ArgumentParser:
     o.add_argument("item_ids", nargs="+")
     o.add_argument("--revision", type=int)
     st = q.add_parser("settings")
-    st.add_argument("--backfill", action="store_true")
-    st.add_argument("--device", action="append", default=[])
+    toggle = st.add_mutually_exclusive_group()
+    toggle.add_argument("--backfill", action="store_true", default=None)
+    toggle.add_argument("--no-backfill", dest="backfill", action="store_false")
+    allowed = st.add_mutually_exclusive_group()
+    allowed.add_argument("--device", action="append")
+    allowed.add_argument("--all-devices", action="store_true", help="clear the device restriction")
+    st.add_argument("--revision", type=int, help="require this queue revision")
     sp = q.add_parser("spare", help="how many cards of a machine stay free for other people")
     sp.add_argument("count", type=int)
     sp.add_argument("--device", required=True)
@@ -1060,7 +1065,11 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
         if a == "order":
             return client.queue_order(args.item_ids, revision=args.revision)
         if a == "settings":
-            return client.queue_settings(backfill=args.backfill, allowed_devices=args.device)
+            return client.queue_settings(
+                backfill=args.backfill,
+                allowed_devices=[] if args.all_devices else args.device,
+                revision=args.revision,
+            )
         if a == "spare":
             client.queue_spare(args.device, args.count)
             return {"device_id": args.device, "spare_gpus": args.count}

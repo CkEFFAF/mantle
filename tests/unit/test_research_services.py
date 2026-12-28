@@ -54,7 +54,7 @@ class Lab:
         self.archive = Archive(InMemoryResearchStore(), self.next_id, self.clock.now)
         self.run_store = InMemoryRunInfoStore()
         self.event_store = InMemoryEventStore()
-        self.queue_store = InMemoryQueueStore()
+        self.queue_store = InMemoryQueueStore(self.archive.store)
         self.finding_store = InMemoryFindingStore()
         self.rule_store = InMemoryRuleStore()
         self.auto_store = InMemoryAutoStore()
@@ -261,6 +261,8 @@ async def test_queue_gpu_leases_and_device_ownership() -> None:
     with pytest.raises(InvalidQueue):
         await lab.queue.requeue(ME, item.id, {"command": "unsafe"})
     await lab.queue.requeue(ME, item.id)
+    assert await lab.queue.claim(ME, SCOPE, DEVICE) is None  # Pre-expiry samples are stale.
+    await lab.idle()
     assert await lab.queue.claim(ME, SCOPE, DEVICE)
     assert (await lab.queue.started(ME, item.id)).state == "running"
     assert (await lab.queue.finished(ME, item.id, 0)).state == "done"
@@ -344,6 +346,8 @@ async def test_oom_rule_halves_only_declared_existing_integer_and_never_exposes_
             "HP_BATCH_SIZE": "4",
             "HP_UNRELATED": "sentinel",
         }
+        assert await lab.queue.claim(ME, SCOPE, DEVICE) is None  # No samples since the first start.
+        await lab.idle()
         retry = await lab.queue.claim(ME, SCOPE, DEVICE)
         assert retry and retry.env["HP_BATCH_SIZE"] == "4"
     else:

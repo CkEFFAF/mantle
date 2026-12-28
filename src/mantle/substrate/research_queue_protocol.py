@@ -8,7 +8,7 @@ the queued items checked against ``revision``.
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal, Protocol
 from uuid import UUID
 
@@ -19,6 +19,9 @@ type ItemState = Literal["queued", "dispatching", "running", "done", "cancelled"
 type Mode = Literal["auto", "exclusive", "cpu"]
 ENV_KEY = re.compile(r"(MANTLE_[A-Z0-9_]{1,40}|HP_[A-Z0-9_]{1,40})")
 LIVE = ("queued", "dispatching", "running")
+RECENT_PER_KIND = 20
+SEEN = timedelta(minutes=3)
+"""GPU samples and their consecutive idle counts expire when reports stop."""
 
 
 class QueueNotFound(LookupError):
@@ -43,6 +46,13 @@ class Queue:
     allowed_devices: tuple[UUID, ...] = ()
     held: bool = False
     held_reason: str = ""
+
+    def check_dispatch(self, device_id: UUID | None, expected_revision: int | None) -> None:
+        """Recheck the placement decision against the locked queue."""
+        if self.held or (self.allowed_devices and device_id not in self.allowed_devices):
+            raise QueueChanged(self.revision)
+        if expected_revision is not None and expected_revision != self.revision:
+            raise QueueChanged(self.revision)
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,13 +281,19 @@ class QueueStore(Protocol):
         self, ctx: TenantContext, scope_id: str, held: bool, reason: str = ""
     ) -> Queue: ...
 
-    async def set_queue(self, ctx: TenantContext, queue: Queue) -> Queue:
+    async def set_queue(
+        self, ctx: TenantContext, queue: Queue, *, expected_revision: int | None = None
+    ) -> Queue:
         """Change backfill and allowed devices (revision + 1)."""
         ...
 
     async def items(
         self, ctx: TenantContext, scope_id: str | None, *, states: tuple[str, ...] = LIVE
     ) -> list[QueueItem]: ...
+
+    async def recent(self, ctx: TenantContext, scope_id: str) -> list[QueueItem]:
+        """Latest terminal items, with separate quotas for experiments and side jobs."""
+        ...
 
     async def epoch_samples(
         self, ctx: TenantContext, scope_id: str
@@ -288,7 +304,7 @@ class QueueStore(Protocol):
         ...
 
     async def set_course(
-        self, ctx: TenantContext, item_id: UUID, course: JsonObject | None
+        self, ctx: TenantContext, item_id: UUID, run_id: UUID, course: JsonObject | None
     ) -> None: ...
 
     async def get_item(self, ctx: TenantContext, item_id: UUID) -> QueueItem: ...
@@ -317,6 +333,7 @@ class QueueStore(Protocol):
         lease_until: datetime | None = None,
         run_id: UUID | None = None,
         expected_version: int | None = None,
+        expected_revision: int | None = None,
         note: str | None = None,
         resources: JsonObject | None = None,
         env: JsonObject | None = None,

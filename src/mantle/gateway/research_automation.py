@@ -128,7 +128,7 @@ class QueueWatch:
                 "after_best": course.after_best,
             }
             if said != row.course:
-                await self._queue.set_course(ctx, row.item_id, said)
+                await self._queue.set_course(ctx, row.item_id, row.run_id, said)
             if policy.acts and course.way != "up":
                 key = f"{row.run_id}:{course.way}:{course.best_step}"
                 found.append(

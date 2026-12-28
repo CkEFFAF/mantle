@@ -154,6 +154,8 @@ async def test_cards_nobody_uses_are_noticed():
     assert (await lab.queue.claim(ME, SCOPE, AWAY)) is not None
     await lab.queue.started(ME, row.id)
     await lab.queue.finished(ME, row.id, 0)
+    assert await lab.queue.idle(ME, SCOPE) == [Idle(AWAY, (1,), ())]
+    await report(lab, AWAY, card(0, device=AWAY), card(1, device=AWAY), times=10)
     assert await lab.queue.idle(ME, SCOPE) == [Idle(AWAY, (0, 1), ())]
     lab.clock.advance(timedelta(hours=25))
     await report(lab, AWAY, card(0, device=AWAY), card(1, device=AWAY))

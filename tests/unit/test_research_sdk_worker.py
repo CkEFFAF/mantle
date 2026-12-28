@@ -66,6 +66,22 @@ def test_queue_cli_resolves_variant_preserves_environment_and_uses_revision(
     assert send.call_args.args == ("DELETE", "/v1/research/queue/items/item", None)
 
 
+def test_queue_settings_change_only_the_explicit_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    send = Mock(return_value=(200, {"revision": 2}))
+    monkeypatch.setattr(_cli, "connect", lambda scope: sdk.connect(scope=scope, transport=send))
+    args = ["--scope", "lab", "queue", "settings"]
+    assert _cli.main(args) == 0
+    assert send.call_args.args == ("GET", "/v1/research/queue?scope=lab", None)
+    for flags, fields in [
+        (["--backfill", "--revision", "0"], {"backfill": True, "revision": 0}),
+        (["--no-backfill"], {"backfill": False}),
+        (["--device", "a", "--device", "b"], {"allowed_devices": ["a", "b"]}),
+        (["--all-devices"], {"allowed_devices": []}),
+    ]:
+        assert _cli.main([*args, *flags]) == 0
+        assert send.call_args.args == ("PATCH", "/v1/research/queue", {"scope": "lab", **fields})
+
+
 def test_queue_conflict_no_implicit_retry(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

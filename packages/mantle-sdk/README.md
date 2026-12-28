@@ -374,6 +374,10 @@ seconds. `--once` makes one claim and continues polling until that child exits. 
 it to keep claiming jobs. The read-only `signals` command lists approved requests for
 the device and current project. It never stops a process.
 
+`queue settings` with no flags reads the queue. Use `--backfill` or `--no-backfill` to change
+backfill, repeated `--device ID` to set the allowed devices, or `--all-devices` to clear the
+restriction. Omitted settings stay unchanged. Pass `--revision N` to reject stale edits.
+
 Only the worker that launched the matching queue item can signal its live child.
 It uses the local process handle (SIGTERM on POSIX, TerminateProcess on Windows).
 A receipt means the termination request was sent. It does not guarantee exit,

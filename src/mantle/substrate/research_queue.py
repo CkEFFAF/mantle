@@ -13,8 +13,11 @@ from mantle.core.tenancy import TenantContext
 from .registry import tenant_query
 from .research_audit import audit_change
 from .research_changes import ResearchChanges
+from .research_protocol import SIDE_TAG
 from .research_queue_protocol import (
     LIVE,
+    RECENT_PER_KIND,
+    SEEN,
     EpochSamples,
     GpuStatus,
     InvalidQueue,
@@ -60,6 +63,22 @@ _I_LIST = (
     " AND ($2::text IS NULL OR scope_id=$2) AND state=ANY($3::text[])"
     " ORDER BY state<>'running', state<>'dispatching', rank, submitted_at DESC LIMIT 500"
 )
+_RECENT = f"""
+    WITH ranked AS (
+        SELECT q.id, row_number() OVER (
+            PARTITION BY ($3::text=ANY(i.tags))
+            ORDER BY COALESCE(q.ended_at,q.submitted_at) DESC,q.id DESC
+        ) AS position
+        FROM public.research_queue_items q
+        JOIN public.research_variants v ON v.owner_id=q.owner_id AND v.id=q.variant_id
+        JOIN public.research_ideas i ON i.owner_id=q.owner_id AND i.id=v.idea_id
+            AND i.scope_id=q.scope_id
+        WHERE q.owner_id=$1 AND q.scope_id=$2 AND q.state IN ('done','cancelled','failed_to_start')
+    )
+    SELECT {_I} FROM public.research_queue_items
+    WHERE owner_id=$1 AND scope_id=$2 AND id IN (SELECT id FROM ranked WHERE position<=$4)
+    ORDER BY COALESCE(ended_at,submitted_at) DESC,id DESC
+"""
 _EPOCHS = """
     SELECT q.id, q.run_id, e.config->>'epochs' AS epochs, m.step, m.value
     FROM public.research_queue_items q
@@ -103,7 +122,7 @@ _TRAININGS = """
 """
 _COURSE = """
     UPDATE public.research_queue_items SET course=$3
-    WHERE owner_id=$1 AND id=$2 AND state='running' AND course IS DISTINCT FROM $3
+    WHERE owner_id=$1 AND id=$2 AND state='running' AND run_id=$4 AND course IS DISTINCT FROM $3
 """
 _I_GET = "SELECT " + _I + " FROM public.research_queue_items WHERE owner_id=$1 AND id=$2"
 _I_COUNT = (
@@ -130,6 +149,7 @@ _I_MOVE = (
     "UPDATE public.research_queue_items SET state=$3,"
     " device_id=CASE WHEN $3='queued' THEN NULL ELSE coalesce($4,device_id) END, lease_until=$5,"
     " run_id=CASE WHEN $3='queued' THEN NULL ELSE coalesce($6,run_id) END,"
+    " course=CASE WHEN $3='queued' THEN NULL ELSE course END,"
     " note=coalesce($7,note), resources=coalesce($8,resources), env=coalesce($11,env),"
     " started_at=CASE WHEN $3='queued' THEN NULL WHEN $3='running' AND started_at IS NULL THEN $9 ELSE started_at END,"
     " ended_at=CASE WHEN $3 IN ('done','cancelled','failed_to_start') THEN $9 ELSE NULL END,"
@@ -149,9 +169,17 @@ _G_LIST = (
     "SELECT " + _G + " FROM public.device_gpu_status WHERE owner_id=$1"
     " AND ($2::uuid[] IS NULL OR device_id=ANY($2::uuid[])) ORDER BY device_id, gpu_index LIMIT 512"
 )
-_G_LOCK = "SELECT id FROM public.devices WHERE owner_id=$1 AND id=$2 FOR NO KEY UPDATE"
+_G_LOCK = (
+    "SELECT id FROM public.devices WHERE owner_id=$1 AND id=$2 AND revoked_at IS NULL"
+    " FOR NO KEY UPDATE"
+)
+_G_RESET = (
+    "UPDATE public.device_gpu_status SET idle_samples=0"
+    " WHERE owner_id=$1 AND device_id=$2 AND gpu_index=ANY($3::int[])"
+)
 _G_PREV = (
-    "SELECT gpu_index,idle_samples FROM public.device_gpu_status WHERE owner_id=$1 AND device_id=$2"
+    "SELECT gpu_index,uuid,idle_samples FROM public.device_gpu_status"
+    " WHERE owner_id=$1 AND device_id=$2 AND sampled_at BETWEEN $3 AND $4"
 )
 _G_DROP = "DELETE FROM public.device_gpu_status WHERE owner_id=$1 AND device_id=$2"
 _G_PUT = (
@@ -252,10 +280,17 @@ class PostgresQueueStore(ResearchChanges):
         return _queue(row) if row else Queue(scope_id)
 
     @tenant_query
-    async def set_queue(self, ctx: TenantContext, queue: Queue) -> Queue:
+    async def set_queue(
+        self, ctx: TenantContext, queue: Queue, *, expected_revision: int | None = None
+    ) -> Queue:
         async with self._db.unit_of_work(ctx) as unit:
             conn = unit.connection_for(self._db, ctx)
             await conn.execute(_Q_ENSURE, ctx.user_id, queue.scope_id)
+            if expected_revision is not None:
+                locked = await conn.fetchrow(_Q_LOCK, ctx.user_id, queue.scope_id)
+                assert locked is not None
+                if locked["revision"] != expected_revision:
+                    raise QueueChanged(locked["revision"])
             row = await conn.fetchrow(
                 _Q_SET, ctx.user_id, queue.scope_id, queue.backfill, list(queue.allowed_devices)
             )
@@ -309,6 +344,12 @@ class PostgresQueueStore(ResearchChanges):
             ]
 
     @tenant_query
+    async def recent(self, ctx: TenantContext, scope_id: str) -> list[QueueItem]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_RECENT, ctx.user_id, scope_id, SIDE_TAG, RECENT_PER_KIND)
+        return [_item(row) for row in rows]
+
+    @tenant_query
     async def epoch_samples(self, ctx: TenantContext, scope_id: str) -> dict[UUID, EpochSamples]:
         async with self._db.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(_EPOCHS, ctx.user_id, scope_id)
@@ -328,10 +369,10 @@ class PostgresQueueStore(ResearchChanges):
 
     @tenant_query
     async def set_course(
-        self, ctx: TenantContext, item_id: UUID, course: JsonObject | None
+        self, ctx: TenantContext, item_id: UUID, run_id: UUID, course: JsonObject | None
     ) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
-            await conn.execute(_COURSE, ctx.user_id, item_id, course)
+            await conn.execute(_COURSE, ctx.user_id, item_id, course, run_id)
 
     @tenant_query
     async def get_item(self, ctx: TenantContext, item_id: UUID) -> QueueItem:
@@ -440,6 +481,7 @@ class PostgresQueueStore(ResearchChanges):
         lease_until: datetime | None = None,
         run_id: UUID | None = None,
         expected_version: int | None = None,
+        expected_revision: int | None = None,
         note: str | None = None,
         resources: JsonObject | None = None,
         env: JsonObject | None = None,
@@ -463,6 +505,10 @@ class PostgresQueueStore(ResearchChanges):
                 expected_version is not None and found["version"] != expected_version
             ):
                 raise QueueChanged(queue.revision)
+            if state == "dispatching":
+                if await conn.fetchval(_G_LOCK, ctx.user_id, device_id) is None:
+                    raise QueueNotFound
+                queue.check_dispatch(device_id, expected_revision)
             rank = 0
             if state == "queued" and found["state"] != "queued":
                 rank = int(await conn.fetchval(_I_COUNT, ctx.user_id, scope))
@@ -485,12 +531,21 @@ class PostgresQueueStore(ResearchChanges):
                 )
             except asyncpg.ForeignKeyViolationError:
                 raise QueueNotFound from None
+            assert row is not None
+            moved = _item(row)
+            if (
+                state == "running"
+                and moved.device_id
+                and (cards := moved.resources.get("assigned"))
+            ):
+                # Serialize with report_gpus. Idle samples before this start cannot prove a loss.
+                await conn.fetchval(_G_LOCK, ctx.user_id, moved.device_id)
+                await conn.execute(_G_RESET, ctx.user_id, moved.device_id, cards)
             if found["state"] == "queued" and state != "queued":
                 await conn.execute(_I_CLOSE_GAP, ctx.user_id, scope, found["rank"])
             revision = queue.revision
             if (found["state"] == "queued") != (state == "queued"):
                 revision = await conn.fetchval(_Q_BUMP, ctx.user_id, scope)
-            assert row is not None
             action = {
                 "queued": "research.queue.requeue",
                 "dispatching": "research.queue.dispatch",
@@ -513,7 +568,7 @@ class PostgresQueueStore(ResearchChanges):
             await self._changed(ctx, unit, scope, "research.queue.changed", revision=revision)
             if state == "dispatching" and found["state"] != "dispatching":
                 await self._changed(ctx, unit, scope, "research.queue.dispatched", item_id)
-        return _item(row)
+        return moved
 
     @tenant_query
     async def gpus(
@@ -535,13 +590,13 @@ class PostgresQueueStore(ResearchChanges):
             if await conn.fetchval(_G_LOCK, ctx.user_id, device_id) is None:
                 raise QueueNotFound
             previous = {
-                r["gpu_index"]: r["idle_samples"]
-                for r in await conn.fetch(_G_PREV, ctx.user_id, device_id)
+                (r["gpu_index"], r["uuid"]): r["idle_samples"]
+                for r in await conn.fetch(_G_PREV, ctx.user_id, device_id, now - SEEN, now)
             }
             await conn.execute(_G_DROP, ctx.user_id, device_id)
             saved: list[GpuStatus] = []
             for s in statuses:
-                count = previous.get(s.gpu_index, 0) + 1 if idle(s) else 0
+                count = previous.get((s.gpu_index, s.uuid), 0) + 1 if idle(s) else 0
                 try:
                     row = await conn.fetchrow(
                         _G_PUT,

@@ -218,6 +218,7 @@
 | `POST /variants/{id}/test-evals` | 申请测试集评测，创建审批；已有有效记录返回 409 `test_eval_exists`，除非带 `supersede_reason` 且通过二次确认 |
 | `POST /test-evals/{id}/result` | SDK 回填结果（只允许审批通过且未回填的记录，单次） |
 | `GET /queue?scope=` | 队列：`revision`、运行中项、排队项（按 `rank`）、最近完成 |
+| `PATCH /queue` | 请求带 `scope`，仅更新给出的 `backfill`、`allowed_devices`。显式空数组解除设备限制。若给出 `revision` 则须与当前版本一致，冲突返回 409 `queue_changed` 和当前版本。 |
 | `POST /queue/items` | 提交（变体、命令、工作目录、资源） |
 | `PUT /queue/order` | 请求体 `{revision, item_ids: [...]}`，必须恰好是当前全部 `queued` 项的一个排列；`revision` 不一致返回 409 `queue_changed`（附最新排队顺序，只返回 queued 项的 id 和 rank；命令、工作目录、环境和备注不得进入错误响应）；成功后 `revision+1` |
 | `GET /queue/room?scope=` | 各设备还剩多少显存、线程、内存 |
@@ -327,7 +328,8 @@
 - **队列补全（2026-12-27，Q-01，无迁移，客户端 0.4.8）**：
   - 「不跳过」只保护能在这台设备上跑的项。指定了别的设备、仓库没在这台登记、或这台的卡数和显存总量不够的项，不挡后面的项；能跑但在等卡的项照旧保住自己的位置（不限于队首）。
   - `GET /queue` 增加 `held`、`held_reason`、`devices[]`（`online` = worker 三分钟内报过，`gpus`、`free`），排队项的 `waiting`（`held|offline|unplaceable|behind|no_card|soon`），已结束项的 `outcome`（`ok|failed|stopped|lost`）与 `exit_code`。退出码非 0 不再显示为「已完成」。
-  - worker 领取时带上自己手里的项 `running`。这台设备上记为运行中、worker 不认识、且分到的卡已连续 6 次采样空闲的项，记为中断并关闭其运行，卡随即可用，提交它的会话照常收到回报。进程脱离 worker 后仍占显存的不动；不用卡的项没有凭据，也不动；旧 worker 不带 `running`，不做判断。
+  - worker 领取时带上自己手里的项 `running`。这台设备上记为运行中、worker 不认识、且分到的卡在确认启动后已连续 6 次采样空闲的项，记为中断并关闭其运行，卡随即可用，提交它的会话照常收到回报。进程脱离 worker 后仍占显存的不动；不用卡的项没有凭据，也不动；旧 worker 不带 `running`，不做判断。
+  - 采样超过三分钟不能用于判定失联或派发。更换显卡或采样中断超过三分钟后重新计数。具名的其他用户进程带 `other=true` 时按匿名 `other` 同样预留显存。派发写入时再次核对队列版本、暂停状态和允许设备。重新排队时清空旧趋势，趋势回写只接受当前运行编号。
   - `POST /queue/items/{id}/requeue`：已结束、已取消、启动失败的项按原命令排到最后，其他状态 409。页面可取消排队、重新排队、切换「能跑的先跑」（即 `backfill`）。
   - 每台设备只运行一个 worker。`mantle device sdk queue worker … --keep` 记住它，设备重启或 worker 崩溃后由客户端在一分钟内重新拉起；`--no-keep` 取消，不影响正在跑的。
 

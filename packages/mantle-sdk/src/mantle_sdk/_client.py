@@ -1338,19 +1338,22 @@ class Client:
     def queue_settings(
         self,
         *,
-        backfill: bool = False,
+        backfill: bool | None = None,
         allowed_devices: list[str] | None = None,
+        revision: int | None = None,
         scope: str | None = None,
     ) -> dict[str, Any]:
-        return self._object(
-            "PATCH",
-            "/v1/research/queue",
-            {
-                "scope": self._scope(scope),
-                "backfill": backfill,
-                "allowed_devices": allowed_devices or [],
-            },
-        )
+        """Change only supplied settings. An empty device list clears the restriction."""
+        if backfill is None and allowed_devices is None:
+            return self.queue(scope=scope)
+        body: dict[str, Any] = {"scope": self._scope(scope)}
+        if backfill is not None:
+            body["backfill"] = backfill
+        if allowed_devices is not None:
+            body["allowed_devices"] = allowed_devices
+        if revision is not None:
+            body["revision"] = revision
+        return self._object("PATCH", "/v1/research/queue", body)
 
     def queue_spare(self, device_id: str, count: int) -> None:
         """Leave this many cards of a machine to other people, in every project's queue."""

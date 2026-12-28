@@ -11,6 +11,7 @@ what it measured, and what items that have only just started have been promised 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from itertools import groupby
 from typing import Literal
 from uuid import UUID
 
@@ -315,45 +316,62 @@ def waiting(
     left: dict[UUID, Room] | None = None,
 ) -> Waiting:
     """Why a queued item has not started. ``cards`` and ``free`` hold online devices only."""
+    before = [o for o in queued if o.rank < item.rank]
+    return waiting_all([*before, item], queue, cards, free, repos, left)[item.id]
+
+
+def waiting_all(
+    queued: list[QueueItem],
+    queue: Queue,
+    cards: dict[UUID, list[GpuStatus]],
+    free: dict[UUID, list[GpuStatus]],
+    repos: Repos | None = None,
+    left: dict[UUID, Room] | None = None,
+) -> dict[UUID, Waiting]:
+    """Walk the queue once per device, keeping the reservations of earlier ranks."""
     if queue.held:
-        return "held"
-    if not cards:
-        return "offline"
-    allowed = homes(item)
-    if allowed is not None and allowed.isdisjoint(str(d) for d in cards):
-        return "offline"
-    rooms = {d: (left or {}).get(d) or whole(free[d]) for d in cards}
-
-    def could(which: QueueItem, device: UUID) -> bool:
-        return placeable(
-            which, device, cards[device], repos, rooms[device].host, rooms[device].spare
-        )
-
-    places = [d for d in cards if could(item, d)]
-    if not places:
-        return "unplaceable"
-    before = sorted((o for o in queued if o.rank < item.rank), key=lambda o: o.rank)
-    turn = [d for d in places if queue.backfill or not any(could(o, d) for o in before)]
-    if not turn:
-        return "behind"
-    reasons: set[Waiting] = set()
-    for d in turn:
+        return {item.id: "held" for item in queued}
+    ordered = sorted(queued, key=lambda i: i.rank)
+    reasons: dict[UUID, set[Waiting]] = {i.id: set() for i in ordered}
+    for d, rows in cards.items():
+        available = (left or {}).get(d) or whole(free[d])
+        empty = whole(rows, available.host, available.spare)
+        without_spare = replace(available, spare=0)
         kept: frozenset[int] = frozenset()
-        if not alone(item) and queue.backfill:
-            for o in before:
-                if could(o, d) and fits(o, d, free[d], repos, rooms[d], kept) is None:
-                    kept = _keep(o, rooms[d], kept)
-        if fits(item, d, free[d], repos, rooms[d], kept) is not None:
-            return "soon"
-        if not rooms[d].carries(item):
-            reasons.add("no_host")
-        elif fits(item, d, free[d], repos, replace(rooms[d], spare=0), kept) is not None:
-            reasons.add("spare")
-        elif not alone(item) and rooms[d].within(
-            s.index for s in rooms[d].seats if s.open(per_card(item)) and s.index not in kept
-        ):
-            reasons.add("no_memory")
+        blocked = False
+        for _, items in groupby(ordered, key=lambda i: i.rank):
+            earlier, behind = kept, blocked
+            for item in items:
+                if fits(item, d, rows, repos, empty) is None:
+                    continue  # An item that can never run here holds nothing up.
+                if behind:
+                    reasons[item.id].add("behind")
+                    continue
+                blocked = not queue.backfill
+                if fits(item, d, free[d], repos, available, earlier) is not None:
+                    reasons[item.id].add("soon")
+                    continue
+                if queue.backfill and alone(item):
+                    kept = _keep(item, available, kept)
+                if not available.carries(item):
+                    reasons[item.id].add("no_host")
+                elif fits(item, d, free[d], repos, without_spare, earlier) is not None:
+                    reasons[item.id].add("spare")
+                elif not alone(item) and available.within(
+                    s.index
+                    for s in available.seats
+                    if s.open(per_card(item)) and s.index not in earlier
+                ):
+                    reasons[item.id].add("no_memory")
+                else:
+                    reasons[item.id].add("no_card")
+    order: tuple[Waiting, ...] = ("soon", "spare", "no_card", "no_memory", "no_host", "behind")
+    online = {str(d) for d in cards}
+    result: dict[UUID, Waiting] = {}
+    for item in queued:
+        allowed = homes(item)
+        if not online or (allowed is not None and allowed.isdisjoint(online)):
+            result[item.id] = "offline"
         else:
-            reasons.add("no_card")
-    order: tuple[Waiting, ...] = ("spare", "no_card", "no_memory", "no_host")
-    return next(reason for reason in order if reason in reasons)
+            result[item.id] = next((r for r in order if r in reasons[item.id]), "unplaceable")
+    return result
