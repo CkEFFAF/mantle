@@ -281,3 +281,31 @@ def test_the_command_that_starts_a_worker_reaches_the_client(tmp_path: Path) -> 
         timeout=60,
     )
     assert done.returncode == 0 and "mantle.init" in done.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows console and file handles")
+def test_a_hidden_sdk_command_keeps_its_error_log(tmp_path: Path) -> None:
+    from mantle_device.quiet import NO_WINDOW
+
+    log = tmp_path / "worker.log"
+    with log.open("wb") as output:
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                sdk._CHILD,
+                str(Path(sdk.__file__).resolve().parents[1]),
+                "--config-dir",
+                str(tmp_path / "h"),
+                "device",
+                "sdk",
+                "invalid-sdk-command",
+            ],
+            env={**os.environ, "MANTLE_TOKEN": TOKEN},
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=output,
+            creationflags=NO_WINDOW,
+            timeout=60,
+        )
+    assert done.returncode == 2 and b"invalid-sdk-command" in log.read_bytes()

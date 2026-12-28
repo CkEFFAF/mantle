@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import DeviceError, OperationError
-from .quiet import NO_WINDOW
+from .quiet import NO_WINDOW, has_console
 from .storage import Configuration, _dpapi, _read, atomic_write, prepare_directory
 
 FEATURE = "client.sdk.v1"
@@ -303,7 +303,10 @@ def _call(directory: Path, argv: list[str], *, held: int | None = None) -> int:
     done = subprocess.run(
         [_python(), "-m", "mantle_sdk", *argv],
         env=env,
-        creationflags=NO_WINDOW,
+        # A new hidden console otherwise swallows redirected CLI output and worker logs.
+        creationflags=0 if has_console() else NO_WINDOW,
+        stdout=sys.stdout if sys.platform == "win32" else None,
+        stderr=sys.stderr if sys.platform == "win32" else None,
         pass_fds=() if held is None or sys.platform == "win32" else (held,),
     )
     return done.returncode
