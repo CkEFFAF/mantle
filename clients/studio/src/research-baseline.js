@@ -4,7 +4,7 @@ let baselineState = null;
 function metricName(k) { return String(k).replace(/^(val|valid|validation|eval|dev|test)[/._]/i,'').replace(/[_ -]at[_ -]?(?=\d)/gi,'@').replace(/_/g,' ') }
 function metricFamily(k) { return metricName(k).replace(/@\d+/,'@K') }
 // What the comparison module and the open record add; research.js fills it in.
-const baselineLinks = {level:() => 1,placed:() => [],heads:() => [],common:() => true,tabs:() => '',head:() => null,edges:() => new Map(),chosen:() => false,value:() => null,current:() => null,load() {},paint() {}};
+const baselineLinks = {level:() => 1,placed:() => [],heads:() => [],common:() => true,podium:() => () => '',tabs:() => '',head:() => null,edges:() => new Map(),chosen:() => false,value:() => null,current:() => null,load() {},paint() {}};
 const baselineRules = {final:'最终结果',last:'最后一次',best_val:'最佳验证',step:'指定轮次'};
 const baselineWarnings = {
   missing_value:'部分指标没有数值，导出时将留空或显示为 —。',
@@ -336,7 +336,7 @@ function baselineContent() {
   const heads=baselineLinks.heads(), few=!heads.length && keys.length<=6, shown=sets.find(([f])=>f===s.family) || !heads.length && sets[0], cols=few?keys:shown?shown[1].slice(0,8):heads;
   const head=!shown && baselineLinks.head(), edge=head?baselineLinks.edges():new Map(), own4=baselineLinks.heads(true);
   const value=(row,k)=>row.kind==='run' && baselineLinks.value(row.id,k) || names(row.metrics,k);
-  const best=new Map(cols.map(k=>[k,Math.max(...rows.map(r=>value(r,k)).filter(Number.isFinite))]));
+  const best=new Map(cols.map(k=>[k,baselineLinks.podium(k,rows.map(r=>value(r,k)))]));
   const from=b=>b.source==='reported'?'论文报告':'我们复现';
   // A baseline is a card: what it is, its numbers, who passed it. Where the numbers come from is folded away.
   const card=({id,base:b,run})=>{
@@ -351,7 +351,7 @@ function baselineContent() {
     const {id,base:b,run}=row, step=!b && !Number.isFinite(baselineLinks.value(id,cols[0])) && Number.isSafeInteger(run.step)?'第 '+run.step+' 轮 · 验证集':'';
     return `<tr class="${b?'base':''}${id===current?' on':''}${run && !b && run.variant_id===baselineLinks.current()?' sel':''}"><th scope="row" class="bname">${b?`<span class="kbid">${esc(b.code)}</span> ${esc(b.method)}`:`<button type="button" class="link" data-base-action="variant" data-id="${run.variant_id}">${esc(run.name)}</button>${run.end_reason==='finished'?'':' <small class="muted">未跑完</small>'}`}${step?`<div class="small muted">${step}</div>`:''}</th>
       <td>${b?`<span class="small muted">${from(b)}</span>`:`<span data-lab-gain="${run.variant_id}"></span>`}</td>
-      ${cols.map(k=>{ const v=value(row,k); return `<td class="r num ${edge.get(k)||''}${v===best.get(k)?' tbest':''}" title="${esc(k)}${Number.isFinite(v)?' '+v:''}">${Number.isFinite(v)?fmtN(v,2):'—'}</td>` }).join('')}<td class="r"><button type="button" class="link" data-lab-open="pair" data-a="${b?'b':'r'}:${id}">对比</button></td></tr>`;
+      ${cols.map(k=>{ const v=value(row,k); return `<td class="r num ${edge.get(k)||''}" title="${esc(k)}${Number.isFinite(v)?' '+v:''}"><span class="nv ${best.get(k)(v)}">${Number.isFinite(v)?fmtN(v,2):'—'}</span></td>` }).join('')}<td class="r"><button type="button" class="link" data-lab-open="pair" data-a="${b?'b':'r'}:${id}">对比</button></td></tr>`;
   };
   const option=(key,name)=>`<label class="chk"><input type="checkbox" data-base-option="${key}" ${s.options[key]?'checked':''}> ${name}</label>`;
   const keyRow=([f,ks])=>`<div role="group" aria-label="${esc(f)}"><span title="${esc(f)}">${esc(f.replace('@K',''))}</span>${ks.map(k=>`<label class="bkey" title="${esc(k)}"><input type="checkbox" data-base-key="${keys.indexOf(k)}" ${metrics.includes(k)?'checked':''}>${esc(ks.length>1&&/@\d+/.exec(metricName(k))?.[0]||(ks.length>1?metricName(k):'选用'))}</label>`).join('')}</div>`;
@@ -364,7 +364,7 @@ function baselineContent() {
     ${heads.length?baselineLinks.tabs():''}<div class="tbl${head?' tabled':''}"><table class="ptab btab"><thead>${head?head.top:''}<tr><th scope="col">方法</th><th scope="col">${heads.length?'比对照':''}</th>
     ${head?head.cells:cols.map(k=>`<th scope="col" class="r" title="${esc(k)}">${esc(shown && !few && cols.length>1 && /@\d+/.exec(metricName(k))?.[0] || metricName(k))}</th>`).join('')}<th></th></tr></thead>
     <tbody>${rows.map(rowHtml).join('')}</tbody></table></div>
-    <p class="small muted">${heads.length?'我们的数是每次运行后段的平均，和看板总览一样。':''}${rest>0?`<button type="button" class="link" data-base-action="more">还有 ${rest} 条</button>`:''}</p></section>`:''}
+    <p class="small muted">${heads.length?'我们的数是每次运行后段的平均，和看板总览一样。底色是这一列最高，下划线是第二高。':''}${rest>0?`<button type="button" class="link" data-base-action="more">还有 ${rest} 条</button>`:''}</p></section>`:''}
     <details class="bexp" data-base-fold="export"><summary><b>导出论文对比表</b><span class="small muted">已选 ${selected.length} 行、${metrics.length} 个指标（最多 20 个）</span></summary>
     <div class="bopts"><div class="seg2" style="flex-wrap:wrap;max-width:100%">${[['latex','LaTeX'],['markdown','Markdown'],['csv','CSV']].map(([k,l])=>`<button aria-pressed="${s.format===k}" data-base-action="format" data-id="${k}">${l}</button>`).join('')}</div>
       ${option('bold_best','最优加粗')}${option('underline_second','次优下划线')}</div>

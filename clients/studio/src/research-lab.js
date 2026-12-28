@@ -118,7 +118,7 @@ function boardLab(ctx, charts) {
     return picks.get(scope);
   }
   // 正在看哪一组；空着是重点或自选的那些。
-  function tableNow() { const scope = ctx.scope(); if (!shownTable.has(scope)) { let said = ''; try { said = localStorage.getItem('mantle.lab.table.' + scope) || '' } catch { /* Private mode. */ } shownTable.set(scope, said) } return tables().find(t => t.name === shownTable.get(scope)) || null }
+  function tableNow() { const scope = ctx.scope(); if (!shownTable.has(scope)) { let said = null; try { said = localStorage.getItem('mantle.lab.table.' + scope) } catch { /* Private mode. */ } shownTable.set(scope, said) } const name = shownTable.get(scope); return name === '' ? null : tables().find(t => t.name === name) || tables()[0] || null }
   const shownTable = new Map();
   function showTable(name) { shownTable.set(ctx.scope(), name); try { localStorage.setItem('mantle.lab.table.' + ctx.scope(), name) } catch { /* Private mode. */ } paint(); ctx.ranked?.() }
   const tableTabs = () => !tables().length ? '' : `<div class="seg2" role="group" aria-label="看哪一组指标">${[['', own4() ? '自选' : '重点'], ...tables().map(t => [t.name, t.name])].map(([k, l]) => `<button type="button" data-lab-table="${esc(k)}" aria-pressed="${(tableNow()?.name || '') === k}">${esc(l)}</button>`).join('')}</div>`;
@@ -129,6 +129,12 @@ function boardLab(ctx, charts) {
     const pad = n => n ? `<th ${span(n)}></th>` : '', count = p => p.runs.reduce((n, x) => n + x.keys.length, 0);
     return { top: `<tr class="tpart">${pad(first)}${parts.map(p => `<th ${span(count(p))} class="tp">${esc(p.name)}</th>`).join('')}${pad(last)}</tr><tr class="trow">${pad(first)}${parts.map(p => p.runs.map((x, i) => `<th ${span(x.keys.length)} class="${i ? 'tr1' : 'tp'}">${esc(x.label)}</th>`).join('')).join('')}${pad(last)}</tr>`, cells: parts.flatMap(p => p.runs.flatMap((x, i) => x.keys.map((k, j) => cell(k, /@\d+/.exec(nice(k))?.[0] || nice(k), j ? '' : i ? 'tr1' : 'tp')))).join('') };
   }
+  // 一列里最高的和第二高的（损失类指标反过来）；一样高的都算。
+  function podium(k, values) {
+    const own = [...new Set(values.filter(Number.isFinite).map(v => v.toFixed(2)))].map(Number).sort((a, b) => worse(k) ? a - b : b - a);
+    return v => !Number.isFinite(v) || own.length < 2 ? '' : Number(v.toFixed(2)) === own[0] ? 'top1' : own.length > 2 && Number(v.toFixed(2)) === own[1] ? 'top2' : '';
+  }
+  const two = v => Number.isFinite(v) ? v.toFixed(2) : '—';
   // 每块、每行从哪一列开始，好画竖线。
   function edges() { const out = new Map(); if (tableNow()) for (const p of laid(tableNow(), known4(true))) p.runs.forEach((x, i) => out.set(x.keys[0], i ? 'tr1' : 'tp')); return out }
   const own4 = () => picked4().keys.length ? picked4().set : null;
@@ -298,7 +304,10 @@ function boardLab(ctx, charts) {
     if (e !== undefined && e !== step) return `第 ${step} 步（第 ${fine(e)} 轮）`;
     return `第 ${step} ${e !== undefined || total && Math.max(0, ...[...(c?.values() || [])].map(p => p.at(-1)?.[0] ?? 0)) <= total ? '轮' : '步'}`;
   }
-  const matches = (s, k) => (!s.own || (own4() ? own4().has(plain(k)) : levelOf(k) === 'key')) && (!s.q || (k + ' ' + nice(k)).toLowerCase().includes(s.q.toLowerCase()));
+  // 两两对比和全部指标里只看某一组。
+  function ofGroup(name, k) { const t = tables().find(t => t.name === name); return !t || t.parts.some(p => p.rows.some(x => plain(x.key) === plain(k) || plain(x.key) === plain(family(k)))) }
+  const groupPick = s => !tables().length ? '' : `<select class="field" data-lab-group aria-label="看哪一组指标"><option value="">全部分组</option>${tables().map(t => `<option value="${esc(t.name)}" ${s.group === t.name ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>`;
+  const matches = (s, k) => (!s.group || ofGroup(s.group, k)) && (!s.own || (own4() ? own4().has(plain(k)) : levelOf(k) === 'key')) && (!s.q || (k + ' ' + nice(k)).toLowerCase().includes(s.q.toLowerCase()));
 
   const empty = s => !known().some(r => !r.side) ? uiState('empty', '这个项目还没有运行', { icon: 'chart', hint: 'Bot 起实验后，指标会出现在这里。' }) : null;
   function pickRuns(s, all) {
@@ -347,8 +356,8 @@ function boardLab(ctx, charts) {
     return `<div class="labtop"><div class="labchips" role="group" aria-label="参与对比的运行和基线">${chips}</div>
       <div class="labbar"><input class="field" type="search" data-lab-q placeholder="筛选指标" aria-label="筛选指标" value="${esc(s.q)}"><span class="small muted">${groups(keys, main).reduce((n, g) => n + g[1].length, 0)} 项指标</span>
       <label class="labmain">主指标<select class="field" data-lab-main aria-label="主指标">${groups([...new Set(on.flatMap(r => keysOf(r)))].filter(k => !isTrain(k)), main).flatMap(g => g[1]).map(k => `<option value="${esc(k)}" ${k === main ? 'selected' : ''}>${esc(nice(k))}</option>`).join('')}</select></label>
-      <button type="button" class="btn sm2" data-lab-own aria-pressed="${!!s.own}" title="只看自选的指标；没选过就是重点指标">只看自选</button><button type="button" class="btn sm2" data-lab-pick>选指标</button>${tables().length ? `<button type="button" class="btn sm2" data-lab-extra aria-pressed="${!!s.extra}" title="实验自己记的、不是通用口径的指标">自定义指标</button>` : ''}<button type="button" class="btn sm2" data-lab-open="rank">指标优先级</button><button type="button" class="btn sm2" data-lab-early aria-pressed="${!!s.early}" title="前四分之一轮次变化很大，会把后段压平">${s.early ? '放大后段' : '从头看'}</button><button type="button" class="btn sm2" data-lab-big aria-pressed="${s.big}">${ic('grid', 14)}${s.big ? '一屏看完' : '逐张大图'}</button><button type="button" class="btn sm2" data-lab-png ${plots ? '' : 'disabled'}>${ic('download', 14)}导出图片</button></div></div>
-      ${busy && !plots ? uiState('loading', '正在读取全部指标…', { lines: 5 }) : plots || uiState('empty', s.q || s.own ? '没有符合的指标' : '选中的运行还没有指标', { icon: 'chart', compact: true })}`;
+      ${groupPick(s)}<button type="button" class="btn sm2" data-lab-own aria-pressed="${!!s.own}" title="只看自选的指标；没选过就是重点指标">只看自选</button><button type="button" class="btn sm2" data-lab-pick>选指标</button>${tables().length ? `<button type="button" class="btn sm2" data-lab-extra aria-pressed="${!!s.extra}" title="实验自己记的、不是通用口径的指标">自定义指标</button>` : ''}<button type="button" class="btn sm2" data-lab-open="rank">指标优先级</button><button type="button" class="btn sm2" data-lab-early aria-pressed="${!!s.early}" title="前四分之一轮次变化很大，会把后段压平">${s.early ? '放大后段' : '从头看'}</button><button type="button" class="btn sm2" data-lab-big aria-pressed="${s.big}">${ic('grid', 14)}${s.big ? '一屏看完' : '逐张大图'}</button><button type="button" class="btn sm2" data-lab-png ${plots ? '' : 'disabled'}>${ic('download', 14)}导出图片</button></div></div>
+      ${busy && !plots ? uiState('loading', '正在读取全部指标…', { lines: 5 }) : plots || uiState('empty', s.q || s.own || s.group ? '没有符合的指标' : '选中的运行还没有指标', { icon: 'chart', compact: true })}`;
   }
 
   // 涨跌分九级。每个指标用自己的尺子：它相邻两次验证平时差多少，这次的差是平时的几倍（和服务端 noise.py 一样）。
@@ -520,7 +529,7 @@ function boardLab(ctx, charts) {
   function views(s, c) {
     const view = s.view || 'map', room = s.room > 860 ? s.room * .38 - 30 : s.room - 26;
     const body = view === 'lines' ? curves(s, c) : `<div class="labduel">${view === 'map' ? `<div class="labmapbox">${map(s, c)}</div>` : detail(s, c)}${close(s, c, room)}</div>`;
-    return `<div class="labbar labviews"><div class="seg2" role="group" aria-label="怎么看">${VIEWS.map(([k, l]) => `<button type="button" aria-pressed="${view === k}" data-lab-view="${k}">${l}</button>`).join('')}</div><span class="bdgap"></span><input class="field" type="search" data-lab-q placeholder="筛选指标" aria-label="筛选指标" value="${esc(s.q)}"><button type="button" class="btn sm2" data-lab-own aria-pressed="${!!s.own}" title="只看自选的指标；没选过就是重点指标">只看自选</button><button type="button" class="btn sm2" data-lab-pick>选指标</button>${tables().length ? `<button type="button" class="btn sm2" data-lab-extra aria-pressed="${!!s.extra}" title="实验自己记的、不是通用口径的指标">自定义指标</button>` : ''}${view === 'table' ? `<button type="button" class="btn sm2" data-lab-by="${s.by === 'gap' ? 'set' : 'gap'}">${s.by === 'gap' ? '按组排' : '按倍数排'}</button><button type="button" class="btn sm2" data-lab-copy>${ic('copy', 14)}复制</button>` : `<button type="button" class="btn sm2" data-lab-early aria-pressed="${!!s.early}" title="前四分之一轮次变化很大，会把后段压平">${s.early ? '放大后段' : '从头看'}</button>`}<button type="button" class="btn sm2" data-lab-png ${c.rows.length ? '' : 'disabled'}>${ic('download', 14)}导出图片</button></div>${s.lv == null ? '' : `<p class="small muted">只看「${lvName(s.lv)}」的指标 <button type="button" class="link" data-lab-lv="${s.lv}">看全部</button></p>`}${body}`;
+    return `<div class="labbar labviews"><div class="seg2" role="group" aria-label="怎么看">${VIEWS.map(([k, l]) => `<button type="button" aria-pressed="${view === k}" data-lab-view="${k}">${l}</button>`).join('')}</div><span class="bdgap"></span><input class="field" type="search" data-lab-q placeholder="筛选指标" aria-label="筛选指标" value="${esc(s.q)}">${groupPick(s)}<button type="button" class="btn sm2" data-lab-own aria-pressed="${!!s.own}" title="只看自选的指标；没选过就是重点指标">只看自选</button><button type="button" class="btn sm2" data-lab-pick>选指标</button>${tables().length ? `<button type="button" class="btn sm2" data-lab-extra aria-pressed="${!!s.extra}" title="实验自己记的、不是通用口径的指标">自定义指标</button>` : ''}${view === 'table' ? `<button type="button" class="btn sm2" data-lab-by="${s.by === 'gap' ? 'set' : 'gap'}">${s.by === 'gap' ? '按组排' : '按倍数排'}</button><button type="button" class="btn sm2" data-lab-copy>${ic('copy', 14)}复制</button>` : `<button type="button" class="btn sm2" data-lab-early aria-pressed="${!!s.early}" title="前四分之一轮次变化很大，会把后段压平">${s.early ? '放大后段' : '从头看'}</button>`}<button type="button" class="btn sm2" data-lab-png ${c.rows.length ? '' : 'disabled'}>${ic('download', 14)}导出图片</button></div>${s.lv == null ? '' : `<p class="small muted">只看「${lvName(s.lv)}」的指标 <button type="button" class="link" data-lab-lv="${s.lv}">看全部</button></p>`}${body}`;
   }
   const bar = (s, all, c) => { const apart = c.a.key !== c.b.key && c.a.kind === c.b.kind && c.sa != null && c.sb != null && String(c.sa) !== String(c.sb); return `<div class="labvs">${side(s, 'a', all, c)}<button type="button" class="iconbtn" data-lab-swap aria-label="交换 A 和 B" title="交换">⇄</button>${side(s, 'b', all, c)}</div>${c.a.kind === 'run' && c.b.kind === 'run' && c.a.key !== c.b.key ? tie() : ''}${live('apart', apart ? `<p class="labapart small muted">两边不是同一轮（${esc(when(c.a, c.sa))}，${esc(when(c.b, c.sb))}）<button type="button" class="link" data-lab-same>改看同一轮</button></p>` : '')}` };
   function duel(s, all) {
@@ -614,6 +623,7 @@ function boardLab(ctx, charts) {
       const d = e.target.dataset;
       if ('labMain' in d) return void setMain(e.target.value);
       if (d.labTick) { e.target.checked ? s.ticks.add(d.labTick) : s.ticks.delete(d.labTick); return draw(host, s) }
+      if ('labGroup' in d) { s.group = e.target.value; return draw(host, s) }
       if ('labIdea' in d) { s.idea = e.target.value; return draw(host, s) }
       if ('labTie' in d) { tied = e.target.checked; try { localStorage.setItem('mantle.lab.tied', tied ? '1' : '0') } catch { /* Private mode. */ } if (tied) { const n = versus(s, sources()).sa; if (Number.isFinite(n)) goTo(s, 'a', n) } for (const [el, x] of hosts) { x.html = null; draw(el, x) } return }
       if (d.labOf) s[d.labOf] = { key: e.target.value, at: 'best' }; else if (d.labAt) { const at = e.target.value; if (at === 'shared') s.a.at = s.b.at = at; else { for (const x of [s.a, s.b]) if (x.at === 'shared') x.at = 'best'; s[d.labAt].at = at } } else return;
@@ -851,22 +861,25 @@ function boardLab(ctx, charts) {
     if (s.sort !== 'score' && !cols.includes(s.sort)) s.sort = 'score';
     if (s.sort !== 'score') near.sort((a, b) => { const x = val(a, s.sort), y = val(b, s.sort); return !Number.isFinite(x) ? 1 : !Number.isFinite(y) ? -1 : worse(s.sort) ? x - y : y - x });
     const rows = near.filter(only[s.only]), shown = s.more ? rows : rows.slice(0, 20);
-    const most = new Map(cols.map(k => { const v = rows.map(id => val(id, k)).filter(Number.isFinite); return [k, v.length > 1 ? (worse(k) ? Math.min : Math.max)(...v) : null] }));
+    // 看得见的都一起比：基线、对照和符合筛选的变体。
+    const ours = k => valueAt(top, k, shared(top, { kind: 'baseline', key: '' }, main)), refs = [...all.values()].filter(b => b.kind === 'baseline');
+    const most = new Map(cols.map(k => [k, podium(k, [...rows.map(id => val(id, k)), ...refs.map(b => valueAt(b, k)), top ? ours(k) : null])]));
+    const number4 = (k, v) => `<span class="nv ${most.get(k)(v)}">${two(v)}</span>`;
     const cell = (id, k) => {
       const x = val(id, k), y = base ? valueAt(base, k) : null, n = Array.isArray(at(id)) ? at(id).length : 1, r = base ? gradeOf(k, x, y, [n, 1]) : g(id)?.c.rows.find(r => plain(r.k) === plain(k));
-      return `<td class="num r ${line3.get(k) || ''}${Number.isFinite(x) && x === most.get(k) ? ' tbest' : ''}">${fine(x)}${r && Number.isFinite(r.lv) ? step(r) : ''}</td>`;
+      return `<td class="num r ${line3.get(k) || ''}">${number4(k, x)}${r && Number.isFinite(r.lv) ? step(r) : ''}</td>`;
     };
     const row = id => { const v = vs.get(id), src = late(id); return `<tr data-lab-row="${id}" class="${id === ctx.variant() ? 'sel' : ''}"><td><input type="checkbox" data-lab-tick="${esc(src.key)}" ${s.ticks.has(src.key) ? 'checked' : ''} aria-label="画 ${esc(v.slug)} 的曲线"></td><th><button type="button" class="link" data-research-variant="${id}" title="${esc(v.title)}：打开实验记录">${esc(v.slug)}</button><small>${esc(idea(id)?.title || '')}${src.live ? ' · <span class="up">运行中</span>' : ''}</small></th><td>${gain(id)}</td>${cols.map(k => cell(id, k)).join('')}<td><button type="button" class="iconbtn sm" data-lab-acts="${id}" aria-haspopup="menu" aria-label="${esc(v.slug)} 的操作"><b aria-hidden="true">⋯</b></button></td></tr>` };
-    const fixed = (name, about, values, on, first = '') => `<tr class="labfix${on ? ' vsnow' : ''}"><td></td><th>${name}<small>${about}</small></th><td>${first}</td>${cols.map(k => `<td class="num r ${line3.get(k) || ''}">${fine(values(k))}</td>`).join('')}<td></td></tr>`;
-    const pins = [...all.values()].filter(b => b.kind === 'baseline').map(b => fixed(esc(b.label), esc(b.about), k => valueAt(b, k), b === base, b === base ? '<span class="labquiet">正在比</span>' : `<button type="button" class="link small" data-lab-ref="${esc(b.key.slice(2))}">和它比</button>`)).join('') +
-      (top ? fixed(`<button type="button" class="link" data-research-variant="${control}">${esc(vs.get(control).slug)}</button>`, '对照', k => valueAt(top, k, shared(top, { kind: 'baseline', key: '' }, main)), !base, base ? '<button type="button" class="link small" data-lab-ref="">和它比</button>' : '<span class="labquiet">正在比</span>') : '');
+    const fixed = (name, about, values, on, first = '') => `<tr class="labfix${on ? ' vsnow' : ''}"><td></td><th>${name}<small>${about}</small></th><td>${first}</td>${cols.map(k => `<td class="num r ${line3.get(k) || ''}">${number4(k, values(k))}</td>`).join('')}<td></td></tr>`;
+    const pins = refs.map(b => fixed(esc(b.label), esc(b.about), k => valueAt(b, k), b === base, b === base ? '<span class="labquiet">正在比</span>' : `<button type="button" class="link small" data-lab-ref="${esc(b.key.slice(2))}">和它比</button>`)).join('') +
+      (top ? fixed(`<button type="button" class="link" data-research-variant="${control}">${esc(vs.get(control).slug)}</button>`, '对照', ours, !base, base ? '<button type="button" class="link small" data-lab-ref="">和它比</button>' : '<span class="labquiet">正在比</span>') : '');
     const some = [...s.ticks].filter(k => all.has(k)).slice(0, 7), lines4 = [...(some.length ? some : shown.slice(0, 5).map(id => late(id).key)), base?.key || top?.key].filter(Boolean);
     const from = [...new Set(ids.map(id => vs.get(id)?.idea_id))].map(id => ideas?.get(id)).filter(Boolean), quiet = [...heldBy.keys()].length - ids.length;
     return `<div class="labbar"><div class="seg2" role="group" aria-label="看哪些变体">${Object.entries(names).map(([k, l]) => `<button type="button" aria-pressed="${s.only === k}" data-lab-only="${k}">${l} <small>${near.filter(only[k]).length}</small></button>`).join('')}</div>
       <select class="field" data-lab-idea aria-label="哪个想法"><option value="">所有想法</option>${from.map(i => `<option value="${i.id}" ${s.idea === i.id ? 'selected' : ''}>${esc(i.title)}</option>`).join('')}</select><input class="field" type="search" data-lab-q placeholder="找变体" aria-label="找变体" value="${esc(s.q)}"><span class="bdgap"></span>
       <button type="button" class="btn sm2" data-lab-pick>选指标</button><button type="button" class="btn sm2" data-lab-open="rank">指标优先级</button><button type="button" class="btn sm2" data-lab-open="all" data-on="${esc(lines4.join())}">${ic('chart', 14)}${some.length ? `画选中的 ${some.length} 条` : '画前几名的曲线'}</button></div>
       ${tableTabs()}<div class="labtable labsumtab scroll${head ? ' tabled' : ''}"><table class="ptab"><thead>${head?.top || ''}<tr><th></th><th>变体</th><th><button type="button" data-lab-sort="score" aria-pressed="${s.sort === 'score'}">比对照</button></th>${head?.cells || cols.map(k => sorter(k, nice(k), '')).join('')}<th></th></tr></thead><tbody>${pins}</tbody><tbody>${shown.map(row).join('') || `<tr><td colspan="${cols.length + 4}" class="muted">没有符合的变体</td></tr>`}</tbody></table></div>
-      <p class="small muted">${rows.length > shown.length ? `<button type="button" class="link" data-lab-more>还有 ${rows.length - shown.length} 条</button> · ` : ''}数是${base ? '每次运行后段的平均，相差对 ' + esc(base.label) : '和对照同轮的平均，相差对对照'}；都是单次运行。${quiet > 0 ? `另有 ${quiet} 条没有记 ${esc(nice(main))}，不在表里。` : ''}</p>`;
+      <p class="small muted">${rows.length > shown.length ? `<button type="button" class="link" data-lab-more>还有 ${rows.length - shown.length} 条</button> · ` : ''}<span class="nv top1">底色</span>是这一列最高，<span class="nv top2">下划线</span>是第二高。数是${base ? '每次运行后段的平均，相差对 ' + esc(base.label) : '和对照同轮的平均，相差对对照'}；都是单次运行。${quiet > 0 ? `另有 ${quiet} 条没有记 ${esc(nice(main))}，不在表里。` : ''}</p>`;
   }
   // 一条变体能做的事：总览里点 ⋯ 或右键。
   function acts(id, x, y, back) {
@@ -1289,5 +1302,5 @@ function boardLab(ctx, charts) {
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') paint() });
   setInterval(() => { if (document.visibilityState === 'visible' && [...hosts.keys()].some(h => h.isConnected)) paint() }, 60000);
-  return { fill, open, page, paint, fine, gain, rankPage, level: k => lead4 && plain(k) === plain(lead4) ? -1 : LEVEL.indexOf(levelOf(k)), placed, heads: columns, chosen: () => own4(), tabs: tableTabs, common: common4, edges, head: () => lead4 && placed().length ? tableHead(2, 1, (k, text, edge) => `<th scope="col" class="r ${edge}" title="${esc(k)}">${esc(text)}</th>`) : null, value: lateValue };
+  return { fill, open, page, paint, fine, gain, rankPage, level: k => lead4 && plain(k) === plain(lead4) ? -1 : LEVEL.indexOf(levelOf(k)), placed, heads: columns, chosen: () => own4(), tabs: tableTabs, podium, common: common4, edges, head: () => lead4 && placed().length ? tableHead(2, 1, (k, text, edge) => `<th scope="col" class="r ${edge}" title="${esc(k)}">${esc(text)}</th>`) : null, value: lateValue };
 }

@@ -1651,3 +1651,7 @@ svg.ubar g:hover rect{opacity:1}
 /* 论文式分组表：块之间一条粗线，行之间一条细线。 */
 .tabled thead th{position:static!important;padding-block:5px}.tabled .tpart th,.tabled .trow th{text-align:center;max-width:none!important}.tabled .tpart th{text-align:left;padding-left:10px;font-size:13.5px;color:var(--fg);font-weight:650}.tabled .trow th{font-weight:600}.tabled .tp{border-left:2px solid var(--line)}.tabled .tr1{border-left:1px solid var(--line2)}.tabled th.r,.tabled td.r{padding-inline:6px}.tabled tbody th{position:sticky;left:0;z-index:1;background:var(--surface)}.tabled .btab{width:max-content;min-width:100%}.tabled .btab .bname{min-width:150px}
 .tabled tbody .base th{background:var(--gray-soft)}.tabled tbody .on th{background:var(--accent-soft)}.bmine>.seg2{align-self:flex-start;flex-wrap:wrap}
+
+/* 一列里最高的加底色，第二高加下划线。 */
+.nv{display:inline-block;padding:0 4px;margin-right:-4px;border-radius:5px;font-variant-numeric:tabular-nums}.nv.top1{background:var(--accent);color:var(--surface);font-weight:700}.nv.top2{font-weight:650;text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:3px;text-decoration-color:var(--accent)}p .nv{margin:0 2px}
+.tabled th.r,.tabled td.r{padding-inline:3px;font-size:12.5px}.tabled td.num .lvc{padding:0 3px;font-size:11px;height:17px;border-radius:5px}.tabled td.num .lvc i{display:none}.tabled .labfix th small,.tabled tbody th small{max-width:190px}.tabled tbody th{max-width:200px}
