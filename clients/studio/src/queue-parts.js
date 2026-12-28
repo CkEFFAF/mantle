@@ -9,6 +9,10 @@ export function mountQueue({ API, esc, ic, toast, natural, name, duration, now, 
 .qdev{display:inline-flex;align-items:center;gap:6px}.qdev::before{margin-right:0!important}
 .quse{height:26px;max-width:120px;padding:0 4px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--fg);font-size:12px}
 .qlost{color:var(--amber)}
+.qend{margin-bottom:0}.qend .qmain{display:grid;grid-template-columns:16px minmax(0,1fr) 136px minmax(0,120px) 124px 92px;gap:0 12px;padding:6px 8px;font-size:12.5px;color:var(--muted)}.qend .qmain>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.qend b{font-weight:500;font-size:13px;color:var(--fg)}.qmark{display:flex}.qat{text-align:right;color:var(--fg)}.qat,.qtook{font-variant-numeric:tabular-nums}.qend .ok{color:var(--ok)}.qend .bad{color:var(--rose)}.qend .qact{flex:0 0 32px}
+.qmore{margin:6px 16px 4px}
+@container (max-width:760px){.qend .qmain{grid-template-columns:16px minmax(0,1fr) auto}.qend b{grid-area:1/2}.qend .qat{grid-area:1/3}.qend .qsaid{grid-area:2/2}.qend .qtook{grid-area:2/3;text-align:right}.qend .qon{display:none}}
 .qside{border-top:1px solid var(--line);margin-top:10px}.qside>summary{cursor:pointer;padding:11px 14px;font-size:13px;color:var(--muted)}.qside>summary b{color:var(--fg);font-weight:600;margin-right:8px}
 @container (max-width:460px){.qtags{flex-direction:column;align-items:flex-end;gap:2px}.qtag{max-width:96px}.qact:has([data-rq-home]){flex-wrap:wrap;justify-content:flex-end;max-width:108px}[data-rq-home]{order:1;flex:0 0 104px;width:104px}}
 </style>`);
@@ -99,7 +103,7 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
     const waiting = row => `<div class="qrow" role="listitem" data-qv="${esc(row.id)}"><button class="qmain" data-rq="open" data-variant="${esc(row.variant)}">${title(row)}
       <span class="qw"><span>${why(row)}</span></span></button><span class="qact qkeep"><button class="iconbtn sm" data-rq="cancel" aria-label="取消 ${label(row)}" ${lock ? 'disabled' : ''}>${ic('x', 14)}</button></span></div>`;
     return `<details class="qside"${open ? ' open' : ''}><summary><b>后台任务</b>${said}</summary><div role="list">${on.map(row => run(q, row, title(row))).join('')}${next.map(waiting).join('')}</div>
-      ${old.length ? `<div class="lks" style="padding:6px 14px">${old.map(row => past(row, label(row), lock)).join('')}</div>` : ''}</details>`;
+      ${past(old.map(row => result(q, row, label)), 'side', lock)}</details>`;
   }
 
   // 每台设备让实验用几张卡，存在设备上，对所有项目的队列都有效（m32 Q-04）。
@@ -125,14 +129,40 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
     if (!places && q.draft.length < 2) return '';
     return `<div class="qdevs">${places}<label class="qskip"><span class="switch"><input type="checkbox" data-rq-skip ${q.backfill ? 'checked' : ''} ${q.saving || changed ? 'disabled' : ''} aria-label="前面的等卡时，让后面能跑的先跑"><span></span></span>能跑的先跑</label></div>`;
   }
-  function past(row, label, lock) {
-    const said = { failed: '失败' + (Number.isSafeInteger(row.code) ? '（退出码 ' + row.code + '）' : ''), stopped: '已停止', lost: '中断，进程不在了' };
-    const ended = row.state === 'cancelled' ? '已取消' : row.state === 'failed_to_start' ? '启动失败' : said[row.outcome] || '已完成';
-    const bad = row.state === 'failed_to_start' || ['failed', 'lost'].includes(row.outcome);
-    return `<span class="qpast${bad ? ' bad' : ''}"><button class="lk lk-var" data-rq="open" data-variant="${esc(row.variant)}">
-      ${ic('history', 14)}<span class="lsub">${label} · ${ended}</span></button>
-      <button class="iconbtn sm" data-rq="again" data-id="${esc(row.id)}" aria-label="重新排队 ${label}" title="重新排队" ${lock ? 'disabled' : ''}>${ic('refresh', 13)}</button></span>`;
+  // 最近完成：实验和 Bot 直接跑的命令排在一起，后完成的在上面。
+  const SHORT = 8, whole = new Set();
+  function clock(at) {
+    const d = new Date(at || NaN);
+    if (isNaN(d)) return '';
+    const two = n => String(n).padStart(2, '0'), today = new Date(), days = Math.round((new Date(today).setHours(0,0,0,0) - new Date(d).setHours(0,0,0,0)) / 864e5);
+    const day = days === 0 ? '今天' : days === 1 ? '昨天' : (d.getFullYear() === today.getFullYear() ? '' : d.getFullYear() + '-') + two(d.getMonth() + 1) + '-' + two(d.getDate());
+    return `<time datetime="${esc(d.toISOString())}" title="完成于 ${esc(d.toLocaleString('zh-CN', { hour12: false }))}">${day} ${two(d.getHours())}:${two(d.getMinutes())}</time>`;
   }
+  function result(q, row, label) {
+    const said = { failed: '失败' + (Number.isSafeInteger(row.code) ? '（退出码 ' + row.code + '）' : ''), stopped: '已停止', lost: '中断，进程不在了' };
+    const bad = row.state === 'failed_to_start' || ['failed', 'lost'].includes(row.outcome);
+    const text = row.state === 'cancelled' ? '已取消' : row.state === 'failed_to_start' ? '启动失败' : said[row.outcome] || '已完成';
+    return { id: row.id, variant: row.variant, html: label(row), said: text, bad, ok: text === '已完成', where: row.device ? device(q, row.device) : '', from: row.from, to: row.to };
+  }
+  function past(rows, key, lock) {
+    const at = r => Date.parse(r.to) || 0, all = [...rows].sort((a, b) => at(b) - at(a)), open = whole.has(key);
+    const line = r => {
+      const took = (Date.parse(r.to) - Date.parse(r.from)) / 1000, name = r.html || esc(r.name);
+      return `<div class="qrow qend" role="listitem"><button class="qmain" ${r.job ? `data-job-open="${esc(r.job)}"` : `data-rq="open" data-variant="${esc(r.variant)}"`}>
+        <span class="qmark${r.bad ? ' bad' : r.ok ? ' ok' : ''}" aria-hidden="true">${ic(r.job ? 'monitor' : 'flask', 14)}</span>
+        <b title="${name}">${name}</b><span class="qsaid${r.bad ? ' bad' : r.ok ? ' ok' : ''}">${esc(r.said)}</span><span class="qon">${esc(r.where || '')}</span>
+        <span class="qtook">${took >= 0 ? '用时 ' + duration(Math.max(1, took)) : r.from ? '' : '没有开始'}</span><span class="qat">${clock(r.to)}</span></button>
+        <span class="qact qkeep">${r.job ? '' : `<button class="iconbtn sm" data-rq="again" data-id="${esc(r.id)}" aria-label="重新排队 ${name}" title="重新排队" ${lock ? 'disabled' : ''}>${ic('refresh', 13)}</button>`}</span></div>`;
+    };
+    return !all.length ? '' : `<div role="list">${(open ? all : all.slice(0, SHORT)).map(line).join('')}</div>${
+      all.length > SHORT ? `<button class="btn sm2 qmore" data-rq="more" data-key="${key}" aria-expanded="${open}">${open ? '收起' : `再看 ${all.length - SHORT} 条`}</button>` : ''}`;
+  }
+  const ended = (q, main, label, lock, jobs = []) => past([...q.recent.filter(main).map(row => result(q, row, label)), ...jobs], 'main', lock);
+  // Before the panel's own click handler, which then repaints.
+  document.addEventListener('click', e => {
+    const key = e.target.closest?.('[data-live-queue] [data-rq="more"]')?.dataset.key;
+    if (key) whole.has(key) ? whole.delete(key) : whole.add(key);
+  }, true);
   function act(q, kind, b) {
     const at = '/v1/research/queue/items/';
     if (kind === 'again') return void change(q, () => API.req('POST', at + encodeURIComponent(b.dataset.id) + '/requeue'), '已排到最后');
@@ -211,5 +241,5 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
     q.draft = others;
     paint();
   }, true);
-  return { names, why, plan, home, bar, past, act, run, tally, side };
+  return { names, why, plan, home, bar, ended, act, run, tally, side };
 }

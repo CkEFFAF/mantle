@@ -82,7 +82,7 @@ try {
   assert.doesNotMatch(await panel.innerHTML(), /private-|edge-pool/)
   assert.match(await panel.innerText(), /预计等待 2 分钟/)
   await rows.nth(1).locator('button.qmain').click()
-  await panel.locator('.lk-var').click()
+  await panel.locator('.qend .qmain').click()
   await action('manual').click()
   assert.deepEqual(await page.evaluate(() => fixture.opened), ['a','finished','M-02'])
 
@@ -132,6 +132,31 @@ try {
     {method:'PATCH', path:'/v1/research/queue/items/a', body:{device_id:'x-far-away'}},
     {method:'PATCH', path:'/v1/research/queue/items/b', body:{device_id:null}}])
   await page.evaluate(() => { fixture.writes.length = 3 })
+
+  // What ended is one list, the newest first, with when it ended and how long it took; the rest unfolds.
+  await page.evaluate(() => {
+    const d = fixture.data, r = d.recent[0], day = n => { const t = new Date(); t.setDate(t.getDate() - n); t.setHours(0, 30, 0, 0); return t }
+    const run = (id, n, mins, more) => { const to = day(n); return {...r, id, variant_id:id, outcome:'ok', exit_code:0, started_at:new Date(to - mins * 6e4).toISOString(), ended_at:to.toISOString(), ...more} }
+    fixture.kept = d.recent
+    d.recent = [run('older',1,480), run('newest',0,75,{outcome:'failed',exit_code:137}), run('dropped',2,0,{state:'cancelled',outcome:null,started_at:null,device_id:null}), ...Array.from({length:7}, (_, i) => run('past'+i, 10+i, 5))]
+  })
+  await load()
+  const ends = panel.locator('.qlanes .qend')
+  assert.equal(await ends.count(), 8)
+  assert.match(await ends.nth(0).innerText(), /idea \/ newest[\s\S]*失败（退出码 137）[\s\S]*用时 1 小时 15 分钟[\s\S]*今天 00:30/)
+  assert.match(await ends.nth(1).innerText(), /idea \/ older[\s\S]*已完成[\s\S]*用时 8 小时[\s\S]*昨天 00:30/)
+  assert.match(await ends.nth(2).innerText(), /已取消[\s\S]*没有开始[\s\S]*\d\d-\d\d 00:30/)
+  if (process.env.SHOTS) for (const width of ['','340px']) {
+    await page.evaluate(width => { document.querySelector('[data-live-queue]').parentElement.style.width = width }, width)
+    await panel.screenshot({path:`${process.env.SHOTS}/ended${width}.png`})
+    await page.evaluate(() => { document.querySelector('[data-live-queue]').parentElement.style.width = '' })
+  }
+  await action('more').click()
+  assert.equal(await ends.count(), 10)
+  await action('more').click()
+  assert.equal(await ends.count(), 8)
+  await page.evaluate(() => { fixture.data.recent = fixture.kept })
+  await load()
 
   // How many cards of each machine the experiments may take.
   const uses = panel.locator('[data-rq-use]')
@@ -211,7 +236,8 @@ try {
   assert.equal(await side.locator('.qrow').first().isVisible(), false)
   await side.locator('summary').click()
   await load()
-  assert.equal(await side.locator('.qrow').count(), 3)
+  assert.equal(await side.locator('.qrow:not(.qend)').count(), 3)
+  assert.equal(await side.locator('.qend').count(), 1)
   assert.ok(await side.locator('.qrow').first().isVisible())
   if (process.env.SHOTS) await panel.screenshot({path:process.env.SHOTS+'/side.png'})
   await side.locator('summary').click()

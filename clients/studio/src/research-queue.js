@@ -25,7 +25,8 @@ function rqRead(q, reply, submitted = false) {
     return { id: item.id, variant: item.variant_id, state: item.state, run: item.run_id,
       need: item.resources || {}, wait: item.wait_seconds, remaining: item.remaining_seconds,
       why: item.waiting, outcome: item.outcome, code: item.exit_code, device: item.device_id,
-      epoch: item.epoch, total: item.epochs, usual: item.epochs_usual, cards: item.gpu_indexes, course: item.course };
+      epoch: item.epoch, total: item.epochs, usual: item.epochs_usual, cards: item.gpu_indexes, course: item.course,
+      from: item.started_at, to: item.ended_at };
   };
   const running = reply.running.map(pick), recent = reply.recent.map(pick);
   const queued = [...reply.queued].sort((a,b) => a.rank - b.rank).map(pick);
@@ -126,7 +127,7 @@ function rqName(row) {
 
 function rqDuration(n) {
   const mins = Math.ceil(n / 60);
-  return mins < 60 ? mins + ' 分钟' : Math.floor(mins / 60) + ' 小时' + (mins % 60 ? mins % 60 + ' 分钟' : '');
+  return mins < 60 ? mins + ' 分钟' : Math.floor(mins / 60) + ' 小时' + (mins % 60 ? ' ' + mins % 60 + ' 分钟' : '');
 }
 
 function liveQueuePanel() {
@@ -137,7 +138,7 @@ function liveQueuePanel() {
     ${q?.error ? `<div class="qgrp" role="alert">${esc(q.error)}</div>` : ''}${html}</div>`;
   if (!q || q.revision === null) return shell(q?.error ? '' :
     `<div style="padding:0 14px">${liveResearchScope()?uiState('loading','正在读取队列…',{lines:4}):uiState('pick','请选择科研项目',{icon:'flask'})}</div>`);
-  const bg = LIVE.jobs?.lanes(q.scope) || {n:0,m:0,run:'',done:''};
+  const bg = LIVE.jobs?.lanes(q.scope) || {n:0,m:0,run:'',past:[]};
   const changed = rqChanged(q), lock = q.saving || q.blocked || !!q.previous;
   const count = new Map();
   for (const row of q.queued) count.set(row.variant, (count.get(row.variant) || 0) + 1);
@@ -159,9 +160,7 @@ function liveQueuePanel() {
       <button class="iconbtn sm" data-rq="down" aria-label="下移 ${label(row)}" ${lock||i===draft.length-1?'disabled':''}>${ic('chevD',14)}</button>
       <button class="iconbtn sm" data-rq="cancel" aria-label="取消 ${label(row)}" ${lock||changed?'disabled':''}>${ic('x',14)}</button></span></div>`;
   };
-  const ended = { done: '已完成', failed_to_start: '启动失败', cancelled: '已取消' };
-  const recent = q.recent.filter(main).map(row => rqMore ? rqMore.past(row, label(row), q.saving||changed) :
-    `<button class="lk lk-var" data-rq="open" data-variant="${esc(row.variant)}">${ic('history',14)}<span class="lsub">${label(row)} · ${ended[row.state] || '已结束'}</span></button>`).join('')+bg.done;
+  const recent = rqMore?.ended(q, main, label, q.saving||changed, bg.past) || '';
   const order = (q.previous?.filter(main) || draft).map((row,i) => `${i+1}. ${label(row)}${positions.has(row.id)?'':'（已离队）'}`).join('　');
   const slot = (text, mark) => `<div class="qslot">${mark === 'ring' ? '<span class="qring" style="--p:0"></span>' : mark ? `<span class="qpos num">${mark}</span>` : ic('history',16)}<span>${text}<i></i></span></div>`;
   return shell(`<div class="qlanes${on.length+draft.length+recent.length+bg.n+bg.m?'':' none'}"><section><div class="qgrp">运行中 ${rqMore?.tally(q,on,bg.n) || `<span class="num">${on.length+bg.n}</span>`}</div><div role="list">${on.map(runRow).join('')+bg.run || slot('没有在跑的实验','ring')}</div></section>
@@ -173,7 +172,7 @@ function liveQueuePanel() {
       <span class="qbtns"><button class="btn sm2" data-rq="reset" ${q.saving?'disabled':''}>${q.previous?'放弃草稿':'撤销'}</button>
       ${q.previous?'<button class="btn primary sm2" data-rq="restore">重用草稿</button>':
       `<button class="btn primary sm2" data-rq="commit" ${lock?'disabled':''}>${q.saving?'正在提交…':'提交到队列'}</button>`}</span></div>`:''}
-    <section><div class="qgrp">最近完成</div>${recent?`<div class="lks" style="padding:0 14px">${recent}</div>`:slot('暂无记录','')}</section></div>${rqMore?.side(q, main, title, label, q.saving||changed) || ''}
+    <section><div class="qgrp">最近完成</div>${recent||slot(!rqMore&&q.recent.length+bg.m?'正在读取…':'暂无记录','')}</section></div>${rqMore?.side(q, main, title, label, q.saving||changed) || ''}
     <p class="small muted" style="padding:10px 14px 16px;margin:0">${typeof labAsk === 'function' ? labAsk() : ''}怎么提交、怎么命名见 ${typeof liveResearchOpenManual === 'function' ?
       '<button class="lk lk-man" data-rq="manual">M-02</button>' : '手册 M-02'}</p>`);
 }

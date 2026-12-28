@@ -28,7 +28,7 @@ const fixtures={'/v1/auth/session':{user_id:owner,csrf_token:'fixture'},'/v1/me'
   '/v1/notifications':{items:[]},'/v1/daily/calendar':{events:[],marks:[]},'/v1/duties':{},'/v1/scopes':{items:[{id:project,kind:'project',parent_id:prefix+'research',status:'active',owner_kind:'user',owner_id:owner,title:'3DSSG'}],next_cursor:null},
   '/v1/workspaces':spaces,'/v1/workspaces/bootstrap':spaces,'/v1/research/queue':queue}
 const origin='https://mantle.invalid', shots=process.env.SHOTS
-const files=new Map([['/','index.html'],...['boot.js','app.js','app.css','chat-activity.js','desk-windows.js','chat-asks.js','group-chat.js','group-chat.css'].map(f=>['/studio/'+f,f])])
+const files=new Map([['/','index.html'],...['boot.js','app.js','app.css','chat-activity.js','desk-windows.js','chat-asks.js','group-chat.js','group-chat.css','queue-parts.js'].map(f=>['/studio/'+f,f])])
 const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true})
 try {
   const context=await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:1500,height:920}})
@@ -118,7 +118,7 @@ try {
   const panel=page.locator('[data-live-queue]')
   await panel.locator('[data-job]').first().waitFor()
   const text=await panel.innerText()
-  assert.match(text,/运行中\s*1[\s\S]*v3 推理[\s\S]*SSG3090 · 实验员/); assert.match(text,/下载权重 · 失败，退出码 2/)
+  assert.match(text,/运行中\s*1[\s\S]*v3 推理[\s\S]*SSG3090 · 实验员/); assert.match(text,/下载权重\s+失败，退出码 2[\s\S]*用时/)
   assert.doesNotMatch(text,/没有在跑的实验/)
   assert.equal(await panel.locator('img').count(),0)
   await shot('queue')

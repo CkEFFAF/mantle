@@ -84,7 +84,7 @@ function mountJobs({ LIVE, S, API, esc, ic, nameOf, spent, since, far, dueText, 
     const part = j => { if (ran(j) != null) return ran(j); const all = Date.parse(j.due_at) - Date.parse(j.started_at); return all > 0 ? Math.min(95, Math.max(0, Math.round(100 * (Date.now() - Date.parse(j.started_at)) / all))) : 0 };
     return { n: on.length, m: over.length,
       run: on.map(j => `<div class="qrow" role="listitem" data-job="${esc(j.id)}"><button class="qmain" data-job-open="${esc(j.id)}"><span class="qring" aria-hidden="true" style="--p:${part(j)}"></span><span class="qt"><b>${esc(j.label)}</b><span class="small muted jwh">${where(j)} · ${esc(nameOf(j.bot_id))}</span>${course(j)}</span><span class="qw"><span class="bge">${epoch(j) || since(j.started_at)}</span><span class="small muted">${due(j) || (epoch(j) ? since(j.started_at) : '')}</span></span></button><span class="qact qkeep">${record(j)}${analyser(j)}${stopper(j)}</span></div>`).join(''),
-      done: over.map(j => `<button class="lk lk-var" data-job="${esc(j.id)}" data-job-open="${esc(j.id)}">${ic('monitor', 14)}<span class="lsub">${esc(j.label)} · ${esc(stateText(j))}</span></button>`).join('') };
+      past: over.map(j => ({ job: j.id, name: j.label, said: stateText(j), bad: JOB_END[j.status][1] === 'no', ok: j.status === 'done', where: j.device, from: j.started_at, to: j.ended_at })) };
   }
 
   // 日志窗口：自己的窗口，可以拖动和改大小；运行时每 5 秒读一次末尾。
