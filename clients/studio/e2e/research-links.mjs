@@ -66,7 +66,11 @@ try {
   // The overview comes first and holds every variant by itself, the best on top; side jobs stay out.
   await row(1).waitFor()
   assert.equal(await panel.locator('tr[data-lab-row]').first().getAttribute('data-lab-row'), id(101))
-  assert.equal(await panel.locator('tr[data-lab-row]').count(), 20)
+  // All of them at once: the table fills the panel to its end and is the only thing that scrolls.
+  assert.equal(await panel.locator('tr[data-lab-row]').count(), 59)
+  const fill = await panel.evaluate(e => { const body = e.closest('.gbody'), t = e.querySelector('.labsumtab'), b = body.getBoundingClientRect(); return { outer: body.scrollHeight - body.clientHeight, gap: b.bottom - t.getBoundingClientRect().bottom, inner: t.scrollHeight > t.clientHeight } })
+  assert.ok(fill.outer <= 1 && fill.gap < 60 && fill.inner, JSON.stringify(fill))
+  assert.equal(await panel.locator('.labsumtab').evaluate(t => { t.scrollTop = 600; const top = t.querySelector('thead').getBoundingClientRect().top - t.getBoundingClientRect().top; t.scrollTop = 0; return Math.round(top) }), 0, 'the head stays')
   assert.match(await panel.locator('[data-lab-only=all]').innerText(), /全部\s*59/)
   assert.equal(await panel.locator('img').count(), 0)
   assert.doesNotMatch(await panel.innerText(), /side-/)
@@ -74,13 +78,20 @@ try {
   assert.deepEqual(await panel.locator('.labsumtab thead [data-lab-sort]').evaluateAll(all => all.map(b => b.dataset.labSort)), ['score', main, 'val/SGcls_w_mean_at_50', 'val/zero-shot_recall_at_50'])
   assert.match(await row(1).innerText(), /综合提升/)
   await shot('overview')
+  // The same in full screen, where the space below was left empty.
+  await page.locator('.grp', { has: panel }).first().locator('[data-act=max], [aria-label*="全屏"], [title*="全屏"]').first().click()
+  await page.locator('.fsov [data-lab-host=sum] .labsumtab').waitFor()
+  const whole = await page.locator('.fsov').evaluate(e => { const t = e.querySelector('.labsumtab').getBoundingClientRect(), body = e.querySelector('.gbody'); return { gap: innerHeight - t.bottom, outer: body.scrollHeight - body.clientHeight } })
+  assert.ok(whole.gap < 70 && whole.outer <= 1, JSON.stringify(whole))
+  await shot('fullscreen')
+  await page.keyboard.press('Escape')
+  await page.locator('.fsov').waitFor({ state: 'detached' })
   await panel.locator('[data-lab-only=live]').click()
   assert.equal(await panel.locator('tr[data-lab-row]').count(), 1)
   await panel.locator('[data-lab-only=all]').click()
   await panel.locator('[data-lab-q]').fill('arm-17')
   assert.deepEqual(await panel.locator('tr[data-lab-row] th .link').allInnerTexts(), ['arm-17'])
   await panel.locator('[data-lab-q]').fill('')
-  await panel.getByRole('button', { name: /还有 39 条/ }).click()
   assert.equal(await panel.locator('tr[data-lab-row]').count(), 59)
 
   // Row to record: it opens there, and the row is the marked one.
