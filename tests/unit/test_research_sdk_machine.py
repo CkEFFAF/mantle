@@ -4,7 +4,11 @@ import json
 import os
 import subprocess
 import sys
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import mantle_sdk as sdk
@@ -242,3 +246,108 @@ def test_a_working_copy_is_apart_from_the_one_for_runs(home: Path, repo: Path) -
         _machine.work_copy("demo", str(home / "full"))
     with pytest.raises(_machine.MachineError, match="代码中心"):
         _machine.work_copy("demo", str(home / "new"))
+
+
+class _Server(BaseHTTPRequestHandler):
+    got: list[tuple[str, str, dict[str, Any]]]
+
+    def _take(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.got.append((self.command, self.path, body))
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    do_POST = do_PATCH = _take  # noqa: N815
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def server() -> Iterator[tuple[str, list[tuple[str, str, dict[str, Any]]]]]:
+    got: list[tuple[str, str, dict[str, Any]]] = []
+    http = HTTPServer(("127.0.0.1", 0), type("Handler", (_Server,), {"got": got}))
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{http.server_port}", got
+    http.shutdown()
+    http.server_close()
+
+
+_TRAIN = """
+import os, pathlib, sys, time
+print(os.getpid(), flush=True)
+print("Training epoch: 7", flush=True)
+sys.stdout.buffer.write(b"\\xff\\n")
+print("to stderr", file=sys.stderr)
+pathlib.Path("out").mkdir()
+pathlib.Path("out/val_ep7.json").write_text('{"acc": 0.5}')
+time.sleep(1)  # Epochs are told by a thread of their own.
+sys.exit(3)
+"""
+
+
+def _run_under_an_old_worker(
+    home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, url: str, code: str = _TRAIN
+) -> "subprocess.Popen[bytes]":
+    (repo / ".mantle").mkdir(exist_ok=True)
+    _git(repo, "config", "user.email", "t@example.invalid")
+    _git(repo, "config", "user.name", "t")
+    rules = '[[files]]\nglob = "out/val_ep{step}.json"\nprefix = "val/"\n'
+    (repo / ".mantle" / "capture.toml").write_text(rules)
+    _git(repo, "add", "-f", ".mantle/capture.toml")
+    _git(repo, "commit", "-q", "-m", "rules")
+    _machine.save("demo", {"DATA_DIR": str(home)})
+    monkeypatch.setenv("MANTLE_URL", url)
+    monkeypatch.setenv("MANTLE_TOKEN", "t")
+    monkeypatch.setenv("MANTLE_QUEUE_ITEM", "0190ffff-0001")
+    monkeypatch.setenv("MANTLE_RUN_ID", DEVICE)
+    monkeypatch.setenv("MANTLE_CODE_PATH", str(repo))
+    monkeypatch.chdir(home)
+    text = _machine.script(
+        "demo", _git(repo, "rev-parse", "HEAD"), ".", [sys.executable, "-c", code]
+    )
+    return subprocess.Popen(["bash", "-c", text], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def test_a_run_under_an_old_worker_still_reports_epochs_and_metrics(
+    home: Path,
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    server: tuple[str, list[tuple[str, str, dict[str, Any]]]],
+) -> None:
+    url, got = server
+    child = _run_under_an_old_worker(home, repo, monkeypatch, url)
+    out, err = child.communicate(timeout=30)
+    # Same process, same exit code, output untouched; everything is sent before the pipes close.
+    assert child.returncode == 3
+    assert out == f"{child.pid}\nTraining epoch: 7\n".encode() + b"\xff\n" and err == b"to stderr\n"
+    progress = {"done": 7, "total": None, "unit": "epoch"}
+    assert ("PATCH", f"/v1/experiments/{DEVICE}", {"summary": {"_log_progress": progress}}) in got
+    points = [body["points"] for _, path, body in got if path.endswith("/metrics")]
+    assert points == [[{"key": "val/acc", "step": 7, "value": 0.5}]]
+
+
+def test_a_failing_reader_does_not_hurt_the_training(
+    home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code = "print('x' * 300000); print('end')"
+    real, script = sys.executable, _machine.script
+    monkeypatch.setattr(sys, "executable", "/no/such/python")
+    monkeypatch.setattr(_machine, "script", lambda r, c, w, cmd: script(r, c, w, [real, *cmd[1:]]))
+    child = _run_under_an_old_worker(home, repo, monkeypatch, "http://127.0.0.1:9", code)
+    out, _ = child.communicate(timeout=30)
+    assert child.returncode == 0 and out.endswith(b"x\nend\n") and len(out) == 300005
+
+
+def test_a_worker_that_watches_the_folder_itself_is_left_to_it(
+    home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _machine.save("demo", {"DATA_DIR": str(home)})
+    monkeypatch.setenv("MANTLE_QUEUE_ITEM", "0190ffff-0002")
+    monkeypatch.setenv("MANTLE_RUN_ID", DEVICE)
+    commit = _git(repo, "rev-parse", "HEAD")
+    assert "machine attend" in _machine.script("demo", commit, ".", ["python"])
+    monkeypatch.chdir(repo / ".mantle" / "runs" / "0190ffff-0002")
+    assert "machine attend" not in _machine.script("demo", commit, ".", ["python"])

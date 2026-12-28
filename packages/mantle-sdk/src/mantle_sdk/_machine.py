@@ -20,6 +20,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -236,7 +237,34 @@ def script(repo: str, commit: str, workdir: str, command: list[str]) -> str:
         raise MachineError(str(error)) from None
     own = [(k, v) for k, v in env.items() if os.environ.get(k) != v]
     lines = [f"export {name}={shlex.quote(text)}" for name, text in own]
-    return "\n".join([f"cd {shlex.quote(str(place))}", *lines, f"exec {shlex.join(command)}"])
+    return "\n".join(
+        [*_attended(place), f"cd {shlex.quote(str(place))}", *lines, f"exec {shlex.join(command)}"]
+    )
+
+
+def _attended(place: Path) -> list[str]:
+    """Shell lines that let this client read along when the worker does not watch ``place``.
+
+    A worker started before 0.4.16 keeps its old code until it is started again: it looks for
+    results in another folder, and before 0.4.11 it reads no epochs. The output goes through
+    ``tee -p``, which carries on if the reader fails, and the training keeps its own process.
+    """
+    inside = os.environ.get("MANTLE_QUEUE_ITEM") and os.environ.get("MANTLE_RUN_ID")
+    if not inside or Path.cwd().resolve() == place.resolve():
+        return []
+    package = shlex.quote(str(Path(__file__).resolve().parents[1]))
+    reader = (
+        f"PYTHONPATH={package} exec {shlex.quote(sys.executable)} -m mantle_sdk "
+        f"machine attend {shlex.quote(str(place))}"
+    )
+    return [
+        "if tee -p </dev/null >/dev/null 2>&1; then",
+        # The reader keeps the error stream open, so the worker waits for the last results.
+        f"exec 9> >({reader} >/dev/null)",
+        "exec > >(exec tee -p /dev/fd/9) 2> >(exec tee -p /dev/fd/9 >&2)",
+        "exec 9>&-",
+        "fi",
+    ]
 
 
 # Works under any queue worker, also one that was started before these settings existed.
