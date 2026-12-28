@@ -95,6 +95,20 @@ _CHANGE = """
 # A job can run after its subject has changed. Check it again inside the
 # transaction that holds the per-owner lock and completes the job.
 _LIVE = {
+    "plan": """
+        SELECT 1 FROM public.tasks WHERE owner_id=$1 AND id=$2 AND kind='duty'
+          AND duty='learning.plan' AND status IN ('done','failed') AND duty_feedback IS NULL
+        FOR SHARE
+    """,
+    "review": """
+        SELECT 1 FROM public.review_councils WHERE owner_id=$1 AND id=$2 AND status='done'
+        FOR SHARE
+    """,
+    "redone": """
+        SELECT 1 FROM public.review_councils WHERE owner_id=$1 AND id=$2 AND status='adopted'
+          AND (($3::text='failed' AND redo_failed) OR ($3='done' AND redone_id IS NOT NULL))
+        FOR SHARE
+    """,
     # Not when the user already started it, or turned the plan off.
     "learning": """
         SELECT 1 FROM public.learn_exam_plans
@@ -234,6 +248,9 @@ class PostgresInboxStore:
                     )
                 elif source == "memory":
                     args.append(item.created_at)
+                elif source == "redone":
+                    # The target may be a continuation of the original redo task.
+                    args = [user, UUID(job.payload["review"]), job.payload["status"]]
                 if not await conn.fetchval(_LIVE[source], *args):
                     return None
             old = await conn.fetchrow(_PREVIOUS, user, item.key)

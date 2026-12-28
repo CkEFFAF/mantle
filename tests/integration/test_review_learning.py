@@ -28,7 +28,11 @@ from mantle.gateway.routes.conversations import Found
 from mantle.runtime.model import ModelCall, ModelPiece, ModelReply
 from mantle.substrate.database import Database
 from mantle.substrate.duties import PostgresDutyStore
+from mantle.substrate.duties_protocol import PLAN, DutyTask
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.learning_protocol import Space
+from mantle.worker import inbox_worker
 
 pytestmark = pytest.mark.integration
 ELSEWHERE = f"user:{ALICE.user_id}/domain:research/project:hub"
@@ -43,6 +47,35 @@ def opinion(quote: str, importance: int) -> JsonObject:
     }
 
 
+@pytest.fixture
+def notices(task_db: Database, migrated_database: DatabaseUrls, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(task_db, "inbox_enabled", True)
+    yield
+    with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+        me = (ALICE.user_id,)
+        conn.execute("DELETE FROM public.notifications WHERE owner_id=%s", me)
+        conn.execute("DELETE FROM public.notification_settings WHERE owner_id=%s", me)
+        conn.execute("DELETE FROM admin.jobs WHERE owner_id=%s AND kind='notification.deliver'", me)
+
+
+@pytest.mark.usefixtures("notices")
+async def test_plan_reaches_its_owner_once(task_db: Database, pg_duties: PostgresDutyStore) -> None:
+    clock = FakeClock(NOW)
+    worker = inbox_worker(task_db, clock)
+    store = PostgresInboxStore(task_db, PostgresEventLog(task_db, clock))
+    task = DutyTask(uid(1500), BOT, PLAN, {"space_id": str(uid(1501))}, {}, NOW)
+    await pg_duties.assign(ALICE, PLAN, BOT, NOW)
+    await pg_duties.create(ALICE, task)
+    await pg_duties.claim(ALICE, task.id, uid(1502), NOW)
+    await pg_duties.finish(ALICE, task.id, uid(1502), "done", {}, NOW)
+    assert await worker.run_once() == 1
+    assert await worker.run_once() == 0
+    (item,), unread = await store.page(ALICE, "inbox", NOW)
+    assert (item.kind, item.source.task_id, unread) == ("learning.plan.ready", task.id, 1)
+    assert await store.page(BOB, "inbox", NOW) == ([], 0)
+
+
+@pytest.mark.usefixtures("notices")
 @pytest.mark.parametrize("raced", [False, True])
 async def test_a_visual_is_reviewed_and_dropped_only_together_with_its_redo(
     task_db: Database,
@@ -52,7 +85,8 @@ async def test_a_visual_is_reviewed_and_dropped_only_together_with_its_redo(
     raced: bool,
 ) -> None:
     db, clock, serial = task_db, FakeClock(NOW), count(1200)
-    monkeypatch.setattr(db, "inbox_enabled", True)
+    inbox = PostgresInboxStore(db, PostgresEventLog(db, clock))
+    worker = inbox_worker(db, clock)
     ids = lambda: uid(next(serial))  # noqa: E731
     owner = _issue_principal(kind=PrincipalKind.SESSION, user_id=ALICE.user_id, session_id=uid(960))
     other = _issue_principal(kind=PrincipalKind.SESSION, user_id=BOB.user_id, session_id=uid(959))
@@ -125,6 +159,9 @@ async def test_a_visual_is_reviewed_and_dropped_only_together_with_its_redo(
             assert (await store.get_visual(ALICE, visual.id)).status == "candidate"
             after = await reviews.get_review(made.id, owner, room, Response())
             assert (after.status, after.current) == ("done", True)
+            assert await worker.run_once() == 1
+            (notice,), _ = await inbox.page(ALICE, "inbox", clock.now())
+            assert (notice.kind, notice.source.review_id) == ("review.done", made.id)
             return
         sent = await reviews.adopt_review(request, made.id, adopt, owner, room, Response())  # type: ignore[arg-type]
         assert (sent.status, sent.adopted, sent.current) == ("adopted", 1, False)
@@ -135,11 +172,17 @@ async def test_a_visual_is_reviewed_and_dropped_only_together_with_its_redo(
         assert isinstance(asked, dict) and "改法：写明脚本" in str(asked["letter"])
         assert asked["previous_id"] == str(visual.id)
         assert sent.redo == "making"
+        # Adoption overtook delivery. Settle the job without a stale prompt.
+        assert await worker.run_once() == 1
+        assert await inbox.page(ALICE, "inbox", clock.now()) == ([], 0)
 
         # The bot fails: the owner is told and asks once more in the same words.
         await pg_duties.claim(ALICE, redo.id, uid(990), NOW)
         await pg_duties.finish(ALICE, redo.id, uid(990), "failed", None, NOW)
         assert (await reviews.get_review(made.id, owner, room, Response())).redo == "failed"
+        assert await worker.run_once() == 1
+        (notice,), _ = await inbox.page(ALICE, "inbox", clock.now())
+        assert (notice.kind, notice.source.review_id) == ("review.redo_failed", made.id)
         with pytest.raises(MantleError) as hidden:
             await reviews.resend_review(request, made.id, other, room, Response())  # type: ignore[arg-type]
         assert hidden.value.status_code == 404
@@ -189,6 +232,13 @@ async def test_a_visual_is_reviewed_and_dropped_only_together_with_its_redo(
                 (ALICE.user_id,),
             ).fetchall()
         assert sorted(row[0] for row in told) == ["done", "failed"]
+        assert await worker.run_once() == 1
+        assert await worker.run_once() == 0
+        received, _ = await inbox.page(ALICE, "inbox", clock.now())
+        assert [(item.kind, item.source.review_id) for item in received] == [
+            ("review.redone", made.id),
+            ("review.redo_failed", made.id),
+        ]
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             me = (ALICE.user_id,)

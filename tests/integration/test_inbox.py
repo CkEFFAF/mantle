@@ -5,6 +5,7 @@ import json
 from datetime import timedelta
 from pathlib import Path
 from time import perf_counter
+from typing import get_args, get_type_hints
 from uuid import UUID
 
 import psycopg
@@ -35,7 +36,8 @@ from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.device_access_protocol import ApprovalDraft
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_fakes import InMemoryEventLog
-from mantle.substrate.inbox import PostgresInboxStore
+from mantle.substrate.inbox import _LIVE, PostgresInboxStore
+from mantle.substrate.inbox_delivery import schedule_notice
 from mantle.substrate.inbox_fakes import InMemoryInboxStore
 from mantle.substrate.inbox_protocol import (
     DELIVER,
@@ -52,6 +54,10 @@ from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.tasks_protocol import TaskDraft, Transition
 from mantle.worker import inbox_worker
+
+
+def test_all_scheduled_notice_sources_have_a_delivery_check():
+    assert set(get_args(get_type_hints(schedule_notice)["source"])) == set(_LIVE)
 
 
 def intent(n=1, priority="normal"):
