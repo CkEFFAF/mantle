@@ -132,7 +132,7 @@ def test_the_key_line_works_as_sshd_runs_it(hub: Hub) -> None:
     assert hub.run("repo", "all").returncode == 1
     script = hub.root / "hub"
     shutil.copy(HUB, script)
-    hub.run("key", "gpu", "read", stdin=KEY.format("one"), MANTLE_CODE_SELF=str(script))
+    hub.run("key", "gpu", "read", stdin=KEY.format("one"), MANTLE_CODE_SELF=script.as_posix())
     line = (hub.root / ".ssh" / "authorized_keys").read_text()
     result = subprocess.run(
         ["sh", "-c", line.split('"')[1]],
@@ -143,4 +143,21 @@ def test_the_key_line_works_as_sshd_runs_it(hub: Hub) -> None:
         text=True,
         check=False,
     )
-    assert (result.returncode, result.stdout, result.stderr) == (0, "0000", "")  # empty, but served
+    # Some Git versions advertise capabilities even when there are no refs.
+    # Compare the entire reply with the same Git serving the empty repo directly.
+    repo = hub.root / "repos" / "a.git"
+    refs = subprocess.run(
+        ["git", "-C", str(repo), "for-each-ref"], env=hub.env, capture_output=True, check=True
+    )
+    assert refs.stdout == refs.stderr == b""
+    direct = subprocess.run(
+        ["git", "upload-pack", str(repo)],
+        cwd=hub.root,
+        env=hub.env,
+        input="0000",
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert direct.stdout.endswith("0000") and direct.stderr == ""
+    assert (result.returncode, result.stdout, result.stderr) == (0, direct.stdout, "")
