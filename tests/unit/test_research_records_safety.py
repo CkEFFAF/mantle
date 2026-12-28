@@ -10,6 +10,7 @@ from mantle.research.records import Records
 from mantle.substrate.research_lookup_fakes import InMemoryResearchLookup
 from mantle.substrate.research_lookup_protocol import ResearchEntry
 from mantle.substrate.research_records_fakes import InMemoryExpRecordStore
+from mantle.substrate.research_records_protocol import InvalidExpRecord, check_spec
 from tests.unit.test_research_routes import api as api
 from tests.unit.test_research_services import ME, OTHER, SCOPE
 
@@ -236,6 +237,31 @@ async def test_one_ranking_for_every_project(api, records):
     api.token("experiments.read")
     assert (await api.client.get(path)).json()["score"] == score
     assert (await api.client.put(path, json={"score": score, "version": 1})).status_code == 403
+
+
+async def test_levels_of_single_metrics(api, records):
+    """One row of metrics, or one of them, can matter more or less inside its kind (0024 §3.3)."""
+    ranks = {"order": ["SGcls"], "mean": 2, "levels": {"SGcls wo@K": "minor", "val/a@50": "key"}}
+    assert (await api.client.put("scoring", json={"score": ranks})).json()["score"] == ranks
+    for levels in (
+        [],
+        None,
+        {"a": "high"},
+        {"a": ["key"]},
+        {"": "key"},
+        {"a" * 161: "key"},
+        {f"m{i}": "off" for i in range(201)},
+        {f"{i:03}{'长' * 40}": "off" for i in range(100)},
+    ):
+        body = {"score": {**ranks, "levels": levels}, "version": 1}
+        assert (await api.client.put("scoring", json=body)).status_code == 422, levels
+    # A project with a ranking of its own keeps shares and levels too; a mere gate has neither.
+    gate = {"key": "val/tail", "min": 40}
+    check_spec({"score": {**ranks, "weights": [100], "gate": gate}})
+    check_spec({"score": {"gate": gate}})
+    for extra in ({"levels": {"a": "key"}}, {"weights": [100]}, {"mean": 2}):
+        with pytest.raises(InvalidExpRecord):
+            check_spec({"score": {"gate": gate, **extra}})
 
 
 async def test_shares_and_metric_names(api, records):

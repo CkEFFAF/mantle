@@ -17,7 +17,7 @@ function setup() {
       addEventListener(name, fn) { events[name] = fn },
       querySelector: () => null, createElement: () => tip, body: { append() {} },
     },
-    addEventListener() {}, setInterval() {}, ResizeObserver: class {}, innerWidth: 1200, innerHeight: 800, queueMicrotask,
+    addEventListener() {}, setInterval() {}, localStorage: { getItem: () => 'board' }, ResizeObserver: class {}, innerWidth: 1200, innerHeight: 800, queueMicrotask,
   };
   runInNewContext(code, page);
   let state;

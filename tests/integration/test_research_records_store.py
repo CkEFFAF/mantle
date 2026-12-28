@@ -300,6 +300,9 @@ async def test_one_ranking_per_owner(backend: Database | None) -> None:
         with pytest.raises(InvalidExpRecord):
             await store.save_scoring(ME, {**shares, "weights": weights}, LATER, expected=2)
     assert await store.save_scoring(ME, shares, LATER, expected=2) == Scoring(shares, 3)
+    # As much as the check lets through also fits into the table.
+    full = {**shares, "levels": {f"{i:03}" + "长" * 20: "normal" for i in range(98)}}
+    assert await store.save_scoring(ME, full, LATER, expected=3) == Scoring(full, 4)
 
 
 async def test_metric_names_of_every_project(backend: Database | None) -> None:

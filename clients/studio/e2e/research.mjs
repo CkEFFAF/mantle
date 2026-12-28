@@ -114,6 +114,7 @@ try {
   const next = {metric:'score',value:.94,citation:'r-03@12'}
   page.on('pageerror', error => {errors.push(error.message); console.error(error.stack)})
   await page.addInitScript(() => {
+    localStorage.setItem('mantle.board.page', 'board')
     window.copied = []
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async text => window.copied.push(text)}})
   })

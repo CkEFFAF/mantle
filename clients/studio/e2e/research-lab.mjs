@@ -47,6 +47,7 @@ try {
   page.setDefaultTimeout(8000)
   page.on('pageerror', e => errors.push(e.message))
   await page.addInitScript(() => {
+    localStorage.setItem('mantle.board.page', 'board')
     localStorage.setItem('mwb.lay13.research', JSON.stringify({ root: { t: 'split', id: 'split', dir: 'row', r: .4, a: { t: 'grp', id: 'left', tabs: ['queue', 'base', 'bots'], act: 'queue' }, b: { t: 'grp', id: 'right', tabs: ['exp', 'exprec'], act: 'exp' } }, name: '自定义' }))
     localStorage.setItem('mwb.asst', 'false')
   })
@@ -144,7 +145,11 @@ try {
   const x = value(key, 1, 40), y = value(key, 0, 60), signed = v => (v > 0 ? '+' : '') + v.toFixed(2)
   // The picture first: how many went which way, by how much, coloured in steps.
   const steps9 = await win.locator('.labladder button').evaluateAll(all => all.map(b => [b.dataset.labLv, +b.querySelector('b').textContent, b.className]))
-  assert.equal(steps9.reduce((n, [, m]) => n + m, 0), tests)
+  // Metrics of less weight are folded away and say so, instead of tipping the balance.
+  const less = win.locator('.labmapbox .labminor')
+  assert.match(await less.locator('summary').innerText(), /^次要指标 1 项/)
+  assert.equal(steps9.reduce((n, [, m]) => n + m, 0), tests - 1)
+  assert.match(await win.locator('.labsay').innerText(), /次要的 1 项没有算进来/)
   assert.deepEqual(steps9.map(([lv]) => +lv), steps9.map(([lv]) => +lv).sort((p, q) => p - q))
   assert.match(await win.locator('.labsay').innerText(), /\d+ 项变好、\d+ 项变差、\d+ 项持平/)
   const cell = win.locator(`.labmap [data-lab-focus="${key}"]`)
@@ -158,17 +163,20 @@ try {
   assert.equal(await win.locator('.labmap [data-lab-focus]').count(), tests)
   assert.ok(await win.locator('.labmove').count() >= 5)
   // What belongs together stands together, and nothing is left out.
-  const blocks = await win.locator('.labmap > section').evaluateAll(all => Object.fromEntries(all.map(b => [b.querySelector('h5').firstChild.textContent, [...b.querySelectorAll(':scope > div')].map(d => d.querySelector('span').firstChild.textContent + ':' + d.querySelectorAll('.lvb').length)])))
+  const blocksIn = where => win.locator(where).evaluateAll(all => Object.fromEntries(all.map(b => [b.querySelector('h5').firstChild.textContent, [...b.querySelectorAll(':scope > div')].map(d => d.querySelector('span').firstChild.textContent + ':' + d.querySelectorAll('.lvb').length)])))
+  const blocks = await blocksIn('.labmapbox > .labmap > section')
   assert.deepEqual(blocks.triplet, ['mRecall triplet:4', 'mRecall ng triplet:3', 'Recall ng triplet:3', 'Recall triplet:3'])
   assert.deepEqual(blocks.Cls, ['Cls w:1', 'Cls w mean:1', 'Cls wo:1'])
-  assert.deepEqual(blocks['zero-shot'], ['non-zero-shot recall:1', 'zero-shot recall:1'])
+  // Alone in its kind once its look-alike is folded away, so it stands with the other single ones.
+  assert.ok(blocks['其他'].includes('zero-shot recall:1'), JSON.stringify(blocks))
+  assert.deepEqual(await blocksIn('.labminor .labmap > section'), { 'zero-shot': ['non-zero-shot recall:1'] })
   assert.match(await win.locator('.labcount').innerText(), new RegExp(`全部 ${tests} 项指标`))
   assert.match(await win.locator('.labapart').innerText(), /不是同一轮（第 40 轮，第 60 轮）/)
   await shot('pair')
   // One step of the ladder at a time.
   const [lv, many] = steps9[0]
   await win.locator(`.labladder [data-lab-lv="${lv}"]`).click()
-  assert.equal(await win.locator('.labmap [data-lab-focus]').count(), many)
+  assert.equal(await win.locator('.labmapbox > .labmap [data-lab-focus]').count(), many)
   await win.getByRole('button', { name: '看全部', exact: true }).click()
   // A click on a metric shows its curves with both epochs marked.
   await win.locator('.labmap [data-lab-focus="val/acc_obj"]').click()
@@ -221,7 +229,7 @@ try {
   await queue.getByRole('button', { name: '记录' }).click()
   await page.locator('[data-research-variant="' + id(11) + '"]').first().click()
   const rp = page.locator('[data-run-page]')
-  await rp.locator('.rpmap').waitFor()
+  await rp.locator('.rpmap:not(details *)').waitFor()
   const text = await rp.innerText()
   for (const said of [/运行中 第 64\/100 轮/, /最佳 \d+\.\d+ 第 \d+ 轮/, /用时 5 小时/, /全部指标比 rep-lr1e4\s*\d+ 升\s*\d+ 降\s*\d+ 持平\s*第 28–64 轮 10 次平均/]) assert.match(text, said)
   await shot('record')
@@ -231,7 +239,7 @@ try {
   assert.equal(await cells.count(), keys.length - 1)
   assert.deepEqual(await cells.evaluateAll(all => all.filter(e => !/@?\d*[+-]?\d/.test(e.textContent) || e.scrollWidth > e.clientWidth + 1).map(e => e.textContent + e.scrollWidth)), [])
   await rp.locator('[data-lab-focus="val/Recall_at_50_object"]').click()
-  assert.equal(await rp.locator('.rpmap').evaluate(e => e.offsetHeight < 700), true)
+  assert.equal(await rp.locator('.rpmap:not(details *)').evaluate(e => e.offsetHeight < 700), true)
   assert.match(await rp.locator('[data-rp-curve]').innerText(), /Recall@50 object\s*[▲▼]?\s*[+-]?\d[\s\S]* → /)
   await page.waitForFunction(() => { const svg = document.querySelector('[data-rp-curve] + *').getBoundingClientRect(); return svg.top >= 0 && svg.bottom <= innerHeight })
   await shot('record-focus')
@@ -337,7 +345,7 @@ try {
   await rp.locator('.rpduo:not(.two)').waitFor()
   // Everything else is in its own window, at the epochs both runs were evaluated at.
   await rp.getByRole('button', { name: '更细的对比' }).click()
-  await win.locator('.labmap').waitFor()
+  await win.locator('.labmap').first().waitFor()
   assert.deepEqual([await win.locator('[data-lab-of=a]').inputValue(), await win.locator('[data-lab-of=b]').inputValue()], ['r:' + id(21), 'r:' + id(20)])
   assert.match(await win.locator('[data-lab-at=a] option:checked').innerText(), /同轮平均（第 28–64 轮 10 次平均）/)
   assert.match(await win.innerText(), /项变好[\s\S]*变好最多/)
@@ -379,7 +387,7 @@ try {
   // The first version has nothing to be compared with: its own curve, and all of its metrics.
   await page.locator('[data-research-variant="' + id(10) + '"]').first().click()
   await rp.locator('svg[data-plot]').waitFor()
-  assert.equal(await rp.locator('.rpmap').count(), 0)
+  assert.equal(await rp.locator('.rpmap:not(details *)').count(), 0)
   assert.match(await rp.innerText(), /验证指标在变差：第 42 轮最佳/)
   await shot('record-root')
   await rp.getByRole('button', { name: '看全部指标' }).click()
@@ -429,7 +437,7 @@ try {
   await page.locator('[data-lab-open=pair]').first().waitFor()
   await page.setViewportSize({ width: 390, height: 800 })
   await page.evaluate(() => document.querySelector('[data-lab-open=pair]').click())
-  await win.locator('.labmap').waitFor()
+  await win.locator('.labmap').first().waitFor()
   assert.equal(await win.evaluate(e => e.scrollWidth <= innerWidth), true)
   await shot('phone')
   await win.getByRole('button', { name: '全部指标' }).click()

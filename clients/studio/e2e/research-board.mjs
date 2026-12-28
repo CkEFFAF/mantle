@@ -54,7 +54,7 @@ try {
   page.setDefaultTimeout(6000)
   const errors = [], shot = name => shots && page.screenshot({ path: `${shots}/${name}.png` })
   page.on('pageerror', e => { errors.push(e.message); console.error(e.stack) })
-  await page.addInitScript(() => { window.copied = []; Object.defineProperty(navigator, 'clipboard', { value: { writeText: async t => window.copied.push(t) } }) })
+  await page.addInitScript(() => { localStorage.setItem('mantle.board.page', 'board'); window.copied = []; Object.defineProperty(navigator, 'clipboard', { value: { writeText: async t => window.copied.push(t) } }) })
   await page.route('**/*', async route => {
     const url = new URL(route.request().url()), path = url.pathname
     if (url.origin !== origin) return route.abort()

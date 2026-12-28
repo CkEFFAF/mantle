@@ -1,0 +1,173 @@
+// The board, the baselines and the experiment records follow one another, and single metrics have their own weight (0024 §2.1, §3.3).
+import assert from 'node:assert/strict'
+import { readFileSync, existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
+
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
+const origin = 'https://mantle.invalid', dist = new URL('../dist/', import.meta.url), shots = process.env.SHOTS
+const id = n => '12345678-0000-4000-8000-' + String(n).padStart(12, '0')
+const owner = id(1), root = 'user:' + owner, parent = root + '/domain:research', hub = parent + '/project:hub'
+const workspaces = ['research', 'daily', 'learning'].map(key => ({ key, title: key, scope_id: root + '/domain:' + key, hub_id: root + '/domain:' + key + '/project:hub', group_id: null, bot_ids: [], created: [] }))
+// About as large as a real project: 60 variants of six ideas with a run each, 60 metrics, and side jobs without any.
+const many = 60, runOf = n => id(n + 5000), ideaOf = n => 10 + n % 6
+const variant = n => ({ id: id(100 + n), idea_id: id(ideaOf(n)), parent_id: n ? id(100) : null, slug: n ? 'arm-' + n : 'control', title: '第 ' + n + ' 个 <img src=x>', status: 'done', code_refs: [], change_summary: '', result_summary: '' })
+const ideas = Array.from({ length: 6 }, (_, i) => ({ id: id(10 + i), scope_id: hub, title: '想法 ' + i, slug: 'idea-' + i, status: 'active', tags: [], origin: '', variants: Array.from({ length: many }, (_, n) => n).filter(n => ideaOf(n) === 10 + i).map(variant) }))
+ideas.push({ id: id(20), scope_id: hub, title: '后台任务', slug: 'ops', status: 'active', tags: ['运维'], origin: '', variants: Array.from({ length: 90 }, (_, n) => ({ ...variant(0), id: id(2000 + n), idea_id: id(20), slug: 'side-' + n })) })
+const keys = [...['mRecall', 'Recall'].flatMap(m => ['triplet', 'pred', 'obj'].flatMap(k => [20, 50, 100].map(n => `val/${m}_at_${n}_${k}`))),
+  ...['SGcls', 'Predcls'].flatMap(k => ['w', 'w_mean', 'wo', 'wo_mean'].flatMap(m => [20, 50, 100].map(n => `val/${k}_${m}_at_${n}`))),
+  ...['', 'non-', 'all-'].flatMap(k => [50, 100].map(n => `val/${k}zero-shot_recall_at_${n}`)), 'train/loss']
+const steps = Array.from({ length: 20 }, (_, i) => 5 + i * 5), wo = k => /_wo_/.test(k)
+// Arm 1 is better everywhere but in the metrics "without constraint"; arm 2 is only better in those.
+const lift = (n, k) => n === 1 ? wo(k) ? -4 : 4 : n === 2 ? wo(k) ? 9 : 0 : n % 7 === 3 ? -3 : n % 5 === 4 ? .04 : 0
+const value = (k, n, s) => k === 'train/loss' ? 1 : +(40 + keys.indexOf(k) * .3 + Math.sin(s * 1.3 + keys.indexOf(k)) * .3 + (n ? lift(n, k) : 0)).toFixed(4)
+const main = 'val/mRecall_at_50_triplet', level = k => 40 + keys.indexOf(k) * .3
+const baselines = [{ id: id(30), scope_id: hub, source: 'reported', method: '作者权重', run_id: null, checkpoint_rule: 'final', code: 'B-01', citation: '5 种子均值', step: null, split: '', eval_set: 'val', metrics: Object.fromEntries(keys.slice(0, -1).map(k => [k.slice(4).replace('_at_', '@'), +(level(k) + 1).toFixed(3)])) },
+  { id: id(31), scope_id: hub, source: 'reported', method: '另一篇', run_id: null, checkpoint_rule: 'final', code: 'B-02', citation: '', step: null, split: '', eval_set: 'val', metrics: { 'mRecall@50_triplet': 60 } }]
+const series = rows => ({ type: 'query', view: 'line', title: '主指标 随轮次', point: { axis: 'step', mode: 'series' }, select: { rows }, metrics: [main] })
+let board = { id: id(40), scope_id: hub, name: '手工看板', version: 1, revision: 'r1', baseline_id: null, definition: { widgets: [series([{ label: '对照', variant: 'idea-0/control' }]), { type: 'query', view: 'table', title: '只看基线', point: { axis: 'step', mode: 'last' }, select: { rows: [{ baseline: 'B-01' }] }, metrics: [main] }] } }
+let common = { score: { order: ['triplet', 'SGcls', 'Predcls', 'zero-shot', 'obj', 'pred'], mean: 2 }, version: 1 }
+const spec = { spec: { primary: main, metrics: [{ key: main, goal: 'max', tier: 'main' }, { key: 'val/SGcls_w_mean_at_50', goal: 'max', tier: 'target' }, { key: 'val/zero-shot_recall_at_50', goal: 'max', tier: 'target' }, { key: 'val/Recall_at_50_obj', goal: 'max', tier: 'guard' }] }, version: 1 }
+const types = { js: 'application/javascript', css: 'text/css', html: 'text/html; charset=utf-8' }, writes = []
+const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
+try {
+  const context = await browser.newContext({ offline: true, serviceWorkers: 'block', viewport: { width: 1680, height: 1000 } })
+  const page = await context.newPage(), errors = []
+  page.setDefaultTimeout(8000)
+  page.on('pageerror', e => errors.push(e.message))
+  await page.addInitScript(() => {
+    localStorage.setItem('mwb.lay13.research', JSON.stringify({ root: { t: 'split', id: 'split', dir: 'row', r: .56, a: { t: 'grp', id: 'left', tabs: ['exp', 'base'], act: 'exp' }, b: { t: 'grp', id: 'right', tabs: ['exprec'], act: 'exprec' } }, name: '自定义' }))
+    localStorage.setItem('mwb.asst', 'false')
+  })
+  await page.route('**/*', async route => {
+    const req = route.request(), u = new URL(req.url()), p = u.pathname, name = p === '/' ? 'index.html' : p.replace('/studio/', ''), reply = (json, status = 200) => route.fulfill({ json, status })
+    if (u.origin !== origin) return route.abort()
+    if (/\.(js|css|html)$/.test(name) && existsSync(new URL(name, dist))) return route.fulfill({ body: readFileSync(new URL(name, dist)), contentType: types[name.split('.').at(-1)] })
+    if (p === '/v1/research/ideas') return reply(ideas)
+    if (p === '/v1/research/runs') return reply(u.searchParams.getAll('variant_id').flatMap(v => { const n = Number(v.slice(-12)) - 100; return n < 0 || n >= many ? [] : [{ variant_id: v, experiment_id: runOf(n), end_reason: n === 5 ? null : 'finished', updated_at: '2026-12-28T08:00:00Z', snapshot: { command: 'python train.py --x ' + n } }] }))
+    if (p === '/v1/research/runs/curves') return reply(u.searchParams.getAll('run_id').map(r => ({ run_id: r, series: keys.map(key => ({ key, steps, values: steps.map(s => value(key, Number(r.slice(-12)) - 5000, s)) })) })))
+    if (p === '/v1/research/baselines') return reply(baselines)
+    if (p === '/v1/research/boards') return reply([board])
+    if (p === '/v1/research/boards/' + board.id + '/refresh') return reply({ revision: board.revision, widgets: board.definition.widgets.map(w => w.view === 'line' ? { kind: 'series', axis: 'step', series: w.select.rows.map(r => ({ label: r.label, metric: main, points: [[1, 1], [2, 2]] })), warnings: [] } : { kind: 'frame', view: 'table', columns: [main], rows: [], warnings: [] }) })
+    if (p === '/v1/research/boards/' + board.id) { const b = req.postDataJSON(); writes.push(['board', b]); board = { ...board, ...b, version: board.version + 1, revision: 'r' + (board.version + 1) }; return reply(board) }
+    if (p === '/v1/research/scoring') { if (req.method() === 'PUT') { const b = req.postDataJSON(); writes.push(['scoring', b]); common = { score: b.score, version: common.version + 1 } } return reply(common) }
+    if (p === '/v1/research/record-template') return reply(spec)
+    if (p === '/v1/research/metric-names') return reply(keys)
+    if (p === '/v1/research/exports/table') return reply({ text: 'table', warnings: [] })
+    if (/\/story$/.test(p)) return reply({ variant_id: id(101), run_id: null, expect: [], probes: [], core: [], missing: [], hypothesis: '', analysis: '', decision: null })
+    return reply({ '/v1/auth/session': { user_id: owner, csrf_token: 'fixture' }, '/v1/me': { username: 'fixture' }, '/v1/workspaces/bootstrap': workspaces, '/v1/notifications': { items: [] }, '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/research/queue': { scope_id: hub, revision: 1, running: [], queued: [], recent: [] },
+      '/v1/scopes': { items: [{ id: hub, kind: 'project', parent_id: parent, owner_kind: 'user', owner_id: owner, status: 'active', title: '场景图' }], next_cursor: null } }[p] ?? [])
+  })
+  const shot = (name, what = page) => shots ? what.screenshot({ path: `${shots}/links-${name}.png` }) : null
+  await page.goto(origin + '/')
+  const panel = page.locator('[data-live-board]'), row = n => panel.locator(`tr[data-lab-row="${id(100 + n)}"]`), menu = page.locator('#sidemenu')
+
+  // The overview comes first and holds every variant by itself, the best on top; side jobs stay out.
+  await row(1).waitFor()
+  assert.equal(await panel.locator('tr[data-lab-row]').first().getAttribute('data-lab-row'), id(101))
+  assert.equal(await panel.locator('tr[data-lab-row]').count(), 20)
+  assert.match(await panel.locator('[data-lab-only=all]').innerText(), /全部\s*59/)
+  assert.equal(await panel.locator('img').count(), 0)
+  assert.doesNotMatch(await panel.innerText(), /side-/)
+  // One column for each metric that matters, the main one first.
+  assert.deepEqual(await panel.locator('.labsumtab thead [data-lab-sort]').evaluateAll(all => all.map(b => b.dataset.labSort)), ['score', main, 'val/SGcls_w_mean_at_50', 'val/zero-shot_recall_at_50'])
+  assert.match(await row(1).innerText(), /综合提升/)
+  await shot('overview')
+  await panel.locator('[data-lab-only=live]').click()
+  assert.equal(await panel.locator('tr[data-lab-row]').count(), 1)
+  await panel.locator('[data-lab-only=all]').click()
+  await panel.locator('[data-lab-q]').fill('arm-17')
+  assert.deepEqual(await panel.locator('tr[data-lab-row] th .link').allInnerTexts(), ['arm-17'])
+  await panel.locator('[data-lab-q]').fill('')
+  await panel.getByRole('button', { name: /还有 39 条/ }).click()
+  assert.equal(await panel.locator('tr[data-lab-row]').count(), 59)
+
+  // Row to record: it opens there, and the row is the marked one.
+  await row(1).locator('[data-research-variant]').click()
+  const rp = page.locator('[data-run-page]')
+  await rp.locator('.rpgain.up').waitFor()
+  await page.locator(`tr.sel[data-lab-row="${id(101)}"]`).waitFor()
+  // The record says how it stands against every baseline.
+  const bases = rp.locator('.rpbase button')
+  assert.equal(await bases.count(), 2)
+  assert.match(await bases.first().innerText(), /B-01 作者权重[\s\S]*▲\s*\+[23]\.\d+[\s\S]*重点 3 项 3 好 0 差/)
+  // One choice of what to compare with, for the overview, the board, the records and the baselines.
+  const before = await row(1).locator('td.num').first().innerText()
+  await panel.locator('[data-lab-ref="' + id(31) + '"]').click()
+  await panel.locator('.labfix.vsnow', { hasText: 'B-02' }).waitFor()
+  assert.equal(writes.at(-1)[1].baseline_id, id(31))
+  assert.notEqual(await row(1).locator('td.num').first().innerText(), before)
+  assert.match(await bases.first().innerText(), /B-02/)
+  assert.equal(await panel.locator('[data-board-base]').inputValue(), id(31))
+  await panel.locator('[data-board-base]').selectOption('')
+  await panel.locator('.labfix.vsnow', { hasText: 'control' }).waitFor()
+
+  // Record to board: every card that lists variants gets it, the others stay as they are.
+  await rp.getByRole('button', { name: '放进看板' }).click()
+  await rp.getByRole('button', { name: '已在看板' }).waitFor()
+  const put = writes.at(-1)[1].definition.widgets
+  assert.deepEqual(put.map(w => w.select.rows.length), [2, 1])
+  assert.deepEqual(put[0].select.rows[1], { variant: 'idea-1/arm-1', label: 'arm-1' })
+  // The same from the overview, by a right click.
+  await row(4).click({ button: 'right' })
+  await menu.getByRole('menuitem', { name: '放进看板' }).click()
+  await page.waitForFunction(() => document.querySelector('#toast,.toast')?.textContent.includes('arm-4') ?? true)
+  await page.waitForTimeout(300)
+  assert.equal(writes.at(-1)[1].definition.widgets[0].select.rows.length, 3)
+  await panel.locator('[data-board-page=board]').click()
+  await panel.locator('[data-bw]').first().waitFor()
+  assert.match(await panel.locator('[data-bw]').first().innerText(), /arm-1[\s\S]*arm-4/)
+  await panel.locator('[data-board-page=sum]').click()
+
+  // Priority of single rows: arm 1 is judged with the metrics "wo" counting in full, then hardly at all.
+  const score = async n => Number(/([+-]?\d+) 分/.exec(await row(n).innerText())[1]), was = [await score(1), await score(2)]
+  assert.match(await rp.locator('.labminor summary').innerText(), /^次要指标 4 项/)
+  await panel.locator('[data-lab-open=rank]').click()
+  const rank = page.locator('.rankwin'), kind = rank.locator('.rankhas[data-kind=sgcls]')
+  await kind.locator('summary').click()
+  await kind.getByRole('group', { name: 'SGcls wo 的重要度' }).getByRole('button', { name: '次要' }).click()
+  await kind.getByRole('group', { name: 'SGcls wo mean 的重要度' }).getByRole('button', { name: '次要' }).click()
+  assert.match(await kind.locator('summary').innerText(), /12 项指标，其中 6 项次要/)
+  // One @K alone.
+  await kind.locator('[data-rank="one:val/SGcls_w_at_20"]').click()
+  assert.match(await kind.locator('[data-rank="one:val/SGcls_w_at_20"]').innerText(), /次要/)
+  assert.match(await kind.locator('[data-rank="one:val/SGcls_w_at_50"]').innerText(), /一般/)
+  await shot('rank', rank)
+  await rank.locator('[data-rank=save]').click()
+  await rank.waitFor({ state: 'detached' })
+  assert.deepEqual(writes.at(-1)[1].score.levels, { 'SGcls wo@K': 'minor', 'SGcls wo mean@K': 'minor', 'val/SGcls_w_at_20': 'minor' })
+  // The same by a right click on any number, for the whole row at once.
+  await rp.locator('.rpmap [data-lab-focus="val/Predcls_wo_at_50"]').first().click({ button: 'right' })
+  await shot('menu')
+  await menu.getByRole('menuitem', { name: 'Predcls wo 整行：次要' }).click()
+  await page.waitForTimeout(300)
+  assert.equal(writes.at(-1)[1].score.levels['Predcls wo@K'], 'minor')
+  assert.equal(writes.at(-1)[1].score.levels['SGcls wo@K'], 'minor')
+  assert.match(await rp.locator('.labminor summary').innerText(), /^次要指标 14 项/)
+  assert.ok(await score(1) > was[0], 'losses in minor metrics weigh less')
+  assert.ok(await score(2) < was[1], 'gains in minor metrics weigh less')
+  await rp.locator('.labminor summary').click()
+  assert.equal(await rp.locator('.labminor [data-lab-focus="val/SGcls_wo_at_50"]').isVisible(), true)
+  await shot('record')
+
+  // The baselines page: who passed each one, the important metrics first, the minor ones folded away.
+  await page.locator('.gtab', { hasText: '基线' }).first().click()
+  const base = page.locator('[data-live-baseline]')
+  await base.locator('[data-lab-beat] .link').first().waitFor()
+  assert.match(await base.locator(`[data-lab-beat="${id(30)}"]`).innerText(), /\d+ 个变体超过它，最好 arm-1/)
+  assert.match(await base.locator(`[data-lab-beat="${id(31)}"]`).innerText(), /59 个变体都没有超过它|60 个变体都没有超过它/)
+  assert.ok(await base.locator('.btab tbody tr').count() <= 10, 'a few of our runs, not all sixty')
+  assert.match(await base.locator('.bexp .labminor').innerText(), /次要指标/)
+  assert.equal(await base.locator('select[name=family]').inputValue(), 'mRecall@K triplet')
+  await shot('baselines')
+  await base.locator('[data-lab-beat] .link').first().click()
+  await rp.waitFor()
+
+  // Narrow: no sideways scroll of the page itself.
+  await page.locator('.gtab', { hasText: '看板' }).first().click()
+  await page.setViewportSize({ width: 1000, height: 800 })
+  await page.waitForTimeout(400)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await shot('narrow')
+  assert.deepEqual(errors, [])
+  console.log('ok research-links')
+} finally { await browser.close() }

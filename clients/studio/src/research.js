@@ -325,6 +325,8 @@ document.addEventListener('toggle',e => { if (e.target.isConnected && e.target.m
 // The page of a run is drawn by the board module, which comes when a variant is first shown.
 function researchPages() {
   if (!researchCurrent || !document.querySelector('[data-run-page],[data-lab-gain]')) return;
+  // The baselines and the one chosen on the board: a record is compared with them too.
+  if (!liveBoard) void boardOpen();
   void boardViews().then(v => { v.lab.paint(); const up = researchCurrent?.variants.get(researchCurrent.variants.get(researchCurrent.variant)?.parent_id); if (up) void researchLoadRuns(researchCurrent,up.id) })
     .catch(() => document.querySelectorAll('[data-run-page]').forEach(el => { el.innerHTML = uiState('error','没有加载出来，请刷新重试',{compact:true}) }));
 }
@@ -335,6 +337,8 @@ PANEL_EXTRA.kb = liveLibraryPanel;
 PANEL_EXTRA.draft = liveDraftPanel;
 PANEL_EXTRA.exp = liveBoardPanel;
 PANEL_EXTRA.base = liveBaselinePanel;
+Object.assign(baselineLinks,{level:k => boardView?.lab.level(k) ?? 1,placed:() => boardView?.lab.placed() || [],current:() => researchCurrent?.variant,
+  load:() => { if (!boardView && researchCurrent) void boardViews().then(liveBaselinePaint,() => {}) },paint:() => boardView?.lab.paint()});
 PANEL_EXTRA.queue = liveQueuePanel;
 PANEL_EXTRA.bots = liveRulesPanel;
 PANEL_EXTRA.gpu = liveGpuPanel;

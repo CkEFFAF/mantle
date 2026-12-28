@@ -129,12 +129,12 @@ def _score(said: Any) -> None:
     that metric with no more samples than this counts at the gate as in its best evaluation, once
     it was above zero. What it is worth comes from the parts the run reported (``parts/KEY``).
     A project that gives only its gate follows the owner's ranking for every project."""
-    if not isinstance(said, dict) or set(said) - {"order", "mean", "gate"}:
+    if not isinstance(said, dict) or set(said) - {"order", "mean", "weights", "levels", "gate"}:
         raise InvalidExpRecord("score")
     gate = said.get("gate")
     if "order" in said or gate is None:
         check_scoring({k: v for k, v in said.items() if k != "gate"})
-    elif "mean" in said or "weights" in said:
+    elif len(said) > 1:
         raise InvalidExpRecord("score")
     if gate is not None:
         if (
@@ -152,10 +152,24 @@ def _score(said: Any) -> None:
         _bounds(gate, "score")
 
 
+LEVELS = ("key", "normal", "minor", "off")
+
+
 def check_scoring(said: Any) -> None:
     """``weights``: what each kind of ``order`` is worth in percent, together 100. Without it the
-    place decides."""
-    if not isinstance(said, dict) or set(said) - {"order", "mean", "weights"}:
+    place decides. ``levels``: how much one metric, or a row of them that differ in @K only
+    (``SGcls wo@K``), matters inside its kind."""
+    if not isinstance(said, dict) or set(said) - {"order", "mean", "weights", "levels"}:
+        raise InvalidExpRecord("score")
+    levels = said.get("levels", {})
+    if (
+        not isinstance(levels, dict)
+        or len(levels) > 200
+        or any(not isinstance(k, str) or not 0 < len(k) <= 160 for k in levels)
+        or any(v not in LEVELS for v in levels.values())
+        # The table takes 8192 bytes for the whole ranking.
+        or len(json.dumps(said, ensure_ascii=False).encode()) > 8000
+    ):
         raise InvalidExpRecord("score")
     order, mean, weights = said.get("order"), said.get("mean", 1), said.get("weights")
     if (

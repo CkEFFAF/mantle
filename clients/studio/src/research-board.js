@@ -3,7 +3,7 @@
 let liveBoard = null;
 const boardPalette = ['var(--s1)','var(--s2)','var(--s3)','var(--s4)'];
 function liveBoardReset() { liveBoard = null }
-function liveBoardBaselineId() { return liveBoard?.current?.baseline_id || null }
+function liveBoardBaselineId() { return liveBoard?.current?.baseline_id || liveBoard?.base || null }
 function liveBoardPaint() {
   document.querySelectorAll('[data-live-board]').forEach(host => { host.outerHTML = liveBoardPanel() });
 }
@@ -34,6 +34,7 @@ function liveResearchRuns() {
 function boardSync() {
   liveBoardPaint();
   liveBaselinePaint();
+  boardView?.lab.paint();
 }
 async function boardFetch(state,selected) {
   const serial = ++state.serial;
@@ -84,8 +85,10 @@ async function liveBoardSetBaseline(id) {
   const state = liveBoard;
   if (!state || project !== researchCurrent || !boardValid(state) || state.saving || state.busy) return false;
   const board = state.current;
-  if (!board || state.error) { toast(state.error || '项目还没有看板'); return false }
+  if (state.error) { toast(state.error); return false }
   if (id !== null && !liveBaselines().some(b => b.id === id && b.scope_id === scope)) return false;
+  // Without a board the choice lasts until the project is left.
+  if (!board) { state.base = id; boardSync(); return true }
   if (board.baseline_id === id) return true;
   state.saving = true;
   liveBoardPaint();
@@ -147,7 +150,7 @@ const boardViews = () => boardLoading ??= Promise.all([import('/studio/board-vie
   new Promise((done,fail) => document.head.append(Object.assign(document.createElement('link'),{rel:'stylesheet',href:'/studio/board.css?v=__BOARD_CSS__',onload:done,onerror:fail})))]).then(([m,w]) => {
   boardFailed = false;
   return boardView = m.mountBoards({S,API,esc,ic,uiState,toast,number:boardNumber,metricName,metricFamily,runs:labRuns,loadRuns:researchLoadRuns,variants:() => researchCurrent?.variants,place:snap => researchPlace(snap),job:id => LIVE.jobs?.ofRun(id),movable:w.movable,state:() => liveBoard,scope:liveResearchScope,uid:() => LIVE.uid,
-    project:() => researchCurrent,scopeTitle:() => researchProjects.get(liveResearchScope()),repaint:liveBoardPaint,reload:boardFetch,baselines:liveBaselines,baselineId:liveBoardBaselineId,register:liveRegisterRun,
+    project:() => researchCurrent,variant:() => researchCurrent?.variant,openVariant:liveResearchOpenVariant,setBaseline:liveBoardSetBaseline,ranked:() => { if (!document.querySelector('[data-live-baseline] :focus')) liveBaselinePaint() },scopeTitle:() => researchProjects.get(liveResearchScope()),repaint:liveBoardPaint,reload:boardFetch,baselines:liveBaselines,baselineId:liveBoardBaselineId,register:liveRegisterRun,
     manage:() => { openPanel('base'); renderMain() },
     eligible:() => new Map(liveResearchRuns().map(r => [r.run_id,liveResearchVariant(r.variant_id)]).filter(([,v]) => v).map(([id,v]) => [id,v.idea+' / '+v.slug]))});
 }).catch(error => { boardLoading = null; boardFailed = true; throw error });
@@ -156,7 +159,7 @@ function liveBoardPanel() {
   const shell = content => `<div class="pad" data-live-board>${content}</div>`;
   const make = icon => `<button class="btn ${icon} sm2" data-board-new>${ic('plus',14)}新建看板</button>`;
   const bot = kind => `<button type="button" class="btn ${kind} sm2" data-hand="board:new">${ic('chat',14)}叫 Bot 做</button>`;
-  if (current || state && !state.busy && !state.error && boardView && boardView.at() !== 'board') {
+  if (current || state && !state.busy && !state.error && boardView && boardView.at() !== 'board' && (boardView.at() !== 'sum' || labRuns().length)) {
     if (boardView) return shell(boardView.panel(state,lock));
     if (!boardFailed) void boardViews().then(liveBoardPaint,liveBoardPaint);
     return shell(boardFailed ? uiState('error','看板没有加载出来',{action:'<button class="btn sm2" data-board-refresh>重试</button>'}) : uiState('loading','正在读取看板…',{lines:4}));
@@ -164,7 +167,7 @@ function liveBoardPanel() {
   return shell(!liveResearchScope() ? uiState('pick','请选择科研项目',{icon:'flask'}) :
     !state || state.busy && !state.widgets ? uiState('loading','正在读取看板…',{lines:4}) :
     state.error ? uiState('error',state.error,{action:'<button class="btn sm2" data-board-refresh>重试</button>'}) :
-    uiState('empty','这个项目还没有看板',{icon:'chart',hint:'把对比表、训练曲线和指标卡放在一起，数据随实验自动更新。说一句想看什么，Bot 就能搭好。',action:`<span class="wrap">${bot('primary')}${make('')}<button type="button" class="btn sm2" data-lab-open="all">${ic('chart',14)}看全部指标</button></span>`}) + '<div data-asks-of="board:new"></div>');
+    (boardView ? `<div class="bdtabs">${boardView.tabs()}</div>` : '') + uiState('empty','这个项目还没有看板',{icon:'chart',hint:'把对比表、训练曲线和指标卡放在一起，数据随实验自动更新。说一句想看什么，Bot 就能搭好。',action:`<span class="wrap">${bot('primary')}${make('')}<button type="button" class="btn sm2" data-lab-open="all">${ic('chart',14)}看全部指标</button></span>`}) + '<div data-asks-of="board:new"></div>');
 }
 function liveBoardBind() {
   if (document.querySelector('[data-live-board]') && !liveBoard) void boardOpen();
