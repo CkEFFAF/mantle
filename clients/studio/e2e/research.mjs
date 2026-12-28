@@ -26,6 +26,10 @@ const idea = {
   tags:['对照'], created_by:creator, created_at:now, updated_at:now, version:1, status:'active',
   conclusion:'继续观察', variants:[variant(3,'first','第一版'),variant(4,'second','第二版')],
 }
+// Side jobs change all the time, so the server lists them first. The oldest one still runs.
+const ops = {...idea, id:id(900), slug:'ops', title:'运维：自动入库', tags:['运维'], variants:Array.from({length:332},(_,n) => ({
+  ...variant(1000+n, n ? 'job-'+String(n).padStart(12,'0') : 'auto-import', n ? '后台任务 '+n+'：看一眼训练日志有没有停下来' : '验证结果自动入库'),
+  idea_id:id(900), parent_id:null, status:n ? 'done' : 'running' }))}
 const source = {repo_id:id(30),commit:'a'.repeat(40),path:'spectral/light.py',role:'impl',lines:[12,18]}
 const changed = {...source,commit:'b'.repeat(40),lines:[13,21]}
 const cardPath = '/v1/research/repos/'+source.repo_id+'/card'
@@ -144,7 +148,7 @@ try {
       ] : [])
       if (path === '/v1/research/ideas') {
         if (scope === hub && holdArchive) await delayed.promise
-        return reply(scope === hub ? [idea] : [])
+        return reply(scope === hub ? [ops,idea] : [])
       }
       if (path === '/v1/research/queue') return reply(queue(scope))
       if (path === '/v1/research/reports' && url.searchParams.get('period') === 'this')
@@ -190,7 +194,7 @@ try {
     if (path === '/v1/research/runs/curves') return reply([])
     if (path === '/v1/research/runs') {
       const wanted = url.searchParams.getAll('variant_id')
-      if (wanted.length && wanted.every(v => [id(3),id(4)].includes(v))) return reply(wanted.includes(id(3))?[run]:[])
+      if (wanted.length && wanted.every(v => [...idea.variants,...ops.variants].some(o => o.id === v))) return reply(wanted.includes(id(3))?[run]:[])
     }
     if (path === '/v1/research/runs/'+id(5)+'/summary')
       return reply({run_id:id(5),status:'finished',end_reason:'finished',minutes:47,gpu_hours:0.78,errors:0,checkpoints:[]})
@@ -234,6 +238,7 @@ try {
       snap={...snap,id:id(26),version_no:2,cells:[next]}
       return reply(snap)
     }
+    if (method==='GET' && path==='/v1/research/ideas/'+ops.id) return reply({...ops,outgoing:[],backlinks:{groups:{},totals:{}}})
     if (method==='GET' && path==='/v1/research/ideas/'+idea.id) return reply({...idea,outgoing:[],backlinks:{groups:{},totals:{}}})
     if (method==='GET' && /^\/v1\/research\/variants\/[^/]+\/story$/.test(path)) return reply({run_id:null,expect:[],probes:[],core:[],missing:[],decision:null,late:false,hypothesis:'',analysis:''})
     if (path.startsWith('/v1/research/')) unexpected.push(method + ' ' + url.pathname + url.search)
@@ -259,6 +264,31 @@ try {
   assert.equal(await selector.inputValue(),hub)
   assert.deepEqual(await selector.locator('option').allTextContents(),['空白课题','光谱分析'])
   assert.equal(await archive.locator('img').count(),0)
+  // Side jobs stand last and closed; opened, they show a few, newest first.
+  const nav = page.locator('.xnav:has([data-list=exp])')
+  const browse = async () => { if (await nav.locator('.xbrowse[aria-expanded=false]').isVisible()) await nav.locator('.xbrowse').click() }
+  await browse()
+  const jobs = nav.locator('.xvs.sidejobs .xv'), older = nav.locator('.xvs.sidejobs [data-research-older]')
+  assert.deepEqual(await nav.locator('.xih b').allInnerTexts(),['光谱对照','运维：自动入库'])
+  assert.equal(await jobs.count(),0)
+  await nav.locator('[data-research-idea="'+ops.id+'"]').click()
+  await browse()
+  assert.equal(await jobs.count(),8)
+  assert.match(await jobs.nth(0).innerText(),/auto-import\s*验证结果自动入库/)
+  assert.match(await jobs.nth(1).innerText(),/^\s*后台任务 331/)
+  assert.match(await jobs.nth(1).getAttribute('title'),/^job-0+331 后台任务 331/)
+  assert.ok((await jobs.evaluateAll(all => all.map(el => el.offsetHeight))).every(h => h <= 32))
+  const tops = await jobs.evaluateAll(all => all.map(el => el.offsetTop))
+  assert.ok(tops.slice(1).every((top,i) => top - tops[i] <= 32))
+  assert.equal(await archive.locator('.xlr').count(),8)
+  if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS+'/research-ops.png'})
+  assert.equal(await older.innerText(),'更早的 324 条')
+  await older.click()
+  assert.equal(await jobs.count(),38)
+  await nav.locator('[data-research-idea="'+idea.id+'"]').click()
+  await browse()
+  await nav.locator('.xi:has([data-research-idea="'+ops.id+'"]) .xcaret').click()
+  if (await nav.locator('.xbrowse[aria-expanded=true]').isVisible()) await nav.locator('.xbrowse').click()
   const detail = archive.locator('[data-research-run="'+id(5)+'"]')
   await archive.locator('.xmore > summary').click()
   await detail.locator('summary').click()
