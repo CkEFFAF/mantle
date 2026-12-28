@@ -126,7 +126,9 @@ function boardLab(ctx, charts) {
   function way4() { const scope = ctx.scope(); if (!ways.has(scope)) { let said = null; try { said = localStorage.getItem('mantle.lab.way.' + scope) } catch { /* Private mode. */ } ways.set(scope, said === 'best' ? 'best' : 'shared') } return ways.get(scope) }
   function setWay(way) { ways.set(ctx.scope(), way); try { localStorage.setItem('mantle.lab.way.' + ctx.scope(), way) } catch { /* Private mode. */ } const p = paperState(); p.round = null; keepPaper(p); paint(); ctx.ranked?.() }
   const pickOf = (r, other = NONE) => way4() === 'best' ? stepOf(r, 'best', lead4) : shared(r, other, lead4);
-  const wayTabs = () => `<div class="seg2 way4" role="group" aria-label="我们的结果取哪个数">${[['shared', '平均', '训练后段几次验证的平均'], ['best', '最佳轮', '主指标最高的那一轮，所有指标都取这一轮']].map(([k, l, about]) => `<button type="button" data-lab-way="${k}" aria-pressed="${way4() === k}" title="${about}">${l}</button>`).join('')}</div>`;
+  // 格子里写不写相差多少，记在这台浏览器里。
+  let gaps4 = true; try { gaps4 = localStorage.getItem('mantle.lab.gaps') !== '0' } catch { /* Private mode. */ }
+  const wayTabs = () => `<label class="chk gaps4" title="每格下面写和参照相差多少"><input type="checkbox" data-lab-gaps ${gaps4 ? 'checked' : ''}> 差距</label><div class="seg2 way4" role="group" aria-label="我们的结果取哪个数">${[['shared', '平均', '训练后段几次验证的平均'], ['best', '最佳轮', '主指标最高的那一轮，所有指标都取这一轮']].map(([k, l, about]) => `<button type="button" data-lab-way="${k}" aria-pressed="${way4() === k}" title="${about}">${l}</button>`).join('')}</div>`;
   // 指标在分组里的叫法：块名加短名，例如 Unseen A@50。
   function named(k) { for (const t of tables()) for (const p of t.parts) for (const x of p.rows) if (plain(x.key) === plain(k) || plain(x.key) === plain(family(k))) return `${p.name} ${x.label || x.leaf || ''}${sizeOf(k) ? '@' + sizeOf(k) : ''}`.replace(' @', '@'); return nice(k) }
   // 一类指标在分组里叫什么；不计分的不写。
@@ -411,8 +413,8 @@ function boardLab(ctx, charts) {
   const lvClass = n => 'lv' + (n < 0 ? 'm' + -n : n ? 'p' + n : '0');
   // 表格里的相差按幅度分五档深浅（0024 §2.5）；平时波动以内不上色。0 到 1 的指标按百分点算。
   const CUTS = [.5, 1.5, 3, 5], toneOf = r => { const by = Math.abs(r.d) * (r.size <= 1 ? 100 : 1); return !r.lv ? '' : ` ${r.lv > 0 ? 'up' : 'down'} g${CUTS.filter(n => by >= n).length + 1}` };
-  const change4 = r => !r || !Number.isFinite(r.lv) ? '' : `<small class="chg4${toneOf(r)}" title="${lvName(r.lv)} · ${pct(r)} · ${why(r)}">${gap(r)}</small>`;
-  const scale4 = () => `<span class="scale4" role="img" aria-label="相差的颜色：越深幅度越大，灰色是平时波动以内">相差 ${[5, 4, 3, 2, 1].map(n => `<i class="chg4 down g${n}">${n > 1 ? '−' + CUTS[n - 2] : ''}</i>`).join('')}<i class="chg4">波动内</i>${[1, 2, 3, 4, 5].map(n => `<i class="chg4 up g${n}">${n > 1 ? '+' + CUTS[n - 2] : ''}</i>`).join('')}</span>`;
+  const change4 = r => !gaps4 || !r || !Number.isFinite(r.lv) ? '' : `<small class="chg4${toneOf(r)}" title="${lvName(r.lv)} · ${pct(r)} · ${why(r)}">${gap(r)}</small>`;
+  const scale4 = () => !gaps4 ? '' : `<span class="scale4" role="img" aria-label="相差的颜色：越深幅度越大，灰色是平时波动以内">相差 ${[5, 4, 3, 2, 1].map(n => `<i class="chg4 down g${n}">${n > 1 ? '−' + CUTS[n - 2] : ''}</i>`).join('')}<i class="chg4">波动内</i>${[1, 2, 3, 4, 5].map(n => `<i class="chg4 up g${n}">${n > 1 ? '+' + CUTS[n - 2] : ''}</i>`).join('')}</span>`;
   const step = r => !r ? '<span class="muted">—</span>' : `<span class="lvc ${lvClass(r.lv)}" title="${lvName(r.lv)} · ${pct(r)} · ${why(r)}">${arrow(r.lv ? r.d : 0)}${gap(r)}</span>`;
 
   // 两边都验证过的轮次，去掉开头 40% 的爬升段：同轮平均比只看一轮稳，跑了多久也不影响（和服务端 noise.same_step 一样）。
@@ -976,6 +978,7 @@ function boardLab(ctx, charts) {
     });
     show(); box.focus({ preventScroll: true });
   }
+  document.addEventListener('change', e => { if (!e.target.matches?.('[data-lab-gaps]')) return; e.stopPropagation(); gaps4 = e.target.checked; try { localStorage.setItem('mantle.lab.gaps', gaps4 ? '1' : '0') } catch { /* Private mode. */ } const home = e.target.closest('[data-live-baseline]'); paint(); ctx.ranked?.(); home?.querySelector('[data-lab-gaps]')?.focus({ preventScroll: true }) }, true);
   document.addEventListener('click', e => { const w = e.target.closest?.('[data-lab-way]'); if (w) return setWay(w.dataset.labWay); const t = e.target.closest?.('[data-lab-table]'); if (t) return showTable(t.dataset.labTable); if (e.target.closest?.('[data-lab-pick]')) lead4 && placed().length ? picker() : toast('还在读取指标，请稍后再试') });
   function standings(s, all) {
     weigh(all);
@@ -1010,7 +1013,7 @@ function boardLab(ctx, charts) {
       <select class="field" data-lab-idea aria-label="哪个想法"><option value="">所有想法</option>${from.map(i => `<option value="${i.id}" ${s.idea === i.id ? 'selected' : ''}>${esc(i.title)}</option>`).join('')}</select><input class="field" type="search" data-lab-q placeholder="找变体" aria-label="找变体" value="${esc(s.q)}"><span class="bdgap"></span>
       <button type="button" class="btn sm2" data-lab-open="rank">指标优先级</button><button type="button" class="btn sm2" data-lab-open="all" data-on="${esc(lines4.join())}">${ic('chart', 14)}${some.length ? `画选中的 ${some.length} 条` : '画前几名的曲线'}</button></div>
       <div class="tabbar4">${tableTabs()}<span class="wrap">${wayTabs()}<button type="button" class="btn sm2" data-lab-pick>选指标</button></span></div><div class="labtable labsumtab scroll${head ? ' tabled' : ''}"><table class="ptab"><thead>${head?.top || ''}<tr><th></th><th>变体</th><th><button type="button" data-lab-sort="score" aria-pressed="${s.sort === 'score'}">综合分<small> 比对照</small></button></th>${head?.cells || cols.map(k => sorter(k, nice(k), '')).join('')}<th></th></tr></thead><tbody>${pins}</tbody><tbody>${shown.map(row).join('') || `<tr><td colspan="${cols.length + 4}" class="muted">没有符合的变体</td></tr>`}</tbody></table></div>
-      <p class="small muted">${rows.length > shown.length ? `<button type="button" class="link" data-lab-more>还有 ${rows.length - shown.length} 条</button> · ` : ''}<span class="nv top1">浅底</span>最高，<span class="nv top2">下划线</span>第二。我们的数取${way4() === 'best' ? '主指标最高的那一轮，整行同一轮' : base ? '每次运行后段的平均' : '和对照同轮的平均'}，都是单次运行；格子里的相差比 ${base ? esc(base.label) : '对照'}。${scale4()}${quiet > 0 ? `另有 ${quiet} 条没有记 ${esc(nice(main))}，不在表里。` : ''}</p>`;
+      <p class="small muted">${rows.length > shown.length ? `<button type="button" class="link" data-lab-more>还有 ${rows.length - shown.length} 条</button> · ` : ''}<span class="nv top1">蓝底</span>最高，<span class="nv top2">下划线</span>第二。我们的数取${way4() === 'best' ? '主指标最高的那一轮，整行同一轮' : base ? '每次运行后段的平均' : '和对照同轮的平均'}，都是单次运行${gaps4 ? `；格子里的相差比 ${base ? esc(base.label) : '对照'}` : ''}。${scale4()}${quiet > 0 ? `另有 ${quiet} 条没有记 ${esc(nice(main))}，不在表里。` : ''}</p>`;
   }
   // 一条变体能做的事：总览里点 ⋯ 或右键。
   function acts(id, x, y, back) {

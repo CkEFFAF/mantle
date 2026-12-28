@@ -311,6 +311,13 @@ try {
   for (const [by, tone] of tones) assert.ok(!tone || tone === 1 + [.5, 1.5, 3, 5].filter(n => by >= n).length, by + ' has tone ' + tone)
   assert.ok(new Set(tones.filter(x => x[1]).map(x => x[2])).size >= 2, 'several depths')
   assert.equal(await base.locator('.scale4 i').count(), 11)
+  // The numbers stand in the middle of their cells, and the differences can be switched off for every page.
+  const off = await base.locator('.btab tbody td.num').evaluateAll(all => Math.max(...all.map(c => { const n = c.querySelector('.nv').getBoundingClientRect(), b = c.getBoundingClientRect(); return Math.abs(n.left + n.right - b.left - b.right) / 2 })))
+  assert.ok(off <= 1.5, 'off centre by ' + off)
+  await base.locator('[data-lab-gaps]').uncheck()
+  await page.waitForFunction(() => !document.querySelector('[data-live-baseline] .chg4'))
+  await base.locator('[data-lab-gaps]').check()
+  await base.locator('.btab .chg4').first().waitFor()
   // Mean or best epoch: one choice for every page, and a row is always one epoch.
   const cellOf = async () => Number((await base.locator('.btab tbody tr', { hasText: 'arm-1' }).first().locator('td.num .nv').first().innerText())), avg = await cellOf()
   await base.locator('[data-lab-way=best]').click()
