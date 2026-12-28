@@ -4,7 +4,7 @@ let baselineState = null;
 function metricName(k) { return String(k).replace(/^(val|valid|validation|eval|dev|test)[/._]/i,'').replace(/[_ -]at[_ -]?(?=\d)/gi,'@').replace(/_/g,' ') }
 function metricFamily(k) { return metricName(k).replace(/@\d+/,'@K') }
 // What the comparison module and the open record add; research.js fills it in.
-const baselineLinks = {level:() => 1,placed:() => [],heads:() => [],tabs:() => '',head:() => null,edges:() => new Map(),chosen:() => false,value:() => null,current:() => null,load() {},paint() {}};
+const baselineLinks = {level:() => 1,placed:() => [],heads:() => [],common:() => true,tabs:() => '',head:() => null,edges:() => new Map(),chosen:() => false,value:() => null,current:() => null,load() {},paint() {}};
 const baselineRules = {final:'最终结果',last:'最后一次',best_val:'最佳验证',step:'指定轮次'};
 const baselineWarnings = {
   missing_value:'部分指标没有数值，导出时将留空或显示为 —。',
@@ -122,7 +122,7 @@ function baselineTable(s) {
   const plain = k => metricName(k).toLowerCase().replace(/[^a-z0-9]+/g,'');
   const known = new Map();
   for (const row of rows) for (const k of Object.keys(row.metrics)) if (row.kind==='run' || !known.has(plain(k))) known.set(plain(k),k);
-  const level = k => baselineLinks.level(k), keys = [...known.values()].sort((a,b)=>level(a)-level(b));
+  const level = k => baselineLinks.level(k), keys = [...known.values()].filter(baselineLinks.common).sort((a,b)=>level(a)-level(b));
   const names = (metrics,key) => Object.hasOwn(metrics,key) ? metrics[key] : metrics[Object.keys(metrics).find(k=>plain(k)===plain(key))];
   const selected = rows.filter((row,i)=>s.chosen ? s.chosen.has(row.id) : i<40);
   const metrics = keys.filter((k,i)=>s.keys ? s.keys.has(k) : i<20);

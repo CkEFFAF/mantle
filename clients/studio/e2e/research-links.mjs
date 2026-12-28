@@ -25,6 +25,7 @@ const baselines = [{ id: id(30), scope_id: hub, source: 'reported', method: '作
   { id: id(31), scope_id: hub, source: 'reported', method: '另一篇', run_id: null, checkpoint_rule: 'final', code: 'B-02', citation: '', step: null, split: '', eval_set: 'val', metrics: { 'mRecall@50_triplet': 60 } }]
 const series = rows => ({ type: 'query', view: 'line', title: '主指标 随轮次', point: { axis: 'step', mode: 'series' }, select: { rows }, metrics: [main] })
 let board = { id: id(40), scope_id: hub, name: '手工看板', version: 1, revision: 'r1', baseline_id: null, definition: { widgets: [series([{ label: '对照', variant: 'idea-0/control' }]), { type: 'query', view: 'table', title: '只看基线', point: { axis: 'step', mode: 'last' }, select: { rows: [{ baseline: 'B-01' }] }, metrics: [main] }] } }
+let custom = []
 let common = { score: { order: ['triplet', 'SGcls', 'Predcls', 'zero-shot', 'obj', 'pred'], mean: 2 }, version: 1 }
 const spec = { spec: { primary: main, metrics: [{ key: main, goal: 'max', tier: 'main' }, { key: 'val/SGcls_w_mean_at_50', goal: 'max', tier: 'target' }, { key: 'val/zero-shot_recall_at_50', goal: 'max', tier: 'target' }, { key: 'val/Recall_at_50_obj', goal: 'max', tier: 'guard' }] }, version: 1 }
 const PAPER = [{"name":"Object · Predicate · Triplet","parts":[{"name":"Object","rows":[{"key":"Recall@K obj","label":"R"},{"key":"mRecall@K obj","label":"mR"},{"key":"mRecallA@K obj","label":"mR"}]},{"name":"Predicate","rows":[{"key":"Recall@K pred","label":"R"},{"key":"mRecall@K pred","label":"mR"},{"key":"mRecallc@K pred","label":"mR"}]},{"name":"Triplet","rows":[{"key":"Recall@K triplet","label":"R"},{"key":"mRecall@K triplet","label":"mR"}]}]},{"name":"SGCls · PredCls","parts":[{"name":"SGCls","rows":[{"key":"SGcls w@K","label":"w R"},{"key":"SGcls w mean@K","label":"w mR"},{"key":"SGcls wo@K","label":"wo R"},{"key":"SGcls wo mean@K","label":"wo mR"}]},{"name":"PredCls","rows":[{"key":"Predcls w@K","label":"w R"},{"key":"Predcls w mean@K","label":"w mR"},{"key":"Predcls wo@K","label":"wo R"},{"key":"Predcls wo mean@K","label":"wo mR"}]}]},{"name":"Head · Body · Tail · Unseen · Seen","parts":[{"name":"Head","rows":[{"key":"3d head mean Acc@K","label":"mAcc"}]},{"name":"Body","rows":[{"key":"3d body mean Acc@K","label":"mAcc"}]},{"name":"Tail","rows":[{"key":"3d tail mean Acc@K","label":"mAcc"}]},{"name":"Unseen","rows":[{"key":"zero-shot recall@K","label":"R"}]},{"name":"Seen","rows":[{"key":"non-zero-shot recall@K","label":"R"}]},{"name":"All","rows":[{"key":"all-zero-shot recall@K","label":"R"}]}]}]
@@ -45,7 +46,7 @@ try {
     if (/\.(js|css|html)$/.test(name) && existsSync(new URL(name, dist))) return route.fulfill({ body: readFileSync(new URL(name, dist)), contentType: types[name.split('.').at(-1)] })
     if (p === '/v1/research/ideas') return reply(ideas)
     if (p === '/v1/research/runs') return reply(u.searchParams.getAll('variant_id').flatMap(v => { const n = Number(v.slice(-12)) - 100; return n < 0 || n >= many ? [] : [{ variant_id: v, experiment_id: runOf(n), end_reason: n === 5 ? null : 'finished', updated_at: '2026-12-28T08:00:00Z', snapshot: { command: 'python train.py --x ' + n } }] }))
-    if (p === '/v1/research/runs/curves') return reply(u.searchParams.getAll('run_id').map(r => ({ run_id: r, series: keys.map(key => ({ key, steps, values: steps.map(s => value(key, Number(r.slice(-12)) - 5000, s)) })) })))
+    if (p === '/v1/research/runs/curves') return reply(u.searchParams.getAll('run_id').map(r => ({ run_id: r, series: [...keys, ...custom].map(key => ({ key, steps, values: steps.map(s => value(key, Number(r.slice(-12)) - 5000, s)) })) })))
     if (p === '/v1/research/baselines') return reply(baselines)
     if (p === '/v1/research/boards') return reply([board])
     if (p === '/v1/research/boards/' + board.id + '/refresh') return reply({ revision: board.revision, widgets: board.definition.widgets.map(w => w.view === 'line' ? { kind: 'series', axis: 'step', series: w.select.rows.map(r => ({ label: r.label, metric: main, points: [[1, 1], [2, 2]] })), warnings: [] } : { kind: 'frame', view: 'table', columns: [main], rows: [], warnings: [] }) })
@@ -213,6 +214,8 @@ try {
   await pick.locator('[data-pick=close]').click()
 
   // The groups of a paper: three tables, every metric of each, also the ones of little weight.
+  // What an experiment logs for itself is no metric anybody else knows: it stays out until it is asked for.
+  custom = ['val/hyp_b1_zero-shot_at_50', 'val/hyp_mRecall_at_50_triplet']
   common = { score: { ...common.score, tables: PAPER }, version: common.version + 1 }
   await page.reload()
   await row(1).waitFor()
@@ -225,7 +228,22 @@ try {
     assert.equal(await panel.locator('.labsumtab tbody tr').last().locator('td.r').count(), n)
     await shot('table-' + name)
   }
+  await panel.locator('[data-lab-pick]').click()
+  assert.match(await pick.innerText(), /自定义指标 2 项/)
+  assert.equal(await pick.locator('[data-pick*=hyp]').first().isVisible(), false)
+  await pick.locator('[data-pick=close]').click()
+  await panel.locator('[data-lab-open=rank]').click()
+  await rank.locator('.rankorder li').first().waitFor()
+  assert.doesNotMatch(await rank.textContent(), /hyp/)
+  await rank.locator('[data-rank-close]').first().click()
+  await panel.locator('[data-board-page=all]').click()
+  await panel.locator('.labtile').first().waitFor()
+  assert.equal(await panel.locator('.labtile[data-lab-focus*=hyp]').count(), 0)
+  await panel.locator('[data-lab-extra]').click()
+  assert.equal(await panel.locator('.labtile[data-lab-focus*=hyp]').count(), 2)
+  await panel.locator('[data-board-page=sum]').click()
   await page.locator('.gtab', { hasText: '基线' }).first().click()
+  assert.doesNotMatch(await base.textContent(), /hyp/)
   assert.deepEqual(await parts(base), ['Head', 'Body', 'Tail', 'Unseen', 'Seen', 'All'])
   await tab(base, 'SGCls')
   await page.waitForFunction(() => document.querySelectorAll('.btab thead th.r').length === 24)
