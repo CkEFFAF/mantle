@@ -1090,6 +1090,13 @@ class Client:
     def repos(self, *, scope: str | None = None) -> list[dict[str, Any]]:
         return self._objects("GET", "/v1/research/repos" + _q(scope=self._scope(scope)))
 
+    def repo_add(
+        self, name: str, device_id: str, path: str, *, scope: str | None = None
+    ) -> dict[str, Any]:
+        """Runs that pin a commit of ``name`` may go to this device; ``path`` is its clone there."""
+        body = {"scope": self._scope(scope), "name": name, "device_id": device_id, "path": path}
+        return self._object("POST", "/v1/research/repos", body)
+
     def repo_id(self, ref: str, *, scope: str | None = None) -> str:
         """A repository UUID from its UUID or its name in the project."""
         try:

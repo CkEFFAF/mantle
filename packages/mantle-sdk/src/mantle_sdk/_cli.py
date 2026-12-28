@@ -2,6 +2,7 @@
 
     job run|put|get|read|list|stop|devices   (a script or command on another device, output comes back)
     queue submit|room|edit|list|eta|cancel|order|settings|signals|worker
+    machine show|set|unset|check|join|run   (what differs on this device: folders, Python, variables)
     test-eval request|status|record
     idea list|show|create      variant show|derive|resolve
     finding list|add|status    claim list|add|check
@@ -31,6 +32,7 @@ from ._run import MantleError
 
 GROUPS = (
     "job",
+    "machine",
     "codebase",
     "capture",
     "queue",
@@ -303,6 +305,65 @@ def _folder(pair: str) -> tuple[str, str]:
     return device, folder
 
 
+def _machine_parser(parser: argparse.ArgumentParser) -> None:
+    m = parser.add_subparsers(dest="action", required=True)
+    m.add_parser("show", help="the settings of this device")
+    s = m.add_parser("set", help="set variables for every run here, or for one repository")
+    s.add_argument("--repo")
+    s.add_argument("--path", action="append", help="folder that comes first in PATH; repeatable")
+    s.add_argument("env", nargs="*", metavar="NAME=VALUE")
+    u = m.add_parser("unset")
+    u.add_argument("--repo")
+    u.add_argument("env", nargs="+", metavar="NAME")
+    for name, text in (
+        ("check", "is this device ready for a repository? Runs the check in its mantle.json"),
+        ("join", "check, then let the queue send this repository's runs to this device"),
+    ):
+        c = m.add_parser(name, help=text)
+        c.add_argument("repo")
+        c.add_argument("--at", help="folder of an existing clone (default: from the code hub)")
+        c.add_argument("--commit", default="origin/HEAD")
+        if name == "join":
+            c.add_argument("--device", required=True)
+    n = m.add_parser("run", help="run a command of one commit with this device's settings")
+    n.add_argument("repo")
+    n.add_argument("--commit", required=True, help="40-hex commit, the same on every device")
+    n.add_argument("--workdir", default=".", help="folder inside the repository")
+    n.epilog = "The command follows after --"
+
+
+def _machine(args: argparse.Namespace) -> Any:
+    from . import _machine as machine
+
+    try:
+        if args.action == "show":
+            return machine.settings()
+        if args.action == "set":
+            pairs = [pair.partition("=") for pair in args.env]
+            if not all(mark for _, mark, _ in pairs) or not (pairs or args.path):
+                raise MantleError("Expected NAME=VALUE or --path")
+            return machine.save(args.repo, {name: text for name, _, text in pairs}, args.path)
+        if args.action == "unset":
+            return machine.save(args.repo, dict.fromkeys(args.env))
+        if args.action == "run":
+            machine.start(args.repo, args.commit, args.workdir, args.command)
+        root, commit, code = machine.look(args.repo, args.at, args.commit)
+    except machine.MachineError as error:
+        raise MantleError(str(error)) from None
+    if code != 0:
+        raise MantleError(f"{args.repo} 的自检没有通过（退出码 {code}）")
+    result = {"repo": args.repo, "path": str(root), "commit": commit, "ready": True}
+    if args.action == "join":
+        client = connect(args.scope)
+        known = any(
+            r.get("name") == args.repo and r.get("device_id") == args.device for r in client.repos()
+        )
+        if not known:
+            client.repo_add(args.repo, args.device, str(root))
+        result["device_id"] = args.device
+    return result
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m mantle_sdk")
     p.add_argument("--scope", help="Project scope (default: MANTLE_SCOPE)")
@@ -426,6 +487,8 @@ def _parser() -> argparse.ArgumentParser:
     vd.add_argument("--config", help="JSON file")
 
     _job_parser(g.add_parser("job", help="Run something that is no experiment on a device"))
+
+    _machine_parser(g.add_parser("machine", help="What differs on this device, kept out of code"))
 
     f = g.add_parser("finding").add_subparsers(dest="action", required=True)
     f.add_parser("list")
@@ -1127,7 +1190,13 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
 
 def main(argv: list[str]) -> int:
     parser = _parser()
+    command: list[str] = []
+    if "machine" in argv[:3] and "--" in argv:  # everything after it belongs to the command
+        cut = argv.index("--")
+        argv, command = argv[:cut], argv[cut + 1 :]
     args = parser.parse_args(argv)
+    if args.group == "machine":
+        args.command = command
     if (
         args.group == "snapshot"
         and args.action
@@ -1156,6 +1225,8 @@ def main(argv: list[str]) -> int:
             result = _codebase(args)
         elif args.group == "capture":
             result = _capture(args)
+        elif args.group == "machine":
+            result = _machine(args)
         else:
             result = _do(args, connect(args.scope))
     except MantleError as error:

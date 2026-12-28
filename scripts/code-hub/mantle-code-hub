@@ -1,0 +1,78 @@
+#!/bin/sh
+# Private git hub on one server: any repository, any device (m32 §4.18.1).
+#   mantle-code-hub init                          create the account and its folder (root)
+#   mantle-code-hub repo NAME                     create an empty repository
+#   mantle-code-hub key DEVICE read|write [REPOS] < key.pub    let a device in, or change what it may do
+#   mantle-code-hub drop DEVICE                   shut a device out
+#   mantle-code-hub list                          repositories and devices
+# REPOS is a comma separated list of names; left out it means every repository.
+# `serve` is what sshd runs for a device: git transfers only, no shell, no other path.
+set -eu
+ROOT=${MANTLE_CODE_ROOT:-/srv/mantle-code}
+ACCOUNT=${MANTLE_CODE_USER:-git}
+KEYS=$ROOT/.ssh/authorized_keys
+SELF=${MANTLE_CODE_SELF:-/usr/local/bin/mantle-code-hub}
+
+die() { echo "mantle-code-hub: $*" >&2; exit 1; }
+name() { case $1 in ''|.*|-*|*[!a-z0-9._-]*|*..*|*.git) die "bad name: use a-z 0-9 . _ -";; esac; [ ${#1} -le 64 ] || die "name too long"; }
+save() { chmod 644 "$KEYS.new"; mv "$KEYS.new" "$KEYS"; }
+
+case ${1:-} in
+init)
+    if entry=$(getent passwd "$ACCOUNT"); then
+        [ "$(echo "$entry" | cut -d: -f6)" = "$ROOT" ] || die "account $ACCOUNT is in use for something else"
+    else
+        useradd --system --user-group --home-dir "$ROOT" --no-create-home --shell /bin/sh "$ACCOUNT"
+    fi
+    # root owns the folder and the key list: the account can change repositories, never its own access.
+    install -d -m 755 "$ROOT" "$ROOT/.ssh"
+    install -d -m 700 -o "$ACCOUNT" -g "$ACCOUNT" "$ROOT/repos"
+    [ -e "$KEYS" ] || install -m 644 /dev/null "$KEYS"
+    ;;
+repo)
+    name "${2:-}"; R=$ROOT/repos/$2.git
+    [ "$2" != all ] || die "all stands for every repository"
+    [ ! -e "$R" ] || die "repository exists: $2"
+    as() { if [ "$(id -un)" = "$ACCOUNT" ]; then "$@"; else (cd / && runuser -u "$ACCOUNT" -- "$@"); fi; }
+    as git init -q --bare --initial-branch=main "$R"
+    # History is kept: nothing pushed can be rewritten or removed; weights and data do not belong here.
+    as git -C "$R" config receive.denyNonFastForwards true
+    as git -C "$R" config receive.denyDeletes true
+    as git -C "$R" config receive.fsckObjects true
+    as git -C "$R" config receive.maxInputSize 100m
+    ;;
+key)
+    name "${2:-}"; case ${3:-} in read|write) ;; *) die "read or write";; esac
+    only=${4:-all}
+    [ "$only" = all ] || for r in $(echo "$only" | tr , ' '); do name "$r"; done
+    IFS=' ' read -r kind key _ || true
+    [ "${kind:-}" = ssh-ed25519 ] || die "an ssh-ed25519 public key is expected"
+    case ${key:-} in ''|*[!A-Za-z0-9+/=]*) die "not a public key";; esac
+    grep -v " mantle:$2\$" "$KEYS" > "$KEYS.new" || true
+    ! grep -qF " $key " "$KEYS.new" || { rm -f "$KEYS.new"; die "another device has this key"; }
+    echo "command=\"$SELF serve $2 $3 $only\",restrict $kind $key mantle:$2" >> "$KEYS.new"; save
+    ;;
+drop)
+    name "${2:-}"; grep -q " mantle:$2\$" "$KEYS" || die "no such device: $2"
+    grep -v " mantle:$2\$" "$KEYS" > "$KEYS.new" || true; save
+    ;;
+list)
+    for r in "$ROOT"/repos/*.git; do [ -d "$r" ] && echo "repo   $(basename "$r" .git)"; done
+    sed -n 's/^command="[^ ]* serve \([^ ]*\) \([^ ]*\) \([^"]*\)".*/device \1 \2 \3/p' "$KEYS"
+    ;;
+serve)
+    mode=$3; only=$4; set -f
+    line=${SSH_ORIGINAL_COMMAND:-}
+    case $line in
+        "git-upload-pack '"*"'") verb=git-upload-pack;;
+        "git-receive-pack '"*"'") verb=git-receive-pack; [ "$mode" = write ] || die "this device may only read";;
+        *) die "git transfers only";;
+    esac
+    repo=${line#*\'}; repo=${repo%\'}; repo=${repo#/}; repo=${repo%.git}
+    name "$repo"
+    [ "$only" = all ] || case ,$only, in *",$repo,"*) ;; *) die "no such repository";; esac
+    [ -d "$ROOT/repos/$repo.git" ] || die "no such repository"
+    exec "$verb" "$ROOT/repos/$repo.git"
+    ;;
+*) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2;;
+esac

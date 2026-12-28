@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from . import _machine
 from ._client import Client, _research_id
 from ._research import Events
 from ._supervise import capture_for, capture_watch, supervise, watching
@@ -391,20 +392,21 @@ class Worker:
         item = claim["item"]
         self._project_item(item)
         workdir = Path(os.path.expanduser(item["workdir"]))
+        env = dict(os.environ)
         try:
             command = shlex.split(item["command"])
             code_env = claim.get("env", {})
             if code_env.get("MANTLE_CODE_COMMIT"):
-                workdir = checkout(
-                    code_env.get("MANTLE_CODE_PATH")
-                    or self.repos.get(code_env["MANTLE_CODE_REPO"]),
-                    code_env["MANTLE_CODE_COMMIT"],
-                    item["id"],
-                    item["workdir"],
-                )
+                repo = code_env["MANTLE_CODE_REPO"]
+                path = code_env.get("MANTLE_CODE_PATH") or self.repos.get(repo)
+                commit = code_env["MANTLE_CODE_COMMIT"]
+                path = path or str(_machine.clone(repo))
+                root = checkout(path, commit, item["id"], ".")
+                workdir = checkout(path, commit, item["id"], item["workdir"])
+                env = _machine.ready_env(repo, root, env)
             if not workdir.is_dir() or not command:
                 raise ValueError("workdir or command unusable")
-        except CheckoutError as error:
+        except (CheckoutError, _machine.MachineError) as error:
             self.client.call(
                 "POST", f"/v1/research/queue/items/{item['id']}/failed", {"note": str(error)}
             )
@@ -416,7 +418,6 @@ class Worker:
                 {"note": "invalid command or workdir"},
             )
             raise
-        env = dict(os.environ)
         env.update(claim.get("env", {}))
         # A stale parent id must never attach this script to the previous job.
         env.pop("MANTLE_RUN_ID", None)
