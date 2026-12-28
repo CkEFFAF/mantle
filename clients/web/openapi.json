@@ -2133,6 +2133,82 @@
         ],
         "type": "string"
       },
+      "AutomationBody": {
+        "additionalProperties": false,
+        "properties": {
+          "analyst_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analyst Id"
+          },
+          "level": {
+            "enum": [
+              "standard",
+              "high"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "look_at": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 12,
+            "title": "Look At",
+            "type": "array"
+          },
+          "review_at": {
+            "default": 0,
+            "maximum": 1439.0,
+            "minimum": 0.0,
+            "title": "Review At",
+            "type": "integer"
+          },
+          "reviewer_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer Id"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          },
+          "zone": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Zone"
+          }
+        },
+        "required": [
+          "level",
+          "version"
+        ],
+        "title": "AutomationBody",
+        "type": "object"
+      },
       "AutomationItem": {
         "description": "Only display metadata. No templates, expressions, notes, payloads or actions.",
         "properties": {
@@ -2283,6 +2359,100 @@
           "items"
         ],
         "title": "AutomationOverview",
+        "type": "object"
+      },
+      "AutomationReply": {
+        "properties": {
+          "analyst_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analyst Id"
+          },
+          "level": {
+            "enum": [
+              "standard",
+              "high"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "look_at": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Look At",
+            "type": "array"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectTeam"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "review_at": {
+            "title": "Review At",
+            "type": "integer"
+          },
+          "reviewer_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer Id"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Zone"
+          }
+        },
+        "required": [
+          "level",
+          "analyst_id",
+          "reviewer_id",
+          "review_at",
+          "zone",
+          "look_at",
+          "since",
+          "version",
+          "projects"
+        ],
+        "title": "AutomationReply",
         "type": "object"
       },
       "AutomationSource": {
@@ -4566,6 +4736,50 @@
           "expired"
         ],
         "type": "string"
+      },
+      "CardLeft": {
+        "additionalProperties": false,
+        "properties": {
+          "free_gb": {
+            "title": "Free Gb",
+            "type": "number"
+          },
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "others": {
+            "default": 0,
+            "title": "Others",
+            "type": "integer"
+          },
+          "sharers": {
+            "title": "Sharers",
+            "type": "integer"
+          },
+          "taken_whole": {
+            "title": "Taken Whole",
+            "type": "boolean"
+          },
+          "total_gb": {
+            "title": "Total Gb",
+            "type": "number"
+          },
+          "util_pct": {
+            "title": "Util Pct",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "index",
+          "total_gb",
+          "free_gb",
+          "util_pct",
+          "sharers",
+          "taken_whole"
+        ],
+        "title": "CardLeft",
+        "type": "object"
       },
       "CaseList": {
         "properties": {
@@ -7779,6 +7993,45 @@
         "title": "CountReply",
         "type": "object"
       },
+      "CourseReply": {
+        "additionalProperties": false,
+        "properties": {
+          "after_best": {
+            "title": "After Best",
+            "type": "integer"
+          },
+          "best_step": {
+            "title": "Best Step",
+            "type": "integer"
+          },
+          "best_value": {
+            "title": "Best Value",
+            "type": "number"
+          },
+          "metric": {
+            "title": "Metric",
+            "type": "string"
+          },
+          "way": {
+            "enum": [
+              "up",
+              "flat",
+              "down"
+            ],
+            "title": "Way",
+            "type": "string"
+          }
+        },
+        "required": [
+          "way",
+          "metric",
+          "best_step",
+          "best_value",
+          "after_best"
+        ],
+        "title": "CourseReply",
+        "type": "object"
+      },
       "CreateAccount": {
         "additionalProperties": false,
         "properties": {
@@ -8861,6 +9114,36 @@
         ],
         "type": "string"
       },
+      "Curve": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "values": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "steps",
+          "values"
+        ],
+        "title": "Curve",
+        "type": "object"
+      },
       "DayMarkReply": {
         "additionalProperties": false,
         "properties": {
@@ -9433,7 +9716,7 @@
           "device": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/mantle__gateway__routes__devices__DeviceReply"
+                "$ref": "#/components/schemas/DeviceReply"
               },
               {
                 "$ref": "#/components/schemas/SharedDeviceReply"
@@ -10265,7 +10548,7 @@
             "items": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/mantle__gateway__routes__devices__DeviceReply"
+                  "$ref": "#/components/schemas/DeviceReply"
                 },
                 {
                   "$ref": "#/components/schemas/SharedDeviceReply"
@@ -10293,6 +10576,94 @@
           "next_cursor"
         ],
         "title": "DevicePage",
+        "type": "object"
+      },
+      "DeviceReply": {
+        "properties": {
+          "certificate_expires_at": {
+            "format": "date-time",
+            "title": "Certificate Expires At",
+            "type": "string"
+          },
+          "client_version": {
+            "title": "Client Version",
+            "type": "string"
+          },
+          "enrolled_at": {
+            "format": "date-time",
+            "title": "Enrolled At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Labels",
+            "type": "array"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "projects": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "protocol_version": {
+            "title": "Protocol Version",
+            "type": "integer"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeviceStatus"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "labels",
+          "projects",
+          "status",
+          "last_seen_at",
+          "revoked_at",
+          "enrolled_at",
+          "certificate_expires_at",
+          "client_version",
+          "protocol_version"
+        ],
+        "title": "DeviceReply",
         "type": "object"
       },
       "DeviceSearchMatch": {
@@ -17368,6 +17739,16 @@
             "title": "Command",
             "type": "string"
           },
+          "course": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CourseReply"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "device_id": {
             "anyOf": [
               {
@@ -17397,6 +17778,33 @@
             "title": "Env",
             "type": "object"
           },
+          "epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Epoch"
+          },
+          "epochs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Epochs"
+          },
+          "epochs_usual": {
+            "default": false,
+            "title": "Epochs Usual",
+            "type": "boolean"
+          },
           "exit_code": {
             "anyOf": [
               {
@@ -17407,6 +17815,13 @@
               }
             ],
             "title": "Exit Code"
+          },
+          "gpu_indexes": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Gpu Indexes",
+            "type": "array"
           },
           "id": {
             "format": "uuid",
@@ -22010,6 +22425,14 @@
         "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
         "type": "string"
       },
+      "Mode": {
+        "enum": [
+          "auto",
+          "exclusive",
+          "cpu"
+        ],
+        "type": "string"
+      },
       "ModelReply": {
         "properties": {
           "account_id": {
@@ -22180,6 +22603,164 @@
           "kind"
         ],
         "title": "NativeRuntime",
+        "type": "object"
+      },
+      "NeedsBody": {
+        "additionalProperties": false,
+        "description": "Only the fields given change; ``null`` takes a value away.",
+        "properties": {
+          "cpus": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1024.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpus"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id"
+          },
+          "estimated_seconds": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Seconds"
+          },
+          "gpu_mem_gb": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1024.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpu Mem Gb"
+          },
+          "gpus": {
+            "anyOf": [
+              {
+                "maximum": 16.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpus"
+          },
+          "max_per_card": {
+            "anyOf": [
+              {
+                "maximum": 16.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Per Card"
+          },
+          "min_mem_gb": {
+            "anyOf": [
+              {
+                "maximum": 1024.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Mem Gb"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Mode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ram_gb": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 16384.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Gb"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "workdirs": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Workdir"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "maxProperties": 16,
+                "propertyNames": {
+                  "format": "uuid"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workdirs"
+          }
+        },
+        "title": "NeedsBody",
         "type": "object"
       },
       "NewBoard": {
@@ -24921,6 +25502,53 @@
         "title": "ParseBody",
         "type": "object"
       },
+      "PartBody": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "maxLength": 1400000,
+            "pattern": "^[A-Za-z0-9+/]*={0,2}$",
+            "title": "Data",
+            "type": "string"
+          },
+          "last": {
+            "default": false,
+            "title": "Last",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "PartBody",
+        "type": "object"
+      },
+      "PartReply": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data"
+          },
+          "last": {
+            "default": false,
+            "title": "Last",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "PartReply",
+        "type": "object"
+      },
       "PasskeyLoginRequest": {
         "additionalProperties": false,
         "properties": {
@@ -26025,6 +26653,79 @@
         "title": "ProjectReply",
         "type": "object"
       },
+      "ProjectTeam": {
+        "description": "Who does it in one project. ``null``: nobody can, so it does not happen there.",
+        "properties": {
+          "analyst_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analyst Id"
+          },
+          "review_outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review_task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Task Id"
+          },
+          "reviewed": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed"
+          },
+          "reviewer_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer Id"
+          },
+          "scope_id": {
+            "title": "Scope Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope_id",
+          "analyst_id",
+          "reviewer_id"
+        ],
+        "title": "ProjectTeam",
+        "type": "object"
+      },
       "Proof": {
         "additionalProperties": false,
         "properties": {
@@ -26652,6 +27353,57 @@
         "title": "QuestionReply",
         "type": "object"
       },
+      "QueueDeviceReply": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "free": {
+            "title": "Free",
+            "type": "integer"
+          },
+          "gpus": {
+            "title": "Gpus",
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "online": {
+            "title": "Online",
+            "type": "boolean"
+          },
+          "others": {
+            "default": 0,
+            "title": "Others",
+            "type": "integer"
+          },
+          "spare_gpus": {
+            "default": 0,
+            "title": "Spare Gpus",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device_id",
+          "online",
+          "gpus",
+          "free"
+        ],
+        "title": "QueueDeviceReply",
+        "type": "object"
+      },
       "QueueReply": {
         "additionalProperties": false,
         "properties": {
@@ -26669,7 +27421,7 @@
           },
           "devices": {
             "items": {
-              "$ref": "#/components/schemas/mantle__gateway__routes__research_queue__DeviceReply"
+              "$ref": "#/components/schemas/QueueDeviceReply"
             },
             "title": "Devices",
             "type": "array"
@@ -29238,6 +29990,83 @@
         "title": "RoomInvitationReply",
         "type": "object"
       },
+      "RoomReply": {
+        "additionalProperties": false,
+        "description": "What a device has left for runs that state their needs.",
+        "properties": {
+          "cards": {
+            "items": {
+              "$ref": "#/components/schemas/CardLeft"
+            },
+            "title": "Cards",
+            "type": "array"
+          },
+          "cpus_left": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpus Left"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "ram_gb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Gb"
+          },
+          "ram_left_gb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Left Gb"
+          },
+          "spare_gpus": {
+            "default": 0,
+            "title": "Spare Gpus",
+            "type": "integer"
+          },
+          "threads": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threads"
+          }
+        },
+        "required": [
+          "device_id",
+          "cards",
+          "threads",
+          "cpus_left",
+          "ram_gb",
+          "ram_left_gb"
+        ],
+        "title": "RoomReply",
+        "type": "object"
+      },
       "RoutineAction": {
         "enum": [
           "schedule",
@@ -29542,6 +30371,29 @@
           }
         },
         "title": "RuleMatchBody",
+        "type": "object"
+      },
+      "RunCurves": {
+        "additionalProperties": false,
+        "properties": {
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/Curve"
+            },
+            "title": "Series",
+            "type": "array"
+          }
+        },
+        "required": [
+          "run_id",
+          "series"
+        ],
+        "title": "RunCurves",
         "type": "object"
       },
       "RunLimitReply": {
@@ -29870,6 +30722,34 @@
           "archived"
         ],
         "type": "string"
+      },
+      "ScoringBody": {
+        "additionalProperties": false,
+        "description": "Without ``version`` it is the first ranking; it fails when one is there already.",
+        "properties": {
+          "score": {
+            "additionalProperties": true,
+            "title": "Score",
+            "type": "object"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "score"
+        ],
+        "title": "ScoringBody",
+        "type": "object"
       },
       "SdkReply": {
         "description": "``device`` is what stands in the way of asking the device, ``problem`` what it found.",
@@ -31410,6 +32290,22 @@
         "title": "SpaceRules",
         "type": "object"
       },
+      "SpareBody": {
+        "additionalProperties": false,
+        "properties": {
+          "spare_gpus": {
+            "maximum": 16.0,
+            "minimum": 0.0,
+            "title": "Spare Gpus",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "spare_gpus"
+        ],
+        "title": "SpareBody",
+        "type": "object"
+      },
       "SpecBody": {
         "additionalProperties": false,
         "properties": {
@@ -31967,6 +32863,19 @@
             "title": "Command",
             "type": "string"
           },
+          "cpus": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1024.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpus"
+          },
           "device_id": {
             "anyOf": [
               {
@@ -32000,12 +32909,44 @@
             ],
             "title": "Estimated Seconds"
           },
+          "gpu_mem_gb": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1024.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpu Mem Gb"
+          },
           "gpus": {
-            "default": 1,
-            "maximum": 16.0,
-            "minimum": 0.0,
-            "title": "Gpus",
-            "type": "integer"
+            "anyOf": [
+              {
+                "maximum": 16.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpus"
+          },
+          "max_per_card": {
+            "anyOf": [
+              {
+                "maximum": 16.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Per Card"
           },
           "min_mem_gb": {
             "default": 0,
@@ -32013,6 +32954,46 @@
             "minimum": 0.0,
             "title": "Min Mem Gb",
             "type": "number"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Mode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "only": {
+            "default": false,
+            "title": "Only",
+            "type": "boolean"
+          },
+          "ram_gb": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 16384.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Gb"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "reply_to": {
             "anyOf": [
@@ -32040,6 +33021,17 @@
             "minLength": 1,
             "title": "Workdir",
             "type": "string"
+          },
+          "workdirs": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Workdir"
+            },
+            "maxProperties": 16,
+            "propertyNames": {
+              "format": "uuid"
+            },
+            "title": "Workdirs",
+            "type": "object"
           }
         },
         "required": [
@@ -34227,7 +35219,7 @@
                 "items": {
                   "type": "string"
                 },
-                "maxItems": 24,
+                "maxItems": 26,
                 "type": "array"
               },
               {
@@ -35823,6 +36815,9 @@
           "unplaceable",
           "behind",
           "no_card",
+          "spare",
+          "no_memory",
+          "no_host",
           "soon"
         ],
         "type": "string"
@@ -36059,6 +37054,14 @@
         ],
         "type": "string"
       },
+      "WorkOutcome": {
+        "enum": [
+          "sent",
+          "empty",
+          "limited"
+        ],
+        "type": "string"
+      },
       "WorkState": {
         "enum": [
           "running",
@@ -36127,6 +37130,11 @@
         ],
         "title": "WorkView",
         "type": "object"
+      },
+      "Workdir": {
+        "maxLength": 1024,
+        "minLength": 1,
+        "type": "string"
       },
       "WorkflowChanges": {
         "additionalProperties": false,
@@ -38561,94 +39569,6 @@
           "root"
         ],
         "type": "string"
-      },
-      "mantle__gateway__routes__devices__DeviceReply": {
-        "properties": {
-          "certificate_expires_at": {
-            "format": "date-time",
-            "title": "Certificate Expires At",
-            "type": "string"
-          },
-          "client_version": {
-            "title": "Client Version",
-            "type": "string"
-          },
-          "enrolled_at": {
-            "format": "date-time",
-            "title": "Enrolled At",
-            "type": "string"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "labels": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Labels",
-            "type": "array"
-          },
-          "last_seen_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Seen At"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "projects": {
-            "items": {
-              "format": "uuid",
-              "type": "string"
-            },
-            "title": "Projects",
-            "type": "array"
-          },
-          "protocol_version": {
-            "title": "Protocol Version",
-            "type": "integer"
-          },
-          "revoked_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Revoked At"
-          },
-          "status": {
-            "$ref": "#/components/schemas/DeviceStatus"
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "labels",
-          "projects",
-          "status",
-          "last_seen_at",
-          "revoked_at",
-          "enrolled_at",
-          "certificate_expires_at",
-          "client_version",
-          "protocol_version"
-        ],
-        "title": "DeviceReply",
-        "type": "object"
       },
       "mantle__gateway__routes__duties__SendBack": {
         "additionalProperties": false,
@@ -41867,36 +42787,6 @@
         "title": "ClaimReply",
         "type": "object"
       },
-      "mantle__gateway__routes__research_queue__DeviceReply": {
-        "additionalProperties": false,
-        "properties": {
-          "device_id": {
-            "format": "uuid",
-            "title": "Device Id",
-            "type": "string"
-          },
-          "free": {
-            "title": "Free",
-            "type": "integer"
-          },
-          "gpus": {
-            "title": "Gpus",
-            "type": "integer"
-          },
-          "online": {
-            "title": "Online",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "device_id",
-          "online",
-          "gpus",
-          "free"
-        ],
-        "title": "DeviceReply",
-        "type": "object"
-      },
       "mantle__gateway__routes__research_queue__SettingsBody": {
         "additionalProperties": false,
         "properties": {
@@ -41913,6 +42803,13 @@
             "default": false,
             "title": "Backfill",
             "type": "boolean"
+          },
+          "revision": {
+            "default": 0,
+            "description": "If supplied, must match the queue revision",
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
           },
           "scope": {
             "maxLength": 1024,
@@ -59584,7 +60481,7 @@
                 "schema": {
                   "anyOf": [
                     {
-                      "$ref": "#/components/schemas/mantle__gateway__routes__devices__DeviceReply"
+                      "$ref": "#/components/schemas/DeviceReply"
                     },
                     {
                       "$ref": "#/components/schemas/SharedDeviceReply"
@@ -59684,7 +60581,7 @@
                 "schema": {
                   "anyOf": [
                     {
-                      "$ref": "#/components/schemas/mantle__gateway__routes__devices__DeviceReply"
+                      "$ref": "#/components/schemas/DeviceReply"
                     },
                     {
                       "$ref": "#/components/schemas/SharedDeviceReply"
@@ -93068,6 +93965,148 @@
         ]
       }
     },
+    "/v1/research/automation": {
+      "get": {
+        "operationId": "read_automation_v1_research_automation_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Read Automation",
+        "tags": [
+          "research"
+        ]
+      },
+      "put": {
+        "description": "Only the owner in the browser: no bot or token may give itself more room.",
+        "operationId": "save_automation_v1_research_automation_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutomationBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Save Automation",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/research/baselines": {
       "get": {
         "operationId": "list_baselines_v1_research_baselines_get",
@@ -97740,6 +98779,82 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/research/metric-names": {
+      "get": {
+        "description": "Every metric the owner's latest experiments logged, to see what a kind is made of.",
+        "operationId": "get_metric_names_v1_research_metric_names_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "Response Get Metric Names V1 Research Metric Names Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The item changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Get Metric Names",
+        "tags": [
+          "research"
+        ]
+      }
+    },
     "/v1/research/onboarding": {
       "get": {
         "description": "The project manual and onboarding docs for a bot (m32 §0.4, §4.14), marked as read.\n\nLocal agents read this at the start of a project chat (`mantle_sdk docs onboarding`).",
@@ -97923,6 +99038,7 @@
         ]
       },
       "patch": {
+        "description": "Retain omitted settings. Pass the displayed revision to reject concurrent changes.",
         "operationId": "queue_settings_v1_research_queue_patch",
         "requestBody": {
           "content": {
@@ -98079,6 +99195,94 @@
           }
         },
         "summary": "Claim",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/research/queue/devices/{device_id}": {
+      "patch": {
+        "description": "How many cards of a machine every queue of this account leaves to other people.",
+        "operationId": "device_spare_v1_research_queue_devices__device_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpareBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The queue changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Device Spare",
         "tags": [
           "research"
         ],
@@ -98428,6 +99632,99 @@
           "research"
         ],
         "x-mantle-idempotent": false
+      },
+      "patch": {
+        "description": "Change what a waiting item needs. It keeps its place in the queue.",
+        "operationId": "edit_v1_research_queue_items__item_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NeedsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The queue changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Edit",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
       }
     },
     "/v1/research/queue/items/{item_id}/failed": {
@@ -98612,6 +99909,225 @@
           }
         },
         "summary": "Finished",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/research/queue/items/{item_id}/parts/{way}/{seq}": {
+      "post": {
+        "description": "The next part. Asking for it says that the ones before it arrived.",
+        "operationId": "take_part_v1_research_queue_items__item_id__parts__way___seq__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Item Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "way",
+            "required": true,
+            "schema": {
+              "enum": [
+                "to-device",
+                "from-device"
+              ],
+              "title": "Way",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "seq",
+            "required": true,
+            "schema": {
+              "maximum": 100000,
+              "minimum": 0,
+              "title": "Seq",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The queue changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Take Part",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      },
+      "put": {
+        "description": "One part of a file, for the side job or from it. It is passed on and not stored.",
+        "operationId": "send_part_v1_research_queue_items__item_id__parts__way___seq__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Item Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "way",
+            "required": true,
+            "schema": {
+              "enum": [
+                "to-device",
+                "from-device"
+              ],
+              "title": "Way",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "seq",
+            "required": true,
+            "schema": {
+              "maximum": 100000,
+              "minimum": 0,
+              "title": "Seq",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PartBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The queue changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Send Part",
         "tags": [
           "research"
         ],
@@ -98877,6 +100393,95 @@
           "research"
         ],
         "x-mantle-idempotent": false
+      }
+    },
+    "/v1/research/queue/room": {
+      "get": {
+        "description": "What each device that takes work has left, for whoever plans the waiting runs.",
+        "operationId": "queue_room_v1_research_queue_room_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "scope",
+            "required": true,
+            "schema": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "title": "Scope",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RoomReply"
+                  },
+                  "title": "Response Queue Room V1 Research Queue Room Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The queue changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Queue Room",
+        "tags": [
+          "research"
+        ]
       }
     },
     "/v1/research/record-template": {
@@ -100904,6 +102509,7 @@
     },
     "/v1/research/runs": {
       "get": {
+        "description": "Runs of one variant, or the 50 newest of each of several.",
         "operationId": "variant_runs_v1_research_runs_get",
         "parameters": [
           {
@@ -100911,9 +102517,14 @@
             "name": "variant_id",
             "required": true,
             "schema": {
-              "format": "uuid",
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "maxItems": 50,
+              "minItems": 1,
               "title": "Variant Id",
-              "type": "string"
+              "type": "array"
             }
           }
         ],
@@ -100974,6 +102585,101 @@
           }
         },
         "summary": "Variant Runs",
+        "tags": [
+          "research"
+        ]
+      }
+    },
+    "/v1/research/runs/curves": {
+      "get": {
+        "description": "Every metric of several runs in one answer; runs without metrics are left out.",
+        "operationId": "run_curves_v1_research_runs_curves_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "maxItems": 50,
+              "minItems": 1,
+              "title": "Run Id",
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "max_points",
+            "required": false,
+            "schema": {
+              "default": 600,
+              "maximum": 1000,
+              "minimum": 2,
+              "title": "Max Points",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RunCurves"
+                  },
+                  "title": "Response Run Curves V1 Research Runs Curves Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Run Curves",
         "tags": [
           "research"
         ]
@@ -101661,6 +103367,162 @@
         "tags": [
           "research"
         ]
+      }
+    },
+    "/v1/research/scoring": {
+      "get": {
+        "description": "The ranking of metrics that every project follows unless it has its own (0024 §3.2).",
+        "operationId": "get_scoring_v1_research_scoring_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Scoring V1 Research Scoring Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The item changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Get Scoring",
+        "tags": [
+          "research"
+        ]
+      },
+      "put": {
+        "operationId": "set_scoring_v1_research_scoring_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScoringBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Scoring V1 Research Scoring Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The item changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Set Scoring",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
       }
     },
     "/v1/research/snapshots": {
