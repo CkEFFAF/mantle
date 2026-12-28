@@ -240,4 +240,8 @@ async def export(body: Export, principal: SdkReader, service: Service) -> JsonOb
         return {
             "text": export_table(body.spec, cells, body.format, body.options),
             "warnings": list(warnings(cells)),
+            # What the text shows, for a picture of the same table.
+            "cells": [
+                {k: cell[k] for k in ("row", "col", "value", "unfinished")} for cell in cells
+            ],
         }

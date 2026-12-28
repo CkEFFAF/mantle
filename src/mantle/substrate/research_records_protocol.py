@@ -154,38 +154,50 @@ def _score(said: Any) -> None:
 
 def _tables(tables: Any) -> None:
     """How metrics are laid out side by side (0024 §2.3): ``[{name, parts: [{name, rows: [{key,
-    label}]}]}]``. A key is a metric, or a row of them that differ in @K only (``mRecall@K obj``)."""
+    label}]}]}]``. A key is a metric, or a row of them that differ in @K only (``mRecall@K obj``).
+    For a table in a paper (§2.5) a part may have a heading ``over`` it, and a row a short name
+    ``leaf`` and the ``ks`` that are shown unless somebody chooses otherwise."""
 
-    def named(items: Any, most: int, fields: set[str]) -> bool:
+    def text(value: Any, most: int = 40) -> bool:
+        return isinstance(value, str) and 0 < len(value) <= most
+
+    def named(items: Any, need: str, more: set[str]) -> bool:
         return (
             isinstance(items, list)
-            and 0 < len(items) <= most
-            and all(isinstance(i, dict) and set(i) == fields for i in items)
-            and all(isinstance(i["name"], str) and 0 < len(i["name"]) <= 40 for i in items)
+            and 0 < len(items) <= 12
+            and all(
+                isinstance(i, dict) and {"name", need} <= set(i) <= {"name", need, *more}
+                for i in items
+            )
+            and all(text(i["name"]) and text(i.get("over", "-")) for i in items)
             and len({i["name"] for i in items}) == len(items)
+        )
+
+    def row(value: Any) -> bool:
+        ks = value.get("ks", []) if isinstance(value, dict) else None
+        return (
+            isinstance(ks, list)
+            and len(ks) <= 10
+            and all(type(k) is int and 0 < k <= 100_000 for k in ks)
+            and set(value) <= {"key", "label", "leaf", "ks"}
+            and text(value.get("key"), 160)
+            and text(value.get("label", "-"))
+            and text(value.get("leaf", "-"))
         )
 
     if tables == []:
         return
-    if not named(tables, 12, {"name", "parts"}):
-        raise InvalidExpRecord("tables")
-    for part in (
-        p
+    if not named(tables, "parts", set()) or any(
+        not named(t["parts"], "rows", {"over"})
+        or any(
+            not isinstance(p["rows"], list)
+            or not 0 < len(p["rows"]) <= 40
+            or not all(row(r) for r in p["rows"])
+            for p in t["parts"]
+        )
         for t in tables
-        for p in (t["parts"] if named(t["parts"], 12, {"name", "rows"}) else [None])
     ):
-        if part is None or not isinstance(part["rows"], list) or not 0 < len(part["rows"]) <= 40:
-            raise InvalidExpRecord("tables")
-        for row in part["rows"]:
-            if (
-                not isinstance(row, dict)
-                or set(row) - {"key", "label"}
-                or not isinstance(row.get("key"), str)
-                or not 0 < len(row["key"]) <= 160
-                or not isinstance(row.get("label", ""), str)
-                or len(row.get("label", "")) > 40
-            ):
-                raise InvalidExpRecord("tables")
+        raise InvalidExpRecord("tables")
 
 
 LEVELS = ("key", "normal", "minor", "off")

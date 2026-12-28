@@ -4,7 +4,7 @@ let baselineState = null;
 function metricName(k) { return String(k).replace(/^(val|valid|validation|eval|dev|test)[/._]/i,'').replace(/[_ -]at[_ -]?(?=\d)/gi,'@').replace(/_/g,' ') }
 function metricFamily(k) { return metricName(k).replace(/@\d+/,'@K') }
 // What the comparison module and the open record add; research.js fills it in.
-const baselineLinks = {level:() => 1,placed:() => [],heads:() => [],common:() => true,podium:() => () => '',tabs:() => '',head:() => null,edges:() => new Map(),chosen:() => false,value:() => null,current:() => null,load() {},paint() {}};
+const baselineLinks = {level:() => 1,placed:() => [],heads:() => [],against:{score:() => null,html:() => '',gap:() => ''},common:() => true,podium:() => () => '',tabs:() => '',head:() => null,edges:() => new Map(),chosen:() => false,value:() => null,current:() => null,load() {},paint() {}};
 const baselineRules = {final:'最终结果',last:'最后一次',best_val:'最佳验证',step:'指定轮次'};
 const baselineWarnings = {
   missing_value:'部分指标没有数值，导出时将留空或显示为 —。',
@@ -347,11 +347,14 @@ function baselineContent() {
       <footer>${id===current?'<span class="pill2 queue">参照基线</span>':`<button type="button" class="btn sm2" data-base-action="board" data-id="${id}">设为参照基线</button>`}<button type="button" class="btn sm2" data-lab-open="pair" data-a="b:${id}">逐项对比</button></footer>
       <details class="bfrom" data-base-fold="${id}"><summary>出处</summary><p>${esc(about)}</p><p>${b.citation?esc(b.citation):''}${run?`<button type="button" class="link" data-base-action="variant" data-id="${run.variant_id}">${esc(run.name)} · ${esc(run.run_id.slice(0,8))}</button>`:''}</p></details></article>`;
   };
+  // With a baseline chosen, everything here is measured against it; without one, against the control.
+  const chief=heads.length && rows.find(r=>r.base && r.id===current)?.base, versus=baselineLinks.against;
+  if (chief) { const s=new Map(rows.map(r=>[r,r.base?Infinity:versus.score(r.id) ?? -1e9])); rows.sort((a,b)=>s.get(b)===s.get(a)?0:s.get(b)-s.get(a)) }
   const rowHtml=row=>{
     const {id,base:b,run}=row, step=!b && !Number.isFinite(baselineLinks.value(id,cols[0])) && Number.isSafeInteger(run.step)?'第 '+run.step+' 轮 · 验证集':'';
     return `<tr class="${b?'base':''}${id===current?' on':''}${run && !b && run.variant_id===baselineLinks.current()?' sel':''}"><th scope="row" class="bname">${b?`<span class="kbid">${esc(b.code)}</span> ${esc(b.method)}`:`<button type="button" class="link" data-base-action="variant" data-id="${run.variant_id}">${esc(run.name)}</button>${run.end_reason==='finished'?'':' <small class="muted">未跑完</small>'}`}${step?`<div class="small muted">${step}</div>`:''}</th>
-      <td>${b?`<span class="small muted">${from(b)}</span>`:`<span data-lab-gain="${run.variant_id}"></span>`}</td>
-      ${cols.map(k=>{ const v=value(row,k); return `<td class="r num ${edge.get(k)||''}" title="${esc(k)}${Number.isFinite(v)?' '+v:''}"><span class="nv ${best.get(k)(v)}">${Number.isFinite(v)?fmtN(v,2):'—'}</span></td>` }).join('')}<td class="r"><button type="button" class="link" data-lab-open="pair" data-a="${b?'b':'r'}:${id}">对比</button></td></tr>`;
+      <td>${b?`<span class="small muted">${from(b)}</span>`:chief?versus.html(id):`<span data-lab-gain="${run.variant_id}"></span>`}</td>
+      ${cols.map(k=>{ const v=value(row,k); return `<td class="r num ${edge.get(k)||''}" title="${esc(k)}${Number.isFinite(v)?' '+v:''}"><span class="nv ${best.get(k)(v)}">${Number.isFinite(v)?fmtN(v,2):'—'}</span>${chief && !b?versus.gap(id,k):''}</td>` }).join('')}<td class="r"><button type="button" class="link" data-lab-open="pair" data-a="${b?'b':'r'}:${id}">对比</button></td></tr>`;
   };
   const option=(key,name)=>`<label class="chk"><input type="checkbox" data-base-option="${key}" ${s.options[key]?'checked':''}> ${name}</label>`;
   const keyRow=([f,ks])=>`<div role="group" aria-label="${esc(f)}"><span title="${esc(f)}">${esc(f.replace('@K',''))}</span>${ks.map(k=>`<label class="bkey" title="${esc(k)}"><input type="checkbox" data-base-key="${keys.indexOf(k)}" ${metrics.includes(k)?'checked':''}>${esc(ks.length>1&&/@\d+/.exec(metricName(k))?.[0]||(ks.length>1?metricName(k):'选用'))}</label>`).join('')}</div>`;
@@ -361,16 +364,16 @@ function baselineContent() {
     ${cards.length?`<div class="bcards">${cards.map(card).join('')}</div>`:uiState('empty','本项目还没有基线。',{icon:'flag',hint:'从下方表单登记论文报告值或我们复现的运行。'})}
     ${baselineForm(s,runs)}
     ${rows.length?`<section class="bmine"><div class="bexph"><b>和我们的结果放在一起</b>${few?'':`<label class="bfam">指标<select class="field" name="family">${heads.length?`<option value="">${head?'按分组':baselineLinks.chosen()?'自选指标':'重点指标'}</option>`:''}${sets.map(([f,ks])=>`<option value="${esc(f)}" ${f===shown?.[0]?'selected':''}>${esc(f.replace('@K',''))}${ks.length>1?'（'+ks.length+' 项）':''}</option>`).join('')}</select></label>`}${heads.length?'<button type="button" class="btn sm2" data-lab-pick>选指标</button>':''}</div>
-    ${heads.length?baselineLinks.tabs():''}<div class="tbl${head?' tabled':''}"><table class="ptab btab"><thead>${head?head.top:''}<tr><th scope="col">方法</th><th scope="col">${heads.length?'比对照':''}</th>
+    ${heads.length?baselineLinks.tabs():''}<div class="tbl${head?' tabled':''}"><table class="ptab btab"><thead>${head?head.top:''}<tr><th scope="col">方法</th><th scope="col">${chief?'综合分<small> 比 '+esc(chief.code)+'</small>':heads.length?'综合分<small> 比对照</small>':''}</th>
     ${head?head.cells:cols.map(k=>`<th scope="col" class="r" title="${esc(k)}">${esc(shown && !few && cols.length>1 && /@\d+/.exec(metricName(k))?.[0] || metricName(k))}</th>`).join('')}<th></th></tr></thead>
     <tbody>${rows.map(rowHtml).join('')}</tbody></table></div>
     <p class="small muted">${heads.length?'我们的数是每次运行后段的平均，和看板总览一样。底色是这一列最高，下划线是第二高。':''}${rest>0?`<button type="button" class="link" data-base-action="more">还有 ${rest} 条</button>`:''}</p></section>`:''}
-    <details class="bexp" data-base-fold="export"><summary><b>导出论文对比表</b><span class="small muted">已选 ${selected.length} 行、${metrics.length} 个指标（最多 20 个）</span></summary>
+    ${heads.length && baselineLinks.tabs()?'<section class="bpaper"><div class="bexph"><b>导出论文表</b><span class="small muted">看到的就是导出的</span></div><div data-paper-host></div></section>':`<details class="bexp" data-base-fold="export"><summary><b>导出论文对比表</b><span class="small muted">已选 ${selected.length} 行、${metrics.length} 个指标（最多 20 个）</span></summary>
     <div class="bopts"><div class="seg2" style="flex-wrap:wrap;max-width:100%">${[['latex','LaTeX'],['markdown','Markdown'],['csv','CSV']].map(([k,l])=>`<button aria-pressed="${s.format===k}" data-base-action="format" data-id="${k}">${l}</button>`).join('')}</div>
       ${option('bold_best','最优加粗')}${option('underline_second','次优下划线')}</div>
       <div class="bopts" role="group" aria-label="导出哪些行">${rows.map(({id,base:b,run,label})=>`<label class="chk" title="${esc(label)}"><input type="checkbox" data-base-row="${id}" ${selected.some(r=>r.id===id)?'checked':''}> ${esc(b?b.code+' '+b.method:run.name)}</label>`).join('')}</div>
       <div class="bkeys">${main.map(keyRow).join('')}</div>${less.length?`<details class="labminor" data-base-fold="less"><summary>次要指标</summary><div class="bkeys">${less.map(keyRow).join('')}</div></details>`:''}
-      <div data-base-preview>${baselinePreview(s)}</div></details>`;
+      <div data-base-preview>${baselinePreview(s)}</div></details>`}`;
 }
 function liveBaselinePanel() {
   return `<div class="bwrap" data-live-baseline>${baselineContent()}</div>`;
@@ -381,7 +384,8 @@ function liveBaselinePaint() {
   const s=baselineState;
   if (baselineCurrent(s) && s.phase==='ready') {
     void baselineSample(s);
-    if (s.sampling===s.samples) s.preview={};
+    if (!document.querySelector('[data-base-preview]') && s.preview!==undefined) { /* The paper table asks for itself. */ }
+    else if (s.sampling===s.samples) s.preview={};
     else void baselineRequest(s);
   }
   for (const host of hosts) {

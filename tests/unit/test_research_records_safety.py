@@ -266,7 +266,8 @@ async def test_levels_of_single_metrics(api, records):
 
 async def test_tables_of_metrics(api, records):
     rows = [{"key": "SGcls w@K", "label": "w R"}, {"key": "val/a@50"}]
-    table = {"name": "SGCls", "parts": [{"name": "SGCls", "rows": rows}]}
+    rows.append({"key": "SGcls w mean@K", "label": "w mR", "leaf": "mR", "ks": [50, 100]})
+    table = {"name": "SGCls", "parts": [{"name": "SGCls", "over": "All", "rows": rows}]}
     ranks = {"order": ["SGcls"], "tables": [table]}
     assert (await api.client.put("scoring", json={"score": ranks})).json()["score"] == ranks
     part = table["parts"][0]
@@ -283,6 +284,10 @@ async def test_tables_of_metrics(api, records):
         [{**table, "parts": [{**part, "rows": [{"label": "R"}]}]}],
         [{**table, "parts": [{**part, "rows": [{"key": "a", "more": 1}]}]}],
         [{**table, "name": str(i)} for i in range(13)],
+        [{**table, "parts": [{**part, "over": ""}]}],
+        [{**table, "parts": [{**part, "rows": [{"key": "a", "ks": [0]}]}]}],
+        [{**table, "parts": [{**part, "rows": [{"key": "a", "ks": "50"}]}]}],
+        [{**table, "parts": [{**part, "rows": [{"key": "a", "leaf": 1}]}]}],
     ):
         body = {"score": {**ranks, "tables": bad}, "version": 1}
         assert (await api.client.put("scoring", json=body)).status_code == 422, bad

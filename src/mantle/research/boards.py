@@ -46,17 +46,19 @@ class Row(Shape):
     id: UUID
     label: Key
     pick: Pick = "latest"
+    ours: bool = False
 
 
 class Metric(Shape):
     key: Key
     label: Key
     goal: Literal["min", "max"] = "max"
+    group: list[Key] = Field(default_factory=list, max_length=3)
 
 
 class Spec(Shape):
     rows: list[Row] = Field(min_length=1, max_length=40)
-    metrics: list[Metric] = Field(min_length=1, max_length=20)
+    metrics: list[Metric] = Field(min_length=1, max_length=40)
     eval_set: Literal["val", "test"] = "val"
 
 

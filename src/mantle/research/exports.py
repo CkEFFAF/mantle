@@ -25,12 +25,16 @@ class _Options(_Input, extra="forbid"):
 class _Row(_Input):
     kind: Literal["baseline", "variant", "run"]
     label: str
+    ours: bool = False
+    """Shown last, in bold on grey, as papers show their own method."""
 
 
 class _Metric(_Input):
     key: str
     label: str
     goal: Literal["min", "max"] = "max"
+    group: list[str] = Field(default_factory=list, max_length=3)
+    """Headings above the column, the widest first, such as ``Predicate`` and ``Head``."""
 
 
 class _Spec(_Input):
@@ -105,6 +109,53 @@ def _latex(header: list[str], rows: list[list[str]], bases: int, unfinished: boo
     return "\n".join([*out, r"\end{table}"]) + "\n"
 
 
+def _spans(paths: list[list[str]], level: int) -> list[tuple[str, int]]:
+    """Neighbours under the same headings, down to this level, share one heading."""
+    out: list[tuple[str, int]] = []
+    last: list[str] | None = None
+    for path in paths:
+        if last is not None and path[: level + 1] == last[: level + 1]:
+            out[-1] = (out[-1][0], out[-1][1] + 1)
+        else:
+            out.append((path[level], 1))
+        last = path
+    return out
+
+
+def _paper(
+    header: list[str], paths: list[list[str]], rows: list[list[str]], ours: int, unfinished: bool
+) -> str:
+    """Headings over groups of columns, thin rules under them, our own rows on grey."""
+    depth = len(paths[0])
+    out = [
+        r"% \usepackage{booktabs,multirow} \usepackage[table]{xcolor}",
+        r"\begin{table}[t]",
+        r"\centering",
+        r"\setlength{\tabcolsep}{4pt}",
+        r"\begin{tabular}{l" + "c" * len(paths) + "}",
+        r"\toprule",
+    ]
+    for level in range(depth):
+        spans, at, rules = _spans(paths, level), 2, []
+        for text, n in spans:
+            if text:
+                rules.append(rf"\cmidrule(lr){{{at}-{at + n - 1}}}")
+            at += n
+        first = rf"\multirow{{{depth + 1}}}{{*}}{{{header[0]}}}" if level == 0 else ""
+        names = [rf"\multicolumn{{{n}}}{{c}}{{{text}}}" for text, n in spans]
+        out.extend([" & ".join([first, *names]) + r" \\", " ".join(rules)])
+    out.extend([" & ".join(["", *header[1:]]) + r" \\", r"\midrule"])
+    for i, row in enumerate(rows):
+        if i >= len(rows) - ours:
+            out.append(r"\rowcolor{gray!12}")
+            row = [rf"\textbf{{{row[0]}}}", *row[1:]]
+        out.append(" & ".join(row) + r" \\")
+    out.extend([r"\bottomrule", r"\end{tabular}"])
+    if unfinished:
+        out.append(r"\\[2pt]{\footnotesize $^\dagger$ Run incomplete; final numbers pending.}")
+    return "\n".join([*out, r"\end{table}"]) + "\n"
+
+
 def _markdown(header: list[str], rows: list[list[str]], unfinished: bool) -> str:
     out = ["| " + " | ".join(header) + " |", "|---|" + "---:|" * (len(header) - 1)]
     out.extend("| " + " | ".join(row) + " |" for row in rows)
@@ -149,8 +200,16 @@ def export_table(
         "method" if format == "csv" else "Method",
         *(_label(metric.label, format) for metric in table.metrics),
     ]
+    depth = max(len(metric.group) for metric in table.metrics)
+    # Headings stand right above their columns: a shorter path is filled from the top.
+    paths = [
+        ["" for _ in range(depth - len(m.group))] + [_label(g, format) for g in m.group]
+        for m in table.metrics
+    ]
     indices = list(range(len(table.rows)))
-    if format == "latex":
+    if depth:
+        indices.sort(key=lambda i: table.rows[i].ours)
+    elif format == "latex":
         indices.sort(key=lambda i: table.rows[i].kind != "baseline")
     rows = []
     for i in indices:
@@ -160,6 +219,13 @@ def export_table(
         rows.append(
             [name, *(_value(grid[i, j], rank, format, opts) for j, rank in enumerate(order))]
         )
+    if depth and format == "latex":
+        return _paper(header, paths, rows, sum(r.ours for r in table.rows), bool(partial))
+    if depth:
+        header[1:] = [
+            " ".join([*filter(None, path), name])
+            for path, name in zip(paths, header[1:], strict=True)
+        ]
     if format == "latex":
         return _latex(header, rows, sum(r.kind == "baseline" for r in table.rows), bool(partial))
     if format == "markdown":

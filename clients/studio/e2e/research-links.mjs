@@ -10,7 +10,7 @@ const owner = id(1), root = 'user:' + owner, parent = root + '/domain:research',
 const workspaces = ['research', 'daily', 'learning'].map(key => ({ key, title: key, scope_id: root + '/domain:' + key, hub_id: root + '/domain:' + key + '/project:hub', group_id: null, bot_ids: [], created: [] }))
 // About as large as a real project: 60 variants of six ideas with a run each, 60 metrics, and side jobs without any.
 const many = 60, runOf = n => id(n + 5000), sideRun = v => ({ variant_id: v, experiment_id: v.replace(/0(?=\d{4}$)/, '9'), end_reason: 'finished', updated_at: '2026-12-28T09:00:00Z', snapshot: {} }), ideaOf = n => 10 + n % 6
-const variant = n => ({ id: id(100 + n), idea_id: id(ideaOf(n)), parent_id: n ? id(100) : null, slug: n ? 'arm-' + n : 'control', title: '第 ' + n + ' 个 <img src=x>', status: 'done', code_refs: [], change_summary: '', result_summary: '' })
+const variant = n => ({ id: id(100 + n), idea_id: id(ideaOf(n)), parent_id: n === 7 ? id(101) : n ? id(100) : null, slug: n ? 'arm-' + n : 'control', title: '第 ' + n + ' 个 <img src=x>', status: 'done', code_refs: [], change_summary: '', result_summary: '' })
 const ideas = Array.from({ length: 6 }, (_, i) => ({ id: id(10 + i), scope_id: hub, title: '想法 ' + i, slug: 'idea-' + i, status: 'active', tags: [], origin: '', variants: Array.from({ length: many }, (_, n) => n).filter(n => ideaOf(n) === 10 + i).map(variant) }))
 ideas.push({ id: id(20), scope_id: hub, title: '后台任务', slug: 'ops', status: 'active', tags: ['运维'], origin: '', variants: Array.from({ length: 90 }, (_, n) => ({ ...variant(0), id: id(2000 + n), idea_id: id(20), slug: 'side-' + n })) })
 const keys = [...['mRecall', 'Recall'].flatMap(m => ['triplet', 'pred', 'obj'].flatMap(k => [20, 50, 100].map(n => `val/${m}_at_${n}_${k}`))),
@@ -28,7 +28,7 @@ let board = { id: id(40), scope_id: hub, name: '手工看板', version: 1, revis
 let custom = []
 let common = { score: { order: ['triplet', 'SGcls', 'Predcls', 'zero-shot', 'obj', 'pred'], mean: 2 }, version: 1 }
 const spec = { spec: { primary: main, metrics: [{ key: main, goal: 'max', tier: 'main' }, { key: 'val/SGcls_w_mean_at_50', goal: 'max', tier: 'target' }, { key: 'val/zero-shot_recall_at_50', goal: 'max', tier: 'target' }, { key: 'val/Recall_at_50_obj', goal: 'max', tier: 'guard' }] }, version: 1 }
-const PAPER = [{"name":"Object · Predicate · Triplet","parts":[{"name":"Object","rows":[{"key":"Recall@K obj","label":"R"},{"key":"mRecall@K obj","label":"mR"},{"key":"mRecallA@K obj","label":"mR"}]},{"name":"Predicate","rows":[{"key":"Recall@K pred","label":"R"},{"key":"mRecall@K pred","label":"mR"},{"key":"mRecallc@K pred","label":"mR"}]},{"name":"Triplet","rows":[{"key":"Recall@K triplet","label":"R"},{"key":"mRecall@K triplet","label":"mR"}]}]},{"name":"SGCls · PredCls","parts":[{"name":"SGCls","rows":[{"key":"SGcls w@K","label":"w R"},{"key":"SGcls w mean@K","label":"w mR"},{"key":"SGcls wo@K","label":"wo R"},{"key":"SGcls wo mean@K","label":"wo mR"}]},{"name":"PredCls","rows":[{"key":"Predcls w@K","label":"w R"},{"key":"Predcls w mean@K","label":"w mR"},{"key":"Predcls wo@K","label":"wo R"},{"key":"Predcls wo mean@K","label":"wo mR"}]}]},{"name":"Head · Body · Tail · Unseen · Seen","parts":[{"name":"Head","rows":[{"key":"3d head mean Acc@K","label":"mAcc"}]},{"name":"Body","rows":[{"key":"3d body mean Acc@K","label":"mAcc"}]},{"name":"Tail","rows":[{"key":"3d tail mean Acc@K","label":"mAcc"}]},{"name":"Unseen","rows":[{"key":"zero-shot recall@K","label":"R"}]},{"name":"Seen","rows":[{"key":"non-zero-shot recall@K","label":"R"}]},{"name":"All","rows":[{"key":"all-zero-shot recall@K","label":"R"}]}]}]
+const PAPER = [{"name":"Object · Predicate · Triplet","parts":[{"name":"Object","rows":[{"key":"Recall@K obj","label":"R","leaf":"R","ks":[50,100]},{"key":"mRecall@K obj","label":"mR","leaf":"mR","ks":[50,100]},{"key":"mRecallA@K obj","label":"mR","leaf":"mR"}]},{"name":"Predicate","rows":[{"key":"Recall@K pred","label":"R","leaf":"R","ks":[50,100]},{"key":"mRecall@K pred","label":"mR","leaf":"mR","ks":[50,100]},{"key":"mRecallc@K pred","label":"mR","leaf":"mR"}]},{"name":"Triplet","rows":[{"key":"Recall@K triplet","label":"R","leaf":"R","ks":[50,100]},{"key":"mRecall@K triplet","label":"mR","leaf":"mR","ks":[50,100]}]}]},{"name":"SGCls · PredCls","parts":[{"name":"SGCls","rows":[{"key":"SGcls w@K","label":"w R","leaf":"R","ks":[50,100]},{"key":"SGcls w mean@K","label":"w mR","leaf":"mR","ks":[50,100]},{"key":"SGcls wo@K","label":"wo R","leaf":"R"},{"key":"SGcls wo mean@K","label":"wo mR","leaf":"mR"}]},{"name":"PredCls","rows":[{"key":"Predcls w@K","label":"w R","leaf":"R","ks":[50,100]},{"key":"Predcls w mean@K","label":"w mR","leaf":"mR","ks":[50,100]},{"key":"Predcls wo@K","label":"wo R","leaf":"R"},{"key":"Predcls wo mean@K","label":"wo mR","leaf":"mR"}]}]},{"name":"Head · Body · Tail · Unseen · Seen","parts":[{"name":"Head","over":"Predicate","rows":[{"key":"3d head mean Acc@K","label":"mA","leaf":"mA","ks":[3,5]}]},{"name":"Body","over":"Predicate","rows":[{"key":"3d body mean Acc@K","label":"mA","leaf":"mA","ks":[3,5]}]},{"name":"Tail","over":"Predicate","rows":[{"key":"3d tail mean Acc@K","label":"mA","leaf":"mA","ks":[3,5]}]},{"name":"Unseen","over":"Triplet","rows":[{"key":"zero-shot recall@K","label":"A","leaf":"A","ks":[50,100]}]},{"name":"Seen","over":"Triplet","rows":[{"key":"non-zero-shot recall@K","label":"A","leaf":"A","ks":[50,100]}]},{"name":"All","over":"Triplet","rows":[{"key":"all-zero-shot recall@K","label":"A","leaf":"A"}]}]}]
 const types = { js: 'application/javascript', css: 'text/css', html: 'text/html; charset=utf-8' }, writes = []
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
 try {
@@ -54,7 +54,7 @@ try {
     if (p === '/v1/research/scoring') { if (req.method() === 'PUT') { const b = req.postDataJSON(); writes.push(['scoring', b]); common = { score: b.score, version: common.version + 1 } } return reply(common) }
     if (p === '/v1/research/record-template') return reply(spec)
     if (p === '/v1/research/metric-names') return reply(keys)
-    if (p === '/v1/research/exports/table') return reply({ text: 'table', warnings: [] })
+    if (p === '/v1/research/exports/table') { const b = req.postDataJSON(); writes.push(['export', b]); return reply({ text: b.format + ' of ' + b.spec.metrics.length, warnings: ['different_steps'], cells: b.spec.rows.flatMap((r, row) => b.spec.metrics.map((m, col) => ({ row, col, value: 60 + row, unfinished: row === b.spec.rows.length - 1 }))) }) }
     if (/\/story$/.test(p)) return reply({ variant_id: id(101), run_id: null, expect: [], probes: [], core: [], missing: [], hypothesis: '', analysis: '', decision: null })
     return reply({ '/v1/auth/session': { user_id: owner, csrf_token: 'fixture' }, '/v1/me': { username: 'fixture' }, '/v1/workspaces/bootstrap': workspaces, '/v1/notifications': { items: [] }, '/v1/daily/calendar': { events: [], marks: [] }, '/v1/duties': {}, '/v1/research/queue': { scope_id: hub, revision: 1, running: [1, 3, 5].map(n => ({ id: id(700 + n), variant_id: id(100 + n), scope_id: hub, run_id: runOf(n), state: 'running', resources: { gpus: 1, gpu_mem_gb: 8 }, epoch: 40, epochs: 100, gpu_indexes: [0], device_id: 'gpu-box', course: { way: 'flat', metric: main, best_step: 30, best_value: 44.6, after_best: 5 } })), queued: [], recent: [] },
       '/v1/scopes': { items: [{ id: hub, kind: 'project', parent_id: parent, owner_kind: 'user', owner_id: owner, status: 'active', title: '场景图' }], next_cursor: null } }[p] ?? [])
@@ -103,6 +103,12 @@ try {
   const bases = rp.locator('.rpbase button')
   assert.equal(await bases.count(), 2)
   assert.match(await bases.first().innerText(), /B-01 作者权重[\s\S]*▲\s*\+[23]\.\d+[\s\S]*重点 3 项 3 好 0 差/)
+  // One yardstick: arm 7 is as good as the control, though its parent, arm 1, is far better; that is said beside it.
+  assert.ok(Math.abs(Number(/([+-]?\d+) 分/.exec(await row(7).innerText())[1])) < 10, await row(7).innerText())
+  await row(7).locator('[data-research-variant]').click()
+  await rp.locator('.rpgain small', { hasText: /比上一版 arm-1：-\d+ 分/ }).waitFor()
+  await row(1).locator('[data-research-variant]').click()
+  await rp.locator('.rpgain.up').waitFor()
   // One choice of what to compare with, for the overview, the board, the records and the baselines.
   const before = await row(1).locator('td.num').first().innerText()
   await panel.locator('[data-lab-ref="' + id(31) + '"]').click()
@@ -294,6 +300,40 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.btab thead th.r').length === 24)
   assert.doesNotMatch(await base.locator('.btab tbody tr').first().innerText(), /—/)
   await shot('table-base')
+  // Here the yardstick is the chosen baseline, not the control: what equals the control loses to B-01.
+  await base.locator('.bcard', { hasText: 'B-01' }).getByRole('button', { name: '设为参照基线' }).click()
+  await base.locator('.btab thead', { hasText: '比 B-01' }).waitFor()
+  const against = await base.locator('.btab tbody tr').evaluateAll(all => all.map(r => [r.innerText, Number(/([+-]?\d+) 分/.exec(r.innerText)?.[1])]).filter(r => /arm-/.test(r[0])).map(r => r[1]))
+  assert.ok(against[0] > 10 && against.at(-1) < -10, JSON.stringify(against))
+  assert.deepEqual(against, [...against].sort((a, b) => b - a))
+  // The export is the table of a paper: what is shown is what is copied.
+  const sheet = base.locator('[data-paper-host]')
+  await sheet.locator('.paper4 svg').waitFor()
+  await sheet.locator('[data-paper^="table:Head"]').click()
+  await sheet.locator('.paper4 svg text', { hasText: 'Unseen' }).waitFor()
+  const texts = () => sheet.locator('.paper4 svg text').allTextContents(), lastSpec = () => writes.filter(w => w[0] === 'export').at(-1)[1].spec
+  assert.deepEqual((await texts()).slice(0, 8), ['Method', 'Predicate', 'Triplet', 'Head', 'Body', 'Tail', 'Unseen', 'Seen'])
+  assert.equal(lastSpec().metrics.length, 10)
+  assert.deepEqual(lastSpec().metrics[0].group, ['Predicate', 'Head'])
+  assert.deepEqual(lastSpec().rows.map(r => !!r.ours), [false, false, true])
+  assert.ok((await texts()).some(t => /^arm-1†$/.test(t)))
+  await shot('paper', sheet)
+  await sheet.locator('[data-paper="col:val/all-zero-shot_recall_at_50"]').click()
+  await sheet.locator('.paper4 svg text', { hasText: /^All$/ }).waitFor()
+  assert.equal(lastSpec().metrics.length, 11)
+  await sheet.locator('[data-paper-name]').last().fill('Ours')
+  await sheet.locator('[data-paper-name]').last().press('Enter')
+  await sheet.locator('.paper4 svg text', { hasText: 'Ours†' }).waitFor()
+  await sheet.locator('[data-paper^="cut:"]').first().click()
+  await page.waitForFunction(() => !document.querySelector('.paper4 svg')?.textContent.includes('作者权重'))
+  assert.equal(lastSpec().rows.length, 2)
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await sheet.locator('[data-paper=tex]').click()
+  await page.waitForFunction(async () => await navigator.clipboard.readText() === 'latex of 11')
+  await sheet.locator('[data-paper=markdown]').click()
+  await page.waitForFunction(async () => await navigator.clipboard.readText() === 'markdown of 11')
+  const [file] = await Promise.all([page.waitForEvent('download'), sheet.locator('[data-paper=png]').click()])
+  assert.match(file.suggestedFilename(), /^Head.*\.png$/)
   await page.setViewportSize({ width: 1900, height: 1000 })
   // The record is laid out in the same order.
   await page.locator('.gtab', { hasText: '看板' }).first().click()
@@ -311,6 +351,14 @@ try {
   assert.match(await qrow(1).innerText(), /mRecall@50 triplet 最佳 \d+\.\d+ · 第 \d+/)
   assert.match(await qrow(3).innerText(), /综合变差/)
   await shot('queue')
+  // In a narrow panel the name keeps its room and nothing is written downwards.
+  const qgrp = queue.locator('xpath=ancestor::*[contains(@class,"grp")][1]').first()
+  await qgrp.evaluate(e => { e.was = e.style.cssText; e.style.cssText += ';position:fixed;left:0;top:0;width:400px;height:640px;z-index:50;background:var(--bg)' })
+  await page.waitForTimeout(150)
+  const tight = await queue.locator('.qrow').first().evaluate(r => ({ name: r.querySelector('[data-variant]').getBoundingClientRect().width, over: r.scrollWidth - r.clientWidth, tall: [...r.querySelectorAll('span,b,small')].filter(e => !e.children.length && e.textContent.trim().length > 3 && e.getBoundingClientRect().height > e.getBoundingClientRect().width).map(e => e.textContent) }))
+  assert.ok(tight.name > 150 && tight.over <= 1 && !tight.tall.length, JSON.stringify(tight))
+  await shot('queue-narrow')
+  await qgrp.evaluate(e => { e.style.cssText = e.was })
 
   // Narrow: no sideways scroll of the page itself.
   await page.locator('.gtab', { hasText: '看板' }).first().click()

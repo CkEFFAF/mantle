@@ -101,3 +101,63 @@ def test_corrupt_cells_never_produce_silent_results() -> None:
             export_table(SPEC, bad, "latex", {})
     with pytest.raises(ValueError):
         export_table(SPEC, CELLS, "html", {})
+
+
+def test_headings_over_groups_of_columns_as_in_a_paper() -> None:
+    spec: JsonObject = {
+        "rows": [
+            {"kind": "run", "label": "Ours", "ours": True},
+            {"kind": "baseline", "label": "Base & Co."},
+        ],
+        "metrics": [
+            {"key": "a", "label": "mA@3", "group": ["Predicate", "Head"]},
+            {"key": "b", "label": "mA@5", "group": ["Predicate", "Head"]},
+            {"key": "c", "label": "mA@3", "group": ["Predicate", "Tail"]},
+            {"key": "d", "label": "A@50", "group": ["Triplet", "Tail"]},
+        ],
+    }
+    cells = tuple(
+        {"row": i, "col": j, "metric": k, "value": v + j, "unfinished": False, "source": "x"}
+        for i, v in enumerate((9.0, 5.0))
+        for j, k in enumerate("abcd")
+    )
+    text = export_table(spec, cells, "latex", {"sources": False, "underline_second": False})
+    assert text.splitlines()[5:] == [
+        r"\toprule",
+        r"\multirow{3}{*}{Method} & \multicolumn{3}{c}{Predicate} & \multicolumn{1}{c}{Triplet} \\",
+        r"\cmidrule(lr){2-4} \cmidrule(lr){5-5}",
+        r" & \multicolumn{2}{c}{Head} & \multicolumn{1}{c}{Tail} & \multicolumn{1}{c}{Tail} \\",
+        r"\cmidrule(lr){2-3} \cmidrule(lr){4-4} \cmidrule(lr){5-5}",
+        r" & mA@3 & mA@5 & mA@3 & A@50 \\",
+        r"\midrule",
+        r"Base \& Co. & 5.00 & 6.00 & 7.00 & 8.00 \\",
+        r"\rowcolor{gray!12}",
+        r"\textbf{Ours} & \textbf{9.00} & \textbf{10.00} & \textbf{11.00} & \textbf{12.00} \\",
+        r"\bottomrule",
+        r"\end{tabular}",
+        r"\end{table}",
+    ]
+    assert "\\toprule" not in export_table(spec, cells, "csv", {})
+    head = export_table(spec, cells, "csv", {}).splitlines()[0]
+    assert (
+        head
+        == "method,Predicate Head mA@3,Predicate Head mA@5,Predicate Tail mA@3,Triplet Tail A@50"
+    )
+    assert export_table(spec, cells, "markdown", {}).splitlines()[-1].startswith("| Ours |")
+
+
+def test_headings_are_data_too() -> None:
+    spec: JsonObject = {
+        "rows": [{"kind": "run", "label": "x"}],
+        "metrics": [
+            {"key": "a", "label": "l", "group": [r"\input{secret}"]},
+            {"key": "b", "label": "l"},
+        ],
+    }
+    cells = tuple(
+        {"row": 0, "col": j, "metric": k, "value": 1.0, "unfinished": True, "source": "x"}
+        for j, k in enumerate("ab")
+    )
+    text = export_table(spec, cells, "latex", {})
+    assert r"\input" not in text
+    assert r"\cmidrule(lr){2-2}" in text and "{3-3}" not in text
