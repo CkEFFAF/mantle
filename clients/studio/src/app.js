@@ -2322,6 +2322,8 @@ function hullsSvg(D,ids){const G=g2(),P=G.pos;const groups={};ids.forEach(id=>{c
     return `<g class="hull" data-g="${g}"><polygon points="${h.map(p=>p.join(',')).join(' ')}" style="fill:${col};stroke:${col}"/><text x="${top[0]}" y="${top[1]-34}" text-anchor="middle" class="hl2">${g==='_known'?'你已经懂的':esc(COURSES[g].title)}</text></g>`}).join('')}
 const TYI=t=>LT.indexOf(t);
 function g2html(){const D=gdata(),{ids,E}=gvisible(D);g2seed(D,ids);const G=g2(),P=G.pos,k=km(),x=kx();
+  // The new nodes can receive input before the first animation frame after a review refresh.
+  g2paint.D=D;g2paint.E=E;g2paint.ids=ids;
   if(matchMedia('(prefers-reduced-motion: reduce)').matches&&G.alpha>0.05){for(let i=0;i<260;i++)g2step(D,ids,E);G.alpha=0}
   if(!G.view)G.view={x:0,y:0,k:1,fit:true};
   const q=(x.q||'').trim().toLowerCase();const path=G.path||[];const onPath=(a,b)=>{for(let i=0;i<path.length-1;i++)if((path[i]===a&&path[i+1]===b)||(path[i]===b&&path[i+1]===a))return true;return false};

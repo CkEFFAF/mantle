@@ -112,9 +112,22 @@ try {
     if (await tab.getAttribute('aria-selected')!=='true') await tab.click()
     await page.locator('[data-live-due="'+space+'"]').waitFor()
   }
+  // Exercise a node as soon as it is attached, before requestAnimationFrame updates the layout.
+  await page.addInitScript(()=>{
+    const first=new MutationObserver(()=>{
+      const node=document.querySelector('#kg2 .gn[data-id="alpha2"]')
+      if (!node) return
+      first.disconnect()
+      node.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))
+      window.firstGraphMenu=!!document.querySelector('.g2ctx [data-do="review"]')
+      document.querySelector('.g2ctx')?.remove()
+    })
+    first.observe(document,{childList:true,subtree:true})
+  })
   await page.goto('https://mantle.invalid/#learning/kmap')
   await page.locator('.kmodes [data-m=review]').click()
   await grade(3).waitFor()
+  assert.equal(await page.evaluate(()=>window.firstGraphMenu),true)
   assert.equal(await button('pick').count(),2)
   assert.match(await panel.innerText(),/到期[\s\S]*新卡/)
   assert.match(await panel.innerText(),/记得率 62%/)
