@@ -387,3 +387,16 @@ async def test_bot_read_cannot_advance_a_document_in_another_project() -> None:
     with pytest.raises(ResearchNotFound):
         await lab.rules.mark_read(ME, bot, doc.id)
     assert await lab.rule_store.reads(ME, bot) == []
+
+
+async def test_a_baseline_holds_a_full_evaluation() -> None:
+    lab = Lab()
+    full = {f"metric@{i}": float(i) for i in range(200)}
+    saved = await lab.findings.register_baseline(
+        ME, SCOPE, "full", "reported", metrics=full, citation="Table 1"
+    )
+    assert saved.metrics == full
+    with pytest.raises(InvalidFinding):
+        await lab.findings.register_baseline(
+            ME, SCOPE, "more", "reported", metrics={**full, "one more": 1.0}, citation="Table 1"
+        )

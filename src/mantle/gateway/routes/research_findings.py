@@ -23,6 +23,7 @@ from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_findings import PostgresFindingStore
 from mantle.substrate.research_findings_protocol import (
+    MAX_METRICS,
     Baseline,
     BaselineSource,
     CheckpointRule,
@@ -155,7 +156,7 @@ class BaselineBody(_Body):
     eval_set: Literal["val", "test"] = "val"
     checkpoint_rule: CheckpointRule = "final"
     step: int | None = Field(default=None, ge=0)
-    metrics: dict[str, float] = Field(default_factory=dict, max_length=50)
+    metrics: dict[str, float] = Field(default_factory=dict, max_length=MAX_METRICS)
     """Reported numbers, or for reproduced the metric names to read."""
     citation: str = Field(default="", max_length=500)
     run_id: UUID | None = None
@@ -167,7 +168,7 @@ class BaselinePatch(_Body):
     method: str | None = Field(default=None, min_length=1, max_length=120)
     split: str | None = Field(default=None, max_length=120)
     citation: str | None = Field(default=None, max_length=500)
-    metrics: dict[str, float] | None = Field(default=None, max_length=50)
+    metrics: dict[str, float] | None = Field(default=None, max_length=MAX_METRICS)
     """Only for reported baselines."""
 
 
@@ -200,7 +201,7 @@ class DecisionBody(_Body):
 
 
 class ResultBody(_Body):
-    metrics: dict[str, float] = Field(min_length=1, max_length=50)
+    metrics: dict[str, float] = Field(min_length=1, max_length=MAX_METRICS)
     split_hash: str = Field(default="", max_length=100)
 
 

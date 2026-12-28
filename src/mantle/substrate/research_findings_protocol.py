@@ -20,6 +20,9 @@ type BaselineSource = Literal["reported", "reproduced"]
 type CheckpointRule = Literal["final", "best_val", "last", "step"]
 type EvalState = Literal["requested", "approved", "rejected", "done"]
 
+MAX_METRICS = 200
+"""Of one baseline or test evaluation: a full evaluation logs more than fifty."""
+
 
 class FindingNotFound(LookupError):
     pass
@@ -133,7 +136,7 @@ def check_baseline(b: Baseline) -> None:
             raise InvalidFinding("run_id")
     if b.checkpoint_rule == "step" and b.step is None:
         raise InvalidFinding("step")
-    if len(b.metrics) > 50 or any(
+    if len(b.metrics) > MAX_METRICS or any(
         not isinstance(v, int | float) or isinstance(v, bool) for v in b.metrics.values()
     ):
         raise InvalidFinding("metrics")

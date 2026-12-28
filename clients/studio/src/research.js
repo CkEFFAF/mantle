@@ -337,7 +337,7 @@ PANEL_EXTRA.kb = liveLibraryPanel;
 PANEL_EXTRA.draft = liveDraftPanel;
 PANEL_EXTRA.exp = liveBoardPanel;
 PANEL_EXTRA.base = liveBaselinePanel;
-Object.assign(baselineLinks,{level:k => boardView?.lab.level(k) ?? 1,placed:() => boardView?.lab.placed() || [],heads:() => boardView?.lab.heads() || [],value:(run,k) => boardView?.lab.value(run,k),current:() => researchCurrent?.variant,
+Object.assign(baselineLinks,{level:k => boardView?.lab.level(k) ?? 1,placed:() => boardView?.lab.placed() || [],heads:() => boardView?.lab.heads() || [],chosen:() => !!boardView?.lab.chosen(),value:(run,k) => boardView?.lab.value(run,k),current:() => researchCurrent?.variant,
   load:() => { if (!boardView && researchCurrent) void boardViews().then(liveBaselinePaint,() => {}) },paint:() => boardView?.lab.paint()});
 PANEL_EXTRA.queue = liveQueuePanel;
 // The queue shows the same score as the records; a run that started since is read first.
