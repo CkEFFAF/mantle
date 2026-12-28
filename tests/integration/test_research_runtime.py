@@ -59,6 +59,9 @@ CREATE = "research.idea.create"
 ARGS: JsonObject = {"slug": "new-idea", "title": "private proposal"}
 PROJECT_IDEAS = [uid(880), uid(881), uid(893)]
 
+WHY = "【设计】门控\n【优点】没有，单种子\n【缺点】没有，单种子\n【梯度与模块】没有量\n【还不知道】种子\n【下一步】"
+"""The parts an analysis has to have (0025 §5.1)."""
+
 
 @dataclass
 class Project:
@@ -517,7 +520,7 @@ async def test_records_count_at_once_at_the_high_level_only(project: Project) ->
     def said(text: str, version: int = 1, **more: object) -> JsonObject:
         return {
             "variant_id": str(uid(882)), "version": version, "result_summary": text,
-            "analysis": text, **more,
+            "analysis": WHY + text, **more,
         }  # type: ignore[dict-item]  # fmt: skip
 
     try:
@@ -528,7 +531,7 @@ async def test_records_count_at_once_at_the_high_level_only(project: Project) ->
         assert done.ok and "Written" in done.content
         assert (await archive.get_variant(ALICE, uid(882))).result_summary == "直接写入"
         record = await records.get(ALICE, NESTED, "variant", uid(882))
-        assert record and record.notes["analysis"] == "直接写入"
+        assert record and record.notes["analysis"] == WHY + "直接写入"
         [auto] = await candidates.candidates(ALICE, NESTED, "accepted")
         assert auto.auto and auto.bot_id == BOT
         # What follows stays with the owner, and so does what no longer fits.
