@@ -162,21 +162,83 @@ def test_worker_gives_a_run_its_machine_settings(
     assert (env["HP"], env["CUDA_VISIBLE_DEVICES"]) == ("item", "1")  # the item's own values win
 
 
-def test_run_replaces_itself_in_a_clean_folder(
-    home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.fixture
+def device_python(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """What a queue worker gives a command: MANTLE_PYTHON, with the client's ``mantle`` beside it."""
+    tools = home / "bin"
+    tools.mkdir()
+    sdk_folder = Path(_machine.__file__).parents[1]
+    (tools / "mantle").write_text(
+        f'#!/bin/sh\nshift 2\nPYTHONPATH={sdk_folder} exec {sys.executable} -m mantle_sdk "$@"\n'
+    )
+    (tools / "mantle").chmod(0o755)
+    monkeypatch.setenv("MANTLE_PYTHON", str(tools / "python"))
+    monkeypatch.setenv("MANTLE_QUEUE_ITEM", "0190ffff-0000")
+    return tools
+
+
+def test_submit_runs_a_pushed_commit_with_the_settings_of_the_device(
+    home: Path,
+    repo: Path,
+    device_python: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    send = Mock(side_effect=lambda method, path, body: (200, {"variant_id": "v", "id": "i"}))
+    monkeypatch.setattr(_cli, "connect", lambda scope: sdk.connect(scope="lab", transport=send))
+    monkeypatch.chdir(repo)
+    code = "import os,sys,time; print(os.getpid(), os.getcwd(), sys.argv[1:], flush=True)"
+    code += "; print(os.environ['DATA_DIR'], flush=True); time.sleep(60)"
+    train = ["python", "-c", code, "a b", "$HOME"]
+    submit = ["queue", "submit", "idea/v", "--repo", "demo", "--workdir", "sub", "--cmd"]
+    assert _cli.main([*submit, _worker.shlex.join(train)]) == 0
+    body = send.call_args.args[2]
+    assert body["code"] == {"repo": "demo", "commit": _git(repo, "rev-parse", "HEAD")}
+    command = _worker.shlex.split(body["command"])
+
+    refused = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert refused.returncode == 1 and "DATA_DIR" in refused.stderr
+
+    _machine.save("demo", {"DATA_DIR": str(home / "it's here")}, [str(Path(sys.executable).parent)])
+    (home / "it's here").mkdir()
+    child = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+    assert child.stdout is not None
+    where = repo / ".mantle" / "runs" / "0190ffff-0000" / "sub"
+    # The training has the place of the command itself, so the queue's stop reaches it.
+    assert child.stdout.readline().strip() == f"{child.pid} {where} ['a b', '$HOME']"
+    assert child.stdout.readline().strip() == str(home / "it's here")
+    child.terminate()
+    assert child.wait(10) == -15
+
+    _git(repo, "config", "user.email", "t@example.invalid")
+    _git(repo, "config", "user.name", "t")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "not pushed")
+    sent = send.call_count
+    assert _cli.main([*submit, "python x.py"]) == 1
+    assert "git push" in capsys.readouterr().err and send.call_count == sent
+
+
+def test_other_repositories_are_submitted_as_before(
+    home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(home)
-    monkeypatch.setenv("MANTLE_QUEUE_ITEM", "0190ffff-0000")
-    start = Mock(side_effect=FileNotFoundError)
-    monkeypatch.setattr(os, "execvpe", start)
-    commit = _git(repo, "rev-parse", "HEAD")
-    run = ["machine", "run", "demo", "--workdir", "sub", "--commit"]
-    assert _cli.main([*run, commit, "--", "python", "--lr", "1"]) == 1
-    assert "DATA_DIR" in capsys.readouterr().err and not start.called
-    _machine.save("demo", {"DATA_DIR": str(home)})
-    assert _cli.main([*run, commit, "--", "python", "--lr", "1"]) == 1
-    name, argv, env = start.call_args.args
-    assert (name, argv) == ("python", ["python", "--lr", "1"])
-    assert env["DATA_DIR"] == str(home) and env["MANTLE_QUEUE_ITEM"] == "0190ffff-0000"
-    assert Path.cwd() == repo / ".mantle" / "runs" / "0190ffff-0000" / "sub"
-    assert _cli.main([*run, "main", "--", "python"]) == 1
+    assert _cli._managed("python x.py", "other", "a" * 40, ".") == "python x.py"
+
+
+def test_settings_keep_the_experiment_sdk_and_write_out_no_token(
+    home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MANTLE_TOKEN", "secret-token")
+    monkeypatch.setenv("PYTHONPATH", "/sdk")
+    _machine.save("demo", {"DATA_DIR": str(home), "PYTHONPATH": "/own"})
+    text = _machine.script("demo", _git(repo, "rev-parse", "HEAD"), ".", ["python"])
+    assert "export PYTHONPATH=/own:/sdk\n" in text and "secret-token" not in text
+
+
+def test_a_working_copy_is_apart_from_the_one_for_runs(home: Path, repo: Path) -> None:
+    (home / "full").mkdir()
+    (home / "full" / "x").touch()
+    with pytest.raises(_machine.MachineError, match="不是空的"):
+        _machine.work_copy("demo", str(home / "full"))
+    with pytest.raises(_machine.MachineError, match="代码中心"):
+        _machine.work_copy("demo", str(home / "new"))

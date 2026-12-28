@@ -106,7 +106,10 @@ def run_env(repo: str, base: Mapping[str, str] | None = None) -> dict[str, str]:
         if not isinstance(own, dict) or not isinstance(first, list):
             raise MachineError("本机设置 machine.json 的格式不对")
         for name, text in own.items():
-            env[_variable(name)] = os.path.expanduser(str(text))
+            text = os.path.expanduser(str(text))
+            if name == "PYTHONPATH" and env.get(name):  # the experiment SDK is on it as well
+                text = os.pathsep.join([text, env[name]])
+            env[_variable(name)] = text
         if first:
             head = [os.path.expanduser(str(p)) for p in first]
             env["PATH"] = os.pathsep.join([*head, env.get("PATH", os.defpath)])
@@ -150,8 +153,15 @@ def clone(repo: str) -> Path:
     data = os.environ.get("XDG_DATA_HOME")
     base = Path(data) if data else Path.home() / ".local" / "share"
     target = base / "mantle-code" / _repo(repo)
-    if (target / ".git").exists():
-        return target
+    if not (target / ".git").exists():
+        _clone(repo, target)
+    return target
+
+
+def _clone(repo: str, target: Path) -> None:
+    _repo(repo)
+    if target.exists() and any(target.iterdir()):
+        raise MachineError("目标目录不是空的")
     try:
         ssh = (folder() / "ssh_command").read_text(encoding="utf-8").strip()
     except OSError:
@@ -170,7 +180,6 @@ def clone(repo: str) -> Path:
         raise MachineError(f"从代码中心取 {repo} 没有成功") from None
     if done.returncode != 0:
         raise MachineError(f"从代码中心取 {repo} 没有成功（没有这个仓库、没有权限或连不上）")
-    return target
 
 
 def check(repo: str, root: Path) -> int:
@@ -208,25 +217,54 @@ def look(repo: str, path: str | None = None, rev: str = "origin/HEAD") -> tuple[
         _git(source, "worktree", "remove", "--force", str(source / ".mantle" / "runs" / spot))
 
 
-def start(repo: str, commit: str, workdir: str, command: list[str]) -> None:
-    """Become ``command`` in a clean folder of ``commit``, with this device's settings.
+def script(repo: str, commit: str, workdir: str, command: list[str]) -> str:
+    """Shell lines that become ``command`` in a clean folder of ``commit``, with these settings.
 
-    For queue items whose worker is older than these settings: the process keeps its place, card
-    and run, because this one is replaced rather than left waiting.
+    The caller evaluates them, so the command takes the caller's place: a stop from the queue
+    reaches the training itself. Only this device's own settings are written out.
     """
     from ._worker import CheckoutError, checkout
 
     if not re.fullmatch(r"[0-9a-f]{40}", commit) or not command:
         raise MachineError("要写完整的 40 位提交号和一条命令")
     spot = os.environ.get("MANTLE_QUEUE_ITEM") or f"run{os.getpid() % 100000:05d}"
+    source = os.environ.get("MANTLE_CODE_PATH") or str(clone(repo))
     try:
-        source = str(clone(repo))
         env = ready_env(repo, checkout(source, commit, spot, "."))
         place = checkout(source, commit, spot, workdir)
     except CheckoutError as error:
         raise MachineError(str(error)) from None
-    try:
-        os.chdir(place)
-        os.execvpe(command[0], command, env)  # noqa: S606
-    except OSError:
-        raise MachineError(f"命令启动不了：{command[0][:80]}") from None
+    own = [(k, v) for k, v in env.items() if os.environ.get(k) != v]
+    lines = [f"export {name}={shlex.quote(text)}" for name, text in own]
+    return "\n".join([f"cd {shlex.quote(str(place))}", *lines, f"exec {shlex.join(command)}"])
+
+
+# Works under any queue worker, also one that was started before these settings existed.
+_START = 's=$("${MANTLE_PYTHON%/*}/mantle" device sdk machine script "$@") || exit 1; eval "$s"'
+
+
+def queued(repo: str, commit: str, workdir: str, command: str) -> str:
+    """The queue command that runs ``command`` at ``commit`` with the settings of its device."""
+    parts = shlex.split(command)
+    if not parts:
+        raise MachineError("要写一条命令")
+    head = ["bash", "-c", _START, repo, repo, "--commit", commit, "--workdir", workdir, "--"]
+    return shlex.join([*head, *parts])
+
+
+def managed(commit: str) -> bool:
+    """Whether the repository here says what it needs. Its commit must be where others get it."""
+    from ._worker import _git
+
+    here = Path.cwd()
+    if _git(here, "cat-file", "-e", f"{commit}:mantle.json").returncode != 0:
+        return False
+    if not _git(here, "branch", "-r", "--contains", commit).stdout.strip():
+        raise MachineError("这个提交还没有推送，GPU 设备拿不到；先 git push 再提交")
+    return True
+
+
+def work_copy(repo: str, target: str) -> str:
+    """A working copy to develop in. The clone for runs stays untouched."""
+    _clone(repo, Path(os.path.expanduser(target)))
+    return os.path.abspath(os.path.expanduser(target))

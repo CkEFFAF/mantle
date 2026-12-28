@@ -32,6 +32,7 @@ docker compose up --build --wait         # 需要 .env 与 uv run mantle-admin i
 - 不得删除、跳过、标记 xfail 或放宽已有测试与检查来让 CI 通过。
 - 合并后更新 `docs/roadmap.md` 中该项状态。
 - 在别的设备上读日志、跑离线分析、传文件，用 `mantle device sdk job`（`job run "做什么" --device 名称 [--ram GB] -- 命令`、`job put`、`job get`），看训练曲线用 `mantle device sdk run metrics 想法/变体 --key 'val/*'`，都要先设 `MANTLE_SCOPE`。标题写清在做什么。不要把这类脚本当实验用 `queue submit` 提交，不要为读实验数据直连线上数据库，不要在输出里打印密钥。
+- 开发实验（不是开发 Mantle 本身）时，实验代码只在代码中心的仓库里改：`mantle device sdk machine clone 仓库 目录` 取工作副本，开分支、提交、推送，再用 `mantle device sdk queue submit 想法/变体 --repo 仓库 --commit HEAD --workdir . --cmd "python …"` 提交，哪台 GPU 设备有空就在哪台跑。不拷整棵代码树，不在 GPU 设备上直接改代码，不把机器路径写进代码或启动脚本。见 m32 §4.18.1。
 - 提交信息：`<type>(<area>): <summary>`，type 为 `feat`、`fix`、`refactor`、`test`、`docs`、`ci`、`chore`。
 
 ## 3. 代码结构（必须遵守）

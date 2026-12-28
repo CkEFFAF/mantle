@@ -81,6 +81,10 @@ Experiment SDK of Mantle. Every group prints its commands with --help.
   import FILE --run ID       metrics from a file: JSON lines, JSON list, CSV, trainer_state.json
          --step epoch        the field that counts
          "parts/METRIC": {"parts": {"chair": [81.2, 340]}, "total": 12}   what a mean is made of
+  machine clone REPO DIR     a working copy of experiment code. Develop on a branch, commit, push;
+         then queue submit IDEA/VARIANT --repo REPO --commit HEAD --workdir . --cmd "python ..."
+         runs exactly that commit on whichever GPU device has room, with the folders and the
+         Python of that device. No copied trees, no paths of a machine in the code
   job run "what it does" --device NAME [--script FILE] -- CMD
          read a log or run an analysis on another device; prints the output. Use this, not the
          experiment queue, for anything that is no experiment. --ram GB when it needs over 2

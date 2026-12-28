@@ -2,7 +2,7 @@
 
     job run|put|get|read|list|stop|devices   (a script or command on another device, output comes back)
     queue submit|room|edit|list|eta|cancel|order|settings|signals|worker
-    machine show|set|unset|check|join|run   (what differs on this device: folders, Python, variables)
+    machine show|set|unset|check|join|clone   (what differs on this device: folders, Python, variables)
     test-eval request|status|record
     idea list|show|create      variant show|derive|resolve
     finding list|add|status    claim list|add|check
@@ -325,7 +325,10 @@ def _machine_parser(parser: argparse.ArgumentParser) -> None:
         c.add_argument("--commit", default="origin/HEAD")
         if name == "join":
             c.add_argument("--device", required=True)
-    n = m.add_parser("run", help="run a command of one commit with this device's settings")
+    k = m.add_parser("clone", help="a working copy of a repository of the code hub")
+    k.add_argument("repo")
+    k.add_argument("folder")
+    n = m.add_parser("script", help="used by queue submit --repo: what the device then runs")
     n.add_argument("repo")
     n.add_argument("--commit", required=True, help="40-hex commit, the same on every device")
     n.add_argument("--workdir", default=".", help="folder inside the repository")
@@ -345,8 +348,11 @@ def _machine(args: argparse.Namespace) -> Any:
             return machine.save(args.repo, {name: text for name, _, text in pairs}, args.path)
         if args.action == "unset":
             return machine.save(args.repo, dict.fromkeys(args.env))
-        if args.action == "run":
-            machine.start(args.repo, args.commit, args.workdir, args.command)
+        if args.action == "clone":
+            return {"repo": args.repo, "folder": machine.work_copy(args.repo, args.folder)}
+        if args.action == "script":
+            print(machine.script(args.repo, args.commit, args.workdir, args.command))
+            return 0
         root, commit, code = machine.look(args.repo, args.at, args.commit)
     except machine.MachineError as error:
         raise MantleError(str(error)) from None
@@ -832,6 +838,16 @@ def _commit(rev: str) -> str:
     return out
 
 
+def _managed(cmd: str, repo: str, commit: str, workdir: str) -> str:
+    """A repository with a mantle.json runs with the settings of the device it lands on."""
+    from . import _machine as machine
+
+    try:
+        return machine.queued(repo, commit, workdir, cmd) if machine.managed(commit) else cmd
+    except machine.MachineError as error:
+        raise MantleError(str(error)) from None
+
+
 def _pair(raw: str) -> tuple[str, str]:
     name, sep, path = raw.partition("=")
     if not sep or not name or not path:
@@ -1013,16 +1029,17 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
         return client.export_table(_json_file(args.spec), format=args.format, options=options)
     if g == "queue":
         if a == "submit":
+            code = (args.repo, _commit(args.commit)) if args.repo else None
             return client.queue_submit(
                 args.variant,
-                args.cmd,
+                _managed(args.cmd, *code, args.workdir) if code else args.cmd,
                 args.workdir,
                 **_given(args),
                 env={
                     **_environment(args.env),
                     **({"MANTLE_LOOK_AT": args.look_at} if args.look_at else {}),
                 },
-                code=(args.repo, _commit(args.commit)) if args.repo else None,
+                code=code,
                 workdirs=dict(_folder(pair) for pair in args.also),
                 only=args.only,
             )
