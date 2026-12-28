@@ -33,6 +33,7 @@ from mantle.substrate.research_automation_protocol import (
     WRITES_COUNT,
     AutomationStore,
 )
+from mantle.substrate.research_protocol import ANALYSIS_RULE, EVIDENCE_FIRST
 from mantle.substrate.run_limits_protocol import RunLimitStore
 from mantle.substrate.tasks_protocol import (
     CONTINUES,
@@ -75,15 +76,15 @@ GRACE_S = 60
 """How long a script that uses the SDK may take to save its state when it is stopped."""
 ANALYSE = (
     "这次停下来是为了分析。先用 research.read run:运行号 读曲线和事件，和父变体、基线比同一轮和各自最好的一轮；"
-    "判断是过拟合、没收敛还是方向不对，说明依据是哪几个指标、哪几轮。把结论写进这个变体的结果"
+    "判断是过拟合、没收敛还是方向不对，说明依据是哪几个指标、哪几轮。把结论写进这个变体"
     "（research.variant.update 的 result_summary、analysis 和 decision），再给用户两三句结论和下一步建议，值得留下的发现也在这里提。"
-    "新的训练等用户同意再开。"
+    "新的训练等用户同意再开。\n" + EVIDENCE_FIRST + "\n" + ANALYSIS_RULE
 )
 """What a bot does with a run that was stopped to be looked at (0024 §3)."""
 COMPARE = (
-    "其中有实验：用 research.read 读它的变体，逐条对照开跑前写的预期，看专项检测说明创新是否真的起作用，"
-    "再用 research.variant.update 写 analysis（符合、不符、看不出各是什么原因，哪些类涨跌，反面证据）"
-    "和 decision。「还缺」里列出的一并补上，补不了的说明原因。"
+    "其中有实验：用 research.read 读它的变体。预期是否符合由服务器判定，不用重复；你要弄清的是为什么。"
+    "用 research.variant.update 写 result_summary（结论）、analysis 和 decision。"
+    "「还缺」里列出的一并补上，补不了的说明原因。\n" + EVIDENCE_FIRST + "\n" + ANALYSIS_RULE
 )
 """What is owed after an experiment has run (0025 §5)."""
 LOOK = (

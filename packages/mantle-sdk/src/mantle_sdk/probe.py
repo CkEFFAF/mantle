@@ -1,10 +1,11 @@
 """Probes: does the idea itself work, apart from whether the score went up (0025 §4).
 
-Four questions that can be asked of any idea. None of them knows a dataset, a model or a class:
+Five questions that can be asked of any idea. None of them knows a dataset, a model or a class:
 
 ``groups``      Is it better where it should help? One score per sample, and the group of each.
 ``ablate``      Does the model use the new input? The same weights, evaluated with it disturbed.
 ``confusions``  Does it still mix up the things it was meant to tell apart?
+``gradients``   Which loss moves which module, and do they pull against each other?
 ``measure``     Anything else, as numbers under the name of the probe.
 
 Every number is logged as ``probe/NAME/...``, so it can be expected, compared and drawn like any
@@ -15,6 +16,7 @@ are. Where nothing is recorded, a probe computes nothing.
 from __future__ import annotations
 
 import logging
+import math
 import random
 import re
 import statistics
@@ -245,6 +247,76 @@ def confusions(
           ["one", "other", "mixed up", "one as other", "other as one", "n"], rows[:200],
           step, note)  # fmt: skip
     return found
+
+
+def gradients(
+    name: str,
+    losses: Mapping[str, Any],
+    modules: Mapping[str, Any],
+    *,
+    step: "int | None" = None,
+    note: str = "",
+) -> Dict[Tuple[str, str], float]:
+    """How much of the gradient in each module comes from each loss, and which other loss it runs
+    against. Give the weighted terms of the loss, as they are added up, before ``backward``; one
+    batch now and then is enough::
+
+        if it == 0 and epoch % 10 == 0:
+            mantle.probe.gradients(
+                "main", {"obj": 0.1 * l_obj, "rel": l_rel}, {"encoder": net.enc, "gnn": net.gnn}
+            )
+
+    The gradients the training uses are not touched. The copies of one module are held at a time.
+    Returns the share for each (module, loss).
+    """
+    run = _run(name)
+    if run is None:
+        return {}
+    from torch.autograd import grad  # type: ignore[import-not-found,unused-ignore]
+
+    live = {k: v for k, v in losses.items() if getattr(v, "requires_grad", False)}
+    found: Dict[Tuple[str, str], float] = {}
+    rows: List[List[Any]] = []
+    for part, module in modules.items():
+        weights = module.parameters() if hasattr(module, "parameters") else module
+        weights = [w for w in weights if w.requires_grad]
+        if not weights:
+            continue
+        pulls: Dict[str, List[Any]] = {}
+        for loss, value in live.items():
+            got = grad(value, weights, retain_graph=True, allow_unused=True)
+            if any(g is not None for g in got):
+                pulls[loss] = list(got)
+        size = {k: math.sqrt(max(_dot(g, g), 0.0)) for k, g in pulls.items()}
+        whole = sum(size.values())
+        for loss, pull in pulls.items():
+            cosines = [
+                (_dot(pull, other) / (size[loss] * size[k]), k)
+                for k, other in pulls.items()
+                if k != loss and size[k] and size[loss]
+            ]
+            low, against = min(cosines) if cosines else (None, None)
+            if whole and math.isfinite(whole):
+                found[part, loss] = size[loss] / whole
+            rows.append(
+                [
+                    str(part)[:120],
+                    str(loss)[:120],
+                    found.get((part, loss)),
+                    size[loss],
+                    against,
+                    low,
+                ]
+            )
+    keys = _keys("%s-%s" % pair for pair in found)
+    _keep(run, name, "gradients", {keys["%s-%s" % p]: v for p, v in found.items()},
+          ["module", "loss", "pull", "norm", "against", "cosine"], rows[:200], step, note)  # fmt: skip
+    return found
+
+
+def _dot(one: Sequence[Any], other: Sequence[Any]) -> float:
+    """The inner product of two gradients, given one tensor per weight and None for unused ones."""
+    return sum(float((a * b).sum()) for a, b in zip(one, other) if a is not None and b is not None)
 
 
 def measure(

@@ -54,6 +54,8 @@ trained model, at the end or every few epochs. The record shows both next to wha
         logged as probe/contact/shuffle/METRIC: near 0 means the gain comes from elsewhere
         (how=("shuffle", "zero", "mean"), lower=("err",) where less is better)
     mantle.probe.confusions("orient", truth, guess, [("left", "right")])   mixed up less often?
+    mantle.probe.gradients("main", {"obj": l1, "rel": l2}, {"encoder": net.enc})   before backward:
+        which loss moves which module, and which other loss it runs against
     mantle.probe.measure("orient", {"agreement": x})       any other numbers
 They know no dataset and no model: groups, inputs and pairs are chosen by the idea.
 

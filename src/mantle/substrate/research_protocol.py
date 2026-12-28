@@ -92,11 +92,68 @@ BRIEF = {
     "origin": 600,
     "conclusion": 1000,
     "change_summary": 400,
-    "result_summary": 800,
-    "analysis": 1500,
+    "result_summary": 200,
+    "analysis": 3000,
 }
 """How long a bot or a token may write these. What a finding, document or paper already says is
 cited with ``[[F-01]]`` and not copied (0023 §2). The owner's own texts have the wider limits."""
+
+ANALYSIS_PARTS = ("设计", "优点", "缺点", "梯度与模块", "还不知道", "下一步")
+"""The parts of a written analysis, each under its own 【heading】 (0025 §5.1)."""
+SOURCED_PARTS = ("优点", "缺点")
+"""Where every point says what it comes from and how sure that is."""
+SUMMARY_NUMBERS = 4
+"""How many measured numbers a conclusion may quote. The page shows them all beside it."""
+ANALYSIS_RULE = (
+    "result_summary 就是页面上的「结论」：一两句人话，说这个设计成不成立、为什么、要付什么代价，200 字以内，"
+    f"最多引用 {SUMMARY_NUMBERS} 个数。指标页面上都有，不要抄；导入、看门狗、退出码等操作过程不写进记录。\n"
+    "analysis 说明为什么，同样不复述指标，只引用用来说理的那一两个。按六段写，标题单独一行：\n"
+    "【设计】要解决什么问题，改了哪个模块，凭什么机制会有用；和父变体、和已有方法差在哪。\n"
+    "【优点】【缺点】每条一行，写成「- 现象。来源（把握）：哪个模块、哪类样本、什么机制造成的。依据：哪项检测或对照。」"
+    "把握只有三种：已验证（单独改动、消融或打乱后确实变了）、有迹象（量到了相符的现象）、推测（没有量过）。"
+    "缺点的来源要分清是设计本身的代价、和别的损失冲突、过拟合、数据不够，还是实现问题。"
+    "没有就写「没有」和理由。一个种子的涨跌不算已验证。\n"
+    "【梯度与模块】每条一行：各损失在关键模块里的梯度占比和方向冲突，训练和验证的梯度方向是否一致，"
+    "特征逐级（编码、融合、图网络、分类头）变好还是变差，新模块有没有被用上；说明这意味着什么。\n"
+    "【还不知道】哪些原因没有验证，缺哪项检测。\n"
+    "【下一步】针对上面某个来源的改法，和能推翻它的检验。"
+)
+"""What a bot is told wherever it is asked for an analysis (0025 §5.1)."""
+EVIDENCE_FIRST = (
+    "写之前先拿证据：看专项检测（分组、打乱、梯度）和逐类结果；没有登记的，用留下的检查点离线量一次"
+    "（device.run，not_experiment=true，不占训练的卡），量不了的写进【还不知道】，不要编原因。"
+)
+
+_PART = re.compile(r"^[ \t]*【([^】\n]{1,20})】", re.MULTILINE)
+_SOURCE = re.compile(r"来源（(?:已验证|有迹象|推测)）：")
+_MEASURED = re.compile(r"\d+\.\d+")
+
+
+def analysis_parts(text: str) -> dict[str, str]:
+    """What stands under each heading. A text without headings has no parts."""
+    found = list(_PART.finditer(text))
+    ends = [m.start() for m in found[1:]] + [len(text)] * bool(found)
+    return {m[1].strip(): text[m.end() : end].strip() for m, end in zip(found, ends, strict=True)}
+
+
+def analysis_gaps(text: str) -> list[str]:
+    """What a written analysis still lacks, in words its writer can act on."""
+    parts = analysis_parts(text)
+    gaps = [f"【{name}】" for name in ANALYSIS_PARTS if not parts.get(name)]
+    for name in SOURCED_PARTS:
+        said = parts.get(name, "")
+        if not said or said.startswith("没有"):
+            continue
+        points = [line for line in said.splitlines() if line.strip().startswith("- ")]
+        if not points or any(_SOURCE.search(line) is None for line in points):
+            gaps.append(f"【{name}】每条的「来源（已验证、有迹象或推测）：」")
+    return gaps
+
+
+def summary_gaps(text: str) -> list[str]:
+    """A conclusion is a judgement, not a list of metrics."""
+    many = len(_MEASURED.findall(text))
+    return [f"结论引用了 {many} 个数，最多 {SUMMARY_NUMBERS} 个"] if many > SUMMARY_NUMBERS else []
 
 
 @dataclass(frozen=True, slots=True)

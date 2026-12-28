@@ -25,7 +25,15 @@ from mantle.substrate.research_findings_protocol import (
     FindingKind,
     FindingStatus,
 )
-from mantle.substrate.research_protocol import BRIEF, IDEA_SLUG, VARIANT_SLUG, IdeaStatus
+from mantle.substrate.research_protocol import (
+    ANALYSIS_RULE,
+    BRIEF,
+    IDEA_SLUG,
+    VARIANT_SLUG,
+    IdeaStatus,
+    analysis_gaps,
+    summary_gaps,
+)
 from mantle.substrate.research_records_protocol import DECISIONS
 
 from .research_policy import (
@@ -204,10 +212,9 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
     "research.variant.update": (
         "Suggest a new text for a variant: read it with research.read first, then give its id and "
         "version and only the fields that change. change_summary says what differs from its "
-        "parent in one line; result_summary gives the main numbers of its runs in a sentence or "
-        "two. analysis goes through what was expected, one by one, as research.read lists it: what "
-        "came true, what did not and why, which classes or groups moved, what the probes say, and "
-        "what speaks against the idea. A gain within the spread of seeds is not established. "
+        "parent in one line; result_summary is the conclusion shown on the page. "
+        "analysis is written once the run is over and explains why, it does not repeat the "
+        "metrics. It is refused when a part is missing. " + ANALYSIS_RULE + " "
         "decision says what follows: keep, drop, retest (more seeds or a missing control) or "
         "combine. Refer to longer analysis with [[F-01]].",
         _object(
@@ -477,6 +484,11 @@ def validate_research(call: ToolContext, name: str, args: Mapping[str, JsonValue
     problem = check_arguments(_SCHEMAS[name][1], dict(args))
     if problem:
         raise ToolError(f"Invalid research arguments: {problem[:300]}.")
+    if name == "research.variant.update":
+        gaps = summary_gaps(str(args.get("result_summary", "")))
+        gaps += analysis_gaps(str(args["analysis"])) if "analysis" in args else []
+        if gaps:
+            raise ToolError(f"没有写入，还要改：{'；'.join(gaps)}。\n{ANALYSIS_RULE}")
     try:
         if _valid(name, dict(args)):
             return scope

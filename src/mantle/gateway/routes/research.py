@@ -22,6 +22,7 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_audit import research_actor
 from mantle.substrate.research_protocol import (
+    ANALYSIS_RULE,
     BRIEF,
     IdeaStatus,
     InvalidResearch,
@@ -32,6 +33,8 @@ from mantle.substrate.research_protocol import (
     ResearchNotFound,
     Variant,
     VariantStatus,
+    analysis_gaps,
+    summary_gaps,
 )
 
 from ..authentication import (
@@ -83,6 +86,16 @@ def keep_brief(principal: Principal, body: BaseModel) -> None:
                 "document and refer to it, such as [[F-01]] or [[D-04]].",
                 status_code=422,
             )
+    given = body.model_fields_set
+    gaps = summary_gaps(getattr(body, "result_summary", None) or "")
+    if "analysis" in given and getattr(body, "analysis", None):
+        gaps += analysis_gaps(body.analysis)  # type: ignore[attr-defined]
+    if gaps:
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED,
+            f"还要改：{'；'.join(gaps)}。\n{ANALYSIS_RULE}",
+            status_code=422,
+        )
 
 
 async def authorize_research_project(

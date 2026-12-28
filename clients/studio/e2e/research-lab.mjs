@@ -31,7 +31,7 @@ const job = { id: id(40), device_id: id(41), device: 'GPU 服务器', bot_id: bo
   started_at: new Date(Date.now() - 36e5 * 5).toISOString(), due_at: null, ended_at: null, waking: false, report: null, epoch: 88, epochs: 100, variant_id: id(10), run_id: id(20), gpus: [1], gpu_name: 'RTX 3090', points: 0, analysing: false, trend: 'down', trend_metric: 'val/mRecall_at_50_triplet', best_step: 42, best_value: 66.93, after_best: 17 }
 const writes = [], asked = []
 const wobble = { level: 2, label: '较高' }
-const story = { variant_id: id(11), run_id: id(21), step: 40, version: 1, hypothesis: '接触能分开站立和靠近', analysis: '', decision: { do: 'retest', why: '只有一个种子' }, late: false, verdict: '部分符合预期', missing: ['analysis'],
+const story = { variant_id: id(11), run_id: id(21), step: 40, version: 1, hypothesis: '接触能分开站立和靠近', gaps: [], analysis: '【设计】在关系分支加接触和朝向，让模型看到几何而不是只靠类别。\n【优点】\n- 站立和靠近分得更开。来源（已验证）：接触特征进入门控。依据：打乱接触后掉 3.1。\n【缺点】\n- 左右没有变好。来源（推测）：朝向和已有特征重复 <img src=x>。\n【梯度与模块】\n- 关系编码器 80% 的梯度来自几何重建。\n【还不知道】换种子是否成立。\n【下一步】把几何重建权重降到 0.05。', decision: { do: 'retest', why: '只有一个种子' }, late: false, verdict: '部分符合预期', missing: ['analysis'],
   expect: [{ key: 'val/mRecall_at_50_triplet', metric: 'val/mRecall_at_50_triplet', dir: 'up', role: 'main', why: '主要看它 <img src=x>', against: 'parent', value: 67.1, moved: { delta: 1.2, ...wobble }, state: 'met' },
     { key: 'val/tail', metric: 'val/3d_tail_mean_Acc_at_1', min: 40, role: 'target', project: true, against: 'parent', value: 38.9, moved: null, state: 'missed' },
     { key: 'probe/contact/shuffle/mR_50', metric: 'probe/contact/shuffle/mR_50', dir: 'up', role: 'locate', against: 'B-02', value: 0.2, moved: { delta: 0.1, level: 0, label: '持平' }, state: 'unclear' }],
@@ -294,6 +294,13 @@ try {
   assert.match(lines[2], /看不出 contact：互相打乱后 mR@50 掉多少 定位 变好 0\.2 \+0\.1 ?比 B-02/)
   assert.match(await xp.innerText(), /还缺：分析/)
   assert.equal(await xp.evaluate(e => e.offsetHeight < 240 && e.scrollWidth <= e.clientWidth + 1), true)
+  // Why it came out like that: each point with its source and how sure that is (0025 §5.1).
+  const why = rp.locator('.why')
+  assert.deepEqual(await why.locator('h4').allInnerTexts(), ['设计', '优点', '缺点', '梯度与模块', '还不知道', '下一步'])
+  assert.match((await why.locator('.whyside.good li').innerText()).replace(/\s+/g, ' '), /站立和靠近分得更开。 来源 接触特征进入门控。 已验证 依据 打乱接触后掉 3\.1。/)
+  assert.equal(await why.locator('.whyside.bad [data-sure="推测"]').count(), 1)
+  assert.equal(await why.evaluate(e => e.scrollWidth <= e.clientWidth + 1), true)
+  await shot('why', why)
   await rp.getByRole('button', { name: '专项检测' }).click()
   assert.match(await rp.locator('.rpprobe').first().innerText(), /contact · 拿掉新输入[\s\S]*提升来自别处[\s\S]*互相打乱/)
   assert.match(await rp.locator('.rpprobe').nth(1).innerText(), /0\.8 上一版 0\.5/)
@@ -302,9 +309,9 @@ try {
   assert.match(await rp.locator('.rpcore').innerText(), /EdgeGate\.forward\s+model\.py:12，和上一版对照[\s\S]*用接触特征做门控/)
   assert.deepEqual([await rp.locator('.rpcore ins').count(), await rp.locator('.rpcore del').count()], [1, 1])
   await shot('core')
-  await rp.getByRole('button', { name: '分析', exact: true }).click()
+  await rp.getByRole('button', { name: '假设与决定', exact: true }).click()
   assert.match(await rp.locator('.rpsaid').last().innerText(), /补实验再定：只有一个种子/)
-  await rp.getByRole('button', { name: '分析', exact: true }).click()
+  await rp.getByRole('button', { name: '假设与决定', exact: true }).click()
   assert.equal(await rp.locator('img').count(), 0)
   // Each variant in the list says where it stands.
   assert.match(await page.locator(`.xlr[data-research-variant="${id(11)}"] .xlrm`).innerText(), /\d+\.\d+\s*▲?\s*[+-]?\d/)

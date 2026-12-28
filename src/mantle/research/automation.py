@@ -31,6 +31,7 @@ from mantle.substrate.research_automation_protocol import (
     WorkKind,
     WorkOutcome,
 )
+from mantle.substrate.research_protocol import ANALYSIS_RULE, EVIDENCE_FIRST
 from mantle.substrate.run_limits_protocol import RunLimitStore
 from mantle.substrate.tasks_protocol import TaskDraft, TaskStore
 
@@ -95,9 +96,11 @@ def analysis_text(runs: list[EndedRun]) -> str:
         [
             "【实验跑完了】",
             *map(_run, runs),
-            "用 research.read 读每个运行和它的变体，逐条对照开跑前写的预期，看专项检测说明改动是否真的起作用，"
-            "再用 research.variant.update 写 result_summary（主要数字）和 analysis（符合、不符、看不出各是什么原因，"
-            "哪些类涨跌，反面证据）；「还缺」里能补的一并补上。失败或崩溃的写清原因。",
+            "用 research.read 读每个运行和它的变体。预期是否符合由服务器判定，不用重复；你要弄清的是为什么。"
+            "用 research.variant.update 写 result_summary（结论）和 analysis；「还缺」里能补的一并补上。"
+            "失败或崩溃的只写清原因，不写 analysis。",
+            EVIDENCE_FIRST,
+            ANALYSIS_RULE,
             WRITES_COUNT + OWNER_DECIDES,
             REPLAN,
             "最后给用户两三句结论。",
@@ -124,9 +127,11 @@ def review_text(
     return "\n".join(
         [
             *lines,
-            "逐条用 research.read 读原文和运行数据，核对三件事：数字和运行里登记的是否一致；结论有没有依据，"
-            "有没有把单个种子的波动当成提升；该写的有没有漏。错的直接改对，缺的补全，写得含糊的改清楚，"
+            "逐条用 research.read 读原文和运行数据，核对四件事：数字和运行里登记的是否一致；结论有没有依据，"
+            "有没有把单个种子的波动当成提升；该写的有没有漏；分析是在说明原因，还是只把指标又念了一遍，"
+            "优点和缺点的来源站不站得住、把握标得对不对。错的直接改对，缺的补全，写得含糊的改清楚，"
             "没有问题的不要动。",
+            ANALYSIS_RULE,
             WRITES_COUNT + OWNER_DECIDES,
             "最后给用户一份简短汇报：今天的实验说明了什么，你改了哪些地方、为什么，有哪些要用户拿主意。",
         ]
@@ -205,9 +210,10 @@ def look_text(looks: list[Look], *, high: bool) -> str:
                 for row in looks
             ),
             "训练还在占着 GPU，请逐个判断还值不值得跑：用 research.read 看验证指标的曲线，和父变体、基线比各自最好的一轮。",
-            "还在变好就让它继续，说明依据。已经过拟合、收敛或长时间没有更好，就先把现有结果和分析用 "
-            "research.variant.update 写好，再用 research.run.stop 停掉（run_id 是上面的运行号，reason 写依据），"
+            "还在变好就让它继续，说明依据。已经过拟合、收敛或长时间没有更好，就用 "
+            " research.run.stop 停掉（run_id 是上面的运行号，reason 写依据），"
             "把 GPU 让出来；你没有这个工具时，在回复里请用户停。",
+            "途中的数字曲线里已经有，不要写进记录；结论和分析等训练停下后再写。",
             (WRITES_COUNT if high else "") + OWNER_DECIDES,
             "最后给用户两三句结论：哪个停、哪个继续、为什么。",
         ]

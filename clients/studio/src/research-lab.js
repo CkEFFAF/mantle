@@ -1,3 +1,4 @@
+/*@WHY@*/
 /* 对比台（0024 §2）：全部指标的曲线小图、任选两边各自一轮逐项对比，以及一次运行的完整档案。
  * 并进 board-view.js，打开时才加载。数字都来自服务端，这里只排版。 */
 const labEnds = { finished: '完成', failed: '失败', crashed: '崩溃', stopped_by_user: '手动停止', stopped_by_bot: 'Bot 停止', stopped_by_rule: '规则停止' };
@@ -618,12 +619,12 @@ function boardLab(ctx, charts) {
     const wide = same && s.room >= 720, f = c.focus, k = f?.k || c.main, mark = Array.isArray(c.sa) ? best(line(r, k), k)?.[0] : c.sa;
     const chart = waiting || `<div class="rphead" data-rp-curve><b title="${esc(k)}">${esc(nice(k))}</b>${same && f?.lv != null ? `${step(f)}<small class="muted">${fine(f.y)} → ${fine(f.x)}，${esc(why(f))}</small>` : ''}${up ? pairLegend(c) : ''}</div>${charts.plot(up ? pairLines({ ...c, sa: mark, sb: s.ep ? c.sb : null }, k) : [{ label: r.label, colour: 'var(--s1)', points: line(r, k), mark: best(line(r, k), k)?.[0] }], { x: '步数', px: wide ? s.room * .4 : s.room, tall: wide ? 260 : 150, late: true, name: nice(k) })}`;
     const open = ready ? up ? `<button type="button" class="btn sm2" data-lab-open="pair" data-at="${s.ep ? s.ep.a + ',' + s.ep.b : 'shared'}" data-a="${esc(r.key)}" data-b="${esc(up.key)}">更细的对比</button>` : `<button type="button" class="btn sm2" data-lab-open="all" data-on="${esc(r.key)}">看全部指标</button>` : '';
-    const parts = [['setup', '参数与代码', true], ['probe', '专项检测', told?.probes.length], ['core', '核心代码', told?.core.length], ['said', '分析', told?.analysis || told?.decision || told?.hypothesis]].filter(p => p[2]);
+    const parts = [['setup', '参数与代码', true], ['probe', '专项检测', told?.probes.length], ['core', '核心代码', told?.core.length], ['said', '假设与决定', told?.decision || told?.hypothesis]].filter(p => p[2]);
     const part = { probe: probes, core: coreCode, said }[s.view];
     const tops = same ? [top1(r, c.main), top1(up, c.main)] : [], lane = (name, src) => `<div class="rplane" style="--c:var(--s${name === 'a' ? 1 : 2})"><b title="${esc(src.label)}">${esc(src.slug)}</b>${slid(s, name, src, c)}</div>`;
     const epochs2 = waiting || !same ? '' : `<div class="rplanes">${lane('a', r)}${lane('b', up)}<div class="wrap">${tie()}${live('go-ep', goButton('ep', 'shared', '同轮平均', !s.ep) + goButton('ep', tops.join(), '各自最佳', !!s.ep && s.ep.a === tops[0] && s.ep.b === tops[1]) + (s.ep && s.ep.a !== s.ep.b ? '<small class="muted">两边不是同一轮</small>' : ''))}</div></div>`;
     const better = have?.failed || c.wait ? '' : verdictOf(r, all);
-    return `${tabs}<div class="rpfacts">${facts}</div>${better}${trend}${expected(told)}${epochs2}${waiting || !same ? chart : `<div data-lab-live="duo" class="rpduo${wide ? ' two' : ''}"><div>${overview(r, up, c)}</div><div>${chart}</div></div>`}<div class="wrap">${open}${parts.map(([k, name]) => `<button type="button" class="btn sm2" data-lab-view="${s.view === k ? 'map' : k}" aria-expanded="${s.view === k}">${name}</button>`).join('')}</div>${part && told ? part(told) : ''}${s.view === 'setup' ? (snap.note ? `<p class="rpwhy">${esc(snap.note)}</p>` : '') + (ctx.place(snap) ? `<p class="small muted">${esc(ctx.place(snap))}</p>` : '') + setup(r, up) : ''}`;
+    return `${tabs}<div class="rpfacts">${facts}</div>${better}${trend}${told ? whyView(told.analysis, esc, told.gaps) : ''}${expected(told)}${epochs2}${waiting || !same ? chart : `<div data-lab-live="duo" class="rpduo${wide ? ' two' : ''}"><div>${overview(r, up, c)}</div><div>${chart}</div></div>`}<div class="wrap">${open}${parts.map(([k, name]) => `<button type="button" class="btn sm2" data-lab-view="${s.view === k ? 'map' : k}" aria-expanded="${s.view === k}">${name}</button>`).join('')}</div>${part && told ? part(told) : ''}${s.view === 'setup' ? (snap.note ? `<p class="rpwhy">${esc(snap.note)}</p>` : '') + (ctx.place(snap) ? `<p class="small muted">${esc(ctx.place(snap))}</p>` : '') + setup(r, up) : ''}`;
   }
   // 预期写在开跑之前，对照由服务端算（0025）；这里只排版。
   const stories = new Map();
@@ -656,8 +657,8 @@ function boardLab(ctx, charts) {
     const head = t.expect.length ? `<div class="rphead"><b>预期与实际</b>${Object.keys(STATE).filter(count).map(k => `<span>${STATE[k][1]} ${count(k)}</span>`).join('')}${t.decision ? `<span class="tag2">${DECIDE[t.decision.do] || ''}</span>` : ''}${t.late ? '<small class="muted">预期是开跑之后写的，不能当预测</small>' : ''}</div><ul class="rpxp">${t.expect.map(row).join('')}</ul>` : '';
     return `<div class="rpstory">${head}${lack.length ? `<p class="small muted">还缺：${lack.map(k => LACK[k]).join('、')}</p>` : ''}</div>`;
   }
-  const HEADS = { group: '分组', mean: '平均', n: '样本数', how: '怎么打乱', metric: '指标', normal: '正常', disturbed: '打乱后', drop: '掉了多少', spread: '波动', one: '甲', other: '乙', 'mixed up': '互相认错', 'one as other': '甲认成乙', 'other as one': '乙认成甲', truth: '实际', guess: '认成', share: '占比', name: '项目', value: '数值' };
-  const KINDS = { groups: ['分组看', '创新该起作用的那一组，应该涨得更多'], ablate: ['拿掉新输入', '同一权重。掉得越多，说明模型越依赖它；几乎不掉，说明提升来自别处'], pairs: ['容易混的两类', '越低越好'], mistakes: ['最常见的认错', ''], values: ['其他数值', ''] };
+  const HEADS = { module: '模块', loss: '损失', pull: '梯度占比', norm: '梯度大小', against: '最冲突的损失', cosine: '夹角余弦', group: '分组', mean: '平均', n: '样本数', how: '怎么打乱', metric: '指标', normal: '正常', disturbed: '打乱后', drop: '掉了多少', spread: '波动', one: '甲', other: '乙', 'mixed up': '互相认错', 'one as other': '甲认成乙', 'other as one': '乙认成甲', truth: '实际', guess: '认成', share: '占比', name: '项目', value: '数值' };
+  const KINDS = { groups: ['分组看', '创新该起作用的那一组，应该涨得更多'], ablate: ['拿掉新输入', '同一权重。掉得越多，说明模型越依赖它；几乎不掉，说明提升来自别处'], pairs: ['容易混的两类', '越低越好'], gradients: ['每个损失在推动哪个模块', '占比是这个模块收到的梯度里来自该损失的部分；夹角余弦为负，说明和那个损失方向相反'], mistakes: ['最常见的认错', ''], values: ['其他数值', ''] };
   const WAYS = { shuffle: '互相打乱', zero: '置零', mean: '换成平均值' };
   function probes(t) {
     const cell = (v, c, was) => `<td class="${typeof v === 'number' ? 'num r' : ''}">${typeof v === 'number' ? fine(v) : esc(c === 'how' ? WAYS[v] || v : c === 'metric' ? nice(v) : v ?? '—')}${typeof v === 'number' && typeof was === 'number' && c !== 'n' ? ` <small class="muted">上一版 ${fine(was)}</small>` : ''}</td>`;
@@ -668,7 +669,7 @@ function boardLab(ctx, charts) {
   const coreCode = t => t.core.map(c => `<section class="rpcore"><h4><code>${esc(c.name)}</code> <small class="muted">${esc(c.file)}:${Number(c.line)}${c.compared ? '，和上一版对照' : ''}</small></h4>${c.what ? `<p>${esc(c.what)}</p>` : ''}<pre>${c.lines.map(([m, l]) => m === '+' ? `<ins>${esc(l) || ' '}</ins>` : m === '-' ? `<del>${esc(l) || ' '}</del>` : `<span>${esc(l) || ' '}</span>`).join('')}</pre></section>`).join('');
   function said(t) {
     const item = (k, v) => v ? `<dt>${k}</dt><dd class="rpsaid">${esc(v)}</dd>` : '';
-    return `<dl class="xdl">${item('假设', t.hypothesis)}${item('分析', t.analysis)}${item('决定', t.decision && [DECIDE[t.decision.do], t.decision.why].filter(Boolean).join('：'))}</dl>`;
+    return `<dl class="xdl">${item('假设', t.hypothesis)}${item('决定', t.decision && [DECIDE[t.decision.do], t.decision.why].filter(Boolean).join('：'))}</dl>`;
   }
   // 一张图看全部指标：同类放一起，只差 @K 的在一行，颜色是好坏和幅度，数字是变了多少。点一格，下面的曲线换成它。
   function overview(r, up, c) {

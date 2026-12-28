@@ -1,3 +1,4 @@
+/*@WHY@*/
 /* Expand the current variant's record in place. Only the server's safe comparison
  * projection is shown. Never dump the archive's raw config or the entire record. */
 function recordParams(view) {
@@ -37,7 +38,7 @@ function recordMetrics(table,variant) {
 }
 function recordDetail(view,entry) {
   const notes = entry.notes || {};
-  const fields = [['依据',notes.rationale],['假设',notes.hypothesis],['分析',notes.analysis]];
+  const fields = [['依据',notes.rationale],['假设',notes.hypothesis]];
   const text = fields.filter(([,v])=>typeof v==='string' && v.trim())
     .map(([label,v])=>`<dt>${label}</dt><dd>${esc(v)}</dd>`).join('');
   const verdict = entry.analysis?.verdict;
@@ -48,7 +49,7 @@ function recordDetail(view,entry) {
     const labels = f.spec.rows.map((r,i)=>`<span style="color:${boardColor(i)}">${esc(r.label)}</span>`).join(' · ');
     return `<h4>${esc(f.metric)} · ${labels}</h4>` + boardCurve(f.cells);
   }).join('');
-  const detail = (text ? `<dl class="xdl">${text}</dl>` : '') + recordParams(view.config) +
+  const detail = (text ? `<dl class="xdl">${text}</dl>` : '') + whyView(notes.analysis,esc) + recordParams(view.config) +
     recordMetrics(view.table,entry.id) + explain + curves;
   return detail || '<p class="small muted">当前变体暂无参数变化、指标或分析。</p>';
 }

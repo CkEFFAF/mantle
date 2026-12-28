@@ -243,7 +243,9 @@ def main() -> None:
     refs = lean(refs.replace("__KATEX__", KATEX).replace("__WINDOWS_TAG__", tag(moving)))
     (DIST / "research-refs.js").write_text(refs, encoding="utf-8", newline="\n")
     live = live.replace("__REFS_TAG__", tag(refs))
+    why = (ROOT / "src/research-why.js").read_text(encoding="utf-8")
     record = (ROOT / "src/research-record.js").read_text(encoding="utf-8")
+    record = record.replace("/*@WHY@*/", why, 1)
     record = lean(
         "export function mountRecord({API,esc,ic,toast,uiState,stepUp,researchId,boardColor,"
         "boardCurve,boardNumber,loadRecord,grantBot}) {\n"
@@ -301,7 +303,7 @@ def main() -> None:
         ("/*@LAB@*/", "research-lab.js"),
     ):
         board = board.replace(mark, (ROOT / "src" / name).read_text(encoding="utf-8"), 1)
-    board = lean(board)
+    board = lean(board.replace("/*@WHY@*/", why, 1))
     board_css = (ROOT / "src/board.css").read_text(encoding="utf-8")
     (DIST / "board-view.js").write_text(board, encoding="utf-8", newline="\n")
     (DIST / "board.css").write_text(board_css, encoding="utf-8", newline="\n")

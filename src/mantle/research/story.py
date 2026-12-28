@@ -12,7 +12,7 @@ from uuid import UUID
 
 from mantle.core.redaction import redact_text
 from mantle.core.tenancy import TenantContext
-from mantle.substrate.research_protocol import Variant
+from mantle.substrate.research_protocol import Variant, analysis_gaps
 from mantle.substrate.research_records_protocol import ExpRecordStore
 
 from .boards import Boards
@@ -178,6 +178,7 @@ class Story:
             "probes": probes,
             "core": core,
             "missing": missing,
+            "gaps": analysis_gaps(str(notes["analysis"])) if notes.get("analysis") else [],
         }
 
 
