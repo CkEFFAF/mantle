@@ -149,8 +149,12 @@ def analysis_gaps(text: str) -> list[str]:
         if not said:
             continue
         points = [line.strip() for line in said.splitlines() if line.strip()]
-        if len(points) == 1 and said.startswith("没有"):
-            if not any(ch.isalnum() for ch in said[2:].replace("依据：", "")):
+        # The reason may stand on the lines below a bare 没有.
+        bare = not any(ch.isalnum() for ch in points[0][2:])
+        listed = any(line.startswith("- ") for line in points)
+        if said.startswith("没有") and (len(points) == 1 or (bare and not listed)):
+            reason = said[2:].replace("依据：", "").replace("理由：", "")
+            if not any(ch.isalnum() for ch in reason):
                 gaps.append(f"【{name}】写「没有」时要给出理由")
             continue
         for line in points:

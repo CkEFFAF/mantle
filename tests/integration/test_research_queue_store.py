@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import replace
 from datetime import timedelta
+from uuid import UUID
 
 import pytest
 from research_fixtures import DEVICE, LATER, ME, NOW, RUN, SCOPE, THEM, VARIANT, uid
@@ -199,6 +200,29 @@ async def test_dispatch_checks_locked_queue_and_settings_use_optimistic_writes(s
         await dispatch(restricted.revision)
     restored = await store.set_queue(ME, Queue(SCOPE, allowed_devices=(DEVICE,)))
     assert (await dispatch(restored.revision)).state == "dispatching"
+
+
+async def test_queues_of_two_projects_cannot_place_items_on_one_device_unseen(store: QueueStore):
+    rows = [item(211), replace(item(212), scope_id=SCOPE + "-other")]
+    for row in rows:
+        await store.submit(ME, row, NOW)
+
+    async def dispatch(row: QueueItem, seen: list[UUID]) -> QueueItem:
+        return await store.transition(
+            ME, row.id, ("queued",), "dispatching", NOW, device_id=DEVICE, seen=seen
+        )
+
+    # Both counted the cards while the device was empty.
+    results = await asyncio.gather(*(dispatch(row, []) for row in rows), return_exceptions=True)
+    (first,) = [r for r in results if isinstance(r, QueueItem)]
+    assert len([r for r in results if isinstance(r, QueueChanged)]) == 1
+    (late,) = [row for row in rows if row.id != first.id]
+    assert (await store.get_item(ME, late.id)).state == "queued"
+    # Having seen the other one, it may share the device. One that is gone holds nothing up.
+    await store.transition(ME, first.id, ("dispatching",), "running", NOW)
+    with pytest.raises(QueueChanged):
+        await dispatch(late, [])
+    assert (await dispatch(late, [first.id, uid(213)])).state == "dispatching"
 
 
 async def test_idle_counts_require_recent_samples_on_same_card_after_start(store: QueueStore):

@@ -1,6 +1,7 @@
 """Experiment queue and GPU status store (0069). Fixed statements only."""
 
 import json
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -124,6 +125,10 @@ _COURSE = """
     UPDATE public.research_queue_items SET course=$3
     WHERE owner_id=$1 AND id=$2 AND state='running' AND run_id=$4 AND course IS DISTINCT FROM $3
 """
+_I_UNSEEN = (
+    "SELECT EXISTS (SELECT 1 FROM public.research_queue_items WHERE owner_id=$1 AND device_id=$2"
+    " AND state IN ('dispatching','running') AND id<>ALL($3::uuid[]))"
+)
 _I_GET = "SELECT " + _I + " FROM public.research_queue_items WHERE owner_id=$1 AND id=$2"
 _I_COUNT = (
     "SELECT count(*) FROM public.research_queue_items WHERE owner_id=$1 AND scope_id=$2"
@@ -482,6 +487,7 @@ class PostgresQueueStore(ResearchChanges):
         run_id: UUID | None = None,
         expected_version: int | None = None,
         expected_revision: int | None = None,
+        seen: Collection[UUID] | None = None,
         note: str | None = None,
         resources: JsonObject | None = None,
         env: JsonObject | None = None,
@@ -509,6 +515,12 @@ class PostgresQueueStore(ResearchChanges):
                 if await conn.fetchval(_G_LOCK, ctx.user_id, device_id) is None:
                     raise QueueNotFound
                 queue.check_dispatch(device_id, expected_revision)
+                # The queue of another project may have placed an item here since the cards were
+                # counted. The device is locked, so what is there now stays until this commits.
+                if seen is not None and await conn.fetchval(
+                    _I_UNSEEN, ctx.user_id, device_id, list(seen)
+                ):
+                    raise QueueChanged(queue.revision)
             rank = 0
             if state == "queued" and found["state"] != "queued":
                 rank = int(await conn.fetchval(_I_COUNT, ctx.user_id, scope))

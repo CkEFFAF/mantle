@@ -7,6 +7,7 @@ the queued items checked against ``revision``.
 """
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal, Protocol
@@ -334,6 +335,7 @@ class QueueStore(Protocol):
         run_id: UUID | None = None,
         expected_version: int | None = None,
         expected_revision: int | None = None,
+        seen: Collection[UUID] | None = None,
         note: str | None = None,
         resources: JsonObject | None = None,
         env: JsonObject | None = None,

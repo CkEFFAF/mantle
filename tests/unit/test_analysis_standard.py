@@ -63,11 +63,22 @@ def test_what_is_missing_is_named(text: str, said: str) -> None:
     assert any(gap.startswith(said) for gap in analysis_gaps(text))
 
 
-@pytest.mark.parametrize("empty", ["没有", "没有。", "没有，依据：…", "没有，理由如下\n- 无来源"])
+@pytest.mark.parametrize(
+    "empty",
+    [
+        "没有",
+        "没有。",
+        "没有，依据：…",
+        "没有，理由如下\n- 无来源",
+        "没有。\n理由：…",
+        "没有。\n- 无来源",
+    ],
+)
 def test_no_findings_still_requires_a_reason(empty: str) -> None:
     point = GOOD.splitlines()[2]
     assert analysis_gaps(GOOD.replace(point, empty))
     assert not analysis_gaps(GOOD.replace(point, "没有，单种子"))
+    assert not analysis_gaps(GOOD.replace(point, "没有。\n理由：单种子，看不出差别。"))
 
 
 def test_a_conclusion_is_not_a_list_of_metrics() -> None:

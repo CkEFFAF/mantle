@@ -1,5 +1,6 @@
 """Which queued experiment starts where, why one waits, and what happens to a vanished process."""
 
+import asyncio
 from dataclasses import replace
 from datetime import timedelta
 from uuid import UUID
@@ -205,6 +206,34 @@ async def test_claim_rechecks_the_queue_after_choosing_a_card(monkeypatch, chang
     monkeypatch.setattr(store, "transition", change_before_dispatch)
     assert await lab.queue.claim(ME, SCOPE, DEVICE) is None
     assert (await store.get_item(ME, row.id)).state == "queued"
+
+
+async def test_one_card_is_not_given_to_two_projects_at_once(monkeypatch):
+    lab, other = Lab(), SCOPE + "-other"
+    first = await lab.variant()
+    idea = await lab.archive.create_idea(ME, other, "other", "Other")
+    second = await lab.archive.derive(ME, idea.id, "v1", "Other", config={})
+    lab.queue_store.variants.add((ME.user_id, second.id))
+    await lab.idle()
+    for scope, variant in ((SCOPE, first), (other, second)):
+        await lab.queue.submit(
+            ME, scope, variant.id, "train", "/lab", resources={"mode": "exclusive"}
+        )
+    transition, chosen, both = lab.queue_store.transition, [], asyncio.Event()
+
+    async def after_both_have_chosen(*args, **kwargs):
+        chosen.append(args)
+        if len(chosen) == 2:
+            both.set()
+        await both.wait()
+        return await transition(*args, **kwargs)
+
+    monkeypatch.setattr(lab.queue_store, "transition", after_both_have_chosen)
+    async with asyncio.timeout(5):
+        got = await asyncio.gather(
+            *(lab.queue.claim(ME, scope, DEVICE) for scope in (SCOPE, other))
+        )
+    assert len(chosen) == 2 and [c.gpus for c in got if c] == [(2,)]
 
 
 async def test_named_foreign_gpu_process_keeps_the_same_headroom_as_anonymous(api):

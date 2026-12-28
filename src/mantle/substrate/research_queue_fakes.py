@@ -1,5 +1,6 @@
 """In-memory queue and GPU status store with the Postgres behaviour."""
 
+from collections.abc import Collection
 from dataclasses import replace
 from datetime import datetime
 from uuid import UUID
@@ -177,6 +178,7 @@ class InMemoryQueueStore:
         run_id: UUID | None = None,
         expected_version: int | None = None,
         expected_revision: int | None = None,
+        seen: Collection[UUID] | None = None,
         note: str | None = None,
         resources: JsonObject | None = None,
         env: JsonObject | None = None,
@@ -196,6 +198,14 @@ class InMemoryQueueStore:
             if device_id is None:
                 raise QueueNotFound
             self._q(ctx, old.scope_id).check_dispatch(device_id, expected_revision)
+            if seen is not None and any(
+                owner == ctx.user_id
+                and i.device_id == device_id
+                and i.state in ("dispatching", "running")
+                and i.id not in seen
+                for (owner, _), i in self._items.items()
+            ):
+                raise QueueChanged(self._q(ctx, old.scope_id).revision)
         if run_id is not None and (ctx.user_id, run_id) not in self.experiments:
             raise QueueNotFound
         rank = old.rank

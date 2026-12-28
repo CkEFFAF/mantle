@@ -602,6 +602,7 @@ class Queues:
                 lease_until=self._now() + LEASE,
                 expected_version=item.version,  # Its needs may have been changed just now.
                 expected_revision=queue.revision,
+                seen=[i.id for i in active],  # Other projects place items on this device too.
                 resources={**item.resources, "assigned": list(gpus)},
             )
         except QueueChanged:
