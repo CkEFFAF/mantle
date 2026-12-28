@@ -614,6 +614,56 @@ async def test_gateway_library(
         assert (await owner.get(api, params={"scope_id": ROOT}, headers=bearer)).status_code == 200
         assert (await owner.get(overview, headers=bearer)).status_code == 401
 
+        # Documents follow the same two grants, for the scope they lie in.
+        docs = "/v1/documents"
+        note = {"scope_id": ROOT, "name": "Draft", "format": "markdown", "text": "one"}
+        assert (await other.post(docs, json=note)).status_code == 404
+        owner.headers[CSRF_HEADER] = verified.headers[CSRF_HEADER]
+        made = await owner.post(docs, json=note)
+        assert made.status_code == 201, made.text
+        doc = f"{docs}/{made.json()['id']}"
+
+        async def token(scope: str, *ops: str) -> AsyncClient:
+            reply = await owner.post(
+                "/v1/tokens",
+                headers={CSRF_HEADER: verified.headers[CSRF_HEADER]},
+                json={
+                    "name": "Documents " + "-".join(ops) + scope[-8:],
+                    "expires_at": (SystemClock().now() + timedelta(minutes=10)).isoformat(),
+                    "grants": [{"scope_pattern": scope, "ops": list(ops)}],
+                },
+            )
+            assert reply.status_code == 201, reply.text
+            head = {"Authorization": "Bearer " + reply.json()["token"]}
+            return AsyncClient(transport=transport, base_url=origin, headers=head)
+
+        async with (
+            await token(ROOT, "library.read") as reader,
+            await token(ROOT, "library.read", "library.write") as writer,
+            await token(ROOT, "experiments.read", "experiments.write") as lab,
+            await token(scope, "library.read", "library.write") as elsewhere,
+        ):
+            listed = await reader.get(docs, params={"scope_id": ROOT})
+            assert [d["name"] for d in listed.json()["items"]] == ["Draft.md"]
+            seen = await reader.get(doc + "/text")
+            assert seen.json()["text"] == "one"
+            change = {"seq": seen.json()["seq"], "text": "two"}
+            for refused in (reader, lab, elsewhere):
+                assert (await refused.post(docs, json=note)).status_code == 403
+                assert (await refused.put(doc + "/text", json=change)).status_code == 403
+                assert (await refused.post(doc + "/snapshot")).status_code == 403
+            for refused in (lab, elsewhere):
+                assert (await refused.get(docs, params={"scope_id": ROOT})).status_code == 403
+                assert (await refused.get(doc)).status_code == 403
+                assert (await refused.get(doc + "/text")).status_code == 403
+            written = await writer.put(doc + "/text", json=change)
+            assert written.status_code == 200, written.text
+            assert (await reader.get(doc + "/text")).json()["text"] == "two"
+            # Nothing is overwritten that the writer has not read.
+            assert (await writer.put(doc + "/text", json=change)).status_code == 409
+        assert (await other.get(doc + "/text")).status_code == 404
+        assert (await other.put(doc + "/text", json=change)).status_code == 404
+
 
 @pytest.mark.integration
 async def test_worker_extracts_previews_and_purges_only_after_deadlines(

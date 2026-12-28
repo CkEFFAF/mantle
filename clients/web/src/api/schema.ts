@@ -3059,7 +3059,9 @@ export interface paths {
         put?: never;
         /**
          * Enable Device Sdk
-         * @description Make a token for experiments only and hand it to the device. It replaces the last one.
+         * @description Make a token and hand it to the device. It replaces the last one.
+         *
+         *     It reaches experiments only, unless the owner asks for everything a token can be granted.
          */
         post: operations["enable_device_sdk_v1_devices__device_id__sdk_post"];
         /**
@@ -3131,7 +3133,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Read Document
+         * @description The text as it is now, with the revision a later write has to name.
+         */
+        get: operations["read_document_v1_documents__document_id__text_get"];
         /**
          * Write Document
          * @description Replace the Markdown and publish it, unless someone changed the document since.
@@ -14515,6 +14521,43 @@ export interface components {
             /** Outline */
             outline: string;
         };
+        /** DocumentContent */
+        DocumentContent: {
+            format: components["schemas"]["DocumentFormat"];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Library Item Id
+             * Format: uuid
+             */
+            library_item_id: string;
+            /** Name */
+            name: string;
+            /** Scope Id */
+            scope_id: string;
+            /** Seq */
+            seq: number;
+            /** Snapshot Seq */
+            snapshot_seq: number;
+            /**
+             * Snapshot Version Id
+             * Format: uuid
+             */
+            snapshot_version_id: string;
+            /**
+             * Text
+             * @description The Markdown at ``seq``; null for rich text
+             */
+            text: string | null;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
         /** DocumentEntry */
         DocumentEntry: {
             format: components["schemas"]["DocumentFormat"];
@@ -21367,6 +21410,8 @@ export interface components {
          * @description ``device`` is what stands in the way of asking the device, ``problem`` what it found.
          */
         SdkReply: {
+            /** Access */
+            access?: ("experiments" | "full") | null;
             /**
              * Device
              * @enum {string}
@@ -21385,6 +21430,15 @@ export interface components {
             own: boolean;
             /** Problem */
             problem?: ("missing" | "refused" | "unreachable") | null;
+        };
+        /** SdkRequest */
+        SdkRequest: {
+            /**
+             * Access
+             * @default experiments
+             * @enum {string}
+             */
+            access: "experiments" | "full";
         };
         /** SearchHit */
         SearchHit: {
@@ -41382,7 +41436,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SdkRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -41802,6 +41860,91 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DocumentReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Grant or CSRF check failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Resource unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Version, upload or sibling name conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Part too large or quota exceeded */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid input, part or digest */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    read_document_v1_documents__document_id__text_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentContent"];
                 };
             };
             /** @description Authentication required */

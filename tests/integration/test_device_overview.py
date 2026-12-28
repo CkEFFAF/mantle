@@ -24,6 +24,7 @@ from test_device_store import registry_db as registry_db
 from mantle.auth.sessions import CSRF_HEADER
 from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
+from mantle.core.grants import GrantOperation
 from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.core.tenancy import TenantContext
 from mantle.gateway.app import create_app
@@ -563,6 +564,22 @@ async def test_the_experiment_sdk_is_turned_on_and_off_per_device(
         kept, links.held, links.problem = links.held, None, None
         assert (await owner.get(at)).json()["problem"] == "refused"
         links.held = kept
+
+        # Everything only when the owner asks for it, and back again.
+        assert (await owner.get(at)).json()["access"] == "experiments"
+        assert (await owner.post(at, headers=mine, json={"access": "admin"})).status_code == 422
+        wide = await owner.post(at, headers=mine, json={"access": "full"})
+        assert wide.status_code == 200 and wide.json()["access"] == "full"
+        (token,) = await tokens()
+        assert set(token["grants"][0]["ops"]) == {op.value for op in GrantOperation}
+        assert token["grants"][0]["scope_pattern"] == f"user:{OWNER.user_id}/**"
+        whole = {"Authorization": f"Bearer {links.held}"}
+        assert (await nobody.get("/v1/devices", headers=whole)).status_code == 200
+        # It still cannot hand out access itself.
+        assert (await nobody.post(at, headers=whole)).status_code in (401, 403)
+        assert (await owner.post(at, headers=mine)).json()["access"] == "experiments"
+        assert (await nobody.get("/v1/devices", headers=whole)).status_code == 401
+        kept = links.held
 
         # Off works while the device is away.
         links.features = None

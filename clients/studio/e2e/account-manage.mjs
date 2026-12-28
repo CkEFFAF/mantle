@@ -81,7 +81,7 @@ try {
     if (path === '/v1/auth/step-up') { stepped = body.password === 'right'; return route.fulfill({ status: stepped ? 204 : 401, headers: { 'X-CSRF-Token': 'after' } }) }
     if (/revoke$|\/invitations$|\/me\/(password|totp|passkeys)/.test(path) && !path.startsWith('/v1/grants/') && !stepped) return reply({ error: { code: 'step_up_required' } }, 401)
     if (path === '/v1/devices/' + gpu + '/sdk') return reply(Object.assign(kit, verb === 'POST'
-      ? { on: true, problem: 'unreachable', expires_at: '2027-12-23T00:00:00Z' } : { on: false, problem: null, expires_at: null }))
+      ? { on: true, access: body?.access || 'experiments', problem: 'unreachable', expires_at: '2027-12-23T00:00:00Z' } : { on: false, access: null, problem: null, expires_at: null }))
     if (path === '/v1/devices/' + gpu + '/client') { Object.assign(client, body); return reply(client) }
     if (path === '/v1/devices/' + gpu + '/client/update') { changing = 2; Object.assign(client, { state: 'waiting', failed: null }); return reply(client) }
     if (path === '/v1/devices/' + gpu && verb === 'PATCH') { Object.assign(own, body); return reply(own) }
@@ -156,9 +156,14 @@ try {
   await kitBox.getByText('直接连不上服务器').waitFor()
   assert.match(await kitBox.innerText(), /已启用\s+有效期到 2027/)
   await kitBox.scrollIntoViewIfNeeded(); await shot('device-sdk')
+  // Everything a token can do is a switch of its own, off until the owner turns it on.
+  assert.equal(await kitBox.getByLabel('全部权限').isChecked(), false)
+  await kitBox.getByLabel('全部权限').click()
+  await page.getByText('已打开全部权限').waitFor()
+  assert.equal(await kitBox.getByLabel('全部权限').isChecked(), true)
   await kitBox.getByRole('button', { name: '停用' }).click()
   await kitBox.getByText('未启用').waitFor()
-  assert.deepEqual(wrote('/v1/devices/' + gpu + '/sdk').map(w => w[0]), ['POST', 'DELETE'])
+  assert.deepEqual(wrote('/v1/devices/' + gpu + '/sdk').map(w => [w[0], w[2]?.access]), [['POST', 'experiments'], ['POST', 'full'], ['DELETE', undefined]])
   await drawer.getByLabel('名称').fill('新名字')
   await drawer.getByLabel('标签').fill('甲，乙, 甲')
   await drawer.getByRole('button', { name: '保存' }).click()

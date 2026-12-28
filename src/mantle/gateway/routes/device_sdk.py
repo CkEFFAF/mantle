@@ -26,7 +26,16 @@ _LOG = logging.getLogger("mantle.device_sdk")
 SDK_FEATURE = "client.sdk.v1"
 _LIFETIME = timedelta(days=365)
 _ASK_S = 40
-_OPS = (GrantOperation.EXPERIMENTS_READ.value, GrantOperation.EXPERIMENTS_WRITE.value)
+Access = Literal["experiments", "full"]
+# "full" is everything a token can be granted on what the owner holds. What asks for a browser
+# session (security settings, new tokens, confirming a bot's drafts) stays with the owner.
+_OPS: dict[Access, tuple[str, ...]] = {
+    "experiments": (
+        GrantOperation.EXPERIMENTS_READ.value,
+        GrantOperation.EXPERIMENTS_WRITE.value,
+    ),
+    "full": tuple(op.value for op in GrantOperation),
+}
 
 router = APIRouter(prefix="/v1/devices", tags=["devices"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -35,10 +44,16 @@ _ERRORS: dict[int | str, dict[str, object]] = {
 }
 
 
+class SdkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    access: Access = "experiments"
+
+
 class SdkReply(BaseModel):
     """``device`` is what stands in the way of asking the device, ``problem`` what it found."""
 
     on: bool
+    access: Access | None = None
     own: bool = False
     device: Literal["ready", "offline", "old", "silent"]
     problem: Literal["missing", "refused", "unreachable"] | None = None
@@ -92,6 +107,9 @@ def _reply(tokens: list[TokenListing], device: _Device, said: _Said | None) -> S
     if tokens:
         reply.expires_at = tokens[0].info.expires_at
         reply.last_used_at = tokens[0].info.last_used_at
+        # The least any of them can do: a wider one is not reported before it is the only one.
+        full = all(set(_OPS["full"]) <= {o for g in t.grants for o in g.ops} for t in tokens)
+        reply.access = "full" if full else "experiments"
     if said:
         reply.own = said.own
         # The device lost what it was given, for example after it was enrolled again.
@@ -131,10 +149,15 @@ async def enable_device_sdk(
     principal: RecentPrincipal,
     store: RegistryDependency,
     service: TokenDependency,
+    body: SdkRequest | None = None,
 ) -> SdkReply:
-    """Make a token for experiments only and hand it to the device. It replaces the last one."""
+    """Make a token and hand it to the device. It replaces the last one.
+
+    It reaches experiments only, unless the owner asks for everything a token can be granted.
+    """
     response.headers["Cache-Control"] = "no-store"
-    return await turn_on(request, principal, store, service, device_id)
+    access = body.access if body else "experiments"
+    return await turn_on(request, principal, store, service, device_id, access)
 
 
 async def turn_on(
@@ -143,6 +166,7 @@ async def turn_on(
     store: PostgresDeviceRegistry,
     service: TokenService,
     device_id: UUID,
+    access: Access = "experiments",
 ) -> SdkReply:
     """The caller has checked that the owner verified who they are a short time ago."""
     name, device = await _checked(request, store, principal, device_id)
@@ -157,7 +181,7 @@ async def turn_on(
         principal,
         token_name(name, device_id),
         clock.now() + _LIFETIME,
-        (Grant(f"user:{principal.user_id}/**", _OPS, "never"),),
+        (Grant(f"user:{principal.user_id}/**", _OPS[access], "never"),),
     )
     said: _Said | None = None
     try:
@@ -172,7 +196,7 @@ async def turn_on(
         )
     for old in before:
         await service.revoke(principal, old.info.id)
-    _LOG.info("Experiment SDK turned on for device %s", device_id)
+    _LOG.info("SDK turned on for device %s with access %s", device_id, access)
     tokens = await device_tokens(service, principal, device_id, clock.now())
     return _reply(tokens, device, said)
 

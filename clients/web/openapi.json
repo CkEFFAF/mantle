@@ -2637,7 +2637,7 @@
             "additionalProperties": {
               "type": "number"
             },
-            "maxProperties": 50,
+            "maxProperties": 200,
             "title": "Metrics",
             "type": "object"
           },
@@ -2735,7 +2735,7 @@
                 "additionalProperties": {
                   "type": "number"
                 },
-                "maxProperties": 50,
+                "maxProperties": 200,
                 "type": "object"
               },
               {
@@ -11168,6 +11168,75 @@
           "outline"
         ],
         "title": "DocTemplateReply",
+        "type": "object"
+      },
+      "DocumentContent": {
+        "properties": {
+          "format": {
+            "$ref": "#/components/schemas/DocumentFormat"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "library_item_id": {
+            "format": "uuid",
+            "title": "Library Item Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "scope_id": {
+            "title": "Scope Id",
+            "type": "string"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "snapshot_seq": {
+            "title": "Snapshot Seq",
+            "type": "integer"
+          },
+          "snapshot_version_id": {
+            "format": "uuid",
+            "title": "Snapshot Version Id",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Markdown at ``seq``; null for rich text",
+            "title": "Text"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "scope_id",
+          "format",
+          "library_item_id",
+          "snapshot_version_id",
+          "snapshot_seq",
+          "seq",
+          "updated_at",
+          "text"
+        ],
+        "title": "DocumentContent",
         "type": "object"
       },
       "DocumentEntry": {
@@ -30754,6 +30823,21 @@
       "SdkReply": {
         "description": "``device`` is what stands in the way of asking the device, ``problem`` what it found.",
         "properties": {
+          "access": {
+            "anyOf": [
+              {
+                "enum": [
+                  "experiments",
+                  "full"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Access"
+          },
           "device": {
             "enum": [
               "ready",
@@ -30819,6 +30903,22 @@
           "device"
         ],
         "title": "SdkReply",
+        "type": "object"
+      },
+      "SdkRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "access": {
+            "default": "experiments",
+            "enum": [
+              "experiments",
+              "full"
+            ],
+            "title": "Access",
+            "type": "string"
+          }
+        },
+        "title": "SdkRequest",
         "type": "object"
       },
       "SearchHit": {
@@ -42697,7 +42797,7 @@
             "additionalProperties": {
               "type": "number"
             },
-            "maxProperties": 50,
+            "maxProperties": 200,
             "minProperties": 1,
             "title": "Metrics",
             "type": "object"
@@ -64810,7 +64910,7 @@
         ]
       },
       "post": {
-        "description": "Make a token for experiments only and hand it to the device. It replaces the last one.",
+        "description": "Make a token and hand it to the device. It replaces the last one.\n\nIt reaches experiments only, unless the owner asks for everything a token can be granted.",
         "operationId": "enable_device_sdk_v1_devices__device_id__sdk_post",
         "parameters": [
           {
@@ -64824,6 +64924,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SdkRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -65348,6 +65465,109 @@
       }
     },
     "/v1/documents/{document_id}/text": {
+      "get": {
+        "description": "The text as it is now, with the revision a later write has to name.",
+        "operationId": "read_document_v1_documents__document_id__text_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Document Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentContent"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Grant or CSRF check failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Resource unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Version, upload or sibling name conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Part too large or quota exceeded"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid input, part or digest"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Storage unavailable"
+          }
+        },
+        "summary": "Read Document",
+        "tags": [
+          "documents"
+        ],
+        "x-mantle-idempotent": false
+      },
       "put": {
         "description": "Replace the Markdown and publish it, unless someone changed the document since.",
         "operationId": "write_document_v1_documents__document_id__text_put",

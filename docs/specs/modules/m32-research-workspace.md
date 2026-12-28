@@ -866,10 +866,16 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
 
 - **SDK 从哪来（2026-12-23，客户端 0.3.9）**：客户端安装包自带 `mantle_sdk`（`mantle_device/_sdk`，无第三方依赖）。启动 Agent 时把它追加到 `PYTHONPATH` 末尾，并用 `MANTLE_PYTHON` 给出能运行它的解释器。设备上也可以运行 `mantle device sdk ARGS`，例如 `mantle device sdk queue worker`。
 - **启用与停用**：只有设备主人在浏览器里能操作，别人得到 404。
-  - `POST /v1/devices/{id}/sdk` 需要近期身份验证。服务器新建一个个人访问令牌（`user:<本人>/**` 上的 `experiments.read`、`experiments.write`，365 天，名称为「实验 SDK · 设备名 · 设备尾号」），经设备连接（操作 `client.sdk`，特性 `client.sdk.v1`）送达。设备没有保存成功就立即吊销并返回 503；重复启用会换新令牌并吊销旧的；设备离线或客户端太旧返回 409。令牌不出现在响应和日志里。
+  - `POST /v1/devices/{id}/sdk` 需要近期身份验证。服务器新建一个个人访问令牌（`user:<本人>/**`，默认只有 `experiments.read`、`experiments.write`，365 天，名称为「实验 SDK · 设备名 · 设备尾号」），经设备连接（操作 `client.sdk`，特性 `client.sdk.v1`）送达。设备没有保存成功就立即吊销并返回 503；重复启用会换新令牌并吊销旧的；设备离线或客户端太旧返回 409。令牌不出现在响应和日志里。
   - `DELETE` 立即吊销，设备离线也有效；解除配对时一并吊销。
   - `GET` 返回是否启用、有效期、最近使用时间，以及设备用自带 SDK 实际访问服务器的结果（`refused`、`unreachable`、`missing`）。只能经跳板机上网的设备会显示连不上，SDK 在那里不可用。
   - 设备把令牌存在配置目录的 `sdk.key`：Windows 用 DPAPI 加密，其他系统仅本人可读。职能执行拿不到它。
+- **全部权限（2026-12-28 所有者，客户端 0.4.21，无迁移）**：设备页「实验 SDK」下有开关「全部权限」，每台设备单独设，默认关。
+  - 打开时 `POST /v1/devices/{id}/sdk` 带 `{"access":"full"}`，同样需要近期身份验证。令牌得到 `GrantOperation` 的全部操作，范围仍是本人；换新令牌并吊销旧的。关掉就换回只能做实验的令牌。Bot 来要时只给实验权限。`GET` 的 `access` 报告当前是哪一档。
+  - 只认浏览器会话的接口（发新令牌、账号安全、审批、接受草稿、自动化程度）仍然拒绝令牌，设备不能给自己放权。
+  - 令牌在设备上只有本人可读，但能登录同一系统账号的人也能用。多人共用的 GPU 服务器保持关闭。
+  - `/v1/documents` 从只认浏览器会话改为按 `library.read`、`library.write` 授权，和 `/v1/library` 一致；越租户仍是 404。新增 `GET /v1/documents/{id}/text`，返回当前正文和 `seq`。
+  - 命令：`document list|show|create|write`。`write` 必须带读到的 `--seq`，其间有人改过就拒绝，不覆盖。
 - **Bot 来要（2026-12-24）**：工具 `device.sdk` 检查这台设备的 SDK 能不能用；没启用时向所有者弹出请求，点「允许」就启用（同样需要近期验证，0011 §1.4）。缺 `MANTLE_TOKEN` 时 Bot 调用它，不再让所有者自己去设置里找。
 - **上下文**：本地 Agent 在科研项目会话中运行时，服务端在 `agent.run` 参数里附 `research {scope, conversation_id, bot_id, task_id}`。设备校验后设成 Agent 进程的环境变量 `MANTLE_SCOPE`、`MANTLE_CONVERSATION_ID`、`MANTLE_BOT_ID`、`MANTLE_TASK_ID`，格式不对就忽略。新会话的提示词前附科研流程说明：先读项目手册（`docs onboarding`），读记录和代码库卡片、实现并推送、派生变体、写依据与预期、关联代码、提交队列、给自己设提醒；多种子、扫参与下一步按手册的规矩做（§0.4）。2026-12-21 曾被改为「只读 + 待确认草稿」，与 §0.4 冲突，已恢复：Bot 自己执行这些 SDK 操作，每一步都有审计、可撤销，所有者随时可在会话中叫停。继续中的会话不再重复。职能任务不带这部分。
 - **登记**：`python -m mantle_sdk variant code-refs <变体> --repo <名称|UUID> --commit HEAD --path … [--lines a-b] [--role impl|config|data]`，同一文件加提交号的引用会被替换。对应 SDK `variant_code_ref`。

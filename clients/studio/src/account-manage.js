@@ -187,7 +187,8 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
         : k.own ? '令牌是在设备上自己配置的' : reach ? reach + '，之后可以启用' : '启用后，这台设备上的 Agent 可以登记实验、提交 GPU 队列、读写实验记录';
       const again = k.device === 'ready' && k.problem === 'refused' && !k.own;
       return `<li><div>${k.on || k.own ? '已启用' : '未启用'}<small>${esc(text)}</small>${trouble ? `<small class="bad">${esc(trouble)}</small>` : ''}</div>
-        ${k.device === 'silent' ? '<button type="button" class="btn sm2" data-kit-read>重试</button>' : ''}${again || (!k.on && !k.own && k.device === 'ready') ? `<button type="button" class="btn primary sm2" data-kit-on>${again ? '重新启用' : '启用实验 SDK'}</button>` : ''}${k.on ? '<button type="button" class="btn sm2" data-kit-off>停用</button>' : ''}</li>`;
+        ${k.device === 'silent' ? '<button type="button" class="btn sm2" data-kit-read>重试</button>' : ''}${again || (!k.on && !k.own && k.device === 'ready') ? `<button type="button" class="btn primary sm2" data-kit-on>${again ? '重新启用' : '启用实验 SDK'}</button>` : ''}${k.on ? '<button type="button" class="btn sm2" data-kit-off>停用</button>' : ''}</li>` +
+        (k.on ? `<li><div>全部权限<small>${k.access === 'full' ? '这台设备上的 Agent 能用令牌支持的全部功能：资料库文档、任务、记忆、设备文件等。能登录这台设备同一账号的人也能用' : '现在只能读写实验。打开后还能读写资料库文档、任务、记忆和设备文件'}。账号安全和审批仍要你在浏览器里做</small></div><label class="switch"><input type="checkbox" data-kit-full aria-label="全部权限" ${k.access === 'full' ? 'checked' : ''} ${k.device === 'ready' ? '' : 'disabled'}><span></span></label></li>` : '');
     };
     const drawKit = html => { const box = ui.el.querySelector('[data-kit]'); if (box) box.innerHTML = html };
     async function readKit() {
@@ -327,6 +328,15 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
         if (ui.alive() && ui.tab === 'admin') void ui.load();
         return;
       }
+      if (e.target.matches('[data-kit-full]')) {
+        const full = e.target.checked;
+        kitTurn++;
+        e.target.disabled = true;
+        const done = await ui.act(() => API.post(path + '/sdk', { access: full ? 'full' : 'experiments' }), NO_KIT);
+        if (!ui.alive()) return;
+        if (done) { kit = done; toast(full ? '已打开全部权限' : '已改回只用于实验') }
+        return kit && drawKit(kitRows(kit));
+      }
       if (!e.target.matches('[data-client-auto]')) return;
       const auto = e.target.checked;
       const done = await ui.act(() => API.patch(path + '/client', { auto }), { 409: '设备不在线，连上后再试。', 503: '设备没有回答，稍后再试。' });
@@ -402,7 +412,7 @@ export function mountManage({ API, LIVE, stepUp, toast, esc, ic, active, refresh
         const on = 'kitOn' in d;
         kitTurn++;
         b.disabled = true; b.textContent = on ? '正在启用…' : '正在停用…';
-        const done = await ui.act(() => on ? API.post(path + '/sdk') : API.req('DELETE', path + '/sdk'), NO_KIT);
+        const done = await ui.act(() => on ? API.post(path + '/sdk', { access: kit?.access || 'experiments' }) : API.req('DELETE', path + '/sdk'), NO_KIT);
         if (!ui.alive()) return;
         if (done) { kit = done; toast(on ? '实验 SDK 已启用' : '实验 SDK 已停用') }
         return kit ? drawKit(kitRows(kit)) : void readKit();

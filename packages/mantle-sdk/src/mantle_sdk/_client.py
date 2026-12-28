@@ -1167,6 +1167,36 @@ class Client:
                 raise MantleError("Invalid draft check response")
         return {"materials": result["materials"], "warnings": result["warnings"]}
 
+    # --- library documents (the device needs full access) -------------------------------------
+    def documents(self, *, scope: str | None = None) -> list[dict[str, Any]]:
+        """Every document of the project that people and bots write together."""
+        rows: list[dict[str, Any]] = []
+        cursor: str | None = None
+        while True:
+            page = self._object(
+                "GET", "/v1/documents" + _q(scope_id=self._scope(scope), cursor=cursor)
+            )
+            rows += page["items"]
+            cursor = page.get("next_cursor")
+            if cursor is None:
+                return rows
+
+    def document(self, document_id: str) -> dict[str, Any]:
+        """One document with its text and ``seq``, the revision a write has to name."""
+        return self._object("GET", f"/v1/documents/{quote(document_id)}/text")
+
+    def document_create(
+        self, name: str, text: str = "", *, scope: str | None = None
+    ) -> dict[str, Any]:
+        body = {"scope_id": self._scope(scope), "name": name, "format": "markdown", "text": text}
+        return self._object("POST", "/v1/documents", body)
+
+    def document_write(self, document_id: str, seq: int, text: str) -> dict[str, Any]:
+        """Replace the text. Refused when someone changed the document after ``seq``."""
+        return self._object(
+            "PUT", f"/v1/documents/{quote(document_id)}/text", {"seq": seq, "text": text}
+        )
+
     # --- links ------------------------------------------------------------------------------
     def link(
         self,

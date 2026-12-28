@@ -93,3 +93,37 @@ def test_reject_malformed_inputs_locally_and_constrain_response_shape(send: Mock
     send.return_value = (200, {"warnings": [1], "materials": []})
     with pytest.raises(sdk.MantleError, match="Invalid draft"):
         client.draft_check("ok")
+
+
+def test_document_commands(send: Mock, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    at = f"/v1/documents/{DOC}/text"
+    page = {"items": [{"id": DOC}], "next_cursor": DOC}
+    send.side_effect = [(200, page), (200, {"items": [], "next_cursor": None})]
+    assert entry.main(["document", "list"]) == 0
+    assert json.loads(capsys.readouterr().out) == [{"id": DOC}]
+    query = urlencode({"scope_id": SCOPE, "cursor": DOC})
+    assert send.call_args.args == ("GET", "/v1/documents?" + query, None)
+
+    send.side_effect = [(200, {"seq": 3, "text": "# 草稿\n"})]
+    assert entry.main(["document", "show", DOC]) == 0
+    assert capsys.readouterr().out == "# 草稿\n"
+    assert send.call_args.args == ("GET", at, None)
+    send.side_effect = [(200, {"seq": 3, "text": None})]
+    assert entry.main(["document", "show", DOC]) == 1
+
+    path = tmp_path / "paper.md"
+    path.write_text("# 新稿\n", encoding="utf-8")
+    send.side_effect = [(201, {"id": DOC}), (200, {"seq": 4}), (409, {"error": {}})]
+    assert entry.main(["document", "create", "论文草稿", str(path)]) == 0
+    body = {"scope_id": SCOPE, "name": "论文草稿", "format": "markdown", "text": "# 新稿\n"}
+    assert send.call_args.args == ("POST", "/v1/documents", body)
+    write = ["document", "write", DOC, str(path), "--seq", "3"]
+    assert entry.main(write) == 0
+    assert send.call_args.args == ("PUT", at, {"seq": 3, "text": "# 新稿\n"})
+    # Someone else changed it in between: refused, never overwritten.
+    assert entry.main(write) == 1
+
+    path.write_text("x" * 200_001, encoding="utf-8")
+    calls = send.call_count
+    assert entry.main(["document", "create", "太长", str(path)]) == 1
+    assert send.call_count == calls

@@ -9,6 +9,7 @@
     baseline list|reported|reproduced
     run show|metrics|mark|summary|events|diagnoses|notices      link add|back      error-class add
     board list|show|create|update|refresh     report list|generate      draft check
+    document list|show|create|write   (library documents; the device needs full access)
     snapshot --print|list|show|create|status|version    export table
     record show|config|derive|inherit|template|set-template|notes|attach|board|freeze|discuss
     codebase scan|show|excerpt|summary|export   (scan and export read local files only)
@@ -54,6 +55,7 @@ GROUPS = (
     "lookup",
     "report",
     "draft",
+    "document",
     "snapshot",
     "export",
 )
@@ -67,6 +69,17 @@ def _environment(values: list[str]) -> dict[str, str]:
             raise SystemExit("mantle: expected --env key=value")
         result[name] = value
     return result
+
+
+def _manuscript(path: Path, limit: int) -> str:
+    try:
+        with path.open(encoding="utf-8-sig") as file:
+            text = file.read(limit + 1)
+    except (OSError, ValueError):
+        raise MantleError("Could not read the draft file") from None
+    if len(text) > limit:
+        raise MantleError(f"The file is longer than {limit} characters")
+    return text
 
 
 def _looks(raw: str) -> str:
@@ -661,6 +674,21 @@ def _parser() -> argparse.ArgumentParser:
         "--doc-id", help="Replace references on this library document (requires write access)"
     )
 
+    document = g.add_parser("document").add_subparsers(dest="action", required=True)
+    document.add_parser("list")
+    shown = document.add_parser("show", help="the text on its own, or everything with --json")
+    shown.add_argument("document_id")
+    shown.add_argument("--json", action="store_true")
+    made = document.add_parser("create", help="a new Markdown document from a UTF-8 file")
+    made.add_argument("name")
+    made.add_argument("path", type=Path)
+    written = document.add_parser("write", help="replace the text with a UTF-8 file")
+    written.add_argument("document_id")
+    written.add_argument("path", type=Path)
+    written.add_argument(
+        "--seq", type=int, required=True, help="the seq shown by document show --json"
+    )
+
     board = g.add_parser("board").add_subparsers(dest="action", required=True)
     board.add_parser("list")
     for action in ("show", "refresh"):
@@ -1004,12 +1032,21 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
             return client.reports(args.period)
         return client.report_generate(args.period)
     if g == "draft":
-        try:
-            with args.path.open(encoding="utf-8-sig") as manuscript:
-                text = manuscript.read(262145)
-        except (OSError, ValueError):
-            raise MantleError("Could not read the draft file") from None
-        return client.draft_check(text, doc_id=args.doc_id)
+        return client.draft_check(_manuscript(args.path, 262144), doc_id=args.doc_id)
+    if g == "document":
+        if a == "list":
+            return client.documents()
+        if a == "show":
+            seen = client.document(args.document_id)
+            if args.json:
+                return seen
+            if seen.get("text") is None:
+                raise MantleError("This document is rich text; open it in the browser")
+            return str(seen["text"])
+        text = _manuscript(args.path, 200_000)
+        if a == "create":
+            return client.document_create(args.name, text)
+        return client.document_write(args.document_id, args.seq, text)
     if g == "board":
         if a == "list":
             return client.boards()
@@ -1279,6 +1316,9 @@ def main(argv: list[str]) -> int:
         for warning in result["warnings"]:
             print(f"mantle: {warning}", file=sys.stderr)
         sys.stdout.write(result["text"])
+        return 0
+    if args.group == "document" and isinstance(result, str):
+        sys.stdout.write(result)
         return 0
     if isinstance(result, int) and not isinstance(result, bool):
         return result
