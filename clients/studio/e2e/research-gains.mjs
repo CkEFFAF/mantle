@@ -128,6 +128,20 @@ try {
   const lined = page.locator(`.xlr[data-research-variant="${id(12)}"]`)
   assert.equal(await lined.locator('.labgain').isVisible(), false)
   assert.equal(await lined.locator('.xlrn').evaluate(e => e.scrollWidth <= e.clientWidth + 1), true)
+  // Whatever the width, no name, curve or number of a row lies over another.
+  const line = page.locator('.xline')
+  await line.evaluate(e => { for (const b of e.querySelectorAll('.xlrn>b')) { b.was = b.textContent; b.textContent += '-lr1e4-s2020' } })
+  for (const w of [900, 520, 461, 460, 340, 240]) {
+    await line.evaluate((e, w) => { e.style.width = w + 'px' }, w)
+    const over = await line.evaluate(e => [...e.querySelectorAll('.xlr')].flatMap(row => {
+      const parts = [...row.querySelectorAll('.xlrn>b,.xlrn>span:not([data-lab-gain]),.xlrm>*')].map(x => x.getBoundingClientRect()).filter(b => b.width), edge = row.getBoundingClientRect()
+      return parts.some((a, i) => a.right > edge.right + 1 || parts.slice(i + 1).some(b => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1)) ? [row.innerText] : []
+    }))
+    assert.deepEqual(over, [], 'at ' + w)
+    if (w === 340) await shot('rows-340', line)
+    if (w === 520) await shot('rows-520', line)
+  }
+  await line.evaluate(e => { e.style.width = ''; for (const b of e.querySelectorAll('.xlrn>b')) b.textContent = b.was })
   // The mark is there at once when the list is drawn again by a search.
   await page.locator('[data-search=exp]').fill('orient')
   assert.equal(await row(12).locator('.labgain').count(), 1)
