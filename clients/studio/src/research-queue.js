@@ -2,6 +2,7 @@
 let rq = null, rqBound = false, rqMore = null, rqParts = null;
 const rqCurrent = q => !!q && rq === q && q.scope === liveResearchScope();
 const rqChanged = q => q.draft.some((row, i) => row.id !== q.queued[i].id);
+const rqLocked = q => q.saving || q.blocked || !!q.previous;
 const rqNatural = n => Number.isSafeInteger(n) && n >= 0;
 
 function liveQueueReset() {
@@ -12,33 +13,6 @@ function liveQueueReset() {
 
 function rqPaint() {
   for (const panel of document.querySelectorAll('[data-live-queue]')) panel.outerHTML = liveQueuePanel();
-}
-
-function rqRead(q, reply, submitted = false) {
-  if (reply.scope_id !== q.scope || !rqNatural(reply.revision)) throw new Error('queue');
-  // Do not retain or render command, workdir, environment, submitted_by or notes.
-  const seen = new Set();
-  const pick = item => {
-    if (typeof item.id !== 'string' || !item.id || typeof item.variant_id !== 'string' ||
-      !item.variant_id || item.scope_id !== q.scope || seen.has(item.id)) throw new Error('item');
-    seen.add(item.id);
-    return { id: item.id, variant: item.variant_id, state: item.state, run: item.run_id,
-      need: item.resources || {}, wait: item.wait_seconds, remaining: item.remaining_seconds,
-      why: item.waiting, outcome: item.outcome, code: item.exit_code, device: item.device_id,
-      epoch: item.epoch, total: item.epochs, usual: item.epochs_usual, cards: item.gpu_indexes, course: item.course,
-      from: item.started_at, to: item.ended_at };
-  };
-  const running = reply.running.map(pick), recent = reply.recent.map(pick);
-  const queued = [...reply.queued].sort((a,b) => a.rank - b.rank).map(pick);
-  const same = q.revision === reply.revision && queued.length === q.queued.length &&
-    queued.every((row,i) => q.queued[i].id === row.id);
-  if (submitted) q.previous = null;
-  else if (!same && rqChanged(q)) q.previous = q.draft;
-  const byId = new Map(queued.map(item => [item.id, item]));
-  const draft = !submitted && same ? q.draft.map(row => byId.get(row.id)) : queued.slice();
-  const devices = (reply.devices || []).filter(d => typeof d.device_id === 'string' && rqNatural(d.gpus) && rqNatural(d.free));
-  Object.assign(q, { devices, backfill: !!reply.backfill, held: !!reply.held, allowed: reply.allowed_devices || [] });
-  Object.assign(q, { running, queued, recent, draft, revision: reply.revision, error: '', blocked: false, drag: null });
 }
 
 function rqFail(q, error, message) {
@@ -55,25 +29,23 @@ async function liveQueueLoad(scope) {
   if (!scope || scope !== liveResearchScope()) return;
   if (!rq || rq.scope !== scope) {
     rq = { scope, revision: null, queued: [], draft: [], request: 0, ...keptResearch(scope,'queue') };
-    if (rq.revision !== null) { Object.assign(rq,{error:'',blocked:false,previous:null,drag:null}); rqPaint() }
+    if (rq.revision !== null) { Object.assign(rq,{error:'',blocked:true,previous:null,drag:null}); rqPaint() }
   }
   const q = rq;
   rqParts ??= import('/studio/queue-parts.js?v=__QUEUE_TAG__').then(m => {
-    rqMore = m.mountQueue({ API, esc, ic, toast, natural: rqNatural, name: rqName, duration: rqDuration, now: () => rq, current: rqCurrent, load: liveQueueLoad, paint: rqPaint });
-    if (rq?.devices) void rqMore.names(rq);
-    rqPaint();
-  }).catch(() => { rqParts = null });
+    rqMore = m.mountQueue({ API, esc, ic, toast, natural: rqNatural, name: rqName, duration: rqDuration, now: () => rq, current: rqCurrent, locked: rqLocked, changed: rqChanged, load: liveQueueLoad, paint: rqPaint });
+  }).catch(error => { rqParts = null; throw error });
   // What the bots run on devices without the GPU queue (chat-jobs.js).
   if (typeof actsView === 'function') void actsView().then(() => LIVE.jobs.project(scope, rqPaint)).catch(() => {});
   if (q.saving) return;
   const request = ++q.request;
   if (q.revision === null) { q.error = ''; rqPaint() }
   try {
-    const reply = await API.get('/v1/research/queue?scope=' + encodeURIComponent(scope));
+    const [reply] = await Promise.all([API.get('/v1/research/queue?scope=' + encodeURIComponent(scope)), rqParts]);
     if (!rqCurrent(q) || q.request !== request) return;
     if (q.drag) { q.reloadAfterDrag = true; return }
-    rqRead(q, reply);
-    void rqMore?.names(q);
+    rqMore.read(q, reply);
+    void rqMore.names(q);
   } catch (error) {
     if (!rqCurrent(q) || q.request !== request) return;
     rqFail(q, error, '队列更新失败，请刷新后再提交。');
@@ -82,7 +54,7 @@ async function liveQueueLoad(scope) {
 }
 
 async function rqSubmit(q) {
-  if (!rqCurrent(q) || q.saving || q.blocked || q.previous || !rqChanged(q)) return;
+  if (!rqCurrent(q) || rqLocked(q) || !rqChanged(q)) return;
   q.request++; // Ignore an older GET even if it returns after the PUT.
   q.saving = true;
   q.error = '';
@@ -92,7 +64,7 @@ async function rqSubmit(q) {
       scope: q.scope, revision: q.revision, item_ids: q.draft.map(row => row.id)
     });
     if (!rqCurrent(q)) return;
-    rqRead(q, reply, true);
+    rqMore.read(q, reply, true);
     toast('已提交队列顺序');
   } catch (error) {
     if (!rqCurrent(q)) return;
@@ -139,7 +111,7 @@ function liveQueuePanel() {
   if (!q || q.revision === null) return shell(q?.error ? '' :
     `<div style="padding:0 14px">${liveResearchScope()?uiState('loading','正在读取队列…',{lines:4}):uiState('pick','请选择科研项目',{icon:'flask'})}</div>`);
   const bg = LIVE.jobs?.lanes(q.scope) || {n:0,m:0,run:'',past:[]};
-  const changed = rqChanged(q), lock = q.saving || q.blocked || !!q.previous;
+  const changed = rqChanged(q), lock = rqLocked(q);
   const count = new Map();
   for (const row of q.queued) count.set(row.variant, (count.get(row.variant) || 0) + 1);
   const label = row => esc(rqName(row) + (count.get(row.variant) > 1 ? ' · ' + row.id.slice(0,8) : ''));
@@ -147,7 +119,7 @@ function liveQueuePanel() {
   // Side jobs (ideas tagged 运维) are no experiments: queue-parts.js folds them into one line.
   const main = row => !liveResearchVariant(row.variant)?.side;
   const draft = q.draft.filter(main), on = q.running.filter(main);
-  const runRow = row => rqMore ? rqMore.run(q,row,title(row)) : `<div class="qrow">${title(row)}</div>`;
+  const runRow = row => rqMore.run(q,row,title(row));
   const positions = new Map(q.queued.filter(main).map((row,i) => [row.id,i]));
   const queuedRow = (row,i) => {
     const moved = positions.get(row.id) - i;
@@ -155,24 +127,24 @@ function liveQueuePanel() {
     return `<div class="qrow qdrag${moved?' moved':''}" draggable="${!lock}" data-qv="${esc(row.id)}" role="listitem">
       <span class="qgrip" aria-hidden="true">${ic('grip',14)}</span>
       <button class="qmain" data-rq="open" data-variant="${esc(row.variant)}"><span class="qpos num">${i+1}</span>${title(row)}
-      <span class="qw"><span>${rqMore?.why(row,changed) || ''}</span><span class="small muted">${moved?`<b class="qmv">${moved>0?'↑':'↓'}${Math.abs(moved)}</b>` : wait || rqMore?.plan(row) || ''}</span></span></button>
-      <span class="qact qkeep">${rqMore?.home(q,row,lock||changed)||''}<button class="iconbtn sm" data-rq="up" aria-label="上移 ${label(row)}" ${lock||!i?'disabled':''}>${ic('up2',14)}</button>
+      <span class="qw"><span>${rqMore.why(row,changed)}</span><span class="small muted">${moved?`<b class="qmv">${moved>0?'↑':'↓'}${Math.abs(moved)}</b>` : wait || rqMore.plan(row)}</span></span></button>
+      <span class="qact qkeep">${rqMore.home(q,row,lock||changed)}<button class="iconbtn sm" data-rq="up" aria-label="上移 ${label(row)}" ${lock||!i?'disabled':''}>${ic('up2',14)}</button>
       <button class="iconbtn sm" data-rq="down" aria-label="下移 ${label(row)}" ${lock||i===draft.length-1?'disabled':''}>${ic('chevD',14)}</button>
       <button class="iconbtn sm" data-rq="cancel" aria-label="取消 ${label(row)}" ${lock||changed?'disabled':''}>${ic('x',14)}</button></span></div>`;
   };
-  const recent = rqMore?.ended(q, main, label, q.saving||changed, bg.past) || '';
+  const recent = rqMore.ended(q, main, label, lock||changed, bg.past);
   const order = (q.previous?.filter(main) || draft).map((row,i) => `${i+1}. ${label(row)}${positions.has(row.id)?'':'（已离队）'}`).join('　');
   const slot = (text, mark) => `<div class="qslot">${mark === 'ring' ? '<span class="qring" style="--p:0"></span>' : mark ? `<span class="qpos num">${mark}</span>` : ic('history',16)}<span>${text}<i></i></span></div>`;
-  return shell(`<div class="qlanes${on.length+draft.length+recent.length+bg.n+bg.m?'':' none'}"><section><div class="qgrp">运行中 ${rqMore?.tally(q,on,bg.n) || `<span class="num">${on.length+bg.n}</span>`}</div><div role="list">${on.map(runRow).join('')+bg.run || slot('没有在跑的实验','ring')}</div></section>
+  return shell(`<div class="qlanes${on.length+draft.length+recent.length+bg.n+bg.m?'':' none'}"><section><div class="qgrp">运行中 ${rqMore.tally(q,on,bg.n)}</div><div role="list">${on.map(runRow).join('')+bg.run || slot('没有在跑的实验','ring')}</div></section>
     <section><div class="qgrp">排队 <span class="num">${draft.length}</span>${changed||q.previous?'<span class="qdirty">未提交</span>':''}</div>
-    ${rqMore?.bar(q, changed) || ''}
+    ${rqMore.bar(q, lock||changed)}
     <div role="list">${draft.map(queuedRow).join('') || slot('下一个会排在这里','1') + slot('','2')}</div></section>
     ${changed||q.previous?`<div class="qbar" role="status"><span style="max-height:6em;overflow:auto;overflow-wrap:anywhere">
       ${q.previous?'队列已变更，上方为最新顺序。原草稿：':'新顺序：'}${order}</span>
       <span class="qbtns"><button class="btn sm2" data-rq="reset" ${q.saving?'disabled':''}>${q.previous?'放弃草稿':'撤销'}</button>
       ${q.previous?'<button class="btn primary sm2" data-rq="restore">重用草稿</button>':
       `<button class="btn primary sm2" data-rq="commit" ${lock?'disabled':''}>${q.saving?'正在提交…':'提交到队列'}</button>`}</span></div>`:''}
-    <section><div class="qgrp">最近完成</div>${recent||slot(!rqMore&&q.recent.length+bg.m?'正在读取…':'暂无记录','')}</section></div>${rqMore?.side(q, main, title, label, q.saving||changed) || ''}
+    <section><div class="qgrp">最近完成</div>${recent||slot('暂无记录','')}</section></div>${rqMore.side(q, main, title, label, lock||changed)}
     <p class="small muted" style="padding:10px 14px 16px;margin:0">${typeof labAsk === 'function' ? labAsk() : ''}怎么提交、怎么命名见 ${typeof liveResearchOpenManual === 'function' ?
       '<button class="lk lk-man" data-rq="manual">M-02</button>' : '手册 M-02'}</p>`);
 }
@@ -190,7 +162,7 @@ function liveQueueBind() {
     if (q.saving) return;
     if (act === 'refresh') return void liveQueueLoad(q.scope);
     if (act === 'commit') return void rqSubmit(q);
-    if (act === 'cancel' || act === 'again') return void rqMore?.act(q, act, b);
+    if (act === 'cancel' || act === 'again') return void rqMore.act(q, act, b);
     if (act === 'reset') { q.draft = q.queued.slice(); q.previous = null }
     else if (act === 'restore' && q.previous) rqRestore(q);
     else if (act === 'up' || act === 'down') {

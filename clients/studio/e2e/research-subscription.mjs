@@ -10,6 +10,7 @@ const hub=parent+'/project:hub', other=parent+'/project:other', channel='researc
 const scopes=[hub,other].map((scope,i)=>({id:scope,kind:'project',parent_id:parent,status:'active',
   owner_id:user,owner_kind:'user',title:i?'代数研究':'光谱分析'}))
 const assets=new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css']])
+assets.set('/studio/queue-parts.js', 'queue-parts.js')
 const fixtures={
   '/v1/auth/session':{user_id:user,csrf_token:'fixture'},
   '/v1/me':{username:'fixture'},

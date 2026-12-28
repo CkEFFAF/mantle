@@ -120,7 +120,9 @@ const view = read('../src/library-view.js').replace('/*@MARKDOWN@*/',() => read(
     libraryKinds,libraryStates,libraryChecks,libraryTypes,libraryCurrent,libraryKey,libraryDoc,libraryRead,libraryFetch,libraryPaint}) }
 `
 const js = read('../src/app.js').replace('/*@LIVE@*/',()=>
-  read('../src/research-kept.js') + read('../src/research-queue.js')+'\n'+read('../src/research-library.js')+'\n'+view+setup)
+  read('../src/research-kept.js') + read('../src/research-queue.js')
+    .replace("import('/studio/queue-parts.js?v=__QUEUE_TAG__')", () => '(async () => { ' + read('../src/queue-parts.js').replace('export function', 'function') + ' return { mountQueue } })()')
+  +'\n'+read('../src/research-library.js')+'\n'+view+setup)
 const browser = await chromium.launch({executablePath:process.env.CHROME,headless:true})
 try {
   const page = await browser.newPage({offline:true,serviceWorkers:'block',viewport:{width:1600,height:980}})

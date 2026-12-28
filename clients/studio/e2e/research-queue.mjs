@@ -30,7 +30,13 @@ const bridge = `
     async get(path) {
       fixture.calls.push(path);
       if (path.startsWith('/v1/devices?')) return {items:[{id:'gpu-box',name:'<b>SSG</b>'}]};
-      if (path.startsWith('/v1/research/repos?')) return fixture.repos || [];
+      if (path.startsWith('/v1/research/repos?')) {
+        if (fixture.holdRepos) return new Promise((resolve,reject) => {
+          fixture.holdRepos = false; fixture.resolveRepos = resolve; fixture.rejectRepos = reject;
+        });
+        if (fixture.failRepos) throw {status:503, message:'private-error'};
+        return fixture.repos || [];
+      }
       if (path !== '/v1/research/queue?scope=' + encodeURIComponent(fixture.scope)) throw new Error('scope');
       if (fixture.delay) return new Promise(resolve => {fixture.resolve = resolve; fixture.delay = false});
       if (fixture.fail) throw { status:fixture.fail, message:'private-error' };
@@ -38,6 +44,12 @@ const bridge = `
     },
     async req(method,path,body) {
       fixture.writes.push({method,path,body});
+      if (method === 'PATCH' && path === '/v1/research/queue' && fixture.changed) {
+        fixture.data.revision++;
+        fixture.data.backfill = false;
+        fixture.changed = false;
+        throw {status:409, code:'state_conflict'};
+      }
       if (method !== 'PUT') return {};
       if (fixture.conflict) {
         fixture.data = fixture.snapshot(3,['a','d','c']);
@@ -107,7 +119,15 @@ try {
   assert.deepEqual(JSON.parse(JSON.stringify(await writes())), [
     {method:'DELETE', path:'/v1/research/queue/items/b'},
     {method:'POST', path:'/v1/research/queue/items/gone/requeue'},
-    {method:'PATCH', path:'/v1/research/queue', body:{scope:'user:me/domain:research/project:first', backfill:true, allowed_devices:['gpu-box']}}])
+    {method:'PATCH', path:'/v1/research/queue', body:{scope:'user:me/domain:research/project:first', backfill:true, revision:1}}])
+  // Another client changed the device list. Reload on conflict without resending our copy.
+  await page.evaluate(() => { fixture.changed = true; fixture.calls = [] })
+  await panel.locator('[data-rq-skip]').evaluate(el => el.click())
+  await page.waitForFunction(() => fixture.calls.some(p => p.includes('/queue?')))
+  assert.equal(await panel.locator('[data-rq-skip]').isChecked(), false)
+  assert.equal((await writes()).length, 4)
+  assert.deepEqual((await writes()).at(-1).body, {scope:'user:me/domain:research/project:first', backfill:true, revision:1})
+  await page.evaluate(() => { fixture.writes.length = 3 })
   // A run goes wherever its code is ready; tying it to one machine is a setting.
   await page.evaluate(() => {
     const [a,b,c] = fixture.data.queued
@@ -148,7 +168,43 @@ try {
   await homes.first().selectOption('gpu-box')
   await page.waitForFunction(() => fixture.writes.length === 4)
   assert.deepEqual(JSON.parse(JSON.stringify((await writes()).at(-1))), {method:'PATCH', path:'/v1/research/queue/items/a', body:{device_id:'gpu-box'}})
-  await page.evaluate(() => { fixture.writes.length = 3; fixture.data.allowed_devices = fixture.kept })
+  // A fresh lookup must replace old choices, even when it fails or finishes out of order.
+  await page.evaluate(() => { fixture.holdRepos = true })
+  await load()
+  assert.equal(await rows.getByText('正在查询设备…').count(),3)
+  assert.equal(await homes.count(),0)
+  await page.evaluate(() => { fixture.failRepos = true })
+  await load()
+  await page.evaluate(() => fixture.resolveRepos(fixture.repos))
+  assert.equal(await rows.getByText('查询失败，重试').count(),3)
+  assert.equal(await homes.count(),0)
+  assert.doesNotMatch(await panel.innerHTML(), /private-/)
+  await page.evaluate(() => {
+    fixture.failRepos = false
+    fixture.holdRepos = true
+    fixture.data.allowed_devices = ['x-far-away']
+    fixture.data.queued[0].resources.code.repo = 'one'
+  })
+  await rows.first().getByText('查询失败，重试').click()
+  await rows.first().getByText('正在查询设备…').waitFor()
+  await load()
+  await page.evaluate(() => fixture.rejectRepos({status:503}))
+  await rows.first().getByText('无可选设备').waitFor()
+  assert.equal(await rows.first().locator('[data-rq-home]').count(),0)
+  const stalePin = rows.nth(1).locator('[data-rq-home]')
+  assert.match(await stalePin.getAttribute('title'), /已固定的 <b>SSG<\/b> 不在候选设备中/)
+  assert.deepEqual(await stalePin.evaluate(n => [...n.options].map(o => [o.text,o.disabled,o.selected])), [
+    ['固定设备不可选 · <b>SSG</b>',true,true], ['自动 · 0 台可跑',false,false]])
+  await stalePin.dispatchEvent('change')
+  assert.equal((await writes()).length,4)
+  await stalePin.selectOption('')
+  await page.waitForFunction(() => fixture.writes.length === 5)
+  assert.deepEqual((await writes()).at(-1), {method:'PATCH',path:'/v1/research/queue/items/b',body:{device_id:null}})
+  await page.evaluate(() => {
+    fixture.data.queued[0].resources.code.repo = 'both'
+    fixture.writes.length = 3
+    fixture.data.allowed_devices = fixture.kept
+  })
 
   // What ended is one list, the newest first, with when it ended and how long it took; the rest unfolds.
   await page.evaluate(() => {
@@ -256,6 +312,21 @@ try {
   assert.equal(await side.locator('.qrow:not(.qend)').count(), 3)
   assert.equal(await side.locator('.qend').count(), 1)
   assert.ok(await side.locator('.qrow').first().isVisible())
+  // Failed refresh must block writes from both lanes, including delayed change events.
+  await page.evaluate(() => { fixture.fail = 503 })
+  await load()
+  assert.match(await panel.getByRole('alert').innerText(), /请刷新/)
+  for (const selector of ['[data-rq=again]', '[data-rq=cancel]', '[data-rq-use]', '[data-rq-skip]']) {
+    const disabled = await panel.locator(selector).evaluateAll(els => els.map(el => el.disabled))
+    assert.ok(disabled.length && disabled.every(Boolean), selector)
+  }
+  await panel.locator('[data-rq-skip]').dispatchEvent('change')
+  await panel.locator('[data-rq-use]').first().dispatchEvent('change')
+  assert.deepEqual(await writes(), [])
+  await page.evaluate(() => { fixture.fail = 0 })
+  await action('refresh').click()
+  assert.ok(await side.locator('[data-rq=again]').isEnabled())
+  assert.ok(await panel.locator('[data-rq-skip]').isEnabled())
   if (process.env.SHOTS) await panel.screenshot({path:process.env.SHOTS+'/side.png'})
   await side.locator('summary').click()
   await lanes.locator('[data-rq=down]').first().click()
@@ -329,6 +400,15 @@ try {
   assert.equal(await panel.locator('.qcourse').count(), 0)
   assert.match(await running({epoch:null,course:null,gpu_indexes:[],resources:{gpus:0}}), /运行中/)
   assert.match(await panel.locator('.qrow').first().textContent(), /CPU/)
+
+  // Prefer fresh names from the queue even when a previous response populated the cache.
+  await page.evaluate(() => {
+    fixture.calls = []
+    fixture.data.devices = [{device_id:'gpu-box',name:'<new>',online:true,gpus:2,free:1}]
+  })
+  await load()
+  assert.equal(await panel.locator('.qdev .qtag').innerText(), '<new>')
+  assert.deepEqual(await page.evaluate(() => fixture.calls.filter(p => p.startsWith('/v1/devices?'))), [])
 
   await page.evaluate(async () => {
     const old = fixture.data

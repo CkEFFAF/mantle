@@ -1,6 +1,6 @@
 // What the queue panel needs once it is open: who takes work, why an item waits, how one ended,
 // and the changes a person makes. Loaded with the panel, so the first screen does not carry it.
-export function mountQueue({ API, esc, ic, toast, natural, name, duration, now, current, load, paint }) {
+export function mountQueue({ API, esc, ic, toast, natural, name, duration, now, current, locked, changed, load, paint }) {
   document.head.insertAdjacentHTML('beforeend', `<style>
 .qtags{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:4px;margin-top:3px}
 .qtag{box-sizing:border-box;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 7px;border:1px solid transparent;border-radius:6px;font-size:11.5px;line-height:18px;font-weight:500;color:color-mix(in srgb,var(--tag) 55%,var(--fg));background:color-mix(in srgb,var(--tag) 16%,transparent)}
@@ -14,44 +14,85 @@ export function mountQueue({ API, esc, ic, toast, natural, name, duration, now, 
 .qmore{margin:6px 16px 4px}
 @container (max-width:760px){.qend .qmain{grid-template-columns:16px minmax(0,1fr) auto}.qend b{grid-area:1/2}.qend .qat{grid-area:1/3}.qend .qsaid{grid-area:2/2}.qend .qtook{grid-area:2/3;text-align:right}.qend .qon{display:none}}
 .qside{border-top:1px solid var(--line);margin-top:10px}.qside>summary{cursor:pointer;padding:11px 14px;font-size:13px;color:var(--muted)}.qside>summary b{color:var(--fg);font-weight:600;margin-right:8px}
-@container (max-width:460px){.qtags{flex-direction:column;align-items:flex-end;gap:2px}.qtag{max-width:96px}.qact:has([data-rq-home]){flex-wrap:wrap;justify-content:flex-end;max-width:108px}[data-rq-home]{order:1;flex:0 0 104px;width:104px}}
+@container (max-width:460px){.qtags{flex-direction:column;align-items:flex-end;gap:2px}.qtag{max-width:96px}.qact:has(.qhome){flex-wrap:wrap;justify-content:flex-end;max-width:108px}.qhome{order:1;flex:0 0 104px;width:104px}}
 </style>`);
+  function read(q, reply, submitted = false) {
+    if (reply.scope_id !== q.scope || !natural(reply.revision)) throw new Error('queue');
+    // Do not retain or render command, workdir, environment, submitted_by or notes.
+    const seen = new Set();
+    const pick = item => {
+      if (typeof item.id !== 'string' || !item.id || typeof item.variant_id !== 'string' ||
+        !item.variant_id || item.scope_id !== q.scope || seen.has(item.id)) throw new Error('item');
+      seen.add(item.id);
+      return { id: item.id, variant: item.variant_id, state: item.state, run: item.run_id,
+        need: item.resources || {}, wait: item.wait_seconds, remaining: item.remaining_seconds,
+        why: item.waiting, outcome: item.outcome, code: item.exit_code, device: item.device_id,
+        epoch: item.epoch, total: item.epochs, usual: item.epochs_usual, cards: item.gpu_indexes, course: item.course,
+        from: item.started_at, to: item.ended_at };
+    };
+    const running = reply.running.map(pick), recent = reply.recent.map(pick);
+    const queued = [...reply.queued].sort((a,b) => a.rank - b.rank).map(pick);
+    const same = q.revision === reply.revision && queued.length === q.queued.length &&
+      queued.every((row,i) => q.queued[i].id === row.id);
+    if (submitted) q.previous = null;
+    else if (!same && changed(q)) q.previous = q.draft;
+    const byId = new Map(queued.map(item => [item.id, item]));
+    const draft = !submitted && same ? q.draft.map(row => byId.get(row.id)) : queued.slice();
+    const devices = (reply.devices || []).filter(d => typeof d.device_id === 'string' && natural(d.gpus) && natural(d.free));
+    q.names ||= new Map();
+    for (const d of devices) if (d.name) q.names.set(d.device_id, String(d.name).slice(0,120));
+    Object.assign(q, { devices, backfill: !!reply.backfill, held: !!reply.held, allowed: reply.allowed_devices || [] });
+    Object.assign(q, { running, queued, recent, draft, revision: reply.revision, error: '', blocked: false, drag: null });
+    void registered(q);
+  }
+
   // Names are optional: without them a device shows the end of its id.
   async function names(q) {
-    void registered(q);
-    q.names ||= new Map();
-    if (!q.devices.some(d => !q.names.has(d.device_id))) return;
+    const missing = new Set(q.devices.filter(d => !q.names.has(d.device_id)).map(d => d.device_id));
+    if (!missing.size) return;
+    const request = q.request;
     try {
       const page = await API.get('/v1/devices?limit=100');
-      for (const d of page.items) if (typeof d?.id === 'string') q.names.set(d.id, String(d.name || '').slice(0,120));
-      if (current(q) && !q.drag) paint();
+      if (!current(q) || request !== q.request) return;
+      const before = q.names.size;
+      for (const d of page.items) if (missing.has(d.id) && d.name) q.names.set(d.id, String(d.name).slice(0,120));
+      if (q.names.size !== before && !q.drag) paint();
     } catch { /* The queue remains usable. */ }
   }
   // Where each repository is registered: a run of a fixed commit goes to those devices only.
+  const fixed = n => !n.workdirs && n.code?.repo && mode(n) !== 'cpu';
   async function registered(q) {
-    if (!q.queued.some(row => row.need.code?.repo)) return;
+    q.repos = null;
+    q.repoFailed = false;
+    if (!q.queued.some(row => fixed(row.need))) return;
+    const request = q.request;
     try {
-      const found = {};
+      const found = Object.create(null);
       for (const repo of await API.get('/v1/research/repos?scope=' + encodeURIComponent(q.scope)))
         if (repo.device_id) (found[repo.name] ||= []).push(repo.device_id);
-      if (JSON.stringify(found) === JSON.stringify(q.repos)) return;
+      if (!current(q) || request !== q.request) return;
       q.repos = found;
-      if (current(q) && !q.drag) paint();
-    } catch { /* Without it the choice stays away; the queue remains usable. */ }
+    } catch {
+      if (!current(q) || request !== q.request) return;
+      q.repoFailed = true;
+    }
+    if (q.drag) q.reloadAfterDrag = true;
+    else paint();
   }
   const device = (q, id) => q.names?.get(id) || '设备 ' + id.slice(-6);
 
   // One change to the queue, then the state the server has now.
   async function change(q, send, done) {
-    if (!current(q) || q.saving) return;
+    if (!current(q) || locked(q) || changed(q)) return;
     q.request++;
     q.saving = true;
     paint();
     let failed = '';
     try { await send() }
-    catch (error) { failed = error?.status === 409 ? '它的状态刚刚变了，已更新' : '没有成功，请重试' }
+    catch (error) { failed = error?.status === 409 ? '队列已变更，请核对后再试' : '没有成功，请重试' }
     if (!current(q)) return;
     q.saving = false;
+    q.blocked = true;
     toast(failed || done);
     await load(q.scope);
   }
@@ -120,11 +161,11 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
   }
 
   // 每台设备让实验用几张卡，存在设备上，对所有项目的队列都有效（m32 Q-04）。
-  function use(q, d, changed) {
+  function use(q, d, lock) {
     if (!d.gpus) return '';
     const most = Math.max(0, d.gpus - (d.spare_gpus || 0));
     const said = n => n === d.gpus ? '全部可用' : n ? '最多用 ' + n + ' 张' : '不派实验';
-    return `<select class="quse" data-rq-use="${esc(d.device_id)}" title="实验最多用这台设备的几张卡，其余留给别人；正在跑的不会停" aria-label="${esc(device(q, d.device_id))} 给实验用几张卡" ${q.saving || changed ? 'disabled' : ''}>${
+    return `<select class="quse" data-rq-use="${esc(d.device_id)}" title="实验最多用这台设备的几张卡，其余留给别人；正在跑的不会停" aria-label="${esc(device(q, d.device_id))} 给实验用几张卡" ${lock ? 'disabled' : ''}>${
       Array.from({ length: d.gpus + 1 }, (_, i) => d.gpus - i).map(n => `<option value="${n}"${n === most ? ' selected' : ''}>${said(n)}</option>`).join('')}</select>`;
   }
   // 在哪台跑：默认去任何一台代码已准备好的设备，指定一台是可选的设置（m32 Q-05）。
@@ -137,17 +178,25 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
   }
   function home(q, row, lock) {
     const n = row.need, pin = n.device_id || '', on = able(q, n);
-    const all = [...new Set([...on, pin].filter(Boolean))].sort();
-    if (!all.length || mode(n) === 'cpu') return '';
+    if (mode(n) === 'cpu') return '';
+    if (fixed(n) && !q.repos) return q.repoFailed
+      ? '<button class="lk qhome" data-rq="refresh" title="仓库设备查询失败，刷新队列重试">查询失败，重试</button>'
+      : '<span class="small muted qhome" role="status">正在查询设备…</span>';
+    const stale = fixed(n) && pin && !on.includes(pin);
+    const all = [...new Set([...on, stale ? '' : pin].filter(Boolean))].sort();
+    if (!all.length && !stale) return fixed(n) ? '<span class="small muted qhome">无可选设备</span>' : '';
     const names = all.map(id => device(q, id)).join('、');
-    return `<select class="quse" data-rq-home title="${esc(on.length > 1 ? '代码在 ' + names + ' 都准备好了，自动时哪台有空卡就去哪台' : '代码目前只在 ' + names + ' 准备好，所以只能去那里')}" aria-label="${esc(name(row))} 在哪台设备跑" ${lock ? 'disabled' : ''}>
+    const hint = stale ? '已固定的 ' + device(q, pin) + ' 不在候选设备中，可改为自动或重新选择' :
+      on.length > 1 ? '代码在 ' + names + ' 都准备好了，自动时哪台有空卡就去哪台' : '代码目前只在 ' + names + ' 准备好，所以只能去那里';
+    return `<select class="quse qhome" data-rq-home title="${esc(hint)}" aria-label="${esc(name(row))} 在哪台设备跑" ${lock ? 'disabled' : ''}>
+      ${stale ? `<option value="${esc(pin)}" selected disabled>固定设备不可选 · ${esc(device(q, pin))}</option>` : ''}
       <option value="">自动 · ${all.length} 台可跑</option>${all.map(id => `<option value="${esc(id)}"${id === pin ? ' selected' : ''}>只在 ${esc(device(q, id))}</option>`).join('')}</select>`;
   }
-  function bar(q, changed) {
+  function bar(q, lock) {
     const places = (q.devices || []).map(d => `<span class="qdev${d.online ? '' : ' off'}">${machine(q, d.device_id, device(q, d.device_id))}
-      <small>${!d.online ? '没在接活' : d.free ? '空 ' + d.free + ' / ' + d.gpus + ' 张' : d.gpus + ' 张都在用'}${d.online && d.others > 0 ? ' · ' + d.others + ' 张有别人' : ''}</small>${use(q, d, changed)}</span>`).join('');
+      <small>${!d.online ? '没在接活' : d.free ? '空 ' + d.free + ' / ' + d.gpus + ' 张' : d.gpus + ' 张都在用'}${d.online && d.others > 0 ? ' · ' + d.others + ' 张有别人' : ''}</small>${use(q, d, lock)}</span>`).join('');
     if (!places && q.draft.length < 2) return '';
-    return `<div class="qdevs">${places}<label class="qskip"><span class="switch"><input type="checkbox" data-rq-skip ${q.backfill ? 'checked' : ''} ${q.saving || changed ? 'disabled' : ''} aria-label="前面的等卡时，让后面能跑的先跑"><span></span></span>能跑的先跑</label></div>`;
+    return `<div class="qdevs">${places}<label class="qskip"><span class="switch"><input type="checkbox" data-rq-skip ${q.backfill ? 'checked' : ''} ${lock ? 'disabled' : ''} aria-label="前面的等卡时，让后面能跑的先跑"><span></span></span>能跑的先跑</label></div>`;
   }
   // 最近完成：实验和 Bot 直接跑的命令排在一起，后完成的在上面。
   const SHORT = 8, whole = new Set();
@@ -195,6 +244,7 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
     const at = now(), where = e.target.closest?.('[data-live-queue] [data-rq-home]');
     if (where && current(at)) {
       const id = where.closest('[data-qv]').dataset.qv, to = where.value || null;
+      if (where.disabled || where.selectedOptions[0]?.disabled) return;
       return void change(at, () => API.req('PATCH', '/v1/research/queue/items/' + encodeURIComponent(id), { device_id: to }),
         to ? '只在 ' + device(at, to) + ' 跑' : '哪台有空卡就在哪台跑');
     }
@@ -208,7 +258,7 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
     const box = e.target.closest?.('[data-live-queue] [data-rq-skip]'), q = now();
     if (!box || !current(q)) return;
     const on = box.checked;
-    void change(q, () => API.req('PATCH', '/v1/research/queue', { scope: q.scope, backfill: on, allowed_devices: q.allowed }),
+    void change(q, () => API.req('PATCH', '/v1/research/queue', { scope: q.scope, backfill: on, revision: q.revision }),
       on ? '能跑的会先跑' : '严格按顺序跑');
   });
 
@@ -261,5 +311,5 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
     q.draft = others;
     paint();
   }, true);
-  return { names, why, plan, home, bar, ended, act, run, tally, side };
+  return { read, names, why, plan, home, bar, ended, act, run, tally, side };
 }
