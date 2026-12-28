@@ -21,6 +21,7 @@ from mantle.substrate.background import PostgresBackgroundStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.database import CONNECTION_ERRORS, Database
+from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.experiments import PostgresExperimentStore
@@ -89,6 +90,8 @@ class QueueWatch:
         log = PostgresEventLog(database, clock)
         self._clock = clock
         self._queue = PostgresQueueStore(database, log)
+        self._places = Queues(self._queue, PostgresResearchStore(database, log), ids, clock.now)
+        self._devices = PostgresDeviceRegistry(database, log)
         self._work = PostgresBackgroundStore(database)
         self._experiments = PostgresExperimentStore(database)
         self._level = PostgresAutomationStore(database)
@@ -146,6 +149,17 @@ class QueueWatch:
             and i.submitted_at < before
         ]
 
+    async def idle(self, ctx: TenantContext, scope: str) -> tuple[list[tuple[UUID, str]], int]:
+        """Devices with cards nobody uses, by id and name, and how many runs wait elsewhere."""
+        found = await self._places.idle(ctx, scope)
+        named = []
+        for row in found:
+            device = await self._devices.get(ctx, row.device_id)
+            if device is not None and device.revoked_at is None:
+                cards = "、".join(str(c) for c in row.cards)
+                named.append((row.device_id, f"{device.name} 的 GPU {cards}"))
+        return named, max((len(row.waiting) for row in found), default=0)
+
     async def _background(self, ctx: TenantContext, scope: str, default: tuple[int, ...]) -> None:
         """A command Mantle runs has a bot that waits for it, so that one is asked."""
         for row in await self._work.open(ctx):
@@ -185,6 +199,7 @@ async def sweep(database: Database, clock: Clock, ids: IdSource) -> int:
                         await runs.reconcile(ctx, experiments)
                 started += await service.look(ctx, scope, await watch.looks(ctx, scope))
                 started += await service.plan(ctx, scope, await watch.unplanned(ctx, scope))
+                started += await service.fill(ctx, scope, *await watch.idle(ctx, scope))
                 if high[owner]:
                     started += await service.tick(ctx, scope, zone)
             except CONNECTION_ERRORS:

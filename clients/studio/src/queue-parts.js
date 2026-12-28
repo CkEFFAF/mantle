@@ -10,7 +10,7 @@ export function mountQueue({ API, esc, ic, toast, natural, name, duration, now, 
 .quse{height:26px;max-width:120px;padding:0 4px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--fg);font-size:12px}
 .qlost{color:var(--amber)}
 .qside{border-top:1px solid var(--line);margin-top:10px}.qside>summary{cursor:pointer;padding:11px 14px;font-size:13px;color:var(--muted)}.qside>summary b{color:var(--fg);font-weight:600;margin-right:8px}
-@container (max-width:460px){.qtags{flex-direction:column;align-items:flex-end;gap:2px}.qtag{max-width:96px}}
+@container (max-width:460px){.qtags{flex-direction:column;align-items:flex-end;gap:2px}.qtag{max-width:96px}.qact:has([data-rq-home]){flex-wrap:wrap;justify-content:flex-end;max-width:108px}[data-rq-home]{order:1;flex:0 0 104px;width:104px}}
 </style>`);
   // Names are optional: without them a device shows the end of its id.
   async function names(q) {
@@ -110,6 +110,15 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
     return `<select class="quse" data-rq-use="${esc(d.device_id)}" title="实验最多用这台设备的几张卡，其余留给别人；正在跑的不会停" aria-label="${esc(device(q, d.device_id))} 给实验用几张卡" ${q.saving || changed ? 'disabled' : ''}>${
       Array.from({ length: d.gpus + 1 }, (_, i) => d.gpus - i).map(n => `<option value="${n}"${n === most ? ' selected' : ''}>${said(n)}</option>`).join('')}</select>`;
   }
+  // 在哪台跑：默认去任何一台代码已准备好的设备，指定一台是可选的设置（m32 Q-05）。
+  function home(q, row, lock) {
+    const n = row.need, pin = n.device_id || '', on = Object.keys(n.workdirs || {});
+    const all = [...new Set([...on, pin].filter(Boolean))].sort();
+    if (!all.length || mode(n) === 'cpu') return '';
+    const names = all.map(id => device(q, id)).join('、');
+    return `<select class="quse" data-rq-home title="${esc(on.length > 1 ? '代码在 ' + names + ' 都准备好了，自动时哪台有空卡就去哪台' : '代码目前只在 ' + names + ' 准备好，所以只能去那里')}" aria-label="${esc(name(row))} 在哪台设备跑" ${lock ? 'disabled' : ''}>
+      <option value="">自动 · ${all.length} 台可跑</option>${all.map(id => `<option value="${esc(id)}"${id === pin ? ' selected' : ''}>只在 ${esc(device(q, id))}</option>`).join('')}</select>`;
+  }
   function bar(q, changed) {
     const places = (q.devices || []).map(d => `<span class="qdev${d.online ? '' : ' off'}">${machine(q, d.device_id, device(q, d.device_id))}
       <small>${!d.online ? '没在接活' : d.free ? '空 ' + d.free + ' / ' + d.gpus + ' 张' : d.gpus + ' 张都在用'}${d.online && d.others > 0 ? ' · ' + d.others + ' 张有别人' : ''}</small>${use(q, d, changed)}</span>`).join('');
@@ -133,7 +142,13 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
     });
   }
   document.addEventListener('change', e => {
-    const pick = e.target.closest?.('[data-live-queue] [data-rq-use]'), at = now();
+    const at = now(), where = e.target.closest?.('[data-live-queue] [data-rq-home]');
+    if (where && current(at)) {
+      const id = where.closest('[data-qv]').dataset.qv, to = where.value || null;
+      return void change(at, () => API.req('PATCH', '/v1/research/queue/items/' + encodeURIComponent(id), { device_id: to }),
+        to ? '只在 ' + device(at, to) + ' 跑' : '哪台有空卡就在哪台跑');
+    }
+    const pick = e.target.closest?.('[data-live-queue] [data-rq-use]');
     if (!pick || !current(at)) return;
     const d = at.devices.find(x => x.device_id === pick.dataset.rqUse), most = Number(pick.value);
     if (d) void change(at, () => API.req('PATCH', '/v1/research/queue/devices/' + encodeURIComponent(d.device_id), { spare_gpus: d.gpus - most }),
@@ -196,5 +211,5 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
     q.draft = others;
     paint();
   }, true);
-  return { names, why, plan, bar, past, act, run, tally, side };
+  return { names, why, plan, home, bar, past, act, run, tally, side };
 }

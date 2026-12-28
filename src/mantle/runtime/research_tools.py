@@ -122,8 +122,10 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
         "its memory fits; gpu_mem_gb is what it needs on each card, max_per_card how many may be "
         "on one, 2 unless given), exclusive (never shares; for timing) or cpu (no card). cpus (threads) and ram_gb go with any mode: the run "
         "waits until its device has that much left. min_mem_gb asks for cards with at least that "
-        "much memory in total, device_id for one device. What you leave out goes back to its "
-        "default, except the device. reason says in a sentence what the numbers rest on; the "
+        "much memory in total. A run goes to any device its code is ready on: once you have copied the "
+        "code and data to another device and checked there that it starts, say ready_on (the device) "
+        "and workdir (the folder there). device_id ties it to one device, only when it must be that "
+        "one; anywhere=true undoes that. What you leave out goes back to its default, except these. reason says in a sentence what the numbers rest on; the "
         "owner sees it. Decide this yourself, without asking the owner.",
         _object(
             optional=(
@@ -134,6 +136,9 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
                 "cpus",
                 "ram_gb",
                 "device_id",
+                "anywhere",
+                "ready_on",
+                "workdir",
             ),
             item_id=_ID,
             mode=_enum("auto", "exclusive", "cpu"),
@@ -144,6 +149,9 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
             cpus={"type": "number", "exclusiveMinimum": 0, "maximum": 1024},
             ram_gb={"type": "number", "exclusiveMinimum": 0, "maximum": 16384},
             device_id=_ID,
+            anywhere={"type": "boolean"},
+            ready_on=_ID,
+            workdir=_text(1024),
             reason=_text(300),
         ),
     ),

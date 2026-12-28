@@ -148,6 +148,9 @@ class CodeSpec(_Body):
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
 
 
+type Workdir = Annotated[str, Field(min_length=1, max_length=1024)]
+
+
 class SubmitBody(_Body):
     scope: str = Field(min_length=1, max_length=1024)
     variant_id: UUID
@@ -168,6 +171,11 @@ class SubmitBody(_Body):
     """What these numbers rest on."""
     estimated_seconds: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
     device_id: UUID | None = None
+    """Where ``workdir`` is. It may run on every device it is ready on, see ``workdirs``."""
+    workdirs: dict[UUID, Workdir] = Field(default_factory=dict, max_length=16)
+    """Its folder on other devices where the code is ready too."""
+    only: bool = False
+    """Run it on ``device_id`` and nowhere else."""
     env: dict[str, str] = Field(default_factory=dict, max_length=32)
     reply_to: ReplyTo | None = None
     code: CodeSpec | None = None
@@ -187,6 +195,9 @@ class NeedsBody(_Body):
     ram_gb: float | None = Field(default=None, gt=0, le=16384)
     estimated_seconds: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
     device_id: UUID | None = None
+    """Run it there and nowhere else; ``null``: wherever it is ready."""
+    workdirs: dict[UUID, Workdir | None] | None = Field(default=None, max_length=16)
+    """Devices where its code is ready, with the folder there; ``null`` takes one away."""
     reason: str | None = Field(default=None, max_length=300)
 
 
@@ -626,7 +637,12 @@ async def submit(
     resources |= {key: value for key, value in given.items() if value is not None}
     if body.estimated_seconds is not None:
         resources["estimated_seconds"] = body.estimated_seconds
-    if body.device_id is not None:
+    ready = {str(device): path for device, path in body.workdirs.items()}
+    if body.device_id is not None and body.code is None:
+        ready[str(body.device_id)] = body.workdir
+    if ready:
+        resources["workdirs"] = ready
+    if body.device_id is not None and (body.only or body.code is not None):
         resources["device_id"] = str(body.device_id)
     if body.code is not None:
         resources["code"] = {"repo": body.code.repo, "commit": body.code.commit}

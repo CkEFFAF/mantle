@@ -1225,6 +1225,8 @@ class Client:
         scope: str | None = None,
         reply_to: tuple[str, str] | None = None,
         code: tuple[str, str] | None = None,
+        workdirs: Mapping[str, str] | None = None,
+        only: bool = False,
         report: bool = True,
     ) -> dict[str, Any]:
         """``variant`` is ``idea/variant``.
@@ -1234,6 +1236,10 @@ class Client:
         ``max_per_card`` runs (2 unless given) are on it; without ``gpu_mem_gb`` it waits for an
         empty card. ``exclusive`` never shares; ``cpu`` takes no card. ``cpus`` (threads) and ``ram_gb`` hold
         for every mode: the run waits until the device has that much left.
+
+        ``device_id`` is where ``workdir`` is, and ``workdirs`` gives the folder on other devices
+        where the code is ready too: the run starts on whichever has room. ``only=True`` ties it to
+        ``device_id``.
 
         ``reply_to`` is ``(conversation_id, bot_id)``: when the run ends its result is posted to
         that chat and the bot continues. A local agent in a research chat has them in
@@ -1268,6 +1274,8 @@ class Client:
                 "workdir": workdir,
                 "min_mem_gb": min_mem_gb,
                 **{key: value for key, value in needs.items() if value is not None},
+                **({"workdirs": dict(workdirs)} if workdirs else {}),
+                **({"only": True} if only else {}),
                 **(
                     {"estimated_seconds": estimated_seconds}
                     if estimated_seconds is not None
@@ -1300,6 +1308,10 @@ class Client:
         ``estimated_seconds``, ``device_id`` and ``reason`` as in ``queue_submit``. ``None`` takes a value away.
         """
         return self._object("PATCH", f"/v1/research/queue/items/{quote(item_id)}", needs)
+
+    def queue_ready(self, item_id: str, device_id: str, workdir: str | None) -> dict[str, Any]:
+        """Its code is ready on this device too, in this folder; ``None`` takes the device away."""
+        return self.queue_edit(item_id, workdirs={device_id: workdir})
 
     def queue_cancel(self, item_id: str) -> None:
         self.call("DELETE", f"/v1/research/queue/items/{quote(item_id)}")

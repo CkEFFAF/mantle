@@ -60,6 +60,7 @@ _FIELDS = {
     "summary": "摘要",
     "text": "正文",
 }
+IDLE_AGAIN = timedelta(hours=6)
 
 
 def is_claude(bot: Bot) -> bool:
@@ -171,6 +172,26 @@ def plan_text(count: int) -> str:
             "你自己判断，不用问用户。只定资源，不改顺序，不增减实验，也不要停正在跑的。",
             "最后用两三句话告诉用户怎么安排的、为什么。",
         ]
+    )
+
+
+def idle_text(names: list[str], waiting: int) -> str:
+    where = "、".join(names)
+    if waiting:
+        todo = [
+            f"还有 {waiting} 个实验在排队，但它们的代码只在别的设备上准备好了，所以去不了。",
+            "用 research.queue 看是哪些。按队列顺序，把前面几个需要的代码和数据同步到空着的设备，在那里做一次自检，"
+            "通过后用 research.queue.plan 的 ready_on 和 workdir 登记，它就会自己开跑。",
+            "数据太大、环境不同等搬不过去的，不要硬搬，说明原因。不改顺序，不增减实验，不动正在跑的。",
+        ]
+    else:
+        todo = [
+            "队列里没有实验在等。",
+            "看最近完成的实验结果，挑两三个最值得接着跑的，写清为什么、和谁比、要跑多久，请用户选。"
+            "不要自己加进队列。",
+        ]
+    return "\n".join(
+        [f"【有卡空着】{where} 已经空了十分钟以上。", *todo, "最后用两三句话告诉用户做了什么。"]
     )
 
 
@@ -304,6 +325,30 @@ class Automations:
         keys = [f"plan:{row.item_id}" for row in fresh]
         title, text = f"规划 {len(fresh)} 个排队实验的资源", plan_text(len(fresh))
         return await self._start(ctx, scope, "look", keys, bot, title, text, chat)
+
+    async def fill(
+        self, ctx: TenantContext, scope: str, idle: list[tuple[UUID, str]], waiting: int
+    ) -> int:
+        """Have the analyst do something about cards nobody uses, by device id and name. Told
+        again only after some hours, or when runs have come to wait since."""
+        if not idle:
+            return 0
+        kind = "wait" if waiting else "none"
+        told = {
+            row.key.rsplit(":", 1)[0]
+            for row in await self.store.recent(
+                ctx, kind="look", since=self.clock.now() - IDLE_AGAIN
+            )
+            if row.scope_id == scope
+        }
+        fresh = [(d, name) for d, name in idle if f"idle:{d}:{kind}" not in told]
+        bot = (await self.team(ctx, await self.store.get(ctx), scope)).analyst if fresh else None
+        if bot is None:
+            return 0
+        stamp = f"{self.clock.now():%y%m%d%H%M}"
+        keys = [f"idle:{d}:{kind}:{stamp}" for d, _ in fresh]
+        text = idle_text([name for _, name in fresh], waiting)
+        return await self._start(ctx, scope, "look", keys, bot, "有显卡空着", text)
 
     async def _origin(
         self, ctx: TenantContext, scope: str, said: JsonObject

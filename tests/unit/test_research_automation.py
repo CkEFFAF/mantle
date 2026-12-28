@@ -286,6 +286,23 @@ async def test_waiting_runs_nobody_planned_are_handed_to_one_bot_once(lab: Lab) 
     ]
 
 
+async def test_idle_cards_wake_the_analyst_but_not_again_and_again(lab: Lab) -> None:
+    box = (UUID(int=0xE1), "服务器2 的 GPU 0、1")
+    assert await lab.service.fill(ME, HUB, [], 3) == 0
+    assert await lab.service.fill(ME, HUB, [box], 0) == 1
+    assert await lab.service.fill(ME, HUB, [box], 0) == 0
+    [task] = await lab.made()
+    assert task.bot_id == RUNNER and "服务器2 的 GPU 0、1" in task.description
+    assert "不要自己加进队列" in task.description
+    assert await lab.service.fill(ME, HUB, [box], 2) == 1  # Runs have come to wait elsewhere.
+    assert any(
+        "还有 2 个实验在排队" in t.description and "ready_on" in t.description
+        for t in await lab.made()
+    )
+    lab.room.clock.advance(timedelta(hours=7))
+    assert await lab.service.fill(ME, HUB, [box], 2) == 1
+
+
 async def test_without_a_bot_waiting_runs_stay_unnoted(lab: Lab) -> None:
     for bot in (RUNNER, CODER):
         await lab.change(bot, status="paused")

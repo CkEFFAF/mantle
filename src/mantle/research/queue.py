@@ -29,11 +29,13 @@ from mantle.substrate.research_queue_protocol import (
     QueueNotFound,
     QueueStore,
     check_item,
+    homes,
     mode_of,
+    workdir_on,
 )
 from mantle.substrate.research_runs_protocol import RunInfoStore, RunNotFound
 
-from .placement import IDLE_SAMPLES, Host, Room, assigned, code_repo, room
+from .placement import IDLE_SAMPLES, Host, Room, assigned, code_repo, placeable, room
 from .placement import Waiting as Waiting
 from .placement import choose as choose
 from .placement import fits as fits
@@ -44,6 +46,10 @@ SEEN = timedelta(minutes=3)
 """A worker reports at least once a minute. After this long without a report it counts as gone."""
 GONE_SAMPLES = 6
 """Idle samples on every card of an item that its worker no longer knows, before it counts as lost."""
+IDLE_LONG = 10
+"""Idle samples before somebody is told. They come at least once a minute."""
+USED = timedelta(hours=24)
+"""A project without waiting runs hears of idle cards this long after its last run there."""
 _EXIT = re.compile(r"退出码 (-?\d{1,10})")
 LOST = "设备上已经没有这个进程"
 
@@ -69,6 +75,16 @@ class Place:
     spare: int = 0
     others: int = 0
     """Cards other people work on."""
+
+
+@dataclass(frozen=True, slots=True)
+class Idle:
+    """Cards that stay empty although the queue may use them."""
+
+    device_id: UUID
+    cards: tuple[int, ...]
+    waiting: tuple[UUID, ...]
+    """Items that wait, but cannot run there."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +221,14 @@ class Queues:
         if item.state != "queued":
             raise QueueChanged((await self.store.queue(ctx, item.scope_id)).revision)
         resources = dict(item.resources)
+        if "workdirs" not in resources and "code" not in resources and "device_id" in resources:
+            resources["workdirs"] = {str(resources["device_id"]): item.workdir}
+        changes = dict(changes)
+        ready = changes.pop("workdirs", None)
+        if isinstance(ready, dict):
+            known = resources.get("workdirs")
+            merged = {**(known if isinstance(known, dict) else {}), **ready}
+            resources["workdirs"] = {d: path for d, path in merged.items() if path is not None}
         mode = changes.get("mode")
         if mode is not None and mode != mode_of(item):
             # What only makes sense for the mode it leaves goes with it.
@@ -394,6 +418,70 @@ class Queues:
             for d, rows in found.items()
         ]
 
+    async def _empty(
+        self, ctx: TenantContext, queue: Queue, device_id: UUID, queued: list[QueueItem]
+    ) -> list[tuple[UUID, list[GpuStatus], Room]]:
+        """Other devices with an empty card, seen as if only their empty cards were there."""
+        if all((h := homes(i)) is not None and len(h) == 1 for i in queued):
+            return []
+        now, active, found = self._now(), await self._active(ctx), dict[UUID, list[GpuStatus]]()
+        for card in await self.store.gpus(ctx, queue.allowed_devices or None):
+            if card.device_id != device_id and card.sampled_at and now - card.sampled_at <= SEEN:
+                found.setdefault(card.device_id, []).append(card)
+        free = {d: rows for d in found if (rows := _free(found[d], active.get(d, [])))}
+        if not free:
+            return []
+        hosts = await self._machines(ctx, queued, set(free))
+        spare = await self.store.spare_gpus(ctx)
+        there = []
+        for d, rows in free.items():
+            all_ = room(found[d], active.get(d, []), hosts.get(d), now, spare.get(d, 0))
+            open_ = {c.gpu_index for c in rows}
+            seats = tuple(s if s.index in open_ else replace(s, closed=True) for s in all_.seats)
+            there.append((d, rows, replace(all_, seats=seats)))
+        return there
+
+    async def idle(self, ctx: TenantContext, scope_id: str) -> list[Idle]:
+        """Devices with a card that has been empty for a while and that no waiting item can take."""
+        check_scope(ctx, scope_id)
+        queue, now = await self.store.queue(ctx, scope_id), self._now()
+        if queue.held:
+            return []
+        queued = await self.store.items(ctx, scope_id, states=("queued",))
+        items = await self.store.items(ctx, scope_id, states=("done",))
+        training = [i for i in queued if i.resources.get("gpus", 1)]
+        # One tied to a device is meant to wait for it.
+        waits = [i for i in training if i.resources.get("device_id") is None]
+        repos, _ = await self._repos(ctx, scope_id, queued)
+        active, spare = await self._active(ctx), await self.store.spare_gpus(ctx)
+        found: dict[UUID, list[GpuStatus]] = {}
+        for card in await self.store.gpus(ctx, queue.allowed_devices or None):
+            if card.sampled_at is not None and now - card.sampled_at <= SEEN:
+                found.setdefault(card.device_id, []).append(card)
+        idle = []
+        for d, rows in found.items():
+            left = room(rows, active.get(d, []), None, now, spare.get(d, 0))
+            others = {s.index for s in left.seats if s.others}
+            long = [
+                c.gpu_index
+                for c in _free(rows, active.get(d, []))
+                if c.idle_samples >= IDLE_LONG and c.gpu_index not in others
+            ]
+            cards = left.within(long)
+            used = any(
+                i.device_id == d
+                and i.resources.get("gpus", 1)
+                and i.ended_at is not None
+                and now - i.ended_at <= USED
+                for i in items
+            )
+            if not cards or not (waits or used):
+                continue
+            if any(placeable(i, d, rows, repos, None, spare.get(d, 0)) for i in training):
+                continue  # Its worker takes it in a moment, or it waits for memory or threads.
+            idle.append(Idle(d, tuple(cards), tuple(i.id for i in waits)))
+        return idle
+
     async def lost(
         self, ctx: TenantContext, scope_id: str, device_id: UUID, known: set[UUID]
     ) -> list[QueueItem]:
@@ -454,7 +542,17 @@ class Queues:
         hosts = await self._machines(ctx, queued, {device_id})
         spare = (await self.store.spare_gpus(ctx)).get(device_id, 0)
         left = room(samples, active, hosts.get(device_id), self._now(), spare)
-        picked = choose(queued, device_id, free, queue.backfill, repos, samples, left)
+        empty = await self._empty(ctx, queue, device_id, queued)
+        picked = choose(
+            queued,
+            device_id,
+            free,
+            queue.backfill,
+            repos,
+            samples,
+            left,
+            lambda i: any(fits(i, d, cards, repos, there) for d, cards, there in empty),
+        )
         if picked is None:
             return None
         item, gpus = picked
@@ -489,7 +587,7 @@ class Queues:
             env["MANTLE_CODE_COMMIT"] = str(code["commit"])
             if (path := paths.get((str(code.get("repo")), device_id))) is not None:
                 env["MANTLE_CODE_PATH"] = path
-        return Claim(claimed, gpus, env)
+        return Claim(replace(claimed, workdir=workdir_on(claimed, device_id)), gpus, env)
 
     async def _report_item(
         self, ctx: TenantContext, item_id: UUID, run_id: UUID | None

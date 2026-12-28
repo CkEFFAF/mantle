@@ -107,6 +107,32 @@ try {
     {method:'DELETE', path:'/v1/research/queue/items/b'},
     {method:'POST', path:'/v1/research/queue/items/gone/requeue'},
     {method:'PATCH', path:'/v1/research/queue', body:{scope:'user:me/domain:research/project:first', backfill:true, allowed_devices:['gpu-box']}}])
+  // A run goes wherever its code is ready; tying it to one machine is a setting.
+  await page.evaluate(() => {
+    const [a,b,c] = fixture.data.queued
+    a.resources = {gpus:1,gpu_mem_gb:6,workdirs:{'gpu-box':'/private-dir','x-far-away':'/w'}}
+    b.resources = {gpus:1,gpu_mem_gb:6,device_id:'gpu-box',workdirs:{'gpu-box':'/private-dir'}}
+    c.resources = {gpus:0,mode:'cpu',device_id:'gpu-box'}
+  })
+  await load()
+  const homes = panel.locator('[data-rq-home]')
+  assert.deepEqual(await homes.evaluateAll(list => list.map(n => [...n.options].map(o => (o.selected ? '*' : '') + o.text))), [
+    ['*自动 · 2 台可跑','只在 <b>SSG</b>','只在 设备 r-away'], ['自动 · 1 台可跑','*只在 <b>SSG</b>']])
+  assert.doesNotMatch(await panel.innerHTML(), /private-/)
+  if (process.env.SHOTS) for (const width of ['','340px']) {
+    await page.evaluate(width => { document.querySelector('[data-live-queue]').parentElement.style.width = width }, width)
+    await panel.screenshot({path:`${process.env.SHOTS}/home${width}.png`})
+  }
+  await page.evaluate(() => { document.querySelector('[data-live-queue]').parentElement.style.width = '' })
+  await homes.first().selectOption('x-far-away')
+  await page.waitForFunction(() => fixture.writes.length === 4)
+  await homes.last().selectOption('')
+  await page.waitForFunction(() => fixture.writes.length === 5)
+  assert.deepEqual(JSON.parse(JSON.stringify((await writes()).splice(3))), [
+    {method:'PATCH', path:'/v1/research/queue/items/a', body:{device_id:'x-far-away'}},
+    {method:'PATCH', path:'/v1/research/queue/items/b', body:{device_id:null}}])
+  await page.evaluate(() => { fixture.writes.length = 3 })
+
   // How many cards of each machine the experiments may take.
   const uses = panel.locator('[data-rq-use]')
   assert.deepEqual(await uses.evaluateAll(list => list.map(n => [n.dataset.rqUse, n.value, n.selectedOptions[0].text])), [['gpu-box','1','最多用 1 张'],['x-far-away','2','全部可用']])

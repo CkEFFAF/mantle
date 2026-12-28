@@ -259,6 +259,12 @@ def project_tools(
                 key: args.get(key) for key in PLANNED if key not in ("device_id", "gpus")
             }
             changes |= {k: args[k] for k in ("device_id", "gpus", "reason") if k in args}
+            if args.get("anywhere"):
+                changes["device_id"] = None
+            if "ready_on" in args:
+                if not args.get("workdir"):
+                    raise ToolError("ready_on needs workdir, the folder on that device.")
+                changes["workdirs"] = {str(UUID(str(args["ready_on"]))): args["workdir"]}
             item = await service.edit(ctx, item_id, changes)
         except QueueNotFound:
             raise ToolError("No waiting run of this project has that item_id.") from None

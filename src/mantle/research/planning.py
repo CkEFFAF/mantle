@@ -44,6 +44,9 @@ def _gb(value: float | None) -> str:
 def said(resources: JsonObject) -> str:
     """The needs of one item in the words of the tool's arguments."""
     parts = [f"{key}={resources[key]}" for key in PLANNED if resources.get(key) is not None]
+    ready = resources.get("workdirs")
+    if isinstance(ready, dict):
+        parts.append("code ready on " + " and ".join(sorted(ready)))
     return ", ".join(parts) + (
         ""
         if resources.get("gpu_mem_gb") or resources.get("mode") in ("exclusive", "cpu")

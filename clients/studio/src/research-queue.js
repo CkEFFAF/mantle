@@ -155,7 +155,7 @@ function liveQueuePanel() {
       <span class="qgrip" aria-hidden="true">${ic('grip',14)}</span>
       <button class="qmain" data-rq="open" data-variant="${esc(row.variant)}"><span class="qpos num">${i+1}</span>${title(row)}
       <span class="qw"><span>${rqMore?.why(row,changed) || ''}</span><span class="small muted">${moved?`<b class="qmv">${moved>0?'↑':'↓'}${Math.abs(moved)}</b>` : wait || rqMore?.plan(row) || ''}</span></span></button>
-      <span class="qact qkeep"><button class="iconbtn sm" data-rq="up" aria-label="上移 ${label(row)}" ${lock||!i?'disabled':''}>${ic('up2',14)}</button>
+      <span class="qact qkeep">${rqMore?.home(q,row,lock||changed)||''}<button class="iconbtn sm" data-rq="up" aria-label="上移 ${label(row)}" ${lock||!i?'disabled':''}>${ic('up2',14)}</button>
       <button class="iconbtn sm" data-rq="down" aria-label="下移 ${label(row)}" ${lock||i===draft.length-1?'disabled':''}>${ic('chevD',14)}</button>
       <button class="iconbtn sm" data-rq="cancel" aria-label="取消 ${label(row)}" ${lock||changed?'disabled':''}>${ic('x',14)}</button></span></div>`;
   };

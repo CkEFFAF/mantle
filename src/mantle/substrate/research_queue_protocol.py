@@ -126,6 +126,7 @@ _RESOURCES = {
     "max_per_card",
     "reason",
     "device_id",
+    "workdirs",
     "estimated_seconds",
     "code",
 }
@@ -137,6 +138,38 @@ def mode_of(item: QueueItem) -> Mode:
     if mode == "exclusive":
         return "exclusive"
     return "cpu" if mode == "cpu" or item.resources.get("gpus", 1) == 0 else "auto"
+
+
+def homes(item: QueueItem) -> frozenset[str] | None:
+    """The devices it may run on. ``device_id`` is a choice to run it there and nowhere else;
+    ``workdirs`` says where its code is ready, by device. ``None``: any device."""
+    pinned, ready = item.resources.get("device_id"), item.resources.get("workdirs")
+    if pinned is not None:
+        return frozenset({str(pinned)})
+    return frozenset(ready) if isinstance(ready, dict) else None
+
+
+def workdir_on(item: QueueItem, device_id: UUID) -> str:
+    ready = item.resources.get("workdirs")
+    path = ready.get(str(device_id)) if isinstance(ready, dict) else None
+    return path if isinstance(path, str) else item.workdir
+
+
+def _check_homes(resources: JsonObject) -> None:
+    if "workdirs" not in resources:
+        return
+    ready, pinned = resources["workdirs"], resources.get("device_id")
+    if not isinstance(ready, dict) or not 1 <= len(ready) <= 16:
+        raise InvalidQueue("workdirs")
+    for device, path in ready.items():
+        try:
+            known = str(UUID(device)) == device
+        except (TypeError, ValueError, AttributeError):
+            known = False
+        if not known or not isinstance(path, str) or not 0 < len(path) <= 1024 or "\x00" in path:
+            raise InvalidQueue("workdirs")
+    if pinned is not None and str(pinned) not in ready:
+        raise InvalidQueue("device_id")  # Its code is not there yet.
 
 
 def needs(item: QueueItem, what: str) -> float:
@@ -195,6 +228,7 @@ def check_item(item: QueueItem) -> None:
     ):
         raise InvalidQueue("env")
     _check_needs(item.resources)
+    _check_homes(item.resources)
     estimate = item.resources.get("estimated_seconds")
     if "estimated_seconds" in item.resources and (
         type(estimate) is not int or not 1 <= estimate <= 2**31 - 1

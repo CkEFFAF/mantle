@@ -296,6 +296,13 @@ def _given(args: argparse.Namespace) -> dict[str, Any]:
     return {key: value for key, value in needs.items() if value is not None}
 
 
+def _folder(pair: str) -> tuple[str, str]:
+    device, mark, folder = pair.partition("=")
+    if not (device and mark and folder):
+        raise MantleError("--also takes DEVICE=FOLDER")
+    return device, folder
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m mantle_sdk")
     p.add_argument("--scope", help="Project scope (default: MANTLE_SCOPE)")
@@ -311,12 +318,26 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument(
         "--look-at", type=_looks, help="epochs at which a bot is woken to judge it: 40,55"
     )
+    s.add_argument(
+        "--also",
+        action="append",
+        default=[],
+        help="DEVICE=FOLDER: another device where the code is ready; it runs where there is room",
+    )
+    s.add_argument("--only", action="store_true", help="run on --device and nowhere else")
     s.add_argument("--repo", help="run a commit of this registered repository (any GPU device)")
     s.add_argument("--commit", default="HEAD", help="with --repo: 40-hex commit or git revision")
     q.add_parser("room", help="what each device has left: GPU memory, CPU threads, memory")
     e = q.add_parser("edit", help="change what a waiting item needs; it keeps its place")
     e.add_argument("item_id")
     _needs(e)
+    e.add_argument(
+        "--anywhere", action="store_true", help="not tied to one device: wherever its code is ready"
+    )
+    rd = q.add_parser("ready", help="the code of a waiting item is ready on another device too")
+    rd.add_argument("item_id")
+    rd.add_argument("--device", required=True)
+    rd.add_argument("--workdir", required=True, help="its folder there")
     q.add_parser("list")
     q.add_parser("eta", help="show remaining and waiting time estimates in seconds")
     c = q.add_parser("cancel")
@@ -939,11 +960,16 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
                     **({"MANTLE_LOOK_AT": args.look_at} if args.look_at else {}),
                 },
                 code=(args.repo, _commit(args.commit)) if args.repo else None,
+                workdirs=dict(_folder(pair) for pair in args.also),
+                only=args.only,
             )
         if a == "room":
             return client.queue_room()
         if a == "edit":
-            return client.queue_edit(args.item_id, **_given(args))
+            loose = {"device_id": None} if args.anywhere else {}
+            return client.queue_edit(args.item_id, **_given(args), **loose)
+        if a == "ready":
+            return client.queue_ready(args.item_id, args.device, args.workdir)
         if a == "list":
             return client.queue()
         if a == "eta":

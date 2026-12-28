@@ -8,7 +8,7 @@ comes last, and is shared only when their program keeps room to grow. Any of the
 what it measured, and what items that have only just started have been promised but not used yet.
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Literal
@@ -20,6 +20,7 @@ from mantle.substrate.research_queue_protocol import (
     QueueItem,
     alone,
     card_need,
+    homes,
     mode_of,
     needs,
     per_card,
@@ -210,8 +211,8 @@ def fits(
     An item pinned to a commit of a repository runs only on devices where that repository is
     registered, when it is registered on any device at all.
     """
-    wanted = item.resources.get("device_id")
-    if wanted is not None and str(wanted) != str(device_id):
+    allowed = homes(item)
+    if allowed is not None and str(device_id) not in allowed:
         return None
     name = code_repo(item)
     if name and repos and repos.get(name) and device_id not in repos[name]:
@@ -281,17 +282,21 @@ def choose(
     repos: Repos | None = None,
     cards: list[GpuStatus] | None = None,
     left: Room | None = None,
+    better: Callable[[QueueItem], bool] = lambda _: False,
 ) -> tuple[QueueItem, tuple[int, ...]] | None:
     """The first item by rank that this device can start now.
 
     Without backfill an item that could run here but has to wait keeps its turn. One that can never
     run here (another device, a missing repository, too few or too small cards) holds nothing up.
+    One that would share a card here is left to a device where it is ``better`` off.
     """
     cards, left = free if cards is None else cards, left or whole(free)
     kept: frozenset[int] = frozenset()
     for item in sorted(queued, key=lambda i: i.rank):
         picked = fits(item, device_id, free, repos, left, kept)
         if picked is not None:
+            if not {g.gpu_index for g in free}.issuperset(picked) and better(item):
+                continue
             return item, picked
         if placeable(item, device_id, cards, repos, left.host, left.spare):
             if not backfill:
@@ -314,8 +319,8 @@ def waiting(
         return "held"
     if not cards:
         return "offline"
-    wanted = item.resources.get("device_id")
-    if wanted is not None and str(wanted) not in {str(d) for d in cards}:
+    allowed = homes(item)
+    if allowed is not None and allowed.isdisjoint(str(d) for d in cards):
         return "offline"
     rooms = {d: (left or {}).get(d) or whole(free[d]) for d in cards}
 
