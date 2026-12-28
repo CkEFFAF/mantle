@@ -3,6 +3,7 @@
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -64,7 +65,7 @@ from mantle.substrate.research_events import PostgresEventStore
 from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_lookup_protocol import ResearchEntry
 from mantle.substrate.research_proposals import validate_proposal
-from mantle.substrate.research_protocol import InvalidResearch, ResearchNotFound
+from mantle.substrate.research_protocol import STILL_RUNNING, InvalidResearch, ResearchNotFound
 from mantle.substrate.research_queue_protocol import InvalidQueue, QueueChanged, QueueNotFound
 from mantle.substrate.research_records import PostgresExpRecordStore
 from mantle.substrate.tasks_protocol import TaskStore
@@ -340,6 +341,11 @@ def project_tools(
                 await draw(ctx, scope, args)
             elif name == "research.snapshot.create":
                 Spec.model_validate(args["spec"])
+            elif name == "research.variant.update" and "analysis" in args:
+                with suppress(ResearchNotFound):  # An unknown one is named below.
+                    variant = await archive.get_variant(ctx, UUID(str(args["variant_id"])))
+                    if variant.status == "running":
+                        raise ToolError(STILL_RUNNING)
             async with database.unit_of_work(ctx, call.work) as unit:
                 await check_live(call, scope, unit)
                 if name == REMIND:

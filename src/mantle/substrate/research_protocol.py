@@ -112,7 +112,8 @@ ANALYSIS_RULE = (
     "【优点】【缺点】每条一行，写成「- 现象。来源（把握）：哪个模块、哪类样本、什么机制造成的。依据：哪项检测或对照。」"
     "把握只有三种：已验证（单独改动、消融或打乱后确实变了）、有迹象（量到了相符的现象）、推测（没有量过）。"
     "缺点的来源要分清是设计本身的代价、和别的损失冲突、过拟合、数据不够，还是实现问题。"
-    "没有就写「没有」和理由。一个种子的涨跌不算已验证。\n"
+    "现象用一句话说，不列指标；每条都要有依据。指标涨跌和同轮对照只说明有没有变，不说明为什么："
+    "只有它们时只能标推测。没有就写「没有」和理由。一个种子的涨跌不算已验证。\n"
     "【梯度与模块】每条一行：各损失在关键模块里的梯度占比和方向冲突，训练和验证的梯度方向是否一致，"
     "特征逐级（编码、融合、图网络、分类头）变好还是变差，新模块有没有被用上；说明这意味着什么。\n"
     "【还不知道】哪些原因没有验证，缺哪项检测。\n"
@@ -127,6 +128,9 @@ EVIDENCE_FIRST = (
 _PART = re.compile(r"^[ \t]*【([^】\n]{1,20})】", re.MULTILINE)
 _SOURCE = re.compile(r"来源（(?:已验证|有迹象|推测)）：")
 _MEASURED = re.compile(r"\d+\.\d+")
+POINT_NUMBERS = 2
+"""How many measured numbers may stand in a point before its source is named."""
+STILL_RUNNING = "训练还没停，分析等它停下后再写；途中的数字曲线里已经有。"
 
 
 def analysis_parts(text: str) -> dict[str, str]:
@@ -147,6 +151,11 @@ def analysis_gaps(text: str) -> list[str]:
         points = [line for line in said.splitlines() if line.strip().startswith("- ")]
         if not points or any(_SOURCE.search(line) is None for line in points):
             gaps.append(f"【{name}】每条的「来源（已验证、有迹象或推测）：」")
+            continue
+        if any("依据：" not in line for line in points):
+            gaps.append(f"【{name}】每条的「依据：」")
+        if any(len(_MEASURED.findall(line.split("来源（")[0])) > POINT_NUMBERS for line in points):
+            gaps.append(f"【{name}】的现象改成一句话，不要列指标")
     return gaps
 
 
