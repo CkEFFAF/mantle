@@ -26,6 +26,13 @@ const browser = await chromium.launch({executablePath:process.env.CHROME,headles
 try {
   const page = await browser.newPage({viewport:{width:1440,height:920},offline:true,serviceWorkers:'block'})
   page.setDefaultTimeout(7000)
+  await page.addInitScript(()=>{
+    const schedule = window.setInterval
+    window.setInterval = function(callback, delay, ...args) {
+      if (delay===60000 && String(callback).includes('liveDaily(')) window.refreshDaily=callback
+      return schedule.call(this,callback,delay,...args)
+    }
+  })
   const errors=[], writes=[], outside=[], resources=[], annotations=[]
   let release, templates, resumeTemplates
   const gate = new Promise(resolve=>{release=resolve})
@@ -128,6 +135,12 @@ try {
   const response = page.waitForResponse(r=>r.url().endsWith('/v1/daily/routine-templates'))
   resumeTemplates()
   await (await response).finished()
+  await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))))
+  assert.equal(await frame.evaluate(node=>node.isConnected),true)
+  // Exercise the minute timer without waiting a minute or sending anything outside the fixture.
+  const tick = page.waitForResponse(r=>r.url().endsWith('/v1/daily/collections'))
+  await page.evaluate(()=>window.refreshDaily())
+  await (await tick).finished()
   await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))))
   assert.equal(await frame.evaluate(node=>node.isConnected),true)
   assert.equal(await f.locator('#ask textarea').inputValue(),'为什么这样查找？')

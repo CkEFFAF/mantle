@@ -480,7 +480,14 @@ liveDaily();
 setInterval(() => {
   if (document.visibilityState !== 'visible') return;
   void inboxController?.refresh(true);
-  if (DAILY.on) liveDaily(renderQuiet);
+  if (DAILY.on) liveDaily(() => {
+    // The reader has replaced its loading placeholder. A markup comparison alone would
+    // now rebuild the sandbox even if the only incoming data are daily routines.
+    if (!document.querySelector('#main [data-live-book] iframe[data-live-visual]')) return renderQuiet();
+    renderTop();
+    renderSide();
+    drawRoutinePanels();
+  });
 }, 60000);
 
 /* ---------- 真实数据层 · 第 4 期：集合（0055）----------
@@ -979,12 +986,15 @@ document.addEventListener('click', e => {
     void uiAsk(`删除例程「${t.name}」？`, '删除', true).then(yes => yes && stepped(() => API.req('DELETE', `/v1/triggers/${t.id}?version=${t.version}`)).then(() => { toast('已删除'); S.life.rt = null; liveDaily() }, x => { if (x.code !== 'cancelled') toast('没删掉：' + (x.code || x.message)) }));
   }
 }, true);
+function drawRoutinePanels() {
+  for (const panel of document.querySelectorAll('#main [data-panel="routines"]')) panel.innerHTML = panelHtml('routines');
+}
 (function kickRoutines(tries) {
   if (DAILY.on && LIVE.spaces) {
     liveRoutines().then(() => {
       // Rebuilding other panels here would discard drafts inside the reader's sandbox.
       if (S.ws === 'daily') renderSide();
-      for (const panel of document.querySelectorAll('#main [data-panel="routines"]')) panel.innerHTML = panelHtml('routines');
+      drawRoutinePanels();
     }, () => {});
     return;
   }
