@@ -10,7 +10,16 @@ permissions:
   contents: read
 
 jobs:
+  # Keep the existing required check. A skipped or cancelled suite cannot satisfy it.
   m0:
+    needs: [unit, integration]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: test "${{ needs.unit.result }}" = success && test "${{ needs.integration.result }}" = success
+
+  unit:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -52,6 +61,23 @@ jobs:
       - name: Test the standalone device client
         working-directory: device
         run: uv run --locked pytest
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.10.9"
+          python-version: "3.12"
+          enable-cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - run: uv sync --locked
       - name: Generate credentials for the disposable database
         run: |
           for role in POSTGRES_PASSWORD MANTLE_OWNER_PASSWORD MANTLE_APP_PASSWORD MANTLE_BACKUP_PASSWORD; do
