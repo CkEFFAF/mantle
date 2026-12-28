@@ -42,6 +42,9 @@ class GrantOperation(StrEnum):
     CONVERSATIONS_READ = "conversations.read"
     EXPERIMENTS_READ = "experiments.read"
     EXPERIMENTS_WRITE = "experiments.write"
+    # Documents people are writing in now; library.* reaches only their saved versions.
+    DOCUMENTS_READ = "documents.read"
+    DOCUMENTS_WRITE = "documents.write"
 
 
 def grant_scope(pattern: str) -> str:

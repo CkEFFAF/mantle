@@ -43,7 +43,7 @@
 
 ### 3.3 操作清单（令牌授权的 `ops`）
 
-`account.read`、`scopes.read`、`scopes.write`、`records.read`、`records.write[:Type|Type]`、`memory.recall`、`memory.write`、`events.read`、`tasks.read`、`tasks.write`、`messages.write`、`sessions.open[:bot]`、`triggers.write`、`files.read`、`files.write`、`devices.read`、`jobs.submit`、`library.read`、`library.write`、`usage.read`、`import.run`。新增操作须更新本表与 `core` 中的枚举。`account.read` 用于读取令牌持有者自己的 `/v1/me`。
+`account.read`、`scopes.read`、`scopes.write`、`records.read`、`records.write[:Type|Type]`、`memory.recall`、`memory.write`、`events.read`、`tasks.read`、`tasks.write`、`messages.write`、`sessions.open[:bot]`、`triggers.write`、`files.read`、`files.write`、`devices.read`、`jobs.submit`、`library.read`、`library.write`、`usage.read`、`import.run`、`documents.read`、`documents.write`。新增操作须更新本表与 `core` 中的枚举。`account.read` 用于读取令牌持有者自己的 `/v1/me`。
 
 ### 3.4 错误码
 

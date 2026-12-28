@@ -614,7 +614,7 @@ async def test_gateway_library(
         assert (await owner.get(api, params={"scope_id": ROOT}, headers=bearer)).status_code == 200
         assert (await owner.get(overview, headers=bearer)).status_code == 401
 
-        # Documents follow the same two grants, for the scope they lie in.
+        # Live documents have two grants of their own, for the scope they lie in.
         docs = "/v1/documents"
         note = {"scope_id": ROOT, "name": "Draft", "format": "markdown", "text": "one"}
         assert (await other.post(docs, json=note)).status_code == 404
@@ -638,21 +638,21 @@ async def test_gateway_library(
             return AsyncClient(transport=transport, base_url=origin, headers=head)
 
         async with (
-            await token(ROOT, "library.read") as reader,
-            await token(ROOT, "library.read", "library.write") as writer,
-            await token(ROOT, "experiments.read", "experiments.write") as lab,
-            await token(scope, "library.read", "library.write") as elsewhere,
+            await token(ROOT, "documents.read") as reader,
+            await token(ROOT, "documents.read", "documents.write") as writer,
+            await token(ROOT, "library.read", "library.write") as saved,
+            await token(scope, "documents.read", "documents.write") as elsewhere,
         ):
             listed = await reader.get(docs, params={"scope_id": ROOT})
             assert [d["name"] for d in listed.json()["items"]] == ["Draft.md"]
             seen = await reader.get(doc + "/text")
             assert seen.json()["text"] == "one"
             change = {"seq": seen.json()["seq"], "text": "two"}
-            for refused in (reader, lab, elsewhere):
+            for refused in (reader, saved, elsewhere):
                 assert (await refused.post(docs, json=note)).status_code == 403
                 assert (await refused.put(doc + "/text", json=change)).status_code == 403
                 assert (await refused.post(doc + "/snapshot")).status_code == 403
-            for refused in (lab, elsewhere):
+            for refused in (saved, elsewhere):
                 assert (await refused.get(docs, params={"scope_id": ROOT})).status_code == 403
                 assert (await refused.get(doc)).status_code == 403
                 assert (await refused.get(doc + "/text")).status_code == 403

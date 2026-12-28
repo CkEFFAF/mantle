@@ -1,4 +1,4 @@
-"""Documents people write together. A token needs a library grant on the document's scope."""
+"""Collaboration. A token needs a documents grant: a library grant reads saved versions only."""
 
 import asyncio
 from datetime import datetime
@@ -8,13 +8,14 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from mantle.core.grants import GrantOperation
 from mantle.files.documents import Documents, Snapshot, document_text
 from mantle.substrate.library_protocol import Document, DocumentFormat, Invalid, Item
 from mantle.substrate.protocol import UnitOfWork
 
-from ..authentication import CurrentPrincipal
+from ..authentication import CurrentPrincipal, authorize_scope
 from ..idempotency import IdempotentRequest, WriteResponse
-from .library import _ERRORS, _READ, _WRITE, Limit, Name, Scope, Service, _authorize
+from .library import _ERRORS, _READ, _WRITE, Limit, Name, Scope, Service
 
 router = APIRouter(prefix="/v1/documents", tags=["documents"])
 MAX_TEXT = 200_000
@@ -78,6 +79,13 @@ def _reply(item: Item, row: Document) -> DocumentReply:
 
 def _documents(lib: Service) -> Documents:
     return Documents(lib)
+
+
+async def _authorize(
+    request: Request, principal: CurrentPrincipal, scope: str, *, write: bool = False
+) -> None:
+    operation = GrantOperation.DOCUMENTS_WRITE if write else GrantOperation.DOCUMENTS_READ
+    await authorize_scope(request, principal, operation, scope)
 
 
 async def _open(

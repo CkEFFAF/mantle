@@ -874,7 +874,7 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
   - 打开时 `POST /v1/devices/{id}/sdk` 带 `{"access":"full"}`，同样需要近期身份验证。令牌得到 `GrantOperation` 的全部操作，范围仍是本人；换新令牌并吊销旧的。关掉就换回只能做实验的令牌。Bot 来要时只给实验权限。`GET` 的 `access` 报告当前是哪一档。
   - 只认浏览器会话的接口（发新令牌、账号安全、审批、接受草稿、自动化程度）仍然拒绝令牌，设备不能给自己放权。
   - 令牌在设备上只有本人可读，但能登录同一系统账号的人也能用。多人共用的 GPU 服务器保持关闭。
-  - `/v1/documents` 从只认浏览器会话改为按 `library.read`、`library.write` 授权，和 `/v1/library` 一致；越租户仍是 404。新增 `GET /v1/documents/{id}/text`，返回当前正文和 `seq`。
+  - `/v1/documents` 从只认浏览器会话改为也接受有 `documents.read`、`documents.write` 的令牌（新增的两个操作）。只有 `library.*` 的令牌仍然只能读已保存的版本，打不开正在编辑的文档；越租户仍是 404。新增 `GET /v1/documents/{id}/text`，返回当前正文和 `seq`。
   - 命令：`document list|show|create|write`。`write` 必须带读到的 `--seq`，其间有人改过就拒绝，不覆盖。
 - **Bot 来要（2026-12-24）**：工具 `device.sdk` 检查这台设备的 SDK 能不能用；没启用时向所有者弹出请求，点「允许」就启用（同样需要近期验证，0011 §1.4）。缺 `MANTLE_TOKEN` 时 Bot 调用它，不再让所有者自己去设置里找。
 - **上下文**：本地 Agent 在科研项目会话中运行时，服务端在 `agent.run` 参数里附 `research {scope, conversation_id, bot_id, task_id}`。设备校验后设成 Agent 进程的环境变量 `MANTLE_SCOPE`、`MANTLE_CONVERSATION_ID`、`MANTLE_BOT_ID`、`MANTLE_TASK_ID`，格式不对就忽略。新会话的提示词前附科研流程说明：先读项目手册（`docs onboarding`），读记录和代码库卡片、实现并推送、派生变体、写依据与预期、关联代码、提交队列、给自己设提醒；多种子、扫参与下一步按手册的规矩做（§0.4）。2026-12-21 曾被改为「只读 + 待确认草稿」，与 §0.4 冲突，已恢复：Bot 自己执行这些 SDK 操作，每一步都有审计、可撤销，所有者随时可在会话中叫停。继续中的会话不再重复。职能任务不带这部分。
