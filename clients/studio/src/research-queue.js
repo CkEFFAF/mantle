@@ -116,7 +116,8 @@ function liveQueuePanel() {
   const count = new Map();
   for (const row of q.queued) count.set(row.variant, (count.get(row.variant) || 0) + 1);
   const label = row => esc(rqName(row) + (count.get(row.variant) > 1 ? ' · ' + row.id.slice(0,8) : ''));
-  const title = row => `<span class="qt"><b>${label(row)}</b><span class="small muted">${esc(liveResearchVariant(row.variant)?.title || '')}</span></span>`;
+  const named = row => { const v = liveResearchVariant(row.variant), tag = v?.family && typeof researchFamily === 'function' && researchFamily(v.family); return tag ? tag + label(row).slice(esc(v.idea + ' / ').length) : label(row) };
+  const title = row => `<span class="qt"><b>${named(row)}</b><span class="small muted">${esc(liveResearchVariant(row.variant)?.title || '')}</span></span>`;
   // Side jobs (ideas tagged 运维) are no experiments: queue-parts.js folds them into one line.
   const main = row => !liveResearchVariant(row.variant)?.side;
   const draft = q.draft.filter(main), on = q.running.filter(main);

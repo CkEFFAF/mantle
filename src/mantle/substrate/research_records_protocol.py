@@ -156,7 +156,7 @@ def _tables(tables: Any) -> None:
     """How metrics are laid out side by side (0024 §2.3): ``[{name, parts: [{name, rows: [{key,
     label}]}]}]``. A key is a metric, or a row of them that differ in @K only (``mRecall@K obj``).
     For a table in a paper (§2.5) a part may have a heading ``over`` it, and a row a short name
-    ``leaf`` and the ``ks`` that are shown unless somebody chooses otherwise."""
+    ``leaf`` and the ``ks`` that are shown unless somebody chooses otherwise; ``digits`` of a table are its decimals."""
 
     def text(value: Any, most: int = 40) -> bool:
         return isinstance(value, str) and 0 < len(value) <= most
@@ -170,6 +170,7 @@ def _tables(tables: Any) -> None:
                 for i in items
             )
             and all(text(i["name"]) and text(i.get("over", "-")) for i in items)
+            and all(type(i.get("digits", 2)) is int and 0 <= i.get("digits", 2) <= 4 for i in items)
             and len({i["name"] for i in items}) == len(items)
         )
 
@@ -187,7 +188,7 @@ def _tables(tables: Any) -> None:
 
     if tables == []:
         return
-    if not named(tables, "parts", set()) or any(
+    if not named(tables, "parts", {"digits"}) or any(
         not named(t["parts"], "rows", {"over"})
         or any(
             not isinstance(p["rows"], list)

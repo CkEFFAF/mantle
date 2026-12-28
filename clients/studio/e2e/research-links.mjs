@@ -28,7 +28,7 @@ let board = { id: id(40), scope_id: hub, name: '手工看板', version: 1, revis
 let custom = []
 let common = { score: { order: ['triplet', 'SGcls', 'Predcls', 'zero-shot', 'obj', 'pred'], mean: 2 }, version: 1 }
 const spec = { spec: { primary: main, metrics: [{ key: main, goal: 'max', tier: 'main' }, { key: 'val/SGcls_w_mean_at_50', goal: 'max', tier: 'target' }, { key: 'val/zero-shot_recall_at_50', goal: 'max', tier: 'target' }, { key: 'val/Recall_at_50_obj', goal: 'max', tier: 'guard' }] }, version: 1 }
-const PAPER = [{"name":"Object · Predicate · Triplet","parts":[{"name":"Object","rows":[{"key":"Recall@K obj","label":"R","leaf":"R","ks":[50,100]},{"key":"mRecall@K obj","label":"mR","leaf":"mR","ks":[50,100]},{"key":"mRecallA@K obj","label":"mR","leaf":"mR"}]},{"name":"Predicate","rows":[{"key":"Recall@K pred","label":"R","leaf":"R","ks":[50,100]},{"key":"mRecall@K pred","label":"mR","leaf":"mR","ks":[50,100]},{"key":"mRecallc@K pred","label":"mR","leaf":"mR"}]},{"name":"Triplet","rows":[{"key":"Recall@K triplet","label":"R","leaf":"R","ks":[50,100]},{"key":"mRecall@K triplet","label":"mR","leaf":"mR","ks":[50,100]}]}]},{"name":"SGCls · PredCls","parts":[{"name":"SGCls","rows":[{"key":"SGcls w@K","label":"w R","leaf":"R","ks":[50,100]},{"key":"SGcls w mean@K","label":"w mR","leaf":"mR","ks":[50,100]},{"key":"SGcls wo@K","label":"wo R","leaf":"R"},{"key":"SGcls wo mean@K","label":"wo mR","leaf":"mR"}]},{"name":"PredCls","rows":[{"key":"Predcls w@K","label":"w R","leaf":"R","ks":[50,100]},{"key":"Predcls w mean@K","label":"w mR","leaf":"mR","ks":[50,100]},{"key":"Predcls wo@K","label":"wo R","leaf":"R"},{"key":"Predcls wo mean@K","label":"wo mR","leaf":"mR"}]}]},{"name":"Head · Body · Tail · Unseen · Seen","parts":[{"name":"Head","over":"Predicate","rows":[{"key":"3d head mean Acc@K","label":"mA","leaf":"mA","ks":[3,5]}]},{"name":"Body","over":"Predicate","rows":[{"key":"3d body mean Acc@K","label":"mA","leaf":"mA","ks":[3,5]}]},{"name":"Tail","over":"Predicate","rows":[{"key":"3d tail mean Acc@K","label":"mA","leaf":"mA","ks":[3,5]}]},{"name":"Unseen","over":"Triplet","rows":[{"key":"zero-shot recall@K","label":"A","leaf":"A","ks":[50,100]}]},{"name":"Seen","over":"Triplet","rows":[{"key":"non-zero-shot recall@K","label":"A","leaf":"A","ks":[50,100]}]},{"name":"All","over":"Triplet","rows":[{"key":"all-zero-shot recall@K","label":"A","leaf":"A"}]}]}]
+const PAPER = [{"name":"Object · Predicate · Triplet","parts":[{"name":"Object","rows":[{"key":"Recall@K obj","label":"A","leaf":"A","ks":[50,100]},{"key":"mRecall@K obj","label":"mA","leaf":"mA"},{"key":"mRecallA@K obj","label":"mA","leaf":"mA"}]},{"name":"Predicate","rows":[{"key":"Recall@K pred","label":"A","leaf":"A","ks":[50,100]},{"key":"mRecall@K pred","label":"mA","leaf":"mA","ks":[50,100]},{"key":"mRecallc@K pred","label":"mA","leaf":"mA","ks":[50,100]}]},{"name":"Triplet","rows":[{"key":"Recall@K triplet","label":"A","leaf":"A","ks":[50,100]},{"key":"mRecall@K triplet","label":"mA","leaf":"mA","ks":[50,100]}]}]},{"name":"SGCls · PredCls","parts":[{"name":"SGCls","rows":[{"key":"SGcls w@K","label":"w R","leaf":"R","ks":[50,100]},{"key":"SGcls w mean@K","label":"w mR","leaf":"mR","ks":[50,100]},{"key":"SGcls wo@K","label":"wo R","leaf":"R"},{"key":"SGcls wo mean@K","label":"wo mR","leaf":"mR"}]},{"name":"PredCls","rows":[{"key":"Predcls w@K","label":"w R","leaf":"R","ks":[50,100]},{"key":"Predcls w mean@K","label":"w mR","leaf":"mR","ks":[50,100]},{"key":"Predcls wo@K","label":"wo R","leaf":"R"},{"key":"Predcls wo mean@K","label":"wo mR","leaf":"mR"}]}],"digits":1},{"name":"Head · Body · Tail · Unseen · Seen","parts":[{"name":"Head","over":"Predicate","rows":[{"key":"3d head mean Acc@K","label":"mA","leaf":"mA","ks":[3,5]}]},{"name":"Body","over":"Predicate","rows":[{"key":"3d body mean Acc@K","label":"mA","leaf":"mA","ks":[3,5]}]},{"name":"Tail","over":"Predicate","rows":[{"key":"3d tail mean Acc@K","label":"mA","leaf":"mA","ks":[3,5]}]},{"name":"Unseen","over":"Triplet","rows":[{"key":"zero-shot recall@K","label":"A","leaf":"A","ks":[50,100]}]},{"name":"Seen","over":"Triplet","rows":[{"key":"non-zero-shot recall@K","label":"A","leaf":"A","ks":[50,100]}]},{"name":"All","over":"Triplet","rows":[{"key":"all-zero-shot recall@K","label":"A","leaf":"A"}]}]}]
 const types = { js: 'application/javascript', css: 'text/css', html: 'text/html; charset=utf-8' }, writes = []
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
 try {
@@ -332,9 +332,20 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-paper-round]')?.value === 'shared')
   await page.waitForTimeout(200)
   assert.match(writes.filter(w => w[0] === 'export').at(-1)[1].spec.rows.at(-1).pick, /^mean:\d+-100$/)
+  // Variants of one idea carry the same coloured label everywhere, not a path before the name.
+  const kin = await base.locator('.btab tbody tr:has(.fam4)').evaluateAll(all => all.map(r => [r.querySelector('.fam4').textContent, getComputedStyle(r.querySelector('.fam4')).backgroundColor, r.querySelector('.bname .link').textContent]))
+  assert.ok(kin.length > 3 && kin.every(x => /^idea-\d$/.test(x[0]) && /^(arm-\d+|control)$/.test(x[2])), JSON.stringify(kin))
+  const shades = new Map(kin.map(x => [x[0], x[1]]))
+  assert.ok(kin.every(x => shades.get(x[0]) === x[1]) && new Set(shades.values()).size === shades.size, 'one colour for each family')
   // The export is the table of a paper: what is shown is what is copied.
   const sheet = base.locator('[data-paper-host]')
   await sheet.locator('.paper4 svg').waitFor()
+  assert.equal(await base.locator('.bexp').count(), 0, 'the old export is gone')
+  assert.doesNotMatch(await sheet.textContent(), /hyp|epoch|自定义/)
+  await sheet.locator('[data-paper^="table:SGCls"]').click()
+  await sheet.locator('.paper4 svg text', { hasText: 'PredCls' }).waitFor()
+  assert.equal(await sheet.locator('[data-paper-digits]').inputValue(), '1')
+  assert.ok((await sheet.locator('.paper4 svg text').allTextContents()).includes('62.0'))
   await sheet.locator('[data-paper^="table:Head"]').click()
   await sheet.locator('.paper4 svg text', { hasText: 'Unseen' }).waitFor()
   const texts = () => sheet.locator('.paper4 svg text').allTextContents(), lastSpec = () => writes.filter(w => w[0] === 'export').at(-1)[1].spec
@@ -376,6 +387,7 @@ try {
   assert.equal((await qrow(1).locator('[class^=lab]').first().textContent()).trim(), (await page.locator(`.xv[data-research-variant="${id(101)}"] [data-lab-gain], .xlr[data-research-variant="${id(101)}"] [data-lab-gain]`).first().textContent()).trim())
   assert.match(await qrow(1).innerText(), /mRecall@50 triplet 最佳 \d+\.\d+ · 第 \d+/)
   assert.match(await qrow(3).innerText(), /综合变差/)
+  assert.equal(await queue.locator('.qrow .fam4').first().evaluate(e => getComputedStyle(e).backgroundColor), shades.get(await queue.locator('.qrow .fam4').first().textContent()))
   await shot('queue')
   // In a narrow panel the name keeps its room and nothing is written downwards.
   const qgrp = queue.locator('xpath=ancestor::*[contains(@class,"grp")][1]').first()

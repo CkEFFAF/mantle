@@ -11,10 +11,19 @@ function liveResearchScope() { return researchCurrent?.scope || '' }
 const researchSide = i => i.tags.includes('运维');
 const researchCut = (i,rows) => researchSide(i) ? rows.filter((v,n) => n < (researchCurrent.older || 8) || v.id === researchCurrent.variant) : rows;
 const researchOlder = (all,shown) => all.length > shown.length ? `<button class="link small xolder" data-research-older>更早的 ${all.length - shown.length} 条</button>` : '';
+// An idea and its variants are one family: the same coloured label on every page. Ids grow with time, so a
+// new idea never changes the colour of an older one; neighbours stand far apart on the colour wheel.
+let researchHues = null;
+function researchFamily(ideaId) {
+  const ideas = researchCurrent?.ideas, i = ideas?.get(ideaId);
+  if (!i) return '';
+  if (researchHues?.of !== ideas) researchHues = {of:ideas,at:new Map([...ideas.keys()].sort().map((id,n) => [id,Math.round(n * 137.5) % 360]))};
+  return `<span class="fam4" style="--h:${researchHues.at.get(ideaId)}" title="${esc(i.title)}">${esc(i.slug)}</span>`;
+}
 function liveResearchVariant(id) {
   const v = researchCurrent?.variants.get(id);
   const i = v && researchCurrent.ideas.get(v.idea_id);
-  return v ? {idea:i.slug, slug:v.slug, title:v.title, side:researchSide(i)} : null;
+  return v ? {idea:i.slug, family:v.idea_id, slug:v.slug, title:v.title, side:researchSide(i)} : null;
 }
 function liveResearchOpenVariant(id) {
   const state = researchCurrent, v = state?.variants.get(id);
@@ -337,8 +346,8 @@ PANEL_EXTRA.kb = liveLibraryPanel;
 PANEL_EXTRA.draft = liveDraftPanel;
 PANEL_EXTRA.exp = liveBoardPanel;
 PANEL_EXTRA.base = liveBaselinePanel;
-Object.assign(baselineLinks,{level:k => boardView?.lab.level(k) ?? 1,placed:() => boardView?.lab.placed() || [],heads:main => boardView?.lab.heads(main) || [],against:{score:run => boardView?.lab.against.score(run) ?? null,html:run => boardView?.lab.against.html(run) || '',gap:(run,k) => boardView?.lab.against.gap(run,k) || ''},common:k => boardView?.lab.common(k) ?? true,podium:(k,values) => boardView?.lab.podium(k,values) || (() => ''),tabs:() => boardView?.lab.tabs() || '',ways:() => boardView?.lab.ways() || '',scale:() => boardView?.lab.scale() || '',way:() => boardView?.lab.way() || '',named:k => boardView?.lab.named(k) || metricName(k),head:() => boardView?.lab.head(),edges:() => boardView?.lab.edges() || new Map(),chosen:() => !!boardView?.lab.chosen(),value:(run,k) => boardView?.lab.value(run,k),current:() => researchCurrent?.variant,
-  load:() => { if (!boardView && researchCurrent) void boardViews().then(liveBaselinePaint,() => {}) },paint:() => boardView?.lab.paint()});
+Object.assign(baselineLinks,{level:k => boardView?.lab.level(k) ?? 1,placed:() => boardView?.lab.placed() || [],heads:main => boardView?.lab.heads(main) || [],against:{score:run => boardView?.lab.against.score(run) ?? null,html:run => boardView?.lab.against.html(run) || '',gap:(run,k) => boardView?.lab.against.gap(run,k) || ''},common:k => boardView?.lab.common(k) ?? true,podium:(k,values) => boardView?.lab.podium(k,values) || (() => ''),tabs:() => boardView?.lab.tabs() || '',ways:() => boardView?.lab.ways() || '',scale:() => boardView?.lab.scale() || '',way:() => boardView?.lab.way() || '',family:id => researchFamily(id),paper:() => boardView ? boardView.lab.paper() : baselineLinks.lost ? 'plain' : 'wait',named:k => boardView?.lab.named(k) || metricName(k),head:() => boardView?.lab.head(),edges:() => boardView?.lab.edges() || new Map(),chosen:() => !!boardView?.lab.chosen(),value:(run,k) => boardView?.lab.value(run,k),current:() => researchCurrent?.variant,
+  load:() => { if (!boardView && researchCurrent) void boardViews().then(liveBaselinePaint,() => { baselineLinks.lost = true; liveBaselinePaint() }) },paint:() => boardView?.lab.paint()});
 PANEL_EXTRA.queue = liveQueuePanel;
 // The queue shows the same score as the records; a run that started since is read first.
 const queueSeen = new Set();
