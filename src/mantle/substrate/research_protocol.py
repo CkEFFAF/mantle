@@ -127,7 +127,7 @@ EVIDENCE_FIRST = (
 
 _PART = re.compile(r"^[ \t]*【([^】\n]{1,20})】", re.MULTILINE)
 _SOURCE = re.compile(r"来源（(?:已验证|有迹象|推测)）：")
-_MEASURED = re.compile(r"\d+\.\d+")
+_MEASURED = re.compile(r"\d+\.\d+|\d+\s*[%％]")
 POINT_NUMBERS = 2
 """How many measured numbers may stand in a point before its source is named."""
 STILL_RUNNING = "训练还没停，分析等它停下后再写；途中的数字曲线里已经有。"
@@ -146,16 +146,29 @@ def analysis_gaps(text: str) -> list[str]:
     gaps = [f"【{name}】" for name in ANALYSIS_PARTS if not parts.get(name)]
     for name in SOURCED_PARTS:
         said = parts.get(name, "")
-        if not said or said.startswith("没有"):
+        if not said:
             continue
-        points = [line for line in said.splitlines() if line.strip().startswith("- ")]
-        if not points or any(_SOURCE.search(line) is None for line in points):
-            gaps.append(f"【{name}】每条的「来源（已验证、有迹象或推测）：」")
+        points = [line.strip() for line in said.splitlines() if line.strip()]
+        if len(points) == 1 and said.startswith("没有"):
+            if not any(ch.isalnum() for ch in said[2:].replace("依据：", "")):
+                gaps.append(f"【{name}】写「没有」时要给出理由")
             continue
-        if any("依据：" not in line for line in points):
-            gaps.append(f"【{name}】每条的「依据：」")
-        if any(len(_MEASURED.findall(line.split("来源（")[0])) > POINT_NUMBERS for line in points):
-            gaps.append(f"【{name}】的现象改成一句话，不要列指标")
+        for line in points:
+            source = _SOURCE.search(line)
+            if (
+                not line.startswith("- ")
+                or not source
+                or not any(ch.isalnum() for ch in line[2 : source.start()])
+            ):
+                gaps.append(f"【{name}】每条写明现象和「来源（已验证、有迹象或推测）：」")
+                break
+            cause, _, evidence = line[source.end() :].partition("依据：")
+            if not any(ch.isalnum() for ch in cause) or not any(ch.isalnum() for ch in evidence):
+                gaps.append(f"【{name}】每条的「来源」和「依据：」都要写内容")
+                break
+            if len(_MEASURED.findall(line[: source.start()])) > POINT_NUMBERS:
+                gaps.append(f"【{name}】的现象改成一句话，不要列指标")
+                break
     return gaps
 
 

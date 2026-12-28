@@ -52,15 +52,29 @@ def test_a_complete_analysis_has_no_gaps() -> None:
         (GOOD.replace("来源（有迹象）：", "来源（大概）："), "【缺点】每条"),
         (GOOD.replace("- 认错时更自信。", "认错时更自信。"), "【缺点】每条"),
         (GOOD.replace("\n【梯度", "\n- 还有一条没写来源。\n【梯度"), "【缺点】每条"),
+        (GOOD.replace("物体认得更准", ""), "【优点】每条"),
+        (GOOD.replace("编码器。依据", " 。依据"), "【优点】每条"),
+        (GOOD.replace("单独训练的对照", "……"), "【优点】每条"),
+        (GOOD.replace("\n【梯度", "\n漏写了标签。\n【梯度"), "【缺点】每条"),
+        (GOOD.replace("认错时更自信", "下降 20%、21％、22 %"), "【缺点】的现象"),
     ],
 )
 def test_what_is_missing_is_named(text: str, said: str) -> None:
     assert any(gap.startswith(said) for gap in analysis_gaps(text))
 
 
+@pytest.mark.parametrize("empty", ["没有", "没有。", "没有，依据：…", "没有，理由如下\n- 无来源"])
+def test_no_findings_still_requires_a_reason(empty: str) -> None:
+    point = GOOD.splitlines()[2]
+    assert analysis_gaps(GOOD.replace(point, empty))
+    assert not analysis_gaps(GOOD.replace(point, "没有，单种子"))
+
+
 def test_a_conclusion_is_not_a_list_of_metrics() -> None:
     assert summary_gaps("物体认得更准，三元组 +2.4，零样本 +6.9；代价是大小类变差。") == []
     assert summary_gaps("67.50、34.21、70.63、85.49、55.93")
+    assert summary_gaps("1%、2 %、3％、4%、5.0%、6.0")
+    assert not summary_gaps("mR@50 对比 2 轮，1%、2.0%、3％、4.0")
     assert BRIEF["result_summary"] == 200
 
 
