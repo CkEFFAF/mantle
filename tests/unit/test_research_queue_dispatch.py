@@ -126,6 +126,22 @@ async def test_overview_tells_silent_workers_from_present_ones():
     assert await lab.queue.claim(ME, SCOPE, DEVICE) is None
 
 
+@pytest.mark.parametrize("offset", [-241, 1])
+async def test_one_bad_timestamp_invalidates_the_device_snapshot_for_all_planners(offset):
+    lab = Lab()
+    row, _ = await lab.queue.submit(ME, SCOPE, (await lab.variant()).id, "train", "/lab")
+    await lab.idle()
+    lab.queue_store._gpus[ME.user_id, DEVICE].append(
+        replace(card(), sampled_at=lab.clock.now() + timedelta(seconds=offset))
+    )
+    (place,), why = await lab.queue.overview(ME, Queue(SCOPE), [row])
+    assert not place.online and not place.free and why[row.id] == "offline"
+    assert not await lab.queue.left(ME, SCOPE)
+    assert await lab.queue.claim(ME, SCOPE, DEVICE) is None
+    await lab.idle()
+    assert await lab.queue.claim(ME, SCOPE, DEVICE) is not None
+
+
 async def test_only_fresh_samples_after_start_can_close_a_missing_process():
     lab = Lab()
     for _ in range(3):

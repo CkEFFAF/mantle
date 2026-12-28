@@ -121,6 +121,18 @@ def remaining_seconds(samples: EpochSamples) -> int | None:
     return math.ceil(estimate) if 0 <= estimate < 2**53 else None
 
 
+def _by_device(samples: list[GpuStatus]) -> dict[UUID, list[GpuStatus]]:
+    found: dict[UUID, list[GpuStatus]] = {}
+    for card in samples:
+        found.setdefault(card.device_id, []).append(card)
+    return found
+
+
+def _fresh(rows: list[GpuStatus], now: datetime) -> bool:
+    """Workers replace the entire snapshot. A partial report cannot prove free capacity."""
+    return all(g.sampled_at is not None and now - SEEN <= g.sampled_at <= now for g in rows)
+
+
 def _free(cards: list[GpuStatus], active: list[QueueItem]) -> list[GpuStatus]:
     """Idle cards that no item has been given."""
     taken = {g for i in active for g in assigned(i)}
@@ -388,20 +400,20 @@ class Queues:
                     paths[repo.name, repo.device_id] = repo.path
         return repos, paths
 
+    async def _online(self, ctx: TenantContext, queue: Queue) -> dict[UUID, list[GpuStatus]]:
+        reports = _by_device(await self.store.gpus(ctx, queue.allowed_devices or None))
+        now = self._now()
+        return {d: rows for d, rows in reports.items() if _fresh(rows, now)}
+
     async def overview(
         self, ctx: TenantContext, queue: Queue, queued: list[QueueItem]
     ) -> tuple[list[Place], dict[UUID, Waiting]]:
         """The devices behind the queue, and why each queued item waits."""
         check_scope(ctx, queue.scope_id)
-        now, active = self._now(), await self._active(ctx)
-        found: dict[UUID, list[GpuStatus]] = {}
-        for card in await self.store.gpus(ctx, queue.allowed_devices or None):
-            found.setdefault(card.device_id, []).append(card)
-        cards = {
-            device: rows
-            for device, rows in found.items()
-            if any(g.sampled_at is not None and now - g.sampled_at <= SEEN for g in rows)
-        }
+        active = await self._active(ctx)
+        found = _by_device(await self.store.gpus(ctx, queue.allowed_devices or None))
+        now = self._now()
+        cards = {d: rows for d, rows in found.items() if _fresh(rows, now)}
         free = {device: _free(rows, active.get(device, [])) for device, rows in cards.items()}
         hosts = await self._machines(ctx, queued, set(cards))
         spare = await self.store.spare_gpus(ctx)
@@ -430,10 +442,7 @@ class Queues:
         check_scope(ctx, scope_id)
         now, active = self._now(), await self._active(ctx)
         queue = await self.store.queue(ctx, scope_id)
-        found: dict[UUID, list[GpuStatus]] = {}
-        for card in await self.store.gpus(ctx, queue.allowed_devices or None):
-            if card.sampled_at is not None and now - card.sampled_at <= SEEN:
-                found.setdefault(card.device_id, []).append(card)
+        found = await self._online(ctx, queue)
         hosts = await self._sizes(ctx, set(found))
         spare = await self.store.spare_gpus(ctx)
         return [
@@ -447,10 +456,9 @@ class Queues:
         """Other devices with an empty card, seen as if only their empty cards were there."""
         if all((h := homes(i)) is not None and len(h) == 1 for i in queued):
             return []
-        now, active, found = self._now(), await self._active(ctx), dict[UUID, list[GpuStatus]]()
-        for card in await self.store.gpus(ctx, queue.allowed_devices or None):
-            if card.device_id != device_id and card.sampled_at and now - card.sampled_at <= SEEN:
-                found.setdefault(card.device_id, []).append(card)
+        now, active = self._now(), await self._active(ctx)
+        found = await self._online(ctx, queue)
+        found.pop(device_id, None)
         free = {d: rows for d in found if (rows := _free(found[d], active.get(d, [])))}
         if not free:
             return []
@@ -477,10 +485,7 @@ class Queues:
         waits = [i for i in training if i.resources.get("device_id") is None]
         repos, _ = await self._repos(ctx, scope_id, queued)
         active, spare = await self._active(ctx), await self.store.spare_gpus(ctx)
-        found: dict[UUID, list[GpuStatus]] = {}
-        for card in await self.store.gpus(ctx, queue.allowed_devices or None):
-            if card.sampled_at is not None and now - card.sampled_at <= SEEN:
-                found.setdefault(card.device_id, []).append(card)
+        found = await self._online(ctx, queue)
         idle = []
         for d, rows in found.items():
             left = room(rows, active.get(d, []), None, now, spare.get(d, 0))
@@ -516,12 +521,10 @@ class Queues:
         """
         check_scope(ctx, scope_id)
         running = await self.store.items(ctx, scope_id, states=("running",))
-        now = self._now()
-        idle = {
-            g.gpu_index
-            for g in await self.store.gpus(ctx, (device_id,))
-            if g.idle_samples >= GONE_SAMPLES and g.sampled_at and now - SEEN <= g.sampled_at <= now
-        }
+        samples = await self.store.gpus(ctx, (device_id,))
+        if not _fresh(samples, self._now()):
+            return []
+        idle = {g.gpu_index for g in samples if g.idle_samples >= GONE_SAMPLES}
         gone: list[QueueItem] = []
         for item in running:
             cards = item.resources.get("assigned")
@@ -561,7 +564,7 @@ class Queues:
         if not samples:
             raise QueueNotFound  # Only devices of this account that report samples can claim.
         now = self._now()
-        if any(g.sampled_at is None or not now - SEEN <= g.sampled_at <= now for g in samples):
+        if not _fresh(samples, now):
             return None
         active = (await self._active(ctx)).get(device_id, [])
         free = _free(samples, active)
