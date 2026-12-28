@@ -301,6 +301,7 @@ class TaskFilter:
     conversation_id: UUID | None = None
     active_only: bool = False
     cursor: tuple[datetime, UUID] | None = None
+    waiting_on: WaitingOn | None = None
 
 
 @dataclass(frozen=True, slots=True)

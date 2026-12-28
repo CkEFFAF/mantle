@@ -46,7 +46,15 @@ _RUNNING_FIRST = " ORDER BY (status='running') DESC,COALESCE(ended_at,started_at
 _OF_BOT = _FROM + " AND bot_id=$2" + _RUNNING_FIRST
 _OF_PROJECT = _FROM + " AND scope_id=$2" + _RUNNING_FIRST
 _OF_CHAT = _FROM + " AND conversation_id=$2 AND told_at IS NULL ORDER BY started_at,id"
-_OPEN = _FROM + " AND told_at IS NULL ORDER BY started_at,id"
+_OPEN = (
+    _FROM
+    + """
+    AND told_at IS NULL AND (status='running' OR NOT EXISTS (
+        SELECT 1 FROM public.tasks t WHERE t.owner_id=$1 AND t.id=background_commands.task_id
+            AND t.status='waiting' AND t.waiting_on='user'
+    )) ORDER BY started_at,id
+"""
+)
 _STOPPING = """
     UPDATE public.background_commands SET stopped_by=COALESCE(stopped_by,$3),
         analysing=analysing OR $4,
@@ -120,9 +128,18 @@ _CHECKED = """
     UPDATE public.background_commands SET checked_at=$3
     WHERE owner_id=$1 AND id=$2 AND status='running' AND checked_at IS NULL RETURNING id
 """
+_WAKE_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1, 116))"
+# One task can report several ends. Keep their existing references (including older handoffs)
+# and also count the tasks for slow commands and questions, which have no end to record yet.
 _WAKES = """
-    SELECT count(DISTINCT wake_task_id) FROM public.background_commands
-    WHERE owner_id=$1 AND bot_id=$2 AND told_at>$3 AND wake_task_id IS NOT NULL
+    SELECT count(*) FROM (
+        SELECT wake_task_id FROM public.background_commands
+        WHERE owner_id=$1 AND bot_id=$2 AND told_at>$3 AND wake_task_id IS NOT NULL
+        UNION
+        SELECT id FROM public.tasks
+        WHERE owner_id=$1 AND bot_id=$2 AND created_at>$3
+            AND (created_by->>'source'='device.background' OR created_by->>'background_wake'='true')
+    ) AS wakes
 """
 _MAX_ROWS = 100 + RECENT
 _RUN_STATUS = {"done": "finished", "failed": "failed", "stopped": "failed", "lost": "crashed"}
@@ -363,6 +380,11 @@ class PostgresBackgroundStore:
             return await conn.fetchval(_CHECKED, ctx.user_id, command_id, now) is not None
 
     @tenant_query
-    async def wakes(self, ctx: TenantContext, bot_id: UUID, since: datetime) -> int:
-        async with self._db.tenant_transaction(ctx) as conn:
+    async def wakes(
+        self, ctx: TenantContext, bot_id: UUID, since: datetime, *, work: UnitOfWork | None = None
+    ) -> int:
+        async with self._db.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._db, ctx)
+            if work is not None:
+                await conn.execute(_WAKE_LOCK, f"{ctx.user_id}:{bot_id}")
             return cast(int, await conn.fetchval(_WAKES, ctx.user_id, bot_id, since))

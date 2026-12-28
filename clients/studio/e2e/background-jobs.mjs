@@ -49,7 +49,7 @@ try {
       contentType:path==='/'?'text/html; charset=utf-8':path.endsWith('.css')?'text/css':'application/javascript'})
     if (path==='/v1/background') {
       assert.equal(url.searchParams.size,1)
-      return route.fulfill({json:url.searchParams.has('scope')?[...jobs,over]:jobs.filter(j=>j.status==='running'||j.waking)})
+      return route.fulfill({json:url.searchParams.has('scope')?[...jobs,over]:jobs})
     }
     if (path===`/v1/background/${id(401)}/log`) return route.fulfill({json:{text:'step 1\nstep 2 <b>x</b>\n',live,status:jobs[0].status}})
     if (path===`/v1/background/${id(403)}/log`) return route.fulfill({json:{text:'Epoch 82/100\n',live:true,status:'running'}})
@@ -129,6 +129,15 @@ try {
   await panel.getByText(/已停止（你停的）/).waitFor()
   assert.deepEqual(writes,['stop'])
   await page.locator('#askJobs [data-job]',{hasText:'正在叫醒 实验员'}).waitFor()
+
+  // Finished commands stay visible while the owner decides. No automatic continuation yet.
+  jobs.push(job(405,{label:'验证',status:'failed',exit_code:1,ended_at:ago(1),waking:false,analysing:true}))
+  await fold.waitFor({timeout:12000})
+  assert.match(await fold.innerText(), /后台 2 个 · 1 个等你答复/)
+  if (await fold.getAttribute('aria-expanded')!=='true') await fold.click()
+  assert.match(await row.nth(1).innerText(), /失败，退出码 1，等你答复后继续/)
+  assert.doesNotMatch(await row.nth(1).innerText(), /正在叫醒|正要分析/)
+  assert.deepEqual(writes,['stop'])
 
   // Missing rights come up by themselves, like on a phone.
   const pop=page.locator('#mperm')

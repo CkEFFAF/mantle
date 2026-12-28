@@ -203,6 +203,9 @@ async def test_a_question_to_the_owner_leaves_its_place_to_the_next_task(world: 
         ALICE, asked, Transition("waiting", "device", "Offline"), None, now
     )
     assert await service.fill(ALICE, bot) == []
+    waiting = TaskFilter(status="waiting", waiting_on="device")
+    assert [t.id for t in await world.tasks.list_tasks(ALICE, waiting)] == [asked]
+    assert not await world.tasks.list_tasks(ALICE, TaskFilter(status="waiting", waiting_on="user"))
     # The supervisor asks the database which bots have a place left.
     found = (
         PostgresSupervisionWork(world.tasks._database)

@@ -274,6 +274,27 @@ async def test_placement_latency(world):
     )
 
 
+async def test_reconnection_reaches_an_older_device_wait_beyond_the_first_page(world):
+    world.bridge.online.remove(H)
+    run = await world.start(op="shell.exec", device_id=H)
+    assert run.status == "waiting"
+    # More recent waits for other devices and user replies all have the same timestamp.
+    task = await world.tasks.get(OWNER, TASK)
+    for number in range(401):
+        key = UUID(int=1000 + number)
+        world.tasks._tasks[key] = (
+            OWNER,
+            replace(
+                task, id=key, has_device_job=False, waiting_on="device" if number < 201 else "user"
+            ),
+        )
+    world.bridge.online.add(H)
+    assert await world.supervisor.resume_waiting(OWNER, "device", H) == 1
+    await world.supervisor.wait_idle()
+    assert not world.bridge.executions
+    assert (await world.decide(H)).status == "done"
+
+
 async def test_pinned_waits_and_never_falls_back(world):
     world.bridge.online.remove(H)
     run = await world.start(op="shell.exec", device_id=H)

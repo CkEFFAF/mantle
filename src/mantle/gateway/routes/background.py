@@ -112,9 +112,12 @@ async def _replies(
         device = await registry.get(ctx, key)
         names[key] = device.name if device else ""
     reports: dict[UUID, ProgressReply | None] = {}
+    waiting_for_user: set[UUID] = set()
     for key in {row.task_id for row in rows}:
         task = await tasks.get(ctx, key)
         reports[key] = progress_reply(task) if task else None
+        if task and task.status == "waiting" and task.waiting_on == "user":
+            waiting_for_user.add(key)
     return [
         BackgroundReply(
             id=row.id,
@@ -133,7 +136,9 @@ async def _replies(
             started_at=row.started_at,
             due_at=None if is_service(row.command) else row.due_at,
             ended_at=row.ended_at,
-            waking=row.status != "running" and row.told_at is None,
+            waking=row.status != "running"
+            and row.told_at is None
+            and row.task_id not in waiting_for_user,
             report=reports[row.task_id],
             epoch=None if is_service(row.command) else row.epoch,
             epochs=row.epochs,

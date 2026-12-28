@@ -294,11 +294,7 @@ class BackgroundWakes:
             and bot.status == "active"
             and bot.id in chat.bot_ids
         )
-        limited = able and (
-            await self.store.wakes(ctx, task.bot_id, now - timedelta(hours=24))
-            >= (await self.limits.get(ctx)).wakes
-            or not await self.allowed(ctx, task.bot_id, now)
-        )
+        limited = able and not await self.allowed(ctx, task.bot_id, now)
         shown = (*wake.late, *wake.asks)
         running = [row for row in own if row.status == "running" and row not in shown]
         text = wake_text(wake, running, devices, now)
@@ -330,7 +326,15 @@ class BackgroundWakes:
             ),
             CONTINUES: str(topic.id),
         }
+        if handed:
+            # Preserve the handoff source so that the result still goes back to its caller.
+            created_by["background_wake"] = True
         async with self.transaction(ctx) as work:
+            if able and not limited:
+                used = await self.store.wakes(
+                    ctx, task.bot_id, now - timedelta(hours=24), work=work
+                )
+                limited = used >= (await self.limits.get(ctx, work=work)).wakes
             start = key if able and not limited else None
             if wake.over:
                 ids = [row.id for row in wake.over]

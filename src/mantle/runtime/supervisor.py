@@ -61,6 +61,7 @@ from mantle.substrate.tasks_protocol import (
     TaskNotFound,
     TaskStore,
     Transition,
+    WaitingOn,
     owns_run_lease,
 )
 from mantle.substrate.teams_protocol import Team, team_members, team_of, teams_in
@@ -912,12 +913,25 @@ class Supervisor:
         await self.recover(ctx, run.id)
         return True
 
-    async def resume_waiting(self, ctx: TenantContext, waiting_on: str, device_id: UUID) -> int:
+    async def _waiting_tasks(
+        self, ctx: TenantContext, waiting_on: WaitingOn
+    ) -> AsyncIterator[Task]:
+        # A resumed task leaves the result set. Keep the creation cursor, never a page offset.
+        filters = TaskFilter(status="waiting", waiting_on=waiting_on)
+        while True:
+            page = await self._tasks.list_tasks(ctx, filters, limit=200)
+            for task in page:
+                yield task
+            if len(page) < 200:
+                return
+            filters = replace(filters, cursor=(page[-1].created_at, page[-1].id))
+
+    async def resume_waiting(
+        self, ctx: TenantContext, waiting_on: WaitingOn, device_id: UUID
+    ) -> int:
         """Run again the tasks waiting on something that is now available (a device)."""
         resumed = 0
-        for task in await self._tasks.list_tasks(ctx, TaskFilter(status="waiting"), limit=200):
-            if task.waiting_on != waiting_on:
-                continue
+        async for task in self._waiting_tasks(ctx, waiting_on):
             if task.has_device_job:
                 for run in await self._tasks.runs(ctx, task.id):
                     if run.status == "waiting" and await self.resume_device_job(

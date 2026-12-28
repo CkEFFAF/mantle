@@ -206,6 +206,45 @@ async def test_the_queue_worker_is_no_experiment(site: Site) -> None:
     assert (one["status"], one["epoch"], one["due_at"]) == ("running", None, None)
 
 
+async def test_one_slot_for_two_concurrent_background_starts(site: Site) -> None:
+    store = PostgresBackgroundStore(site.db)
+    now = CLOCK.now()
+    since = now - timedelta(hours=24)
+
+    async def try_start() -> bool:
+        async with site.db.unit_of_work(OWNER) as work:
+            if await store.wakes(OWNER, site.bot, since, work=work):
+                return False
+            draft = TaskDraft(uuid4(), site.bot, "超时检查", {"source": "device.background"})
+            await site.tasks.create(OWNER, draft, now, work=work)
+            return True
+
+    assert sum(await asyncio.gather(try_start(), try_start())) == 1
+    assert await store.wakes(OWNER, site.bot, since) == 1
+    assert await store.wakes(OTHER, site.bot, since) == 0
+    assert await store.wakes(OWNER, site.bot, now) == 0
+
+
+async def test_the_chat_shows_the_result_without_waking_a_bot_waiting_for_user(site: Site) -> None:
+    task = await _task(site)
+    store = PostgresBackgroundStore(site.db)
+    now = CLOCK.now()
+    assert await site.tasks.start_next(OWNER, site.bot, uuid4(), now, user_limit=5)
+    await site.tasks.transition(OWNER, task, Transition("waiting", "user", "Which?"), None, now)
+    row = BackgroundCommand(
+        uuid4(), DEVICE, site.bot, task, site.chat, site.scope, "推理", "infer", "/work", now
+    )
+    await store.start(OWNER, row)
+    await store.finish(OWNER, row.id, Ending("failed", 1), now)
+    assert not await store.open(OWNER)
+    [result] = (await site.owner.get(f"/v1/background?conversation_id={site.chat}")).json()
+    assert result["status"] == "failed" and result["waking"] is False
+    assert (await site.tasks.get(OWNER, task)).waiting_on == "user"
+    await site.tasks.transition(OWNER, task, Transition("running"), None, now)
+    await site.tasks.transition(OWNER, task, Transition("done"), None, now)
+    assert [r.id for r in await store.open(OWNER)] == [row.id]
+
+
 async def test_commands_are_listed_read_and_stopped_by_their_owner_only(site: Site) -> None:
     store, task, key = PostgresBackgroundStore(site.db), await _task(site), uuid4()
     row = BackgroundCommand(

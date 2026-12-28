@@ -8,6 +8,7 @@ from uuid import UUID
 from mantle.core.tenancy import TenantContext
 
 from .background_protocol import (
+    BACKGROUND_SOURCE,
     MAX_ASKS,
     MAX_TAIL,
     RECENT,
@@ -20,10 +21,14 @@ from .background_protocol import (
     Tracking,
 )
 from .protocol import UnitOfWork
+from .tasks_fakes import InMemoryTaskStore
 
 
 class InMemoryBackgroundStore:
-    def __init__(self, owns: Callable[[TenantContext, UUID], bool]) -> None:
+    def __init__(
+        self, owns: Callable[[TenantContext, UUID], bool], tasks: InMemoryTaskStore | None = None
+    ) -> None:
+        self._tasks = tasks
         self._owns = owns
         """Whether the device or task is this owner's."""
         self.rows: dict[tuple[UUID, UUID], BackgroundCommand] = {}
@@ -72,7 +77,16 @@ class InMemoryBackgroundStore:
         return True
 
     async def open(self, ctx: TenantContext) -> list[BackgroundCommand]:
-        return [row for row in self._mine(ctx) if row.told_at is None]
+        ready = []
+        for row in self._mine(ctx):
+            if row.told_at is not None:
+                continue
+            if self._tasks is not None and row.status != "running":
+                task = await self._tasks.get(ctx, row.task_id)
+                if task and task.status == "waiting" and task.waiting_on == "user":
+                    continue
+            ready.append(row)
+        return ready
 
     async def stopping(
         self,
@@ -244,14 +258,27 @@ class InMemoryBackgroundStore:
         self.rows[ctx.user_id, command_id] = replace(found, checked_at=now)
         return True
 
-    async def wakes(self, ctx: TenantContext, bot_id: UUID, since: datetime) -> int:
-        return len(
-            {
-                row.wake_task_id
-                for row in self._mine(ctx)
-                if row.bot_id == bot_id
-                and row.wake_task_id
-                and row.told_at is not None
-                and row.told_at > since
-            }
-        )
+    async def wakes(
+        self, ctx: TenantContext, bot_id: UUID, since: datetime, *, work: UnitOfWork | None = None
+    ) -> int:
+        keys = {
+            row.wake_task_id
+            for row in self._mine(ctx)
+            if row.bot_id == bot_id
+            and row.wake_task_id
+            and row.told_at is not None
+            and row.told_at > since
+        }
+        if self._tasks is not None:
+            keys.update(
+                task.id
+                for owner, task in self._tasks._tasks.values()
+                if owner == ctx.user_id
+                and task.bot_id == bot_id
+                and task.created_at > since
+                and (
+                    task.created_by.get("source") == BACKGROUND_SOURCE
+                    or task.created_by.get("background_wake") is True
+                )
+            )
+        return len(keys)

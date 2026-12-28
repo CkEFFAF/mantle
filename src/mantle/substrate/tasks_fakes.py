@@ -146,6 +146,7 @@ class InMemoryTaskStore:
             and (filters.cursor is None or (task.created_at, task.id) < filters.cursor)
             and (filters.bot_id is None or task.bot_id == filters.bot_id)
             and (filters.status is None or task.status == filters.status)
+            and (filters.waiting_on is None or task.waiting_on == filters.waiting_on)
             and (filters.scope_id is None or task.scope_id == filters.scope_id)
             and (filters.conversation_id is None or task.conversation_id == filters.conversation_id)
             and (

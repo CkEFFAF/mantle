@@ -200,7 +200,7 @@ class BackgroundStore(Protocol):
         ...
 
     async def open(self, ctx: TenantContext) -> list[BackgroundCommand]:
-        """What runs, and what ended without the bot having heard. Oldest first."""
+        """What runs, and undelivered ends not held for a user reply. Oldest first."""
         ...
 
     async def stopping(
@@ -284,4 +284,8 @@ class BackgroundStore(Protocol):
         """Claim the one reminder that this takes too long."""
         ...
 
-    async def wakes(self, ctx: TenantContext, bot_id: UUID, since: datetime) -> int: ...
+    async def wakes(
+        self, ctx: TenantContext, bot_id: UUID, since: datetime, *, work: UnitOfWork | None = None
+    ) -> int:
+        """Count distinct tasks started by commands. With work, serialize starts for this bot."""
+        ...

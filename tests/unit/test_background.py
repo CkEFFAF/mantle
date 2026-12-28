@@ -43,7 +43,7 @@ class Bench:
 
     def __init__(self, room: Team3) -> None:
         self.room = room
-        self.store = InMemoryBackgroundStore(lambda ctx, _: ctx == ME)
+        self.store = InMemoryBackgroundStore(lambda ctx, _: ctx == ME, room.tasks)
         self.budget = True
         self.limits = InMemoryRunLimitStore()
 
@@ -197,6 +197,85 @@ async def test_an_end_waits_a_moment_for_the_last_numbers(bench: Bench) -> None:
     bench.room.clock.advance(timedelta(minutes=3))
     assert await bench.settle() == 1
     assert "没有登记任何指标" in (await bench.newest()).description
+
+
+@pytest.mark.parametrize("first", ["late", "ask"])
+async def test_every_automatic_start_uses_one_slot_until_it_ages_out(
+    bench: Bench, first: str
+) -> None:
+    room, task = bench.room, (await bench.room.running(RUNNER)).task
+    await bench.limits.save(ME, RunLimits(wakes=1), room.clock.now())
+    row = await bench.leave(task, expected_s=600)
+    await bench.done(task)
+    if first == "late":
+        room.clock.advance(timedelta(minutes=30))
+    else:
+        await bench.store.ask(ME, row.id, "check", room.clock.now())
+    assert await bench.settle() == 1
+    started = room.clock.now()
+    await bench.done(await bench.newest())
+    room.clock.advance(timedelta(minutes=15))
+    await bench.store.ask(ME, row.id, "check again", room.clock.now())
+    assert await bench.settle() == 0
+    assert await bench.over(row) == 0
+    assert await bench.store.wakes(ME, RUNNER, started - timedelta(seconds=1)) == 1
+    assert await bench.store.wakes(ME, RUNNER, started) == 0
+    room.clock.advance(timedelta(hours=24))
+    assert await bench.over(await bench.leave(task)) == 1
+    assert await bench.store.wakes(ME, RUNNER, started) == 1  # Task and end count once.
+
+
+async def test_concurrent_ends_for_different_tasks_share_the_last_wake_slot(bench: Bench) -> None:
+    room = bench.room
+    await bench.limits.save(ME, RunLimits(wakes=1), room.clock.now())
+    rows = []
+    for _ in range(2):
+        task = (await room.running(RUNNER)).task
+        row = await bench.leave(task)
+        await bench.done(task)
+        rows.append(await bench.store.finish(ME, row.id, Ending("done", 0), room.clock.now()))
+    results = await asyncio.gather(*(bench.wakes().settle(ME, [row], {}) for row in rows))
+    assert sum(results) == 1
+    assert (
+        len([t for t in await room.rows() if t.created_by.get("source") == "device.background"])
+        == 1
+    )
+    assert not await bench.store.open(ME)
+
+
+async def test_a_handoff_preserves_its_source_and_counts_its_early_wake(bench: Bench) -> None:
+    room = bench.room
+    lead = await room.running(PARTNER)
+    part = await room.give(lead, "runner", "跑一次推理")
+    call = await room.begin(RUNNER)
+    await bench.leave(call.task, expected_s=600)
+    assert not await room.end(part, "开跑了")
+    room.clock.advance(timedelta(minutes=30))
+    assert await bench.settle() == 1
+    assert (await bench.newest()).created_by["source"] == "bot_handoff"
+    since = room.clock.now() - timedelta(hours=24)
+    assert await bench.store.wakes(ME, RUNNER, since) == 1
+    assert await bench.store.wakes(ME, PARTNER, since) == 0
+
+
+async def test_an_end_stays_in_chat_while_its_bot_waits_for_the_user(bench: Bench) -> None:
+    room, task = bench.room, (await bench.room.running(RUNNER)).task
+    row = await bench.leave(task)
+    await room.tasks.transition(
+        ME, task.id, Transition("waiting", "user", "Which one?"), None, room.clock.now()
+    )
+    assert await bench.store.open(ME) == [row]
+    assert await bench.over(row, Ending("failed", 1)) == 0
+    assert not await bench.store.open(ME)  # No repeated settlement while waiting.
+    [shown] = await bench.store.of_chat(ME, room.chat.id)
+    assert shown.status == "failed" and shown.told_at is None
+    assert await bench.wakes().settle(ME, [shown], {}) == 0
+    [original] = await room.rows()
+    assert original.status == "waiting" and original.waiting_on == "user"
+    await room.tasks.transition(ME, task.id, Transition("running"), None, room.clock.now())
+    await room.tasks.transition(ME, task.id, Transition("done"), None, room.clock.now())
+    assert await bench.settle() == 1 and await bench.settle() == 0
+    assert not await bench.store.of_chat(ME, room.chat.id)
 
 
 async def test_the_owner_decides_how_often_work_may_start_by_itself(bench: Bench) -> None:
