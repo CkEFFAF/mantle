@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
-from mantle.core.principal import Principal
+from mantle.core.principal import Principal, PrincipalKind
 from mantle.core.protocol import Clock, IdSource
 from mantle.research.archive import Archive
 from mantle.research.records import Records, public_config
@@ -28,6 +28,7 @@ from mantle.substrate.research_code import PostgresCodeCardStore
 from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_lookup_protocol import safe_text
 from mantle.substrate.research_protocol import (
+    STILL_RUNNING,
     InvalidResearch,
     ResearchConflict,
     ResearchNotFound,
@@ -469,6 +470,13 @@ async def set_notes(
         await authorize_research_project(
             request, principal, GrantOperation.EXPERIMENTS_WRITE, idea.scope_id
         )
+        keep_brief(principal, body)
+        if (
+            "analysis" in notes
+            and variant.status == "running"
+            and principal.kind is not PrincipalKind.SESSION
+        ):
+            raise MantleError(ErrorCode.VALIDATION_FAILED, STILL_RUNNING, status_code=422)
         rec = await service.set_notes(
             ctx, variant_id, notes, body.version, create_only=body.create_only
         )

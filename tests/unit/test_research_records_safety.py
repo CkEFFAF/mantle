@@ -1,5 +1,6 @@
 """The record, its evidence, and the discussion must refer to one project."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -248,3 +249,28 @@ async def test_shares_and_metric_names(api, records):
     assert (await api.client.get("metric-names")).json() == ["val/a", "val/obj@1"]
     api.token("experiments.write")
     assert (await api.client.get("metric-names")).status_code == 403
+
+
+async def test_a_token_writes_a_complete_analysis_once_the_run_is_over(api, records):
+    svc, first, _ = records
+    path = f"variants/{first.id}/notes"
+    whole = (
+        "【设计】门控\n【优点】没有，单种子\n【缺点】\n- 尾部低。来源（推测）：过拟合。依据：同轮对照。\n"
+        "【梯度与模块】没有量\n【还不知道】种子\n【下一步】补种子"
+    )
+    api.token("experiments.read", "experiments.write", scope=SCOPE)
+    refused = await api.client.put(path, json={"analysis": "mR@50 +0.34"})
+    assert refused.status_code == 422 and "【缺点】" in refused.text
+    store = svc.archive.store
+    row = await store.get_variant(ME, first.id)
+    await store.save_variant(
+        ME, replace(row, status="running"), api.lab.clock.now(), expected=row.version
+    )
+    early = await api.client.put(path, json={"analysis": whole})
+    assert early.status_code == 422 and "训练还没停" in early.text
+    assert (await api.client.put(path, json={"hypothesis": "h"})).status_code == 200
+    row = await store.get_variant(ME, first.id)
+    await store.save_variant(
+        ME, replace(row, status="done"), api.lab.clock.now(), expected=row.version
+    )
+    assert (await api.client.put(path, json={"analysis": whole})).status_code == 200
