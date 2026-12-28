@@ -34,7 +34,11 @@ if TYPE_CHECKING:
     from mantle.substrate.research_results_protocol import ResultStore
 
 type Key = Annotated[str, Field(min_length=1, max_length=160, pattern=r"^[^\x00-\x1f]+$")]
-type Pick = Annotated[str, Field(pattern=r"^(latest|best_val|step:[0-9]{1,12})$")]
+# ``mean:a-b`` is the mean of the evaluations from step a to step b.
+type Pick = Annotated[
+    str,
+    Field(pattern=r"^(latest|best_val|step:[0-9]{1,12}|mean:[0-9]{1,12}-[0-9]{1,12})$"),
+]
 
 
 class Shape(BaseModel):
@@ -245,6 +249,8 @@ class Boards:
                     if ev.run_id == run_id and ev.state == "done" and ev.superseded_by is None:
                         step = _step(ev.checkpoint.get("step"))
                         rule = ev.checkpoint.get("rule")
+                        if row.pick.startswith("mean:"):
+                            continue
                         if row.pick == "best_val" and rule != "best_val":
                             continue
                         if row.pick.startswith("step:") and step != int(row.pick[5:]):
@@ -268,7 +274,16 @@ class Boards:
                             ),
                             None,
                         )
-                if step is not None or row.pick == "latest":
+                if row.pick.startswith("mean:"):
+                    low, high = (int(n) for n in row.pick[5:].split("-"))
+                    for key, curve in (
+                        await self.experiments.series(ctx, run_id, keys, 1000)
+                    ).items():
+                        within = [p for p in curve if low <= p.step <= high]
+                        if within:
+                            mean = math.fsum(p.value for p in within) / len(within)
+                            values[key] = (within[-1].step, _number(mean))
+                elif step is not None or row.pick == "latest":
                     raw = await self.store.metric_values(ctx, scope, run_id, keys, step)
                     values = {k: (n, _number(v)) for k, (n, v) in raw.items()}
                     if figure:

@@ -131,3 +131,16 @@ async def test_export_is_read_only_and_does_not_invent_best_or_test_values(api):
     assert (
         await api.client.post("exports/table", json=dict(body, format="csv"))
     ).status_code == 404
+
+
+async def test_a_table_can_show_the_mean_of_the_late_evaluations(api):
+    _, spec = await setup_board(api)
+    table = {"scope": SCOPE, "format": "csv"}
+    spec["rows"][0]["pick"] = "mean:1-2"
+    got = (await api.client.post("exports/table", json={**table, "spec": spec})).json()
+    assert [round(cell["value"], 6) for cell in got["cells"]] == [0.65]
+    spec["rows"][0]["pick"] = "mean:7-9"
+    got = (await api.client.post("exports/table", json={**table, "spec": spec})).json()
+    assert got["cells"][0]["value"] is None
+    spec["rows"][0]["pick"] = "mean:2"
+    assert (await api.client.post("exports/table", json={**table, "spec": spec})).status_code == 422
