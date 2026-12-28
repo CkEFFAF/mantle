@@ -13,6 +13,8 @@ const variants = [variant(10, 'rep-lr1e4', '对照组', null), variant(11, 'orie
 const other = [variant(13, 'prior-v2', '没有登记上一版', null, { idea_id: id(5) })]
 const idea = { id: id(4), scope_id: hub, title: '显式几何边特征', slug: 'geom', status: 'active', tags: [], variants, origin: '几何线索能否补上谓词错误' }
 const second = { ...idea, id: id(5), slug: 'prior-adj', title: '先验校正改进版', variants: other }
+// More background jobs than are read at once, listed before the control: the marks must not need a click on it.
+const jobs = { ...idea, id: id(6), slug: 'jobs', title: '后台任务', origin: '', variants: Array.from({ length: 130 }, (_, i) => variant(1000 + i, 'job-' + i, '任务', null, { idea_id: id(6) })) }
 const cmd = (gpu, exp, more) => `cd /work && REG_WHY="说明 && 文字" CUDA_VISIBLE_DEVICES=${gpu} python -u tools/train.py --exp ${exp} --epochs=100 --amp --set train.lr=0.0001 data.k=5${more} > logs/${exp}.log 2>&1`
 const run = (n, v, command, more = {}) => ({ experiment_id: id(n), variant_id: id(v), queue_item_id: null, launched_by: { kind: 'bot' }, end_reason: null, end_note: '', outcome: null, outcome_note: '', stop_rule_id: null, updated_at: '2026-12-26T08:00:00Z',
   snapshot: { command, host: 'GPU 服务器', gpus: [n % 2], gpu_name: 'RTX 3090', config: { epochs: 100 }, git: { commit: 'a'.repeat(40), branch: 'main', dirty: true, changed: ['x.py'] }, checkpoints: [{ path: '/work/ckpt/best.pt', step: 42, kind: 'best_val' }], note: '看朝向是否独立于接触几何。' }, ...more })
@@ -68,7 +70,7 @@ try {
     if (p === '/v1/notifications') return reply({ items: [] })
     if (p === '/v1/daily/calendar') return reply({ events: [], marks: [] })
     if (p === '/v1/duties') return reply({})
-    if (p === '/v1/research/ideas') return reply([idea, second])
+    if (p === '/v1/research/ideas') return reply([jobs, idea, second])
     if (p === '/v1/research/runs') return reply(runs[u.searchParams.get('variant_id')] || [])
     if (p === '/v1/research/queue') return reply({ scope_id: hub, revision: 1, running: [], queued: [], recent: [] })
     if (p === '/v1/research/baselines') return reply(baselines)
@@ -102,6 +104,8 @@ try {
 
   // Better on the whole than the control: marked in the list, also without a parent of its own.
   const row = n => page.locator(`.xv[data-research-variant="${id(n)}"]`)
+  await page.locator(`[data-research-idea="${id(4)}"]`).click()
+  if (!await row(12).count()) await page.locator('.xi', { hasText: 'geom' }).locator('.xcaret').click()
   await row(12).locator('.labgain').waitFor()
   await page.locator('.xi', { hasText: 'prior-adj' }).locator('.labgain').waitFor()
   assert.equal(await page.locator('.xi', { hasText: 'geom' }).locator('.labgain').innerText(), '1 个综合提升')
@@ -112,6 +116,12 @@ try {
   // As many worse as better, plainly worse, too few shared evaluations, the control: no mark.
   await page.waitForTimeout(500)
   for (const n of [10, 11, 14, 15]) assert.equal(await row(n).locator('.labgain').count(), 0, 'no mark on ' + n)
+  // The bad ones are marked as clearly as the good ones; the rest says what it is.
+  assert.match(await row(14).locator('.labbad').innerText(), /综合变差\s*▼-\d/)
+  assert.equal(await page.locator('.xi', { hasText: 'geom' }).locator('.labbad').innerText(), '1 个综合变差')
+  assert.match(await row(11).locator('.labquiet').innerText(), /综合持平/)
+  assert.match(await row(15).locator('.labearly.up').innerText(), /初步看好/)
+  assert.equal(await row(10).locator('.labquiet').innerText(), '对照')
   assert.notEqual(await row(12).evaluate(e => getComputedStyle(e).backgroundColor), await row(14).evaluate(e => getComputedStyle(e).backgroundColor))
   assert.equal(await page.locator('.xlist').evaluate(e => e.scrollWidth <= e.clientWidth + 1), true)
   // The table beside it has the numbers already: tinted, without a label over the curve.
@@ -125,7 +135,18 @@ try {
   // The page says what it was compared with, and opens the comparison.
   await row(13).click()
   const rp = page.locator('.rpgain')
-  assert.equal(await rp.count(), 0)  // Its newest run has no metrics yet.
+  // Every run has the box. The newest one has no metrics yet and says so; the one before it is judged by itself.
+  await rp.waitFor()
+  assert.match(await rp.innerText(), /没有打分[\s\S]*第一次验证后开始比/)
+  await page.locator(`[data-rp-run="${id(23)}"]`).click()
+  await page.locator('.rpgain.up').waitFor()
+  assert.match(await rp.innerText(), /综合提升\s*比 rep-lr1e4/)
+  for (const [n, kind, text] of [[14, 'down', /综合变差[\s\S]*还不能算成立/], [11, 'flat', /综合持平/], [15, 'early', /初步看好[\s\S]*同轮验证不到 3 次/], [10, 'flat', /对照[\s\S]*自己不打分/]]) {
+    await row(n).click()
+    await page.locator('.rpgain.' + kind).filter({ hasText: text }).waitFor()
+    assert.equal(await rp.count(), 1)
+    await shot('box-' + n)
+  }
   await row(12).click()
   await rp.waitFor()
   assert.match(await rp.innerText(), /综合提升\s*比 rep-lr1e4：mRecall@50 triplet[\s\S]*项变好、\d+ 项变差[\s\S]*还不能算成立/)
@@ -189,7 +210,7 @@ try {
   assert.deepEqual([ranks.order[0], ranks.mean, sent.score.gate.key, sent.score.gate.few, Object.keys(sent.score)], ['zero-shot', 2, 'val/mRecall_at_50_tail', 1, ['gate']])
   assert.match(await row(12).locator('.labgain').innerText(), /综合提升\s*\+\d+ 分/)
   assert.equal(await row(14).locator('.labgain').count(), 0)
-  assert.match(await row(14).locator('.labquiet').innerText(), /未过|综合 -\d+ 分/)
+  assert.match(await row(14).locator('.labbad').innerText(), /综合变差\s*-\d+ 分/)
   assert.match(await rp.innerText(), /综合提升\s*\+\d+ 分[\s\S]*补 8\.333 后过[\s\S]*zero-shot \+\d+/)
   assert.equal(await page.locator('.xlist').evaluate(e => e.scrollWidth <= e.clientWidth + 1), true)
   await shot('ranked')

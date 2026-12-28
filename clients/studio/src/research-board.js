@@ -113,8 +113,8 @@ const labRuns = () => [...researchCurrent?.runs || []].flatMap(([id,rows]) => {
   const v = researchCurrent.variants.get(id), idea = v && researchCurrent.ideas.get(v.idea_id);
   return Array.isArray(rows) && idea ? rows.map(r => ({...r,run_id:r.experiment_id,slug:v.slug,title:v.title,parent_id:v.parent_id,idea:idea.slug})) : [];
 }).sort((a,b) => !!a.end_reason - !!b.end_reason || String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
-async function labLoad() {
-  const state = researchCurrent, ids = [...state?.variants.keys() || []].slice(0,120);
+async function labLoad(order) {
+  const state = researchCurrent, ids = order.slice(0,120);
   if (state) await Promise.all(Array.from({length:4},async () => { while (ids.length && state === researchCurrent) await researchLoadRuns(state,ids.shift()) }));
   boardView?.lab.paint();
 }
