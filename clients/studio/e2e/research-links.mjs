@@ -306,6 +306,11 @@ try {
   const against = await base.locator('.btab tbody tr').evaluateAll(all => all.map(r => [r.innerText, Number(/([+-]?\d+) 分/.exec(r.innerText)?.[1])]).filter(r => /arm-/.test(r[0])).map(r => r[1]))
   assert.ok(against[0] > 10 && against.at(-1) < -10, JSON.stringify(against))
   assert.deepEqual(against, [...against].sort((a, b) => b - a))
+  // A larger change has a deeper colour; what is within the usual noise has none.
+  const tones = await base.locator('.btab td .chg4').evaluateAll(all => all.map(e => [Math.abs(Number(e.textContent.replace('−', '-'))), Number(/ g(\d)/.exec(e.className)?.[1] || 0), getComputedStyle(e).backgroundColor]))
+  for (const [by, tone] of tones) assert.ok(!tone || tone === 1 + [.5, 1.5, 3, 5].filter(n => by >= n).length, by + ' has tone ' + tone)
+  assert.ok(new Set(tones.filter(x => x[1]).map(x => x[2])).size >= 2, 'several depths')
+  assert.equal(await base.locator('.scale4 i').count(), 11)
   // Mean or best epoch: one choice for every page, and a row is always one epoch.
   const cellOf = async () => Number((await base.locator('.btab tbody tr', { hasText: 'arm-1' }).first().locator('td.num .nv').first().innerText())), avg = await cellOf()
   await base.locator('[data-lab-way=best]').click()

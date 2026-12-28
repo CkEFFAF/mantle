@@ -4,7 +4,7 @@ let baselineState = null;
 function metricName(k) { return String(k).replace(/^(val|valid|validation|eval|dev|test)[/._]/i,'').replace(/[_ -]at[_ -]?(?=\d)/gi,'@').replace(/_/g,' ') }
 function metricFamily(k) { return metricName(k).replace(/@\d+/,'@K') }
 // What the comparison module and the open record add; research.js fills it in.
-const baselineLinks = {level:() => 1,placed:() => [],heads:() => [],against:{score:() => null,html:() => '',gap:() => ''},common:() => true,podium:() => () => '',tabs:() => '',ways:() => '',way:() => '',named:k => metricName(k),head:() => null,edges:() => new Map(),chosen:() => false,value:() => null,current:() => null,load() {},paint() {}};
+const baselineLinks = {level:() => 1,placed:() => [],heads:() => [],against:{score:() => null,html:() => '',gap:() => ''},common:() => true,podium:() => () => '',tabs:() => '',ways:() => '',scale:() => '',way:() => '',named:k => metricName(k),head:() => null,edges:() => new Map(),chosen:() => false,value:() => null,current:() => null,load() {},paint() {}};
 const baselineRules = {final:'最终结果',last:'最后一次',best_val:'最佳验证',step:'指定轮次'};
 const baselineWarnings = {
   missing_value:'部分指标没有数值，导出时将留空或显示为 —。',
@@ -367,7 +367,7 @@ function baselineContent() {
     ${heads.length?baselineLinks.tabs():''}<div class="tbl${head?' tabled':''}"><table class="ptab btab"><thead>${head?head.top:''}<tr><th scope="col">方法</th><th scope="col">${chief?'综合分<small> 比 '+esc(chief.code)+'</small>':heads.length?'综合分<small> 比对照</small>':''}</th>
     ${head?head.cells:cols.map(k=>`<th scope="col" class="r" title="${esc(k)}">${esc(shown && !few && cols.length>1 && /@\d+/.exec(metricName(k))?.[0] || metricName(k))}</th>`).join('')}<th></th></tr></thead>
     <tbody>${rows.map(rowHtml).join('')}</tbody></table></div>
-    <p class="small muted">${heads.length?`我们的数取${baselineLinks.way()==='best'?'主指标最高的那一轮，整行同一轮':'每次运行后段的平均'}，和看板总览一样；基线是它登记的数。底色是这一列最高，下划线是第二高。`:''}${rest>0?`<button type="button" class="link" data-base-action="more">还有 ${rest} 条</button>`:''}</p></section>`:''}
+    <p class="small muted">${heads.length?`我们的数取${baselineLinks.way()==='best'?'主指标最高的那一轮，整行同一轮':'每次运行后段的平均'}，和看板总览一样；基线是它登记的数。底色是这一列最高，下划线是第二高。${chief?baselineLinks.scale():''}`:''}${rest>0?`<button type="button" class="link" data-base-action="more">还有 ${rest} 条</button>`:''}</p></section>`:''}
     ${heads.length && baselineLinks.tabs()?'<section class="bpaper"><div class="bexph"><b>导出论文表</b><span class="small muted">看到的就是导出的</span></div><div data-paper-host></div></section>':`<details class="bexp" data-base-fold="export"><summary><b>导出论文对比表</b><span class="small muted">已选 ${selected.length} 行、${metrics.length} 个指标（最多 20 个）</span></summary>
     <div class="bopts"><div class="seg2" style="flex-wrap:wrap;max-width:100%">${[['latex','LaTeX'],['markdown','Markdown'],['csv','CSV']].map(([k,l])=>`<button aria-pressed="${s.format===k}" data-base-action="format" data-id="${k}">${l}</button>`).join('')}</div>
       ${option('bold_best','最优加粗')}${option('underline_second','次优下划线')}</div>
@@ -384,7 +384,7 @@ function liveBaselinePaint() {
   const s=baselineState;
   if (baselineCurrent(s) && s.phase==='ready') {
     void baselineSample(s);
-    if (!document.querySelector('[data-base-preview]') && s.preview!==undefined) { /* The paper table asks for itself. */ }
+    if (baselineLinks.heads().length && baselineLinks.tabs()) { /* The paper table asks for itself. */ }
     else if (s.sampling===s.samples) s.preview={};
     else void baselineRequest(s);
   }

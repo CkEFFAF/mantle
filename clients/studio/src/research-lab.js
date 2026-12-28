@@ -409,6 +409,10 @@ function boardLab(ctx, charts) {
   const pct = r => sign(r.rel, (r.rel * 100).toFixed(Math.abs(r.rel) < .1 ? 1 : 0) + '%');
   const arrow = d => !d ? '' : `<i aria-hidden="true">${d > 0 ? '▲' : '▼'}</i>`;
   const lvClass = n => 'lv' + (n < 0 ? 'm' + -n : n ? 'p' + n : '0');
+  // 表格里的相差按幅度分五档深浅（0024 §2.5）；平时波动以内不上色。0 到 1 的指标按百分点算。
+  const CUTS = [.5, 1.5, 3, 5], toneOf = r => { const by = Math.abs(r.d) * (r.size <= 1 ? 100 : 1); return !r.lv ? '' : ` ${r.lv > 0 ? 'up' : 'down'} g${CUTS.filter(n => by >= n).length + 1}` };
+  const change4 = r => !r || !Number.isFinite(r.lv) ? '' : `<small class="chg4${toneOf(r)}" title="${lvName(r.lv)} · ${pct(r)} · ${why(r)}">${gap(r)}</small>`;
+  const scale4 = () => `<span class="scale4" role="img" aria-label="相差的颜色：越深幅度越大，灰色是平时波动以内">相差 ${[5, 4, 3, 2, 1].map(n => `<i class="chg4 down g${n}">${n > 1 ? '−' + CUTS[n - 2] : ''}</i>`).join('')}<i class="chg4">波动内</i>${[1, 2, 3, 4, 5].map(n => `<i class="chg4 up g${n}">${n > 1 ? '+' + CUTS[n - 2] : ''}</i>`).join('')}</span>`;
   const step = r => !r ? '<span class="muted">—</span>' : `<span class="lvc ${lvClass(r.lv)}" title="${lvName(r.lv)} · ${pct(r)} · ${why(r)}">${arrow(r.lv ? r.d : 0)}${gap(r)}</span>`;
 
   // 两边都验证过的轮次，去掉开头 40% 的爬升段：同轮平均比只看一轮稳，跑了多久也不影响（和服务端 noise.same_step 一样）。
@@ -993,7 +997,7 @@ function boardLab(ctx, charts) {
     const number4 = (k, v) => `<span class="nv ${most.get(k)(v)}">${two(v)}</span>`;
     const cell = (id, k) => {
       const x = val(id, k), y = base ? valueAt(base, k) : null, n = Array.isArray(at(id)) ? at(id).length : 1, r = base ? gradeOf(k, x, y, [n, 1]) : g(id)?.c.rows.find(r => plain(r.k) === plain(k));
-      return `<td class="num r ${line3.get(k) || ''}">${number4(k, x)}${r && Number.isFinite(r.lv) ? `<small class="chg4 ${r.lv > 0 ? 'up' : r.lv < 0 ? 'down' : ''}" title="${lvName(r.lv)} · ${pct(r)} · ${why(r)}">${gap(r)}</small>` : ''}</td>`;
+      return `<td class="num r ${line3.get(k) || ''}">${number4(k, x)}${change4(r)}</td>`;
     };
     const mark4 = (g, run) => { if (!g) return '<span class="muted">—</span>'; const tone = g.state === 'gate' && g.tone !== 'down' ? 'gate' : g.tone; return `<span class="sc4 ${tone}" title="${esc(gainTitle(g))}"><b class="num">${g.parts ? points4(g.score) + ' 分' : gap(g.lead)}</b><small>${base && toChosen(run)?.score != null ? `比 ${esc(base.label.split(' ')[0])} ${points4(toChosen(run).score)}` : nameOf(g)}</small></span>` };
     const row = id => { const v = vs.get(id), src = late(id); return `<tr data-lab-row="${id}" class="${id === ctx.variant() ? 'sel' : ''}"><td><input type="checkbox" data-lab-tick="${esc(src.key)}" ${s.ticks.has(src.key) ? 'checked' : ''} aria-label="画 ${esc(v.slug)} 的曲线"></td><th><button type="button" class="link" data-research-variant="${id}" title="${esc(v.title)}：打开实验记录">${esc(v.slug)}</button><small>${esc(idea(id)?.title || '')}${src.live ? ' · <span class="up">运行中</span>' : ''}</small></th><td>${mark4(g(id), src.run_id)}</td>${cols.map(k => cell(id, k)).join('')}<td><button type="button" class="iconbtn sm" data-lab-acts="${id}" aria-haspopup="menu" aria-label="${esc(v.slug)} 的操作"><b aria-hidden="true">⋯</b></button></td></tr>` };
@@ -1006,7 +1010,7 @@ function boardLab(ctx, charts) {
       <select class="field" data-lab-idea aria-label="哪个想法"><option value="">所有想法</option>${from.map(i => `<option value="${i.id}" ${s.idea === i.id ? 'selected' : ''}>${esc(i.title)}</option>`).join('')}</select><input class="field" type="search" data-lab-q placeholder="找变体" aria-label="找变体" value="${esc(s.q)}"><span class="bdgap"></span>
       <button type="button" class="btn sm2" data-lab-open="rank">指标优先级</button><button type="button" class="btn sm2" data-lab-open="all" data-on="${esc(lines4.join())}">${ic('chart', 14)}${some.length ? `画选中的 ${some.length} 条` : '画前几名的曲线'}</button></div>
       <div class="tabbar4">${tableTabs()}<span class="wrap">${wayTabs()}<button type="button" class="btn sm2" data-lab-pick>选指标</button></span></div><div class="labtable labsumtab scroll${head ? ' tabled' : ''}"><table class="ptab"><thead>${head?.top || ''}<tr><th></th><th>变体</th><th><button type="button" data-lab-sort="score" aria-pressed="${s.sort === 'score'}">综合分<small> 比对照</small></button></th>${head?.cells || cols.map(k => sorter(k, nice(k), '')).join('')}<th></th></tr></thead><tbody>${pins}</tbody><tbody>${shown.map(row).join('') || `<tr><td colspan="${cols.length + 4}" class="muted">没有符合的变体</td></tr>`}</tbody></table></div>
-      <p class="small muted">${rows.length > shown.length ? `<button type="button" class="link" data-lab-more>还有 ${rows.length - shown.length} 条</button> · ` : ''}<span class="nv top1">浅底</span>最高，<span class="nv top2">下划线</span>第二。我们的数取${way4() === 'best' ? '主指标最高的那一轮，整行同一轮' : base ? '每次运行后段的平均' : '和对照同轮的平均'}，都是单次运行；格子里的相差比 ${base ? esc(base.label) : '对照'}。${quiet > 0 ? `另有 ${quiet} 条没有记 ${esc(nice(main))}，不在表里。` : ''}</p>`;
+      <p class="small muted">${rows.length > shown.length ? `<button type="button" class="link" data-lab-more>还有 ${rows.length - shown.length} 条</button> · ` : ''}<span class="nv top1">浅底</span>最高，<span class="nv top2">下划线</span>第二。我们的数取${way4() === 'best' ? '主指标最高的那一轮，整行同一轮' : base ? '每次运行后段的平均' : '和对照同轮的平均'}，都是单次运行；格子里的相差比 ${base ? esc(base.label) : '对照'}。${scale4()}${quiet > 0 ? `另有 ${quiet} 条没有记 ${esc(nice(main))}，不在表里。` : ''}</p>`;
   }
   // 一条变体能做的事：总览里点 ⋯ 或右键。
   function acts(id, x, y, back) {
@@ -1063,7 +1067,7 @@ function boardLab(ctx, charts) {
     const tone = g.score >= GREEN ? 'up' : g.score <= -GREEN ? 'down' : 'flat';
     return `<span class="sc4 ${tone}" title="${esc(g.title)}"><b class="num">${points4(g.score)} 分</b></span>`;
   }
-  function chosenGap(run, k) { const x = toChosen(run)?.by.get(plain(k)); return !x || !Number.isFinite(x.lv) ? '' : `<small class="chg4 ${x.lv > 0 ? 'up' : x.lv < 0 ? 'down' : ''}" title="${lvName(x.lv)} · ${pct(x)}">${gap(x)}</small>` }
+  function chosenGap(run, k) { return change4(toChosen(run)?.by.get(plain(k))) }
   // 基线页的表用总览的列和数。
   const columns = plainly => lead4 && placed().length ? heads(lead4, plainly) : [];
   function lateValue(run, k) { const r = [...heldBy.values()].find(x => x.run_id === run); return r ? valueAt(r, find(keysOf(r), k) || k, pickOf(r)) : null }
@@ -1458,5 +1462,5 @@ function boardLab(ctx, charts) {
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') paint() });
   setInterval(() => { if (document.visibilityState === 'visible' && [...hosts.keys()].some(h => h.isConnected)) paint() }, 60000);
-  return { fill, open, page, paint, fine, gain, rankPage, level: k => lead4 && plain(k) === plain(lead4) ? -1 : LEVEL.indexOf(levelOf(k)), placed, against: { score: run => toChosen(run)?.score ?? null, html: chosenScore, gap: chosenGap }, heads: columns, chosen: () => own4(), tabs: tableTabs, ways: wayTabs, way: way4, named, podium, common: common4, edges, head: () => lead4 && placed().length ? tableHead(2, 1, (k, text, edge) => `<th scope="col" class="r ${edge}" title="${esc(k)}">${esc(text)}</th>`) : null, value: lateValue };
+  return { fill, open, page, paint, fine, gain, rankPage, level: k => lead4 && plain(k) === plain(lead4) ? -1 : LEVEL.indexOf(levelOf(k)), placed, against: { score: run => toChosen(run)?.score ?? null, html: chosenScore, gap: chosenGap }, heads: columns, chosen: () => own4(), tabs: tableTabs, ways: wayTabs, scale: scale4, way: way4, named, podium, common: common4, edges, head: () => lead4 && placed().length ? tableHead(2, 1, (k, text, edge) => `<th scope="col" class="r ${edge}" title="${esc(k)}">${esc(text)}</th>`) : null, value: lateValue };
 }
