@@ -9,7 +9,7 @@ const id = n => '12345678-0000-4000-8000-' + String(n).padStart(12, '0')
 const owner = id(1), root = 'user:' + owner, parent = root + '/domain:research', hub = parent + '/project:hub'
 const workspaces = ['research', 'daily', 'learning'].map(key => ({ key, title: key, scope_id: root + '/domain:' + key, hub_id: root + '/domain:' + key + '/project:hub', group_id: null, bot_ids: [], created: [] }))
 // About as large as a real project: 60 variants of six ideas with a run each, 60 metrics, and side jobs without any.
-const many = 60, runOf = n => id(n + 5000), ideaOf = n => 10 + n % 6
+const many = 60, runOf = n => id(n + 5000), sideRun = v => ({ variant_id: v, experiment_id: v.replace(/0(?=\d{4}$)/, '9'), end_reason: 'finished', updated_at: '2026-12-28T09:00:00Z', snapshot: {} }), ideaOf = n => 10 + n % 6
 const variant = n => ({ id: id(100 + n), idea_id: id(ideaOf(n)), parent_id: n ? id(100) : null, slug: n ? 'arm-' + n : 'control', title: '第 ' + n + ' 个 <img src=x>', status: 'done', code_refs: [], change_summary: '', result_summary: '' })
 const ideas = Array.from({ length: 6 }, (_, i) => ({ id: id(10 + i), scope_id: hub, title: '想法 ' + i, slug: 'idea-' + i, status: 'active', tags: [], origin: '', variants: Array.from({ length: many }, (_, n) => n).filter(n => ideaOf(n) === 10 + i).map(variant) }))
 ideas.push({ id: id(20), scope_id: hub, title: '后台任务', slug: 'ops', status: 'active', tags: ['运维'], origin: '', variants: Array.from({ length: 90 }, (_, n) => ({ ...variant(0), id: id(2000 + n), idea_id: id(20), slug: 'side-' + n })) })
@@ -45,7 +45,7 @@ try {
     if (u.origin !== origin) return route.abort()
     if (/\.(js|css|html)$/.test(name) && existsSync(new URL(name, dist))) return route.fulfill({ body: readFileSync(new URL(name, dist)), contentType: types[name.split('.').at(-1)] })
     if (p === '/v1/research/ideas') return reply(ideas)
-    if (p === '/v1/research/runs') return reply(u.searchParams.getAll('variant_id').flatMap(v => { const n = Number(v.slice(-12)) - 100; return n < 0 || n >= many ? [] : [{ variant_id: v, experiment_id: runOf(n), end_reason: n === 5 ? null : 'finished', updated_at: '2026-12-28T08:00:00Z', snapshot: { command: 'python train.py --x ' + n } }] }))
+    if (p === '/v1/research/runs') return reply(u.searchParams.getAll('variant_id').flatMap(v => { const n = Number(v.slice(-12)) - 100; return n >= 1900 ? [sideRun(v)] : n < 0 || n >= many ? [] : [{ variant_id: v, experiment_id: runOf(n), end_reason: n === 5 ? null : 'finished', updated_at: '2026-12-28T08:00:00Z', snapshot: { command: 'python train.py --x ' + n } }] }))
     if (p === '/v1/research/runs/curves') return reply(u.searchParams.getAll('run_id').map(r => ({ run_id: r, series: [...keys, ...custom].map(key => ({ key, steps, values: steps.map(s => value(key, Number(r.slice(-12)) - 5000, s)) })) })))
     if (p === '/v1/research/baselines') return reply(baselines)
     if (p === '/v1/research/boards') return reply([board])
@@ -188,6 +188,15 @@ try {
   assert.deepEqual((await heads(panel.locator('.labsumtab'))).sort(), [...five].sort())
   await panel.locator('[data-board-page=pair]').click()
   await panel.locator('.labmap').first().waitFor()
+  // What can be compared: no side jobs, and every experiment with its title and score, the best first.
+  const picks = panel.locator('[data-lab-of=b]')
+  assert.doesNotMatch(await picks.textContent(), /side-/)
+  const said = await picks.locator('optgroup[label^="实验"] option').allTextContents()
+  assert.match(said[0], /^arm-1（?.*第 1 个 .*综合提升 \+75 分$/)
+  assert.equal(said.length, 59)
+  await picks.selectOption('r:' + runOf(3))
+  assert.match(await panel.locator('.labside').nth(1).locator('.labwho').innerText(), /第 3 个[\s\S]*综合变差/)
+  await shot('pair')
   await panel.locator('[data-lab-own]').click()
   await page.waitForFunction(() => document.querySelectorAll('[data-live-board] .labmap [data-lab-focus]').length === 5)
   await panel.locator('[data-board-page=all]').click()
@@ -238,6 +247,7 @@ try {
   await rank.locator('[data-rank-close]').first().click()
   await panel.locator('[data-board-page=all]').click()
   await panel.locator('.labtile').first().waitFor()
+  assert.doesNotMatch(await panel.locator('.labchips').innerText(), /side-/)
   assert.equal(await panel.locator('.labtile[data-lab-focus*=hyp]').count(), 0)
   await panel.locator('[data-lab-extra]').click()
   assert.equal(await panel.locator('.labtile[data-lab-focus*=hyp]').count(), 2)

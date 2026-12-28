@@ -114,7 +114,7 @@ async function liveBoardSetBaseline(id) {
 const openLab = options => boardViews().then(v => v.lab.open(options)).catch(() => toast('没有加载出来，请重试'));
 const labRuns = () => [...researchCurrent?.runs || []].flatMap(([id,rows]) => {
   const v = researchCurrent.variants.get(id), idea = v && researchCurrent.ideas.get(v.idea_id);
-  return Array.isArray(rows) && idea ? rows.map(r => ({...r,run_id:r.experiment_id,slug:v.slug,title:v.title,parent_id:v.parent_id,idea:idea.slug})) : [];
+  return Array.isArray(rows) && idea ? rows.map(r => ({...r,run_id:r.experiment_id,slug:v.slug,title:v.title,parent_id:v.parent_id,idea:idea.slug,side:researchSide(idea)})) : [];
 }).sort((a,b) => !!a.end_reason - !!b.end_reason || String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
 document.addEventListener('click',event => {
   const b = event.target.closest('[data-lab-open]'), d = b?.dataset;
@@ -150,7 +150,7 @@ const boardViews = () => boardLoading ??= Promise.all([import('/studio/board-vie
   new Promise((done,fail) => document.head.append(Object.assign(document.createElement('link'),{rel:'stylesheet',href:'/studio/board.css?v=__BOARD_CSS__',onload:done,onerror:fail})))]).then(([m,w]) => {
   boardFailed = false;
   return boardView = m.mountBoards({S,API,esc,ic,uiState,toast,number:boardNumber,metricName,metricFamily,runs:labRuns,loadRuns:researchLoadRuns,variants:() => researchCurrent?.variants,place:snap => researchPlace(snap),job:id => LIVE.jobs?.ofRun(id),movable:w.movable,state:() => liveBoard,scope:liveResearchScope,uid:() => LIVE.uid,
-    project:() => researchCurrent,variant:() => researchCurrent?.variant,openVariant:liveResearchOpenVariant,setBaseline:liveBoardSetBaseline,ranked:() => { if (!document.querySelector('[data-live-baseline] :is(input,select,textarea):focus')) liveBaselinePaint() },scopeTitle:() => researchProjects.get(liveResearchScope()),repaint:liveBoardPaint,reload:boardFetch,baselines:liveBaselines,baselineId:liveBoardBaselineId,register:liveRegisterRun,
+    project:() => researchCurrent,variant:() => researchCurrent?.variant,side:id => { const i = researchCurrent?.ideas.get(id); return !!i && researchSide(i) },openVariant:liveResearchOpenVariant,setBaseline:liveBoardSetBaseline,ranked:() => { if (!document.querySelector('[data-live-baseline] :is(input,select,textarea):focus')) liveBaselinePaint() },scopeTitle:() => researchProjects.get(liveResearchScope()),repaint:liveBoardPaint,reload:boardFetch,baselines:liveBaselines,baselineId:liveBoardBaselineId,register:liveRegisterRun,
     manage:() => { openPanel('base'); renderMain() },
     eligible:() => new Map(liveResearchRuns().map(r => [r.run_id,liveResearchVariant(r.variant_id)]).filter(([,v]) => v).map(([id,v]) => [id,v.idea+' / '+v.slug]))});
 }).catch(error => { boardLoading = null; boardFailed = true; throw error });
