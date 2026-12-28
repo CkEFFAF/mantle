@@ -1648,14 +1648,7 @@ svg.ubar g:hover rect{opacity:1}
 .bmine{container-type:inline-size}.btab .bname{min-width:110px;overflow-wrap:anywhere}.btab .bname .link{text-align:left}
 @container (max-width:620px){.btab th,.btab td{padding-inline:5px}.btab td .labgain,.btab td .labbad{height:auto;flex-direction:column;gap:0;padding:2px 7px;line-height:1.3}.btab td :is(.labquiet,.labgate,.labearly){white-space:normal}.btab thead .r{overflow-wrap:anywhere}}
 
-/* 论文式分组表：只在块之间留一条线，别的靠留白。 */
-.tabled thead th{border:0}.tabled .tpart th{padding:8px 6px 5px;text-align:center;font-size:13px;font-weight:650;color:var(--fg)}.tabled .trow th{padding:0 6px 3px;text-align:center;max-width:none!important;font-size:12px;font-weight:500;color:var(--muted)}.tabled thead tr:last-child th{padding-block:2px 7px;border-bottom:1.5px solid var(--fg);font-size:12px;font-weight:500}.tabled .tpart th.tp{border-bottom:1px solid var(--line)}
-.tabled .tp{border-left:1px solid var(--line)}.tabled th.r,.tabled td.r{padding-inline:4px;font-size:13px}.tabled tbody th{position:sticky;left:0;z-index:1;max-width:210px;background:var(--surface)}.tabled .btab{width:max-content;min-width:100%}.tabled .btab .bname{min-width:150px}
-.tabs4{display:flex;flex-wrap:wrap;gap:0 20px}.tabs4 button{padding:7px 1px 9px;margin-bottom:-1px;border-bottom:2px solid transparent;font-size:13.5px;color:var(--muted)}.tabs4 button:hover{color:var(--fg)}.tabs4 [aria-pressed=true]{border-color:var(--accent);color:var(--fg);font-weight:600}
-.bmine .tbl{border:0;border-radius:0}.bmine .btab .base>*{background:none}.bmine .btab .base.on>*,.bmine .btab .sel>*{background:var(--accent-soft)}.bmine .tabs4{border-bottom:1px solid var(--line)}
-
-/* 一列里最高的实心底色，第二高粗下划线；格子一律居中。 */
-.nv{display:inline-block;padding:0 6px;border-radius:5px;font-variant-numeric:tabular-nums}.nv.top1{background:var(--accent);color:var(--surface);font-weight:700}.nv.top2{font-weight:650;text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:3px;text-decoration-color:var(--accent)}p .nv{margin:0 2px}:is(.btab,.labsumtab) .r{text-align:center}
-.btab td :is(.labgain,.labbad){height:auto;padding:0;background:none}.btab td .labgain{color:var(--ok)}.btab td .labbad{color:var(--rose)}
 /* 窄面板：名字独占一行，分数和进度排在下一行，谁也不挤谁。 */
 @container (max-width:760px){.qmain:has(>.qscore){flex-wrap:wrap;gap:5px 12px}.qmain:has(>.qscore)>.qt{flex:1 1 calc(100% - 34px)}.qmain>.qscore{margin:0 auto 0 34px;align-items:flex-start}.qmain:has(>.qscore)>.qw{margin-left:34px;max-width:calc(100% - 34px)}.qmain>.qscore:empty{display:none}.qmain:has(>.qscore:empty)>.qw{flex:1;align-items:flex-start;text-align:left}}
+/* 一个想法下的变体是一族，同一个颜色标签。 */
+.fam4{display:inline-block;max-width:150px;margin-right:7px;padding:0 7px;border-radius:6px;font:600 11.5px/19px var(--sans);vertical-align:middle;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:color-mix(in srgb,hsl(var(--h) 75% 50%) 17%,var(--surface));color:color-mix(in srgb,hsl(var(--h) 80% 38%) 68%,var(--fg))}.labsumtab small .fam4{margin-right:2px;line-height:17px}

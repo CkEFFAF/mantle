@@ -286,6 +286,8 @@ async def test_tables_of_metrics(api, records):
         [{**table, "name": str(i)} for i in range(13)],
         [{**table, "parts": [{**part, "over": ""}]}],
         [{**table, "parts": [{**part, "rows": [{"key": "a", "ks": [0]}]}]}],
+        [{**table, "digits": 9}],
+        [{**table, "digits": "1"}],
         [{**table, "parts": [{**part, "rows": [{"key": "a", "ks": "50"}]}]}],
         [{**table, "parts": [{**part, "rows": [{"key": "a", "leaf": 1}]}]}],
     ):
