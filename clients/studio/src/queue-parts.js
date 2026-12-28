@@ -18,6 +18,7 @@ export function mountQueue({ API, esc, ic, toast, natural, name, duration, now, 
 </style>`);
   // Names are optional: without them a device shows the end of its id.
   async function names(q) {
+    void registered(q);
     q.names ||= new Map();
     if (!q.devices.some(d => !q.names.has(d.device_id))) return;
     try {
@@ -25,6 +26,18 @@ export function mountQueue({ API, esc, ic, toast, natural, name, duration, now, 
       for (const d of page.items) if (typeof d?.id === 'string') q.names.set(d.id, String(d.name || '').slice(0,120));
       if (current(q) && !q.drag) paint();
     } catch { /* The queue remains usable. */ }
+  }
+  // Where each repository is registered: a run of a fixed commit goes to those devices only.
+  async function registered(q) {
+    if (!q.queued.some(row => row.need.code?.repo)) return;
+    try {
+      const found = {};
+      for (const repo of await API.get('/v1/research/repos?scope=' + encodeURIComponent(q.scope)))
+        if (repo.device_id) (found[repo.name] ||= []).push(repo.device_id);
+      if (JSON.stringify(found) === JSON.stringify(q.repos)) return;
+      q.repos = found;
+      if (current(q) && !q.drag) paint();
+    } catch { /* Without it the choice stays away; the queue remains usable. */ }
   }
   const device = (q, id) => q.names?.get(id) || '设备 ' + id.slice(-6);
 
@@ -115,8 +128,15 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
       Array.from({ length: d.gpus + 1 }, (_, i) => d.gpus - i).map(n => `<option value="${n}"${n === most ? ' selected' : ''}>${said(n)}</option>`).join('')}</select>`;
   }
   // 在哪台跑：默认去任何一台代码已准备好的设备，指定一台是可选的设置（m32 Q-05）。
+  // 固定提交的任务没有目录清单：登记了这个仓库的 GPU 设备都能跑，一台都没登记就不限。
+  function able(q, n) {
+    if (n.workdirs || !n.code?.repo) return Object.keys(n.workdirs || {});
+    if (!q.repos) return [];
+    const at = q.repos[n.code.repo];
+    return (q.devices || []).filter(d => d.gpus && (!at || at.includes(d.device_id)) && (!q.allowed?.length || q.allowed.includes(d.device_id))).map(d => d.device_id);
+  }
   function home(q, row, lock) {
-    const n = row.need, pin = n.device_id || '', on = Object.keys(n.workdirs || {});
+    const n = row.need, pin = n.device_id || '', on = able(q, n);
     const all = [...new Set([...on, pin].filter(Boolean))].sort();
     if (!all.length || mode(n) === 'cpu') return '';
     const names = all.map(id => device(q, id)).join('、');

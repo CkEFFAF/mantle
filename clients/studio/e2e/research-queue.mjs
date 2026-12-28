@@ -30,6 +30,7 @@ const bridge = `
     async get(path) {
       fixture.calls.push(path);
       if (path.startsWith('/v1/devices?')) return {items:[{id:'gpu-box',name:'<b>SSG</b>'}]};
+      if (path.startsWith('/v1/research/repos?')) return fixture.repos || [];
       if (path !== '/v1/research/queue?scope=' + encodeURIComponent(fixture.scope)) throw new Error('scope');
       if (fixture.delay) return new Promise(resolve => {fixture.resolve = resolve; fixture.delay = false});
       if (fixture.fail) throw { status:fixture.fail, message:'private-error' };
@@ -132,6 +133,22 @@ try {
     {method:'PATCH', path:'/v1/research/queue/items/a', body:{device_id:'x-far-away'}},
     {method:'PATCH', path:'/v1/research/queue/items/b', body:{device_id:null}}])
   await page.evaluate(() => { fixture.writes.length = 3 })
+  // A fixed commit has no list of folders: it goes to the GPU devices its repository is registered on, or to any.
+  await page.evaluate(() => {
+    const [a,b,c] = fixture.data.queued, code = repo => ({gpus:1,gpu_mem_gb:8,code:{repo,commit:'0'.repeat(40)}})
+    fixture.repos = [{name:'both',device_id:'gpu-box'},{name:'both',device_id:'x-far-away'},{name:'both',device_id:'no-gpu'},{name:'one',device_id:'gpu-box'}]
+    fixture.kept = fixture.data.allowed_devices
+    fixture.data.allowed_devices = []
+    a.resources = code('both'); b.resources = {...code('one'),device_id:'gpu-box'}; c.resources = code('nowhere')
+  })
+  await load()
+  await homes.nth(2).waitFor()
+  assert.deepEqual(await homes.evaluateAll(list => list.map(n => [...n.options].map(o => (o.selected ? '*' : '') + o.text))), [
+    ['*自动 · 2 台可跑','只在 <b>SSG</b>','只在 设备 r-away'], ['自动 · 1 台可跑','*只在 <b>SSG</b>'], ['*自动 · 2 台可跑','只在 <b>SSG</b>','只在 设备 r-away']])
+  await homes.first().selectOption('gpu-box')
+  await page.waitForFunction(() => fixture.writes.length === 4)
+  assert.deepEqual(JSON.parse(JSON.stringify((await writes()).at(-1))), {method:'PATCH', path:'/v1/research/queue/items/a', body:{device_id:'gpu-box'}})
+  await page.evaluate(() => { fixture.writes.length = 3; fixture.data.allowed_devices = fixture.kept })
 
   // What ended is one list, the newest first, with when it ended and how long it took; the rest unfolds.
   await page.evaluate(() => {
