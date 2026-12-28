@@ -240,13 +240,31 @@ class Automations:
     allowed: Callable[[TenantContext, UUID, datetime], Awaitable[bool]]
     """Whether the bot's budget still lets it start work by itself."""
 
+    async def teams(
+        self, ctx: TenantContext, said: Automation, *, scope: str | None = None
+    ) -> dict[str, Team]:
+        """Resolve the selected project or all research projects from one roster and duty list."""
+        projects: dict[str, list[Bot]] = {}
+        for bot in await self.bots.list_bots(ctx):
+            for project in bot.projects:
+                if scope is not None and project != scope:
+                    continue
+                if scope is None and "/domain:research/project:" not in project:
+                    continue
+                members = projects.setdefault(project, [])
+                if bot.status == "active":
+                    members.append(bot)
+        assigned = None
+        if projects and said.analyst_id is None:
+            assigned = (await self.duties.assignments(ctx)).get(DIAGNOSE)
+        return {key: self._team(said, bots, assigned) for key, bots in projects.items()}
+
     async def team(self, ctx: TenantContext, said: Automation, scope: str) -> Team:
-        """Who does it in this project. A bot the owner chose that is not in it does nothing."""
-        members = [
-            bot
-            for bot in await self.bots.list_bots(ctx)
-            if scope in bot.projects and bot.status == "active"
-        ]
+        return (await self.teams(ctx, said, scope=scope)).get(scope, Team(None, None))
+
+    @staticmethod
+    def _team(said: Automation, members: list[Bot], assigned: UUID | None) -> Team:
+        """A bot the owner chose that is not in the project does nothing."""
         by_id = {bot.id: bot for bot in members}
         if said.reviewer_id is not None:
             reviewer = by_id.get(said.reviewer_id)
@@ -254,7 +272,6 @@ class Automations:
             reviewer = next((bot for bot in members if is_claude(bot)), None)
         if said.analyst_id is not None:
             return Team(by_id.get(said.analyst_id), reviewer)
-        assigned = (await self.duties.assignments(ctx)).get(DIAGNOSE)
         analyst = by_id.get(assigned) if assigned else None
         if analyst is None:
             # Two pairs of eyes: the one that checks at night is the last choice.

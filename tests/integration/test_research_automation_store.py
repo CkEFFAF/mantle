@@ -161,10 +161,11 @@ async def test_how_far_a_queued_training_is(auto_db: Database) -> None:
     await experiments.update(ME, RUN, ExperimentChanges(summary=broken), NOW)
     assert await store.trainings(ME, SCOPE) == [replace(plain, usual=100)]
     course = {"way": "flat", "metric": "m", "best_step": 5, "best_value": 0.5, "after_best": 6}
-    await store.set_course(THEM, ITEM, course)
+    await store.set_course(THEM, ITEM, RUN, course)
+    await store.set_course(ME, ITEM, SECOND, course)
     assert (await store.get_item(ME, ITEM)).course is None
     before = await store.get_item(ME, ITEM)
-    await store.set_course(ME, ITEM, course)
+    await store.set_course(ME, ITEM, RUN, course)
     after = await store.get_item(ME, ITEM)
     assert after == replace(before, course=course)  # The run is not taken for alive by this.
     assert (await experiments.get(ME, RUN)).last_seen_at == NOW  # type: ignore[union-attr]

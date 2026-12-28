@@ -48,7 +48,7 @@ try {
   const root = page.locator('[data-level-page]'), set = key => root.locator(`[data-level-set="${key}"]`)
   const last = () => page.evaluate(() => f.writes.at(-1)), toast = () => page.evaluate(() => f.toasts.at(-1))
   const saved = async n => page.waitForFunction(n => f.writes.length === n && !document.querySelector('[data-level-set=level]').disabled, n)
-  await root.getByText('场景图').waitFor()
+  await root.getByText('场景图', { exact:true }).waitFor()
   assert.equal(await root.getByRole('radio', { name: /标准/ }).getAttribute('aria-checked'), 'true')
   assert.match(await root.innerText(), /分析：实验员 <b> · 复核：Claude/); assert.match(await root.innerText(), /12-26 已交给 Claude/)
   assert.match(await root.innerText(), /按 Asia\/Shanghai 时间/)
@@ -83,6 +83,30 @@ try {
   // 项目里没有能复核的 Bot 要说出来。
   await page.evaluate(() => { f.said.projects[0].reviewer_id = null; f.view.open() })
   await root.getByText('项目里没有 Claude Bot').waitFor()
+  // One control per analyst, even when the same bot serves multiple projects.
+  await page.evaluate(() => {
+    for (const [slug, id] of [['other', 'cl'], ['third', 'lab']]) {
+      const scope_id = f.said.projects[0].scope_id.replace('project:hub', 'project:' + slug)
+      f.bots.find(b => b.id === id).projects.push(scope_id)
+      f.said.projects.push({scope_id, analyst_id:id, reviewer_id:null})
+    }
+    f.view.open()
+  })
+  const lab = root.locator('[data-level-bot=lab]'), cl = root.locator('[data-level-bot=cl]')
+  await cl.waitFor()
+  assert.equal(await set('stop').count(), 2)
+  assert.match(await root.innerText(), /场景图、third/)
+  assert.match(await root.innerText(), /停训权限按 Bot 设置/)
+  assert.equal(await lab.isChecked(), true)
+  assert.equal(await cl.isChecked(), false)
+  await cl.evaluate(e => e.click()); await saved(8)
+  assert.deepEqual(await last(), ['PATCH', '/v1/bots/cl', { version: 1, research_tools: ['research.run.stop'] }])
+  assert.equal(await cl.isChecked(), true)
+  await lab.evaluate(e => e.click()); await saved(9)
+  assert.deepEqual(await last(), ['PATCH', '/v1/bots/lab', { version: 4, research_tools: ['research.queue.submit'] }])
+  assert.equal(await lab.isChecked(), false)
+  assert.equal(await cl.isChecked(), true)
+  assert.equal(await root.evaluate(e => e.scrollWidth <= e.clientWidth + 1), true)
   assert.deepEqual(errors, [])
   console.log('PASS research level: levels, epochs, stop permission, nightly check, conflicts, phone')
 } finally { await browser.close() }

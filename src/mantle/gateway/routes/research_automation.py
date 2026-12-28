@@ -81,19 +81,14 @@ async def automations(request: Request) -> Automations:
 
 
 async def _reply(service: Automations, ctx: TenantContext, said: Automation) -> AutomationReply:
-    scopes = {
-        scope
-        for bot in await service.bots.list_bots(ctx)
-        for scope in bot.projects
-        if "/domain:research/project:" in scope
-    }
+    teams = await service.teams(ctx, said)
     last = dict[str, Work]()
     since = service.clock.now() - timedelta(days=30)
     for row in await service.store.recent(ctx, kind="review", since=since):
         last.setdefault(row.scope_id, row)
     projects = []
-    for scope in sorted(scopes):
-        team, done = await service.team(ctx, said, scope), last.get(scope)
+    for scope, team in sorted(teams.items()):
+        done = last.get(scope)
         projects.append(
             ProjectTeam(
                 scope_id=scope,

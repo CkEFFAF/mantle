@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from unittest.mock import patch
 from uuid import UUID
 
 import pytest
@@ -11,6 +12,7 @@ from test_teamwork import Team3
 from test_teamwork import room as room
 
 from mantle.gateway.research_automation import due_look, place_of
+from mantle.gateway.routes.research_automation import _reply
 from mantle.research.automation import Automations, Look, Unplanned, night
 from mantle.substrate.bots_protocol import BotChanges
 from mantle.substrate.conversations_protocol import ConversationChanges, ConversationDraft
@@ -167,6 +169,22 @@ async def test_the_night_check_is_for_claude_and_about_what_others_wrote(lab: La
     assert await lab.tick() == 0  # Nothing happened that day.
     rows = await lab.store.recent(ME, kind="review", since=start)
     assert [(r.key, r.outcome) for r in rows] == [("2026-12-23", "empty"), ("2026-12-22", "sent")]
+
+
+async def test_automation_settings_read_one_roster_for_all_projects(lab: Lab) -> None:
+    other = ROOT + "/domain:research/project:other"
+    await lab.change(PARTNER, projects=(other, ROOT + "/domain:daily/project:hub"))
+    with (
+        patch.object(lab.room.bots, "list_bots", wraps=lab.room.bots.list_bots) as bots,
+        patch.object(lab.duties, "assignments", wraps=lab.duties.assignments) as duties,
+    ):
+        reply = await _reply(lab.service, ME, Automation())
+        bots.assert_awaited_once_with(ME)
+        duties.assert_awaited_once_with(ME)
+    assert [(p.scope_id, p.analyst_id, p.reviewer_id) for p in reply.projects] == [
+        (HUB, RUNNER, CODER),
+        (other, PARTNER, None),
+    ]
 
 
 async def test_the_owner_chooses_who(lab: Lab) -> None:
