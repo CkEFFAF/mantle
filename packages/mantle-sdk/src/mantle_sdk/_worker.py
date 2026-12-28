@@ -159,8 +159,13 @@ def checkout(repo_path: str | None, commit: str, item_id: str, workdir: str) -> 
             _git(root, "fetch", "--all", "--quiet", timeout=600)
             if _git(root, "cat-file", "-e", commit + "^{commit}").returncode != 0:
                 raise CheckoutError(f"设备上找不到提交 {commit[:12]}，请先 push 到远程仓库")
-        target = root / ".mantle" / "runs" / item_id[:8]
-        if not target.exists():
+        target = root / ".mantle" / "runs" / item_id
+        # The whole id: its beginning is only a time, shared by items of the same minute.
+        if target.exists():
+            head = _git(target, "rev-parse", "HEAD")
+            if head.returncode != 0 or head.stdout.strip() != commit:
+                raise CheckoutError("这次运行的代码工作区里是另一个提交")
+        else:
             target.parent.mkdir(parents=True, exist_ok=True)
             made = _git(root, "worktree", "add", "--detach", str(target), commit, timeout=600)
             if made.returncode != 0:

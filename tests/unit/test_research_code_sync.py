@@ -92,10 +92,16 @@ def test_checkout_fetches_a_commit_pushed_from_another_device(tmp_path: Path) ->
     _git(origin, "commit", "-qm", "v2")
     commit = _git(origin, "rev-parse", "HEAD")
     work = checkout(str(gpu), commit, "0190abcd-0000", "sub")
-    assert work == gpu / ".mantle" / "runs" / "0190abcd" / "sub"
+    assert work == gpu / ".mantle" / "runs" / "0190abcd-0000" / "sub"
     assert (work.parent / "train.py").read_text() == "print('v2')\n"
     assert (gpu / "train.py").read_text() == "print('v1')\n"  # the device's checkout is untouched
     assert checkout(str(gpu), commit, "0190abcd-0000", ".") == work.parent  # reused
+    first = _git(origin, "rev-parse", "HEAD~1")
+    # Items of the same minute begin alike, and must not share a folder.
+    other = checkout(str(gpu), first, "0190abcd-0001", ".")
+    assert (other / "train.py").read_text() == "print('v1')\n"
+    with pytest.raises(CheckoutError, match="另一个提交"):
+        checkout(str(gpu), first, "0190abcd-0000", ".")
     with pytest.raises(CheckoutError, match="找不到提交"):
         checkout(str(gpu), "c" * 40, "0190ffff", ".")
     with pytest.raises(CheckoutError, match="相对路径"):

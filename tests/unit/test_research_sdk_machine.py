@@ -156,7 +156,9 @@ def test_worker_gives_a_run_its_machine_settings(
         return
     worker._launch(claim).join(10)
     env, cwd = seen.call_args.kwargs["env"], seen.call_args.kwargs["cwd"]
-    assert env["DATA_DIR"] == str(home / "set") and cwd.endswith("runs/0190abcd/sub")
+    assert env["DATA_DIR"] == str(home / "set") and cwd.endswith(
+        "runs/0190abcd-0000-7000-8000-000000000002/sub"
+    )
     assert (env["HP"], env["CUDA_VISIBLE_DEVICES"]) == ("item", "1")  # the item's own values win
 
 
@@ -176,5 +178,5 @@ def test_run_replaces_itself_in_a_clean_folder(
     name, argv, env = start.call_args.args
     assert (name, argv) == ("python", ["python", "--lr", "1"])
     assert env["DATA_DIR"] == str(home) and env["MANTLE_QUEUE_ITEM"] == "0190ffff-0000"
-    assert Path.cwd() == repo / ".mantle" / "runs" / "0190ffff" / "sub"
+    assert Path.cwd() == repo / ".mantle" / "runs" / "0190ffff-0000" / "sub"
     assert _cli.main([*run, "main", "--", "python"]) == 1
