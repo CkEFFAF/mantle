@@ -27,7 +27,7 @@ try {
   const page = await browser.newPage({viewport:{width:1440,height:920},offline:true,serviceWorkers:'block'})
   page.setDefaultTimeout(7000)
   const errors=[], writes=[], outside=[], resources=[], annotations=[]
-  let release
+  let release, templates, resumeTemplates
   const gate = new Promise(resolve=>{release=resolve})
   page.on('pageerror',e=>{errors.push(e.message); console.error(e.stack)})
   page.on('console',m=>{if (m.type()==='error') console.error(m.text())})
@@ -35,6 +35,7 @@ try {
     const req = route.request(), {origin,pathname:path,searchParams} = new URL(req.url())
     if (origin!=='https://mantle.invalid') { outside.push(origin); return route.abort() }
     if (req.method()!=='GET') writes.push(path)
+    if (path==='/v1/daily/routine-templates') await templates
     if (path==='/v1/learning/visuals') {
       assert.equal(searchParams.get('space'),'db')
       await gate
@@ -114,6 +115,7 @@ try {
   data['/v1/workspaces/bootstrap'][2].bot_ids=['coach']
   data['/v1/bots']=[{id:'coach',name:'学习教练',status:'active',runtime:{kind:'native'}}]
   await page.goto('about:blank')
+  templates = new Promise(resolve=>{resumeTemplates=resolve})
   await page.goto('https://mantle.invalid/#learning/shelf')
   await item.click()
   await f.locator('#stage svg').waitFor()
@@ -121,6 +123,14 @@ try {
   await ask.evaluate(input=>{input.value='群聊原稿'})
   await f.locator('#askfig').click()
   await f.locator('#ask textarea').fill('为什么这样查找？')
+  // Daily routines can finish loading while the reader is writing in the sandbox.
+  const frame = await el.elementHandle()
+  const response = page.waitForResponse(r=>r.url().endsWith('/v1/daily/routine-templates'))
+  resumeTemplates()
+  await (await response).finished()
+  await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))))
+  assert.equal(await frame.evaluate(node=>node.isConnected),true)
+  assert.equal(await f.locator('#ask textarea').inputValue(),'为什么这样查找？')
   await f.locator('#send').click()
   await page.waitForFunction(()=>document.getElementById('ask').value.includes('为什么这样查找？'))
   const question = await ask.inputValue()

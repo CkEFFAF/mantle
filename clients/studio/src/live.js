@@ -980,7 +980,14 @@ document.addEventListener('click', e => {
   }
 }, true);
 (function kickRoutines(tries) {
-  if (DAILY.on && LIVE.spaces) { liveRoutines().then(render, () => {}); return }
+  if (DAILY.on && LIVE.spaces) {
+    liveRoutines().then(() => {
+      // Rebuilding other panels here would discard drafts inside the reader's sandbox.
+      if (S.ws === 'daily') renderSide();
+      for (const panel of document.querySelectorAll('#main [data-panel="routines"]')) panel.innerHTML = panelHtml('routines');
+    }, () => {});
+    return;
+  }
   if (tries < 60) setTimeout(() => kickRoutines(tries + 1), 500);
 })(0);
 /* 日历同步（D-06）：订阅链接让手机日历自己提醒；导入 .ics 文件 */
