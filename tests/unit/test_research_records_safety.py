@@ -264,6 +264,35 @@ async def test_levels_of_single_metrics(api, records):
             check_spec({"score": {"gate": gate, **extra}})
 
 
+async def test_tables_of_metrics(api, records):
+    rows = [{"key": "SGcls w@K", "label": "w R"}, {"key": "val/a@50"}]
+    table = {"name": "SGCls", "parts": [{"name": "SGCls", "rows": rows}]}
+    ranks = {"order": ["SGcls"], "tables": [table]}
+    assert (await api.client.put("scoring", json={"score": ranks})).json()["score"] == ranks
+    part = table["parts"][0]
+    for bad in (
+        None,
+        {},
+        [table, table],
+        [{"name": "x"}],
+        [{**table, "name": ""}],
+        [{**table, "name": "x" * 41}],
+        [{**table, "parts": []}],
+        [{**table, "parts": [part, part]}],
+        [{**table, "parts": [{**part, "rows": []}]}],
+        [{**table, "parts": [{**part, "rows": [{"label": "R"}]}]}],
+        [{**table, "parts": [{**part, "rows": [{"key": "a", "more": 1}]}]}],
+        [{**table, "name": str(i)} for i in range(13)],
+    ):
+        body = {"score": {**ranks, "tables": bad}, "version": 1}
+        assert (await api.client.put("scoring", json=body)).status_code == 422, bad
+    none = {"score": {**ranks, "tables": []}, "version": 1}
+    assert (await api.client.put("scoring", json=none)).status_code == 200
+    # They are the owner's, not a project's: device clients refuse fields they do not know.
+    with pytest.raises(InvalidExpRecord):
+        check_spec({"score": ranks})
+
+
 async def test_shares_and_metric_names(api, records):
     svc, _, _ = records
     shares = {"order": ["zero-shot", "obj"], "weights": [80, 20]}

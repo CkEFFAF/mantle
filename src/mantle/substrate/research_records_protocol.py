@@ -152,6 +152,42 @@ def _score(said: Any) -> None:
         _bounds(gate, "score")
 
 
+def _tables(tables: Any) -> None:
+    """How metrics are laid out side by side (0024 §2.3): ``[{name, parts: [{name, rows: [{key,
+    label}]}]}]``. A key is a metric, or a row of them that differ in @K only (``mRecall@K obj``)."""
+
+    def named(items: Any, most: int, fields: set[str]) -> bool:
+        return (
+            isinstance(items, list)
+            and 0 < len(items) <= most
+            and all(isinstance(i, dict) and set(i) == fields for i in items)
+            and all(isinstance(i["name"], str) and 0 < len(i["name"]) <= 40 for i in items)
+            and len({i["name"] for i in items}) == len(items)
+        )
+
+    if tables == []:
+        return
+    if not named(tables, 12, {"name", "parts"}):
+        raise InvalidExpRecord("tables")
+    for part in (
+        p
+        for t in tables
+        for p in (t["parts"] if named(t["parts"], 12, {"name", "rows"}) else [None])
+    ):
+        if part is None or not isinstance(part["rows"], list) or not 0 < len(part["rows"]) <= 40:
+            raise InvalidExpRecord("tables")
+        for row in part["rows"]:
+            if (
+                not isinstance(row, dict)
+                or set(row) - {"key", "label"}
+                or not isinstance(row.get("key"), str)
+                or not 0 < len(row["key"]) <= 160
+                or not isinstance(row.get("label", ""), str)
+                or len(row.get("label", "")) > 40
+            ):
+                raise InvalidExpRecord("tables")
+
+
 LEVELS = ("key", "normal", "minor", "off")
 
 
@@ -159,8 +195,10 @@ def check_scoring(said: Any) -> None:
     """``weights``: what each kind of ``order`` is worth in percent, together 100. Without it the
     place decides. ``levels``: how much one metric, or a row of them that differ in @K only
     (``SGcls wo@K``), matters inside its kind."""
-    if not isinstance(said, dict) or set(said) - {"order", "mean", "weights", "levels"}:
+    if not isinstance(said, dict) or set(said) - {"order", "mean", "weights", "levels", "tables"}:
         raise InvalidExpRecord("score")
+    if "tables" in said:
+        _tables(said["tables"])
     levels = said.get("levels", {})
     if (
         not isinstance(levels, dict)

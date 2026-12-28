@@ -15,7 +15,7 @@ const ideas = Array.from({ length: 6 }, (_, i) => ({ id: id(10 + i), scope_id: h
 ideas.push({ id: id(20), scope_id: hub, title: '后台任务', slug: 'ops', status: 'active', tags: ['运维'], origin: '', variants: Array.from({ length: 90 }, (_, n) => ({ ...variant(0), id: id(2000 + n), idea_id: id(20), slug: 'side-' + n })) })
 const keys = [...['mRecall', 'Recall'].flatMap(m => ['triplet', 'pred', 'obj'].flatMap(k => [20, 50, 100].map(n => `val/${m}_at_${n}_${k}`))),
   ...['SGcls', 'Predcls'].flatMap(k => ['w', 'w_mean', 'wo', 'wo_mean'].flatMap(m => [20, 50, 100].map(n => `val/${k}_${m}_at_${n}`))),
-  ...['', 'non-', 'all-'].flatMap(k => [50, 100].map(n => `val/${k}zero-shot_recall_at_${n}`)), 'train/loss']
+  ...['head', 'body', 'tail'].flatMap(k => [1, 3, 5].map(n => `val/3d_${k}_mean_Acc_at_${n}`)), ...['', 'non-', 'all-'].flatMap(k => [50, 100].map(n => `val/${k}zero-shot_recall_at_${n}`)), 'train/loss']
 const steps = Array.from({ length: 20 }, (_, i) => 5 + i * 5), wo = k => /_wo_/.test(k)
 // Arm 1 is better everywhere but in the metrics "without constraint"; arm 2 is only better in those.
 const lift = (n, k) => n === 1 ? wo(k) ? -4 : 4 : n === 2 ? wo(k) ? 9 : 0 : n % 7 === 3 ? -3 : n % 5 === 4 ? .04 : 0
@@ -27,6 +27,7 @@ const series = rows => ({ type: 'query', view: 'line', title: '主指标 随轮�
 let board = { id: id(40), scope_id: hub, name: '手工看板', version: 1, revision: 'r1', baseline_id: null, definition: { widgets: [series([{ label: '对照', variant: 'idea-0/control' }]), { type: 'query', view: 'table', title: '只看基线', point: { axis: 'step', mode: 'last' }, select: { rows: [{ baseline: 'B-01' }] }, metrics: [main] }] } }
 let common = { score: { order: ['triplet', 'SGcls', 'Predcls', 'zero-shot', 'obj', 'pred'], mean: 2 }, version: 1 }
 const spec = { spec: { primary: main, metrics: [{ key: main, goal: 'max', tier: 'main' }, { key: 'val/SGcls_w_mean_at_50', goal: 'max', tier: 'target' }, { key: 'val/zero-shot_recall_at_50', goal: 'max', tier: 'target' }, { key: 'val/Recall_at_50_obj', goal: 'max', tier: 'guard' }] }, version: 1 }
+const PAPER = [{"name":"Object · Predicate · Triplet","parts":[{"name":"Object","rows":[{"key":"Recall@K obj","label":"R"},{"key":"mRecall@K obj","label":"mR"},{"key":"mRecallA@K obj","label":"mR"}]},{"name":"Predicate","rows":[{"key":"Recall@K pred","label":"R"},{"key":"mRecall@K pred","label":"mR"},{"key":"mRecallc@K pred","label":"mR"}]},{"name":"Triplet","rows":[{"key":"Recall@K triplet","label":"R"},{"key":"mRecall@K triplet","label":"mR"}]}]},{"name":"SGCls · PredCls","parts":[{"name":"SGCls","rows":[{"key":"SGcls w@K","label":"w R"},{"key":"SGcls w mean@K","label":"w mR"},{"key":"SGcls wo@K","label":"wo R"},{"key":"SGcls wo mean@K","label":"wo mR"}]},{"name":"PredCls","rows":[{"key":"Predcls w@K","label":"w R"},{"key":"Predcls w mean@K","label":"w mR"},{"key":"Predcls wo@K","label":"wo R"},{"key":"Predcls wo mean@K","label":"wo mR"}]}]},{"name":"Head · Body · Tail · Unseen · Seen","parts":[{"name":"Head","rows":[{"key":"3d head mean Acc@K","label":"mAcc"}]},{"name":"Body","rows":[{"key":"3d body mean Acc@K","label":"mAcc"}]},{"name":"Tail","rows":[{"key":"3d tail mean Acc@K","label":"mAcc"}]},{"name":"Unseen","rows":[{"key":"zero-shot recall@K","label":"R"}]},{"name":"Seen","rows":[{"key":"non-zero-shot recall@K","label":"R"}]},{"name":"All","rows":[{"key":"all-zero-shot recall@K","label":"R"}]}]}]
 const types = { js: 'application/javascript', css: 'text/css', html: 'text/html; charset=utf-8' }, writes = []
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
 try {
@@ -199,8 +200,45 @@ try {
   await panel.locator('[data-lab-pick]').click()
   await pick.locator('[data-pick=reset]').click()
   assert.equal((await heads(panel.locator('.labsumtab'))).length, 3)
+  // What is chosen can be kept as a group of its own, laid out like a table in a paper, and dropped again.
+  await pick.locator('[data-pick-name]').fill('我的组')
+  await pick.getByRole('button', { name: '存成一组' }).click()
+  await pick.locator('[data-pick="drop:我的组"]').waitFor()
+  assert.deepEqual(writes.at(-1)[1].score.tables[0].parts.map(p => p.name), ['triplet', 'SGcls', 'zero-shot'])
+  assert.equal(writes.at(-1)[1].score.levels['SGcls wo@K'], 'minor')
+  await panel.locator('.tabled .tpart').waitFor()
+  await pick.locator('[data-pick="drop:我的组"]').click()
+  await pick.locator('[data-pick="drop:我的组"]').waitFor({ state: 'detached' })
+  assert.deepEqual(writes.at(-1)[1].score.tables, [])
   await pick.locator('[data-pick=close]').click()
+
+  // The groups of a paper: three tables, every metric of each, also the ones of little weight.
+  common = { score: { ...common.score, tables: PAPER }, version: common.version + 1 }
+  await page.reload()
+  await row(1).waitFor()
+  const parts = async where => (await where.locator('.tpart th').allInnerTexts()).filter(t => t.trim())
+  const tab = (where, name) => where.locator('[data-lab-table]', { hasText: name }).click()
+  for (const [name, said, n] of [['Object', ['Object', 'Predicate', 'Triplet'], 18], ['SGCls', ['SGCls', 'PredCls'], 24], ['Head', ['Head', 'Body', 'Tail', 'Unseen', 'Seen', 'All'], 15]]) {
+    await tab(panel, name)
+    await page.waitForFunction(n => document.querySelectorAll('.labsumtab thead th.r').length === n, n)
+    assert.deepEqual(await parts(panel), said)
+    assert.equal(await panel.locator('.labsumtab tbody tr').last().locator('td.r').count(), n)
+    await shot('table-' + name)
+  }
+  await page.locator('.gtab', { hasText: '基线' }).first().click()
+  assert.deepEqual(await parts(base), ['Head', 'Body', 'Tail', 'Unseen', 'Seen', 'All'])
+  await tab(base, 'SGCls')
+  await page.waitForFunction(() => document.querySelectorAll('.btab thead th.r').length === 24)
+  assert.doesNotMatch(await base.locator('.btab tbody tr').first().innerText(), /—/)
+  await shot('table-base')
+  await page.setViewportSize({ width: 1900, height: 1000 })
+  // The record is laid out in the same order.
+  await page.locator('.gtab', { hasText: '看板' }).first().click()
+  await tab(panel, '重点')
   await row(1).locator('[data-research-variant]').click()
+  await rp.locator('.rpmap').first().waitFor()
+  assert.deepEqual(await rp.locator('.rpmap:not(details *) section').evaluateAll(all => all.map(e => e.getAttribute('aria-label'))), ['Object', 'Predicate', 'Triplet', 'SGCls', 'PredCls', 'Head', 'Body', 'Tail', 'Unseen'])
+  await page.setViewportSize({ width: 1680, height: 1000 })
 
   // The queue: the score of the record, and the best so far.
   await page.locator('.gtab', { hasText: '队列' }).first().click()

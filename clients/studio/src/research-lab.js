@@ -102,6 +102,20 @@ function boardLab(ctx, charts) {
     if (!picks.has(scope)) { let said = null; try { said = JSON.parse(localStorage.getItem('mantle.lab.columns.' + scope)) } catch { /* Private mode. */ } said = Array.isArray(said) ? said.filter(k => typeof k === 'string') : []; picks.set(scope, { keys: said, set: new Set(said.map(plain)) }) }
     return picks.get(scope);
   }
+  // 正在看哪一组；空着是重点或自选的那些。
+  function tableNow() { const scope = ctx.scope(); if (!shownTable.has(scope)) { let said = ''; try { said = localStorage.getItem('mantle.lab.table.' + scope) || '' } catch { /* Private mode. */ } shownTable.set(scope, said) } return tables().find(t => t.name === shownTable.get(scope)) || null }
+  const shownTable = new Map();
+  function showTable(name) { shownTable.set(ctx.scope(), name); try { localStorage.setItem('mantle.lab.table.' + ctx.scope(), name) } catch { /* Private mode. */ } paint(); ctx.ranked?.() }
+  const tableTabs = () => !tables().length ? '' : `<div class="seg2" role="group" aria-label="看哪一组指标">${[['', own4() ? '自选' : '重点'], ...tables().map(t => [t.name, t.name])].map(([k, l]) => `<button type="button" data-lab-table="${esc(k)}" aria-pressed="${(tableNow()?.name || '') === k}">${esc(l)}</button>`).join('')}</div>`;
+  // 分组表的表头：块、行、@K 三层。first 和 last 是前后不属于指标的格数；cell 画最下面一格。
+  function tableHead(first, last, cell) {
+    const parts = tableNow() && laid(tableNow(), known4()), span = n => `colspan="${n}"`;
+    if (!parts?.length) return null;
+    const pad = n => n ? `<th ${span(n)}></th>` : '', count = p => p.runs.reduce((n, x) => n + x.keys.length, 0);
+    return { top: `<tr class="tpart">${pad(first)}${parts.map(p => `<th ${span(count(p))} class="tp">${esc(p.name)}</th>`).join('')}${pad(last)}</tr><tr class="trow">${pad(first)}${parts.map(p => p.runs.map((x, i) => `<th ${span(x.keys.length)} class="${i ? 'tr1' : 'tp'}">${esc(x.label)}</th>`).join('')).join('')}${pad(last)}</tr>`, cells: parts.flatMap(p => p.runs.flatMap((x, i) => x.keys.map((k, j) => cell(k, /@\d+/.exec(nice(k))?.[0] || nice(k), j ? '' : i ? 'tr1' : 'tp')))).join('') };
+  }
+  // 每块、每行从哪一列开始，好画竖线。
+  function edges() { const out = new Map(); if (tableNow()) for (const p of laid(tableNow(), known4())) p.runs.forEach((x, i) => out.set(x.keys[0], i ? 'tr1' : 'tp')); return out }
   const own4 = () => picked4().keys.length ? picked4().set : null;
   function choose(keys) {
     const scope = ctx.scope();
@@ -139,7 +153,7 @@ function boardLab(ctx, charts) {
     const uid = ctx.uid(), now = common();
     if (!now) { toast('还没有读到排序，请稍后再试'); return false }
     let ok = false;
-    try { shared4all.set(uid, await API.req('PUT', '/v1/research/scoring', { score, ...(now.version ? { version: now.version } : {}) })); ok = true }
+    try { shared4all.set(uid, await API.req('PUT', '/v1/research/scoring', { score: { ...(now.score?.tables ? { tables: now.score.tables } : {}), ...score }, ...(now.version ? { version: now.version } : {}) })); ok = true }
     catch (e) { shared4all.delete(uid); void loadCommon(); toast(e.status === 409 ? '排序刚刚在别处改过，请再试一次' : '没有保存成功，请重试') }
     paint();
     return ok;
@@ -217,7 +231,31 @@ function boardLab(ctx, charts) {
     const name = family(k), path = name.split('/'), [front, after = ''] = path.at(-1).split('@K'), words = t => t.trim().split(/\s+/).filter(w => w && !HOW.test(w.replace(/@.*/, '')));
     return path.length > 1 ? path[0] : (words(after).at(-1) || words(front)[0] || '其他').replace(/^(non|all|any)-/i, '');
   });
+  // 对比表的分组（0024 §2.3）：每组几块，每块几行指标，存在所有项目共用的设置里。代码里没有任何指标名。
+  const tables = () => common()?.score?.tables || [];
+  // 一块里的指标，按写好的行排；挨着的同名行并成一格。
+  function partOf(part, keys) {
+    const runs = [];
+    for (const row of part.rows) {
+      const name = plain(row.key), mine = keys.filter(k => plain(k) === name || plain(family(k)) === name).sort((a, b) => sizeOf(a) - sizeOf(b)), label = row.label ?? row.key.replace('@K', '').trim();
+      if (!mine.length) continue;
+      if (runs.at(-1)?.label === label) runs.at(-1).keys.push(...mine); else runs.push({ label, keys: [...mine] });
+    }
+    return runs;
+  }
+  const sizeOf = k => Number(/@(\d+)/.exec(nice(k))?.[1] || 0);
+  const laid = (table, keys) => table.parts.map(p => ({ name: p.name, runs: partOf(p, keys) })).filter(p => p.runs.length);
+  // 排进分组的先按分组，剩下的按名字归类。
   function tree(keys, main) {
+    const used = new Set(), out = [];
+    for (const t of tables()) for (const p of t.parts) {
+      const mine = partOf(p, keys.filter(k => !used.has(k))).flatMap(x => x.keys), rows = new Map();
+      for (const k of mine) { used.add(k); rows.set(family(k), [...rows.get(family(k)) || [], k]) }
+      if (rows.size) out.push([p.name, [...rows]]);
+    }
+    return [...out, ...byName(keys.filter(k => !used.has(k)), main)];
+  }
+  function byName(keys, main) {
     const rows = new Map(), seen = new Set(), size = k => Number(/@(\d+)/.exec(nice(k))?.[1] || 0);
     for (const k of keys) { if (seen.has(plain(k))) continue; seen.add(plain(k)); const f = family(k); if (!rows.has(f)) rows.set(f, []); rows.get(f).push(k) }
     // mRecallA@10 obj 这种多写了一个字母的，归到 mRecall obj 那一行；两行有同样的 @K 就是两样东西（Predcls w 和 wo），不并。
@@ -714,7 +752,8 @@ function boardLab(ctx, charts) {
     return keys;
   }
   const MOST = 16;
-  function heads(main) {
+  function heads(main, plainly) {
+    if (!plainly && tableNow()) { const all = laid(tableNow(), known4()).flatMap(p => p.runs.flatMap(x => x.keys)); if (all.length) return all }
     const keys = known4(), mine = own4() && keys.filter(k => own4().has(plain(k)));
     const order = (scoring()?.order || []).map(k => k.toLowerCase()), at = k => k === main ? -1 : order.indexOf(kindOf(k).toLowerCase()) + 1 || 99, key = keys.filter(k => k === main || levelOf(k) === 'key').sort((a, b) => at(a) - at(b));
     if (mine?.length) return tree(mine, main).flatMap(g => g[1].flatMap(f => f[1])).slice(0, MOST);
@@ -727,17 +766,31 @@ function boardLab(ctx, charts) {
     const box = Object.assign(document.createElement('section'), { className: 'bdwin rankwin pickwin', tabIndex: -1 }), scope = ctx.scope(), main = lead4;
     let q = '';
     box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', '选指标');
-    box.innerHTML = `<header tabindex="0" title="按住拖动">${ic('grid', 16)}<b>选指标</b><span class="bdgap"></span><button type="button" class="iconbtn" data-pick="close" aria-label="关闭">${ic('x', 16)}</button></header><div class="rankbody scroll"><div class="picktop"><input class="field" type="search" data-pick-q placeholder="找指标" aria-label="找指标"><span class="small muted" data-pick-n></span><span class="bdgap"></span><button type="button" class="btn sm2" data-pick="reset">恢复重点指标</button></div><div data-pick-list></div></div>`;
+    box.innerHTML = `<header tabindex="0" title="按住拖动">${ic('grid', 16)}<b>选指标</b><span class="bdgap"></span><button type="button" class="iconbtn" data-pick="close" aria-label="关闭">${ic('x', 16)}</button></header><div class="rankbody scroll"><div class="picktop"><input class="field" type="search" data-pick-q placeholder="找指标" aria-label="找指标"><span class="small muted" data-pick-n></span><span class="bdgap"></span><button type="button" class="btn sm2" data-pick="reset">恢复重点指标</button></div><form class="picksave"><input class="field" maxlength="40" data-pick-name placeholder="给选中的起个名字，存成一组" aria-label="组名"><button type="submit" class="btn sm2">存成一组</button></form><div class="rankrest" data-pick-groups></div><div data-pick-list></div></div>`;
     document.body.append(box); box.style.zIndex = ++top;
-    const put = movable(box, 'header', () => {}), list = box.querySelector('[data-pick-list]'), now = () => own4() || new Set(heads(main).map(plain));
+    const put = movable(box, 'header', () => {}), list = box.querySelector('[data-pick-list]'), now = () => own4() || new Set(heads(main, true).map(plain));
     if (innerWidth > 760) put((innerWidth - box.offsetWidth) / 2, Math.max(16, innerHeight * .12));
     function show() {
       if (ctx.scope() !== scope) return box.remove();
       const on = now(), at = list.contains(document.activeElement) && document.activeElement.dataset.pick, keys = known4().filter(k => (k + ' ' + nice(k)).toLowerCase().includes(q));
       list.innerHTML = tree(keys, main).map(([kind, fs]) => `<h4>${esc(kind)}</h4>${fs.map(([f, ks]) => { const name = f.replace('@K', '').trim(), full = ks.every(k => on.has(plain(k))); return `<div class="pickrow"><button type="button" data-pick="row:${esc(f)}" aria-pressed="${full}" title="选或不选整行">${esc(name)}</button><span>${ks.map(k => `<button type="button" class="labchip" data-pick="one:${esc(k)}" aria-pressed="${on.has(plain(k))}" title="${esc(k)}">${esc(/@\d+/.exec(nice(k))?.[0] || '选用')}</button>`).join('')}</span></div>` }).join('')}`).join('') || '<p class="small muted">没有符合的指标</p>';
+      box.querySelector('[data-pick-groups]').innerHTML = tables().length ? `<span>已有的组</span>${tables().map(t => `<button type="button" data-pick="drop:${esc(t.name)}" title="删除这一组">${esc(t.name)}${ic('x', 12)}</button>`).join('')}` : '';
       box.querySelector('[data-pick-n]').textContent = `${own4() ? '自选 ' : '现在是重点指标，'}${on.size} 项${on.size > MOST ? `，表格里最多排 ${MOST} 列` : ''}`;
       if (at) list.querySelector(`[data-pick="${CSS.escape(at)}"]`)?.focus({ preventScroll: true });
     }
+    async function keep(list, said) {
+      if (!common()?.score) return void toast('先在「指标优先级」里排一次，才能存分组');
+      if (await saveCommon({ ...common().score, tables: list })) { toast(said); if (box.isConnected) show(); ctx.ranked?.(); return true }
+    }
+    box.querySelector('form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const field = box.querySelector('[data-pick-name]'), name = field.value.trim();
+      if (!name) return field.focus();
+      const on = now(), kinds = new Map();
+      for (const k of known4().filter(k => on.has(plain(k)))) { const at = kindOf(k), rows = kinds.get(at) || kinds.set(at, new Map()).get(at); rows.set(family(k), [...rows.get(family(k)) || [], k]) }
+      const parts = [...kinds].slice(0, 12).map(([at, rows]) => [at, [...rows]]).map(([at, fs]) => ({ name: at.slice(0, 40), rows: fs.slice(0, 40).map(([f, ks]) => ks.length === known4().filter(k => family(k) === f).length ? [{ key: f }] : ks.map(k => ({ key: k, label: f.replace('@K', '').trim().slice(0, 40) }))).flat().slice(0, 40) }));
+      if (await keep([...tables().filter(t => t.name !== name), { name, parts }].slice(-12), `已存成「${name}」`)) { field.value = ''; showTable(name) }
+    });
     box.addEventListener('pointerdown', () => { box.style.zIndex = ++top });
     box.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); box.remove() } });
     box.addEventListener('input', e => { if (e.target.matches('[data-pick-q]')) { q = e.target.value.trim().toLowerCase(); show() } });
@@ -746,14 +799,15 @@ function boardLab(ctx, charts) {
       if (!said) return;
       if (said === 'close') return box.remove();
       if (said === 'reset') { choose([]); return show() }
+      if (said.startsWith('drop:')) return void keep(tables().filter(t => t.name !== said.slice(5)), `已删除「${said.slice(5)}」`);
       const name = said.slice(4), every = known4(), on = new Set(now()), these = said.startsWith('row:') ? every.filter(k => family(k) === name) : [name], add = !these.every(k => on.has(plain(k)));
       for (const k of these) add ? on.add(plain(k)) : on.delete(plain(k));
       if (!on.size) return toast('至少留一项');
-      choose(every.filter(k => on.has(plain(k)))); show();
+      choose(every.filter(k => on.has(plain(k)))); showTable(''); show();
     });
     show(); box.focus({ preventScroll: true });
   }
-  document.addEventListener('click', e => { if (e.target.closest?.('[data-lab-pick]')) lead4 && placed().length ? picker() : toast('还在读取指标，请稍后再试') });
+  document.addEventListener('click', e => { const t = e.target.closest?.('[data-lab-table]'); if (t) return showTable(t.dataset.labTable); if (e.target.closest?.('[data-lab-pick]')) lead4 && placed().length ? picker() : toast('还在读取指标，请稍后再试') });
   function standings(s, all) {
     weigh(all);
     const vs = ctx.variants?.(), ideas = ctx.project()?.ideas, ids = placed();
@@ -761,18 +815,20 @@ function boardLab(ctx, charts) {
     s.ticks ??= new Set(); s.only ??= 'all'; s.sort ??= 'score';
     const main = lead4, cols = heads(main), base = chosen(all), top = control && heldBy.get(control), late = v => heldBy.get(v), g = id => gains.get(id), idea = id => ideas?.get(vs.get(id)?.idea_id);
     const at = id => base || !g(id) ? shared(late(id), base || { kind: 'baseline', key: '' }, main) : g(id).c.sa, val = (id, k) => valueAt(late(id), k, at(id));
+    const line3 = edges(), sorter = (k, text, edge) => `<th class="r ${edge}"><button type="button" data-lab-sort="${esc(k)}" aria-pressed="${s.sort === k}" title="${esc(k)}：点一下按它排">${esc(text)}</button></th>`, head = tableHead(3, 1, sorter);
     const only = { all: () => true, up: id => g(id)?.state === 'up', down: id => g(id)?.tone === 'down', live: id => late(id).live, now: id => vs.get(id)?.idea_id === vs.get(ctx.variant())?.idea_id };
     const names = { all: '全部', up: '综合提升', down: '综合变差', live: '运行中', now: '当前想法' }, q = s.q.trim().toLowerCase();
     const near = ids.filter(id => id !== control && (!s.idea || vs.get(id)?.idea_id === s.idea) && (!q || [vs.get(id)?.slug, vs.get(id)?.title, idea(id)?.slug, idea(id)?.title].join(' ').toLowerCase().includes(q)));
+    if (s.sort !== 'score' && !cols.includes(s.sort)) s.sort = 'score';
     if (s.sort !== 'score') near.sort((a, b) => { const x = val(a, s.sort), y = val(b, s.sort); return !Number.isFinite(x) ? 1 : !Number.isFinite(y) ? -1 : worse(s.sort) ? x - y : y - x });
     const rows = near.filter(only[s.only]), shown = s.more ? rows : rows.slice(0, 20);
     const most = new Map(cols.map(k => { const v = rows.map(id => val(id, k)).filter(Number.isFinite); return [k, v.length > 1 ? (worse(k) ? Math.min : Math.max)(...v) : null] }));
     const cell = (id, k) => {
       const x = val(id, k), y = base ? valueAt(base, k) : null, n = Array.isArray(at(id)) ? at(id).length : 1, r = base ? gradeOf(k, x, y, [n, 1]) : g(id)?.c.rows.find(r => plain(r.k) === plain(k));
-      return `<td class="num r${Number.isFinite(x) && x === most.get(k) ? ' tbest' : ''}">${fine(x)}${r && Number.isFinite(r.lv) ? step(r) : ''}</td>`;
+      return `<td class="num r ${line3.get(k) || ''}${Number.isFinite(x) && x === most.get(k) ? ' tbest' : ''}">${fine(x)}${r && Number.isFinite(r.lv) ? step(r) : ''}</td>`;
     };
     const row = id => { const v = vs.get(id), src = late(id); return `<tr data-lab-row="${id}" class="${id === ctx.variant() ? 'sel' : ''}"><td><input type="checkbox" data-lab-tick="${esc(src.key)}" ${s.ticks.has(src.key) ? 'checked' : ''} aria-label="画 ${esc(v.slug)} 的曲线"></td><th><button type="button" class="link" data-research-variant="${id}" title="${esc(v.title)}：打开实验记录">${esc(v.slug)}</button><small>${esc(idea(id)?.title || '')}${src.live ? ' · <span class="up">运行中</span>' : ''}</small></th><td>${gain(id)}</td>${cols.map(k => cell(id, k)).join('')}<td><button type="button" class="iconbtn sm" data-lab-acts="${id}" aria-haspopup="menu" aria-label="${esc(v.slug)} 的操作"><b aria-hidden="true">⋯</b></button></td></tr>` };
-    const fixed = (name, about, values, on, first = '') => `<tr class="labfix${on ? ' vsnow' : ''}"><td></td><th>${name}<small>${about}</small></th><td>${first}</td>${cols.map(k => `<td class="num r">${fine(values(k))}</td>`).join('')}<td></td></tr>`;
+    const fixed = (name, about, values, on, first = '') => `<tr class="labfix${on ? ' vsnow' : ''}"><td></td><th>${name}<small>${about}</small></th><td>${first}</td>${cols.map(k => `<td class="num r ${line3.get(k) || ''}">${fine(values(k))}</td>`).join('')}<td></td></tr>`;
     const pins = [...all.values()].filter(b => b.kind === 'baseline').map(b => fixed(esc(b.label), esc(b.about), k => valueAt(b, k), b === base, b === base ? '<span class="labquiet">正在比</span>' : `<button type="button" class="link small" data-lab-ref="${esc(b.key.slice(2))}">和它比</button>`)).join('') +
       (top ? fixed(`<button type="button" class="link" data-research-variant="${control}">${esc(vs.get(control).slug)}</button>`, '对照', k => valueAt(top, k, shared(top, { kind: 'baseline', key: '' }, main)), !base, base ? '<button type="button" class="link small" data-lab-ref="">和它比</button>' : '<span class="labquiet">正在比</span>') : '');
     const some = [...s.ticks].filter(k => all.has(k)).slice(0, 7), lines4 = [...(some.length ? some : shown.slice(0, 5).map(id => late(id).key)), base?.key || top?.key].filter(Boolean);
@@ -780,7 +836,7 @@ function boardLab(ctx, charts) {
     return `<div class="labbar"><div class="seg2" role="group" aria-label="看哪些变体">${Object.entries(names).map(([k, l]) => `<button type="button" aria-pressed="${s.only === k}" data-lab-only="${k}">${l} <small>${near.filter(only[k]).length}</small></button>`).join('')}</div>
       <select class="field" data-lab-idea aria-label="哪个想法"><option value="">所有想法</option>${from.map(i => `<option value="${i.id}" ${s.idea === i.id ? 'selected' : ''}>${esc(i.title)}</option>`).join('')}</select><input class="field" type="search" data-lab-q placeholder="找变体" aria-label="找变体" value="${esc(s.q)}"><span class="bdgap"></span>
       <button type="button" class="btn sm2" data-lab-pick>选指标</button><button type="button" class="btn sm2" data-lab-open="rank">指标优先级</button><button type="button" class="btn sm2" data-lab-open="all" data-on="${esc(lines4.join())}">${ic('chart', 14)}${some.length ? `画选中的 ${some.length} 条` : '画前几名的曲线'}</button></div>
-      <div class="labtable labsumtab scroll"><table class="ptab"><thead><tr><th></th><th>变体</th><th><button type="button" data-lab-sort="score" aria-pressed="${s.sort === 'score'}">比对照</button></th>${cols.map(k => `<th class="r"><button type="button" data-lab-sort="${esc(k)}" aria-pressed="${s.sort === k}" title="${esc(k)}：点一下按它排">${esc(nice(k))}</button></th>`).join('')}<th></th></tr></thead><tbody>${pins}</tbody><tbody>${shown.map(row).join('') || `<tr><td colspan="${cols.length + 4}" class="muted">没有符合的变体</td></tr>`}</tbody></table></div>
+      ${tableTabs()}<div class="labtable labsumtab scroll${head ? ' tabled' : ''}"><table class="ptab"><thead>${head?.top || ''}<tr><th></th><th>变体</th><th><button type="button" data-lab-sort="score" aria-pressed="${s.sort === 'score'}">比对照</button></th>${head?.cells || cols.map(k => sorter(k, nice(k), '')).join('')}<th></th></tr></thead><tbody>${pins}</tbody><tbody>${shown.map(row).join('') || `<tr><td colspan="${cols.length + 4}" class="muted">没有符合的变体</td></tr>`}</tbody></table></div>
       <p class="small muted">${rows.length > shown.length ? `<button type="button" class="link" data-lab-more>还有 ${rows.length - shown.length} 条</button> · ` : ''}数是${base ? '每次运行后段的平均，相差对 ' + esc(base.label) : '和对照同轮的平均，相差对对照'}；都是单次运行。${quiet > 0 ? `另有 ${quiet} 条没有记 ${esc(nice(main))}，不在表里。` : ''}</p>`;
   }
   // 一条变体能做的事：总览里点 ⋯ 或右键。
@@ -821,7 +877,7 @@ function boardLab(ctx, charts) {
     return !top ? '' : `${gain(id)}<small title="${esc(nice(lead4))} 到现在最好的一次">${esc(nice(lead4))} 最佳 <b class="num">${fine(top[1])}</b> · ${when(r, top[0])}</small>`;
   }
   // 基线页的表用总览的列和数。
-  const columns = () => lead4 && placed().length ? heads(lead4) : [];
+  const columns = plainly => lead4 && placed().length ? heads(lead4, plainly) : [];
   function lateValue(run, k) { const r = [...heldBy.values()].find(x => x.run_id === run); return r ? valueAt(r, find(keysOf(r), k) || k, shared(r, { kind: 'baseline', key: '' }, lead4)) : null }
   // 预期写在开跑之前，对照由服务端算（0025）；这里只排版。
   const stories = new Map();
@@ -1090,7 +1146,7 @@ function boardLab(ctx, charts) {
       if (gone()) return close();
       const said = host ? {} : specs.get(scope), all = common();
       if (!said || !all || !logged.get(uid) && !pairs.size) { body.innerHTML = uiState('loading', '正在读取排序…', { lines: 4 }); return }
-      const keys = known(), kinds = tree(keys, '').map(x => x[0]).filter(x => x !== '训练' && x !== '其他');
+      const keys = known(), kinds = byName(keys, '').map(x => x[0]).filter(x => x !== '训练' && x !== '其他');
       if (!conf) { mine = !!said.spec?.score?.order; conf = copy((host ? all.score : scoring()) || { order: kinds.slice(0, 20), mean: 2, ...(said.spec?.score?.gate ? { gate: said.spec.score.gate } : {}) }); first = [...conf.order]; if (host) for (const k of [...kinds, ...conf.order]) unfolded.add(k.toLowerCase()) }
       if (!conf.order.length && !kinds.length) { conf = null; body.innerHTML = uiState('empty', '还没有可以排的指标', { icon: 'chart', hint: host ? '先打开一个有实验的科研项目，在实验记录里点「指标优先级」排一次，之后就能在这里改。' : '有变体能和对照比之后，这里会列出各类指标。' }); return }
       const n = conf.order.length, shares = conf.weights || byPlace(n), pool = [...kinds, ...all.score?.order || [], ...first].filter((k, i, a) => a.findIndex(x => x.toLowerCase() === k.toLowerCase()) === i), rest = pool.filter(k => !conf.order.some(o => o.toLowerCase() === k.toLowerCase())), gate = conf.gate?.key || '';
@@ -1115,7 +1171,7 @@ function boardLab(ctx, charts) {
     // 先存共用的，再存项目自己的；项目那份没有变就不写。
     async function save() {
       const { gate, ...ranks } = conf, was = host ? null : specs.get(scope).spec?.score;
-      if (!mine && JSON.stringify(ranks) !== JSON.stringify(common().score) && !await saveCommon(ranks)) return false;
+      if (!mine && JSON.stringify(ranks) !== JSON.stringify((({ tables, ...rest }) => rest)(common().score || {})) && !await saveCommon(ranks)) return false;
       const own = mine ? conf : gate ? { gate } : undefined;
       if (host || JSON.stringify(own) === JSON.stringify(was)) { toast('已保存，综合分按新的优先级算'); return true }
       return saveSpec(({ score, ...spec }) => own ? { ...spec, score: own } : spec, '已保存，综合分按新的优先级算');
@@ -1201,5 +1257,5 @@ function boardLab(ctx, charts) {
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') paint() });
   setInterval(() => { if (document.visibilityState === 'visible' && [...hosts.keys()].some(h => h.isConnected)) paint() }, 60000);
-  return { fill, open, page, paint, fine, gain, rankPage, level: k => lead4 && plain(k) === plain(lead4) ? -1 : LEVEL.indexOf(levelOf(k)), placed, heads: columns, chosen: () => own4(), value: lateValue };
+  return { fill, open, page, paint, fine, gain, rankPage, level: k => lead4 && plain(k) === plain(lead4) ? -1 : LEVEL.indexOf(levelOf(k)), placed, heads: columns, chosen: () => own4(), tabs: tableTabs, edges, head: () => lead4 && placed().length ? tableHead(2, 1, (k, text, edge) => `<th scope="col" class="r ${edge}" title="${esc(k)}">${esc(text)}</th>`) : null, value: lateValue };
 }

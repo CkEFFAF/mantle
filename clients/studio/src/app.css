@@ -1647,3 +1647,7 @@ svg.ubar g:hover rect{opacity:1}
 @container (max-width:620px){.qscore small{display:none}.qscore{margin-inline:0}}
 .bmine{container-type:inline-size}.btab .bname{min-width:110px;overflow-wrap:anywhere}.btab .bname .link{text-align:left}
 @container (max-width:620px){.btab th,.btab td{padding-inline:5px}.btab td .labgain,.btab td .labbad{height:auto;flex-direction:column;gap:0;padding:2px 7px;line-height:1.3}.btab td :is(.labquiet,.labgate,.labearly){white-space:normal}.btab thead .r{overflow-wrap:anywhere}}
+
+/* 论文式分组表：块之间一条粗线，行之间一条细线。 */
+.tabled thead th{position:static!important;padding-block:5px}.tabled .tpart th,.tabled .trow th{text-align:center;max-width:none!important}.tabled .tpart th{text-align:left;padding-left:10px;font-size:13.5px;color:var(--fg);font-weight:650}.tabled .trow th{font-weight:600}.tabled .tp{border-left:2px solid var(--line)}.tabled .tr1{border-left:1px solid var(--line2)}.tabled th.r,.tabled td.r{padding-inline:6px}.tabled tbody th{position:sticky;left:0;z-index:1;background:var(--surface)}.tabled .btab{width:max-content;min-width:100%}.tabled .btab .bname{min-width:150px}
+.tabled tbody .base th{background:var(--gray-soft)}.tabled tbody .on th{background:var(--accent-soft)}.bmine>.seg2{align-self:flex-start;flex-wrap:wrap}
