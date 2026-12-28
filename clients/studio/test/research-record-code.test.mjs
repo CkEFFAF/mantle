@@ -36,7 +36,7 @@ test('grades get one style per size and direction, unknown codes fall back to fl
 });
 
 test('analysis verdict is shown with its tone', () => {
-  const page = load('research-record.js');
+  const page = load('research-why.js', 'research-record.js');
   const html = page.recordDetail({ figures: [] }, { id: 'v', notes: { rationale: '来自 F-03 的分析' },
     analysis: { verdict: '部分符合预期', lines: ['acc 非常高'] } });
   assert.match(html, /<dt>依据<\/dt><dd>来自 F-03 的分析<\/dd>/);
