@@ -85,7 +85,7 @@ let holdRepos = false, holdCard = false, holdExcerpt = false, holdDiscuss = fals
 let holdArchive = false
 const origin = 'https://mantle.invalid'
 const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css'],
-  ['/studio/queue-parts.js','queue-parts.js'],
+  ['/studio/queue-parts.js','queue-parts.js'],['/studio/draft-view.js','draft-view.js'],['/studio/chat-markdown.js','chat-markdown.js'],['/studio/library-view.css','library-view.css'],
   ['/studio/board-view.js','board-view.js'],['/studio/board.css','board.css'],['/studio/desk-windows.js','desk-windows.js'],['/studio/research-record.js','research-record.js']])
 const browser = await chromium.launch({executablePath:process.env.CHROME,headless:true})
 try {
@@ -106,7 +106,7 @@ try {
   const graphPath = '/v1/research/boards/'+graph.id
   let rejectNext = false
   const documentId = id(23)
-  const draftText = '# 研究结果\n<img src=x> \\input{private} {{table:T-1}}'
+  const draftText = '# 研究结果\n<img src=x> \\input{private} {{table:T-1}}\n\n| 模型 | 值 |\n|---|---|\n| **甲** | 1.5 |\n\n升到 82.4'
   const draftDoc = {id:documentId, name:'光谱研究草稿',scope_id:hub,format:'markdown',
     library_item_id:documentId, snapshot_version_id:id(24),seq:1,snapshot_seq:1}
   let snap = {id:id(25),scope_id:hub,code:'T-1',version_no:1,kind:'table',
@@ -232,7 +232,7 @@ try {
       const body = request.postDataJSON()
       if (body.scope === hub && body.text === draftText && !('doc_id' in body))
         return reply({materials:[{kind:'table',code:snap.code,id:snap.id,status:snap.version_no===1?'stale':'current'}],
-          warnings:snap.version_no===1?[{kind:'table',code:snap.code,reason:'stale_snapshot'}]:[]})
+          warnings:snap.version_no===1?[{kind:'text',code:'8',reason:'unsourced_number'},{kind:'table',code:snap.code,reason:'stale_snapshot'}]:[]})
     }
     if (path === '/v1/research/snapshots' && scope===hub) return reply([snap])
     if (path === '/v1/research/snapshots/'+id(25)+'/status') return reply({stale:true,changes:[{old:snap.cells[0],new:next}]})
@@ -480,6 +480,12 @@ try {
   await draft.locator('[data-draft-select]').selectOption(documentId)
   await draft.getByText('T-1 · 快照已过期').waitFor()
   assert.equal(await draft.locator('img').count(),0)
+  // Remarks about the text are folded to one line, and the text itself is set, not shown as source.
+  assert.equal(await draft.getByText('第 8 行').isVisible(),false)
+  await draft.getByText('数字缺少来源 · 1 处').click()
+  await draft.locator('.drl').getByText('升到 82.4').waitFor()
+  assert.equal(await draft.locator('article td b').innerText(),'甲')
+  assert.equal(await draft.locator('article .tag2').first().innerText(),'T-1')
   await draft.locator('[data-draft-diff]').click()
   await draft.getByText('score · 0.82 → 0.94 · r-03@12',{exact:true}).waitFor()
   await draft.locator('[data-draft-update]').click()

@@ -211,6 +211,10 @@ def main() -> None:
     ):
         study = study.replace(mark, tag(text))
     (DIST / "learning-council.js").write_text(study, encoding="utf-8", newline="\n")
+    draft = (ROOT / "src/draft-view.js").read_text(encoding="utf-8")
+    draft = lean(draft.replace("__CHAT_MD_TAG__", tag(chat_md)).replace("__KB_CSS__", tag(kb_css)))
+    (DIST / "draft-view.js").write_text(draft, encoding="utf-8", newline="\n")
+    live = live.replace("__DRAFT_TAG__", tag(draft))
     live = live.replace("__LEARN_COUNCIL_TAG__", tag(study))
     notices = (ROOT / "src/notices.js").read_text(encoding="utf-8")
     notices = notices.replace("__LEARN_COUNCIL_TAG__", tag(study))

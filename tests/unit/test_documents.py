@@ -12,7 +12,14 @@ from pycrdt import Doc, Text, XmlElement, XmlFragment, XmlText, write_message
 from mantle.core.fakes import FakeClock
 from mantle.core.ids import UUID7Source
 from mantle.core.tenancy import TenantContext
-from mantle.files.documents import MAX_STATE, Documents, difference, merged
+from mantle.files.documents import (
+    MAX_STATE,
+    Documents,
+    _settled,
+    difference,
+    document_text,
+    merged,
+)
 from mantle.files.objects import LocalBlobs, Staging
 from mantle.files.service import Library
 from mantle.gateway.document_channel import decode, identifier
@@ -104,6 +111,44 @@ async def test_invalid_input_and_quota_keep_the_previous_state(service):
     with pytest.raises(QuotaExceeded):
         await service.prepare(item.id)
     assert (await service.get(item.id))[1].snapshot_seq == 0
+
+
+async def test_rewriting_a_document_again_and_again_does_not_fill_it(service):
+    service.lib.quota = 100 * MAX_STATE
+    text = "论文草稿" * 8000
+    item, row = await service.publish(
+        await service.create(f"user:{service.lib.user}", "Draft", "markdown", text)
+    )
+    reader = Doc()
+    reader.apply_update(merged(row))
+    for turn in range(12):
+        new = f"{turn}{text}{turn}"
+        _, row = await service.write(item.id, row.seq, new, await service.stage(new.encode()))
+        assert document_text(row) == new and len(row.ydoc_state) <= MAX_STATE
+        # Someone who has the page open follows across the clean-up.
+        reader.apply_update(difference(row, reader.get_state()))
+        assert str(reader.get("body", type=Text)) == new
+    with pytest.raises(Invalid):
+        await service.write(item.id, row.seq, "x" * (MAX_STATE + 1), "")
+    assert document_text((await service.get(item.id))[1]) == new
+
+
+async def test_cleaning_keeps_an_edit_that_waits_for_another(service):
+    item, _ = await service.publish(
+        await service.create(f"user:{service.lib.user}", "Gap", "markdown")
+    )
+    writer = Doc({"body": Text("")})
+    body = writer["body"]
+    await service.update(item.id, writer.get_update())
+    state = writer.get_state()
+    body.insert(0, "first ")
+    first, state = writer.get_update(state), writer.get_state()
+    body.insert(len(body), "second")
+    second = writer.get_update(state)
+    row, _ = await service.update(item.id, second)
+    assert document_text(row) == "" and _settled(merged(row)) == merged(row)
+    row, _ = await service.update(item.id, first)
+    assert document_text(row) == "first second"
 
 
 async def test_reject_unknown_rich_text_node(service):

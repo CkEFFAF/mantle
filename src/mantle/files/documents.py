@@ -63,6 +63,15 @@ def merged(row: Document) -> bytes:
     return merge_updates(row.ydoc_state, *row.pending) if row.pending else row.ydoc_state
 
 
+def _settled(state: bytes) -> bytes:
+    """The same document without the text that was deleted from it. ``merge_updates`` only joins
+    updates, so every rewrite would leave the former text behind for good. An update that still
+    waits for another one is returned as it came: Doc would drop the part it cannot place."""
+    doc = _load(state)
+    # A difference starts with the number of clients that have something the document lacks.
+    return state if get_update(state, doc.get_state())[0] else doc.get_update()
+
+
 def document_text(row: Document) -> str:
     """The Markdown as it is now, saved as a version or not."""
     return _export(merged(row), "markdown").decode()
@@ -76,6 +85,8 @@ def _merge(row: Document, delta: bytes) -> tuple[bytes, bytes] | None:
         after = merge_updates(before, delta)
         if after == before:
             return None
+        if len(after) > MAX_STATE:
+            after = _settled(after)
         if len(after) > MAX_STATE:
             raise QuotaExceeded
         # A deletion can change the update even when the vector stays identical.
@@ -260,7 +271,9 @@ class Documents:
                 ),
                 now,
             )
-        if len(row.pending) >= 200 or sum(map(len, row.pending)) >= MAX_JOURNAL:
+        joined = len(old.ydoc_state) + sum(map(len, row.pending))
+        # Past MAX_STATE the merge has dropped deleted text: store that, not the journal.
+        if len(row.pending) >= 200 or joined >= MAX_JOURNAL or joined > MAX_STATE:
             row = replace(row, compacted=seq, ydoc_state=data, pending=())
         await tx.save_document(row, delta, None)
         return row

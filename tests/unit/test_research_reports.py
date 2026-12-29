@@ -233,6 +233,30 @@ async def test_draft_latest_sources_and_explicit_embeds():
     assert not await store.draft_refs(ME, SCOPE, doc)
 
 
+def test_a_number_is_sourced_by_its_line_and_a_table_by_one_line():
+    table = "| a | b |\n|---|---|\n| x | 1.5 |\n| y | 2.5% |"
+
+    def lines(text):
+        return [i["code"] for i in draft_references(text)[1]]
+
+    assert lines("rises to 82.4 {{finding:F-21}}") == []
+    assert lines("rises to 82.4 (F-21)") == ["1"]
+    assert lines("{{finding:F-21}}\nrises to 82.4") == ["2"]
+    assert lines(table) == ["3"]
+    assert lines(table + "\n\nSource {{finding:F-21}}") == []
+    assert lines("Caption {{table:T-1}}\n" + table) == []
+    assert lines(table.replace("| x |", "| x {{finding:F-21}} |")) == []
+    assert lines(table + "\n\n\nSource {{finding:F-21}}") == ["3"]
+    assert lines(table + "\n\nNext 3.5\n{{finding:F-21}}") == ["3", "6"]
+    assert lines(table + "\n\nplain\n\n" + table) == ["3", "10"]
+    assert lines("### 3.1 Results\n1. A paper. arXiv 2407.06113\n2. arXiv:2407.06113v2") == []
+    assert lines("### 3.1 Up by 4.2\n3.1 is up\n2407.06113") == ["1", "2", "3"]
+    # A source does not turn a claim about the test set into a checked one.
+    assert draft_references("测试集 93.1 {{finding:F-21}}")[1][0]["reason"] == (
+        "unverified_test_metric"
+    )
+
+
 def test_reference_parser_limits_and_untrusted_number_locations():
     refs, issues = draft_references("{{variant:net/v1.2}}\ntest accuracy 93\n{{unknown:x}}\n16.78%")
     assert refs == [("variant", "net/v1.2")]

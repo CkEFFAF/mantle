@@ -240,13 +240,50 @@ _NUMBER = re.compile(r"(?<![a-zA-Z0-9_])(?:[0-9]{1,18}\.[0-9]{1,18}|[0-9]{1,18}[
 _TEST_NUMBER = re.compile(r"(?:测试集|\btest\b)[^\n。；;]{0,48}[0-9]+", re.I)
 
 
+# The number of a section and the number of a preprint are names, not results.
+_NAMED_NUMBER = re.compile(
+    r"^\s*#{1,6}\s+[0-9]+(?:\.[0-9]+)*|\barXiv[:\s]\s*[0-9]{4}\.[0-9]{4,5}", re.I
+)
+
+
+def _sourced(lines: list[str]) -> tuple[set[int], dict[int, int]]:
+    """Lines whose numbers name a source, and the first row of the table each table row is in.
+
+    A source is an embed on the same line. One embed in a table, or on the line of text right
+    above or below it, holds for the whole table."""
+    named = {n for n, line in enumerate(lines) if _EMBED.search(line)}
+    tables: dict[int, int] = {}
+    n = 0
+    while n < len(lines):
+        start = n
+        while n < len(lines) and lines[n].lstrip().startswith("|"):
+            tables[n] = start
+            n += 1
+        if n == start:
+            n += 1
+            continue
+        near = set(range(start, n))
+        # At most one blank line may stand between a table and its caption.
+        for at in ((start - 1, start - 2), (n, n + 1)):
+            text = [k for k in at if 0 <= k < len(lines)]
+            if text and not lines[text[0]].strip():
+                text = text[1:]
+            near.update(text[:1])
+        if near & named:
+            named.update(range(start, n))
+    return named, tables
+
+
 def draft_references(text: str) -> tuple[list[tuple[str, str]], list[JsonValue]]:
     """Return unique embeds and line-only diagnostics, never an excerpt of the draft."""
     if len(text) > 262144:
         raise InvalidReport("draft")
     refs: dict[tuple[str, str], None] = {}
     issues: list[JsonValue] = []
-    for line_no, line in enumerate(text.splitlines(), 1):
+    lines = text.splitlines()
+    sourced, tables = _sourced(lines)
+    told: set[int] = set()
+    for line_no, line in enumerate(lines, 1):
         for match in _EMBED.finditer(line):
             kind, code = (x for x in match.groups() if x is not None)
             refs[kind, code] = None
@@ -258,8 +295,13 @@ def draft_references(text: str) -> tuple[list[tuple[str, str]], list[JsonValue]]
             reason = "invalid_reference"
         elif _TEST_NUMBER.search(rest):
             reason = "unverified_test_metric"
-        elif _NUMBER.search(rest):
-            reason = "unsourced_number"
+        elif _NUMBER.search(_NAMED_NUMBER.sub(" ", rest)) and line_no - 1 not in sourced:
+            # A table without a source is one thing to fix, not one per row.
+            table = tables.get(line_no - 1)
+            if table is None or table not in told:
+                reason = "unsourced_number"
+            if table is not None:
+                told.add(table)
         if reason and len(issues) < 100:
             issues.append({"kind": "text", "code": str(line_no), "reason": reason})
     return list(refs), issues
