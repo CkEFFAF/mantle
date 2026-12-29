@@ -96,7 +96,9 @@ class InMemoryQueueStore:
         if self._archive is not None:
             for idea in await self._archive.ideas(ctx, scope_id):
                 if SIDE_TAG in idea.tags:
-                    side.update(v.id for v in await self._archive.variants(ctx, idea.id))
+                    side.update(
+                        v.id for v in await self._archive.variants(ctx, idea.id, archived=True)
+                    )
         rows = await self.items(ctx, scope_id, states=("done", "cancelled", "failed_to_start"))
         rows.sort(key=lambda i: (i.ended_at or i.submitted_at or datetime.min, i.id), reverse=True)
         remaining = {True: RECENT_PER_KIND, False: RECENT_PER_KIND}

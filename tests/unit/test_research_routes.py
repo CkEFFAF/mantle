@@ -27,6 +27,7 @@ from mantle.gateway.routes import (
     research_rules,
     research_runs,
 )
+from mantle.substrate.research_protocol import SIDE_LISTED, SIDE_TAG
 from tests.unit.test_research_services import DEVICE, ME, OTHER, RUN, SCOPE, Lab
 
 
@@ -499,3 +500,28 @@ async def test_what_a_token_writes_is_short_and_cites_the_rest(api: Gateway) -> 
     assert (
         await client.patch(f"ideas/{at}", json={"version": 1, "origin": long})
     ).status_code == 200
+
+
+async def test_side_jobs_are_archived_yet_found_by_name(api: Gateway) -> None:
+    api.browser()
+    client = api.client
+    idea = {"scope": SCOPE, "title": "Side jobs", "slug": "ops", "tags": [SIDE_TAG]}
+    idea_id = (await client.post("ideas", json=idea)).json()["id"]
+    made = []
+    for n in range(SIDE_LISTED + 2):
+        body = {"idea_id": idea_id, "slug": f"job-{n}", "title": f"Job {n}"}
+        reply = await client.post("variants", json=body)
+        assert reply.status_code == 201
+        made.append(reply.json()["id"])
+    listed = (await client.get("ideas", params={"scope": SCOPE})).json()[0]
+    assert len(listed["variants"]) == SIDE_LISTED and listed["archived"] == 2
+    one = (await client.get(f"ideas/{idea_id}")).json()
+    assert len(one["variants"]) == SIDE_LISTED and one["archived"] == 2
+    every = (await client.get("ideas", params={"scope": SCOPE, "archived": True})).json()[0]
+    assert {v["id"] for v in every["variants"]} == set(made) and every["archived"] == 0
+    # The client looks a job up by its name before it submits: none may answer 404.
+    for n, variant_id in enumerate(made):
+        found = await client.get("resolve", params={"ref": f"ops/job-{n}", "scope": SCOPE})
+        assert found.status_code == 200 and found.json()["variant_id"] == variant_id
+    api.browser(OTHER)
+    assert (await client.get("ideas", params={"archived": True})).json() == []

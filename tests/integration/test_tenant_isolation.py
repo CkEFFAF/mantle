@@ -1031,6 +1031,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "get_idea",
                 "save_idea",
                 "variants",
+                "find_variant",
+                "count_variants",
                 "get_variant",
                 "save_variant",
                 "repos",

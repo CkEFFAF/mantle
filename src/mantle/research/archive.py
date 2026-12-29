@@ -14,6 +14,8 @@ from uuid import UUID
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.research_protocol import (
+    SIDE_LISTED,
+    SIDE_TAG,
     Idea,
     InvalidResearch,
     Link,
@@ -36,6 +38,7 @@ class Backlinks:
 class Tree:
     idea: Idea
     variants: list[Variant]
+    archived: int = 0  # side jobs left out of ``variants``
 
 
 def _matches(q: str, idea: Idea, variants: list[Variant]) -> bool:
@@ -65,16 +68,23 @@ class Archive:
         *,
         q: str | None = None,
         status: str | None = None,
+        archived: bool = False,
     ) -> list[Tree]:
         result: list[Tree] = []
         for idea in await self.store.ideas(ctx, scope_id):
             if status is not None and idea.status != status:
                 continue
-            variants = await self.store.variants(ctx, idea.id)
+            variants = await self.store.variants(ctx, idea.id, archived=archived)
             if q and not _matches(q, idea, variants):
                 continue
-            result.append(Tree(idea, variants))
+            result.append(Tree(idea, variants, await self.left_out(ctx, idea, variants)))
         return result
+
+    async def left_out(self, ctx: TenantContext, idea: Idea, listed: list[Variant]) -> int:
+        """How many side jobs of the idea are archived (``ResearchStore.variants``)."""
+        if SIDE_TAG not in idea.tags or len(listed) < SIDE_LISTED:
+            return 0
+        return max(0, await self.store.count_variants(ctx, idea.id) - len(listed))
 
     async def create_idea(
         self,
@@ -217,10 +227,10 @@ class Archive:
         idea = ideas[0]
         if not variant_slug:
             return idea, None
-        for variant in await self.store.variants(ctx, idea.id):
-            if variant.slug == variant_slug:
-                return idea, variant
-        raise ResearchNotFound
+        variant = await self.store.find_variant(ctx, idea.id, variant_slug)
+        if variant is None:
+            raise ResearchNotFound
+        return idea, variant
 
     async def sync_mentions(
         self, ctx: TenantContext, src_kind: str, src_id: UUID, scope_id: str, text: str

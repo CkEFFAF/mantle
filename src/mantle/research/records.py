@@ -659,6 +659,8 @@ class Records:
     ) -> dict[str, Any]:
         idea = await self.archive.store.get_idea(ctx, idea_id)
         variants = await self.archive.store.variants(ctx, idea_id)
+        if variant_id is not None and all(v.id != variant_id for v in variants):
+            variants.append(await self.archive.store.get_variant(ctx, variant_id))
         by_id = {v.id: v for v in variants}
         chosen = by_id.get(variant_id) if variant_id is not None else next(iter(variants), None)
         if variant_id is not None and chosen is None:

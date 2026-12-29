@@ -87,8 +87,9 @@ class ExperimentRecords:
             idea, _ = await self.archive.resolve(ctx, plan.idea, scope)
         except ResearchNotFound:
             return None, None, None
-        rows = {v.slug: v for v in await self.archive.store.variants(ctx, idea.id)}
-        return idea, rows.get(plan.variant), rows.get(plan.parent)
+        find = self.archive.store.find_variant
+        parent = await find(ctx, idea.id, plan.parent) if plan.parent else None
+        return idea, await find(ctx, idea.id, plan.variant), parent
 
     async def _sources(self, ctx: TenantContext, scope: str, plan: Plan) -> list[RefEntry]:
         refs: list[Ref] = []

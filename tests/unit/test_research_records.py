@@ -3,6 +3,8 @@
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+import pytest
+
 from mantle.core.tenancy import TenantContext
 from mantle.research.archive import Archive
 from mantle.research.records import (
@@ -15,6 +17,7 @@ from mantle.research.records import (
     merge_spec,
 )
 from mantle.substrate.research_fakes import InMemoryResearchStore
+from mantle.substrate.research_protocol import SIDE_LISTED, SIDE_TAG, ResearchNotFound
 from mantle.substrate.research_records_fakes import InMemoryExpRecordStore
 
 NOW = datetime(2026, 12, 20, tzinfo=UTC)
@@ -117,3 +120,21 @@ async def test_inheriting_variants_store_only_their_changes() -> None:
     assert view["inherited"] == 1
     note = await records.store.get(ctx, scope, "variant", v2.id)
     assert note is not None and note.notes["rationale"].startswith("F-03")
+
+
+async def test_an_archived_side_job_still_opens() -> None:
+    ctx, scope = _ctx()
+    ids = iter(UUID(int=i) for i in range(1, 1000))
+    archive = Archive(InMemoryResearchStore(), lambda: next(ids), lambda: NOW)
+    records = Records(InMemoryExpRecordStore(archive.store, {scope}), archive, None, lambda: NOW)  # type: ignore[arg-type]
+    ops = await archive.create_idea(ctx, scope, "ops", "Side jobs", tags=(SIDE_TAG,))
+    made = [
+        await archive.derive(ctx, ops.id, f"job-{n}", f"Job {n}") for n in range(SIDE_LISTED + 1)
+    ]
+    assert made[0] not in await archive.store.variants(ctx, ops.id)
+    seen = await records.record(ctx, ops.id, made[0].id)
+    assert str(made[0].id) in str(seen)
+    other = await archive.create_idea(ctx, scope, "cnn", "Network")
+    v1 = await archive.derive(ctx, other.id, "v1", "First")
+    with pytest.raises(ResearchNotFound):
+        await records.record(ctx, ops.id, v1.id)

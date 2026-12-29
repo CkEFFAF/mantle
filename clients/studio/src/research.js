@@ -10,7 +10,7 @@ function liveResearchScope() { return researchCurrent?.scope || '' }
 // Side jobs (运维) pile up by the hundred: last in the list, newest first, a few at a time.
 const researchSide = i => i.tags.includes('运维');
 const researchCut = (i,rows) => researchSide(i) ? rows.filter((v,n) => n < (researchCurrent.older || 8) || v.id === researchCurrent.variant) : rows;
-const researchOlder = (all,shown) => all.length > shown.length ? `<button class="link small xolder" data-research-older>更早的 ${all.length - shown.length} 条</button>` : '';
+const researchOlder = (all,shown,i) => all.length > shown.length ? `<button class="link small xolder" data-research-older>更早的 ${all.length - shown.length} 条</button>` : i.archived ? `<button class="link small xolder" data-research-older="past">已归档 ${i.archived} 条</button>` : '';
 // An idea and its variants are one family: the same coloured label on every page. Ids grow with time, so a
 // new idea never changes the colour of an older one; neighbours stand far apart on the colour wheel.
 let researchHues = null;
@@ -118,7 +118,7 @@ async function researchLoadArchive(state, paint = renderMain) {
   state.loading = !state.ideas.size; state.error = false; state.code = null; state.codeOrigin = null;
   liveCodePaint();
   try {
-    const result = await API.get('/v1/research/ideas?scope=' + encodeURIComponent(state.scope));
+    const result = await API.get('/v1/research/ideas?scope=' + encodeURIComponent(state.scope) + (state.past ? '&archived=true' : ''));
     if (researchCurrent !== state || revision !== state.revision) return;
     const ideas = new Map(), variants = new Map();
     for (const idea of result.sort((a,b) => researchSide(a) - researchSide(b))) {
@@ -254,7 +254,7 @@ function researchTree() {
     html += `<div class="xi${state.selected === i.id?' on':''}"><button class="xcaret" data-act="xToggle" data-id="${i.id}" aria-expanded="${open}" aria-label="展开或收起 ${esc(i.slug)}">${ic('caret',13)}</button>
       <button class="xih" data-research-idea="${i.id}"><span class="sd ${researchState(i.status)}"></span><span class="xit"><b>${hlq(i.title,q)}</b><span class="small muted">${hlq(i.slug,q)} · ${i.variants.length} 个变体</span>${researchGain('i:'+i.id)}</span></button></div>`;
     const cut = researchCut(i,vs), side = researchSide(i);
-    if (open) html += `<div class="xvs${side?' sidejobs':''}">${cut.map(v => `<button class="xv${state.variant === v.id?' on':''}" style="padding-left:${v.parent_id?24:10}px" data-research-variant="${v.id}"${side?` title="${esc(v.slug+' '+v.title)}"`:''}><span class="sd ${researchState(v.status)}"></span>${side && /^job-[0-9a-f]{12}$/.test(v.slug)?'':`<span class="xvn">${hlq(v.slug,q)}</span>`}${side?`<span>${hlq(v.title,q)}</span>`:hlq(v.title,q)}${researchGain(v.id)}</button>`).join('')}${researchOlder(vs,cut)}</div>`;
+    if (open) html += `<div class="xvs${side?' sidejobs':''}">${cut.map(v => `<button class="xv${state.variant === v.id?' on':''}" style="padding-left:${v.parent_id?24:10}px" data-research-variant="${v.id}"${side?` title="${esc(v.slug+' '+v.title)}"`:''}><span class="sd ${researchState(v.status)}"></span>${side && /^job-[0-9a-f]{12}$/.test(v.slug)?'':`<span class="xvn">${hlq(v.slug,q)}</span>`}${side?`<span>${hlq(v.title,q)}</span>`:hlq(v.title,q)}${researchGain(v.id)}</button>`).join('')}${researchOlder(vs,cut,i)}</div>`;
   }
   return html && `<button class="btn sm2" data-lab-open="rank">${ic('chart',14)}指标优先级</button>` + html || '<p class="small muted" style="padding:12px">没有匹配的想法或变体</p>';
 }
@@ -313,7 +313,7 @@ function researchArchive() {
     <div class="xhead"><h2>${esc(idea.title)}</h2>${researchStatus(idea.status)}${idea.tags.map(t=>`<span class="tag2">${esc(t)}</span>`).join('')}<span class="xhact">${researchHand('idea:'+idea.id)}${researchEditButton('idea','编辑')}${researchEditButton('idea-new','新建想法','plus')}${refresh}${researchDelete('idea:'+idea.id)}</span></div>
     <div data-asks-of="idea:${idea.id} idea:new"></div>
     ${v?'':origin}
-    <section><h3>变体 <span class="muted num small">${idea.variants.length}</span> ${researchEditButton('variant-new',v?'派生变体':'新建变体','plus')}</h3><div class="xline">${researchLineage({variants:researchCut(idea,idea.variants)},v?.id)}${researchOlder(idea.variants,researchCut(idea,idea.variants))}</div></section>
+    <section><h3>变体 <span class="muted num small">${idea.variants.length}</span> ${researchEditButton('variant-new',v?'派生变体':'新建变体','plus')}</h3><div class="xline">${researchLineage({variants:researchCut(idea,idea.variants)},v?.id)}${researchOlder(idea.variants,researchCut(idea,idea.variants),idea)}</div></section>
     ${v ? `<div class="xvd" id="xvd"><div class="xvdh"><b>${esc(v.slug)}</b><span>${esc(v.title)}</span><span class="xhact">${researchHand('variant:'+v.id)}${researchEditButton('variant','编辑')}${researchDelete('variant:'+v.id)}</span></div>
       <div data-asks-of="variant:${v.id}"></div>
       <dl class="xdl"><dt>改动</dt><dd>${researchProse(state,'change:'+v.id,v.change_summary,'—')}</dd><dt>结论</dt><dd>${researchProse(state,'result:'+v.id,v.result_summary,'还没有结论')}</dd></dl>
@@ -415,7 +415,13 @@ document.addEventListener('toggle',event => {
 document.addEventListener('click',event => {
   const prose = event.target.closest('[data-research-prose]')?.dataset.researchProse;
   if (prose && researchCurrent) { const open = researchCurrent.prose ??= new Set(); if (!open.delete(prose)) open.add(prose); return renderMain() }
-  if (event.target.closest('[data-research-older]')) { researchCurrent.older = (researchCurrent.older || 8) + 30; return renderMain() }
+  const older = event.target.closest('[data-research-older]');
+  if (older) {
+    researchCurrent.older = (researchCurrent.older || 8) + 30;
+    // Side jobs used long ago are archived: read only when asked for.
+    if (older.dataset.researchOlder) { researchCurrent.past = true; return void researchLoadArchive(researchCurrent) }
+    return renderMain();
+  }
   const button = event.target.closest('[data-research-idea],[data-research-variant],[data-research-refresh]');
   if (!button || S.ws !== 'research') return;
   const state = researchCurrent;

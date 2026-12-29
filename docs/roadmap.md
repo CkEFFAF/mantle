@@ -393,6 +393,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | Q-06 | 旧 worker 下用 `--repo` 提交的训练没有轮次和指标：由设备当前的客户端旁听输出并采集（客户端 0.4.20） | [m32 §4.18.1](specs/modules/m32-research-workspace.md) | 进行中，分支 `m8/run-watch` |
 | SD-01 | 设备 SDK 的「全部权限」开关，令牌可读写资料库文档，SDK 加 `document` 命令（客户端 0.4.21） | [m32 §4.18](specs/modules/m32-research-workspace.md) | ✅ 已上线（2026-12-28） |
 | SD-02 | 整篇改写不再占满文档的编辑历史；草稿检查认得行内和表格旁的出处，提醒折叠，正文排版显示 | [m32 §4.13](specs/modules/m32-research-workspace.md)、[m19](specs/modules/m19-files-documents.md) | ✅ 已上线（2026-12-29） |
+| Q-06 | 后台任务的旧标题自动归档，最近用过的 100 个留在列表里；按名字查变体不再受列表长度限制（超过 500 个后新标题报 404） | [m32 §4.5](specs/modules/m32-research-workspace.md) | 进行中 |
 | Q-02 | 队列放置规则与 Bot 规划：有空卡独自用，没有空卡塞得下就共卡；资源（显存、线程、内存、每卡几个）由 Bot 读余量后自己定，立即生效，没规划的自动叫 Bot（客户端 0.4.12） | [m32 §4.5](specs/modules/m32-research-workspace.md) | 已上线（2026-12-27，`studio-0125-5af4e6a6`） |
 | Q-04 | 给别人留卡：共用的机器默认留整卡给别人，队列只用其余的卡，SSG3090 留 1 张；队列里每台设备可设用几张（迁移 0126） | [m32 §4.5](specs/modules/m32-research-workspace.md) | 已上线（2026-12-27） |
 | Q-05 | 指定设备改成可选设置：排队项去任何一台代码准备好的设备，优先有空卡的；卡空着没人用时叫 Bot 处理 | [m32 §4.5](specs/modules/m32-research-workspace.md) | 已上线（2026-12-28） |

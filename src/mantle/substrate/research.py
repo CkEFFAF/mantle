@@ -14,6 +14,10 @@ from .registry import tenant_query
 from .research_audit import audit_change
 from .research_changes import ResearchChanges
 from .research_protocol import (
+    ALL_LISTED,
+    LISTED,
+    SIDE_LISTED,
+    SIDE_TAG,
     CounterKind,
     Idea,
     Link,
@@ -52,9 +56,17 @@ _VAR = (
     "key_metric,created_by,version,created_at"
 )
 _VARS = (
-    "SELECT " + _VAR + " FROM public.research_variants WHERE owner_id=$1 AND idea_id=$2"
-    " ORDER BY created_at, id LIMIT 500"
+    "SELECT " + _VAR + " FROM (SELECT * FROM public.research_variants"
+    " WHERE owner_id=$1 AND idea_id=$2"
+    " ORDER BY status IN ('queued','running') DESC, updated_at DESC, id DESC LIMIT"
+    " (SELECT CASE WHEN $3::boolean THEN $4::integer"
+    " WHEN $5::text=ANY(tags) THEN $6::integer ELSE $7::integer END"
+    " FROM public.research_ideas WHERE owner_id=$1 AND id=$2)) v ORDER BY created_at, id"
 )
+_VAR_FIND = (
+    "SELECT " + _VAR + " FROM public.research_variants WHERE owner_id=$1 AND idea_id=$2 AND slug=$3"
+)
+_VAR_COUNT = "SELECT count(*) FROM public.research_variants WHERE owner_id=$1 AND idea_id=$2"
 _VAR_GET = "SELECT " + _VAR + " FROM public.research_variants WHERE owner_id=$1 AND id=$2"
 _VAR_NEW = (
     "INSERT INTO public.research_variants(owner_kind,owner_id,id,idea_id,slug,title,parent_id,"
@@ -303,9 +315,25 @@ class PostgresResearchStore(ResearchChanges):
             await self._changed(ctx, unit, row["scope_id"], "research.idea.changed", idea_id)
 
     @tenant_query
-    async def variants(self, ctx: TenantContext, idea_id: UUID) -> list[Variant]:
+    async def variants(
+        self, ctx: TenantContext, idea_id: UUID, *, archived: bool = False
+    ) -> list[Variant]:
         async with self._db.tenant_transaction(ctx) as conn:
-            return [_variant(r) for r in await conn.fetch(_VARS, ctx.user_id, idea_id)]
+            rows = await conn.fetch(
+                _VARS, ctx.user_id, idea_id, archived, ALL_LISTED, SIDE_TAG, SIDE_LISTED, LISTED
+            )
+        return [_variant(r) for r in rows]
+
+    @tenant_query
+    async def find_variant(self, ctx: TenantContext, idea_id: UUID, slug: str) -> Variant | None:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_VAR_FIND, ctx.user_id, idea_id, slug)
+        return None if row is None else _variant(row)
+
+    @tenant_query
+    async def count_variants(self, ctx: TenantContext, idea_id: UUID) -> int:
+        async with self._db.tenant_transaction(ctx) as conn:
+            return int(await conn.fetchval(_VAR_COUNT, ctx.user_id, idea_id))
 
     @tenant_query
     async def get_variant(self, ctx: TenantContext, variant_id: UUID) -> Variant:
