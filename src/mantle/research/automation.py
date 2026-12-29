@@ -255,6 +255,13 @@ def writers(members: list[Bot], reviewer: Bot | None) -> Writers | None:
     return Writers(lead, of("lab") or lead, of("coding") or lead, of("library") or lead, checker)
 
 
+# Nobody is there to answer a question at that hour, and one that waits holds up the whole report.
+_WEEKLY_TOOLS = (
+    "要的都在项目档案里：只用 research 开头的工具，不在设备上跑命令、不读设备上的文件；"
+    "档案里查不到的按已有记录写，不猜。"
+)
+
+
 def weekly_text(issue: Issue, who: Writers, zone: str) -> str:
     where = ZoneInfo(zone)
     start, end = issue.period_start.astimezone(where), issue.period_end.astimezone(where)
@@ -264,20 +271,24 @@ def weekly_text(issue: Issue, who: Writers, zone: str) -> str:
          "先用 research.read 读实验记录和分析"),
         (who.figures, "figures",
          "给候选里排最前、方法上有新东西的 1 到 3 个实验各画一张框架图，标出新加的部分。"
-         "先用 research.read 读变体说明、核心代码和设计，再画"),
+         "先用 research.read 读变体说明、核心代码和设计，用 research.codebase 看模型结构，再画"),
         (who.findings, "findings",
          "从这周的发现里挑最多 6 条最重要的，写发现、现象或问题本身和它意味着什么"),
         (who.findings, "paper", "论文草稿这周改了什么、还缺什么；research.weekly 带上 doc 可以读正文"),
     ]  # fmt: skip
     lines = [
-        f"【周报 {start:%m-%d %H:%M} 至 {end:%m-%d %H:%M}】几个 Bot 一起写，写好直接显示在周报面板。",
+        f"【周报 {start:%m-%d %H:%M} 至 {end:%m-%d %H:%M}】写好直接显示在周报面板。",
         "先用 research.weekly 看候选、数字和标准，再用 research.weekly.write 写自己那部分。数字、对比图、表格由服务器填。",
         "research.weekly 里标着已写好的部分是上一次写的，还对就留着，不用重写。分工：",
         *(
             f"- {bot.name}{'（你自己）' if bot.id == who.lead.id else f'（@{bot.slug}）'}：{part}。{what}。"
             for bot, part, what in parts
         ),
-        "你牵头：这一轮就把别人的部分用 bots.handoff 全部交出去，原样带上上面对应的那句、两个工具名，和「报进度时只写进度，不改任务的标题和说明」；同一个 Bot 的几部分一次交。"
+        _WEEKLY_TOOLS,
+        "这几部分都由你写，不交给别人：先补还没写的，再通读一遍，重复的删，互相矛盾的查清。"
+        if len(who.all) == 1
+        else "你牵头：这一轮就把别人的部分用 bots.handoff 全部交出去，原样带上上面对应的那句、两个工具名，"
+        f"和「{_WEEKLY_TOOLS}报进度时只写进度，不改任务的标题和说明」；同一个 Bot 的几部分一次交。"
         "都交回后用 research.weekly 通读：重复的删，互相矛盾的查清，没写成的自己补上。",
         "然后写 summary：headline 用一句话说这周最重要的进展，points 最多三条，next 是下周最该做的事和原因。",
     ]
@@ -381,13 +392,14 @@ class Automations:
         done = await self.store.recent(ctx, kind="weekly", since=end)
         told = {row.key: row.outcome for row in done if row.scope_id == scope}
         if key in told:
-            # Bots can get stuck on a question or a failing model: once more, not for ever.
+            # Bots can get stuck on a question or a failing model: twice more, not for ever.
             last = await self._unfinished(ctx, scope, end)
-            if told[key] != "sent" or f"{key}:2" in told or last is None:
+            again = next((k for n in (2, 3) if (k := f"{key}:{n}") not in told), None)
+            if told[key] != "sent" or again is None or last is None:
                 return False
             if self.weeklies.state(last) != "stalled":
                 return False
-            key = f"{key}:2"
+            key = again
         issue = await self.weeklies.draft(ctx, scope, start, end)
         if not issue.data["picks"] and not issue.data["findings"]:
             await self._claim(ctx, scope, "weekly", [key], "empty", None, now)
@@ -428,6 +440,10 @@ class Automations:
             if scope in b.projects and b.status == "active"
         ]
         who = writers(members, (await self.team(ctx, said, scope)).reviewer)
+        group = who.all if who is not None else []
+        if who is not None and weeklies.state(issue) == "stalled":
+            # Someone in the group did not get done: the one that leads finishes it alone.
+            who = Writers(who.lead, who.lead, who.lead, who.lead, None)
         if who is None or not await self._within(ctx, who.lead.id):
             return False
 
@@ -440,7 +456,7 @@ class Automations:
         ids = [bot.id for bot in who.all]
         return await self._start(
             ctx, scope, "weekly", [key], who.lead, "写这周的周报",
-            weekly_text(issue, who, said.zone or zone), await self._room(ctx, scope, who.all),
+            weekly_text(issue, who, said.zone or zone), await self._room(ctx, scope, group),
             team=ids if len(ids) > 1 else [], begin=begin,
         )  # fmt: skip
 
