@@ -56,7 +56,12 @@ EXPERIMENT_SCHEMA: JsonObject = {
         ),
         "variant": _text(48, "Slug of the variant, such as orient-only"),
         "title": _text(120, "What this variant is, in the user's language"),
-        "parent": _text(48, "Slug of the variant it is compared with or derived from, same idea"),
+        "parent": _text(
+            97,
+            "The variant this change was made on, whichever idea it is in: its slug, or "
+            "idea/variant for another idea. The score counts only what is gained over it, so name "
+            "the version whose code and config you started from, not the project's first control",
+        ),
         "change": _text(
             BRIEF["change_summary"],
             "What differs from the parent or baseline, such as lr 1e-3 → 1e-4",
@@ -207,11 +212,14 @@ def plan_of(raw: JsonValue) -> Plan:
 
     if not IDEA_SLUG.fullmatch(text("idea")):
         raise ToolError("experiment.idea is a slug: lower-case letters, digits and hyphens")
-    for key in ("variant", "parent"):
-        if text(key) and not VARIANT_SLUG.fullmatch(text(key)):
+    idea, _, parent = text("parent").rpartition("/")
+    for key, slug in (("variant", text("variant")), ("parent", parent)):
+        if slug and not VARIANT_SLUG.fullmatch(slug):
             raise ToolError(
                 f"experiment.{key} is a slug: lower-case letters, digits, . and hyphens"
             )
+    if "/" in text("parent") and not (IDEA_SLUG.fullmatch(idea) and parent):
+        raise ToolError("experiment.parent is a variant's slug, or idea/variant")
     expect: JsonObject = {}
     for row in cast(list[dict[str, JsonValue]], said.get("expect") or []):
         name = str(row["metric"]).strip()

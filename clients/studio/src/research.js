@@ -254,15 +254,16 @@ function researchTree() {
     html += `<div class="xi${state.selected === i.id?' on':''}"><button class="xcaret" data-act="xToggle" data-id="${i.id}" aria-expanded="${open}" aria-label="展开或收起 ${esc(i.slug)}">${ic('caret',13)}</button>
       <button class="xih" data-research-idea="${i.id}"><span class="sd ${researchState(i.status)}"></span><span class="xit"><b>${hlq(i.title,q)}</b><span class="small muted">${hlq(i.slug,q)} · ${i.variants.length} 个变体</span>${researchGain('i:'+i.id)}</span></button></div>`;
     const cut = researchCut(i,vs), side = researchSide(i);
-    if (open) html += `<div class="xvs${side?' sidejobs':''}">${cut.map(v => `<button class="xv${state.variant === v.id?' on':''}" style="padding-left:${v.parent_id?24:10}px" data-research-variant="${v.id}"${side?` title="${esc(v.slug+' '+v.title)}"`:''}><span class="sd ${researchState(v.status)}"></span>${side && /^job-[0-9a-f]{12}$/.test(v.slug)?'':`<span class="xvn">${hlq(v.slug,q)}</span>`}${side?`<span>${hlq(v.title,q)}</span>`:hlq(v.title,q)}${researchGain(v.id)}</button>`).join('')}${researchOlder(vs,cut,i)}</div>`;
+    if (open) html += `<div class="xvs${side?' sidejobs':''}">${cut.map(v => `<button class="xv${state.variant === v.id?' on':''}" style="padding-left:${i.variants.some(p => p.id===v.parent_id)?24:10}px" data-research-variant="${v.id}"${side?` title="${esc(v.slug+' '+v.title)}"`:''}><span class="sd ${researchState(v.status)}"></span>${side && /^job-[0-9a-f]{12}$/.test(v.slug)?'':`<span class="xvn">${hlq(v.slug,q)}</span>`}${side?`<span>${hlq(v.title,q)}</span>`:hlq(v.title,q)}${researchGain(v.id)}</button>`).join('')}${researchOlder(vs,cut,i)}</div>`;
   }
   return html && `<button class="btn sm2" data-lab-open="rank">${ic('chart',14)}指标优先级</button>` + html || '<p class="small muted" style="padding:12px">没有匹配的想法或变体</p>';
 }
 function researchLineage(idea,selected) {
-  const children = new Map(), visited = new Set();
+  const children = new Map(), visited = new Set(), here = new Set(idea.variants.map(v => v.id));
   for (const v of idea.variants) {
-    if (!children.has(v.parent_id)) children.set(v.parent_id,[]);
-    children.get(v.parent_id).push(v);
+    const up = here.has(v.parent_id) ? v.parent_id : null;
+    if (!children.has(up)) children.set(up,[]);
+    children.get(up).push(v);
   }
   const stack = idea.variants.map(v => [v,0]).reverse();
   for (const root of [...(children.get(null) || [])].reverse()) stack.push([root,0]);
@@ -316,12 +317,11 @@ function researchArchive() {
     <section><h3>变体 <span class="muted num small">${idea.variants.length}</span> ${researchEditButton('variant-new',v?'派生变体':'新建变体','plus')}</h3><div class="xline">${researchLineage({variants:researchCut(idea,idea.variants)},v?.id)}${researchOlder(idea.variants,researchCut(idea,idea.variants),idea)}</div></section>
     ${v ? `<div class="xvd" id="xvd"><div class="xvdh"><b>${esc(v.slug)}</b><span>${esc(v.title)}</span><span class="xhact">${researchHand('variant:'+v.id)}${researchEditButton('variant','编辑')}${researchDelete('variant:'+v.id)}</span></div>
       <div data-asks-of="variant:${v.id}"></div>
-      <dl class="xdl"><dt>改动</dt><dd>${researchProse(state,'change:'+v.id,v.change_summary,'—')}</dd><dt>结论</dt><dd>${researchProse(state,'result:'+v.id,v.result_summary,'还没有结论')}</dd></dl>
+      <dl class="xdl"><dt>起点</dt><dd class="xstart">${parent ? `<button class="lk" data-research-variant="${parent.id}" title="${esc(parent.title)}">${esc(parent.slug)}</button>${parent.idea_id === idea.id ? '' : researchFamily(parent.idea_id)}` : '<span class="muted">没有登记，综合分只能和项目对照比</span>'}<button type="button" class="link small" data-research-edit="variant-start">${parent ? '改' : '补上'}</button></dd><dt>改动</dt><dd>${researchProse(state,'change:'+v.id,v.change_summary,'—')}</dd><dt>结论</dt><dd>${researchProse(state,'result:'+v.id,v.result_summary,'还没有结论')}</dd></dl>
       <section class="rp" data-run-page="${v.id}">${uiState('loading','正在读取运行…',{lines:4})}</section></div>
     <details class="xmore"${researchMore?' open':''}><summary>更多：起因、来源、代码、备注和运行过程</summary><div>
       ${origin}
-      <dl class="xdl"><dt>上一版</dt><dd>${parent && parent.idea_id === idea.id ? `<button class="lk" data-research-variant="${parent.id}">${esc(parent.slug)}</button>` : '—'}</dd>
-      <dt>来源</dt><dd data-refs-of="variant:${v.id}" data-rel="source"><span class="muted">—</span></dd>
+      <dl class="xdl"><dt>来源</dt><dd data-refs-of="variant:${v.id}" data-rel="source"><span class="muted">—</span></dd>
       ${v.code_refs?.length ? `<dt>代码</dt><dd data-code-chips="${v.id}">${researchCodeChips(v)}</dd>` : ''}</dl>
       ${recordFold(v)}
       <section class="rruns" data-live-runs>${researchRuns(state,v.id)}</section>

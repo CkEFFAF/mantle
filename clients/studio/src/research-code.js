@@ -103,7 +103,7 @@ function liveCodePanel() {
   const observed = new Set(), parents = new Set();
   for (const id of users) {
     const v = state.variants.get(id), parent = state.variants.get(v.parent_id);
-    if (parent && v.idea_id===parent.idea_id) {
+    if (parent) {
       for (const key of code.byVariant.get(parent.id) || []) {
         const old = code.files.get(key);
         if (old.repo===file.repo && old.path===file.path && old.commit!==file.commit) parents.add(old);
@@ -118,7 +118,7 @@ function liveCodePanel() {
         observed.add(git.branch + (git.dirty === true ? '（有未提交改动）' : ''));
     }
   }
-  const previous = [...parents].map(old=>`<button class="lk" data-code-tab="${files.indexOf(old)}">父变体 · ${old.commit.slice(0,8)}</button>`).join('');
+  const previous = [...parents].map(old=>`<button class="lk" data-code-tab="${files.indexOf(old)}">起点 · ${old.commit.slice(0,8)}</button>`).join('');
   return `<div class="xcode" data-live-code><div class="xcodeh"><div class="xfiles">${tabs}</div>
     <div class="xpath"><b style="overflow-wrap:anywhere">${esc(file.name)} / ${esc(file.path)}</b>
     <span class="small muted">提交 <code title="${file.commit}">${file.commit.slice(0,12)}</code></span>

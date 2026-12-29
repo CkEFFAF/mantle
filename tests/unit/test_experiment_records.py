@@ -30,6 +30,7 @@ from mantle.substrate.background_fakes import InMemoryBackgroundStore
 from mantle.substrate.background_protocol import BackgroundCommand
 from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
 from mantle.substrate.experiments_fakes import InMemoryExperimentStore
+from mantle.substrate.research_records_fakes import InMemoryExpRecordStore
 from mantle.substrate.research_refs_fakes import InMemoryResearchRefs
 from mantle.substrate.research_refs_protocol import RefCard, RefEntry
 
@@ -221,6 +222,28 @@ async def test_what_cannot_be_recorded_is_said_before_anything_starts(
     with pytest.raises(ToolError, match=why):
         await desk.records.check(desk.call, PROJECT, plan_of({**SAID, **more}))
     assert await desk.lab.archive.store.ideas(USER, PROJECT) == []
+
+
+async def test_a_change_made_on_another_ideas_variant_counts_from_there(desk: Desk) -> None:
+    first = await desk.record(plan_of(SAID))
+    desk.records.records = InMemoryExpRecordStore(desk.lab.archive.store, {PROJECT})
+    ref = f"{SAID['idea']}/{SAID['variant']}"
+    rooms = {**SAID, "idea": "rooms", "idea_title": "Rooms", "variant": "swap", "from": []}
+    expect = [{"metric": "val/top1", "dir": "up", "role": "main", "why": "seen before"}]
+    for more in ({"parent": ref}, {"change": f"在 {ref} 上只加 room_swap"}):
+        # Compared with another version, so what should change is said first.
+        with pytest.raises(ToolError, match="experiment.expect"):
+            await desk.records.check(desk.call, PROJECT, plan_of({**rooms, **more}))
+        said = plan_of(
+            {**rooms, **more, "expect": expect, "variant": f"v{len(more)}{list(more)[0]}"}
+        )
+        await desk.records.check(desk.call, PROJECT, said)
+        made = await desk.record(said)
+        variant = await desk.lab.archive.store.get_variant(USER, made.variant_id)
+        assert variant.parent_id == first.variant_id
+    for bad in ("a b/v1", "contact/", "a/b/c"):
+        with pytest.raises(ToolError, match="parent"):
+            plan_of({**rooms, "parent": bad})
 
 
 async def test_the_owners_never_and_other_projects_are_respected() -> None:

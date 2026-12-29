@@ -29,7 +29,7 @@ _IDEA = (
 _DERIVE = """
     SELECT v.idea_id FROM public.research_variants v
     JOIN public.research_ideas i ON i.owner_id=v.owner_id AND i.id=v.idea_id
-    WHERE v.owner_id=$1 AND i.scope_id=$2 AND v.id=$3 AND v.idea_id=$4
+    WHERE v.owner_id=$1 AND i.scope_id=$2 AND v.id=$3
     FOR SHARE OF i,v
 """
 _CHILD = (
@@ -329,10 +329,11 @@ async def validate_proposal(
             raise InvalidCandidate("slug")
     elif tool == "research.variant.derive":
         idea = _id(args.get("idea_id"))
-        if "parent_id" in args:
-            if not await conn.fetchval(_DERIVE, owner, scope, _id(args["parent_id"]), idea):
-                raise CandidateNotFound
-        elif not await conn.fetchval(_IDEA_AT, owner, scope, idea):
+        if "parent_id" in args and not await conn.fetchval(
+            _DERIVE, owner, scope, _id(args["parent_id"])
+        ):
+            raise CandidateNotFound
+        if not await conn.fetchval(_IDEA_AT, owner, scope, idea):
             raise CandidateNotFound
         if await conn.fetchval(_CHILD, owner, idea, args.get("slug")):
             raise InvalidCandidate("slug")

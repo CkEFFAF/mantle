@@ -1,5 +1,6 @@
 """Exercise the actual records service, tenant SQL and SDK through the in-process ASGI app."""
 
+from dataclasses import replace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qsl, urlsplit
 from uuid import UUID
@@ -12,8 +13,9 @@ from test_research_store import ME, NOW, SCOPE, THEM, uid
 from test_research_store import archive_db as archive_db
 
 from mantle.gateway.routes import research_records, research_sync
+from mantle.research.archive import Archive
 from mantle.substrate.research import PostgresResearchStore
-from mantle.substrate.research_protocol import Idea, Variant
+from mantle.substrate.research_protocol import Idea, InvalidResearch, Variant
 from tests.unit.test_research_routes import api as api
 
 pytestmark = pytest.mark.integration
@@ -116,6 +118,27 @@ async def test_records_sdk_http_postgres_inheritance_and_versions(gateway):
     assert record["spec"]["params"] == ["lr"]
     assert [v["slug"] for v in record["lineage"]] == ["v1", "v2"]
     assert not wire
+
+
+async def test_a_variant_made_on_another_ideas_is_compared_with_it(gateway, archive_db):
+    client, new = gateway.client, iter(uid(n) for n in range(560, 580))
+    spec = {"metrics": [{"key": "val/mR"}], "primary": "val/mR", "figures": [{"kind": "curve"}]}
+    put = await client.put("record-template", params={"scope": SCOPE}, json={"spec": spec})
+    assert put.status_code == 200, put.text
+    archive = Archive(PostgresResearchStore(archive_db), lambda: next(new), lambda: NOW)
+    rooms = await archive.create_idea(ME, SCOPE, "rooms", "Rooms")
+    swap = await archive.derive(
+        ME, rooms.id, "swap", "Swap", change_summary="在 sample/v1 上只加 room_swap=0.5"
+    )
+    assert swap.parent_id == PARENT and dict(swap.config) == {}
+    record = await client.get(f"ideas/{rooms.id}/record")
+    assert record.status_code == 200, record.text
+    # Compared with, and not one of this idea's variants.
+    assert [v["slug"] for v in record.json()["lineage"]] == ["swap"]
+    rows = record.json()["table"]["spec"]["rows"]
+    assert [r["label"] for r in rows] == ["rooms/swap", "sample/v1"]
+    with pytest.raises(InvalidResearch, match="parent_id"):
+        await archive.update_variant(ME, replace(swap, parent_id=OUTSIDE), swap.version)
 
 
 async def test_expectations_are_stored_and_told_to_their_owner_only(gateway):

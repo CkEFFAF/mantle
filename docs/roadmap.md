@@ -395,6 +395,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | SD-02 | 整篇改写不再占满文档的编辑历史；草稿检查认得行内和表格旁的出处，提醒折叠，正文排版显示 | [m32 §4.13](specs/modules/m32-research-workspace.md)、[m19](specs/modules/m19-files-documents.md) | ✅ 已上线（2026-12-29） |
 | ER-15 | 基线页列出全部实验并分页，最高和第二高在所有页里一起比 | [0024 §2.1](specs/0024-training-watch-and-comparison.md) | ✅ 已上线（2026-12-29） |
 | ER-16 | 论文表选哪些行改在上面的对比表里勾选，对比表可以按名字搜 | [0024 §2.5](specs/0024-training-watch-and-comparison.md) | ✅ 已上线（2026-12-29） |
+| ER-17 | 起点可以是别的想法的变体；综合分拆成本步（比起点）和累计（比对照），记录里排出来路；没填的起点从改动里读 | [0024 §2.6](specs/0024-training-watch-and-comparison.md) | 已实现，待上线（2026-12-29） |
 | Q-06 | 后台任务的旧标题自动归档，最近用过的 100 个留在列表里；按名字查变体不再受列表长度限制（超过 500 个后新标题报 404） | [m32 §4.5](specs/modules/m32-research-workspace.md) | 进行中 |
 | Q-02 | 队列放置规则与 Bot 规划：有空卡独自用，没有空卡塞得下就共卡；资源（显存、线程、内存、每卡几个）由 Bot 读余量后自己定，立即生效，没规划的自动叫 Bot（客户端 0.4.12） | [m32 §4.5](specs/modules/m32-research-workspace.md) | 已上线（2026-12-27，`studio-0125-5af4e6a6`） |
 | Q-04 | 给别人留卡：共用的机器默认留整卡给别人，队列只用其余的卡，SSG3090 留 1 张；队列里每台设备可设用几张（迁移 0126） | [m32 §4.5](specs/modules/m32-research-workspace.md) | 已上线（2026-12-27） |

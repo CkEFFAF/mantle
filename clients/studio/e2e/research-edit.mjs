@@ -134,6 +134,16 @@ try {
   const first=ideas[1].variants[0].id
   await op('variant-new')
   assert.equal(await f('parent').inputValue(),first)
+  // The start is found by typing, in any idea of the project; Enter takes the first one found.
+  const pick=dlg.locator('[data-start-list] [role=option]')
+  await dlg.locator('[data-start-q]').fill('没有这个')
+  assert.equal(await pick.count(),0)
+  await dlg.locator('[data-start-q]').fill(ideas[0].variants[0].slug)
+  await dlg.locator('[data-start-q]').press('Enter')
+  assert.equal(await f('parent').inputValue(),ideas[0].variants[0].id)
+  await dlg.getByLabel('去掉起点').click()
+  assert.equal(await f('parent').inputValue(),'')
+  await dlg.locator('[data-start="'+first+'"]').click()
   await f('title').fill('换边特征')
   await f('slug').fill('v1.1')
   await f('change_summary').fill('只改边特征')

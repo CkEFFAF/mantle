@@ -313,12 +313,13 @@ class Records:
         """Root first, ``variant`` last."""
         chain = [variant]
         seen = {variant.id}
+        scope = (await self.archive.store.get_idea(ctx, variant.idea_id)).scope_id
         while chain[0].parent_id is not None and len(chain) < MAX_DEPTH:
             parent = await self.archive.store.get_variant(ctx, chain[0].parent_id)
-            if parent.idea_id != variant.idea_id:
-                raise ResearchNotFound
             if parent.id in seen:
                 raise InvalidResearch("parent_id")
+            if (await self.archive.store.get_idea(ctx, parent.idea_id)).scope_id != scope:
+                raise ResearchNotFound
             seen.add(parent.id)
             chain.insert(0, parent)
         if chain[0].parent_id is not None:
@@ -402,7 +403,7 @@ class Records:
         difference from the parent's effective config is stored)."""
         idea = await self.archive.store.get_idea(ctx, idea_id)
         parent = await self.archive.store.get_variant(ctx, parent_id)
-        if parent.idea_id != idea.id:
+        if (await self.archive.store.get_idea(ctx, parent.idea_id)).scope_id != idea.scope_id:
             raise ResearchNotFound
         await self.store.get(ctx, idea.scope_id, "idea", idea.id)
         if created_by and created_by.get("kind") == "bot":
@@ -445,8 +446,6 @@ class Records:
         if rec and rec.inherit_config:
             return variant
         parent = await self.archive.store.get_variant(ctx, variant.parent_id)
-        if parent.idea_id != idea.id:
-            raise ResearchNotFound
         base, _ = await self.effective_config(ctx, idea.scope_id, parent)
         saved = await self.archive.update_variant(
             ctx, replace(variant, config=diff_config(base, dict(variant.config))), variant.version
@@ -665,15 +664,24 @@ class Records:
         chosen = by_id.get(variant_id) if variant_id is not None else next(iter(variants), None)
         if variant_id is not None and chosen is None:
             raise ResearchNotFound
-        if any(
-            v.idea_id != idea.id or (v.parent_id and v.parent_id not in by_id) for v in variants
-        ):
+        if any(v.idea_id != idea.id for v in variants):
             raise ResearchNotFound
+        # A change may start from another idea's variant: it is compared with, not listed.
+        starts: dict[UUID, Variant] = {}
+        refs: dict[str, str] = {str(v.id): v.slug for v in variants}
+        for v in variants:
+            if v.parent_id and v.parent_id not in by_id and v.parent_id not in starts:
+                start = await self.archive.store.get_variant(ctx, v.parent_id)
+                home = await self.archive.store.get_idea(ctx, start.idea_id)
+                if home.scope_id != idea.scope_id:
+                    raise ResearchNotFound
+                starts[start.id] = start
+                refs[str(start.id)] = f"{home.slug}/{start.slug}"
         spec = await self.spec_for(ctx, idea, chosen)
         # lineage order (depth first from roots) with depth and how much each variant changes
         kids: dict[UUID | None, list[Variant]] = {}
         for v in variants:
-            kids.setdefault(v.parent_id, []).append(v)
+            kids.setdefault(v.parent_id if v.parent_id in by_id else None, []).append(v)
         ordered: list[tuple[Variant, int]] = []
 
         def walk(parent: UUID | None, depth: int) -> None:
@@ -715,6 +723,14 @@ class Records:
         base_rows: list[tuple[str, str]] = []
         if table_spec:
             wanted = list(spec.get("baselines", []))
+            # The variant on screen first; the rest as far as the table has room.
+            near = [chosen.parent_id] if chosen and chosen.parent_id in starts else []
+            shown = [starts[k] for k in dict.fromkeys([*near, *starts]) if k is not None]
+            table_rows += (shown := shown[: max(0, 40 - len(table_rows))])
+            table_spec["rows"] += [
+                {**table_spec["rows"][0], "id": str(v.id), "label": refs[str(v.id)][:160]}
+                for v in shown
+            ]
             if wanted:
                 for b in await self.boards.findings.baselines(ctx, idea.scope_id):
                     if b.code in wanted and len(table_spec["rows"]) < 40:
@@ -732,8 +748,8 @@ class Records:
             }
             curves = await self.boards.curves(ctx, runs.values(), [m["key"] for m in metrics])
             lines = {v: curves[run] for v, run in runs.items()}
-            near = ([str(chosen.id)] if chosen else []) + list(runs)
-            usual = usual_steps(lines[v] for v in list(dict.fromkeys(near))[:12] if v in lines)
+            close = ([str(chosen.id)] if chosen else []) + list(runs)
+            usual = usual_steps(lines[v] for v in list(dict.fromkeys(close))[:12] if v in lines)
             deltas = _deltas(ordered, metrics, values, base_rows, usual, lines)
             table = {
                 "spec": table_spec,
@@ -743,7 +759,6 @@ class Records:
                     m["key"]: _best(values, [str(v.id) for v, _ in ordered], m) for m in metrics
                 },
             }
-            slugs = {str(v.id): v.slug for v, _ in ordered}
             for entry in lineage:
                 notes = (
                     dict(records[UUID(entry["id"])].notes) if records.get(UUID(entry["id"])) else {}
@@ -764,7 +779,7 @@ class Records:
                 entry["notes"] = notes
                 entry["analysis"] = analyse(
                     next(v for v, _ in ordered if str(v.id) == entry["id"]),
-                    slugs.get(str(entry["parent_id"])),
+                    refs.get(str(entry["parent_id"])),
                     deltas.get(entry["id"], {}),
                     metrics,
                     notes,
@@ -782,10 +797,14 @@ class Records:
             and any(f.get("kind") == "curve" for f in spec.get("figures", []))
             and chosen is not None
         ):
-            line = [chosen] + ([by_id[chosen.parent_id]] if chosen.parent_id else [])
+            line = [chosen] + (
+                [by_id.get(chosen.parent_id) or starts[chosen.parent_id]]
+                if chosen.parent_id
+                else []
+            )
             fig_spec = {
                 "rows": [
-                    {"kind": "variant", "id": str(v.id), "label": v.slug, "pick": "latest"}
+                    {"kind": "variant", "id": str(v.id), "label": refs[str(v.id)], "pick": "latest"}
                     for v in line
                 ],
                 "metrics": [

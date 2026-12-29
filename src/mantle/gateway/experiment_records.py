@@ -86,10 +86,26 @@ class ExperimentRecords:
         try:
             idea, _ = await self.archive.resolve(ctx, plan.idea, scope)
         except ResearchNotFound:
-            return None, None, None
-        find = self.archive.store.find_variant
-        parent = await find(ctx, idea.id, plan.parent) if plan.parent else None
-        return idea, await find(ctx, idea.id, plan.variant), parent
+            return None, None, await self._start(ctx, scope, plan, None)
+        return (
+            idea,
+            await self.archive.store.find_variant(ctx, idea.id, plan.variant),
+            await self._start(ctx, scope, plan, idea),
+        )
+
+    async def _start(
+        self, ctx: TenantContext, scope: str, plan: Plan, idea: Idea | None
+    ) -> Variant | None:
+        """What the change was made on: a variant of this idea or, as idea/variant, of another."""
+        if plan.parent:
+            ref = plan.parent if "/" in plan.parent else f"{plan.idea}/{plan.parent}"
+            try:
+                return (await self.archive.resolve(ctx, ref, scope))[1]
+            except ResearchNotFound:
+                return None
+        slug = idea.slug if idea else plan.idea
+        said = await self.archive.said_start(ctx, scope, slug, plan.change)
+        return await self.archive.store.get_variant(ctx, said) if said else None
 
     async def _sources(self, ctx: TenantContext, scope: str, plan: Plan) -> list[RefEntry]:
         refs: list[Ref] = []
@@ -121,11 +137,11 @@ class ExperimentRecords:
             )
         if plan.parent and parent is None:
             raise ToolError(
-                f"The idea {plan.idea} has no variant {plan.parent}. Leave parent out and name "
-                "the control in change"
+                f"There is no variant {plan.parent}. Name one of this idea, or one of another idea "
+                "as idea/variant; research.ideas lists them"
             )
         await self._sources(call.tenant, scope, plan)
-        if self.records is None or plan.expect or not (plan.parent or variant):
+        if self.records is None or plan.expect or not (parent or variant):
             return
         if variant is not None:
             if variant.parent_id is None:

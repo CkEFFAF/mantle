@@ -262,7 +262,9 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
         ),
     ),
     "research.variant.derive": (
-        "Suggest a variant and say in one line what changes. Leave parent_id out for the first of an idea.",
+        "Suggest a variant and say in one line what changes. parent_id is the variant the change was "
+        "made on, also when it belongs to another idea: the score counts only what is gained over "
+        "it. Leave it out only if it starts from nothing on record.",
         _object(
             optional=("parent_id",),
             idea_id=_ID,

@@ -20,6 +20,7 @@ PREFACE = """[Mantle 科研项目上下文]
 - 了解现状：python -m mantle_sdk lookup ideas ｜ record show <idea_id> [--variant-id <id>] ｜ codebase show <仓库名>
 - 实现：实验代码只有一份，在代码仓库里。当前目录不是它的工作副本时先取一份：python -m mantle_sdk machine clone <仓库名> <新目录>。新建分支改代码，先跑一个很短的冒烟测试，再 git commit 并 push（没推送的提交，GPU 设备拿不到）。不要在 GPU 设备上直接改代码，不要拷整棵代码树，不要为某台机器另写启动脚本。代码里不写绝对路径和机器名：路径从环境变量读，新增的写进仓库根的 mantle.json 的 needs，再在每台设备上用 machine set --repo <仓库名> 名称=值 设好、machine check <仓库名> 自检。
 - 登记变体：python -m mantle_sdk record derive <idea_id> <父变体id> <短名> <标题> --overrides 改动.json --change "<改了什么>"
+  父变体填这次改动真正的起点（代码和配置从哪一版改起），可以是别的想法里的变体；综合分只算比起点多出来的，填成项目最早的对照会把前人的涨幅算成自己的。
   再写依据与预期：python -m mantle_sdk record notes <变体id> notes.json（字段 rationale、hypothesis、expect{{指标: up|down|flat}}）
 - 关联代码：python -m mantle_sdk variant code-refs <变体id> --repo <仓库名> --commit HEAD --path <文件> [--role impl|config|data]
 - 提交到 GPU 队列：python -m mantle_sdk queue submit <idea短名/变体短名> --repo <仓库名> --commit HEAD --workdir . --cmd "<训练命令>" [--gpus N] [--device <设备id>]

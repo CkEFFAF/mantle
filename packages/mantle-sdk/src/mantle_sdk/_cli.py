@@ -501,6 +501,9 @@ def _parser() -> argparse.ArgumentParser:
     vu.add_argument("--change-file", type=Path)
     vu.add_argument("--result-file", type=Path)
     vu.add_argument("--status", choices=("idea", "ready", "done", "abandoned"))
+    vu.add_argument(
+        "--parent", help="the variant it was made on, as idea/variant; none takes it away"
+    )
     v.add_parser("show").add_argument("variant_id")
     v.add_parser("resolve").add_argument("ref")
     vc = v.add_parser("code-refs", help="link a committed file to a variant")
@@ -514,7 +517,11 @@ def _parser() -> argparse.ArgumentParser:
     vd.add_argument("idea")
     vd.add_argument("slug")
     vd.add_argument("title")
-    vd.add_argument("--parent")
+    vd.add_argument(
+        "--parent",
+        help="the variant the change was made on: its slug, or idea/variant for another idea. "
+        "The score counts only what is gained over it",
+    )
     vd.add_argument("--change", default="")
     vd.add_argument("--config", help="JSON file")
 
@@ -1163,6 +1170,14 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
         if a == "show":
             return client.variant(args.variant_id)
         if a == "update":
+            start: dict[str, Any] = {}
+            if args.parent == "none":
+                start = {"clear_parent": True}
+            elif args.parent:
+                found = client.resolve(args.parent).get("variant_id")
+                if not found:
+                    raise ValueError("--parent is a variant: idea/variant")
+                start = {"parent_id": found}
             return client.variant_update(
                 args.variant_id,
                 args.version,
@@ -1171,6 +1186,7 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
                     change_summary=args.change_file,
                     result_summary=args.result_file,
                     status=args.status,
+                    **start,
                 ),
             )
         if a == "resolve":

@@ -1,6 +1,6 @@
 """Ideas, variants, links and refs (m32 §4.1, §4.7; R-01).
 
-Variants form a lineage per idea; a parent must belong to the same idea and the lineage may not
+Variants form a lineage; a parent may belong to another idea of the project and the lineage may not
 loop. Deriving copies the parent's config and code refs unless given. Structural fields keep
 ``origin=field`` links; ``[[…]]`` mentions in text keep ``origin=mention`` links (replaced on each
 save). Manual links are the only ones a person can delete.
@@ -26,6 +26,8 @@ from mantle.substrate.research_protocol import (
     check_scope,
 )
 from mantle.substrate.research_refs_protocol import refs_in
+
+from .starting_point import named, said_start
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,20 +130,37 @@ class Archive:
         return saved
 
     async def _lineage_ok(
-        self, ctx: TenantContext, idea_id: UUID, variant_id: UUID, parent_id: UUID | None
+        self, ctx: TenantContext, scope_id: str, variant_id: UUID, parent_id: UUID | None
     ) -> None:
-        seen = {variant_id}
+        seen, here = {variant_id}, set[UUID]()
         current = parent_id
         while current is not None:
             if current in seen:
                 raise InvalidResearch("parent_id")
             seen.add(current)
             parent = await self.store.get_variant(ctx, current)
-            if parent.idea_id != idea_id:
-                raise InvalidResearch("parent_id")
+            if parent.idea_id not in here:
+                if (await self.store.get_idea(ctx, parent.idea_id)).scope_id != scope_id:
+                    raise InvalidResearch("parent_id")
+                here.add(parent.idea_id)
             current = parent.parent_id
             if len(seen) > 256:
                 raise InvalidResearch("parent_id")
+
+    async def said_start(
+        self, ctx: TenantContext, scope_id: str, idea_slug: str, change: str
+    ) -> UUID | None:
+        """The variant a change says it was made on, when nobody filled in the parent."""
+        if not change.strip():
+            return None
+        known = named(
+            [
+                (i.slug, [(v.slug, v.id) for v in await self.store.variants(ctx, i.id)])
+                for i in await self.store.ideas(ctx, scope_id)
+                if SIDE_TAG not in i.tags
+            ]
+        )
+        return said_start(change, idea_slug, known)
 
     async def derive(
         self,
@@ -160,7 +179,7 @@ class Archive:
         variant_id = self._ids()
         parent: Variant | None = None
         if parent_id is not None:
-            await self._lineage_ok(ctx, idea.id, variant_id, parent_id)
+            await self._lineage_ok(ctx, idea.scope_id, variant_id, parent_id)
             parent = await self.store.get_variant(ctx, parent_id)
         if (
             created_by
@@ -169,6 +188,9 @@ class Archive:
             and not change_summary.strip()
         ):
             raise InvalidResearch("change_summary")
+        if parent_id is None and SIDE_TAG not in idea.tags:
+            # Only the link: config and code are copied from a parent that was chosen.
+            parent_id = await self.said_start(ctx, idea.scope_id, idea.slug, change_summary)
         variant = await self.store.save_variant(
             ctx,
             Variant(
@@ -190,7 +212,8 @@ class Archive:
     async def update_variant(self, ctx: TenantContext, variant: Variant, expected: int) -> Variant:
         old = await self.store.get_variant(ctx, variant.id)
         if variant.parent_id != old.parent_id:
-            await self._lineage_ok(ctx, old.idea_id, old.id, variant.parent_id)
+            scope = (await self.store.get_idea(ctx, old.idea_id)).scope_id
+            await self._lineage_ok(ctx, scope, old.id, variant.parent_id)
         saved = await self.store.save_variant(
             ctx, replace(variant, idea_id=old.idea_id), self._now(), expected=expected
         )

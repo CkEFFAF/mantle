@@ -75,8 +75,8 @@ try {
   assert.equal(await panel.locator('img').count(), 0)
   assert.doesNotMatch(await panel.innerText(), /side-/)
   // One column for each metric that matters, the main one first.
-  assert.deepEqual(await panel.locator('.labsumtab thead [data-lab-sort]').evaluateAll(all => all.map(b => b.dataset.labSort)), ['score', main, 'val/SGcls_w_mean_at_50', 'val/zero-shot_recall_at_50'])
-  assert.match(await row(1).innerText(), /综合提升/)
+  assert.deepEqual(await panel.locator('.labsumtab thead [data-lab-sort]').evaluateAll(all => all.map(b => b.dataset.labSort)), ['score', 'step', main, 'val/SGcls_w_mean_at_50', 'val/zero-shot_recall_at_50'])
+  assert.equal(await row(1).locator('.sc4.up').count(), 2)
   await shot('overview')
   // The same in full screen, where the space below was left empty.
   await page.locator('.grp', { has: panel }).first().locator('[data-act=max], [aria-label*="全屏"], [title*="全屏"]').first().click()
@@ -103,10 +103,16 @@ try {
   const bases = rp.locator('.rpbase button')
   assert.equal(await bases.count(), 2)
   assert.match(await bases.first().innerText(), /B-01 作者权重[\s\S]*▲\s*\+[23]\.\d+[\s\S]*重点 3 项 3 好 0 差/)
-  // One yardstick: arm 7 is as good as the control, though its parent, arm 1, is far better; that is said beside it.
+  // Two scores: arm 7 is as good as the control in total, but its own step, from arm 1, lost a lot. That one is marked.
   assert.ok(Math.abs(Number(/([+-]?\d+) 分/.exec(await row(7).innerText())[1])) < 10, await row(7).innerText())
   await row(7).locator('[data-research-variant]').click()
-  await rp.locator('.rpgain small', { hasText: /比上一版 arm-1：-\d+ 分/ }).waitFor()
+  await rp.locator('.rpgain.down', { hasText: /综合变差\s*-\d+ 分\s*比起点 arm-1：/ }).waitFor()
+  assert.ok(Math.abs(Number(/累计\s*([+-]?\d+) 分/.exec(await rp.locator('.rpsum').innerText())[1])) < 10)
+  // Where it comes from, step by step; each step opens its own record.
+  assert.match(await rp.locator('.rpway').innerText(), /control[\s\S]*对照[\s\S]*arm-1[\s\S]*\+\d+[\s\S]*arm-7[\s\S]*-\d+/)
+  await panel.locator('[data-lab-sort=step]').click()
+  assert.notEqual(await panel.locator('tr[data-lab-row]').last().getAttribute('data-lab-row'), id(101))
+  await panel.locator('[data-lab-sort=score]').click()
   await row(1).locator('[data-research-variant]').click()
   await rp.locator('.rpgain.up').waitFor()
   // One choice of what to compare with, for the overview, the board, the records and the baselines.
@@ -210,7 +216,7 @@ try {
   const picks = panel.locator('[data-lab-of=b]')
   assert.doesNotMatch(await picks.textContent(), /side-/)
   const said = await picks.locator('optgroup[label^="实验"] option').allTextContents()
-  assert.match(said[0], /^arm-1（?.*第 1 个 .*综合提升 \+75 分$/)
+  assert.match(said[0], /^arm-1（?.*第 1 个 .*累计 \+75 分$/)
   assert.equal(said.length, 59)
   await picks.selectOption('r:' + runOf(3))
   assert.match(await panel.locator('.labside').nth(1).locator('.labwho').innerText(), /第 3 个[\s\S]*综合变差/)

@@ -342,9 +342,11 @@ class Client:
         code_refs: list[Mapping[str, Any]] | None = None,
         scope: str | None = None,
     ) -> dict[str, Any]:
-        """``idea`` is a slug; ``parent`` a variant slug of the same idea (config is copied unless given)."""
+        """``idea`` is a slug; ``parent`` the variant the change was made on: a slug of the same idea,
+        or ``idea/variant`` (config is copied unless given). Scores count what is gained over it."""
         idea_id = self.resolve(idea, scope=scope)["idea_id"]
-        parent_id = self.resolve(f"{idea}/{parent}", scope=scope)["variant_id"] if parent else None
+        ref = parent if parent and "/" in parent else f"{idea}/{parent}"
+        parent_id = self.resolve(ref, scope=scope)["variant_id"] if parent else None
         body: dict[str, Any] = {
             "idea_id": idea_id,
             "slug": slug,

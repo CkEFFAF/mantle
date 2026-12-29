@@ -422,7 +422,7 @@ try {
   assert.doesNotMatch(await code.innerText(),/feature\/light/)
   await code.locator('[data-code-copy]').click()
   assert.equal(await page.evaluate(()=>window.copied.at(-1)),source.repo_id+'@'+changed.commit+':'+source.path)
-  await code.getByText('父变体 · aaaaaaaa').click()
+  await code.getByText('起点 · aaaaaaaa').click()
   await code.getByText('12–18',{exact:true}).waitFor()
   await selector.selectOption(other)
   await code.getByText('当前项目的实验变体还没有代码引用').waitFor()

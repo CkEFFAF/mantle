@@ -152,6 +152,24 @@ def test_derive_preserves_overrides_and_full_config_and_old_copy_route(
     send.side_effect = [(200, {"idea_id": IDEA}), (200, {"variant_id": PARENT}), (201, {"id": V})]
     client.variant_derive("idea", "v2", "新变体", parent="v1", change="层数")
     assert send.call_args.args == ("POST", ROOT + "/variants", base)
+    # Made on a variant of another idea.
+    send.reset_mock()
+    send.side_effect = [(200, {"idea_id": IDEA}), (200, {"variant_id": PARENT}), (201, {"id": V})]
+    client.variant_derive("idea", "v2", "新变体", parent="other/v1", change="层数")
+    assert "ref=other%2Fv1" in send.call_args_list[1].args[1]
+    assert send.call_args.args == ("POST", ROOT + "/variants", base)
+
+
+@pytest.mark.parametrize(
+    ("parent", "sent"), [("other/v1", {"parent_id": PARENT}), ("none", {"clear_parent": True})]
+)
+def test_the_start_of_a_variant_can_be_put_right(
+    parent: str, sent: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    send = Mock(side_effect=[(200, {"variant_id": PARENT})] * ("/" in parent) + [(200, {"id": V})])
+    monkeypatch.setattr(cli, "connect", lambda scope: sdk.connect(scope=scope, transport=send))
+    assert cli.main(["variant", "update", V, "--version", "3", "--parent", parent]) == 0
+    assert send.call_args.args == ("PATCH", ROOT + "/variants/" + V, {"version": 3, **sent})
 
 
 @pytest.mark.parametrize(

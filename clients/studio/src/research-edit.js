@@ -177,28 +177,57 @@ async function ideaEdit(state,idea) {
   });
   sourcePicker(form,state,chosen,idea.id);
 }
+/* What a change was made on: any variant of the project, found by typing. Scores count from it. */
+function startField(state,idea,v,parent) {
+  return `<div class="startpick"><span>起点</span><input type="hidden" name="parent" value="${parent?.id || ''}"><div data-start-now></div>
+    <input class="field" type="search" data-start-q placeholder="找变体：短名、标题或想法" aria-label="找起点" autocomplete="off"><div data-start-list role="listbox" aria-label="可选的起点"></div>
+    <span class="small muted">这次改动是在哪一版上做的，可以是别的想法里的变体。综合分只算比它多出来的</span></div>`;
+}
+function startBind(form,state,idea,v) {
+  const box = form.querySelector('.startpick'), hidden = form.elements.parent, q = box.querySelector('[data-start-q]'), below = new Set(v ? [v.id] : []);
+  // Whatever was made on this variant cannot be what it was made on.
+  for (let grew = !!v; grew;) { grew = false; for (const x of state.variants.values()) if (below.has(x.parent_id) && !below.has(x.id)) { below.add(x.id); grew = true } }
+  const all = [...state.variants.values()].filter(x => !below.has(x.id) && !researchSide(state.ideas.get(x.idea_id))).sort((a,b) => (b.idea_id===idea.id)-(a.idea_id===idea.id) || (a.id<b.id?1:-1));
+  const row = x => `<b>${esc(x.slug)}</b><span>${esc(x.title)}</span><small class="muted">${esc(state.ideas.get(x.idea_id)?.title || '')}</small>`;
+  const paint = () => {
+    const now = state.variants.get(hidden.value), words = q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    box.querySelector('[data-start-now]').innerHTML = now ? `<span class="srcchip">${esc(now.slug)} · ${esc(state.ideas.get(now.idea_id)?.title || '')} <button type="button" data-start="" aria-label="去掉起点">×</button></span>` : '<span class="small muted">没有起点，只和项目对照比</span>';
+    const found = all.filter(x => x.id!==hidden.value && words.every(w => [state.ideas.get(x.idea_id)?.slug,state.ideas.get(x.idea_id)?.title,x.slug,x.title].join(' ').toLowerCase().includes(w)));
+    box.querySelector('[data-start-list]').innerHTML = found.slice(0,30).map(x => `<button type="button" role="option" aria-selected="false" data-start="${x.id}">${row(x)}</button>`).join('') || '<p class="small muted">没有符合的变体</p>';
+  };
+  box.addEventListener('click',e => { const b = e.target.closest('[data-start]'); if (b) { hidden.value = b.dataset.start; q.value = ''; paint() } });
+  q.oninput = paint;
+  q.onkeydown = e => { if (e.key==='Enter') { e.preventDefault(); if (q.value.trim()) box.querySelector('[data-start-list] [data-start]')?.click() } };
+  paint();
+}
 function variantCreate(state,idea,parent) {
-  const {form} = researchDialog('新建变体',`${rfield('基于',rselect('parent',[['','不基于其他变体'],...idea.variants.map(v => [v.id,v.slug+' · '+v.title])],parent?.id || ''),'会带上那个变体的配置和代码引用')}
+  const {form} = researchDialog('新建变体',`${startField(state,idea,null,parent)}
     ${rfield('标题',rinput('title','',120,'required'))}${slugField('例如 v2 或 v1.1，在这个想法里不能重复','.')}
-    ${rfield('改动',rarea('change_summary','',2000,3),'和上一版相比改了什么，一次只改一处最好比较')}`,async f => {
+    ${rfield('改动',rarea('change_summary','',2000,3),'和起点相比改了什么，一次只改一处最好比较')}`,async f => {
     const saved = await taken(API.post('/v1/research/variants',{idea_id:idea.id,slug:f.slug.value.trim(),title:f.title.value.trim(),parent_id:f.parent.value || null,change_summary:f.change_summary.value.trim()}));
     return {idea:idea.id,variant:saved.id,notice:'已新建变体'};
   });
+  startBind(form,state,idea,null);
   suggestSlug(form);
 }
-function variantEdit(state,idea,v) {
+function variantEdit(state,idea,v,start) {
   // Queued and running are written by the queue; they can be kept but not chosen.
   const states = ['idea','ready','done','abandoned'];
   if (!states.includes(v.status)) states.unshift(v.status);
-  researchDialog('编辑变体',`${rfield('标题',rinput('title',v.title,120,'required'))}
+  const {form} = researchDialog(start?'这次改动的起点':'编辑变体',start ? startField(state,idea,v,state.variants.get(v.parent_id)) : `${rfield('标题',rinput('title',v.title,120,'required'))}
     ${rfield('状态',rselect('status',states.map(k => [k,researchLabels[k] || '未知']),v.status))}
     ${rfield('改动',rarea('change_summary',v.change_summary,2000,3))}${rfield('结果',rarea('result_summary',v.result_summary,4000,3))}`,async f => {
     const changes = {};
+    if (start) {
+      if (f.parent.value!==(v.parent_id || '')) await API.patch('/v1/research/variants/'+v.id,{version:v.version,...(f.parent.value?{parent_id:f.parent.value}:{clear_parent:true})});
+      return {idea:idea.id,variant:v.id,notice:'已保存，综合分按新的起点算'};
+    }
     for (const key of ['title','change_summary','result_summary']) if (f[key].value!==v[key]) changes[key] = f[key].value.trim();
     if (f.status.value!==v.status) changes.status = f.status.value;
     if (Object.keys(changes).length) await API.patch('/v1/research/variants/'+v.id,{version:v.version,...changes});
     return {idea:idea.id,variant:v.id,notice:'已保存'};
   });
+  if (start) { startBind(form,state,idea,v); form.querySelector('[data-start-q]').focus() }
 }
 const researchEditButton = (op,label,icon='pen') => `<button class="btn sm2" data-research-edit="${op}">${ic(icon,14)}${label}</button>`;
 document.addEventListener('click',event => {
@@ -210,4 +239,5 @@ document.addEventListener('click',event => {
   else if (op==='idea') void ideaEdit(state,idea);
   else if (op==='variant-new') variantCreate(state,idea,v);
   else if (op==='variant' && v) variantEdit(state,idea,v);
+  else if (op==='variant-start' && v) variantEdit(state,idea,v,true);
 });

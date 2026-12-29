@@ -9,8 +9,8 @@ const id = n => '12345678-0000-4000-8000-' + String(n).padStart(12, '0')
 const owner = id(1), root = 'user:' + owner, parent = root + '/domain:research', hub = parent + '/project:hub', bot = id(2)
 const workspaces = ['research', 'daily', 'learning'].map(key => ({ key, title: key, scope_id: root + '/domain:' + key, hub_id: root + '/domain:' + key + '/project:hub', group_id: null, bot_ids: key === 'research' ? [bot] : [], created: [] }))
 const variant = (n, slug, title, up, more) => ({ id: id(n), idea_id: id(4), parent_id: up, slug, title, status: 'running', code_refs: [], change_summary: '只改几何特征', result_summary: '', ...more })
-const variants = [variant(10, 'rep-lr1e4', '对照组', null), variant(11, 'orient-cg', '好坏各半', id(10)), variant(12, 'orient-only', '只加朝向 <img src=x>', id(10)), variant(14, 'worse', '更差', id(10)), variant(15, 'short', '只验证了两次', id(10))]
-const other = [variant(13, 'prior-v2', '没有登记上一版', null, { idea_id: id(5) })]
+const variants = [variant(10, 'rep-lr1e4', '对照组', null), variant(11, 'orient-cg', '好坏各半', id(10)), variant(12, 'orient-only', '只加朝向 <img src=x>', id(10)), variant(14, 'worse', '更差', id(10)), variant(15, 'short', '只验证了两次', id(10)), variant(17, 'orient-only-s7', '同配置换种子', id(12))]
+const other = [variant(13, 'prior-v2', '没有登记上一版', null, { idea_id: id(5) }), variant(16, 'on-orient', '在别的想法的变体上改', id(12), { idea_id: id(5) }), variant(18, 'on-orient-s7', '同上，种子 7', id(12), { idea_id: id(5) })]
 const idea = { id: id(4), scope_id: hub, title: '显式几何边特征', slug: 'geom', status: 'active', tags: [], variants, origin: '几何线索能否补上谓词错误' }
 const second = { ...idea, id: id(5), slug: 'prior-adj', title: '先验校正改进版', variants: other }
 // More background jobs than are read at once, listed before the control: the marks must not need a click on it.
@@ -18,19 +18,19 @@ const jobs = { ...idea, id: id(6), slug: 'jobs', title: '后台任务', origin: 
 const cmd = (gpu, exp, more) => `cd /work && REG_WHY="说明 && 文字" CUDA_VISIBLE_DEVICES=${gpu} python -u tools/train.py --exp ${exp} --epochs=100 --amp --set train.lr=0.0001 data.k=5${more} > logs/${exp}.log 2>&1`
 const run = (n, v, command, more = {}) => ({ experiment_id: id(n), variant_id: id(v), queue_item_id: null, launched_by: { kind: 'bot' }, end_reason: null, end_note: '', outcome: null, outcome_note: '', stop_rule_id: null, updated_at: '2026-12-26T08:00:00Z',
   snapshot: { command, host: 'GPU 服务器', gpus: [n % 2], gpu_name: 'RTX 3090', config: { epochs: 100 }, git: { commit: 'a'.repeat(40), branch: 'main', dirty: true, changed: ['x.py'] }, checkpoints: [{ path: '/work/ckpt/best.pt', step: 42, kind: 'best_val' }], note: '看朝向是否独立于接触几何。' }, ...more })
-const runs = Object.fromEntries([10, 11, 12, 13, 14, 15].map(v => [id(v), [run(v + 10, v, cmd(0, 'x', ''), { end_reason: 'finished' })]]))
+const runs = Object.fromEntries([10, 11, 12, 13, 14, 15, 16, 17, 18].map(v => [id(v), [run(v + 10, v, cmd(0, 'x', ''), { end_reason: 'finished' })]]))
 // The newest run of the best one has no metrics yet: the one before it counts.
 runs[id(13)].unshift(run(33, 13, cmd(0, 'x', '')))
 const kinds = ['triplet', 'predicate', 'object', 'ng_triplet', 'ng_predicate', 'head', 'body', 'tail'], more = ['val/Cls_w_at_20', 'val/Cls_wo_at_20', 'val/Cls_w_mean_at_20', 'val/non-zero-shot_recall_at_50', 'val/zero-shot_recall_at_50', 'val/mRecallA_at_10_triplet']
 const keys = [...['mRecall', 'Recall'].flatMap(m => kinds.flatMap(k => [20, 50, 100].map(n => `val/${m}_at_${n}_${k}`))), 'val/acc_obj', ...more, 'train/loss']
 const steps = n => Array.from({ length: n }, (_, i) => 4 + i * 4)
-const gain = { 20: () => 0, 21: i => i % 2 ? 2 : -2, 22: () => 2, 23: i => i % 4 ? 3 : -1, 24: () => -2, 25: () => 5 }
+const gain = { 20: () => 0, 21: i => i % 2 ? 2 : -2, 22: () => 2, 23: i => i % 4 ? 3 : -1, 24: () => -2, 25: () => 5, 26: () => 2, 27: () => 3, 28: () => 2 }
 const value = (key, n, s) => {
   if (key === 'train/loss') return 1
   const i = keys.indexOf(key), main = key === 'val/mRecall_at_50_triplet'
   return +(40 + i * .3 + Math.sin(s * 1.7 + i) * .3 + (main && n === 21 ? 2 : main && n === 23 ? 3 : gain[n](i))).toFixed(4)
 }
-const counts = { [id(20)]: 22, [id(21)]: 16, [id(22)]: 16, [id(23)]: 8, [id(24)]: 16, [id(25)]: 2, [id(33)]: 0 }
+const counts = { [id(20)]: 22, [id(21)]: 16, [id(22)]: 16, [id(23)]: 8, [id(24)]: 16, [id(25)]: 2, [id(26)]: 16, [id(27)]: 16, [id(28)]: 16, [id(33)]: 0 }
 const baselines = [{ id: id(30), scope_id: hub, source: 'reported', method: 'CCL-3DSGG', run_id: null, checkpoint_rule: 'final', code: 'B-01', citation: 'Table 2', step: null, split: '', eval_set: 'val', metrics: { 'mRecall@50 triplet': 45.5, 'mRecall@100 triplet': 51.25, 'mRecall@20 triplet': 40.1 } }]
 let common = { score: null, version: null }
 let spec = { spec: { primary: 'val/mRecall_at_50_triplet' }, version: 1 }
@@ -111,7 +111,7 @@ try {
   if (!await row(12).count()) await page.locator('.xi', { hasText: 'geom' }).locator('.xcaret').click()
   await row(12).locator('.labgain').waitFor()
   await page.locator('.xi', { hasText: 'prior-adj' }).locator('.labgain').waitFor()
-  assert.equal(await page.locator('.xi', { hasText: 'geom' }).locator('.labgain').innerText(), '1 个综合提升')
+  assert.equal(await page.locator('.xi', { hasText: 'geom' }).locator('.labgain').innerText(), '2 个综合提升')
   await page.locator('.xi', { hasText: 'prior-adj' }).locator('.xcaret').click()
   assert.match(await row(13).innerText(), /综合提升\s*▲\+3\.00/)
   assert.match(await row(13).locator('.labgain').getAttribute('title'), /^比 rep-lr1e4：mRecall@50 triplet .*项变好、\d+ 项变差。.*还不能算成立$/)
@@ -160,16 +160,31 @@ try {
   assert.match(await rp.innerText(), /没有打分[\s\S]*第一次验证后开始比/)
   await page.locator(`[data-rp-run="${id(23)}"]`).click()
   await page.locator('.rpgain.up').waitFor()
-  assert.match(await rp.innerText(), /综合提升\s*比 rep-lr1e4/)
+  assert.match(await rp.innerText(), /综合提升\s*没写起点，先比对照 rep-lr1e4/)
   for (const [n, kind, text] of [[14, 'down', /综合变差[\s\S]*还不能算成立/], [11, 'flat', /综合持平/], [15, 'early', /初步看好[\s\S]*同轮验证不到 3 次/], [10, 'flat', /对照[\s\S]*自己不打分/]]) {
     await row(n).click()
     await page.locator('.rpgain.' + kind).filter({ hasText: text }).waitFor()
     assert.equal(await rp.count(), 1)
     await shot('box-' + n)
   }
+  // Made on a variant of another idea: what that one had gained is not this one's.
+  await row(16).click()
+  await page.locator('.rpgain.flat').waitFor()
+  assert.match(await rp.innerText(), /综合持平\s*比起点 orient-only：[\s\S]*累计\s*\+2\.\d+\s*比对照 rep-lr1e4，含前面各步/)
+  assert.match(await row(16).innerText(), /综合持平[\s\S]*比 orient-only · 累计 \+2/)
+  assert.deepEqual(await page.locator('.rpway li span').allInnerTexts(), ['rep-lr1e4', 'orient-only', 'on-orient'])
+  await page.locator('.xstart [data-research-variant]', { hasText: 'orient-only' }).waitFor()
+  await shot('start')
+  // The same change with seed 7 is compared with the repeat of the start that has seed 7.
+  await row(18).click()
+  await page.locator('.rpgain', { hasText: '比 orient-only-s7（起点 orient-only 的同种子重复）' }).waitFor()
+  // A repeat is judged as what it repeats: from the start of that one, not against it.
+  await row(17).click()
+  await page.locator('.rpgain.up', { hasText: '比起点 rep-lr1e4' }).waitFor()
+  assert.match(await row(17).innerText(), /重复/)
   await row(12).click()
-  await rp.waitFor()
-  assert.match(await rp.innerText(), /综合提升\s*比 rep-lr1e4：mRecall@50 triplet[\s\S]*项变好、\d+ 项变差[\s\S]*还不能算成立/)
+  await rp.filter({ hasText: '比起点 rep-lr1e4' }).waitFor()
+  assert.match(await rp.innerText(), /综合提升\s*比起点 rep-lr1e4：mRecall@50 triplet[\s\S]*项变好、\d+ 项变差[\s\S]*还不能算成立/)
   await shot('gains-page')
   await rp.getByRole('button', { name: '逐项对比' }).click()
   const win = page.locator('.labwin')
@@ -194,7 +209,7 @@ try {
   assert.match(await has.locator('summary').innerText(), /1 项指标/)
   await has.locator('summary').click()
   assert.match(await has.innerText(), /val\/zero-shot_recall_at_50[\s\S]*不计分[\s\S]*val\/non-zero-shot_recall_at_50/)
-  const mine = rank.locator('.rankscore li', { hasText: 'orient-only' })
+  const mine = rank.locator('.rankscore li', { has: page.locator('code', { hasText: /^orient-only$/ }) })
   assert.match(await mine.innerText(), /\+\d+ 分[\s\S]*标绿/)
   // The gate: too high, then passed only with what a class of one sample is worth.
   await rank.locator('[data-rank-gate]').selectOption('val/mRecall_at_50_tail')
