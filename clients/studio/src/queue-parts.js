@@ -6,6 +6,8 @@ export function mountQueue({ API, esc, ic, toast, natural, name, duration, now, 
 .qtag{box-sizing:border-box;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 7px;border:1px solid transparent;border-radius:6px;font-size:11.5px;line-height:18px;font-weight:500;color:color-mix(in srgb,var(--tag) 55%,var(--fg));background:color-mix(in srgb,var(--tag) 16%,transparent)}
 .qtag.card{background:none;border-color:color-mix(in srgb,var(--tag) 65%,transparent)}
 .qtag.plain{color:var(--muted);background:var(--line2);border-color:var(--line)}
+.qdevs{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:0 14px 8px;font-size:13px}.qdev small{color:var(--muted)}.qdev::before{content:"";display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:var(--ok)}.qdev.off::before{background:var(--amber)}
+.qskip{display:inline-flex;align-items:center;gap:8px;margin-left:auto;color:var(--muted)}
 .qdev{display:inline-flex;align-items:center;gap:6px}.qdev::before{margin-right:0!important}
 .quse{height:26px;max-width:120px;padding:0 4px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--fg);font-size:12px}
 .qlost{color:var(--amber)}
@@ -21,6 +23,10 @@ export function mountQueue({ API, esc, ic, toast, natural, name, duration, now, 
 .qmoves{display:flex;gap:12px;min-width:0;color:var(--muted)}.qmoves>span{display:flex;gap:5px;min-width:0;white-space:nowrap}.qmoves i{font-style:normal;overflow:hidden;text-overflow:ellipsis;max-width:180px}
 .qbar.stale{border-radius:14px}
 @container (max-width:460px){.qmoves{display:none}.qrow .qkeep:not(:has(.qhome)):has([data-rq=top]){flex-wrap:wrap;max-width:64px}}
+.qscore{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:3px;margin:0 clamp(4px,3vw,48px) 0 4px;white-space:nowrap;font-size:12px;color:var(--muted)}.qscore small{font-size:12px}.qscore b{color:inherit}.qscore small b{color:var(--fg)}
+@container (max-width:620px){.qscore small{display:none}.qscore{margin-inline:0}}
+/* 窄面板：名字独占一行，分数和进度排在下一行，谁也不挤谁。 */
+@container (max-width:760px){.qmain:has(>.qscore){flex-wrap:wrap;gap:5px 12px}.qmain:has(>.qscore)>.qt{flex:1 1 calc(100% - 34px)}.qmain>.qscore{margin:0 auto 0 34px;align-items:flex-start}.qmain:has(>.qscore)>.qw{margin-left:34px;max-width:calc(100% - 34px)}.qmain>.qscore:empty{display:none}.qmain:has(>.qscore:empty)>.qw{flex:1;align-items:flex-start;text-align:left}}
 /* 排队的一行：名字先占位置，状态和要的资源放不下就排到下一行，不压到右边的按钮。 */
 [data-live-queue] .qdrag .qw{min-width:0;max-width:50%;white-space:normal}
 @container (max-width:1000px){[data-live-queue] .qdrag .qmain{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 12px}[data-live-queue] .qdrag .qw{grid-column:2;flex-flow:row wrap;align-items:baseline;gap:0 10px;max-width:none;text-align:left}}
