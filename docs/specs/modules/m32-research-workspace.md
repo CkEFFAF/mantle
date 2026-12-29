@@ -789,7 +789,7 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
 
 停止请求只能从 requested 转为 approved 或 rejected，只有 approved 可以转为 delivered。无权访问的请求返回 404，同一租户的过期版本或非法转换返回 409。
 
-`Client.queue_signals(device_id)` 和 `python -m mantle_sdk queue signals --device …` 只读。用 `Client.queue_worker(device_id)` 或 `python -m mantle_sdk queue worker --device …` 执行。停止需有可核对的运行中队列项，跨用户、项目或运行不匹配返回 404。重新排队清除上一轮运行、设备和启动时间，上一轮的请求不再下发。只向本机本工作进程创建且仍在运行的子进程发送终止信号（POSIX SIGTERM，Windows TerminateProcess），成功发信号后才允许 worker 回执，不提供单独的回执命令。回执失败在进程内重试，不跨重启保存。
+`Client.queue_signals(device_id)` 和 `python -m mantle_sdk queue signals --device …` 只读。用 `Client.queue_worker(device_id)` 或 `python -m mantle_sdk queue worker --device …` 执行。停止需有可核对的运行中队列项，跨用户、项目或运行不匹配返回 404。重新排队清除上一轮运行、设备和启动时间，上一轮的请求不再下发。只向本机本工作进程创建且仍在运行的子进程发送终止信号（POSIX SIGTERM，Windows TerminateProcess），成功发信号后才允许 worker 回执，不提供单独的回执命令。回执失败在进程内重试，不跨重启保存。界面（2026-12-29）：队列里每个运行中的项有「停止」按钮，确认后调用 `POST /runs/{id}/stop`；停止期间这一行显示「正在停止…」（由 `GET /stops` 判断，刷新后仍在），设备失联时说明要等它恢复连接。未提交的排序草稿不受影响。
 
 ## 13. 收件箱（沿用 0041h、0071）
 

@@ -11,6 +11,7 @@ export function mountQueue({ API, esc, ic, toast, natural, name, duration, now, 
 .qdev{display:inline-flex;align-items:center;gap:6px}.qdev::before{margin-right:0!important}
 .quse{height:26px;max-width:120px;padding:0 4px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--fg);font-size:12px}
 .qlost{color:var(--amber)}
+.qact:has([data-rq-stop]){flex:none;width:auto}[data-rq-stop]:not(:disabled):hover{color:var(--rose);border-color:var(--rose)}
 .qend{margin-bottom:0}.qend .qmain{display:grid;grid-template-columns:16px minmax(0,1fr) 136px minmax(0,120px) 124px 92px;gap:0 12px;padding:6px 8px;font-size:12.5px;color:var(--muted)}.qend .qmain>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .qend b{font-weight:500;font-size:13px;color:var(--fg)}.qmark{display:flex}.qat{text-align:right;color:var(--fg)}.qat,.qtook{font-variant-numeric:tabular-nums}.qend .ok{color:var(--ok)}.qend .bad{color:var(--rose)}.qend .qact{flex:0 0 32px}
 .qmore{margin:6px 16px 4px}
@@ -59,7 +60,50 @@ export function mountQueue({ API, esc, ic, toast, natural, name, duration, now, 
     Object.assign(q, { devices, backfill: !!reply.backfill, held: !!reply.held, allowed: reply.allowed_devices || [] });
     Object.assign(q, { running, queued, recent, draft, revision: reply.revision, error: '', blocked: false, drag: null });
     void registered(q);
+    void halts(q);
   }
+
+  // Running items someone asked to stop: the device takes the request within seconds, or once it is back.
+  let again = 0;
+  const halting = (q, row) => !!row.run && !!q.halts?.has(row.run);
+  async function halts(q) {
+    clearTimeout(again);
+    if (!q.running.some(row => row.run)) return void (q.halts = new Map());
+    const request = q.request;
+    let rows;
+    try { rows = await API.get('/v1/research/stops?scope=' + encodeURIComponent(q.scope)) } catch { return }
+    if (!current(q) || request !== q.request || !Array.isArray(rows)) return;
+    const asked = new Map(rows.filter(s => s.run_id && ['approved', 'delivered'].includes(s.state)).map(s => [s.run_id, Date.parse(s.created_at) || 0]));
+    const next = new Map(q.running.filter(row => asked.has(row.run)).map(row => [row.run, asked.get(row.run)]));
+    const same = next.size === (q.halts?.size || 0) && [...next.keys()].every(id => q.halts.has(id));
+    q.halts = next;
+    if (!same && !q.drag) paint();
+    // Look again soon, so the row leaves when the process does; the minute timer covers the rest.
+    if (q.running.some(row => halting(q, row) && !lost(q, row) && Date.now() - next.get(row.run) < 3e5))
+      again = setTimeout(() => { if (current(q) && document.visibilityState === 'visible' && document.querySelector('[data-live-queue]')) void load(q.scope) }, 6000);
+  }
+  async function halt(q, id) {
+    const row = q.running.find(x => x.id === id);
+    if (!row?.run || halting(q, row)) return;
+    const more = (natural(row.epoch) ? `现在第 ${row.epoch} 轮。` : '') + '进程会直接结束，还没保存的进度会丢；已存的检查点和指标保留，停下后可以重新排队，从头再跑。' + (lost(q, row) ? '\n这台设备现在没有回应，要等它恢复连接才会停。' : '');
+    if (!await uiAsk(`停止「${name(row)}」？\n${more}`, '停止', true) || !current(q) || halting(q, row)) return;
+    // Not a change of the order: an unsent draft stays and does not block it.
+    (q.halts ||= new Map()).set(row.run, Date.now());
+    q.request++;
+    paint();
+    try {
+      await API.req('POST', '/v1/research/runs/' + encodeURIComponent(row.run) + '/stop', { scope: q.scope, queue_item_id: row.id, reason: '所有者在队列里停止' });
+      toast(lost(q, row) ? '已记下，设备恢复连接后停止' : '已通知设备停止');
+    } catch (error) {
+      q.halts.delete(row.run);
+      toast(error?.status === 404 ? '它已经不在运行了' : '没有停下，请重试');
+    }
+    if (current(q)) { paint(); await load(q.scope) }
+  }
+  document.addEventListener('click', e => {
+    const b = e.target.closest?.('[data-live-queue] [data-rq-stop]'), q = now();
+    if (b && !b.disabled && current(q)) void halt(q, b.dataset.rqStop);
+  });
 
   // Names are optional: without them a device shows the end of its id.
   async function names(q) {
@@ -149,12 +193,13 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
   // The machine's queue worker went quiet: the run may go on or may be gone, nobody knows until it is back.
   const lost = (q, row) => q.devices?.some(d => d.device_id === row.device && !d.online);
   function run(q, row, title) {
-    const gone = lost(q, row), left = !gone && natural(row.remaining) ? '预计剩余 ' + duration(row.remaining) : '';
-    const state = gone ? `<span class="qlost" title="这台机器没有回应，不确定还在不在跑；恢复连接后会更新">失联${natural(row.epoch) ? '，最后报到第 ' + row.epoch + ' 轮' : ''}</span>` : `<span>${far(row)}</span>`;
+    const gone = lost(q, row), left = !gone && !halting(q, row) && natural(row.remaining) ? '预计剩余 ' + duration(row.remaining) : '';
+    const state = gone ? `<span class="qlost" title="这台机器没有回应，不确定还在不在跑；恢复连接后会更新">失联${natural(row.epoch) ? '，最后报到第 ' + row.epoch + ' 轮' : ''}</span>` : `<span>${halting(q, row) ? '正在停止…' : far(row)}</span>`;
+    const said = halting(q, row) ? gone ? '已请求停止，等设备恢复连接' : '正在停止' : row.run && row.state === 'running' ? '停止' : '刚派发，开始后才能停';
     return `<div class="qrow" role="listitem"><button class="qmain" data-rq="open" data-variant="${esc(row.variant)}">
       <span class="qring" aria-hidden="true" style="--p:${row.total ? 100 * row.epoch / row.total : 0}"></span>
       ${title.replace(/<\/span>$/, () => course(row) + '</span>')}<span class="qscore" data-lab-score="${esc(row.variant)}"></span><span class="qw">${state}${where(q, row)}${left && `<span class="small muted">${left}</span>`}</span></button>
-      <span class="qact" title="设备暂不支持暂停并保存检查点"><button disabled class="iconbtn sm" aria-label="暂停暂不可用">${ic('pause', 14)}</button></span></div>`;
+      <span class="qact qkeep" title="${said}"><button class="btn sm2" data-rq-stop="${esc(row.id)}" aria-label="${said} ${esc(name(row))}" ${said === '停止' ? '' : 'disabled'}>停止</button></span></div>`;
   }
   function tally(q, rows, more) {
     const gone = rows.filter(row => lost(q, row)).length;

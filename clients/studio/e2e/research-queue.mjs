@@ -37,6 +37,7 @@ const bridge = `
         if (fixture.failRepos) throw {status:503, message:'private-error'};
         return fixture.repos || [];
       }
+      if (path === '/v1/research/stops?scope=' + encodeURIComponent(fixture.scope)) return fixture.stops || [];
       if (path !== '/v1/research/queue?scope=' + encodeURIComponent(fixture.scope)) throw new Error('scope');
       if (fixture.delay) return new Promise(resolve => {fixture.resolve = resolve; fixture.delay = false});
       if (fixture.fail) throw { status:fixture.fail, message:'private-error' };
@@ -49,6 +50,10 @@ const bridge = `
         fixture.data.backfill = false;
         fixture.changed = false;
         throw {status:409, code:'state_conflict'};
+      }
+      if (path.endsWith('/stop')) {
+        if (fixture.over) throw {status:404};
+        fixture.stops = [{run_id:path.split('/').at(-2),state:'approved',created_at:new Date().toISOString()}];
       }
       if (method !== 'PUT') return {};
       if (fixture.conflict) {
@@ -292,6 +297,48 @@ try {
   await page.evaluate(() => { delete document.documentElement.dataset.theme; document.querySelector('[data-live-queue]').parentElement.style.width = ''; fixture.data = fixture.snapshot(1,['a','b','c']) })
   await load()
 
+  // A running item is stopped from its row, after a question, also with an unsent order; the row says so until it is gone.
+  await page.evaluate(() => {
+    const d = fixture.data, r = d.running[0]
+    d.devices = [{device_id:'gpu-box',online:true,gpus:2,free:0},{device_id:'gpu-two',online:false,gpus:2,free:0}]
+    d.running = [{...r,run_id:'run1'}, {...r,id:'r2',run_id:'run2',device_id:'gpu-two'}, {...r,id:'r3',run_id:null,state:'dispatching'}]
+  })
+  await load()
+  const halt = panel.locator('[data-rq-stop]')
+  assert.deepEqual(await halt.evaluateAll(l => l.map(n => n.disabled)), [false,false,true])
+  await action('down').first().click()
+  await page.evaluate(() => { fixture.no = true })
+  await halt.first().click()
+  assert.match(await page.evaluate(() => fixture.asked), /停止「idea \/ active」？\n现在第 4 轮。.*检查点和指标保留/)
+  assert.deepEqual(await writes(), [])
+  await page.evaluate(() => { fixture.no = false; fixture.over = true })
+  await halt.first().click()
+  await page.waitForFunction(() => fixture.writes.length === 1)
+  await page.waitForFunction(() => !document.querySelector('[data-rq-stop]').disabled)
+  await page.evaluate(() => { fixture.over = false; fixture.writes = [] })
+  await halt.first().click()
+  await panel.getByText('正在停止…').waitFor()
+  await load()
+  assert.deepEqual(await halt.evaluateAll(l => l.map(n => n.disabled)), [true,false,true])
+  assert.deepEqual(await order(), ['b','a','c'])
+  assert.deepEqual(JSON.parse(JSON.stringify(await writes())), [{method:'POST', path:'/v1/research/runs/run1/stop',
+    body:{scope:'user:me/domain:research/project:first', queue_item_id:'active', reason:'所有者在队列里停止'}}])
+  if (process.env.SHOTS) for (const width of ['','340px']) {
+    await page.evaluate(width => { document.querySelector('[data-live-queue]').parentElement.style.width = width }, width)
+    await panel.screenshot({path:`${process.env.SHOTS}/stop${width}.png`})
+  }
+  await page.evaluate(() => { document.querySelector('[data-live-queue]').parentElement.style.width = '' })
+  await halt.nth(1).click()
+  assert.match(await page.evaluate(() => fixture.asked), /没有回应，要等它恢复连接才会停/)
+  // Without anyone pressing anything, the row leaves once the process is gone.
+  await page.evaluate(() => { fixture.stops = [{run_id:'run1',state:'delivered',created_at:new Date().toISOString()}] })
+  await load()
+  await page.evaluate(() => { fixture.data.running = fixture.data.running.slice(1) })
+  await page.waitForFunction(() => document.querySelectorAll('[data-rq-stop]').length === 2, null, {timeout:9000})
+  await action('reset').click()
+  await page.evaluate(() => { fixture.stops = []; fixture.writes = []; fixture.data = fixture.snapshot(1,['a','b','c']) })
+  await load()
+
   // Side jobs are one folded line, outside the counts and the order; a run on a silent machine is not called running.
   await page.evaluate(() => {
     const d = fixture.data, r = d.running[0], w = d.queued[0]
@@ -456,7 +503,7 @@ try {
   }
   assert.match(await running({epochs:100,epochs_usual:true,course:{way:'down',metric:'m',best_step:2,best_value:1,after_best:5}}), /第 4\/约 100 轮/)
   assert.match(await panel.locator('.qcourse').innerText(), /2 轮未提升，在变差 · 第 2 轮最佳/)
-  assert.deepEqual(await page.evaluate(() => fixture.calls.filter(p => !p.includes('/queue?'))), [])
+  assert.deepEqual(await page.evaluate(() => fixture.calls.filter(p => !p.includes('/queue?'))), ['/v1/research/stops?scope=user%3Ame%2Fdomain%3Aresearch%2Fproject%3Afirst'])
   assert.match(await running({epochs:null,course:{way:'up',metric:'m',best_step:4,best_value:1,after_best:0}}), /第 4 轮/)
   assert.equal(await panel.locator('.qcourse').count(), 0)
   assert.match(await running({epoch:null,course:null,gpu_indexes:[],resources:{gpus:0}}), /运行中/)
