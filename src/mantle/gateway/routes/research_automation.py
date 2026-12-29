@@ -56,6 +56,9 @@ class AutomationReply(BaseModel):
     look_at: list[int]
     since: datetime | None
     version: int
+    weekly_day: int | None
+    """The day the bots write the weekly report, Monday is 0. ``null``: never."""
+    weekly_at: int
     projects: list[ProjectTeam]
 
 
@@ -69,6 +72,8 @@ class AutomationBody(BaseModel):
     zone: str | None = Field(default=None, min_length=1, max_length=64)
     look_at: list[int] = Field(default_factory=list, max_length=MAX_LOOKS)
     """Epochs at which a training asks its bot whether to go on."""
+    weekly_day: int | None = Field(default=1, ge=0, le=6)
+    weekly_at: int = Field(default=1020, ge=0, le=1439)
     version: int = Field(ge=0)
 
 
@@ -108,6 +113,8 @@ async def _reply(service: Automations, ctx: TenantContext, said: Automation) -> 
         look_at=list(said.look_at),
         since=said.since,
         version=said.version,
+        weekly_day=said.weekly_day,
+        weekly_at=said.weekly_at,
         projects=projects,
     )
 
@@ -138,6 +145,8 @@ async def save_automation(
                 body.zone,
                 tuple(sorted(set(body.look_at))),
                 version=body.version,
+                weekly_day=body.weekly_day,
+                weekly_at=body.weekly_at,
             ),
             service.clock.now(),
         )

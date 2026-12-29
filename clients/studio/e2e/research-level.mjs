@@ -9,7 +9,7 @@ const page0 = `<div id="mgmt" data-s="level"><div class="mgin"><div data-level-p
 const setup = `
   const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
   const f = window.f = { writes: [], toasts: [], steps: 0,
-    said: { level:'standard', analyst_id:null, reviewer_id:null, review_at:0, zone:null, look_at:[], since:null, version:0,
+    said: { level:'standard', analyst_id:null, reviewer_id:null, review_at:0, zone:null, look_at:[], since:null, weekly_day:1, weekly_at:1020, version:0,
       projects:[{scope_id:'${hub}',analyst_id:'lab',reviewer_id:'cl',reviewed:'2026-12-26',review_outcome:'sent'}] },
     bots: [{id:'lab',name:'实验员 <b>',status:'active',version:3,projects:['${hub}'],tools:['memory.recall','research.queue.submit'],executor:{kind:'native'}},
       {id:'cl',name:'Claude',status:'active',version:1,projects:['${hub}'],tools:[],executor:{kind:'local_agent',agent:'claude'}},
@@ -54,7 +54,7 @@ try {
   assert.match(await root.innerText(), /按 Asia\/Shanghai 时间/)
   // 开高度自动化，时区一起存下。
   await root.getByRole('radio', { name: /高度自动化/ }).click(); await saved(1)
-  assert.deepEqual(await last(), ['PUT', '/v1/research/automation', { level: 'high', analyst_id: null, reviewer_id: null, review_at: 0, look_at: [], zone: 'Asia/Shanghai', version: 0 }])
+  assert.deepEqual(await last(), ['PUT', '/v1/research/automation', { level: 'high', analyst_id: null, reviewer_id: null, review_at: 0, look_at: [], weekly_day: 1, weekly_at: 1020, zone: 'Asia/Shanghai', version: 0 }])
   assert.equal(await root.getByRole('radio', { name: /高度自动化/ }).getAttribute('aria-checked'), 'true')
   // 轮次：中英文逗号都行，去重排好；写错不提交。
   await set('look_at').fill('70，40, 55 40'); await set('look_at').press('Tab'); await saved(2)

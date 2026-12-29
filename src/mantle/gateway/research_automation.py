@@ -17,6 +17,7 @@ from mantle.research.automation import Automations, Look, Unplanned, course_text
 from mantle.research.queue import Queues
 from mantle.research.rules import Rules
 from mantle.research.runs import Runs
+from mantle.research.weekly import Weeklies
 from mantle.substrate.background import PostgresBackgroundStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.conversations import PostgresConversationStore
@@ -38,17 +39,29 @@ from mantle.substrate.research_records import PostgresExpRecordStore
 from mantle.substrate.research_reports import PostgresReportWork
 from mantle.substrate.research_rules import PostgresRuleStore
 from mantle.substrate.research_runs import PostgresRunInfoStore
+from mantle.substrate.research_weekly import PostgresWeeklyStore
 from mantle.substrate.run_limits import PostgresRunLimitStore
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from .readiness import DatabaseProvider
+from .routes.research_boards import build_boards
 from .training_watch import Courses
 
 _LOG = logging.getLogger(__name__)
 _EVERY_S = 60.0
 _PLAN_AFTER = timedelta(minutes=1)
 type Adopt = Callable[[TenantContext, Candidate, datetime], Awaitable[str | None]]
+
+
+def build_weeklies(database: Database, clock: Clock, ids: IdSource) -> Weeklies:
+    return Weeklies(
+        PostgresWeeklyStore(database, PostgresEventLog(database, clock)),
+        PostgresExpRecordStore(database),
+        build_boards(database, ids, clock),
+        clock,
+        ids,
+    )
 
 
 def build_automations(database: Database, clock: Clock, ids: IdSource) -> Automations:
@@ -64,6 +77,7 @@ def build_automations(database: Database, clock: Clock, ids: IdSource) -> Automa
         ids,
         database.unit_of_work,
         PostgresWorkspaceStore(database).automation_allowed,
+        build_weeklies(database, clock, ids),
     )
 
 

@@ -410,6 +410,9 @@ def main() -> None:
     level = lean((ROOT / "src/research-level.js").read_text(encoding="utf-8"))
     (DIST / "research-level.js").write_text(level, encoding="utf-8", newline="\n")
     js = js.replace("__LEVEL_TAG__", tag(level))
+    weekly = lean((ROOT / "src/weekly-report.js").read_text(encoding="utf-8"))
+    (DIST / "weekly-report.js").write_text(weekly, encoding="utf-8", newline="\n")
+    js = js.replace("__WEEKLY_TAG__", tag(weekly))
     asking = lean((ROOT / "src/ask.js").read_text(encoding="utf-8"))
     (DIST / "ask.js").write_text(asking, encoding="utf-8", newline="\n")
     js = (

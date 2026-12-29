@@ -40,6 +40,8 @@ from .research_policy import (
     CITE,
     PLAN,
     QUEUE,
+    WEEKLY,
+    WEEKLY_WRITE,
     from_own_device,
     research_category,
     research_granted,
@@ -161,6 +163,29 @@ _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
             ready_on=_ID,
             workdir=_text(1024),
             reason=_text(300),
+        ),
+    ),
+    WEEKLY: (
+        "The weekly report being written: the experiments the server picked with their numbers, "
+        "the findings and documents of the week, the rules a text has to keep, and what is "
+        "written already. With doc, the text of one of those documents. Read it before "
+        "research.weekly.write.",
+        _object(optional=("doc",), doc=_ID),
+    ),
+    WEEKLY_WRITE: (
+        "Write one part of the weekly report. It counts at once; writing a part again replaces "
+        "it. The server fills in every number, chart and table. content by part:\n"
+        "experiments {items: 1-5 of {ref, role: lead|edge|clue, title ≤28, why ≤80, design ≤100, "
+        "result ≤120, metrics: up to 6 metric keys to draw, next ≤80}}\n"
+        "figures {items: 1-3 of {ref, caption ≤60, nodes: 3-12 of {id, label ≤16, note ≤26, "
+        "kind: input|module|new|loss|output}, edges: {from, to, label ≤12}}}\n"
+        "findings {items: 1-6 of {ref: F-01, say ≤100, so ≤70: what it means}}\n"
+        "paper {doc: id, say ≤120, items: up to 4 texts, gap ≤100}\n"
+        "summary {headline ≤60, points: 1-3 of {text ≤80, ref}, next: 1-4 of {text ≤60, "
+        "why ≤80}}, written last",
+        _object(
+            part=_enum("experiments", "figures", "findings", "paper", "summary"),
+            content=_DATA,
         ),
     ),
     CITE: (
@@ -502,7 +527,7 @@ def validate_research(call: ToolContext, name: str, args: Mapping[str, JsonValue
 
 def _tool(name: str, callback: ResearchCall) -> Tool:
     description, schema = _SCHEMAS[name]
-    if name in RESEARCH_WRITES and name != PLAN:
+    if name in RESEARCH_WRITES and name not in (PLAN, WEEKLY_WRITE):
         description += " Draft only. Nothing is executed. The user must confirm separately."
 
     async def handle(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:

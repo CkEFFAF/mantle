@@ -2188,6 +2188,27 @@
             "title": "Version",
             "type": "integer"
           },
+          "weekly_at": {
+            "default": 1020,
+            "maximum": 1439.0,
+            "minimum": 0.0,
+            "title": "Weekly At",
+            "type": "integer"
+          },
+          "weekly_day": {
+            "anyOf": [
+              {
+                "maximum": 6.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 1,
+            "title": "Weekly Day"
+          },
           "zone": {
             "anyOf": [
               {
@@ -2429,6 +2450,21 @@
             "title": "Version",
             "type": "integer"
           },
+          "weekly_at": {
+            "title": "Weekly At",
+            "type": "integer"
+          },
+          "weekly_day": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weekly Day"
+          },
           "zone": {
             "anyOf": [
               {
@@ -2450,6 +2486,8 @@
           "look_at",
           "since",
           "version",
+          "weekly_day",
+          "weekly_at",
           "projects"
         ],
         "title": "AutomationReply",
@@ -17796,6 +17834,42 @@
         ],
         "type": "string"
       },
+      "IssueEntry": {
+        "properties": {
+          "headline": {
+            "default": "",
+            "title": "Headline",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "period_end": {
+            "format": "date-time",
+            "title": "Period End",
+            "type": "string"
+          },
+          "period_start": {
+            "format": "date-time",
+            "title": "Period Start",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "period_start",
+          "period_end",
+          "state"
+        ],
+        "title": "IssueEntry",
+        "type": "object"
+      },
       "IssueInvite": {
         "additionalProperties": false,
         "properties": {
@@ -32463,6 +32537,22 @@
         "title": "StartEvaluation",
         "type": "object"
       },
+      "StartWeekly": {
+        "additionalProperties": false,
+        "properties": {
+          "scope": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope"
+        ],
+        "title": "StartWeekly",
+        "type": "object"
+      },
       "StartWorkflow": {
         "additionalProperties": false,
         "properties": {
@@ -35329,7 +35419,7 @@
                 "items": {
                   "type": "string"
                 },
-                "maxItems": 26,
+                "maxItems": 28,
                 "type": "array"
               },
               {
@@ -106282,6 +106372,236 @@
           "research"
         ],
         "x-mantle-idempotent": false
+      }
+    },
+    "/v1/research/weekly": {
+      "get": {
+        "description": "Newest first.",
+        "operationId": "list_issues_v1_research_weekly_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "scope",
+            "required": true,
+            "schema": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "title": "Scope",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/IssueEntry"
+                  },
+                  "title": "Response List Issues V1 Research Weekly Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "List Issues",
+        "tags": [
+          "research"
+        ]
+      }
+    },
+    "/v1/research/weekly/write": {
+      "post": {
+        "description": "Have the bots write the week so far. ``started`` is false when no bot can: the report then\nholds what the server put together.",
+        "operationId": "write_issue_v1_research_weekly_write_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartWeekly"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Write Issue V1 Research Weekly Write Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Write Issue",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/research/weekly/{issue_id}": {
+      "get": {
+        "description": "One issue with its numbers, texts, figures and table, and the whole as Markdown.",
+        "operationId": "read_issue_v1_research_weekly__issue_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "issue_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Issue Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Read Issue V1 Research Weekly  Issue Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Read Issue",
+        "tags": [
+          "research"
+        ]
       }
     },
     "/v1/research/{kind}/{subject_id}/attachments": {

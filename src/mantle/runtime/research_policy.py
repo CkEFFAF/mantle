@@ -17,6 +17,8 @@ CITE = "research.cite"
 """Reads the source and keeps the checked quote. Nothing the owner sees changes (0019 §4)."""
 QUEUE = "research.queue"
 PLAN = "research.queue.plan"
+WEEKLY = "research.weekly"
+WEEKLY_WRITE = "research.weekly.write"
 RESEARCH_READS = frozenset(
     {
         "research.ideas",
@@ -27,14 +29,17 @@ RESEARCH_READS = frozenset(
         "research.codebase",
         "research.read",
         QUEUE,
+        WEEKLY,
     }
 )
-DIRECT = frozenset({REMIND, PLAN})
+DIRECT = frozenset({REMIND, PLAN, WEEKLY_WRITE})
 """Writes that take effect at once instead of waiting as a suggestion."""
 RESEARCH_WRITES: Mapping[str, ResearchAction] = MappingProxyType(
     {
         REMIND: ResearchAction.ARCHIVE_WRITE,
         PLAN: ResearchAction.ARCHIVE_WRITE,
+        # Texts of a report the owner reads, nothing of the archive.
+        WEEKLY_WRITE: ResearchAction.ARCHIVE_WRITE,
         "research.idea.create": ResearchAction.ARCHIVE_WRITE,
         "research.idea.update": ResearchAction.ARCHIVE_WRITE,
         "research.variant.derive": ResearchAction.ARCHIVE_WRITE,
@@ -124,7 +129,7 @@ def research_granted(bot: Bot, project: str, name: str) -> bool:
     # Explicit grants for the queue, runs, test evaluations and legacy projects. Dedicated
     # research projects automatically get the inspection tools (0011 §2), bot.remind, what the
     # owner reviews before it is kept (0023 §4) and the quotes that go into it.
-    if name in RESEARCH_READS or name in REVIEWED or name in (REMIND, PLAN, CITE):
+    if name in RESEARCH_READS or name in REVIEWED or name in (REMIND, PLAN, CITE, WEEKLY_WRITE):
         # How a waiting run uses a machine is the bots' to decide (m32 Q-02).
         # Self-reminders drive the bot-led loop (m32 §0.4), so they come with the project.
         return "/domain:research/" in project or name in bot.tools

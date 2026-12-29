@@ -44,7 +44,9 @@ export function mountLevel({ API, esc, toast, stepUp }) {
       ${group('实验跑完', row('谁来分析', '只用于没有 Bot 盯着的实验；Bot 自己起的由它自己分析。', pick('analyst_id', said.analyst_id, analysts.length === 1 && analysts[0], '谁来分析')))}
       ${group('每晚复核' + (high ? '' : ' · 高度自动化时才做'), row('时间', `复核刚过去的一天，按 ${esc(said.zone || here() || 'UTC')} 时间。`, `<input class="field" type="time" data-level-set="review_at" aria-label="每晚复核时间" value="${clock(said.review_at)}" ${busy ? 'disabled' : ''}>`)
         + row('谁来复核', '核对当天的实验，以及其他 Bot 自动写入的记录和文档，错的改对，缺的补全。', pick('reviewer_id', said.reviewer_id, said.projects.map(p => p.reviewer_id).find(Boolean), '谁来复核'))
-        + said.projects.map(p => row(esc(scopeName(p.scope_id)), `分析：${p.analyst_id ? esc(nameOf(p.analyst_id)) : '<b class="dwarn">项目里没有可用的 Bot</b>'} · 复核：${p.reviewer_id ? esc(nameOf(p.reviewer_id)) : '<b class="dwarn">项目里没有 Claude Bot，选一个才会复核</b>'}`, `<span class="small muted">${last(p)}</span>`)).join(''))}`;
+        + said.projects.map(p => row(esc(scopeName(p.scope_id)), `分析：${p.analyst_id ? esc(nameOf(p.analyst_id)) : '<b class="dwarn">项目里没有可用的 Bot</b>'} · 复核：${p.reviewer_id ? esc(nameOf(p.reviewer_id)) : '<b class="dwarn">项目里没有 Claude Bot，选一个才会复核</b>'}`, `<span class="small muted">${last(p)}</span>`)).join(''))}
+      ${group('周报' + (high ? '' : ' · 高度自动化时才按时写'), row('哪天写', '几个 Bot 分工：挑重点实验、画框架图、整理发现和论文进展，再由复核的 Bot 核对。写在科研的「周报」面板。', `<select class="field" data-level-set="weekly_day" aria-label="哪天写周报" ${busy ? 'disabled' : ''}><option value="">不自动写</option>${[...'一二三四五六日'].map((d, i) => `<option value="${i}" ${said.weekly_day === i ? 'selected' : ''}>每周${d}</option>`).join('')}</select>`)
+        + (said.weekly_day == null ? '' : row('几点', `汇总前七天，按 ${esc(said.zone || here() || 'UTC')} 时间。`, `<input class="field" type="time" data-level-set="weekly_at" aria-label="周报时间" value="${clock(said.weekly_at)}" ${busy ? 'disabled' : ''}>`)))}`;
     if (at) root.querySelector(`[data-level-set="${at}"]${at === 'level' ? '[aria-checked=true]' : levelBot ? '[data-level-bot="' + CSS.escape(levelBot) + '"]' : ''}`)?.focus({ preventScroll: true });
   }
   async function load() {
@@ -65,10 +67,10 @@ export function mountLevel({ API, esc, toast, stepUp }) {
   }
   async function save(change, done) {
     if (busy || !said) return;
-    const { level, analyst_id, reviewer_id, review_at, look_at, version } = said;
+    const { level, analyst_id, reviewer_id, review_at, look_at, weekly_day, weekly_at, version } = said;
     busy = true; paint();
     try {
-      const body = { level, analyst_id, reviewer_id, review_at, look_at, zone: said.zone || here(), version, ...change };
+      const body = { level, analyst_id, reviewer_id, review_at, look_at, weekly_day, weekly_at, zone: said.zone || here(), version, ...change };
       const saved = await guarded(() => API.req('PUT', '/v1/research/automation', body));
       if (saved) { said = saved; toast(done) }
     } catch (e) {
@@ -103,6 +105,11 @@ export function mountLevel({ API, esc, toast, stepUp }) {
       const parts = el.value.split(/[,，、\s]+/).filter(Boolean), list = [...new Set(parts.map(Number))].sort((a, b) => a - b);
       if (list.length > 12 || list.some(n => !Number.isInteger(n) || n < 1 || n > 1e6)) { toast('写轮次的数字，用逗号隔开，最多 12 个'); return paint() }
       return void save({ look_at: list }, list.length ? `到第 ${list.join('、')} 轮会叫 Bot 看一眼` : '不再按轮次叫 Bot');
+    }
+    if (key === 'weekly_day') return void save({ weekly_day: el.value === '' ? null : +el.value }, el.value === '' ? '不再自动写周报' : '每' + el.selectedOptions[0].text.slice(1) + '写周报');
+    if (key === 'weekly_at') {
+      const m = /^(\d\d):(\d\d)/.exec(el.value);
+      return m ? void save({ weekly_at: +m[1] * 60 + +m[2] }, `${m[1]}:${m[2]} 开始写周报`) : paint();
     }
     if (key === 'review_at') {
       const m = /^(\d\d):(\d\d)/.exec(el.value);

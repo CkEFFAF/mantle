@@ -107,6 +107,7 @@ from mantle.substrate.research_reports import PostgresReportStore
 from mantle.substrate.research_results import PostgresResultStore
 from mantle.substrate.research_rules import PostgresRuleStore
 from mantle.substrate.research_runs import PostgresRunInfoStore
+from mantle.substrate.research_weekly import PostgresWeeklyStore
 from mantle.substrate.reviews import PostgresReviewStore
 from mantle.substrate.rooms import PostgresRoomStore
 from mantle.substrate.routing import PostgresRoutingStore
@@ -690,6 +691,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresAutoStore,
             PostgresBoardStore,
             PostgresReportStore,
+            PostgresWeeklyStore,
             PostgresCandidateStore,
             PostgresReminderStore,
             PostgresSkillStore,
@@ -1177,6 +1179,10 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         }
         | {  # test_research_candidates_store.py
             f"PostgresCandidateStore.{op}" for op in ("propose", "candidates", "get", "decide")
+        }
+        | {  # test_research_weekly_store.py
+            f"PostgresWeeklyStore.{op}"
+            for op in ("timezone", "issues", "get", "save", "write", "material", "values")
         }
         | {  # test_research_reports_store.py
             f"PostgresReportStore.{op}"

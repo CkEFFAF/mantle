@@ -11,6 +11,7 @@ const scopes=[hub,other].map((scope,i)=>({id:scope,kind:'project',parent_id:pare
   owner_id:user,owner_kind:'user',title:i?'代数研究':'光谱分析'}))
 const assets=new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css']])
 assets.set('/studio/queue-parts.js', 'queue-parts.js')
+for (const name of ['weekly-report.js', 'draft-view.js', 'chat-markdown.js', 'library-view.css']) assets.set('/studio/' + name, name)
 const fixtures={
   '/v1/auth/session':{user_id:user,csrf_token:'fixture'},
   '/v1/me':{username:'fixture'},
@@ -67,8 +68,10 @@ try {
     if (path==='/v1/research/queue') return reply({scope_id:scope,revision,running:[],recent:[],
       queued:scope===hub?[3,4].map((n,rank)=>({id:id(n+2),scope_id:scope,rank,variant_id:id(n),
         state:'queued',resources:{gpus:1}})):[]})
-    if (path==='/v1/research/reports') return reply(scope===hub?[{id:id(20),scope_id:scope,
-      period_start:'2026-12-14T08:00:00Z',period_end:'2026-12-21T08:00:00Z',template_version:1,body:report}]:[])
+    const issue={id:id(20),scope_id:hub,period_start:'2026-12-14T08:00:00Z',period_end:'2026-12-21T08:00:00Z',state:'done'}
+    if (path==='/v1/research/weekly') return reply(scope===hub?[issue]:[])
+    if (path==='/v1/research/weekly/'+issue.id) return reply({...issue,markdown:report,stats:{},metrics:[],baselines:[],picks:{},left:[],table:null,
+      parts:{summary:{headline:report,points:[],next:[]},experiments:{items:[]},findings:{items:[]}}})
     if (path==='/v1/documents') return reply({items:scope===other?[]:[doc],next_cursor:null})
     if (path==='/v1/documents/'+doc.id) return reply(doc)
     if (path==='/v1/library/'+doc.id+'/content')
@@ -148,11 +151,11 @@ try {
   await page.evaluate(()=>document.body.appendChild(document.createElement('dialog')).showModal())
   await send(event('1.5','research.report.ready'))
   await tick()
-  assert.equal(count('reports'),1)
+  assert.equal(count('weekly'),1)
   await page.evaluate(()=>document.querySelector('dialog[open]').remove())
   await tick(900)
   await reports.getByText(report,{exact:true}).waitFor()
-  assert.equal(count('reports'),2)
+  assert.equal(count('weekly'),2)
 
   await tab('draft')
   const draft=page.locator('[data-live-draft]')
@@ -170,13 +173,13 @@ try {
   await send(subscribed('9007199254740994.1'))
   await tick()
   await draft.getByText('T-1 · 快照已过期').waitFor()
-  const before=count('reports')
+  const before=count('weekly')
   report='断线后的报告'
   await send(event('9007199254740993.2','research.report.ready'))
   await tick()
   await tab('report')
   await reports.getByText(report,{exact:true}).waitFor()
-  assert.ok(count('reports')>before)
+  assert.ok(count('weekly')>before)
   await send({op:'resync',ch:channel})
   assert.deepEqual((await sockets())[1].sent.at(-1),subscribe(channel))
   await send(subscribed('9007199254740994.2'),event('9007199254740994.3'))

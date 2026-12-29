@@ -26,13 +26,14 @@ from .research_automation_protocol import (
 )
 from .research_protocol import SIDE_TAG
 
-_COLUMNS = "level,analyst_id,reviewer_id,review_at,zone,look_at,since,version"
+_COLUMNS = "level,analyst_id,reviewer_id,review_at,zone,look_at,since,version,weekly_day,weekly_at"
 _GET = "SELECT " + _COLUMNS + " FROM public.research_automation WHERE owner_id=$1"
 _ADD = (
     """
     INSERT INTO public.research_automation
-        (owner_kind,owner_id,level,analyst_id,reviewer_id,review_at,zone,look_at,since,updated_at)
-    VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$8)
+        (owner_kind,owner_id,level,analyst_id,reviewer_id,review_at,zone,look_at,since,updated_at,
+         weekly_day,weekly_at)
+    VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$8,$9,$10)
     ON CONFLICT (owner_id,owner_kind) DO NOTHING RETURNING """
     + _COLUMNS
 )
@@ -40,8 +41,8 @@ _SET = (
     """
     UPDATE public.research_automation SET analyst_id=$3,reviewer_id=$4,review_at=$5,
         zone=$6,look_at=$7,since=CASE WHEN level=$2 THEN since ELSE $8 END,level=$2,updated_at=$8,
-        version=version+1
-    WHERE owner_id=$1 AND version=$9 RETURNING """
+        version=version+1,weekly_day=$9,weekly_at=$10
+    WHERE owner_id=$1 AND version=$11 RETURNING """
     + _COLUMNS
 )
 _ENDED = """
@@ -122,6 +123,8 @@ class PostgresAutomationStore:
             said.zone,
             list(said.look_at),
             now,
+            said.weekly_day,
+            said.weekly_at,
         )
         try:
             async with self._db.tenant_transaction(ctx) as conn:

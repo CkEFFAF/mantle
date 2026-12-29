@@ -709,6 +709,9 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     from .research_reports import router as reports_router
 
     include(reports_router)
+    from .research_weekly import router as weekly_router
+
+    include(weekly_router)
     from .research_audit import router as audit_router
 
     include(audit_router)

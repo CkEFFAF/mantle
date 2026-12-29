@@ -84,7 +84,12 @@ async def test_the_level_is_the_owners_own(store: AutomationStore) -> None:
         await store.save(THEM, Automation("high", BOT), LATER)
     with pytest.raises(InvalidAutomation):
         await store.save(ME, replace(first, look_at=(3, 3)), LATER)
-    second = await store.save(ME, replace(first, look_at=()), LATER)
+    assert (first.weekly_day, first.weekly_at) == (1, 1020)  # Tuesday 17:00.
+    for wrong in ({"weekly_day": 7}, {"weekly_at": 1440}):
+        with pytest.raises(InvalidAutomation):
+            await store.save(ME, replace(first, **wrong), LATER)  # type: ignore[arg-type]
+    second = await store.save(ME, replace(first, look_at=(), weekly_day=None, weekly_at=30), LATER)
+    assert await store.get(ME) == second and (second.weekly_day, second.weekly_at) == (None, 30)
     assert second.since == NOW and second.version == 2 and second.look_at == ()
     assert (await store.save(ME, replace(second, level="standard"), LATER)).since == LATER
 
@@ -94,6 +99,7 @@ async def test_work_is_claimed_once(store: AutomationStore) -> None:
     assert sorted(map(len, await asyncio.gather(*claims))) == [0, 0, 0, 2]
     assert await store.claim(ME, SCOPE, "analysis", ["b", "c"], "sent", TASK, NOW) == ["c"]
     assert await store.claim(ME, SCOPE, "review", ["a"], "empty", None, LATER) == ["a"]
+    assert await store.claim(THEM, SCOPE, "weekly", [], "empty", None, NOW) == []
     rows = await store.recent(ME, since=NOW)
     assert [(r.kind, r.key) for r in rows] == [
         ("review", "a"), ("analysis", "a"), ("analysis", "b"), ("analysis", "c"),

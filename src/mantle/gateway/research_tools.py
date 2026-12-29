@@ -1,5 +1,6 @@
 """Wire scoped runtime tools to the archive and the candidate inbox, never the executor."""
 
+import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable
@@ -11,6 +12,7 @@ from pydantic import ValidationError
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.redaction import redact_text
 from mantle.core.tenancy import TenantContext
+from mantle.files.documents import document_text
 from mantle.research.board_query import Query
 from mantle.research.boards import Definition, Spec
 from mantle.research.citations import Citations, NoSource, NotQuoted
@@ -29,6 +31,8 @@ from mantle.runtime.research_policy import (
     QUEUE,
     RESEARCH_WRITES,
     REVIEWED,
+    WEEKLY,
+    WEEKLY_WRITE,
     offered_research_tools,
 )
 from mantle.runtime.research_tools import build_research_tools
@@ -38,6 +42,8 @@ from mantle.substrate.database import Database, DatabaseUnitOfWork
 from mantle.substrate.device_access_protocol import InvalidPath, normal_path
 from mantle.substrate.duties_protocol import DutyNotFound
 from mantle.substrate.events_protocol import EventLog
+from mantle.substrate.library import PostgresLibraryStore
+from mantle.substrate.library_protocol import LibraryError
 from mantle.substrate.papers_protocol import arxiv_id
 from mantle.substrate.reminders import PostgresReminderStore
 from mantle.substrate.reminders_protocol import REMIND
@@ -68,10 +74,11 @@ from mantle.substrate.research_proposals import validate_proposal
 from mantle.substrate.research_protocol import STILL_RUNNING, InvalidResearch, ResearchNotFound
 from mantle.substrate.research_queue_protocol import InvalidQueue, QueueChanged, QueueNotFound
 from mantle.substrate.research_records import PostgresExpRecordStore
+from mantle.substrate.research_weekly_protocol import InvalidWeekly, WeeklyNotFound
 from mantle.substrate.tasks_protocol import TaskStore
 
-from .research_automation import Adopt
-from .research_reading import ResearchReading
+from .research_automation import Adopt, build_weeklies
+from .research_reading import MAX_READ, ResearchReading
 from .routes.research_boards import build_boards
 
 _LOG = logging.getLogger("mantle.research.sync")
@@ -163,6 +170,8 @@ def project_tools(
     automation = PostgresAutomationStore(database)
     lookup = PostgresResearchLookup(database)
     candidates = PostgresCandidateStore(database, events)
+    weeklies = build_weeklies(database, clock, ids)
+    library = PostgresLibraryStore(database, clock)
     reminders = Reminders(PostgresReminderStore(database, events), clock, ids)
 
     archive = PostgresResearchStore(database)
@@ -277,6 +286,32 @@ def project_tools(
         now = why.get(item.id, "")
         return f"Planned: {said(item.resources)}. By itself it would be: {now}."
 
+    async def weekly(call: ToolContext, scope: str, name: str, args: JsonObject) -> str:
+        ctx = call.tenant
+        try:
+            if name == WEEKLY_WRITE:
+                part, content = str(args["part"]), args["content"]
+                assert isinstance(content, dict)
+                await weeklies.write(ctx, scope, part, content, call.bot.id)
+                return f"Written: {part}. The owner sees it in the report now."
+            issue = await weeklies.current(ctx, scope)
+            if "doc" not in args:
+                return weeklies.brief(issue)
+            key = str(args["doc"])
+            documents = issue.data["documents"]
+            assert isinstance(documents, list)
+            if not any(isinstance(d, dict) and d["id"] == key for d in documents):
+                raise ToolError("Take doc from the documents research.weekly lists.")
+            async with library.transaction(ctx) as unit:
+                row = await unit.document(UUID(key))
+            return redact_text(await asyncio.to_thread(document_text, row))[:MAX_READ]
+        except WeeklyNotFound:
+            raise ToolError("No weekly report has been started in this project.") from None
+        except LibraryError:
+            raise ToolError("That document cannot be read any more.") from None
+        except InvalidWeekly as error:
+            raise ToolError(f"没有写入：{error}。") from None
+
     async def check_live(call: ToolContext, scope: str, unit: DatabaseUnitOfWork) -> None:
         ctx = call.tenant
         bot = await bots.get(ctx, call.bot.id, work=unit)
@@ -336,6 +371,10 @@ def project_tools(
                     return await queue(ctx, scope)
                 with research_actor(clock, "bot", call.bot.id):
                     return await plan(ctx, scope, args)
+            if name in (WEEKLY, WEEKLY_WRITE):
+                async with database.unit_of_work(ctx, call.work) as unit:
+                    await check_live(call, scope, unit)
+                return await weekly(call, scope, name, args)
             await settle(ctx)
             if name == "research.board.design":
                 await draw(ctx, scope, args)

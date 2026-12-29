@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 from uuid import UUID
 
 from mantle.core.fakes import FakeClock
-from mantle.gateway.report_jobs import ReportWake, check_embeds, schedule, sweep
+from mantle.gateway.report_jobs import ReportWake, check_embeds, sweep
 from mantle.gateway.routes import research_boards, research_reports
 from mantle.research.reports import Reports
 from mantle.substrate.protocol import Owner
@@ -73,21 +73,21 @@ async def test_only_authorized_full_draft_updates_refs_and_stale_is_sent_once(ap
     assert denial.status_code == 404 and "secret prose" not in denial.text
 
 
-async def test_periodic_sweep_uses_local_monday_0800_and_recovers_once(api):
-    service, _, _ = await service_for(api)
+async def test_periodic_sweep_checks_drafts_and_writes_no_report(api):
+    """The bots write the weekly report now (0027); nobody asked for the old list of events."""
+    service, store, spec = await service_for(api)
+    snap = await service.boards.freeze(ME, SCOPE, "table", spec)
+    doc = api.lab.next_id()
+    service.store.documents.add((ME.user_id, SCOPE, doc))
+    service.store.targets[ME.user_id, SCOPE, "table", snap.code] = DraftRef("snapshot", snap.id)
+    await service.check(ME, SCOPE, "{{table:" + snap.code + "}}", doc)
+    store.metrics[ME.user_id, SCOPE, RUN]["acc"][3] = 0.9
     service.clock = FakeClock(datetime(2026, 1, 5, 0, 14, tzinfo=UTC))
     work = SimpleNamespace(projects=AsyncMock(return_value=[(ME.user_id, SCOPE, "Asia/Shanghai")]))
     assert await sweep(service, work) == service.clock.now() + timedelta(hours=1)
     await sweep(service, work)
-    assert len(service.store.notices) == 1
-    assert schedule(datetime(2026, 1, 5, 2, 14, tzinfo=UTC), "Asia/Kathmandu") == (
-        False,
-        datetime(2026, 1, 5, 2, 15, tzinfo=UTC),
-    )
-    assert schedule(datetime(2026, 3, 2, 13, tzinfo=UTC), "America/New_York") == (
-        True,
-        datetime(2026, 3, 9, 12, tzinfo=UTC),
-    )
+    assert service.store.notices == [("research.snapshot.stale", snap.id)]
+    assert await service.reports(ME, SCOPE) == []
 
 
 def test_research_wake_coalesces_only_owned_scopes():

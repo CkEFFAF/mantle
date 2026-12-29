@@ -4,10 +4,9 @@ import asyncio
 import logging
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Protocol
 from uuid import UUID
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import FastAPI
 
@@ -70,36 +69,18 @@ async def check_embeds(service: Reports, ctx: TenantContext, scope: str) -> None
                 await service.store.mark_stale(ctx, scope, key, service.clock.now())
 
 
-def schedule(now: datetime, zone: str) -> tuple[bool, datetime]:
-    """Local Monday 08:00. Recover the last complete week on restart."""
-    local = now.astimezone(ZoneInfo(zone))
-    monday = local.replace(hour=8, minute=0, second=0, microsecond=0) - timedelta(
-        days=local.weekday()
-    )
-    due = local >= monday
-    return due, (monday + timedelta(weeks=int(due))).astimezone(UTC)
-
-
 async def sweep(service: Reports, work: Projects) -> datetime:
-    now = service.clock.now()
-    next_scan = now + timedelta(hours=1)
     cursor: Project | None = None
     while rows := await work.projects(cursor, 100):
-        for owner, scope, zone in rows:
-            ctx = background_principal(owner).tenant()
+        for owner, scope, _ in rows:
             try:
-                await check_embeds(service, ctx, scope)
-                due, upcoming = schedule(now, zone)
-                next_scan = min(next_scan, upcoming)
-                if due:
-                    with research_actor(service.clock, "system"):
-                        await service.generate(ctx, scope, "last", zone, automatic=True)
-            except (LookupError, ValueError, ZoneInfoNotFoundError):
+                await check_embeds(service, background_principal(owner).tenant(), scope)
+            except (LookupError, ValueError):
                 _LOGGER.warning("Research report input unavailable")
         cursor = rows[-1][:2]
         if len(rows) < 100:
             break
-    return next_scan
+    return service.clock.now() + timedelta(hours=1)
 
 
 async def follow_reports(app: FastAPI) -> None:

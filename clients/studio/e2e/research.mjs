@@ -52,9 +52,10 @@ const run = {
   snapshot:{seed:37,host:'SSG3090',gpus:[1],gpu_name:'RTX 3090',git:{commit:source.commit,branch:'feature/light',dirty:true},checkpoints:[{path:'private-checkpoint'}]}, end_reason:'finished',
   end_note:'private-end', outcome:null, outcome_note:'', stop_rule_id:null, updated_at:now,
 }
-const markdown = '# 光谱分析周报\n\n## 本周结果\n- 对照完成\n- &lt;img src=x&gt;\n'
-const report = { id:id(6), scope_id:hub, period_start:now, period_end:'2026-12-21T08:00:00Z',
-  template_version:2, body:markdown, sources:[id(5)], created_at:now }
+const markdown = '# 周报 12-14 至 12-21\n\n**光谱分析有进展 <img src=x>**\n'
+const report = { id:id(6), scope_id:hub, period_start:now, period_end:'2026-12-21T08:00:00Z', state:'done', task_id:null, markdown,
+  stats:{runs:1,experiments:1,left:0,findings:0,running:0,queued:2}, metrics:[], baselines:[], picks:{}, left:[], documents:[], table:null,
+  parts:{summary:{headline:'光谱分析有进展 <img src=x>',points:[{text:'对照完成'}],next:[{text:'重复一次',why:''}]},experiments:{items:[]},findings:{items:[]}} }
 let committed = [id(7),id(8)], revision = 23
 function queue(scope) {
   return {scope_id:scope, revision:scope === hub ? revision : 0, backfill:false, allowed_devices:[],
@@ -86,7 +87,7 @@ let holdRepos = false, holdCard = false, holdExcerpt = false, holdDiscuss = fals
 let holdArchive = false
 const origin = 'https://mantle.invalid'
 const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css'],
-  ['/studio/queue-parts.js','queue-parts.js'],['/studio/draft-view.js','draft-view.js'],['/studio/chat-markdown.js','chat-markdown.js'],['/studio/library-view.css','library-view.css'],
+  ['/studio/queue-parts.js','queue-parts.js'],['/studio/weekly-report.js','weekly-report.js'],['/studio/draft-view.js','draft-view.js'],['/studio/chat-markdown.js','chat-markdown.js'],['/studio/library-view.css','library-view.css'],
   ['/studio/board-view.js','board-view.js'],['/studio/board.css','board.css'],['/studio/desk-windows.js','desk-windows.js'],['/studio/research-record.js','research-record.js']])
 const browser = await chromium.launch({executablePath:process.env.CHROME,headless:true})
 try {
@@ -142,6 +143,7 @@ try {
       revision++
       return reply(queue(hub))
     }
+    if (method === 'GET' && path === '/v1/research/weekly/' + report.id) return reply(report)
     if (method === 'GET' && [hub,other].includes(scope)) {
       if (path === '/v1/research/repos' && holdRepos && scope === hub) await repoReply.promise
       if (path === '/v1/research/repos') return reply(scope===hub ? [
@@ -153,8 +155,7 @@ try {
         return reply(scope === hub ? [url.searchParams.get('archived') ? ops : listedOps,idea] : [])
       }
       if (path === '/v1/research/queue') return reply(queue(scope))
-      if (path === '/v1/research/reports' && url.searchParams.get('period') === 'this')
-        return reply(scope === hub ? [report] : [])
+      if (path === '/v1/research/weekly') return reply(scope === hub ? [report] : [])
     }
     if (method === 'GET' && path === cardPath) {
       if (holdCard) await cardReply.promise
@@ -338,7 +339,7 @@ try {
   await queuePanel.locator('.qbar').waitFor({state:'hidden'})
   assert.deepEqual(await order(),committed)
   await tab('report').click()
-  await reportPanel.getByText('光谱分析周报',{exact:true}).waitFor()
+  await reportPanel.getByRole('heading',{name:/光谱分析有进展/}).waitFor()
   assert.equal(await reportPanel.locator('img').count(),0)
   await reportPanel.locator('[data-report-copy]').click()
   assert.deepEqual(await page.evaluate(() => window.copied),[markdown])
@@ -351,7 +352,7 @@ try {
   }
   await selector.selectOption(other)
   await checkEmpty()
-  await reportPanel.getByText('本周尚未生成周报。').waitFor()
+  await reportPanel.getByText('还没有周报。').waitFor()
   assert.equal(await reportPanel.locator('[data-report-copy]').isDisabled(),true)
   await tab('queue').click()
   await queuePanel.getByText('暂无记录').waitFor()

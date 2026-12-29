@@ -18,7 +18,7 @@ from mantle.core.tenancy import TenantContext
 from .protocol import UnitOfWork
 
 type Level = Literal["standard", "high"]
-type WorkKind = Literal["analysis", "review", "look"]
+type WorkKind = Literal["analysis", "review", "look", "weekly"]
 type WorkOutcome = Literal["sent", "empty", "limited"]
 AUTOMATION_SOURCE = "research.automation"
 """``created_by`` source of the tasks this level starts."""
@@ -65,6 +65,10 @@ class Automation:
     level. A script or an experiment that names its own epochs comes first."""
     since: datetime | None = None
     """When the level was last changed. What ended before is left alone."""
+    weekly_day: int | None = 1
+    """The day several bots write the weekly report (0027), Monday is 0. ``None``: never."""
+    weekly_at: int = 1020
+    """Minutes after midnight in ``zone``."""
     version: int = 0
 
     @property
@@ -131,6 +135,12 @@ def check_automation(said: Automation) -> None:
         raise InvalidAutomation("level")
     if type(said.review_at) is not int or not 0 <= said.review_at < 1440:
         raise InvalidAutomation("review_at")
+    if type(said.weekly_at) is not int or not 0 <= said.weekly_at < 1440:
+        raise InvalidAutomation("weekly_at")
+    if said.weekly_day is not None and (
+        type(said.weekly_day) is not int or not 0 <= said.weekly_day < 7
+    ):
+        raise InvalidAutomation("weekly_day")
     if said.zone is not None:
         try:
             ZoneInfo(said.zone)

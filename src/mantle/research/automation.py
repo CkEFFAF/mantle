@@ -2,9 +2,9 @@
 waits for, and another checks the day at night. Both are ordinary tasks in a chat of the project.
 """
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -32,10 +32,12 @@ from mantle.substrate.research_automation_protocol import (
     WorkOutcome,
 )
 from mantle.substrate.research_protocol import ANALYSIS_RULE, EVIDENCE_FIRST
+from mantle.substrate.research_weekly_protocol import Issue
 from mantle.substrate.run_limits_protocol import RunLimitStore
-from mantle.substrate.tasks_protocol import TaskDraft, TaskStore
+from mantle.substrate.tasks_protocol import TEAM, TaskDraft, TaskStore
 
 from .planning import HOW, REPLAN
+from .weekly import Weeklies, due
 
 NATIVE: JsonObject = {"kind": "native"}
 SETTLES = timedelta(minutes=2)
@@ -221,6 +223,77 @@ def look_text(looks: list[Look], *, high: bool) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class Writers:
+    """Who writes which part of the weekly report. The one that leads does what is left over."""
+
+    lead: Bot
+    experiments: Bot
+    figures: Bot
+    findings: Bot
+    checker: Bot | None
+
+    @property
+    def all(self) -> list[Bot]:
+        found = [self.lead, self.experiments, self.figures, self.findings]
+        found += [self.checker] if self.checker else []
+        return list({bot.id: bot for bot in found}.values())
+
+
+def writers(members: list[Bot], reviewer: Bot | None) -> Writers | None:
+    """By what each bot is for, not by its name. The reviewer only checks, so that nobody marks
+    their own work, unless there is nobody else."""
+
+    def of(role: str) -> Bot | None:
+        fit = [b for b in workers if b.role.split("@")[0] == role]
+        return next(iter(sorted(fit, key=lambda b: b.runtime != NATIVE)), None)
+
+    workers = [b for b in members if reviewer is None or b.id != reviewer.id] or members
+    lead = of("research") or of("lab") or next(iter(workers), None)
+    if lead is None:
+        return None
+    checker = reviewer if reviewer is not None and reviewer.id != lead.id else None
+    return Writers(lead, of("lab") or lead, of("coding") or lead, of("library") or lead, checker)
+
+
+def weekly_text(issue: Issue, who: Writers, zone: str) -> str:
+    where = ZoneInfo(zone)
+    start, end = issue.period_start.astimezone(where), issue.period_end.astimezone(where)
+    parts = [
+        (who.experiments, "experiments",
+         "挑 3 到 5 个最值得看的实验，每个写清为什么做、怎么设计、结果说明什么；没涨分的只留指出了方向的。"
+         "先用 research.read 读实验记录和分析"),
+        (who.figures, "figures",
+         "给候选里排最前、方法上有新东西的 1 到 3 个实验各画一张框架图，标出新加的部分。"
+         "先用 research.read 读变体说明、核心代码和设计，再画"),
+        (who.findings, "findings",
+         "从这周的发现里挑最多 6 条最重要的，写发现、现象或问题本身和它意味着什么"),
+        (who.findings, "paper", "论文草稿这周改了什么、还缺什么；research.weekly 带上 doc 可以读正文"),
+    ]  # fmt: skip
+    lines = [
+        f"【周报 {start:%m-%d %H:%M} 至 {end:%m-%d %H:%M}】几个 Bot 一起写，写好直接显示在周报面板。",
+        "先用 research.weekly 看候选、数字和标准，再用 research.weekly.write 写自己那部分。数字、对比图、表格由服务器填。",
+        "分工：",
+        *(
+            f"- {bot.name}{'（你自己）' if bot.id == who.lead.id else f'（@{bot.slug}）'}：{part}。{what}。"
+            for bot, part, what in parts
+        ),
+        "你牵头：这一轮就把别人的部分用 bots.handoff 全部交出去，原样带上上面对应的那句和两个工具名；同一个 Bot 的几部分一次交。"
+        "都交回后用 research.weekly 通读：重复的删，互相矛盾的查清，没写成的自己补上。",
+        "然后写 summary：headline 用一句话说这周最重要的进展，points 最多三条，next 是下周最该做的事和原因。",
+    ]
+    if who.checker is not None:
+        lines.append(
+            f"summary 写好后，再交给 {who.checker.name}（@{who.checker.slug}）核对一遍：选得对不对、原因站不站得住、"
+            "图和代码是否一致，有错直接用 research.weekly.write 改。它不在线就不等。"
+        )
+    lines += [
+        "只写周报，不改实验记录。" + OWNER_DECIDES,
+        "最后用两三句话告诉用户这周的重点，请他打开周报面板看。",
+    ]
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True, slots=True)
 class Team:
     analyst: Bot | None
     reviewer: Bot | None
@@ -239,6 +312,7 @@ class Automations:
     transaction: Callable[[TenantContext], AbstractAsyncContextManager[UnitOfWork]]
     allowed: Callable[[TenantContext, UUID, datetime], Awaitable[bool]]
     """Whether the bot's budget still lets it start work by itself."""
+    weeklies: Weeklies | None = None
 
     async def teams(
         self, ctx: TenantContext, said: Automation, *, scope: str | None = None
@@ -291,7 +365,90 @@ class Automations:
             started += await self._analyse(ctx, said.since, scope, team.analyst)
         if team.reviewer is not None:
             started += await self._review(ctx, said, scope, zone, team.reviewer)
+        started += await self._weekly(ctx, said, scope, zone)
         return started
+
+    async def _weekly(self, ctx: TenantContext, said: Automation, scope: str, zone: str) -> bool:
+        """The report of the week that just ended, once. Unlike a nightly check it is worth
+        waiting for: while the bots have used up their wakes, it is tried again."""
+        if self.weeklies is None or said.weekly_day is None or said.since is None:
+            return False
+        now = self.clock.now()
+        end, start, _ = due(now, said.zone or zone, said.weekly_day, said.weekly_at)
+        if end <= said.since or now - end > LATE:
+            return False
+        key = f"{end.astimezone(ZoneInfo(said.zone or zone)):%Y-%m-%d}"
+        done = await self.store.recent(ctx, kind="weekly", since=end)
+        if any(row.scope_id == scope and row.key == key for row in done):
+            return False
+        issue = await self.weeklies.draft(ctx, scope, start, end)
+        if not issue.data["picks"] and not issue.data["findings"]:
+            await self._claim(ctx, scope, "weekly", [key], "empty", None, now)
+            return False
+        return await self._write(ctx, said, scope, zone, issue, key)
+
+    async def write_now(self, ctx: TenantContext, scope: str, zone: str) -> tuple[Issue, bool]:
+        """The report of the week so far, asked for by the owner. Says whether bots are at it."""
+        assert self.weeklies is not None
+        said, now = await self.store.get(ctx), self.clock.now()
+        zone = said.zone or zone
+        day = 1 if said.weekly_day is None else said.weekly_day
+        start, _, end = due(now, zone, day, said.weekly_at)
+        issue = await self.weeklies.draft(ctx, scope, start, end)
+        if self.weeklies.state(issue) == "writing":
+            return issue, True
+        if not issue.data["picks"] and not issue.data["findings"]:
+            return issue, False
+        sent = await self._write(ctx, said, scope, zone, issue, f"now:{now:%y%m%d%H%M%S}")
+        return await self.weeklies.store.get(ctx, issue.id), sent
+
+    async def _write(
+        self, ctx: TenantContext, said: Automation, scope: str, zone: str, issue: Issue, key: str
+    ) -> bool:
+        weeklies = self.weeklies
+        assert weeklies is not None
+        members = [
+            b
+            for b in await self.bots.list_bots(ctx)
+            if scope in b.projects and b.status == "active"
+        ]
+        who = writers(members, (await self.team(ctx, said, scope)).reviewer)
+        if who is None or not await self._within(ctx, who.lead.id):
+            return False
+
+        async def begin(task_id: UUID, work: UnitOfWork) -> None:
+            now = self.clock.now()
+            await weeklies.store.save(
+                ctx, replace(issue, task_id=task_id, started_at=now), now, work=work
+            )
+
+        ids = [bot.id for bot in who.all]
+        return await self._start(
+            ctx, scope, "weekly", [key], who.lead, "写这周的周报",
+            weekly_text(issue, who, said.zone or zone), await self._room(ctx, scope, who.all),
+            team=ids if len(ids) > 1 else [], begin=begin,
+        )  # fmt: skip
+
+    async def _room(self, ctx: TenantContext, scope: str, bots: list[Bot]) -> Conversation:
+        """A chat of the project where all of them are, or a new one: they hand work over there."""
+        wanted = {bot.id for bot in bots}
+        for row in await self.conversations.list_conversations(
+            ctx, limit=200, scope_patterns=(scope,)
+        ):
+            if row.scope_id == scope and row.archived_at is None and wanted <= set(row.bot_ids):
+                return row
+        draft = ConversationDraft(
+            self.ids(), "project", scope, "周报", tuple(bot.id for bot in bots)
+        )
+        return await self.conversations.create(ctx, draft, self.clock.now())
+
+    async def _within(self, ctx: TenantContext, bot_id: UUID) -> bool:
+        now = self.clock.now()
+        day = await self.store.recent(ctx, since=now - timedelta(hours=24))
+        sent = {row.task_id for row in day if row.task_id is not None}
+        return len(sent) < (await self.limits.get(ctx)).wakes and await self.allowed(
+            ctx, bot_id, now
+        )
 
     async def look(self, ctx: TenantContext, scope: str, looks: list[Look]) -> int:
         """Wake whoever submitted these trainings, else the project's analyst. One bot looks at
@@ -448,12 +605,12 @@ class Automations:
         title: str,
         text: str,
         chat: Conversation | None = None,
+        *,
+        team: Sequence[UUID] = (),
+        begin: Callable[[UUID, UnitOfWork], Awaitable[None]] | None = None,
     ) -> bool:
         now = self.clock.now()
-        day = await self.store.recent(ctx, since=now - timedelta(hours=24))
-        sent = {row.task_id for row in day if row.task_id is not None}
-        within = len(sent) < (await self.limits.get(ctx)).wakes
-        if not within or not await self.allowed(ctx, bot.id, now):
+        if not await self._within(ctx, bot.id):
             await self._claim(ctx, scope, kind, keys, "limited", None, now)
             return False
         chat = chat or await self._chat(ctx, scope, bot)
@@ -464,6 +621,7 @@ class Automations:
             "message_id": str(message_id),
             "source": AUTOMATION_SOURCE,
             "trust": "internal",
+            **({TEAM: [str(key) for key in team]} if team else {}),
         }
         async with self.transaction(ctx) as work:
             fresh = await self._claim(ctx, scope, kind, keys, "sent", key, now, work=work)
@@ -499,6 +657,8 @@ class Automations:
                 work=work,
             )
             await self.conversations.assign_task(ctx, message_id, key, work=work)
+            if begin is not None:
+                await begin(key, work)
         return True
 
     async def _claim(
