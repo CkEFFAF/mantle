@@ -18,6 +18,7 @@ from .protocol import UnitOfWork
 PARTS = ("experiments", "figures", "findings", "paper", "summary")
 """``summary`` comes last: with it the issue is complete."""
 MAX_ISSUES = 60
+SETTLED = 0.4
 
 
 class WeeklyNotFound(LookupError):
@@ -59,6 +60,7 @@ class WeekRun:
     end_reason: str | None
     created_at: datetime
     ended_at: datetime | None
+    parent_id: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +97,8 @@ class Value:
     key: str
     step: int
     value: float
+    mean: float
+    """Over the settled part of the run: one lucky evaluation is no result."""
 
 
 class WeeklyStore(Protocol):
@@ -137,5 +141,6 @@ class WeeklyStore(Protocol):
         *,
         lower: bool = False,
     ) -> dict[UUID, list[Value]]:
-        """All metrics of a run at the one step where its primary metric was best."""
+        """All metrics of a run at the one step where its primary metric was best, once the first
+        ``SETTLED`` of the run is over."""
         ...

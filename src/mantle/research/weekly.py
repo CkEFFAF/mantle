@@ -13,6 +13,7 @@ from collections.abc import Iterable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
+from operator import attrgetter
 from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -22,10 +23,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.redaction import redact_text
 from mantle.core.tenancy import TenantContext
+from mantle.substrate.research_findings_protocol import Baseline
 from mantle.substrate.research_records_protocol import ExpRecordStore
 from mantle.substrate.research_weekly_protocol import (
     InvalidWeekly,
     Issue,
+    Value,
     WeeklyNotFound,
     WeeklyStore,
     WeekRun,
@@ -34,11 +37,13 @@ from mantle.substrate.research_weekly_protocol import (
 from .boards import Boards
 from .exports import export_table
 from .metric_names import value_of
-from .noise import usual_steps
 from .records import grade
 
 MAX_PICKS = 10
-MAX_CURVES = 6
+MAX_CLUES = 5
+MAX_OTHERS = 80
+LEADING = 5
+"""How far down the project's ranking an experiment still counts as one of the best."""
 WRITING = timedelta(hours=3)
 """After this long without an end, the bots are not writing any more."""
 _TIER = {"main": 5, "target": 3, "locate": 1, "guard": 1}
@@ -46,7 +51,7 @@ _CRASHED = ("failed", "crashed")
 
 STANDARD = """周报的标准（服务器会检查，不合格的退回）：
 - 给忙人看的一页：能用图说清的不写字，一条一句话，不写套话，不复述指标。每个字段都有字数上限。
-- 只写候选里的实验。role 三选一：lead 主指标超过全部基线而且在项目里排前三；edge 总分不突出，但有单项指标是项目最好（SOTA）；clue 没有涨分，但带来了发现、现象、问题，或者指出了下一步，必须写 next。三样都不沾的不要写。
+- 优先写候选里的实验；记录的结论写着不成立、和父实验持平的，不算进展，除非它指出了方向。role 三选一：lead 主指标稳定超过全部基线，比父实验有提升，在项目里排前五；edge 总分不突出，但有单项指标稳定是项目最好（SOTA）；clue 没有涨分，但带来了发现、现象、问题，或者指出了下一步，必须写 next。三样都不沾的不要写。
 - 重点先行：experiments 3 到 5 个，最值得看的排最前，同一系列只留最有代表性的一个。
 - why 写观察到什么、所以想解决什么；design 写具体改了哪一处、怎么改；result 写说明了什么、为什么会这样，不列一串数字。只有一个种子的，要说明还没重复过。
 - 数字、对比图和 LaTeX 表由服务器从训练记录里取。正文里写到带小数的数，必须和记录或发现原文一致。
@@ -251,6 +256,14 @@ class Weeklies:
         )
         by_code = {b.code: b for b in await self.boards.findings.baselines(ctx, scope)}
         bases = [by_code[c] for c in spec.get("baselines", []) if c in by_code][:4]
+        lead_by = -1.0 if primary in lower else 1.0
+
+        def strength(b: Baseline) -> float:
+            said = value_of(b.metrics, primary)
+            return lead_by * float(said) if isinstance(said, int | float) else -math.inf
+
+        # The strongest one comes first: that is what a gain is measured against.
+        bases.sort(key=strength, reverse=True)
         base_values: list[dict[str, float]] = []
         for b in bases:
             row = {}
@@ -265,75 +278,112 @@ class Weeklies:
         for run in sorted(this_week, key=lambda r: r.run_id not in measured):
             chosen.setdefault(run.variant_id, run)
         # What each variant reached so far: its newest run with numbers, this week's first.
-        reached: dict[UUID, dict[str, float]] = {}
+        reached: dict[UUID, dict[str, Value]] = {}
         for run in [*chosen.values(), *found.runs]:
-            if run.run_id in measured:
-                reached.setdefault(run.variant_id, {v.key: v.value for v in measured[run.run_id]})
+            if run.run_id in measured and run.ended_at:
+                reached.setdefault(run.variant_id, {v.key: v for v in measured[run.run_id]})
+        some = [r.run_id for r in chosen.values() if r.run_id in measured]
+        usual = await self.boards.usual_steps(ctx, some, list(goals)) if some else {}
 
         def better(key: str, a: float, b: float) -> bool:
             return a < b if key in lower else a > b
 
-        rivals = {
-            key: [row[key] for row in (*reached.values(), *base_values) if key in row]
-            for key in goals
+        # Two readings: the checkpoint one would report, and the mean once the run has settled.
+        # What is best only in the first is a lucky evaluation.
+        peaks, means = (
+            {
+                key: [read(row[key]) for row in reached.values() if key in row]
+                + [row[key] for row in base_values if key in row]
+                for key in goals
+            }
+            for read in (attrgetter("value"), attrgetter("mean"))
+        )
+
+        def top(key: str, value: Value) -> bool:
+            return len(peaks[key]) > 1 and not any(
+                better(key, other, mine)
+                for others, mine in ((peaks[key], value.value), (means[key], value.mean))
+                for other in others
+            )
+
+        kept = {
+            row.subject_id: dict(row.notes)
+            for row in await self.records.many(ctx, scope, [r.variant_id for r in chosen.values()])
         }
-        best = {k: (min if k in lower else max)(v) for k, v in rivals.items() if len(v) > 1}
+        order = {f.code: n for n, f in enumerate(found.findings)}
         codes: dict[UUID, list[str]] = {}
         for f in found.findings:
             for variant_id in f.variants:
                 codes.setdefault(variant_id, []).append(f.code)
 
-        ranked = []
-        left: list[str] = []
+        by_ref = {r.ref: r.variant_id for r in found.runs}
+
+        def named(run: WeekRun) -> UUID | None:
+            """The experiment a change says it starts from, when no parent is on record: it may
+            be one of another idea."""
+            refs = re.findall(r"[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9.-]*[a-z0-9]", run.change)
+            return next((by_ref[r] for r in refs if r in by_ref and r != run.ref), None)
+
+        ranked: list[tuple[tuple[int, float, str], WeekRun, dict[str, Any]]] = []
         for run in chosen.values():
-            values = reached.get(run.variant_id, {}) if run.run_id in measured else {}
-            tops = [k for k in goals if k in values and k in best and values[k] == best[k]]
-            main = values.get(primary)
+            cells = reached.get(run.variant_id, {}) if run.run_id in measured else {}
+            main = cells.get(primary)
+            decision = kept.get(run.variant_id, {}).get("decision")
+            dropped = isinstance(decision, dict) and decision.get("do") == "drop"
+            tops = [] if dropped else [k for k in goals if k in cells and top(k, cells[k])]
             against = [row[primary] for row in base_values if primary in row]
             ahead = (
                 main is not None
                 and bool(against)
-                and all(better(primary, main, a) for a in against)
+                and all(better(primary, main.mean, a) for a in against)
             )
-            place = (
-                1 + sum(better(primary, v, main) for v in rivals.get(primary, []))
-                if main is not None
-                else None
+            # A change that leaves its parent where it was is no progress, however high both are.
+            parent_id = run.parent_id or named(run)
+            parent = reached.get(parent_id, {}).get(primary) if parent_id else None
+            gained = parent is None or (
+                main is not None
+                and lead_by * (main.mean - parent.mean) > usual.get(primary, 0.0) / 2
             )
+            place = 1 + sum(better(primary, v, main.mean) for v in means[primary]) if main else None
             linked = codes.get(run.variant_id, [])
-            hint = (
-                "lead"
-                if ahead and place is not None and place <= 3
-                else "edge"
-                if tops
-                else "clue"
-                if linked
-                else ""
-            )
-            if not hint:
-                left.append(run.ref)
-                continue
+            leads = ahead and gained and not dropped and place is not None and place <= LEADING
+            hint = "lead" if leads else "edge" if tops else "clue" if linked else ""
             weight = sum(_TIER.get(str(m.get("tier")), 1) for m in metrics if m["key"] in tops)
-            score = weight + 4 * (hint == "lead") + 2 * min(len(linked), 2) + bool(run.result) / 2
-            ranked.append((score, run, values, tops, ahead, place, linked, hint))
-        ranked.sort(key=lambda r: (-r[0], r[1].ref))
-        left += [row[1].ref for row in ranked[MAX_PICKS:]]
-        ranked = ranked[:MAX_PICKS]
-        shown = [row[1].run_id for row in ranked if row[2]][:MAX_CURVES]
-        usual = usual_steps((await self.boards.curves(ctx, shown, list(goals))).values())
+            rank = (
+                (0, float((place or 0) - weight), run.ref)
+                if hint == "lead"
+                else (1, float(-weight), run.ref)
+                if hint == "edge"
+                # Of those without a gain, the ones behind the latest findings.
+                else (2, float(min(order[c] for c in linked)), run.ref)
+                if linked
+                else (3, 0.0, run.ref)
+            )
+            about: dict[str, Any] = {
+                "values": cells, "tops": tops, "ahead": ahead, "place": place, "role": hint,
+                "findings": linked,
+            }  # fmt: skip
+            ranked.append((rank, run, about))
+        ranked.sort(key=lambda r: r[0])
+        clues = [row for row in ranked if row[2]["role"] == "clue"]
+        first = [r for r in ranked if r[2]["role"] in ("lead", "edge")][: MAX_PICKS - 3]
+        first += clues[: min(MAX_CLUES, MAX_PICKS - len(first))]
+        listed = {row[1].ref for row in first}
+        ranked = first + [row for row in ranked if row[1].ref not in listed]
 
         picks: list[dict[str, Any]] = []
-        for _, run, values, tops, ahead, place, linked, hint in ranked:
-            cells = {}
-            for key, value in values.items():
-                cell: dict[str, Any] = {"value": round(value, 4), "top": key in tops}
+        for _, run, about in ranked:
+            cells_out = {}
+            for key, reading in about["values"].items():
+                value = reading.value
+                cell: dict[str, Any] = {"value": round(value, 4), "top": key in about["tops"]}
                 if base_values and key in base_values[0]:
                     base = base_values[0][key]
                     good = base - value if key in lower else value - base
                     cell["delta"] = round(value - base, 4)
                     cell["level"] = grade(good, base, {}, usual.get(key))["level"]
-                cells[key] = cell
-            step = next((v.step for v in measured.get(run.run_id, [])), None)
+                cells_out[key] = cell
+            step = next((v.step for v in about["values"].values()), None)
             picks.append(
                 {
                     "ref": run.ref,
@@ -346,11 +396,10 @@ class Weeklies:
                     "ended": run.end_reason or run.status,
                     "crashed": (run.end_reason or run.status) in _CRASHED,
                     "step": step,
-                    "place": place,
-                    "ahead": ahead,
-                    "role": hint,
-                    "findings": linked,
-                    "values": cells,
+                    "place": about["place"],
+                    "role": about["role"],
+                    "findings": about["findings"],
+                    "values": cells_out,
                 }
             )
         data: dict[str, Any] = {
@@ -365,11 +414,11 @@ class Weeklies:
             ],
             "primary": primary,
             "baselines": [
-                {"code": b.code, "name": redact_text(b.method), "values": row}
+                {"code": b.code, "name": redact_text(b.method).split(" · ")[0], "values": row}
                 for b, row in zip(bases, base_values, strict=True)
             ],
-            "picks": picks,
-            "left": sorted(left)[:80],
+            "picks": picks[: len(listed)],
+            "others": picks[len(listed) :][:MAX_OTHERS],
             "findings": [
                 {
                     "code": f.code,
@@ -392,7 +441,7 @@ class Weeklies:
             "stats": {
                 "runs": len(this_week),
                 "experiments": len(chosen),
-                "left": len(left),
+                "left": len(chosen) - len(listed),
                 "findings": sum(f.new for f in found.findings),
                 "running": found.running,
                 "queued": found.queued,
@@ -437,14 +486,12 @@ class Weeklies:
                 )
             ) from None
         data: dict[str, Any] = dict(issue.data)
-        picks = {p["ref"]: p for p in data["picks"]}
+        picks = {p["ref"]: p for p in (*data["picks"], *data["others"])}
         if isinstance(said, Experiments | Figures):
             refs = [item.ref for item in said.items]
             for ref in refs:
                 if ref not in picks:
-                    raise InvalidWeekly(
-                        f"{ref} 不在候选里，只能写：{'、'.join(picks) or '没有候选'}"
-                    )
+                    raise InvalidWeekly(f"{ref} 不是这周跑完的实验")
             if len(set(refs)) != len(refs):
                 raise InvalidWeekly("同一个实验只写一次")
         if isinstance(said, Experiments):
@@ -476,8 +523,10 @@ class Weeklies:
     @staticmethod
     def _role(item: Experiment, pick: dict[str, Any], keys: Sequence[str]) -> None:
         values = pick["values"]
-        if item.role == "lead" and not (pick["ahead"] and pick["place"] <= 3):
-            raise InvalidWeekly(f"{item.ref} 的主指标没有超过全部基线或不在项目前三，不能写成 lead")
+        if item.role == "lead" and pick["role"] != "lead":
+            raise InvalidWeekly(
+                f"{item.ref} 不能写成 lead：要稳定超过全部基线、比父实验有提升，并在项目前 {LEADING}"
+            )
         if item.role == "edge" and not any(c["top"] for c in values.values()):
             raise InvalidWeekly(f"{item.ref} 没有哪一项是项目最好，不能写成 edge")
         if item.role == "clue" and not item.next:
@@ -531,7 +580,7 @@ class Weeklies:
         """The issue as it is read: what no bot has written yet is filled from the records."""
         data: dict[str, Any] = dict(issue.data)
         parts: dict[str, Any] = deepcopy(dict(issue.parts))
-        picks = {p["ref"]: p for p in data["picks"]}
+        picks = {p["ref"]: p for p in (*data["picks"], *data["others"])}
         if "experiments" not in parts:
             parts["experiments"] = {
                 "auto": True,
@@ -541,6 +590,9 @@ class Weeklies:
         for part in ("experiments", "figures"):
             if part in parts:
                 parts[part]["items"] = [i for i in parts[part]["items"] if i["ref"] in picks]
+        shown = {
+            i["ref"] for p in ("experiments", "figures") if p in parts for i in parts[p]["items"]
+        }
         known = {f["code"]: f for f in data["findings"]}
         if "findings" not in parts:
             new = [f for f in data["findings"] if f["new"]]
@@ -567,8 +619,9 @@ class Weeklies:
             "picks": {
                 ref: {k: p[k] for k in ("variant_id", "run_id", "title", "step", "place", "values")}
                 for ref, p in picks.items()
+                if ref in shown
             },
-            "left": data["left"],
+            "left": sorted(ref for ref in picks if ref not in shown),
             "documents": data["documents"],
             "parts": parts,
             "table": _table(data, [i["ref"] for i in parts["experiments"]["items"]]),
@@ -581,7 +634,7 @@ class Weeklies:
         stats = data["stats"]
         lines = [
             f"周报 {issue.period_start:%Y-%m-%d} 至 {issue.period_end:%Y-%m-%d}",
-            f"跑完 {stats['runs']} 次、{stats['experiments']} 个实验；没有涨分也没有发现的 {stats['left']} 个已经去掉。",
+            f"跑完 {stats['runs']} 次、{stats['experiments']} 个实验；最值得看的 {len(data['picks'])} 个排在前面。",
             "",
             STANDARD,
             "",
@@ -607,6 +660,14 @@ class Weeklies:
                 else "  没有项目指标，多半是离线小检验",
                 *([f"  相关发现：{'、'.join(p['findings'])}"] if p["findings"] else []),
             ]
+        if data["others"]:
+            lines += [
+                "",
+                "其余实验没有涨分，也没有关联的发现。有哪个确实指出了方向，可以按 clue 补进来，不能凑数：",
+            ]
+            for p in data["others"]:
+                said = f"：{_cut(p['result'], 70)}" if p["result"] else ""
+                lines.append(f"- {p['ref']} {_cut(p['title'], 40)}{said}")
         lines += ["", "这周新增或更新的发现："]
         lines += [
             f"- {f['code']}（{f['kind']}{'' if f['new'] else '，旧的，这周更新'}）{f['title']}"
@@ -689,7 +750,7 @@ def _auto(pick: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
 
 def _table(data: dict[str, Any], refs: list[str]) -> dict[str, Any] | None:
     """The baselines and the experiments of the report, as the LaTeX a paper wants."""
-    picks = {p["ref"]: p for p in data["picks"]}
+    picks = {p["ref"]: p for p in (*data["picks"], *data["others"])}
     rows: list[tuple[dict[str, str], dict[str, float], str | None]] = [
         ({"kind": "baseline", "label": b["name"]}, b["values"], None)
         for b in data["baselines"]

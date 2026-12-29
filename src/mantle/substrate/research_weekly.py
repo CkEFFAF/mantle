@@ -22,6 +22,7 @@ from .research_reports_protocol import report_scope
 from .research_weekly_protocol import (
     MAX_ISSUES,
     PARTS,
+    SETTLED,
     InvalidWeekly,
     Issue,
     Value,
@@ -66,7 +67,7 @@ _WRITE = (
 _RUNS = """
     SELECT e.id AS run_id,v.id AS variant_id,i.slug||'/'||v.slug AS ref,v.title,i.title AS idea,
         v.change_summary AS change,v.result_summary AS result,e.status,r.end_reason,
-        e.created_at,e.finished_at AS ended_at
+        e.created_at,e.finished_at AS ended_at,v.parent_id
     FROM public.experiments e
     JOIN public.research_runs r ON r.owner_id=e.owner_id AND r.experiment_id=e.id
     JOIN public.research_variants v ON v.owner_id=r.owner_id AND v.id=r.variant_id
@@ -102,14 +103,22 @@ _DOCUMENTS = """
     ORDER BY d.updated_at DESC,d.id LIMIT 12
 """
 _VALUES = """
-    WITH best AS (
-        SELECT DISTINCT ON (experiment_id) experiment_id,step FROM public.experiment_metrics
-        WHERE owner_id=$1 AND experiment_id=ANY($2::uuid[]) AND key=$3
-        ORDER BY experiment_id,CASE WHEN $5 THEN value ELSE -value END,step
+    WITH span AS (
+        SELECT experiment_id,min(step)+$6::float8*(max(step)-min(step)) AS since
+        FROM public.experiment_metrics
+        WHERE owner_id=$1 AND experiment_id=ANY($2::uuid[]) AND key=$3 GROUP BY experiment_id
+    ), best AS (
+        SELECT DISTINCT ON (m.experiment_id) m.experiment_id,m.step
+        FROM public.experiment_metrics m JOIN span s USING (experiment_id)
+        WHERE m.owner_id=$1 AND m.key=$3 AND m.step>=s.since
+        ORDER BY m.experiment_id,CASE WHEN $5 THEN m.value ELSE -m.value END,m.step
     )
-    SELECT m.experiment_id,m.key,m.step,m.value FROM public.experiment_metrics m
-    JOIN best b ON b.experiment_id=m.experiment_id AND b.step=m.step
-    WHERE m.owner_id=$1 AND m.key=ANY($4::text[]) ORDER BY m.experiment_id,m.key
+    SELECT m.experiment_id,m.key,b.step,
+        max(m.value) FILTER (WHERE m.step=b.step) AS value,avg(m.value) AS mean
+    FROM public.experiment_metrics m JOIN span s USING (experiment_id) JOIN best b USING (experiment_id)
+    WHERE m.owner_id=$1 AND m.key=ANY($4::text[]) AND m.step>=s.since
+    GROUP BY m.experiment_id,m.key,b.step
+    HAVING bool_or(m.step=b.step) ORDER BY m.experiment_id,m.key
 """
 
 
@@ -228,8 +237,12 @@ class PostgresWeeklyStore(ResearchChanges):
         lower: bool = False,
     ) -> dict[UUID, list[Value]]:
         async with self._db.tenant_transaction(ctx) as conn:
-            rows = await conn.fetch(_VALUES, ctx.user_id, list(runs), primary, list(keys), lower)
+            rows = await conn.fetch(
+                _VALUES, ctx.user_id, list(runs), primary, list(keys), lower, SETTLED
+            )
         found: dict[UUID, list[Value]] = {}
         for r in rows:
-            found.setdefault(r["experiment_id"], []).append(Value(r["key"], r["step"], r["value"]))
+            found.setdefault(r["experiment_id"], []).append(
+                Value(r["key"], r["step"], r["value"], r["mean"])
+            )
         return found

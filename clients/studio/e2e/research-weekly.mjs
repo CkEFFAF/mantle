@@ -30,7 +30,7 @@ try {
   const root = page.locator('[data-live-report]')
   await root.getByRole('heading', { name: /物体识别是当前上限/ }).waitFor()
   const said = await root.innerText()
-  for (const words of [/跑完 34 个实验/, /为什么做/, /怎么设计/, /说明什么/, /71\.20 \+10\.00\s*SOTA/, /39\.40 −1\.10/, /基线没有这项/, /F-44/, /还缺：/, /下周先做/, /另外 27 个实验没有写/]) assert.match(said, words)
+  for (const words of [/跑完 34 个实验/, /为什么做/, /怎么设计/, /说明什么/, /71\.20 \+10\.00\s*SOTA/, /39\.40 −1\.10/, /基线没有这项/, /F-44/, /还缺：/, /下周先做/, /另外 2 个实验没有写/]) assert.match(said, words)
   // 图：框不重叠，线不穿过不相干的框，字都在框里。
   const drawn = await root.locator('.wkfig').first().evaluate(el => {
     const boxes = [...el.querySelectorAll('g')].map(g => ({ r: g.querySelector('rect').getBBox(), t: [...g.querySelectorAll('text')].map(t => t.getBBox()) }))

@@ -134,7 +134,7 @@ export function mountWeekly({ esc, ic, toast, variant }) {
       ${table(r)}
       ${paper ? `<section class="wkpaper"><h3>论文草稿</h3><p>${esc(paper.say)}</p>${paper.items.length ? `<ul>${paper.items.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}${paper.gap ? `<p><b>还缺：</b>${esc(paper.gap)}</p>` : ''}</section>` : ''}
       ${summary ? `<section><h3>下周先做</h3><ol class="wkplan">${summary.next.map(n => `<li>${esc(n.text)}${n.why ? `<small>${esc(n.why)}</small>` : ''}</li>`).join('')}</ol></section>` : ''}
-      ${r.left.length ? `<details class="wkfold" data-fold="left"><summary>另外 ${s.left} 个实验没有写：没有哪项最好，也没有关联的发现</summary><p class="small muted" style="margin-top:8px">${r.left.map(esc).join('、')}</p></details>` : ''}</div>`;
+      ${r.left.length ? `<details class="wkfold" data-fold="left"><summary>另外 ${r.left.length} 个实验没有写</summary><p class="small muted" style="margin-top:8px">${r.left.map(esc).join('、')}</p></details>` : ''}</div>`;
   }
   function bind(host, r) {
     for (const b of host.querySelectorAll('[data-wk-variant]')) b.onclick = () => variant(b.dataset.wkVariant);

@@ -98,10 +98,10 @@ async def test_what_a_week_brought(report_db: Database, migrated_database: Datab
     await experiments.log(ME, RUN, points, NOW)
     keys = ["val/a", "val/b"]
     assert await store.values(ME, [RUN, SECOND], "val/a", keys) == {
-        RUN: [Value("val/a", 1, 3.0), Value("val/b", 1, 5.0)]
+        RUN: [Value("val/a", 1, 3.0, 2.5), Value("val/b", 1, 5.0, 6.0)]
     }
     low = await store.values(ME, [RUN], "val/a", keys, lower=True)
-    assert low[RUN] == [Value("val/a", 0, 1.0), Value("val/b", 0, 9.0)]
+    assert low[RUN] == [Value("val/a", 2, 2.0, 2.5), Value("val/b", 2, 7.0, 6.0)]
     with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
         conn.execute(
             "INSERT INTO public.research_links(owner_kind,owner_id,id,src_kind,src_id,dst_kind,"

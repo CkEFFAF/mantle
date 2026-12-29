@@ -5,6 +5,7 @@ from collections.abc import Collection
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
+from statistics import fmean
 from uuid import UUID
 
 from mantle.core.protocol import JsonObject
@@ -15,6 +16,7 @@ from .research_reports_protocol import report_scope
 from .research_weekly_protocol import (
     MAX_ISSUES,
     PARTS,
+    SETTLED,
     InvalidWeekly,
     Issue,
     Value,
@@ -111,8 +113,15 @@ class InMemoryWeeklyStore:
             logged = self.metrics.get(run, {})
             if not (line := logged.get(primary)):
                 continue
-            step = min(line, key=lambda s: (line[s] if lower else -line[s], s))
+            since = min(line) + SETTLED * (max(line) - min(line))
+            step = min(
+                (s for s in line if s >= since), key=lambda s: (line[s] if lower else -line[s], s)
+            )
             found[run] = [
-                Value(k, step, logged[k][step]) for k in sorted(keys) if step in logged.get(k, {})
+                Value(
+                    k, step, logged[k][step], fmean(v for s, v in logged[k].items() if s >= since)
+                )
+                for k in sorted(keys)
+                if step in logged.get(k, {})
             ]
         return found

@@ -147,7 +147,7 @@ async def test_only_what_is_worth_reading_is_picked(desk: Desk) -> None:
     assert [(p["ref"], p["role"]) for p in data["picks"]] == [
         ("enc/lead", "lead"), ("enc/edge", "edge"), ("enc/clue", "clue"),
     ]  # fmt: skip
-    assert data["left"] == ["enc/none"] and data["stats"]["experiments"] == 4
+    assert [p["ref"] for p in data["others"]] == ["enc/none"] and data["stats"]["experiments"] == 4
     lead = data["picks"][0]
     # Every metric is read at the step where the main one was best.
     assert lead["step"] == 46 and lead["values"][MAIN] == {
@@ -155,6 +155,23 @@ async def test_only_what_is_worth_reading_is_picked(desk: Desk) -> None:
     }  # fmt: skip
     assert data["picks"][1]["values"][TAIL]["top"] and not lead["values"][TAIL]["top"]
     assert "delta" not in lead["values"][OBJ]  # The baseline does not say.
+    # A repeat on par with its parent, one the record drops, and one lucky evaluation are no progress.
+    week = desk.store.materials[ME.user_id, HUB]
+    first = week.runs[0]
+    more = []
+    for n, (name, line) in enumerate(
+        (("same", {40: 60, 46: 72, 50: 71}), ("lucky", {0: 99, 40: 62, 50: 63}), ("spike", {30: 50, 40: 90, 50: 50})), 1
+    ):  # fmt: skip
+        run = replace(
+            first, run_id=UUID(int=0xA20 + n), variant_id=UUID(int=0xB20 + n), ref=f"enc/{name}",
+            parent_id=first.variant_id if n > 1 else None, change="在 enc/lead 上只换种子",
+        )  # fmt: skip
+        await desk.lab.experiments.create(ME, ExperimentDraft(run.run_id, "hub", name), desk.now)
+        desk.store.metrics[run.run_id] = {MAIN: line}
+        more.append(run)
+    desk.store.materials[ME.user_id, HUB] = replace(week, runs=(*week.runs, *more))
+    again: Any = (await desk.weeklies.draft(ME, HUB, desk.now - 7 * DAY, desk.now)).data
+    assert [p["ref"] for p in again["picks"]] == ["enc/lead", "enc/edge", "enc/clue"]
     # Without a word from a bot there is a report already, and it says so.
     view = desk.weeklies.view(issue)
     assert view["state"] == "draft" and view["parts"]["experiments"]["auto"]
@@ -190,9 +207,9 @@ async def test_the_bots_write_parts_and_the_summary_ends_it(desk: Desk) -> None:
 @pytest.mark.parametrize(
     ("part", "content", "said"),
     [
-        ("experiments", {"items": [entry("none", "clue", next="再试")]}, "不在候选里"),
+        ("experiments", {"items": [entry("gone", "clue", next="再试")]}, "不是这周跑完的"),
         ("experiments", {"items": [entry("edge", "lead"), entry("edge", "edge")]}, "只写一次"),
-        ("experiments", {"items": [entry("clue", "lead")]}, "没有超过全部基线"),
+        ("experiments", {"items": [entry("clue", "lead")]}, "不能写成 lead"),
         ("experiments", {"items": [entry("clue", "edge")]}, "没有哪一项是项目最好"),
         ("experiments", {"items": [entry("clue", "clue")]}, "指出的下一步"),
         ("experiments", {"items": [entry("lead", "lead", metrics=["val/x"])]}, "没有指标"),
@@ -227,7 +244,10 @@ async def test_measured_numbers_may_be_quoted(desk: Desk) -> None:
         "已写好的部分：experiments",
     ):
         assert words in brief
-    assert "enc/none" not in brief
+    # What gained nothing is one line, for a bot that sees a direction in it.
+    assert "- enc/none 方法 none" in brief and "enc/none（建议" not in brief
+    none = entry("none", "clue", next="换成按表面间隙找邻居")
+    await desk.weeklies.write(ME, HUB, "experiments", {"items": [none]}, RUNNER)
 
 
 def test_small_rules() -> None:
