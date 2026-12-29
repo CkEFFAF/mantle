@@ -153,6 +153,7 @@ class IdeaReply(_Body):
     created_at: datetime | None
     updated_at: datetime | None
     variants: list[VariantReply] = Field(default_factory=list)
+    archived: int = 0
 
 
 class LinkReply(_Body):
@@ -342,6 +343,7 @@ def _idea(tree: Tree) -> IdeaReply:
         created_at=i.created_at,
         updated_at=i.updated_at,
         variants=[_variant(v) for v in tree.variants],
+        archived=tree.archived,
     )
 
 
@@ -380,13 +382,16 @@ async def list_ideas(
     scope: Annotated[str | None, Query(max_length=1024)] = None,
     q: Annotated[str | None, Query(max_length=200)] = None,
     status: IdeaStatus | None = None,
+    archived: bool = False,
 ) -> list[IdeaReply]:
+    """Side jobs used long ago are left out and counted; ``archived=true`` lists them too."""
     from .research_sync import reconcile_runs
 
     check_scope_owner(principal, scope)
     await reconcile_runs(request, principal.tenant())
     response.headers["Cache-Control"] = "no-store"
-    return [_idea(t) for t in await service.tree(principal.tenant(), scope, q=q, status=status)]
+    trees = await service.tree(principal.tenant(), scope, q=q, status=status, archived=archived)
+    return [_idea(t) for t in trees]
 
 
 @router.post("/ideas", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
@@ -420,9 +425,10 @@ async def get_idea(
         variants = await service.store.variants(ctx, idea_id)
         back = await service.backlinks(ctx, dst_id=idea_id)
         outgoing = await service.store.links(ctx, src_id=idea_id)
+        archived = await service.left_out(ctx, idea, variants)
     except _HANDLED as error:
         _fail(error)
-    base = _idea(Tree(idea, variants)).model_dump()
+    base = _idea(Tree(idea, variants, archived)).model_dump()
     return IdeaDetail(
         **base,
         backlinks=BacklinksReply(
@@ -445,9 +451,10 @@ async def update_idea(
             changes["tags"] = tuple(changes["tags"])
         saved = await service.update_idea(ctx, replace(idea, **changes), body.version)
         variants = await service.store.variants(ctx, idea_id)
+        archived = await service.left_out(ctx, saved, variants)
     except _HANDLED as error:
         _fail(error)
-    return _idea(Tree(saved, variants))
+    return _idea(Tree(saved, variants, archived))
 
 
 @router.delete("/ideas/{idea_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)

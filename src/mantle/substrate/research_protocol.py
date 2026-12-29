@@ -86,6 +86,8 @@ class Idea:
 
 
 SIDE_TAG = "运维"
+# How many variants a list holds: of an idea, of an idea of side jobs, and with the archived ones.
+LISTED, SIDE_LISTED, ALL_LISTED = 500, 100, 5000
 """An idea with this tag holds side jobs (reading logs, offline analysis), not experiments."""
 
 BRIEF = {
@@ -297,7 +299,19 @@ class ResearchStore(Protocol):
         ``ResearchInUse`` while one of them is queued or runs, or has a test evaluation."""
         ...
 
-    async def variants(self, ctx: TenantContext, idea_id: UUID) -> list[Variant]: ...
+    async def variants(
+        self, ctx: TenantContext, idea_id: UUID, *, archived: bool = False
+    ) -> list[Variant]:
+        """Oldest first. An idea of side jobs (``SIDE_TAG``) lists the ``SIDE_LISTED`` used last;
+        the older ones are archived by that alone: nothing is stored or lost, and one that is used
+        again is back. ``archived`` lists those too. What waits or runs is never archived."""
+        ...
+
+    async def find_variant(self, ctx: TenantContext, idea_id: UUID, slug: str) -> Variant | None:
+        """By its name, archived or not: a list is cut off, a name is not."""
+        ...
+
+    async def count_variants(self, ctx: TenantContext, idea_id: UUID) -> int: ...
 
     async def get_variant(self, ctx: TenantContext, variant_id: UUID) -> Variant: ...
 

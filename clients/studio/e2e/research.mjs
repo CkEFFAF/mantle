@@ -30,6 +30,7 @@ const idea = {
 const ops = {...idea, id:id(900), slug:'ops', title:'运维：自动入库', tags:['运维'], variants:Array.from({length:332},(_,n) => ({
   ...variant(1000+n, n ? 'job-'+String(n).padStart(12,'0') : 'auto-import', n ? '后台任务 '+n+'：看一眼训练日志有没有停下来' : '验证结果自动入库'),
   idea_id:id(900), parent_id:null, status:n ? 'done' : 'running' }))}
+const listedOps = {...ops, archived:232, variants:ops.variants.filter((_,n) => !n || n > 232)}
 const source = {repo_id:id(30),commit:'a'.repeat(40),path:'spectral/light.py',role:'impl',lines:[12,18]}
 const changed = {...source,commit:'b'.repeat(40),lines:[13,21]}
 const cardPath = '/v1/research/repos/'+source.repo_id+'/card'
@@ -149,7 +150,7 @@ try {
       ] : [])
       if (path === '/v1/research/ideas') {
         if (scope === hub && holdArchive) await delayed.promise
-        return reply(scope === hub ? [ops,idea] : [])
+        return reply(scope === hub ? [url.searchParams.get('archived') ? ops : listedOps,idea] : [])
       }
       if (path === '/v1/research/queue') return reply(queue(scope))
       if (path === '/v1/research/reports' && url.searchParams.get('period') === 'this')
@@ -240,7 +241,7 @@ try {
       snap={...snap,id:id(26),version_no:2,cells:[next]}
       return reply(snap)
     }
-    if (method==='GET' && path==='/v1/research/ideas/'+ops.id) return reply({...ops,outgoing:[],backlinks:{groups:{},totals:{}}})
+    if (method==='GET' && path==='/v1/research/ideas/'+ops.id) return reply({...listedOps,outgoing:[],backlinks:{groups:{},totals:{}}})
     if (method==='GET' && path==='/v1/research/ideas/'+idea.id) return reply({...idea,outgoing:[],backlinks:{groups:{},totals:{}}})
     if (method==='GET' && /^\/v1\/research\/variants\/[^/]+\/story$/.test(path)) return reply({run_id:null,expect:[],probes:[],core:[],missing:[],decision:null,late:false,hypothesis:'',analysis:''})
     if (path.startsWith('/v1/research/')) unexpected.push(method + ' ' + url.pathname + url.search)
@@ -284,9 +285,16 @@ try {
   assert.ok(tops.slice(1).every((top,i) => top - tops[i] <= 32))
   assert.equal(await archive.locator('.xlr').count(),8)
   if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS+'/research-ops.png'})
-  assert.equal(await older.innerText(),'更早的 324 条')
+  assert.equal(await older.innerText(),'更早的 92 条')
   await older.click()
   assert.equal(await jobs.count(),38)
+  // Past the listed ones stand the archived: they are read only when asked for.
+  for (let n = 0; n < 3; n++) await older.click()
+  assert.equal(await jobs.count(),100)
+  assert.equal(await older.innerText(),'已归档 232 条')
+  await older.click()
+  await nav.getByText('更早的 174 条',{exact:true}).waitFor()
+  assert.equal(await jobs.count(),158)
   await nav.locator('[data-research-idea="'+idea.id+'"]').click()
   await browse()
   await nav.locator('.xi:has([data-research-idea="'+ops.id+'"]) .xcaret').click()

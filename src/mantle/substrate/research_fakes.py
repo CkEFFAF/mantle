@@ -7,6 +7,10 @@ from uuid import UUID
 from mantle.core.tenancy import TenantContext
 
 from .research_protocol import (
+    ALL_LISTED,
+    LISTED,
+    SIDE_LISTED,
+    SIDE_TAG,
     CounterKind,
     Idea,
     Link,
@@ -25,6 +29,7 @@ class InMemoryResearchStore:
     def __init__(self) -> None:
         self._ideas: dict[tuple[UUID, UUID], Idea] = {}
         self._variants: dict[tuple[UUID, UUID], Variant] = {}
+        self._used: dict[UUID, datetime] = {}
         self._repos: dict[tuple[UUID, UUID], Repo] = {}
         self._links: dict[tuple[UUID, UUID], Link] = {}
         self._counters: dict[tuple[UUID, str, str], int] = {}
@@ -83,7 +88,7 @@ class InMemoryResearchStore:
         idea = await self.get_idea(ctx, idea_id)
         if idea.version != expected:
             raise ResearchConflict(idea.version)
-        own = await self.variants(ctx, idea_id)
+        own = await self.variants(ctx, idea_id, archived=True)
         if any(v.status in ("queued", "running") for v in own):
             raise ResearchInUse("running")
         self._forget(ctx, {idea_id, *(v.id for v in own)})
@@ -103,11 +108,30 @@ class InMemoryResearchStore:
             if key[0] == ctx.user_id and child.parent_id == variant_id:
                 self._variants[key] = replace(child, parent_id=None)
 
-    async def variants(self, ctx: TenantContext, idea_id: UUID) -> list[Variant]:
+    async def variants(
+        self, ctx: TenantContext, idea_id: UUID, *, archived: bool = False
+    ) -> list[Variant]:
         rows = [
             v for (o, _), v in self._variants.items() if o == ctx.user_id and v.idea_id == idea_id
         ]
+        idea = self._ideas.get((ctx.user_id, idea_id))
+        side = idea is not None and SIDE_TAG in idea.tags
+        rows.sort(
+            key=lambda v: (v.status in ("queued", "running"), self._used[v.id], v.id), reverse=True
+        )
+        rows = rows[: ALL_LISTED if archived else SIDE_LISTED if side else LISTED]
         return sorted(rows, key=lambda v: (v.created_at or datetime.min, v.id))
+
+    async def find_variant(self, ctx: TenantContext, idea_id: UUID, slug: str) -> Variant | None:
+        for (owner, _), v in self._variants.items():
+            if owner == ctx.user_id and v.idea_id == idea_id and v.slug == slug:
+                return v
+        return None
+
+    async def count_variants(self, ctx: TenantContext, idea_id: UUID) -> int:
+        return sum(
+            o == ctx.user_id and v.idea_id == idea_id for (o, _), v in self._variants.items()
+        )
 
     async def get_variant(self, ctx: TenantContext, variant_id: UUID) -> Variant:
         try:
@@ -150,6 +174,7 @@ class InMemoryResearchStore:
             created_at=old.created_at if old else now,
         )
         self._variants[key] = saved
+        self._used[saved.id] = now
         return saved
 
     async def repos(self, ctx: TenantContext, scope_id: str | None = None) -> list[Repo]:

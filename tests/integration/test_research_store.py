@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import psycopg
@@ -17,6 +17,8 @@ from mantle.substrate.database import Database
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_fakes import InMemoryResearchStore
 from mantle.substrate.research_protocol import (
+    SIDE_LISTED,
+    SIDE_TAG,
     Idea,
     InvalidResearch,
     Link,
@@ -143,3 +145,40 @@ async def test_numbering_is_atomic_per_project_kind_and_owner(archive: ResearchS
     assert await archive.next_code(ME, SCOPE, "C") == 1
     assert await archive.next_code(ME, SCOPE + "2", "F") == 1
     assert await archive.next_code(THEM, SCOPE, "F") == 1
+
+
+async def test_side_jobs_used_long_ago_are_archived(archive: ResearchStore) -> None:
+    idea = await archive.save_idea(ME, Idea(uid(1), SCOPE, "ops", "Ops", tags=(SIDE_TAG,)), NOW)
+    total = SIDE_LISTED + 3
+    rows = [
+        await archive.save_variant(
+            ME, Variant(uid(100 + n), idea.id, f"job-{n}", f"Job {n}"), NOW + timedelta(seconds=n)
+        )
+        for n in range(total)
+    ]
+    # What runs stays, however old; the others go by when they were last used.
+    await archive.save_variant(ME, replace(rows[0], status="running"), NOW, expected=1)
+    listed = [v.slug for v in await archive.variants(ME, idea.id)]
+    assert listed == ["job-0", *(f"job-{n}" for n in range(4, total))]
+    assert len(await archive.variants(ME, idea.id, archived=True)) == total
+    assert await archive.count_variants(ME, idea.id) == total
+    # An archived one keeps its name, and is back once it is used again.
+    old = await archive.find_variant(ME, idea.id, "job-1")
+    assert old == rows[1]
+    with pytest.raises(ResearchConflict):
+        await archive.save_variant(ME, Variant(uid(99), idea.id, "job-1", "Again"), NOW)
+    later = NOW + timedelta(hours=1)
+    await archive.save_variant(ME, replace(rows[1], status="done"), later, expected=1)
+    listed = [v.slug for v in await archive.variants(ME, idea.id)]
+    assert "job-1" in listed and "job-4" not in listed and len(listed) == SIDE_LISTED
+    assert await archive.find_variant(ME, idea.id, "no") is None
+    assert await archive.find_variant(THEM, idea.id, "job-1") is None
+    assert await archive.count_variants(THEM, idea.id) == 0
+    assert await archive.variants(THEM, idea.id, archived=True) == []
+    # Deleting the idea takes the archived ones along. An idea of experiments archives nothing.
+    await archive.save_variant(ME, replace(rows[0], status="done"), later, expected=2)
+    plain = await archive.save_idea(ME, replace(idea, tags=()), later, expected=1)
+    assert len(await archive.variants(ME, idea.id)) == total
+    await archive.delete_idea(ME, idea.id, plain.version)
+    with pytest.raises(ResearchNotFound):
+        await archive.get_variant(ME, rows[2].id)
