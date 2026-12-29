@@ -4,7 +4,7 @@ let baselineState = null;
 function metricName(k) { return String(k).replace(/^(val|valid|validation|eval|dev|test)[/._]/i,'').replace(/[_ -]at[_ -]?(?=\d)/gi,'@').replace(/_/g,' ') }
 function metricFamily(k) { return metricName(k).replace(/@\d+/,'@K') }
 // What the comparison module and the open record add; research.js fills it in.
-const baselineLinks = {level:() => 1,placed:() => [],heads:() => [],against:{score:() => null,html:() => '',gap:() => ''},common:() => true,podium:() => () => '',tabs:() => '',ways:() => '',scale:() => '',way:() => '',paper:() => 'plain',family:() => '',named:k => metricName(k),head:() => null,edges:() => new Map(),chosen:() => false,value:() => null,current:() => null,load() {},paint() {}};
+const baselineLinks = {level:() => 1,placed:() => [],heads:() => [],against:{score:() => null,html:() => '',gap:() => ''},common:() => true,podium:() => () => '',tabs:() => '',ways:() => '',scale:() => '',way:() => '',paper:() => 'plain',family:() => '',named:k => metricName(k),head:() => null,edges:() => new Map(),chosen:() => false,value:() => null,current:() => null,picked:() => false,pick() {},load() {},paint() {}};
 const baselineRules = {final:'最终结果',last:'最后一次',best_val:'最佳验证',step:'指定轮次'};
 const baselineWarnings = {
   missing_value:'部分指标没有数值，导出时将留空或显示为 —。',
@@ -78,7 +78,7 @@ function baselineRuns() {
     const v = liveResearchVariant(r.variant_id);
     const sample = baselineState?.samples?.get(r.run_id);
     const extra = !Number.isSafeInteger(r.step) && sample ? sample : {};
-    return {...r,...extra,name:v.idea+'/'+v.slug,slug:v.slug,family:v.family,side:v.side};
+    return {...r,...extra,name:v.idea+'/'+v.slug,slug:v.slug,title:v.title,family:v.family,side:v.side};
   });
 }
 // The archive can contain runs without a board widget. Only fetch keys for
@@ -130,11 +130,11 @@ function baselineTable(s) {
 }
 // Baselines stay on every page; our own runs turn below them.
 function baselinePage(s,rows) {
-  const mine=rows.filter(r=>!r.base), size=s.size || 10, pages=Math.ceil(mine.length/size) || 1, page=Math.min(s.page || 0,pages-1), from=page*size;
-  return {shown:[...rows.filter(r=>r.base),...mine.slice(from,from+size)],page,pages,size,from,total:mine.length};
+  const q=(s.q || '').trim().toLowerCase(), mine=rows.filter(r=>!r.base && (!q || [r.run.name,r.run.title,r.run.family].join(' ').toLowerCase().includes(q))), size=s.size || 10, pages=Math.ceil(mine.length/size) || 1, page=Math.min(s.page || 0,pages-1), from=page*size;
+  return {shown:[...rows.filter(r=>r.base),...mine.slice(from,from+size)],page,pages,size,from,total:mine.length,q};
 }
-function baselinePager({page,pages,size,from,total}) {
-  if (total<=10) return '';
+function baselinePager({page,pages,size,from,total,q}) {
+  if (total<=10) return q && !total?'<p class="small muted">没有符合的实验</p>':'';
   const go=(n,text,off)=>`<button type="button" class="btn sm2" data-base-action="page" data-id="${n}" ${off?'disabled':''}>${text}</button>`;
   return `<nav class="bpages bopts" aria-label="实验翻页"><span class="small muted">第 ${from+1}–${Math.min(total,from+size)} 个，共 ${total} 个实验</span>${go(page-1,'上一页',!page)}
     <select class="field" name="page" aria-label="跳到哪一页">${Array.from({length:pages},(_,i)=>`<option value="${i}" ${i===page?'selected':''}>${i+1} / ${pages}</option>`).join('')}</select>${go(page+1,'下一页',page===pages-1)}
@@ -362,10 +362,10 @@ function baselineContent() {
   // With a baseline chosen, everything here is measured against it; without one, against the control.
   const chief=heads.length && rows.find(r=>r.base && r.id===current)?.base, versus=baselineLinks.against;
   if (chief) { const s=new Map(rows.map(r=>[r,r.base?Infinity:versus.score(r.id) ?? -1e9])); rows.sort((a,b)=>s.get(b)===s.get(a)?0:s.get(b)-s.get(a)) }
-  const paged=baselinePage(s,rows);
+  const paged=baselinePage(s,rows), paper=baselineLinks.paper()!=='plain', ticked=new Set(selected.map(r=>r.id));
   const rowHtml=row=>{
     const {id,base:b,run}=row, step=!b && !Number.isFinite(baselineLinks.value(id,cols[0])) && Number.isSafeInteger(run.step)?'第 '+run.step+' 轮 · 验证集':'';
-    return `<tr class="${b?'base':''}${id===current?' on':''}${run && !b && run.variant_id===baselineLinks.current()?' sel':''}"><th scope="row" class="bname">${b?`<span class="kbid">${esc(b.code)}</span> ${esc(b.method)}`:`${baselineLinks.family(run.family)}<button type="button" class="link" data-base-action="variant" data-id="${run.variant_id}">${esc(baselineLinks.family(run.family) && run.slug || run.name)}</button>${run.end_reason==='finished'?'':' <small class="muted">未跑完</small>'}`}${step?`<div class="small muted">${step}</div>`:''}</th>
+    return `<tr class="${b?'base':''}${id===current?' on':''}${run && !b && run.variant_id===baselineLinks.current()?' sel':''}"><th scope="row" class="bname"><input type="checkbox" data-base-row="${id}" ${(paper?baselineLinks.picked((b?'b:':'r:')+id):ticked.has(id))?'checked':''} aria-label="放进论文表" title="放进论文表"> ${b?`<span class="kbid">${esc(b.code)}</span> ${esc(b.method)}`:`${baselineLinks.family(run.family)}<button type="button" class="link" data-base-action="variant" data-id="${run.variant_id}">${esc(baselineLinks.family(run.family) && run.slug || run.name)}</button>${run.end_reason==='finished'?'':' <small class="muted">未跑完</small>'}`}${step?`<div class="small muted">${step}</div>`:''}</th>
       <td>${b?`<span class="small muted">${from(b)}</span>`:chief?versus.html(id):`<span data-lab-gain="${run.variant_id}"></span>`}</td>
       ${cols.map(k=>{ const v=value(row,k); return `<td class="r num ${edge.get(k)||''}" title="${esc(k)}${Number.isFinite(v)?' '+v:''}"><span class="nv ${best.get(k)(v)}">${Number.isFinite(v)?fmtN(v,2):'—'}</span>${chief && !b?versus.gap(id,k):''}</td>` }).join('')}<td class="r"><button type="button" class="link" data-lab-open="pair" data-a="${b?'b':'r'}:${id}">对比</button></td></tr>`;
   };
@@ -376,7 +376,7 @@ function baselineContent() {
     ${[...s.samples.values()].includes(false)?'<p class="bwarn">部分运行的指标读取失败，请刷新重试。</p>':''}
     ${cards.length?`<div class="bcards">${cards.map(card).join('')}</div>`:uiState('empty','本项目还没有基线。',{icon:'flag',hint:'从下方表单登记论文报告值或我们复现的运行。'})}
     ${baselineForm(s,runs)}
-    ${rows.length?`<section class="bmine"><div class="bexph"><b>和我们的结果放在一起</b>${few?'':`<label class="bfam">指标<select class="field" name="family">${heads.length?`<option value="">${head?'按分组':baselineLinks.chosen()?'自选指标':'重点指标'}</option>`:''}${sets.map(([f,ks])=>`<option value="${esc(f)}" ${f===shown?.[0]?'selected':''}>${esc(f.replace('@K',''))}${ks.length>1?'（'+ks.length+' 项）':''}</option>`).join('')}</select></label>`}${heads.length?baselineLinks.ways()+'<button type="button" class="btn sm2" data-lab-pick>选指标</button>':''}</div>
+    ${rows.length?`<section class="bmine"><div class="bexph"><b>和我们的结果放在一起</b><span class="small muted">勾选的进下面的论文表</span><input class="field" type="search" name="q" value="${esc(s.q || '')}" placeholder="找实验" aria-label="找实验">${few?'':`<label class="bfam">指标<select class="field" name="family">${heads.length?`<option value="">${head?'按分组':baselineLinks.chosen()?'自选指标':'重点指标'}</option>`:''}${sets.map(([f,ks])=>`<option value="${esc(f)}" ${f===shown?.[0]?'selected':''}>${esc(f.replace('@K',''))}${ks.length>1?'（'+ks.length+' 项）':''}</option>`).join('')}</select></label>`}${heads.length?baselineLinks.ways()+'<button type="button" class="btn sm2" data-lab-pick>选指标</button>':''}</div>
     ${heads.length?baselineLinks.tabs():''}<div class="tbl${head?' tabled':''}"><table class="ptab btab"><thead>${head?head.top:''}<tr><th scope="col">方法</th><th scope="col">${chief?'综合分<small> 比 '+esc(chief.code)+'</small>':heads.length?'综合分<small> 比对照</small>':''}</th>
     ${head?head.cells:cols.map(k=>`<th scope="col" class="r" title="${esc(k)}">${esc(shown && !few && cols.length>1 && /@\d+/.exec(metricName(k))?.[0] || metricName(k))}</th>`).join('')}<th></th></tr></thead>
     <tbody>${paged.shown.map(rowHtml).join('')}</tbody></table></div>
@@ -385,7 +385,6 @@ function baselineContent() {
     ${baselineLinks.paper()!=='plain'?'<section class="bpaper"><div class="bexph"><b>导出论文表</b><span class="small muted">看到的就是导出的</span></div><div data-paper-host></div></section>':`<details class="bexp" data-base-fold="export"><summary><b>导出论文对比表</b><span class="small muted">已选 ${selected.length} 行、${metrics.length} 个指标（最多 20 个）</span></summary>
     <div class="bopts"><div class="seg2" style="flex-wrap:wrap;max-width:100%">${[['latex','LaTeX'],['markdown','Markdown'],['csv','CSV']].map(([k,l])=>`<button aria-pressed="${s.format===k}" data-base-action="format" data-id="${k}">${l}</button>`).join('')}</div>
       ${option('bold_best','最优加粗')}${option('underline_second','次优下划线')}</div>
-      <div class="bopts" role="group" aria-label="导出哪些行">${rows.map(({id,base:b,run,label})=>`<label class="chk" title="${esc(label)}"><input type="checkbox" data-base-row="${id}" ${selected.some(r=>r.id===id)?'checked':''}> ${esc(b?b.code+' '+b.method:run.name)}</label>`).join('')}</div>
       <div class="bkeys">${main.map(keyRow).join('')}</div>${less.length?`<details class="labminor" data-base-fold="less"><summary>次要指标</summary><div class="bkeys">${less.map(keyRow).join('')}</div></details>`:''}
       <div data-base-preview>${baselinePreview(s)}</div></details>`}`;
 }
@@ -402,9 +401,15 @@ function liveBaselinePaint() {
     else if (s.sampling===s.samples) s.preview={};
     else void baselineRequest(s);
   }
+  if (s?.typing) return;
   for (const host of hosts) {
+    // Where the reader was: the place in the wide table and the word being typed.
+    const x=host.querySelector('.bmine .tbl')?.scrollLeft, on=document.activeElement, at=on?.name==='q' && host.contains(on) && on.selectionStart;
     host.innerHTML=baselineContent();
     baselineBindHost(host,s);
+    if (x) host.querySelector('.bmine .tbl')?.scrollTo(x,0);
+    const q=Number.isInteger(at) && host.querySelector('[name=q]');
+    if (q) { q.focus({preventScroll:true}); q.setSelectionRange(at,at) }
   }
   baselineLinks.paint();
 }
@@ -426,6 +431,15 @@ function baselineBindHost(host,s) {
       if (valid() && form.isConnected) return baselineSubmit(s);
     };
   }
+  const find=e=>{
+    if (e.target.name!=='q' || !valid()) return;
+    s.q=e.target.value; s.page=0;
+    // Letters of an unfinished Chinese word are not a search yet.
+    s.typing=e.type==='input' && e.isComposing;
+    liveBaselinePaint();
+  };
+  host.oninput=find;
+  host.addEventListener('compositionend',find,{signal:(baselineBindHost.stop?.abort(),baselineBindHost.stop=new AbortController()).signal});
   host.onchange=({target:t})=>{
     if (!valid() || s.phase!=='ready') return;
     const table=baselineTable(s), d=t.dataset;
@@ -439,6 +453,8 @@ function baselineBindHost(host,s) {
       const run=table.runs.find(r=>r.run_id===f.run);
       if (run && !f.method && t.name==='run') f.method=run.name;
       if (run && f.set==='test' && f.source==='reproduced') void baselineEvaluations(s,run);
+    } else if (d.baseRow && baselineLinks.paper()!=='plain') {
+      return baselineLinks.pick((table.rows.find(r=>r.id===d.baseRow)?.base?'b:':'r:')+d.baseRow,t.checked);
     } else if (d.baseRow) {
       s.chosen??=new Set(table.selected.map(r=>r.id));
       s.chosen[t.checked?'add':'delete'](d.baseRow);

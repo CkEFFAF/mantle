@@ -29,6 +29,7 @@ const baselines = [{ id: id(30), scope_id: hub, source: 'reported', method: 'CCL
 let spec = { spec: {}, version: null }
 const job = { id: id(40), device_id: id(41), device: 'GPU 服务器', bot_id: bot, task_id: id(42), conversation_id: null, label: 'orient-cg 训练', command: 'python train.py', cwd: '/work', admin: false, status: 'running', exit_code: null, stopped_by: null,
   started_at: new Date(Date.now() - 36e5 * 5).toISOString(), due_at: null, ended_at: null, waking: false, report: null, epoch: 88, epochs: 100, variant_id: id(10), run_id: id(20), gpus: [1], gpu_name: 'RTX 3090', points: 0, analysing: false, trend: 'down', trend_metric: 'val/mRecall_at_50_triplet', best_step: 42, best_value: 66.93, after_best: 17 }
+let grouped = false, printed = null
 const writes = [], asked = []
 const wobble = { level: 2, label: '较高' }
 const story = { variant_id: id(11), run_id: id(21), step: 40, version: 1, hypothesis: '接触能分开站立和靠近', gaps: [], analysis: '【设计】在关系分支加接触和朝向，让模型看到几何而不是只靠类别。\n【优点】\n- 站立和靠近分得更开。来源（已验证）：接触特征进入门控。依据：打乱接触后掉 3.1。\n【缺点】\n- 左右没有变好。来源（推测）：朝向和已有特征重复 <img src=x>。\n【梯度与模块】\n- 关系编码器 80% 的梯度来自几何重建。\n【还不知道】换种子是否成立。\n【下一步】把几何重建权重降到 0.05。', decision: { do: 'retest', why: '只有一个种子' }, late: false, verdict: '部分符合预期', missing: ['analysis'],
@@ -72,7 +73,11 @@ try {
     if (p === '/v1/research/runs') return reply(u.searchParams.getAll('variant_id').flatMap(v => runs[v] || []))
     if (p === '/v1/research/queue') return reply({ scope_id: hub, revision: 1, running: [], queued: [], recent: [] })
     if (p === '/v1/research/baselines') return reply(baselines)
-    if (p === '/v1/research/exports/table') return reply({ text: 'table', warnings: [] })
+    if (p === '/v1/research/scoring' && grouped) return reply({ version: 1, score: { order: ['triplet'], tables: [{ name: 'Triplet', parts: [{ name: 'Triplet', rows: [{ key: 'mRecall@K triplet', label: 'mA' }] }] }] } })
+    if (p === '/v1/research/exports/table') {
+      const { rows, metrics } = req.postDataJSON().spec; printed = rows
+      return reply({ text: 'table', warnings: [], cells: rows.flatMap((_, row) => metrics.map((_, col) => ({ row, col, value: 40 + row + col }))) })
+    }
     if (p === '/v1/research/record-template') {
       if (req.method() === 'PUT') { const b = req.postDataJSON(); writes.push(['spec', b]); spec = { spec: b.spec, version: 1 } }
       return reply(spec)
@@ -452,6 +457,36 @@ try {
   await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; document.querySelector('[data-lab-open=all]').click() })
   await win.locator('figure svg').first().waitFor()
   await shot('dark')
+  // With groups of metrics, the rows of the paper table are ticked in the table above it, which can be searched.
+  grouped = true
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'light' })
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.locator('[role=tab]:has-text("基线")').first().click()
+  const names = () => printed.map(x => x.label), ticks = base.locator('[data-base-row]'), paper = base.locator('.bpaper')
+  const until = async (n) => { for (let i = 0; i < 50 && printed?.length !== n; i++) await page.waitForTimeout(50); assert.equal(printed?.length, n, String(names())) }
+  await paper.locator('svg[role=img]').waitFor()
+  await until(2)
+  assert.equal(await paper.locator('[data-paper-add]').count(), 0)
+  assert.equal(await ticks.count(), 4)
+  assert.equal(await base.locator('[data-base-row]:checked').count(), 2)
+  const find = base.locator('[name=q]')
+  await find.pressSequentially('orient-only')
+  assert.equal(await find.evaluate(e => e === document.activeElement && e.value), 'orient-only')
+  assert.equal(await ticks.count(), 2)
+  const one = ticks.last(), had = await one.isChecked()
+  await one.setChecked(!had)
+  await until(had ? 1 : 3)
+  assert.equal(names().includes('orient-only'), !had)
+  await shot('paper', paper)
+  if (had) { await one.check(); await until(2) }
+  await paper.locator('[data-paper="cut:r:' + id(22) + '"]').click()
+  await until(had ? 1 : 2)
+  assert.equal(await one.isChecked(), false)
+  await find.fill('nothing like it')
+  await base.getByText('没有符合的实验').waitFor()
+  assert.equal(await ticks.count(), 1)
+  await find.fill('')
+  assert.equal(await ticks.count(), 4)
   assert.deepEqual(errors, [])
   assert.equal(writes.length, 0)
 } finally { await browser.close() }

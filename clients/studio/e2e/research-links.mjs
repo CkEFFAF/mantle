@@ -174,7 +174,8 @@ try {
   await base.locator('[data-lab-beat] .link').first().waitFor()
   assert.match(await base.locator(`[data-lab-beat="${id(30)}"]`).innerText(), /\d+ 个变体超过它，最好 arm-1/)
   assert.match(await base.locator(`[data-lab-beat="${id(31)}"]`).innerText(), /59 个变体都没有超过它|60 个变体都没有超过它/)
-  assert.ok(await base.locator('.btab tbody tr').count() <= 10, 'a few of our runs, not all sixty')
+  assert.deepEqual([await base.locator('.btab tbody tr.base').count(), await base.locator('.btab tbody tr:not(.base)').count()], [2, 10], 'one page of our runs, not all sixty')
+  assert.match(await base.locator('.bpages').innerText(), /第 1–10 个，共 (59|60) 个实验/)
   // One card for each baseline, its source folded away; our rows carry the numbers and the score of the overview.
   assert.equal(await base.locator('.bcard').count(), 2)
   assert.equal(await base.getByText('5 种子均值').isVisible(), false)

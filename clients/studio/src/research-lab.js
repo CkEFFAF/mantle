@@ -852,7 +852,7 @@ function boardLab(ctx, charts) {
   }
   async function paperAsk(p, all) {
     const spec = paperSpec(p, all), body = { scope: ctx.scope(), spec, format: 'latex', options: { bold_best: true, underline_second: !!p.second, decimals: digits4(p), sources: false } }, key = JSON.stringify(body);
-    if (p.sent === key || !spec.rows.length || !spec.metrics.length || spec.metrics.length > 40) return;
+    if (p.sent === key || !spec.rows.length || spec.rows.length > 40 || !spec.metrics.length || spec.metrics.length > 40) return;
     p.sent = key; p.failed = false;
     try { const got = await API.post('/v1/research/exports/table', body); if (p.sent !== key) return; Object.assign(p, { text: got.text, cells: got.cells || [], notes: got.warnings || [], of: spec, places: body.options.decimals }) }
     catch { if (p.sent === key) p.failed = true }
@@ -883,13 +883,13 @@ function boardLab(ctx, charts) {
   const NOTES = { missing_value: '有的格子没有数', different_steps: '各行不是同一轮', unfinished_run: '有没跑完的运行', mixed_eval_sets: '评测集不同', reported_with_unfinished: '', different_checkpoint_rules: '' };
   function paperHtml(p, all) {
     const t = paperTable(p), cols = paperColumns(p), rows = paperRows(p, all), n = cols.reduce((m, c) => m + c.rows.reduce((q, x) => q + x.keys.filter(k => k.on).length, 0), 0), ready = p.text && p.of && !p.failed;
-    const notes = [...new Set((p.notes || []).map(k => NOTES[k] ?? '').filter(Boolean))], bad = !rows.length ? '下面还没有选行' : !n ? '还没有选指标' : n > 40 ? '一张表最多 40 列' : p.failed ? '没有生成出来，请改一下行或指标再试' : '';
+    const notes = [...new Set((p.notes || []).map(k => NOTES[k] ?? '').filter(Boolean))], bad = !rows.length ? '还没有选方法，在上面的表里勾选' : rows.length > 40 ? '一张表最多 40 行' : !n ? '还没有选指标' : n > 40 ? '一张表最多 40 列' : p.failed ? '没有生成出来，请改一下行或指标再试' : '';
     const label = r => r.kind === 'baseline' ? r.label : r.slug;
     return `<div class="tabbar4"><div class="tabs4" role="group" aria-label="导出哪一张表">${tables().map(x => `<button type="button" data-paper="table:${esc(x.name)}" aria-pressed="${x === t}">${esc(x.name)}</button>`).join('')}</div><span class="wrap"><button type="button" class="btn primary sm2" data-paper="tex" ${ready ? '' : 'disabled'}>${ic('copy', 14)}复制 LaTeX</button><button type="button" class="btn sm2" data-paper="png" ${ready ? '' : 'disabled'}>${ic('download', 14)}下载图片</button><button type="button" class="btn sm2" data-paper="markdown" ${ready ? '' : 'disabled'}>Markdown</button><button type="button" class="btn sm2" data-paper="csv" ${ready ? '' : 'disabled'}>CSV</button></span></div>
       <div class="paperbox"><div><div class="paper4 scroll">${bad ? `<p class="muted">${bad}</p>` : ready ? paperSvg(p)[0] : uiState('loading', '正在排表…', { compact: true })}</div>
       ${notes.length ? `<p class="small muted">${notes.join('；')}。</p>` : ''}
       ${ready ? `<details class="papertex"><summary>LaTeX 源码</summary><pre data-paper-text>${esc(p.text)}</pre></details>` : ''}</div>
-      <div class="paperset"><section><h5>方法</h5>${rows.map((r, i) => `<div class="paperrow"><input class="field" data-paper-name="${esc(r.key)}" value="${esc(r.name)}" maxlength="80" aria-label="${esc(label(all.get(r.key)))} 在表里的名字" title="${esc(label(all.get(r.key)))}"><button type="button" data-paper="ours:${esc(r.key)}" aria-pressed="${!!r.ours}" title="排在最后，加粗、灰底">我们的</button><button type="button" class="iconbtn sm" data-paper="up:${esc(r.key)}" aria-label="上移" ${i ? '' : 'disabled'}>${ic('chevU', 13)}</button><button type="button" class="iconbtn sm" data-paper="cut:${esc(r.key)}" aria-label="去掉这一行">${ic('x', 13)}</button></div>`).join('')}<select class="field" data-paper-add aria-label="加一行"><option value="">＋ 加一行</option>${choices(all, '', label)}</select></section>
+      <div class="paperset"><section><h5>方法 ${rows.length} 个<small> · 在上面的表里勾选</small></h5>${rows.map((r, i) => `<div class="paperrow"><input class="field" data-paper-name="${esc(r.key)}" value="${esc(r.name)}" maxlength="80" aria-label="${esc(label(all.get(r.key)))} 在表里的名字" title="${esc(label(all.get(r.key)))}"><button type="button" data-paper="ours:${esc(r.key)}" aria-pressed="${!!r.ours}" title="排在最后，加粗、灰底">我们的</button><button type="button" class="iconbtn sm" data-paper="up:${esc(r.key)}" aria-label="上移" ${i ? '' : 'disabled'}>${ic('chevU', 13)}</button><button type="button" class="iconbtn sm" data-paper="cut:${esc(r.key)}" aria-label="去掉这一行">${ic('x', 13)}</button></div>`).join('')}</section>
       <section><h5>指标</h5>${cols.map(c => `<div class="papercol"><b>${esc(c.part.name)}</b>${[...c.rows.reduce((m, x) => m.set(x.row.label || x.row.leaf || '', [...m.get(x.row.label || x.row.leaf || '') || [], ...x.keys]), new Map())].map(([name, keys]) => `<span><i>${esc(name)}</i>${keys.map(k => `<button type="button" data-paper="col:${esc(k.k)}" aria-pressed="${k.on}" title="${esc(k.k)}">${sizeOf(k.k) ? '@' + sizeOf(k.k) : '选用'}</button>`).join('')}</span>`).join('')}</div>`).join('')}</section>
       <section><h5>取数</h5><label>我们的取<select class="field" data-paper-round><option value="shared" ${(p.round || way4()) === 'shared' ? 'selected' : ''}>后段平均</option><option value="best" ${(p.round || way4()) === 'best' ? 'selected' : ''}>各自最佳轮（${esc(nice(lead4))}）</option><option value="last" ${p.round === 'last' ? 'selected' : ''}>最新一轮</option>${[...new Set(['50', ...(Number(p.round) ? [String(p.round)] : []), '100'])].map(x => `<option value="${x}" ${String(p.round) === x ? 'selected' : ''}>最接近第 ${x} 轮</option>`).join('')}</select></label><label>小数<select class="field" data-paper-digits>${[1, 2, 3].map(x => `<option ${digits4(p) === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label><label class="chk"><input type="checkbox" data-paper-second ${p.second ? 'checked' : ''}> 第二高加下划线</label></section></div>
       </div>`;
@@ -914,12 +914,21 @@ function boardLab(ctx, charts) {
     }
   }
   const paperDone = p => { keepPaper(p); paperPaint() };
+  // 选哪几行在上面的对比表里勾：那张表能搜、能翻页。
+  const picked = key => !!(tables().length && lead4 && placed().length) && paperRows(paperState(), sources()).some(r => r.key === key);
+  function pick(key, on) {
+    const p = paperState(), r = sources().get(key);
+    if (!r || !tables().length || !lead4 || !placed().length) return;
+    paperRows(p, sources());
+    p.rows = p.rows.filter(x => x.key !== key);
+    if (on) p.rows.push({ key, name: shortName(r), ours: r.kind === 'run' });
+    paperDone(p);
+  }
   document.addEventListener('change', e => {
     const d = e.target.closest?.('[data-paper-host]') && e.target.dataset, p = d && paperState();
     if (!d) return;
     e.stopPropagation();
-    if ('paperAdd' in d) { const r = sources().get(e.target.value); if (r && !p.rows.some(x => x.key === r.key)) p.rows.push({ key: r.key, name: shortName(r), ours: r.kind === 'run' }) }
-    else if (d.paperName) { const row = p.rows.find(x => x.key === d.paperName); if (row) row.name = e.target.value.trim() || row.name; e.target.blur() }
+    if (d.paperName) { const row = p.rows.find(x => x.key === d.paperName); if (row) row.name = e.target.value.trim() || row.name; e.target.blur() }
     else if ('paperRound' in d) p.round = e.target.value; else if ('paperDigits' in d) p.digits = { ...Object(p.digits), [paperTable(p).name]: Number(e.target.value) }; else if ('paperSecond' in d) p.second = e.target.checked; else return;
     paperDone(p);
   }, true);
@@ -930,7 +939,7 @@ function boardLab(ctx, charts) {
     if (what === 'table') p.table = arg;
     else if (what === 'ours') p.rows[at].ours = !p.rows[at].ours;
     else if (what === 'up') { const shown = paperRows(p, sources()), j = p.rows.indexOf(shown[shown.findIndex(x => x.key === arg) - 1]); [p.rows[at], p.rows[j]] = [p.rows[j], p.rows[at]] }
-    else if (what === 'cut') p.rows.splice(at, 1);
+    else if (what === 'cut') { p.rows.splice(at, 1); for (const x of document.querySelectorAll(`[data-base-row="${CSS.escape(arg.slice(2))}"]`)) x.checked = false }
     else if (what === 'col') { const t = paperTable(p).name, now = paperColumns(p).flatMap(c => c.rows.flatMap(x => x.keys)).find(x => x.k === arg)?.on; p.off[t] = { ...p.off[t], [arg]: !now } }
     else {
       try {
@@ -1475,5 +1484,5 @@ function boardLab(ctx, charts) {
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') paint() });
   setInterval(() => { if (document.visibilityState === 'visible' && [...hosts.keys()].some(h => h.isConnected)) paint() }, 60000);
-  return { fill, open, page, paint, fine, gain, rankPage, level: k => lead4 && plain(k) === plain(lead4) ? -1 : LEVEL.indexOf(levelOf(k)), placed, against: { score: run => toChosen(run)?.score ?? null, html: chosenScore, gap: chosenGap }, heads: columns, chosen: () => own4(), tabs: tableTabs, ways: wayTabs, scale: scale4, way: way4, named, paper: paperKind, podium, common: common4, edges, head: () => lead4 && placed().length ? tableHead(2, 1, (k, text, edge) => `<th scope="col" class="r ${edge}" title="${esc(k)}">${esc(text)}</th>`) : null, value: lateValue };
+  return { fill, open, page, paint, fine, gain, rankPage, level: k => lead4 && plain(k) === plain(lead4) ? -1 : LEVEL.indexOf(levelOf(k)), placed, against: { score: run => toChosen(run)?.score ?? null, html: chosenScore, gap: chosenGap }, heads: columns, chosen: () => own4(), tabs: tableTabs, ways: wayTabs, scale: scale4, way: way4, named, paper: paperKind, picked, pick, podium, common: common4, edges, head: () => lead4 && placed().length ? tableHead(2, 1, (k, text, edge) => `<th scope="col" class="r ${edge}" title="${esc(k)}">${esc(text)}</th>`) : null, value: lateValue };
 }
