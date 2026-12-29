@@ -59,7 +59,8 @@ _VARS = (
     "SELECT " + _VAR + " FROM (SELECT * FROM public.research_variants"
     " WHERE owner_id=$1 AND idea_id=$2"
     " ORDER BY status IN ('queued','running') DESC, updated_at DESC, id DESC LIMIT"
-    " (SELECT CASE WHEN $3 THEN $4 WHEN $5=ANY(tags) THEN $6 ELSE $7 END::integer"
+    " (SELECT CASE WHEN $3::boolean THEN $4::integer"
+    " WHEN $5::text=ANY(tags) THEN $6::integer ELSE $7::integer END"
     " FROM public.research_ideas WHERE owner_id=$1 AND id=$2)) v ORDER BY created_at, id"
 )
 _VAR_FIND = (
