@@ -492,6 +492,36 @@ try {
   await page.evaluate(() => {fixture.fail=403})
   await load()
   assert.match(await panel.innerText(), /不可用/)
+  // A full row at every width: the name stays readable, and no text lies under the buttons.
+  await page.evaluate(() => {
+    fixture.fail = 0
+    fixture.data = fixture.snapshot(9,['scene-graph-net-s2020-long','locenc-hyp','c'])
+    Object.assign(fixture.data, { devices:[{device_id:'gpu-box',online:true,gpus:2,free:0},{device_id:'x-far-away',online:true,gpus:2,free:0}] })
+    for (const row of fixture.data.queued) Object.assign(row, { waiting:'spare', wait_seconds:null,
+      resources:{gpus:1,gpu_mem_gb:12.5,cpus:2,ram_gb:7,mode:'shared',workdirs:{'gpu-box':'/w','x-far-away':'/w'}} })
+    const box = document.createElement('div')
+    box.id = 'wide'; box.style.cssText = 'position:fixed;inset:0 auto 0 0;z-index:9999;overflow:auto;background:var(--surface)'
+    document.body.append(box)
+  })
+  await load()
+  await page.evaluate(() => { document.getElementById('wide').innerHTML = document.querySelector('[data-live-queue]').outerHTML })
+  for (const width of [340,460,560,660,680,760,900,1010,1300]) {
+    const bad = await page.evaluate(width => {
+      const box = document.getElementById('wide'); box.style.width = width + 'px'
+      const shown = el => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect() }
+      return [...box.querySelectorAll('.qdrag')].flatMap(row => {
+        const name = row.querySelector('.qt b'), act = row.querySelector('.qact').getBoundingClientRect(), n = name.getBoundingClientRect(), out = []
+        if (n.width < Math.min(110, name.scrollWidth)) out.push('name ' + n.width)
+        for (const el of row.querySelectorAll('.qw>*')) { const r = shown(el); if (r.width && r.right > act.left + 1) out.push('under buttons ' + el.textContent) ; if (r.width && r.left < n.right && r.right > n.left && r.top < n.bottom - 1 && r.bottom > n.top + 1) out.push('over name') }
+        const at = row.querySelector('.qpos').getBoundingClientRect(), t = row.querySelector('.qt').getBoundingClientRect()
+        if (at.right > t.left || at.bottom < t.top || at.top > t.bottom) out.push('number apart')
+        if (act.right > row.getBoundingClientRect().right + 1) out.push('buttons outside')
+        return out
+      })
+    }, width)
+    if (process.env.SHOTS) await page.locator('#wide').screenshot({path:`${process.env.SHOTS}/queue-${width}.png`})
+    assert.deepEqual(bad, [], 'at ' + width)
+  }
   assert.deepEqual(errors,[])
   console.log('PASS research queue: drag, draft, revisions, conflicts, scope isolation and docking')
 } finally {

@@ -21,6 +21,9 @@ export function mountQueue({ API, esc, ic, toast, natural, name, duration, now, 
 .qmoves{display:flex;gap:12px;min-width:0;color:var(--muted)}.qmoves>span{display:flex;gap:5px;min-width:0;white-space:nowrap}.qmoves i{font-style:normal;overflow:hidden;text-overflow:ellipsis;max-width:180px}
 .qbar.stale{border-radius:14px}
 @container (max-width:460px){.qmoves{display:none}.qrow .qkeep:not(:has(.qhome)):has([data-rq=top]){flex-wrap:wrap;max-width:64px}}
+/* 排队的一行：名字先占位置，状态和要的资源放不下就排到下一行，不压到右边的按钮。 */
+[data-live-queue] .qdrag .qw{min-width:0;max-width:50%;white-space:normal}
+@container (max-width:1000px){[data-live-queue] .qdrag .qmain{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 12px}[data-live-queue] .qdrag .qw{grid-column:2;flex-flow:row wrap;align-items:baseline;gap:0 10px;max-width:none;text-align:left}}
 </style>`);
   function read(q, reply, submitted = false) {
     if (reply.scope_id !== q.scope || !natural(reply.revision)) throw new Error('queue');
