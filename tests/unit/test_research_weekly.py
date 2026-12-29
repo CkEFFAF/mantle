@@ -299,8 +299,21 @@ async def test_several_bots_write_it_on_the_set_day_once(lab: Rooms) -> None:
     [issue] = await desk.store.issues(ME, HUB)
     assert issue.period_end == end and issue.task_id == task.id
     assert desk.weeklies.state(issue) == "writing"
-    lab.room.clock.advance(timedelta(hours=4))
+    # Stuck for an hour: once more by itself, for the same week, and what was written stays.
+    await desk.weeklies.store.write(ME, issue.id, "paper", {"say": "改了方法"}, lab.now())
+    lab.room.clock.advance(timedelta(minutes=61))
     assert desk.weeklies.state(issue) == "stalled"
+    assert await lab.tick() == 1 and await lab.tick() == 0
+    [again] = await desk.store.issues(ME, HUB)
+    assert again.id == issue.id and again.task_id != task.id and "paper" in again.parts
+    lab.room.clock.advance(timedelta(minutes=61))
+    assert await lab.tick() == 0 and len(await lab.made()) == 2
+    # The button goes on with it too, until it is finished; then it is about the week so far.
+    same, started = await lab.service.write_now(ME, HUB, "UTC")
+    assert started and same.id == issue.id
+    await desk.weeklies.store.write(ME, issue.id, "summary", SUMMARY, lab.now())
+    fresh, _ = await lab.service.write_now(ME, HUB, "UTC")
+    assert fresh.id != issue.id and fresh.period_start == end
 
 
 async def test_each_part_goes_to_the_bot_it_suits(lab: Rooms) -> None:

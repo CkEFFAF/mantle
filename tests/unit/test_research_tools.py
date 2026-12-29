@@ -19,7 +19,7 @@ from mantle.runtime.agent_tools import AGENT_TOOLS, AgentToolCalls
 from mantle.runtime.fakes import ScriptedModel
 from mantle.runtime.model import CallRef, ModelReply
 from mantle.runtime.permissions import PermissionEngine
-from mantle.runtime.research_policy import DOC_DRAFT, REVIEWED
+from mantle.runtime.research_policy import DOC_DRAFT, REVIEWED, WEEKLY_WRITE
 from mantle.runtime.research_tools import (
     RESEARCH_READS,
     RESEARCH_WRITES,
@@ -452,7 +452,7 @@ async def _device_world(
     return world, mcp, laptop, updates
 
 
-@pytest.mark.parametrize("name", sorted(REVIEWED))
+@pytest.mark.parametrize("name", sorted({*REVIEWED, WEEKLY_WRITE}))
 async def test_a_draft_is_asked_about_once_when_the_owner_reads_it(name: str) -> None:
     # The library shows all of it before it is kept, so what the bot read is no reason to ask.
     world, mcp, laptop, _ = await _device_world()
@@ -476,7 +476,7 @@ async def test_the_owners_own_rule_for_drafts_still_applies(decision: str) -> No
     assert ("Waiting for the owner" in result.content) == (decision == "ask") == result.ok
 
 
-@pytest.mark.parametrize("name", [n for n in RESEARCH_WRITES if n not in REVIEWED])
+@pytest.mark.parametrize("name", [n for n in RESEARCH_WRITES if n not in {*REVIEWED, WEEKLY_WRITE}])
 async def test_a_local_agent_proposes_after_the_owner_agrees(name: str) -> None:
     world, mcp, laptop, updates = await _device_world()
     run = world.ctx.run

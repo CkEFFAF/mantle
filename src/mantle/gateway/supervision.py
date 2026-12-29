@@ -54,7 +54,7 @@ from mantle.runtime.devices import build_device_tools
 from mantle.runtime.experiment_tools import build_experiment_tools
 from mantle.runtime.external import ExternalRuntime, RuntimeSelector
 from mantle.runtime.followups import lineage, placed
-from mantle.runtime.group_chat import chat_background
+from mantle.runtime.group_chat import chat_background, still_said
 from mantle.runtime.handoffs import HandoffReplies, build_handoff_reader, build_handoff_tool
 from mantle.runtime.learning_tools import build_learning_tools
 from mantle.runtime.memory_defaults import verify_memory
@@ -660,7 +660,8 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         source: RefId = f"task:{task.id}"
         trust: TrustLevel = task.request_trust(ctx.user_id)
         message_id: UUID | None = None
-        before_at = None
+        # Without a message, what the chat remembers is read as it was when the run began.
+        before_at = handle.run.started_at
         linked = task.created_by.get("message_id")
         current_message = None
         if conversation is not None:
@@ -893,6 +894,19 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 candidates += tuple(
                     originals[piece.id] for piece in still.candidates if piece.id in originals
                 )
+            # The same goes for what was said in the chat: others go on talking while this runs.
+            said = {piece.id for piece in recent}
+            if conversation is not None:
+                for piece in prepared.recent:
+                    if piece.id not in originals or piece.id in said:
+                        continue
+                    row = await conversations.get_message(ctx, piece.id)
+                    shown = raw.get(piece.id, piece)
+                    if still_said(row, conversation.id, shown.text) and (
+                        row is not None and row.trust_for(ctx.user_id) == shown.trust
+                    ):
+                        said.add(piece.id)
+                recent = tuple(originals[p.id] for p in prepared.recent if p.id in said)
             available = {
                 piece.id: piece for piece in (*profile, *pins, *candidates, *earlier, *recent)
             }

@@ -28,7 +28,13 @@ from mantle.substrate.workspaces_protocol import WorkspaceStore
 from .memory_defaults import bind_memory
 from .model import CallRef
 from .permissions import ActionRequest, PermissionEngine, evaluate
-from .research_policy import RESEARCH_WRITES, REVIEWED, is_research_tool, research_category
+from .research_policy import (
+    RESEARCH_WRITES,
+    REVIEWED,
+    WEEKLY_WRITE,
+    is_research_tool,
+    research_category,
+)
 from .research_tools import validate_research
 from .shared_memory_policy import PROPOSE_SHARED, shared_project
 from .tools import DEVICE_NOTE, Tool, ToolContext, ToolError, ToolResult
@@ -518,12 +524,14 @@ class ToolPermissions:
         if (
             tool.name == DEVICE_NOTE
             or tool.name in REVIEWED
+            or tool.name == WEEKLY_WRITE
             or (tool.name == "tasks.update" and set(args) == {"progress"})
         ):
             # Notes about a device always come from looking at it. They are kept as external
             # text whatever the bot says, so the source is not a reason to ask each time. A
             # suggestion for the archive only waits for the owner, who reads it before it is kept;
-            # a question before that would show less. How far the bot's own task is only tells the
+            # a question before that would show less. The weekly report is text for the owner and
+            # changes nothing in the archive (0027). How far the bot's own task is only tells the
             # owner something. The owner's own rules still apply.
             call = replace(
                 call, trust="internal", tainted_by=(), run=replace(call.run, tainted_by=())

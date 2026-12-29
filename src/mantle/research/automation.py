@@ -272,12 +272,12 @@ def weekly_text(issue: Issue, who: Writers, zone: str) -> str:
     lines = [
         f"【周报 {start:%m-%d %H:%M} 至 {end:%m-%d %H:%M}】几个 Bot 一起写，写好直接显示在周报面板。",
         "先用 research.weekly 看候选、数字和标准，再用 research.weekly.write 写自己那部分。数字、对比图、表格由服务器填。",
-        "分工：",
+        "research.weekly 里标着已写好的部分是上一次写的，还对就留着，不用重写。分工：",
         *(
             f"- {bot.name}{'（你自己）' if bot.id == who.lead.id else f'（@{bot.slug}）'}：{part}。{what}。"
             for bot, part, what in parts
         ),
-        "你牵头：这一轮就把别人的部分用 bots.handoff 全部交出去，原样带上上面对应的那句和两个工具名；同一个 Bot 的几部分一次交。"
+        "你牵头：这一轮就把别人的部分用 bots.handoff 全部交出去，原样带上上面对应的那句、两个工具名，和「报进度时只写进度，不改任务的标题和说明」；同一个 Bot 的几部分一次交。"
         "都交回后用 research.weekly 通读：重复的删，互相矛盾的查清，没写成的自己补上。",
         "然后写 summary：headline 用一句话说这周最重要的进展，points 最多三条，next 是下周最该做的事和原因。",
     ]
@@ -287,7 +287,7 @@ def weekly_text(issue: Issue, who: Writers, zone: str) -> str:
             "图和代码是否一致，有错直接用 research.weekly.write 改。它不在线就不等。"
         )
     lines += [
-        "只写周报，不改实验记录。" + OWNER_DECIDES,
+        "报进度时只写进度，不改任务的标题和说明。只写周报，不改实验记录。" + OWNER_DECIDES,
         "最后用两三句话告诉用户这周的重点，请他打开周报面板看。",
     ]
     return "\n".join(lines)
@@ -379,21 +379,36 @@ class Automations:
             return False
         key = f"{end.astimezone(ZoneInfo(said.zone or zone)):%Y-%m-%d}"
         done = await self.store.recent(ctx, kind="weekly", since=end)
-        if any(row.scope_id == scope and row.key == key for row in done):
-            return False
+        told = {row.key: row.outcome for row in done if row.scope_id == scope}
+        if key in told:
+            # Bots can get stuck on a question or a failing model: once more, not for ever.
+            last = await self._unfinished(ctx, scope, end)
+            if told[key] != "sent" or f"{key}:2" in told or last is None:
+                return False
+            if self.weeklies.state(last) != "stalled":
+                return False
+            key = f"{key}:2"
         issue = await self.weeklies.draft(ctx, scope, start, end)
         if not issue.data["picks"] and not issue.data["findings"]:
             await self._claim(ctx, scope, "weekly", [key], "empty", None, now)
             return False
         return await self._write(ctx, said, scope, zone, issue, key)
 
+    async def _unfinished(self, ctx: TenantContext, scope: str, end: datetime) -> Issue | None:
+        assert self.weeklies is not None
+        rows = await self.weeklies.store.issues(ctx, scope)
+        return next((r for r in rows if r.period_end == end and r.done_at is None), None)
+
     async def write_now(self, ctx: TenantContext, scope: str, zone: str) -> tuple[Issue, bool]:
-        """The report of the week so far, asked for by the owner. Says whether bots are at it."""
+        """What the owner asks for: the last report while it is not finished, else the week so
+        far. Says whether bots are at it."""
         assert self.weeklies is not None
         said, now = await self.store.get(ctx), self.clock.now()
         zone = said.zone or zone
         day = 1 if said.weekly_day is None else said.weekly_day
-        start, _, end = due(now, zone, day, said.weekly_at)
+        start, before, end = due(now, zone, day, said.weekly_at)
+        if await self._unfinished(ctx, scope, start) is not None:
+            start, end = before, start
         issue = await self.weeklies.draft(ctx, scope, start, end)
         if self.weeklies.state(issue) == "writing":
             return issue, True
