@@ -524,6 +524,10 @@ async def test_records_count_at_once_at_the_high_level_only(project: Project) ->
         }  # type: ignore[dict-item]  # fmt: skip
 
     try:
+        going = Variant(uid(895), uid(880), "v2", "Second", status="running")
+        await archive.save_variant(ALICE, going, NOW)
+        early = await project.invoke(update, {**said("途中"), "variant_id": str(uid(895))})
+        assert not early.ok and "训练还没停" in early.content
         first = await project.invoke(update, said("等用户采纳"))
         assert first.ok and "pending" in first.content
         await levels.save(ALICE, Automation("high"), NOW)

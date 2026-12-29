@@ -7760,7 +7760,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Ideas */
+        /**
+         * List Ideas
+         * @description Side jobs used long ago are left out and counted; ``archived=true`` lists them too.
+         */
         get: operations["list_ideas_v1_research_ideas_get"];
         put?: never;
         /** Create Idea */
@@ -16442,6 +16445,11 @@ export interface components {
         };
         /** IdeaDetail */
         IdeaDetail: {
+            /**
+             * Archived
+             * @default 0
+             */
+            archived: number;
             backlinks: components["schemas"]["BacklinksReply"];
             /** Conclusion */
             conclusion: string;
@@ -16501,6 +16509,11 @@ export interface components {
         };
         /** IdeaReply */
         IdeaReply: {
+            /**
+             * Archived
+             * @default 0
+             */
+            archived: number;
             /** Conclusion */
             conclusion: string;
             /** Created At */
@@ -66659,6 +66672,7 @@ export interface operations {
                 scope?: string | null;
                 q?: string | null;
                 status?: components["schemas"]["IdeaStatus"] | null;
+                archived?: boolean;
             };
             header?: never;
             path?: never;

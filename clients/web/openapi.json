@@ -16361,6 +16361,11 @@
       "IdeaDetail": {
         "additionalProperties": false,
         "properties": {
+          "archived": {
+            "default": 0,
+            "title": "Archived",
+            "type": "integer"
+          },
           "backlinks": {
             "$ref": "#/components/schemas/BacklinksReply"
           },
@@ -16582,6 +16587,11 @@
       "IdeaReply": {
         "additionalProperties": false,
         "properties": {
+          "archived": {
+            "default": 0,
+            "title": "Archived",
+            "type": "integer"
+          },
           "conclusion": {
             "title": "Conclusion",
             "type": "string"
@@ -97797,6 +97807,7 @@
     },
     "/v1/research/ideas": {
       "get": {
+        "description": "Side jobs used long ago are left out and counted; ``archived=true`` lists them too.",
         "operationId": "list_ideas_v1_research_ideas_get",
         "parameters": [
           {
@@ -97847,6 +97858,16 @@
                 }
               ],
               "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "archived",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Archived",
+              "type": "boolean"
             }
           }
         ],
