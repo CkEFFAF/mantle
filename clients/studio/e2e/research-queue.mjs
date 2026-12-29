@@ -64,6 +64,7 @@ const bridge = `
   globalThis.uiAsk = async text => { fixture.asked = text; return !fixture.no };
   PANEL_EXTRA.queue = liveQueuePanel;
   fixture.reset = liveQueueReset;
+  fixture.menu = el => LIVE.queueMenu(el);
   fixture.load = () => liveQueueLoad(fixture.scope);
   liveQueueBind(); liveQueueBind();
   fixture.load();
@@ -346,6 +347,10 @@ try {
   await load()
   assert.deepEqual(await order(), ['c','a','b'])
   assert.deepEqual(await writes(), [])
+  // Only what a person moved is marked, and the bar says it in one line instead of listing the whole queue.
+  assert.deepEqual(await panel.locator('.qdrag.moved').evaluateAll(l => l.map(n => n.dataset.qv)), ['c'])
+  assert.match(await rows.first().innerText(), /原第 3 位/)
+  assert.match(await panel.locator('.qbar').innerText(), /移动了 1 项\s*c\s*3 → 1/)
   await page.locator('[data-act=fsOn]').first().click()
   assert.equal(await panel.locator('xpath=ancestor::*[@role="dialog"]').count(),1)
   await page.keyboard.press('Escape')
@@ -379,6 +384,62 @@ try {
   await action('refresh').click()
   assert.deepEqual(await order(), ['d','c','a'])
   assert.ok(await action('commit').isEnabled())
+
+  // A long queue: one press to the front, and a drag that scrolls by itself to either end.
+  await page.evaluate(() => { fixture.kept = fixture.data; fixture.data = fixture.snapshot(9, Array.from({length:30}, (_, i) => 'n' + i)); document.querySelector('[data-live-queue]').parentElement.style.width = '' })
+  await action('reset').click()
+  await load()
+  const ids = Array.from({length:30}, (_, i) => 'n' + i), sent = (await writes()).length
+  await action('top').nth(20).click()
+  assert.deepEqual(await order(), ['n20', ...ids.filter(x => x !== 'n20')])
+  assert.deepEqual(await panel.locator('.qdrag.moved').evaluateAll(l => l.map(n => n.dataset.qv)), ['n20'])
+  assert.ok(await action('top').first().isDisabled())
+  await action('top').nth(12).click()
+  assert.match(await panel.locator('.qbar').innerText(), /移动了 2 项/)
+  // The right-click menu offers the same, and the end of the queue.
+  const offer = await page.evaluate(() => { const m = fixture.menu(document.querySelector('[data-qv=n5]')); m.find(x => x.name === '移到最后').run(); return m.map(x => x.name + (x.off ? '×' : '')) })
+  assert.deepEqual(offer, ['打开变体档案','移到最前','移到最后','取消排队×'])
+  assert.equal((await order()).at(-1), 'n5')
+  if (process.env.SHOTS) { await rows.first().scrollIntoViewIfNeeded(); await page.waitForTimeout(3000); await page.screenshot({path:process.env.SHOTS+'/order-top.png'}) }
+  assert.ok((await panel.locator('.qbar').boundingBox()).height < 60)
+  if (process.env.SHOTS) for (const [theme,width] of [['light',''],['dark',''],['light','340px']]) {
+    await page.evaluate(([theme,width]) => { document.documentElement.dataset.theme = theme; document.querySelector('[data-live-queue]').parentElement.style.width = width }, [theme,width])
+    await page.screenshot({path:`${process.env.SHOTS}/order-${theme}${width}.png`})
+  }
+  await page.evaluate(() => { delete document.documentElement.dataset.theme; document.querySelector('[data-live-queue]').parentElement.style.width = '' })
+  await action('reset').click()
+  const view = await panel.evaluate(el => { let n = el; while (n && !(/auto|scroll/.test(getComputedStyle(n).overflowY) && n.scrollHeight > n.clientHeight)) n = n.parentElement; const r = n.getBoundingClientRect(); return {top:r.top,bottom:Math.min(r.bottom,innerHeight)} })
+  const pull = async (id, y, first) => {
+    const row = panel.locator(`[data-qv="${id}"]`)
+    await row.scrollIntoViewIfNeeded()
+    const at = await row.boundingBox(), x = at.x + 60
+    await page.mouse.move(x, at.y + 20)
+    await page.mouse.down()
+    await page.mouse.move(x, at.y + 28, {steps:3})
+    await page.mouse.move(x, y, {steps:6})
+    // Chrome repeats dragover under a still pointer; the driver does not, so it is nudged here.
+    for (let i = 0; i < 120; i++) {
+      await page.mouse.move(x + i % 2, y)
+      await page.waitForTimeout(25)
+      const end = await panel.locator(`[data-qv="${first ? 'n0' : 'n29'}"]`).boundingBox()
+      if (first ? end.y > view.top + 30 : end.y + end.height < view.bottom - 30) break
+    }
+    await page.waitForTimeout(200)
+    await page.mouse.move(x, y)
+    const end = await panel.locator(`[data-qv="${first ? 'n0' : 'n29'}"]`).boundingBox()
+    await page.mouse.move(x, first ? end.y + 4 : end.y + end.height - 4, {steps:3})
+    await page.mouse.up()
+  }
+  await pull('n25', view.top + 12, true)
+  assert.deepEqual(await order(), ['n25', ...ids.filter(x => x !== 'n25')])
+  await action('reset').click()
+  await pull('n3', view.bottom - 12, false)
+  assert.deepEqual(await order(), [...ids.filter(x => x !== 'n3'), 'n3'])
+  await action('reset').click()
+  assert.equal((await writes()).length, sent)
+  await page.evaluate(() => { fixture.data = fixture.kept })
+  await load()
+  await action('down').first().click()
 
   // A response from before the PUT must not rewind a successful submission.
   await page.evaluate(() => {fixture.delay=true;fixture.old=fixture.data;fixture.pending=fixture.load()})

@@ -14,7 +14,13 @@ export function mountQueue({ API, esc, ic, toast, natural, name, duration, now, 
 .qmore{margin:6px 16px 4px}
 @container (max-width:760px){.qend .qmain{grid-template-columns:16px minmax(0,1fr) auto}.qend b{grid-area:1/2}.qend .qat{grid-area:1/3}.qend .qsaid{grid-area:2/2}.qend .qtook{grid-area:2/3;text-align:right}.qend .qon{display:none}}
 .qside{border-top:1px solid var(--line);margin-top:10px}.qside>summary{cursor:pointer;padding:11px 14px;font-size:13px;color:var(--muted)}.qside>summary b{color:var(--fg);font-weight:600;margin-right:8px}
-@container (max-width:460px){.qtags{flex-direction:column;align-items:flex-end;gap:2px}.qtag{max-width:96px}.qact:has(.qhome){flex-wrap:wrap;justify-content:flex-end;max-width:108px}.qhome{order:1;flex:0 0 104px;width:104px}}
+@container (max-width:460px){.qtags{flex-direction:column;align-items:flex-end;gap:2px}.qtag{max-width:96px}.qact:has(.qhome){flex-wrap:wrap;justify-content:flex-end;max-width:124px}.qhome{order:1;flex:0 0 104px;width:104px}}
+/* 贴着内容居中，右下角留给小墨。 */
+.qbar{width:fit-content;max-width:calc(100% - 16px);box-sizing:border-box;margin:8px auto;padding:6px 6px 6px 16px;border-radius:999px;flex-wrap:nowrap;gap:14px}
+.qbar>span:first-child{display:flex;align-items:center;gap:10px;color:var(--fg)}.qbar b{font-weight:600;white-space:nowrap}.qbar .qbtns{flex:none;flex-wrap:nowrap}.qbar .btn{border-radius:999px;white-space:nowrap}
+.qmoves{display:flex;gap:12px;min-width:0;color:var(--muted)}.qmoves>span{display:flex;gap:5px;min-width:0;white-space:nowrap}.qmoves i{font-style:normal;overflow:hidden;text-overflow:ellipsis;max-width:180px}
+.qbar.stale{border-radius:14px}
+@container (max-width:460px){.qmoves{display:none}.qrow .qkeep:not(:has(.qhome)):has([data-rq=top]){flex-wrap:wrap;max-width:64px}}
 </style>`);
   function read(q, reply, submitted = false) {
     if (reply.scope_id !== q.scope || !natural(reply.revision)) throw new Error('queue');
@@ -198,6 +204,50 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
     if (!places && q.draft.length < 2) return '';
     return `<div class="qdevs">${places}<label class="qskip"><span class="switch"><input type="checkbox" data-rq-skip ${q.backfill ? 'checked' : ''} ${lock ? 'disabled' : ''} aria-label="前面的等卡时，让后面能跑的先跑"><span></span></span>能跑的先跑</label></div>`;
   }
+  // ---- 调整顺序 ----
+  // 只有人动过的项算移动过；被它们挤开的不算。草稿回到原样后重新记。
+  const moved = (q, row) => !!q.touched?.has(row.id);
+  const plain = row => !(typeof liveResearchVariant === 'function' && liveResearchVariant(row.variant)?.side);
+  // 后台任务不在这个列表里：它们留在原来的名次，实验在其余名次里调整。
+  function place(q, id, at) {
+    const list = q.draft.filter(plain), old = list.findIndex(x => x.id === id), rest = list.filter(x => x.id !== id);
+    const index = old < 0 ? -1 : at(rest, old);
+    if (index < 0 || index > rest.length || index === old) return false;
+    if (!changed(q) || !q.touched) q.touched = new Set();
+    q.touched.add(id);
+    rest.splice(index, 0, list[old]);
+    q.draft = q.draft.map(x => plain(x) ? rest.shift() : x);
+    return true;
+  }
+  const step = (q, to, id) => place(q, id, (rest, old) => ({ top: 0, up: old - 1, down: old + 1, last: rest.length })[to] ?? -1);
+  const TOP = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14M12 20V9M6.5 14.5 12 9l5.5 5.5"/></svg>';
+  function tools(i, n, label, lock, dirty) {
+    const b = (act, name, icon, off) => `<button class="iconbtn sm" data-rq="${act}" aria-label="${name} ${label}" title="${name}" ${off ? 'disabled' : ''}>${icon}</button>`;
+    return b('top', '移到最前', TOP, lock || !i) + b('up', '上移', ic('up2', 14), lock || !i) + b('down', '下移', ic('chevD', 14), lock || i === n - 1) + b('cancel', '取消', ic('x', 14), lock || dirty);
+  }
+  function pending(q, main, draft, was, label, lock) {
+    const wait = q.saving ? 'disabled' : '';
+    if (q.previous) {
+      const gone = q.previous.filter(row => main(row) && !was.has(row.id)), few = gone.slice(0, 2).map(label).join('、');
+      return `<div class="qbar stale" role="status"><span>队列已变更，上方为最新顺序。${gone.length ? `原草稿里 ${few}${gone.length > 2 ? ` 等 ${gone.length} 项` : ''} 已离队。` : '原草稿还在。'}</span>
+        <span class="qbtns"><button class="btn sm2" data-rq="reset" ${wait}>放弃草稿</button><button class="btn primary sm2" data-rq="restore">重用草稿</button></span></div>`;
+    }
+    const list = draft.map((row, i) => ({ row, from: was.get(row.id) + 1, to: i + 1 })).filter(x => moved(q, x.row) && x.from !== x.to);
+    const said = list.slice(0, 2).map(x => `<span title="${label(x.row)}"><i>${label(x.row).split(' / ').slice(1).join(' / ') || label(x.row)}</i><span class="num">${x.from} → ${x.to}</span></span>`).join('');
+    return `<div class="qbar" role="status"><span><b>${list.length ? `移动了 ${list.length} 项` : '顺序已改'}</b><span class="qmoves">${said}</span></span>
+      <span class="qbtns"><button class="btn sm2" data-rq="reset" ${wait}>撤销</button><button class="btn primary sm2" data-rq="commit" ${lock ? 'disabled' : ''}>${q.saving ? '正在提交…' : '提交到队列'}</button></span></div>`;
+  }
+  // 右键菜单（right-click.js）。
+  function menu(el) {
+    const q = now(), id = el.dataset.qv, i = q?.draft.filter(plain).findIndex(x => x.id === id), n = q?.draft.filter(plain).length;
+    if (!current(q) || i < 0) return [];
+    const go = to => () => { if (current(q) && !locked(q) && step(q, to, id)) paint(); };
+    const drop = el.querySelector('[data-rq=cancel]');
+    return [{ icon: 'right', name: '打开变体档案', run: () => el.querySelector('[data-rq=open]').click() },
+      { icon: 'up2', name: '移到最前', run: go('top'), off: locked(q) || !i }, { icon: 'chevD', name: '移到最后', run: go('last'), off: locked(q) || i === n - 1 },
+      { icon: 'x', name: '取消排队', run: () => drop.click(), off: drop.disabled }];
+  }
+
   // 最近完成：实验和 Bot 直接跑的命令排在一起，后完成的在上面。
   const SHORT = 8, whole = new Set();
   function clock(at) {
@@ -272,44 +322,77 @@ return [kind === 'cpu' ? '只用 CPU' : (kind === 'exclusive' ? '独占 ' : '') 
   // Capture real queue drags before the prototype's document-level sample handlers.
   const clear = () => document.querySelectorAll('[data-live-queue] .qdrag').forEach(row =>
     row.classList.remove('before','after','dragging'));
+  // One drag at a time: its list, the box that scrolls it, the pointer, and where a drop would put the row.
+  let pull = null;
+  // The nearest row counts, so the gaps between rows and the space beyond either end are places too.
+  function aim() {
+    const { list, y } = pull, rows = [...list.querySelectorAll('.qdrag')];
+    rows.forEach(n => n.classList.remove('before','after'));
+    pull.spot = null;
+    const row = rows.find(n => y < n.getBoundingClientRect().bottom + 2) || rows.at(-1);
+    if (!row) return;
+    const rect = row.getBoundingClientRect(), after = y >= rect.top + rect.height / 2;
+    pull.spot = { id: row.dataset.qv, after };
+    if (row.dataset.qv !== now()?.drag) row.classList.add(after ? 'after' : 'before');
+  }
+  // Near the upper or lower edge the list scrolls by itself, faster closer to it, until its end is in view.
+  function glide(time) {
+    const p = pull, q = now();
+    if (!p || !current(q) || !q.drag || !p.list.isConnected) { pull = null; return; }
+    const passed = Math.min(50, time - (p.time || time)), box = p.box.getBoundingClientRect(), zone = Math.min(90, box.height / 4);
+    p.time = time;
+    p.frame = requestAnimationFrame(glide);
+    if (time - p.seen > 600) return;   // The pointer left the window.
+    const low = Math.min(box.bottom, innerHeight) - (p.list.closest('.qlanes')?.querySelector('.qbar')?.offsetHeight || 0);
+    const up = Math.max(box.top, 0) + zone - p.y, down = p.y - (low - zone), ends = p.list.getBoundingClientRect();
+    const way = up > 0 && ends.top < box.top + zone ? -up : down > 0 && ends.bottom > low - zone ? down : 0;
+    if (!way) return;
+    p.box.scrollTop += Math.sign(way) * Math.max(1, Math.min(1, Math.abs(way) / zone) * 1.6 * passed);
+    aim();
+  }
+  function scroller(el) {
+    for (let n = el; n; n = n.parentElement) if (/auto|scroll/.test(getComputedStyle(n).overflowY) && n.scrollHeight > n.clientHeight) return n;
+    return document.scrollingElement;
+  }
   for (const type of ['dragstart','dragover','drop','dragend']) document.addEventListener(type, e => {
-    const row = e.target.closest?.('[data-live-queue] .qdrag'), q = now();
+    const q = now();
     if (!current(q)) return;
     if (type === 'dragstart') {
+      const row = e.target.closest?.('[data-live-queue] .qdrag');
       if (!row || !row.draggable) return;
       e.stopPropagation();
       q.drag = row.dataset.qv;
       e.dataTransfer.effectAllowed = 'move';
       e.dataTransfer.setData('text/plain', q.drag);
       row.classList.add('dragging');
+      if (pull) cancelAnimationFrame(pull.frame);
+      pull = { list: row.parentElement, box: scroller(row), y: e.clientY, seen: performance.now(), spot: null };
+      pull.frame = requestAnimationFrame(glide);
       return;
     }
     if (!q.drag) return;
     e.stopPropagation();
-    const source = q.drag;
-    const target = row && row.dataset.qv !== source ? row.dataset.qv : null;
     if (type === 'dragover') {
-      document.querySelectorAll('[data-live-queue] .qdrag:is(.before,.after)').forEach(n => n.classList.remove('before','after'));
-      if (!target) return;
+      if (!pull) return;
+      const wide = pull.list.getBoundingClientRect();
+      // Sideways out of the list there is nothing to drop on; above and below it there is.
+      if (e.clientX < wide.left || e.clientX > wide.right) { pull.spot = null; pull.seen = 0; clear(); return; }
       e.preventDefault();
-      const rect = row.getBoundingClientRect();
-      row.classList.add(e.clientY < rect.top + rect.height / 2 ? 'before':'after');
+      pull.y = e.clientY;
+      pull.seen = performance.now();
+      aim();
       return;
     }
+    const source = q.drag, spot = pull?.spot;
+    if (pull) cancelAnimationFrame(pull.frame);
+    pull = null;
     q.drag = null;
-    const after = row?.classList.contains('after');
     clear();
     if (q.reloadAfterDrag) { q.reloadAfterDrag = false; void load(q.scope) }
     if (type !== 'drop') return;
     e.preventDefault();
-    if (!target || q.saving || q.previous || q.blocked) return;
-    const moved = q.draft.find(item => item.id === source);
-    const others = q.draft.filter(item => item.id !== source);
-    const index = others.findIndex(item => item.id === target);
-    if (!moved || index < 0) return;
-    others.splice(index + Number(after), 0, moved);
-    q.draft = others;
-    paint();
+    if (!spot || spot.id === source || q.saving || q.previous || q.blocked) return;
+    if (place(q, source, rest => { const i = rest.findIndex(x => x.id === spot.id); return i < 0 ? -1 : i + Number(spot.after) })) paint();
   }, true);
-  return { read, names, why, plan, home, bar, ended, act, run, tally, side };
+  return { menu, moved, step, tools, pending, read, names, why, plan, home, bar, ended, act, run, tally, side };
 }
