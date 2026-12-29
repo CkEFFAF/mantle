@@ -12,7 +12,12 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import external_text
 from mantle.runtime.agent import AgentRuntime
 from mantle.runtime.fakes import ScriptedModel
-from mantle.runtime.group_chat import BACKGROUND_MESSAGES, chat_background, find_mentions
+from mantle.runtime.group_chat import (
+    BACKGROUND_MESSAGES,
+    chat_background,
+    find_mentions,
+    still_said,
+)
 from mantle.runtime.handoffs import (
     HandoffReplies,
     build_handoff_reader,
@@ -256,6 +261,14 @@ async def test_background_names_authors_and_leaves_out_the_tasks_own_turns(room:
         await room.post(f"{n}" + "长" * 5000, PARTNER, first.task.id)
     rows = await chat_background(room.conversations, room.bots, ME, window_tokens=8192, **args)
     assert len(rows) == BACKGROUND_MESSAGES and all(len(r.text) < 300 for r in rows)
+    # Out of the latest few is not taken back; redacted, changed or from elsewhere is.
+    for shown in (item, rows[0]):
+        said = await room.conversations.get_message(ME, shown.id)
+        assert said is not None and still_said(said, room.chat.id, shown.text)
+        assert still_said(said, room.chat.id, said.text)
+        for gone in (None, replace(said, status="redacted"), replace(said, text="另一句")):
+            assert not still_said(gone, room.chat.id, shown.text)
+        assert not still_said(said, RUNNER, shown.text)
     # A local agent's session already holds its own earlier turns.
     own = await chat_background(
         room.conversations,

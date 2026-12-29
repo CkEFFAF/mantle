@@ -299,8 +299,29 @@ async def test_several_bots_write_it_on_the_set_day_once(lab: Rooms) -> None:
     [issue] = await desk.store.issues(ME, HUB)
     assert issue.period_end == end and issue.task_id == task.id
     assert desk.weeklies.state(issue) == "writing"
-    lab.room.clock.advance(timedelta(hours=4))
+    assert "不在设备上跑命令" in task.description
+    # Stuck for an hour: again by itself, for the same week, and what was written stays. The one
+    # that leads does it alone, so nobody else can hold it up; at most twice.
+    await desk.weeklies.store.write(ME, issue.id, "paper", {"say": "改了方法"}, lab.now())
+    lab.room.clock.advance(timedelta(minutes=61))
     assert desk.weeklies.state(issue) == "stalled"
+    assert await lab.tick() == 1 and await lab.tick() == 0
+    [again] = await desk.store.issues(ME, HUB)
+    assert again.id == issue.id and again.task_id != task.id and "paper" in again.parts
+    [alone] = [t for t in await lab.made() if t.id == again.task_id]
+    assert alone.bot_id == task.bot_id and "team" not in alone.created_by
+    assert alone.conversation_id == task.conversation_id
+    assert "bots.handoff" not in alone.description and "核对一遍" not in alone.description
+    lab.room.clock.advance(timedelta(minutes=61))
+    assert await lab.tick() == 1 and await lab.tick() == 0
+    lab.room.clock.advance(timedelta(minutes=61))
+    assert await lab.tick() == 0 and len(await lab.made()) == 3
+    # The button goes on with it too, until it is finished; then it is about the week so far.
+    same, started = await lab.service.write_now(ME, HUB, "UTC")
+    assert started and same.id == issue.id
+    await desk.weeklies.store.write(ME, issue.id, "summary", SUMMARY, lab.now())
+    fresh, _ = await lab.service.write_now(ME, HUB, "UTC")
+    assert fresh.id != issue.id and fresh.period_start == end
 
 
 async def test_each_part_goes_to_the_bot_it_suits(lab: Rooms) -> None:

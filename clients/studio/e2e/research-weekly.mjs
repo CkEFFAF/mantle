@@ -21,7 +21,10 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME, head
 try {
   const page = await browser.newPage({ viewport: { width: 1180, height: 1000 }, timezoneId: 'Asia/Shanghai' }), errors = []
   page.on('pageerror', e => errors.push(e.message)); page.setDefaultTimeout(4000)
-  await page.setContent(`<style>${read('../src/app.css')} body{display:block!important;overflow:auto!important;height:auto!important}html{height:auto!important;overflow:auto!important}</style><div id="host" style="padding:16px;width:100%;box-sizing:border-box;grid-column:1/-1"></div>`)
+  // In the real panel box, with the styles other modules add to the page: a class name they share broke the layout once.
+  const others = /const CSS = `([\s\S]*?)`/.exec(read('../src/chat-activity.js'))[1]
+  assert.match(others, /\.wk[>{]/)
+  await page.setContent(`<style>${read('../src/app.css')}</style><div class="gbody" id="host" style="position:fixed;inset:0;overflow:auto"></div><style>${others}</style>`)
   await page.addScriptTag({ content: read('../src/weekly-report.js').replace('export function', 'function') + setup + loader })
   await page.evaluate(([entries, now, old]) => {
     Object.assign(f, { entries, issues: { w2: now, w1: old } })
@@ -31,6 +34,9 @@ try {
   await root.getByRole('heading', { name: /物体识别是当前上限/ }).waitFor()
   const said = await root.innerText()
   for (const words of [/跑完 34 个实验/, /为什么做/, /怎么设计/, /说明什么/, /71\.20 \+10\.00\s*SOTA/, /39\.40 −1\.10/, /基线没有这项/, /F-44/, /还缺：/, /下周先做/, /另外 2 个实验没有写/]) assert.match(said, words)
+  // 从上到下一栏：每一节都在上一节下面，和页面一样宽。
+  const column = () => root.locator('.wkpage').evaluate(el => { const r = [...el.children].map(c => c.getBoundingClientRect()), w = el.getBoundingClientRect().width; return r.length > 4 && r.every((x, i) => Math.abs(x.width - w) < 2 && (!i || x.top >= r[i - 1].bottom)) })
+  assert.ok(await column())
   // 图：框不重叠，线不穿过不相干的框，字都在框里。
   const drawn = await root.locator('.wkfig').first().evaluate(el => {
     const boxes = [...el.querySelectorAll('g')].map(g => ({ r: g.querySelector('rect').getBBox(), t: [...g.querySelectorAll('text')].map(t => t.getBBox()) }))
@@ -41,12 +47,12 @@ try {
     return { n: boxes.length, fresh: el.querySelectorAll('g.new').length, overlap, inside, crossed }
   })
   assert.deepEqual(drawn, { n: 7, fresh: 1, overlap: false, inside: true, crossed: 0 })
-  const look = async name => { if (shots) await page.screenshot({ path: `${shots}/weekly-${name}.png`, fullPage: true }) }
+  const look = async name => { if (shots) { await page.locator('#host').evaluate(e => { e.style.cssText = 'position:relative' }); await page.screenshot({ path: `${shots}/weekly-${name}.png`, fullPage: true }); await page.locator('#host').evaluate(e => { e.style.cssText = 'position:fixed;inset:0;overflow:auto' }) } }
   await look('light')
   await page.evaluate(() => { document.documentElement.dataset.theme = 'dark' }); await look('dark')
   await page.evaluate(() => { delete document.documentElement.dataset.theme })
   await page.setViewportSize({ width: 390, height: 900 })
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)); await look('phone')
+  assert.ok(await column()); assert.ok(await page.locator('#host').evaluate(e => e.scrollWidth <= e.clientWidth)); await look('phone')
   await page.setViewportSize({ width: 1180, height: 1000 })
   await root.getByRole('button', { name: 'obj-encoder/locenc-s2020' }).click()
   assert.deepEqual(await page.evaluate(() => f.opened), ['v1'])

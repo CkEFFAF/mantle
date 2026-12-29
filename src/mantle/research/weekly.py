@@ -44,7 +44,7 @@ MAX_CLUES = 5
 MAX_OTHERS = 80
 LEADING = 5
 """How far down the project's ranking an experiment still counts as one of the best."""
-WRITING = timedelta(hours=3)
+WRITING = timedelta(hours=1)
 """After this long without an end, the bots are not writing any more."""
 _TIER = {"main": 5, "target": 3, "locate": 1, "guard": 1}
 _CRASHED = ("failed", "crashed")

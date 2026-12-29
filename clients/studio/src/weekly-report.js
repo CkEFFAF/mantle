@@ -2,8 +2,8 @@
  * 内容由 Bot 分工写，数字由服务器给；框架图从节点和连线排版，不接收现成的 SVG。 */
 export function mountWeekly({ esc, ic, toast, variant }) {
   document.head.insertAdjacentHTML('beforeend', `<style>
-.wk{container-type:inline-size;box-sizing:border-box;width:100%;max-width:980px;margin:14px auto 40px;display:grid;gap:34px;overflow-wrap:anywhere}.wk>*{min-width:0}
-.wk h3{margin:0 0 12px;font-size:15px;font-weight:650}.wk p{margin:0}
+.wkpage{container-type:inline-size;box-sizing:border-box;width:100%;max-width:980px;margin:14px auto 40px;display:grid;gap:34px;overflow-wrap:anywhere}.wkpage>*{min-width:0}
+.wkpage h3{margin:0 0 12px;font-size:15px;font-weight:650}.wkpage p{margin:0}
 .wkhero h2{margin:6px 0 0;font-size:25px;line-height:1.4;font-weight:680;text-wrap:balance}.wkmeta{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:12.5px;color:var(--muted)}.wkmeta b{color:var(--fg);font-weight:600}
 .wkhero ul{margin:16px 0 0;padding:0;list-style:none;display:grid;gap:8px;font-size:14.5px;line-height:1.65}.wkhero li{display:flex;gap:10px}.wkhero li::before{content:"";flex:none;width:6px;height:6px;margin-top:9px;border-radius:50%;background:var(--accent)}
 .wknote{padding:9px 14px;border-radius:10px;background:var(--amber-soft);font-size:13px}
@@ -123,7 +123,7 @@ export function mountWeekly({ esc, ic, toast, variant }) {
     const day = t => new Date(t).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' });
     const auto = [experiments.auto && '实验', findings.auto && '发现', !summary && '总结'].filter(Boolean).join('、');
     const note = r.state === 'writing' ? `Bot 正在写${auto ? `，${auto}还没交` : ''}。写好一部分就显示一部分。` : r.state === 'stalled' ? 'Bot 没有写完，缺的部分按实验记录整理。可以点「现在汇总」重来。' : r.state === 'draft' ? '这一份是服务器按实验记录整理的，还没有 Bot 写过。' : '';
-    return `<div class="wk"><section class="wkhero"><div class="wkmeta"><span>${day(r.period_start)} 至 ${day(r.period_end)}</span><span>跑完 <b>${s.experiments}</b> 个实验</span><span>新发现 <b>${s.findings}</b> 条</span><span>在跑 <b>${s.running}</b>，排队 <b>${s.queued}</b></span></div>
+    return `<div class="wkpage"><section class="wkhero"><div class="wkmeta"><span>${day(r.period_start)} 至 ${day(r.period_end)}</span><span>跑完 <b>${s.experiments}</b> 个实验</span><span>新发现 <b>${s.findings}</b> 条</span><span>在跑 <b>${s.running}</b>，排队 <b>${s.queued}</b></span></div>
         <h2>${esc(summary?.headline || (items.length ? `${items.length} 个实验值得看` : '这周没有值得单独写的实验'))}</h2>
         ${summary ? `<ul>${summary.points.map(p => `<li><span>${esc(p.text)}</span></li>`).join('')}</ul>` : ''}</section>
       ${note ? `<p class="wknote" role="status">${note}</p>` : ''}
