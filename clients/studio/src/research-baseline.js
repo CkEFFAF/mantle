@@ -86,7 +86,7 @@ function baselineRuns() {
 async function baselineSample(s) {
   const samples=s.samples;
   if (s.sampling===samples) return;
-  const missing=baselineTable(s).rows.map(r=>r.run).filter(r=>r && !Number.isSafeInteger(r.step) && !samples.has(r.run_id)).slice(0,Math.max(0,40-samples.size));
+  const table=baselineTable(s), missing=[...new Set([...table.selected,...baselinePage(s,table.rows).shown].map(r=>r.run))].filter(r=>r && !Number.isSafeInteger(r.step) && !samples.has(r.run_id)).slice(0,40);
   if (!missing.length) return;
   s.sampling=samples;
   const current=()=>baselineCurrent(s) && s.samples===samples;
@@ -113,10 +113,10 @@ function baselineTable(s) {
     kind:'baseline',id:b.id,metrics:b.metrics,label:b.method+' ('+b.source+')',base:b,
     run:runs.find(r=>r.run_id===b.run_id)
   }));
-  // Runs of real experiments, the best first as the overview ranks them; the rest a click away.
+  // Runs of real experiments, the best first as the overview ranks them. The table shows them in pages.
   const at = baselineLinks.placed(), place = r => (at.indexOf(r.variant_id) + 1 || 1e4) - (r.variant_id === baselineLinks.current() ? 1e5 : 0);
-  const seen = new Set(), mine = runs.filter(r=>!r.side && (!at.length || at.includes(r.variant_id) && !seen.has(r.variant_id) && seen.add(r.variant_id))).sort((a,b)=>place(a)-place(b)), few = s.more || mine.length <= 12 ? mine : mine.slice(0,8);
-  for (const r of few) rows.push({kind:'run',id:r.run_id,metrics:r.metrics || {},
+  const seen = new Set(), mine = runs.filter(r=>!r.side && (!at.length || at.includes(r.variant_id) && !seen.has(r.variant_id) && seen.add(r.variant_id))).sort((a,b)=>place(a)-place(b));
+  for (const r of mine) rows.push({kind:'run',id:r.run_id,metrics:r.metrics || {},
     label:r.name+' · '+r.run_id.slice(0,8),run:r});
   // The same metric written in two ways is one column. A run needs its own spelling, a baseline does not.
   const plain = k => metricName(k).toLowerCase().replace(/[^a-z0-9]+/g,'');
@@ -124,9 +124,21 @@ function baselineTable(s) {
   for (const row of rows) for (const k of Object.keys(row.metrics)) if (row.kind==='run' || !known.has(plain(k))) known.set(plain(k),k);
   const level = k => baselineLinks.level(k), keys = [...known.values()].filter(k=>!/^(epoch|step)$/i.test(k) && baselineLinks.common(k)).sort((a,b)=>level(a)-level(b));
   const names = (metrics,key) => Object.hasOwn(metrics,key) ? metrics[key] : metrics[Object.keys(metrics).find(k=>plain(k)===plain(key))];
-  const selected = rows.filter((row,i)=>s.chosen ? s.chosen.has(row.id) : i<40);
+  const selected = rows.filter((row,i)=>s.chosen ? s.chosen.has(row.id) : i<Math.min(40,s.rows.length+12));
   const metrics = keys.filter((k,i)=>s.keys ? s.keys.has(k) : i<20);
-  return {runs,rows,keys,selected,metrics,names,level,rest:mine.length-few.length};
+  return {runs,rows,keys,selected,metrics,names,level};
+}
+// Baselines stay on every page; our own runs turn below them.
+function baselinePage(s,rows) {
+  const mine=rows.filter(r=>!r.base), size=s.size || 10, pages=Math.ceil(mine.length/size) || 1, page=Math.min(s.page || 0,pages-1), from=page*size;
+  return {shown:[...rows.filter(r=>r.base),...mine.slice(from,from+size)],page,pages,size,from,total:mine.length};
+}
+function baselinePager({page,pages,size,from,total}) {
+  if (total<=10) return '';
+  const go=(n,text,off)=>`<button type="button" class="btn sm2" data-base-action="page" data-id="${n}" ${off?'disabled':''}>${text}</button>`;
+  return `<nav class="bpages bopts" aria-label="实验翻页"><span class="small muted">第 ${from+1}–${Math.min(total,from+size)} 个，共 ${total} 个实验</span>${go(page-1,'上一页',!page)}
+    <select class="field" name="page" aria-label="跳到哪一页">${Array.from({length:pages},(_,i)=>`<option value="${i}" ${i===page?'selected':''}>${i+1} / ${pages}</option>`).join('')}</select>${go(page+1,'下一页',page===pages-1)}
+    <select class="field" name="size" aria-label="每页几个">${[10,20,50].map(n=>`<option value="${n}" ${n===size?'selected':''}>每页 ${n} 个</option>`).join('')}</select></nav>`;
 }
 function baselineSpec(table) {
   const {selected,metrics} = table;
@@ -326,7 +338,7 @@ function baselineContent() {
   const reload='<button class="btn sm2" data-base-action="refresh">刷新</button>';
   if (!baselineCurrent(s) || !s.rows.length && ['loading','idle'].includes(s.phase)) return uiState('loading','正在读取基线…',{lines:4});
   if (s.phase==='error') return '<div class="qhead">基线读取失败。'+reload+'</div>';
-  const {rows,keys,selected,metrics,runs,names,level,rest}=baselineTable(s);
+  const {rows,keys,selected,metrics,runs,names,level}=baselineTable(s);
   const current=liveBoardBaselineId();
   // The metrics that matter first; every other group is a choice away.
   const of=f=>f.split('@K ')[1] || f.replace(/^(non|all)-/,'');
@@ -350,6 +362,7 @@ function baselineContent() {
   // With a baseline chosen, everything here is measured against it; without one, against the control.
   const chief=heads.length && rows.find(r=>r.base && r.id===current)?.base, versus=baselineLinks.against;
   if (chief) { const s=new Map(rows.map(r=>[r,r.base?Infinity:versus.score(r.id) ?? -1e9])); rows.sort((a,b)=>s.get(b)===s.get(a)?0:s.get(b)-s.get(a)) }
+  const paged=baselinePage(s,rows);
   const rowHtml=row=>{
     const {id,base:b,run}=row, step=!b && !Number.isFinite(baselineLinks.value(id,cols[0])) && Number.isSafeInteger(run.step)?'第 '+run.step+' 轮 · 验证集':'';
     return `<tr class="${b?'base':''}${id===current?' on':''}${run && !b && run.variant_id===baselineLinks.current()?' sel':''}"><th scope="row" class="bname">${b?`<span class="kbid">${esc(b.code)}</span> ${esc(b.method)}`:`${baselineLinks.family(run.family)}<button type="button" class="link" data-base-action="variant" data-id="${run.variant_id}">${esc(baselineLinks.family(run.family) && run.slug || run.name)}</button>${run.end_reason==='finished'?'':' <small class="muted">未跑完</small>'}`}${step?`<div class="small muted">${step}</div>`:''}</th>
@@ -366,8 +379,9 @@ function baselineContent() {
     ${rows.length?`<section class="bmine"><div class="bexph"><b>和我们的结果放在一起</b>${few?'':`<label class="bfam">指标<select class="field" name="family">${heads.length?`<option value="">${head?'按分组':baselineLinks.chosen()?'自选指标':'重点指标'}</option>`:''}${sets.map(([f,ks])=>`<option value="${esc(f)}" ${f===shown?.[0]?'selected':''}>${esc(f.replace('@K',''))}${ks.length>1?'（'+ks.length+' 项）':''}</option>`).join('')}</select></label>`}${heads.length?baselineLinks.ways()+'<button type="button" class="btn sm2" data-lab-pick>选指标</button>':''}</div>
     ${heads.length?baselineLinks.tabs():''}<div class="tbl${head?' tabled':''}"><table class="ptab btab"><thead>${head?head.top:''}<tr><th scope="col">方法</th><th scope="col">${chief?'综合分<small> 比 '+esc(chief.code)+'</small>':heads.length?'综合分<small> 比对照</small>':''}</th>
     ${head?head.cells:cols.map(k=>`<th scope="col" class="r" title="${esc(k)}">${esc(shown && !few && cols.length>1 && /@\d+/.exec(metricName(k))?.[0] || metricName(k))}</th>`).join('')}<th></th></tr></thead>
-    <tbody>${rows.map(rowHtml).join('')}</tbody></table></div>
-    <p class="small muted">${heads.length?`我们的数取${baselineLinks.way()==='best'?'主指标最高的那一轮，整行同一轮':'每次运行后段的平均'}，和看板总览一样；基线是它登记的数。底色是这一列最高，下划线是第二高。${chief?baselineLinks.scale():''}`:''}${rest>0?`<button type="button" class="link" data-base-action="more">还有 ${rest} 条</button>`:''}</p></section>`:''}
+    <tbody>${paged.shown.map(rowHtml).join('')}</tbody></table></div>
+    ${baselinePager(paged)}
+    <p class="small muted">${heads.length?`我们的数取${baselineLinks.way()==='best'?'主指标最高的那一轮，整行同一轮':'每次运行后段的平均'}，和看板总览一样；基线是它登记的数。底色是这一列最高，下划线是第二高，所有页一起比。${chief?baselineLinks.scale():''}`:''}</p></section>`:''}
     ${baselineLinks.paper()!=='plain'?'<section class="bpaper"><div class="bexph"><b>导出论文表</b><span class="small muted">看到的就是导出的</span></div><div data-paper-host></div></section>':`<details class="bexp" data-base-fold="export"><summary><b>导出论文对比表</b><span class="small muted">已选 ${selected.length} 行、${metrics.length} 个指标（最多 20 个）</span></summary>
     <div class="bopts"><div class="seg2" style="flex-wrap:wrap;max-width:100%">${[['latex','LaTeX'],['markdown','Markdown'],['csv','CSV']].map(([k,l])=>`<button aria-pressed="${s.format===k}" data-base-action="format" data-id="${k}">${l}</button>`).join('')}</div>
       ${option('bold_best','最优加粗')}${option('underline_second','次优下划线')}</div>
@@ -415,6 +429,7 @@ function baselineBindHost(host,s) {
   host.onchange=({target:t})=>{
     if (!valid() || s.phase!=='ready') return;
     const table=baselineTable(s), d=t.dataset;
+    if (t.name==='page' || t.name==='size') { s.page=t.name==='page'?+t.value:0; if (t.name==='size') s.size=+t.value; return liveBaselinePaint() }
     if (t.name==='family') { s.family=t.value; return liveBaselinePaint() }
     if (['run','rule','set','source'].includes(t.name)) {
       const f=s.form;
@@ -450,7 +465,7 @@ function baselineBindHost(host,s) {
       finally { if (valid()) liveBaselinePaint() }
       return;
     }
-    if (action==='more') s.more=true;
+    if (action==='page') s.page=+id;
     if (action==='format' && ['latex','markdown','csv'].includes(id)) s.format=id;
     if (action==='add' && s.form.pairs.length<200) s.form.pairs.push(['','']);
     if (action==='eval') {

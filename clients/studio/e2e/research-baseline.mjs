@@ -13,9 +13,9 @@ const bridge = `
   const baselineUid=n=>'12345678-1234-1234-1234-'+String(n).padStart(12,'0');
   const researchId=id=>typeof id==='string' && /^[0-9a-f-]{36}$/.test(id);
   const liveResearchScope=()=>f.scope;
-  const liveResearchVariant=id=>id===baselineUid(3)?{idea:'demo',slug:'a'}:null;
+  const liveResearchVariant=id=>id===baselineUid(3)?{idea:'demo',slug:'a'}:f.many && +id.slice(-12)>=1000?{idea:'demo',slug:'v'+(+id.slice(-12)-1000)}:null;
   const liveResearchOpenVariant=id=>{ f.opened=id };
-  const liveResearchRuns=()=>f.scope.endsWith(':one')?[{run_id:baselineUid(2),variant_id:baselineUid(3),metrics:f.archive?{}:{acc:0.7},step:f.archive?null:0}]:[];
+  const liveResearchRuns=()=>f.many?Array.from({length:f.many},(_,i)=>({run_id:baselineUid(2000+i),variant_id:baselineUid(1000+i),metrics:{acc:i/10},step:1})):f.scope.endsWith(':one')?[{run_id:baselineUid(2),variant_id:baselineUid(3),metrics:f.archive?{}:{acc:0.7},step:f.archive?null:0}]:[];
   const liveBoardBaselineId=()=>f.board;
   const liveBoardPaint=()=>{};
   async function liveBoardSetBaseline(id){ f.board=id; return true }
@@ -51,6 +51,7 @@ const bridge = `
       throw new Error('unexpected');
     }
   };
+  f.marks=()=>{ baselineLinks.podium=(k,all)=>v=>v===Math.max(...all.filter(Number.isFinite))?'top1':'' };
   f.visit=name=>{ f.scope=name?'user:me/domain:research/project:'+name:''; liveBaselineReset();renderMain() };
   f.refresh=()=>liveBaselineLoad(f.scope,true);
   f.register=()=>liveRegisterRun(baselineUid(2),0);
@@ -161,6 +162,30 @@ try {
   await page.evaluate(()=>fixture.visit(''))
   assert.match(await panel.innerText(),/请先选择科研项目/)
   assert.equal(await page.evaluate(()=>fixture.requests.length),before)
+  // Many experiments: every one can be reached, the baseline stays, the best of all pages is the one marked.
+  await page.evaluate(()=>{fixture.invalid=false;fixture.many=37;fixture.marks();fixture.visit('one')})
+  const own=()=>panel.locator('.btab tbody tr:not(.base) .bname .link').allTextContents()
+  const pager=panel.locator('.bpages'), seen=[]
+  await pager.waitFor()
+  assert.match(await pager.innerText(),/第 1–10 个，共 37 个实验/)
+  assert.ok(await pager.getByText('上一页').isDisabled())
+  assert.equal(await panel.locator('.btab .top1').count(),0)
+  for (let i=0;i<4;i++) {
+    if (i) await pager.getByText('下一页').click()
+    assert.equal(await panel.locator('.btab tbody tr.base').count(),1)
+    seen.push(...await own())
+  }
+  assert.equal(await panel.locator('.btab .top1').textContent(),'3.60')
+  assert.equal(new Set(seen).size,37)
+  assert.equal(seen.length,37)
+  assert.ok(await pager.getByText('下一页').isDisabled())
+  assert.equal(await pager.locator('[name=page]').inputValue(),'3')
+  await pager.locator('[name=size]').selectOption('20')
+  assert.equal((await own()).length,20)
+  await pager.locator('[name=page]').selectOption('1')
+  assert.equal((await own()).length,17)
+  assert.equal(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth),true)
+  if (process.env.SHOT) { await page.setViewportSize({width:1300,height:900}); await pager.scrollIntoViewIfNeeded(); await page.screenshot({path:process.env.SHOT}) }
   assert.deepEqual(errors,[])
   console.log('Research baselines, exports and snapshots passed offline.')
 } finally { await browser.close() }
