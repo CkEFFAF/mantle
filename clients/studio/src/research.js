@@ -28,6 +28,8 @@ function liveResearchVariant(id) {
 function liveResearchOpenVariant(id) {
   const state = researchCurrent, v = state?.variants.get(id);
   if (!v) { toast('当前项目中找不到此变体'); return }
+  // Under a full screen the record's own panel is out of sight: a window over it shows the record.
+  if (S.fs ? S.fs !== 'exprec' : S.maxG && !document.querySelector('[data-live-archive]')) return void boardViews().then(b => b.lab.record(id),() => toast('没有加载出来，请重试'));
   state.selected = v.idea_id;
   state.variant = id;
   S.xopen[v.idea_id] = true;

@@ -3147,14 +3147,6 @@ function openPanel(pid){const all=grps(S.lay[S.ws]);const has=all.find(g=>g.tabs
 /* 面板内容 */
 function panelHtml(p){
   if(PANEL_EXTRA[p]) return PANEL_EXTRA[p]();
-  if(p==='exp') return `<div class="pad">
-      <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap"><span class="dot-run"></span><b style="font-size:16px">edge-pool-v2</b><span class="muted small">运行中 · 第 34/50 轮 · GPU 0</span>
-      <button class="btn" style="margin-left:auto;height:32px" data-act="toast" data-msg="已请实验员暂停">暂停</button></div>
-      <div class="tiles"><div class="tile"><div class="small muted">mR@50</div><span class="v num">26.47</span><span class="delta">+2.48</span></div>
-        <div class="tile"><div class="small muted">尾部 mR@50</div><span class="v num">14.14</span><span class="delta">+4.43</span></div>
-        <div class="tile"><div class="small muted">mR@20</div><span class="v num">20.44</span><span class="delta">+1.77</span></div></div>
-      <div class="chart"><div style="display:flex;justify-content:space-between;margin-bottom:6px;flex-wrap:wrap;gap:6px"><b>mR@50</b><span class="legend"><span><i></i>edge-pool-v2</span><span><i class="base"></i>基线 OCRL</span></span></div>${chartSvg()}
-      <div class="small muted" style="text-align:center">训练轮数</div></div></div>`;
   if(p==='lnote') return `<div class="pad"><div class="small muted" style="margin-bottom:10px">学习 / 3D 场景图基础 / 消息传递机制 · 第 6 节，共 10 节</div><div style="max-width:640px">
         <h2 style="margin:0 0 4px;font-size:22px">消息传递机制</h2>
         <p class="small muted" style="margin:0 0 18px">昨天 22:10 编辑 · 关联 1 篇论文 · 2 张复习卡</p>

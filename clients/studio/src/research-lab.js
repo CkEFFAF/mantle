@@ -713,6 +713,30 @@ function boardLab(ctx, charts) {
     });
   }
 
+  // 全屏时点开一条变体：它自己的窗口，原来的表留在下面。同一条再点一次是提到最前。
+  const records = new Map();
+  function record(id) {
+    const v = ctx.variants()?.get(id), was = records.get(id);
+    if (!v) return;
+    if (was?.isConnected) { was.style.zIndex = ++top; return was.focus({ preventScroll: true }) }
+    const box = Object.assign(document.createElement('section'), { className: 'bdwin labwin recwin', tabIndex: -1 }), from = ctx.variants().get(v.parent_id);
+    const prose = (name, text, none) => `<dt>${name}</dt><dd>${text?.trim() ? `<div class="xmd" data-md>${esc(text)}</div>` : `<span class="muted">${none}</span>`}</dd>`;
+    box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', '实验记录：' + v.slug);
+    box.innerHTML = `<header tabindex="0" title="按住拖动">${ic('flask', 16)}${ctx.family(v.idea_id)}<b>${esc(v.slug)}</b><span class="rectitle" title="${esc(v.title)}">${esc(v.title)}</span><span class="bdgap"></span><button type="button" class="btn sm2" data-rec-full>到实验记录页</button><button type="button" class="iconbtn" data-rec-close aria-label="关闭">${ic('x', 16)}</button></header>
+      <div class="labbody scroll"><dl class="xdl"><dt>起点</dt><dd>${from ? `<button type="button" class="lk" data-research-variant="${from.id}" title="${esc(from.title)}">${esc(from.slug)}</button>` : '<span class="muted">没有登记</span>'}</dd>${prose('改动', v.change_summary, '—')}${prose('结论', v.result_summary, '还没有结论')}</dl><div class="rp"></div></div>`;
+    document.body.append(box); box.style.zIndex = ++top; records.set(id, box);
+    const put = movable(box, 'header', () => {}), shift = (serial++ % 5) * 22, host = box.querySelector('.rp');
+    if (innerWidth > 760) put((innerWidth - box.offsetWidth) / 2 + shift, Math.max(16, (innerHeight - box.offsetHeight) / 2) + shift);
+    const close = () => { hosts.delete(host); size.unobserve(host); records.delete(id); box.remove() };
+    bind(host, { mode: 'page', vid: id, q: '' }); void ctx.loadRuns(ctx.project(), id); void loadAll(); box.focus({ preventScroll: true });
+    box.addEventListener('pointerdown', () => { box.style.zIndex = ++top });
+    box.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); close() } });
+    box.querySelector('header').addEventListener('click', e => {
+      if (e.target.closest('[data-rec-close]')) close();
+      else if (e.target.closest('[data-rec-full]')) { close(); ctx.S.fs = ctx.S.maxG = null; ctx.openVariant(id) }
+    });
+  }
+
   // 一次运行的完整档案。上面是现在怎样，中间是和谁比、涨跌多少，参数和代码单独一页。能自动得到的都自动填。
   const infos = new Map(), pages = new Map();
   let pageScope = '';
@@ -1536,5 +1560,5 @@ function boardLab(ctx, charts) {
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') paint() });
   setInterval(() => { if (document.visibilityState === 'visible' && [...hosts.keys()].some(h => h.isConnected)) paint() }, 60000);
-  return { fill, open, page, paint, fine, gain, rankPage, level: k => lead4 && plain(k) === plain(lead4) ? -1 : LEVEL.indexOf(levelOf(k)), placed, against: { score: run => toChosen(run)?.score ?? null, html: chosenScore, gap: chosenGap }, heads: columns, chosen: () => own4(), tabs: tableTabs, ways: wayTabs, scale: scale4, way: way4, named, paper: paperKind, picked, pick, podium, common: common4, edges, head: () => lead4 && placed().length ? tableHead(2, 1, (k, text, edge) => `<th scope="col" class="r ${edge}" title="${esc(k)}">${esc(text)}</th>`) : null, value: lateValue };
+  return { fill, open, record, page, paint, fine, gain, rankPage, level: k => lead4 && plain(k) === plain(lead4) ? -1 : LEVEL.indexOf(levelOf(k)), placed, against: { score: run => toChosen(run)?.score ?? null, html: chosenScore, gap: chosenGap }, heads: columns, chosen: () => own4(), tabs: tableTabs, ways: wayTabs, scale: scale4, way: way4, named, paper: paperKind, picked, pick, podium, common: common4, edges, head: () => lead4 && placed().length ? tableHead(2, 1, (k, text, edge) => `<th scope="col" class="r ${edge}" title="${esc(k)}">${esc(text)}</th>`) : null, value: lateValue };
 }
