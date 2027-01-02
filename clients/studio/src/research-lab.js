@@ -1036,11 +1036,14 @@ function boardLab(ctx, charts) {
       <div class="tabbar4">${tableTabs()}<span class="wrap">${wayTabs()}<button type="button" class="btn sm2" data-lab-pick>选指标</button></span></div><div class="labtable labsumtab scroll${head ? ' tabled' : ''}"><table class="ptab"><thead>${head?.top || ''}<tr><th></th><th>变体</th><th><button type="button" data-lab-sort="score" aria-pressed="${s.sort === 'score'}">累计<small> 比对照</small></button></th><th><button type="button" data-lab-sort="step" aria-pressed="${s.sort === 'step'}">本步<small> 比起点</small></button></th>${head?.cells || cols.map(k => sorter(k, nice(k), '')).join('')}<th></th></tr></thead><tbody>${pins}</tbody><tbody>${shown.map(row).join('') || `<tr><td colspan="${cols.length + 5}" class="muted">没有符合的变体</td></tr>`}</tbody></table></div>
       <p class="small muted">${rows.length > shown.length ? `<button type="button" class="link" data-lab-more>还有 ${rows.length - shown.length} 条</button> · ` : ''}<span class="nv top1">蓝底</span>最高，<span class="nv top2">下划线</span>第二。我们的数取${way4() === 'best' ? '主指标最高的那一轮，整行同一轮' : base ? '每次运行后段的平均' : '和对照同轮的平均'}，都是单次运行${gaps4 ? `；格子里的相差比 ${base ? esc(base.label) : '对照'}` : ''}。${scale4()}${quiet > 0 ? `另有 ${quiet} 条没有记 ${esc(nice(main))}，不在表里。` : ''}</p>`;
   }
-  // 一条变体能做的事：总览里点 ⋯ 或右键。
+  // 一条变体能做的事：总览里点 ⋯ 或右键，基线页的表里右键。
   function acts(id, x, y, back) {
     const v = ctx.variants()?.get(id), r = heldBy.get(id), all = sources(), up = bases.get(id), top = control && heldBy.get(control), base = chosen(all), pair = b => () => open({ mode: 'pair', a: r.key, b: b.key, at: 'shared' });
-    if (!v || !r) return;
-    ctx.menu([['flask', '打开实验记录', () => ctx.openVariant(id)], up && up !== top && ['chart', `和起点 ${up.slug} 逐项对比`, pair(up)], top && top !== r && ['chart', `和对照 ${top.slug} 逐项对比`, pair(top)], base && ['chart', `和基线 ${base.label} 逐项对比`, pair(base)],
+    if (!v) return;
+    const record = ['flask', '打开实验记录', () => ctx.openVariant(id)];
+    // 还没有指标的也能去看记录，只是没有东西可比。
+    if (!r) return ctx.menu([record], x, y, back);
+    ctx.menu([record, up && up !== top && ['chart', `和起点 ${up.slug} 逐项对比`, pair(up)], top && top !== r && ['chart', `和对照 ${top.slug} 逐项对比`, pair(top)], base && ['chart', `和基线 ${base.label} 逐项对比`, pair(base)],
       ['plus', ctx.onBoard(id) ? '已在看板' : '放进看板', () => void ctx.putOnBoard(id, lead4), ctx.onBoard(id)], ['flag', '登记为基线', () => ctx.register(r.run_id, best(line(r, lead4), lead4)?.[0]), baselines().some(b => b.run_id === r.run_id)]], x, y, back);
   }
   document.addEventListener('contextmenu', e => {
